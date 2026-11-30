@@ -120,11 +120,19 @@ Phase 1 found two problems beyond the test report:
 **Files:** `src-tauri/src/commands/handshake.rs:24-75`, `src-tauri/src/lib.rs:67-71`, `ui/workspace/codemie/service.js:184-188`, `ui/workspace/codemie/{model.js, view-overview.js, view-health*.js, view-sheet.js, controller.js}`
 
 **Problem:** `find_working_global_codemie` only checks that the file exists ("version unknown — we never run the CLI"), although the comment in `lib.rs:67-69` says "Only a passing --version counts". A dangling npm shim therefore wins. Everything downstream then fails, and the UI shows Node's version as the CLI's.
-- [ ] Windows: for an npm `.cmd` shim, also require its target `node_modules\@codemieai\code\bin\codemie.js` (resolved next to the `.cmd`) to exist. This is cheap and runs nothing. Unix: the same check on the symlink target.
-- [ ] When the global CLI is broken, set `existing_cli_detected = false` so the bundled runtime downloads. Log "Found a CodeMie CLI on PATH that doesn't run (<path>) — using Connect's own copy."
-- [ ] `readVersion()`: accept a version only when the exit code is 0 **and** the match comes from a `codemie`/`@codemieai/code` line. Never take `Node.js vX`.
-- [ ] Overview, Health and the setup sheet: when every CLI call fails with `MODULE_NOT_FOUND` / "Cannot find module", show a **"Your CodeMie CLI is broken"** card. It offers "Use Connect's own copy" (bundled runtime) and "Reinstall" (`npm i -g @codemieai/code@<pinned>`, logged in What CodeMie ran). Coding agents must not say "This usually clears up on its own" in this case.
-- [ ] Tests: Rust `cli_exists_in` cases (dangling `.cmd`, working `.cmd`, Connect's own `CodeMie\bin`). A JS `service` test that a crash with "Node.js v24.13.0" yields `version === null`. A model test for the broken-CLI card.
+**Done on branch `fix/windows-broken-global-cli`, and tested end to end in the real app on Windows** against a real broken install: an `npm link` junction to a checkout that no longer had `bin\codemie.js`.
+- The app logs "A CodeMie CLI on PATH can't start (its script is missing) — using Connect's own copy instead" and runs Connect's own runtime.
+- `codemie --version` gives 0.16.3, then 0.17.3 after the background update.
+- Overview shows "CodeMie CLI · 0.17.3".
+- `list`, `proxy status`, `update --check` and `doctor` complete.
+- `codemie-claude` resolves to Connect's launcher.
+- [x] Windows: an npm `.cmd` shim counts only while the script it runs (`"%dp0%\…js"` or `"%~dp0\…js"`) exists (`handshake::npm_shim_script_exists`). macOS already fails `exists()` on a dangling symlink.
+- [x] A broken global CLI leaves `existing_cli_detected = false`, so Connect's runtime is used and installed if missing. The log says so.
+- [x] `service.js`: `readVersion()` takes a version only from a run that exited 0. Neither it nor `checkCli()` takes the `Node.js vX` line of a crash.
+- [x] **Found during the end-to-end test:** on Windows `check_profile_status` ran `codemie profile status` without `< NUL`. When the profile needed signing in again, the CLI spun forever, and with it CodeMie's whole load in Settings: the version was never read, the profile looked signed in, and everything after it waited. Now it is `< NUL`, like every other Windows call. The overview says "CodeMie sign-in expired … Sign in again".
+- [x] Tests: Rust, a dangling npm shim for both the `%dp0%` and `%~dp0` forms, and a shim whose script is there. JS, a crash that ends with "Node.js v24.13.0" gives no version, and a version beside Node's line is the CLI's.
+- [ ] Your terminal still runs the broken global copy. Connect appends its `bin` to PATH, behind `%APPDATA%\npm`. Overview, Health and the setup sheet could flag a broken global copy, offering to remove it (`npm rm -g @codemieai/code`) or reinstall it. "Terminal can use CodeMie" is not true while it is there.
+- [ ] Defence in depth: a timeout, with tree kill, on Rust-side CLI captures (`check_profile_status`), so a CLI that hangs can't stall Settings. This needs the Job Object work (Task 3.3).
 
 ### Task 2.2: Claude runs on Windows (observed: "not supported on Windows yet")
 **Files:** `src-tauri/src/ai/runner.rs:59-343` (split `unix_run` into a shared core plus `unix`/`windows` process modules), `src-tauri/src/ai/command.rs:83-138`, `src-tauri/src/ai/profiles.rs`, `src-tauri/src/ai/discover.rs`

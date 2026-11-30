@@ -281,6 +281,48 @@ test('own_cli_linked_to_a_checkout_names_the_folder', async () => {
   assert.equal(h.svc.state.errors.cli.message, 'CodeMie 0.17.2 was installed, but Connect and Terminal still run 0.17.1 from your npm link to /Users/taylor/src/codemie-code. Update that checkout (git pull, then npm run build) or run npm unlink -g @codemieai/code, then check again.');
 });
 
+// A `codemie` whose script is gone (an npm link to a checkout that moved) prints only Node's crash,
+// which ends with Node's own version: that is no CodeMie version.
+const CRASH = `node:internal/modules/cjs/loader:1424
+  throw err;
+  ^
+
+Error: Cannot find module 'C:\\Users\\taylor\\AppData\\Roaming\\npm\\node_modules\\@codemieai\\code\\bin\\codemie.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1421:15)
+    at node:internal/main/run_main_module:33:47 {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}
+
+Node.js v24.13.0
+`;
+
+test('a_cli_that_cannot_start_has_no_version_not_nodes', async () => {
+  const h = harness({
+    capture: {
+      'codemie self-update --check': { code: 1, stdout: '', stderr: CRASH },
+      'codemie --version': { code: 1, stdout: '', stderr: CRASH },
+    },
+  });
+  ownCli(h, null, null);
+  await h.svc.checkCli();
+  assert.equal(h.svc.state.runtime.version, null);
+  assert.equal(h.svc.state.runtime.latest, null);
+});
+
+test('a_version_beside_nodes_line_is_the_clis', async () => {
+  const h = harness({
+    capture: {
+      'codemie self-update --check': { code: 0, stdout: 'Update available: 0.16.3 → 0.17.0\nNode.js v24.13.0\n', stderr: '' },
+      'codemie --version': { code: 0, stdout: 'Node.js v24.13.0\n0.16.3\n', stderr: '' },
+    },
+  });
+  ownCli(h, null, null);
+  await h.svc.checkCli();
+  assert.equal(h.svc.state.runtime.version, '0.16.3');
+  assert.equal(h.svc.state.runtime.latest, '0.17.0');
+});
+
 test('check_again_forgets_the_shadow_once_a_new_version_runs', async () => {
   let running = '0.17.1';
   const h = harness({

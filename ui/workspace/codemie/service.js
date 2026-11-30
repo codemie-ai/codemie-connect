@@ -18,6 +18,13 @@ import { parseProxyStatus, failureMessage } from './parse.js';
 
 const RELOAD_MS = 5000;
 const VERSION = /(\d+\.\d+\.\d+(?:-[\w.]+)?)/;
+/** The versions a CodeMie command printed. A CLI that can't start prints Node's crash, which ends
+ *  with "Node.js v24.13.0": that line names Node, never CodeMie. */
+const versionsIn = (output) => output
+  .split('\n')
+  .filter((l) => !/^\s*Node\.js v\d/.test(l))
+  .join('\n')
+  .match(new RegExp(VERSION.source, 'g')) || [];
 /** The first non-empty line a command printed, when it succeeded. */
 const firstLine = (r) => (r.code === 0 ? r.output.split('\n').map((l) => l.trim()).find(Boolean) || null : null);
 
@@ -183,7 +190,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
 
   async function readVersion() {
     const r = await run(cmd.version, { check: false });
-    const v = r.output.match(VERSION)?.[1];
+    const v = r.code === 0 ? versionsIn(r.output)[0] : null;
     if (v) { cm.runtime.version = v; notify(); }
     return v || null;
   }
@@ -418,7 +425,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     if (!cm.runtime.ownCli) return updateCli();
     return operation('cli', async () => {
       const r = await run(cmd.selfUpdateCheck, { check: false });
-      const versions = r.output.match(new RegExp(VERSION.source, 'g')) || [];
+      const versions = versionsIn(r.output);
       cm.runtime.latest = versions.at(-1) || null;
       cm.runtime.checkedAt = now();
       // The copy that runs may have changed since (a checkout rebuilt, a link removed).
