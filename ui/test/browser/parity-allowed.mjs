@@ -98,6 +98,14 @@ export const ALLOWED = [
     ),
   },
   {
+    id: 'menu-ask-capture-rows', // Layout › Menu: the switches for Ask and quick capture, both off by default
+    reason: NEW_SETTINGS,
+    screens: ['settings-layout'],
+    // Only these two rows. They sit in the Menu card, which is new as a whole, so the rows below it
+    // are already compared by `menu-pages-card`'s left edge and width.
+    drop: added(named('Ask in the menu', 'Ask in the menu Also turns on ⌘K and the Ask page.', 'Quick capture', 'Quick capture Add a task or a note with ⌘N.')),
+  },
+  {
     id: 'menu-bar-card', // Notifications › Menu bar
     reason: NEW_SETTINGS,
     screens: ['settings-notifications'],

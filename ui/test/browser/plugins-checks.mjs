@@ -41,7 +41,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
 
   for (const theme of ['dark', 'light']) {
     const tag = `${theme}-1440`;
-    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins', pluginRecords });
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins', pluginRecords, features: true });
     // A plugin frame's own errors reach the console, which `open` collects.
     await page.addInitScript(() => {
       if (window.top !== window) window.addEventListener('error', e => console.error(`plugin frame error: ${e.message}`));

@@ -1,11 +1,11 @@
 {
   "empty": {
-    "inMenu": true,
+    "inMenu": false,
     "running": null,
     "threads": []
   },
   "failedLast": {
-    "inMenu": true,
+    "inMenu": false,
     "running": null,
     "threads": [
       {
@@ -32,7 +32,7 @@
     ]
   },
   "idle": {
-    "inMenu": true,
+    "inMenu": false,
     "running": null,
     "threads": [
       {
@@ -59,7 +59,7 @@
     ]
   },
   "running": {
-    "inMenu": true,
+    "inMenu": false,
     "running": {
       "jobId": "job-9",
       "startedAt": 1795000401,
@@ -91,7 +91,7 @@
     ]
   },
   "stoppedLast": {
-    "inMenu": true,
+    "inMenu": false,
     "running": null,
     "threads": [
       {

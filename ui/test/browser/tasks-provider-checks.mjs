@@ -647,7 +647,7 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
   };
   const sideways = page => page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-capture, .ws-main')].map(el => el.scrollWidth - el.clientWidth)));
   for (const [view, theme] of [['default', 'light'], ['default', 'dark'], ['compact', 'light'], ['compact', 'dark']]) {
-    const { page, context, errors } = await open({ theme, width: 1000, height: 800, now: FIXED_NOW, hash: '#/inbox', enable: ['mail_send'], settings: view === 'compact' ? { view: 'compact' } : null, patch: allTodoist });
+    const { page, context, errors } = await open({ theme, width: 1000, height: 800, now: FIXED_NOW, hash: '#/inbox', enable: ['mail_send'], settings: view === 'compact' ? { view: 'compact' } : null, patch: allTodoist, features: true });
     await check(`tasks-provider P13: ⌘N over the Inbox, ${view} ${theme} 1000: the bar, its line and the read date; nothing moves or scrolls sideways`, async () => {
       await captureRow(page, settled, view);
       const before = await page.locator('#workspace-page').boundingBox();
@@ -733,7 +733,7 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
   }
 
   {
-    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, now: FIXED_NOW, hash: '#/today', settings: { view: 'compact' }, patch: allTodoist });
+    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, now: FIXED_NOW, hash: '#/today', settings: { view: 'compact' }, patch: allTodoist, features: true });
     await check('tasks-provider P13: ⌘N on Today, Note: "Adds a line to Notes on Today"; Enter sends one note_append; the line shows in the Notes widget', async () => {
       await page.waitForSelector('#today-note');
       await page.keyboard.press('ControlOrMeta+n');

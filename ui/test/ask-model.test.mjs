@@ -2,7 +2,9 @@
 // 19, 32 and 34): the About label, Recent, the field's markup and the ⌘K test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aboutOf, actionControl, actionTarget, askField, askRailButton, citeTarget, fieldRunning, isAskKey, isStopKey, recentQuestions, newAskView } from '../workspace/ask-model.js';
+import { aboutOf, actionControl, actionTarget, askField, askInMenu, askRailButton, citeTarget, fieldRunning, isAskKey, isStopKey, recentQuestions, newAskView } from '../workspace/ask-model.js';
+import { captureOn } from '../workspace/capture-model.js';
+import { allowedRoute, firstVisiblePage } from '../workspace/shell.js';
 import { readFileSync } from 'node:fs';
 import { buildSnapshot, withAsk, askStates } from './fixtures/workspace-fixture.mjs';
 
@@ -189,4 +191,27 @@ test('actionControl: "+ Add as task", "Open <label>" and "✦ Draft a reply to <
   assert.equal(actionControl({ kind: 'draft', ref: 't2', recordId: 'task-budget', label: 'Task · Send' }, turn, s), null);
   assert.equal(actionControl({ kind: 'task', text: '  ' }, turn, s), null);
   assert.equal(actionControl({ kind: 'send', ref: 'a1', recordId: 'm-priya' }, turn, s), null);
+});
+
+const gate = (inMenu, settings = {}) => ({ settings: { hiddenPages: [], ...settings }, ask: { inMenu } });
+
+test('Ask is off unless its existing switch is on', () => {
+  assert.equal(askInMenu({}), false);
+  assert.equal(askInMenu(gate(false)), false);
+  assert.equal(askInMenu(gate(true)), true);
+});
+
+test('quick capture is off unless its setting is true', () => {
+  assert.equal(captureOn({}), false);
+  assert.equal(captureOn({ settings: {} }), false);
+  assert.equal(captureOn({ settings: { captureEnabled: 'yes' } }), false);
+  assert.equal(captureOn({ settings: { captureEnabled: true } }), true);
+});
+
+test('with Ask off, #/ask opens the first visible page', () => {
+  assert.equal(allowedRoute('ask', gate(false)), 'today');
+  assert.equal(allowedRoute('ask', gate(false, { hiddenPages: ['today'] })), firstVisiblePage(['today']));
+  assert.notEqual(allowedRoute('ask', gate(false, { hiddenPages: ['today'] })), 'today');
+  assert.equal(allowedRoute('ask', gate(true)), 'ask');
+  assert.equal(allowedRoute('inbox', gate(false)), 'inbox');
 });

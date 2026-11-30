@@ -1739,6 +1739,9 @@ impl Core {
         if let Some(v) = data["askInMenu"].as_bool() {
             s.ask_in_menu = v;
         }
+        if let Some(v) = data["captureEnabled"].as_bool() {
+            s.capture_enabled = v;
+        }
         if let Some(days) = data["syncDays"].as_i64() {
             if ![1, 7, 30, 90].contains(&days) {
                 return Err(WorkspaceError::new(

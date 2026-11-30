@@ -32,6 +32,11 @@ export function firstVisiblePage(hiddenPages = []) {
   return visiblePages(hiddenPages)[0] || 'today';
 }
 
+/** The route to open: `'ask'` becomes the first visible page while Ask is off, others stay. */
+export function allowedRoute(route, snap) {
+  return route === 'ask' && !askInMenu(snap) ? firstVisiblePage(snap?.settings?.hiddenPages) : route;
+}
+
 /** `hiddenPages` with `id` hidden (`visible` false) or shown (`visible` true), in NAV order,
  *  never duplicated. */
 export function toggleHiddenPage(hiddenPages, id, visible) {

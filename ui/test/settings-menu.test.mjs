@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { settings, SETTINGS_TABS, SETTINGS_GROUPS, settingsTabFor } from '../workspace/view-settings.js';
-import { layoutPanel } from '../workspace/settings-layout.js';
+import { layoutPanel, shortcutsFor } from '../workspace/settings-layout.js';
 import { NAV } from '../workspace/shell.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { normalizeDock } from '../workspace/dock-model.js';
@@ -170,28 +170,43 @@ test('Settings → Layout: the Menu card sits above Side menus with one switch p
   assert.match(html, /<span title="Keep one page in the menu\.">[^]*?data-page="inbox"[^>]*disabled/);
 });
 
-test('Settings → Layout: "Ask in the menu" is on by default; turning it off sends settings_update {askInMenu:false}', () => {
-  // The panel only draws the switch; app.js's generic `setting-toggle` action (ai-settings.test.mjs
-  // and settings-menu.test.mjs cover the draw, the browser's layout-checks.mjs the actual mutate
-  // and the field hiding, Task 9's interface) sends `settings_update {[data-key]: checked}`.
-  const on = layoutPanel(s, sample());
-  assert.ok(on.indexOf('>Menu</h2>') < on.indexOf('Ask in the menu'), 'the switch is in the Menu card');
-  assert.match(on, /Ask in the menu/);
-  assert.match(on, /⌘K works either way\./);
-  assert.match(on, /<input[^>]*checked[^>]*data-action="setting-toggle"[^>]*data-key="askInMenu"[^>]*data-setting="askInMenu"/);
-  const off = layoutPanel({ ...s, settings: { ...s.settings, askInMenu: false } }, sample());
+test('Settings → Layout: "Ask in the menu" and "Quick capture" are off by default and on when saved on', () => {
+  const off = layoutPanel(s, sample());
+  assert.ok(off.indexOf('>Menu</h2>') < off.indexOf('Ask in the menu'), 'the Ask switch is in the Menu card');
+  assert.ok(off.indexOf('>Menu</h2>') < off.indexOf('Quick capture'), 'the capture switch is in the Menu card');
+  assert.equal([...off.matchAll(/data-key="askInMenu"/g)].length, 1, 'one Ask switch');
+  assert.match(off, /Also turns on ⌘K and the Ask page\./);
+  assert.doesNotMatch(off, /⌘K works either way/);
+  assert.match(off, /Add a task or a note with ⌘N\./);
   assert.doesNotMatch(off, /<input[^>]*checked[^>]*data-key="askInMenu"/);
+  assert.doesNotMatch(off, /<input[^>]*checked[^>]*data-key="captureEnabled"/);
   assert.match(off, /<input[^>]*data-action="setting-toggle"[^>]*data-key="askInMenu"[^>]*data-setting="askInMenu"/);
+  assert.match(off, /<input[^>]*data-action="setting-toggle"[^>]*data-key="captureEnabled"[^>]*data-setting="captureEnabled"/);
+  const on = layoutPanel({ ...s, settings: { ...s.settings, askInMenu: true, captureEnabled: true } }, sample());
+  assert.match(on, /<input[^>]*checked[^>]*data-action="setting-toggle"[^>]*data-key="askInMenu"[^>]*data-setting="askInMenu"/);
+  assert.match(on, /<input[^>]*checked[^>]*data-action="setting-toggle"[^>]*data-key="captureEnabled"[^>]*data-setting="captureEnabled"/);
 });
 
-test('Settings → Layout: the Keyboard shortcuts list gains the Ask shortcuts and keeps every existing line', () => {
+test('Settings → Layout: the Keyboard list keeps every existing line and follows the switches', () => {
   const html = layoutPanel(s, sample());
   for (const line of ['Collapse or expand the main menu', 'Shrink or expand the Settings menu', 'Undo or redo a change to Today while customizing', 'Move a focused widget or section header', 'Resize it', 'Keep only that group open']) {
     assert.match(html, new RegExp(`<strong>${line}</strong>`), `kept: ${line}`);
   }
-  assert.match(html, /<strong>Ask<\/strong>[^]*?<kbd class="ws-kbd">⌘K<\/kbd>/);
-  assert.match(html, /<strong>Quick capture<\/strong>[^]*?<kbd class="ws-kbd">⌘N<\/kbd>/);
-  assert.match(html, /<strong>Stop an answer<\/strong>[^]*?<kbd class="ws-kbd">⌘\.<\/kbd>/);
+  const keyboard = h => h.slice(h.indexOf('>Keyboard</h2>'));
+  assert.doesNotMatch(keyboard(html), /<strong>(Ask|Quick capture|Stop an answer)<\/strong>/);
+  const both = keyboard(layoutPanel({ ...s, settings: { ...s.settings, askInMenu: true, captureEnabled: true } }, sample()));
+  assert.match(both, /<strong>Ask<\/strong>[^]*?<kbd class="ws-kbd">⌘K<\/kbd>/);
+  assert.match(both, /<strong>Quick capture<\/strong>[^]*?<kbd class="ws-kbd">⌘N<\/kbd>/);
+  assert.match(both, /<strong>Stop an answer<\/strong>[^]*?<kbd class="ws-kbd">⌘\.<\/kbd>/);
+});
+
+test('the shortcut list follows the switches', () => {
+  const texts = settings => shortcutsFor(settings).map(([, text]) => text);
+  for (const t of ['Ask', 'Stop an answer', 'Quick capture']) assert.ok(!texts({}).includes(t), t);
+  assert.ok(texts({ askInMenu: true }).includes('Ask') && texts({ askInMenu: true }).includes('Stop an answer'));
+  assert.ok(!texts({ askInMenu: true }).includes('Quick capture'));
+  assert.ok(texts({ captureEnabled: true }).includes('Quick capture'));
+  assert.ok(!texts({ captureEnabled: true }).includes('Ask'));
 });
 
 test('the Layout tab draws its panel in Settings', () => {

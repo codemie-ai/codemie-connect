@@ -78,6 +78,9 @@ test('a root missing an entry is not an error', () => {
 
 const NOW = Date.UTC(2026, 10, 19, 9);
 const shell = (opts = {}) => renderShell({ snapshot: buildSnapshot(NOW, { photo: false }), route: 'today', resolvedDark: true, ...opts });
+/** The snapshot with Ask on (it is off by default). */
+const withAskOn = s => ({ ...s, ask: { ...s.ask, inMenu: true } });
+const askShell = (opts = {}) => shell({ snapshot: withAskOn(buildSnapshot(NOW, { photo: false })), ...opts });
 /** The main menu's routes in the order drawn. */
 const routes = html => [...html.match(/<nav class="ws-nav ws-main-nav"[^]*?<\/nav>/)[0].matchAll(/data-route="([a-z]+)"/g)].map(m => m[1]);
 /** Group `id`'s markup, from its wrapper to the next group or the end of the menu. */
@@ -197,8 +200,10 @@ test('the collapsed menu draws the rail: dots for counts, tooltips, a folded gro
 
 // ---------------------------------------------------------------- Ask (ask-capture design § 1, § 2)
 
-test('the field is the first item of the menu with "Ask…" and "⌘K"; inMenu false draws no field', () => {
-  const html = shell();
+test('the field is the first item of the menu with "Ask…" and "⌘K"; Ask is off by default and inMenu false draws no field', () => {
+  assert.doesNotMatch(shell(), /ws-ask-field|data-action="ask-rail"/, 'off by default');
+  assert.doesNotMatch(shell({ sidebarCollapsed: true }), /ws-ask-field|data-action="ask-rail"/, 'no rail button by default');
+  const html = askShell();
   const field = html.indexOf('<form class="ws-ask-field" role="search" aria-label="Ask"');
   assert.ok(field > 0, 'no Ask field');
   assert.ok(field > html.indexOf('class="ws-brand"'), 'the field sits below the brand');
@@ -212,14 +217,14 @@ test('the field is the first item of the menu with "Ask…" and "⌘K"; inMenu f
 });
 
 test('the rail shows a ✦ button "Ask (⌘K)" with aria-label "Ask" and aria-keyshortcuts "Meta+K" in the field\'s place', () => {
-  const rail = shell({ sidebarCollapsed: true });
+  const rail = askShell({ sidebarCollapsed: true });
   const button = rail.indexOf('data-action="ask-rail"');
   assert.ok(button > 0 && button < rail.indexOf('ws-nav-home'));
   assert.match(rail, /<button type="button" class="ws-ask-rail" data-action="ask-rail" aria-label="Ask" aria-keyshortcuts="Meta\+K" title="Ask \(⌘K\)"/);
 });
 
 test('the field draws the window’s Ask state: its words and the About chip', () => {
-  const s = buildSnapshot(NOW, { photo: false });
+  const s = withAskOn(buildSnapshot(NOW, { photo: false }));
   const html = renderShell({ snapshot: s, route: 'inbox', resolvedDark: true, askState: { route: 'inbox', selectedMessage: 'm-reply-1', ask: { text: 'due?', open: true, active: -1 } } });
   assert.match(html, /value="due\?"/);
   assert.match(html, /About: Priya Natarajan · mail · /);

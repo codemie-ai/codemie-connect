@@ -114,20 +114,32 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_read_ask_in_menu_true() {
+    fn ask_is_off_unless_it_was_saved_on() {
         let old: Settings = serde_json::from_str(r#"{"syncDays":7,"view":"compact"}"#).unwrap();
-        assert!(old.ask_in_menu);
-        assert!(Settings::default().ask_in_menu);
-        assert_eq!(snapshot(&[], &old)["inMenu"], true);
-        let off: Settings = serde_json::from_str(r#"{"askInMenu":false}"#).unwrap();
-        assert_eq!(snapshot(&[], &off)["inMenu"], false);
-        assert_eq!(serde_json::to_value(&off).unwrap()["askInMenu"], false);
+        assert!(!old.ask_in_menu);
+        assert!(!Settings::default().ask_in_menu);
+        assert_eq!(snapshot(&[], &old)["inMenu"], false);
+        assert_eq!(snapshot(&[], &Settings::default())["inMenu"], false);
+        let on: Settings = serde_json::from_str(r#"{"askInMenu":true}"#).unwrap();
+        assert!(on.ask_in_menu);
+        assert_eq!(snapshot(&[], &on)["inMenu"], true);
+        assert_eq!(serde_json::to_value(&on).unwrap()["askInMenu"], true);
     }
 
     #[tokio::test]
     async fn ask_in_menu_changes_with_settings_update() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
+        assert_eq!(full_snapshot(&core).await["ask"]["inMenu"], false);
+        core.request(crate::workspace::ai::tests::mutation(
+            &core,
+            Operation::SettingsUpdate,
+            json!({ "askInMenu": true }),
+        ))
+        .await
+        .unwrap();
+        assert!(core.repo().unwrap().settings().unwrap().ask_in_menu);
+        assert_eq!(full_snapshot(&core).await["ask"]["inMenu"], true);
         core.request(crate::workspace::ai::tests::mutation(
             &core,
             Operation::SettingsUpdate,
@@ -137,6 +149,27 @@ mod tests {
         .unwrap();
         assert!(!core.repo().unwrap().settings().unwrap().ask_in_menu);
         assert_eq!(full_snapshot(&core).await["ask"]["inMenu"], false);
+    }
+
+    #[tokio::test]
+    async fn capture_is_off_by_default_and_changes_with_settings_update() {
+        let old: Settings = serde_json::from_str(r#"{"syncDays":7}"#).unwrap();
+        assert!(!old.capture_enabled);
+        assert!(!Settings::default().capture_enabled);
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        assert_eq!(full_snapshot(&core).await["settings"]["captureEnabled"], false);
+        for (sent, expected) in [(json!(true), true), (json!("yes"), true), (json!(false), false)] {
+            core.request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({ "captureEnabled": sent }),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(core.repo().unwrap().settings().unwrap().capture_enabled, expected);
+            assert_eq!(full_snapshot(&core).await["settings"]["captureEnabled"], expected);
+        }
     }
 
     #[tokio::test]

@@ -12,6 +12,9 @@ import { viewOf } from './view-mode.js';
  *  dropped the read date, the source (`{kind, id}` or null) and a refusal shown under the box. */
 export const newCaptureView = () => ({ open: false, mode: 'task', choice: 'task', text: '', parsed: null, dueDropped: false, source: null, error: '', busy: false });
 
+/** Whether the ⌘N shortcut works (Settings › Layout's "Quick capture", off unless saved on). */
+export const captureOn = snap => snap?.settings?.captureEnabled === true;
+
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

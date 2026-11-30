@@ -715,7 +715,7 @@ const ASK_STOPS = [
     view: 'compact', theme: 'dark', width: 1440, scroll: '.ws-card:has(kbd.ws-kbd)',
     checks: [
       { name: '"⌘K — Ask", "⌘N — Quick capture", "⌘. — Stop an answer"', selector: '.ws-setting-row:has(kbd.ws-kbd)', text: ['Ask⌘K', 'Quick capture⌘N', 'Stop an answer⌘.'], order: true },
-      { name: '"Ask in the menu", "⌘K works either way."', selector: '.ws-setting-row:has([data-setting="askInMenu"])', text: ['Ask in the menu', '⌘K works either way.'], order: true },
+      { name: '"Ask in the menu", "Also turns on ⌘K and the Ask page."', selector: '.ws-setting-row:has([data-setting="askInMenu"])', text: ['Ask in the menu', 'Also turns on ⌘K and the Ask page.'], order: true },
       { name: 'it is on', selector: '[data-setting="askInMenu"]:checked', any: true, count: 1 },
     ],
     covers: ['a9.shortcuts-switch'],

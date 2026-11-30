@@ -12,16 +12,21 @@ import { MOD, MOD_SHIFT, MOD_THEN_SHIFT } from './platform.js';
 const BUILT_IN = Object.keys(PRESETS);
 const HANDLES = [['hover', 'On hover'], ['always', 'Always'], ['customize', 'In Customize']];
 
-const SHORTCUTS = [
+const SHORTCUTS_BASE = [
   [`${MOD}\\`, 'Collapse or expand the main menu'],
   [`${MOD_THEN_SHIFT}\\`, 'Shrink or expand the Settings menu'],
   [`${MOD}Z · ${MOD_SHIFT}Z`, 'Undo or redo a change to Today while customizing'],
   ['Arrow keys', 'Move a focused widget or section header'],
   ['Shift + arrow keys', 'Resize it'],
   ['⌥-click a Settings group', 'Keep only that group open'],
-  ['⌘K', 'Ask'],
-  ['⌘N', 'Quick capture'],
-  ['⌘.', 'Stop an answer'],
+];
+
+/** The shortcut lines: ⌘K and ⌘. only with Ask on, ⌘N only with quick capture on. */
+export const shortcutsFor = settings => [
+  ...SHORTCUTS_BASE,
+  ...(settings?.askInMenu === true ? [['⌘K', 'Ask']] : []),
+  ...(settings?.captureEnabled === true ? [['⌘N', 'Quick capture']] : []),
+  ...(settings?.askInMenu === true ? [['⌘.', 'Stop an answer']] : []),
 ];
 
 function movingCard({ locked, handles }) {
@@ -62,9 +67,9 @@ function pagesCard({ defs = {}, layouts = {} }) {
   return card({ title: 'Page layouts', iconName: 'layout', body: Object.keys(defs).map(row).join('') });
 }
 
-/** One switch per NAV page, plus "Ask in the menu" (ask-capture design §11); the last visible
+/** One switch per NAV page, plus "Ask in the menu" and "Quick capture"; the last visible
  *  page is disabled so the menu always keeps a page. */
-function menuCard(hiddenPages = [], askInMenu = true) {
+function menuCard(hiddenPages = [], askInMenu = false, captureEnabled = false) {
   const visible = NAV.filter(([id]) => !hiddenPages.includes(id)).length;
   const rows = NAV.map(([id, label]) => {
     const hidden = hiddenPages.includes(id);
@@ -73,12 +78,16 @@ function menuCard(hiddenPages = [], askInMenu = true) {
     return settingRow({ title: label, control: lastVisible ? `<span title="Keep one page in the menu.">${control}</span>` : control });
   });
   const askRow = settingRow({
-    title: 'Ask in the menu', text: '⌘K works either way.',
+    title: 'Ask in the menu', text: 'Also turns on ⌘K and the Ask page.',
     control: toggle({ action: 'setting-toggle', checked: askInMenu, attrs: { 'data-key': 'askInMenu', 'data-setting': 'askInMenu', 'aria-label': 'Ask in the menu' } }),
+  });
+  const captureRow = settingRow({
+    title: 'Quick capture', text: 'Add a task or a note with ⌘N.',
+    control: toggle({ action: 'setting-toggle', checked: captureEnabled, attrs: { 'data-key': 'captureEnabled', 'data-setting': 'captureEnabled', 'aria-label': 'Quick capture' } }),
   });
   return card({
     title: 'Menu', iconName: 'list',
-    body: `${askRow}<p class="ws-muted ws-hint">Hidden pages leave the menu. Links and notifications still open them.</p>${rows.join('')}`,
+    body: `${askRow}${captureRow}<p class="ws-muted ws-hint">Hidden pages leave the menu. Links and notifications still open them.</p>${rows.join('')}`,
   });
 }
 
@@ -91,13 +100,13 @@ function menusCard({ sidebarCollapsed, menuCollapsed }) {
   });
 }
 
-const keyboardCard = () => card({
+const keyboardCard = settings => card({
   title: 'Keyboard', iconName: 'terminal',
-  body: SHORTCUTS.map(([keys, text]) => settingRow({ title: text, control: `<kbd class="ws-kbd">${e(keys)}</kbd>` })).join(''),
+  body: shortcutsFor(settings).map(([keys, text]) => settingRow({ title: text, control: `<kbd class="ws-kbd">${e(keys)}</kbd>` })).join(''),
 });
 
 /** The Layout tab. `prefs`: {locked, handles, sidebarCollapsed, menuCollapsed}; `docks`: {defs,
  *  layouts} by page; `today`: the Today grid ({active, layouts}). */
 export function layoutPanel(s, { prefs, docks, today }) {
-  return `${movingCard(prefs)}${todayCard(today)}${pagesCard(docks)}${menuCard(s.settings.hiddenPages, s.settings.askInMenu !== false)}${menusCard(prefs)}${keyboardCard()}`;
+  return `${movingCard(prefs)}${todayCard(today)}${pagesCard(docks)}${menuCard(s.settings.hiddenPages, s.settings.askInMenu === true, s.settings.captureEnabled === true)}${menusCard(prefs)}${keyboardCard(s.settings)}`;
 }

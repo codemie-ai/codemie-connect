@@ -44,7 +44,7 @@ import { createMeetingsSettingsController, newMeetingsSettingsView } from './mee
 import { createVoiceController, newVoiceView } from './voice-controller.js';
 import { HASH_ROUTES, meetingHash, newMeetingsView, parseHash, previewJobCancel, previewMeetingDoc, previewMeetingSet, previewRun } from './meetings-model.js';
 import { seenToSend, openTarget, sendSeen } from './menu-bar.js';
-import { renderShell, terminalButton, groupFolded, NAV_GROUPS, firstVisiblePage, toggleHiddenPage } from './shell.js';
+import { renderShell, terminalButton, groupFolded, NAV_GROUPS, allowedRoute, firstVisiblePage, toggleHiddenPage } from './shell.js';
 import { createTerminalDock } from './terminal-dock.js';
 import { Terminal } from '../vendor/xterm.mjs';
 import { FitAddon } from '../vendor/addon-fit.mjs';
@@ -62,9 +62,9 @@ import { createRemovalSwitch } from './task-provider-watch.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { viewOf, readViewMirror, writeViewMirror } from './view-mode.js';
 import { clickRow, enterRow, escRow, nextAfter, followOpen, retrySource } from './inbox-open.js';
-import { captureBar, isCaptureKey, newCaptureView } from './capture-model.js';
+import { captureBar, captureOn, isCaptureKey, newCaptureView } from './capture-model.js';
 import { createCaptureController } from './capture-controller.js';
-import { isAskKey, isStopKey, newAskView } from './ask-model.js';
+import { askInMenu, isAskKey, isStopKey, newAskView } from './ask-model.js';
 import { askPage, answeringLine, nextAskStatus } from './view-ask.js';
 import { createAskController } from './ask-controller.js';
 
@@ -891,7 +891,10 @@ async function route(name, tab, pluginPath = null) {
   if (state.route === 'today' && name !== 'today') Object.assign(state, { todayOpen: null, todayOpenKey: null });
   // A box touched on one page is not the one another page draws (⌘↩ waits for a new touch there).
   if (state.route !== name) state.replyTouched = null;
-  state.route = ROUTES.includes(name) ? name : 'today';
+  // With Ask off its page is closed: the first visible page opens instead, and the link's thread goes.
+  const allowed = allowedRoute(name, snap());
+  if (allowed !== name) tab = undefined;
+  state.route = ROUTES.includes(allowed) ? allowed : 'today';
   if (tab && state.route === 'settings') state.settingsTab = settingsTabFor(tab);
   if (state.route === 'ask') state.ask.threadId = askThreadOf(tab);
   // Leaving for another page forgets where ⌘K came from (the Ask page keeps it for its Back,
@@ -2287,14 +2290,14 @@ window.addEventListener('resize', () => { if (state.capture.open) drawCapture();
 // Settings menu's edge, Enter toggles it and ← → resize it.
 document.addEventListener('keydown', ev => {
   if (!ready || modalOpen() || sheetOpen() || ev.isComposing) return;
-  if (isCaptureKey(ev, { modal: modalOpen(), sheet: sheetOpen() })) {
+  if (isCaptureKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && captureOn(snap())) {
     ev.preventDefault();
     openCapture();
     return;
   }
   // ⌘K: the Ask field (or the Ask page's box). The terminal dock keeps its own ⌘K (its keys
   // never reach here; `isAskKey` checks too), as does a plugin frame (another document).
-  if (isAskKey(ev, { modal: modalOpen(), sheet: sheetOpen() })) {
+  if (isAskKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && askInMenu(snap())) {
     ev.preventDefault();
     if (state.capture.open) captureUi?.close({ refocus: false });
     const el = document.activeElement;
@@ -2303,7 +2306,7 @@ document.addEventListener('keydown', ev => {
     return;
   }
   // ⌘.: Stop the running answer, on the Ask page or in the field.
-  if (isStopKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && (state.route === 'ask' || ev.target.closest?.('.ws-ask-field')) && snap().ask?.running) {
+  if (askInMenu(snap()) && isStopKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && (state.route === 'ask' || ev.target.closest?.('.ws-ask-field')) && snap().ask?.running) {
     ev.preventDefault();
     askUi?.stop().catch(fail);
     return;
@@ -4045,6 +4048,11 @@ async function boot() {
   // No route in the hash (an empty one, or home): land on the first page the menu shows, not
   // necessarily Today, now that a page can be hidden.
   if (useFirstVisible) state.route = firstVisiblePage(snap().settings.hiddenPages);
+  else if (state.route === 'ask' && !askInMenu(snap())) {
+    state.route = allowedRoute('ask', snap());
+    state.ask.threadId = null;
+    history.replaceState(null, '', routeHash());
+  }
   await bootWorkspace(store, snap());
   state.appVersion = await invoke('get_app_version').catch(() => '');
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
@@ -4094,10 +4102,25 @@ async function boot() {
     if (!editing()) render().catch(fail);
     flushNotification();
   });
+  let captureWasOn = captureOn(snap());
   store.subscribe(result => {
     applyTheme(result.snapshot.settings.theme);
     applyView(viewOf(result.snapshot.settings));
     if (!ready) return;
+    // Quick capture turned off closes an open bar, keeping its text; Ask's Add as task may open
+    // it while it is off, and a later update leaves it alone.
+    const captureNowOn = captureOn(result.snapshot);
+    if (captureWasOn && !captureNowOn && state.capture.open) {
+      const kept = state.capture.text;
+      captureUi?.close({ refocus: false });
+      state.capture.text = kept;
+    }
+    captureWasOn = captureNowOn;
+    // Ask turned off while its page is open: the first visible page opens, and Back doesn't return.
+    if (state.route === 'ask' && !askInMenu(result.snapshot)) {
+      route(allowedRoute('ask', result.snapshot)).catch(fail);
+      return;
+    }
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.

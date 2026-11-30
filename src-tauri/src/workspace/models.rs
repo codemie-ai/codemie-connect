@@ -273,9 +273,13 @@ pub struct Settings {
     /// Settings › Your voice: the active reply-context provider (reply-voice design §7). Old
     /// settings without `voice` read as Off (this struct's container-level `#[serde(default)]`).
     pub voice: super::voice::VoiceSettings,
-    /// Settings › Layout › "Ask in the menu" (ask-capture design § 6, ruling 26). Old settings
-    /// without `askInMenu` read as shown (`Settings`'s container-level `#[serde(default)]`).
+    /// Settings › Layout › "Ask in the menu": turns the Ask field, ⌘K and the Ask page on
+    /// (default-view parity design § 2). Settings without `askInMenu` read as off
+    /// (`Settings`'s container-level `#[serde(default)]`); a saved `true` stays on.
     pub ask_in_menu: bool,
+    /// Settings › Layout › "Quick capture": turns the ⌘N shortcut on (default-view parity
+    /// design § 3). Off unless saved on.
+    pub capture_enabled: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -304,7 +308,8 @@ impl Default for Settings {
             tasks: Default::default(),
             menu_bar: Default::default(),
             voice: Default::default(),
-            ask_in_menu: true,
+            ask_in_menu: false,
+            capture_enabled: false,
         }
     }
 }

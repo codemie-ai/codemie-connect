@@ -14,7 +14,10 @@ const DEFAULT_TODAY = todayOf({ widgetWidths: {} }, {});
 const GAP = 16;
 const ROW = 72;
 
-export async function layoutChecks({ open, check, assert, shot, settled, calls, OUT }) {
+export async function layoutChecks({ open: openPlain, check, assert, shot, settled, calls, OUT }) {
+  // Ask and quick capture are off by default; these checks start with both on (E13 says otherwise).
+  const open = options => openPlain({ features: true, ...options });
+  const asking = state => ({ ...askStates()[state], inMenu: true });
   const saves = page => calls(page, 'layout_save');
   const lastSave = async page => (await saves(page)).at(-1);
   /** Waits until more than `n` layout saves have been recorded. */
@@ -738,7 +741,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls, 
   }
 
   // ---------------------------------------------------------------- E10: the Ask field (ask-capture § 2, § 11)
-  const withRecent = s => { s.ask = askStates().idle; };
+  const withRecent = s => { s.ask = asking('idle'); };
   for (const theme of ['dark', 'light']) {
     for (const view of ['default', 'compact']) {
       const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/today', patch: withRecent, settings: view === 'compact' ? { view: 'compact' } : null });
@@ -928,7 +931,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls, 
           const startedAt = Math.floor(Date.now() / 1000) - 9;
           window.__lastAsk = { ...running, running: { ...running.running, startedAt } };
           window.__askSet(window.__lastAsk, [{ id: 'job-9', kind: 'ask', key: 'ask:ask-7f2c', state: 'running', dueAt: startedAt, attempts: 1, connectionId: null, policy: {}, payload: { threadId: 'ask-7f2c', turnId: 'turn-2', purpose: 'ask', profile: 'claude', startedAt }, result: null }]);
-        }, { thread: askThread(), running: askStates().running });
+        }, { thread: askThread(), running: asking('running') });
         await page.waitForSelector('.ws-ask-stop[aria-keyshortcuts="Meta+Period"]');
         // M3: one live status outside the page; a redraw keeps the node and its words.
         await page.waitForFunction(() => /^Answering with Claude Code · \d+ s$/.test(document.getElementById('ask-live')?.textContent || ''));
@@ -962,7 +965,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls, 
         const cancels = await calls(page, 'job_cancel');
         assert(cancels.length === 2 && cancels.every(c => c.id === 'job-9'), JSON.stringify(cancels));
         // Back: the Inbox as it was, Priya's row still selected.
-        await page.evaluate(ask => window.__askSet(ask), askStates().idle);
+        await page.evaluate(ask => window.__askSet(ask), asking('idle'));
         await page.click('.ws-ask-back');
         await page.waitForSelector('.ws-inbox-row.ws-selected[data-id="m-reply-1"]');
         assert(new URL(page.url()).hash === '#/inbox', new URL(page.url()).hash);
@@ -1155,34 +1158,38 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls, 
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- E13: Settings › Layout's "Ask in the menu" switch (ask-capture § 2, § 6, § 11, ruling 26)
+  // ---------------------------------------------------------------- E13: Settings › Layout's "Ask in the menu" switch (default-view parity design § 2)
   {
-    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/settings/layout' });
-    await check('layout E13: "Ask in the menu" is on by default; turning it off sends one settings_update {askInMenu:false} and the field goes, leaving ⌘K', async () => {
+    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/settings/layout', features: false });
+    await check('layout E13: "Ask in the menu" is off by default and ⌘K does nothing; turning it on sends one settings_update {askInMenu:true}, shows the field and gives ⌘K its Ask page; turning it off removes both', async () => {
       await page.waitForSelector('.ws-settings-layout');
       const input = page.locator('[data-setting="askInMenu"]');
       const switchEl = page.locator('.ws-switch:has([data-setting="askInMenu"])');
-      assert(await input.isChecked(), 'the switch is not on by default');
-      assert(await page.locator('.ws-ask-field').isVisible(), 'the field is not in the menu to begin with');
-      await shot(page, 'layout-e13-on');
+      assert(!(await input.isChecked()), 'the switch is on by default');
+      assert(await page.locator('.ws-ask-field').count() === 0, 'the field is in the menu to begin with');
+      await page.keyboard.press('ControlOrMeta+KeyK');
+      await page.waitForTimeout(250);
+      assert(new URL(page.url()).hash === '#/settings/layout' && await page.locator('#ask-follow-up, #ask-input').count() === 0, 'with Ask off ⌘K did something');
+      await shot(page, 'layout-e13-off');
       await switchEl.click();
-      await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'settings_update' && d.askInMenu === false));
+      await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'settings_update' && d.askInMenu === true));
       const updates = await calls(page, 'settings_update');
       assert(updates.filter(d => 'askInMenu' in d).length === 1, `one settings_update {askInMenu}: ${JSON.stringify(updates)}`);
-      await page.waitForSelector('.ws-ask-field', { state: 'detached' });
-      assert(!(await page.locator('.ws-ask-rail').count()), 'the rail stays once the field is off');
-      await shot(page, 'layout-e13-off');
-      // ⌘K still opens the Ask page with its box focused (Task 9 ruling 26).
+      await page.waitForSelector('.ws-ask-field');
+      await shot(page, 'layout-e13-on');
+      // ⌘K focuses the field; the Ask page opens.
       await page.keyboard.press('ControlOrMeta+KeyK');
+      await page.waitForFunction(() => document.activeElement?.id === 'ask-input');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.__workspace.route('ask'));
       await page.waitForSelector('#ask-follow-up');
-      await page.waitForFunction(() => document.activeElement?.id === 'ask-follow-up');
       assert(new URL(page.url()).hash === '#/ask', `the hash: ${new URL(page.url()).hash}`);
-      assert((await page.locator('.ws-ask-back').innerText()) === '← Back to Settings', 'Back names the page it came from');
-      await page.click('[data-action="ask-back"]');
+      await page.evaluate(() => window.__workspace.route('settings', 'layout'));
       await page.waitForSelector('.ws-settings-layout');
       await switchEl.click();
       await page.waitForFunction(() => window.__bridgeCalls.filter(([op, d]) => op === 'settings_update' && 'askInMenu' in d).length > 1);
-      await page.waitForSelector('.ws-ask-field');
+      await page.waitForSelector('.ws-ask-field', { state: 'detached' });
+      assert(!(await page.locator('.ws-ask-rail').count()), 'the rail stays once Ask is off');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

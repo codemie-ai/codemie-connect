@@ -5,7 +5,7 @@
     "scope": "b1e713af377889da1f0c7a333ad22d9d179d22a4cc9bdf39c20a462674b5bf8a",
     "snapshot": {
       "ask": {
-        "inMenu": true,
+        "inMenu": false,
         "running": null,
         "threads": []
       },
@@ -371,8 +371,9 @@
           "plugins": {},
           "routes": {}
         },
-        "askInMenu": true,
+        "askInMenu": false,
         "background": false,
+        "captureEnabled": false,
         "clientId": "client-id",
         "criticalRepeat": true,
         "focusUntil": null,
@@ -486,7 +487,7 @@
     "scope": "b1e713af377889da1f0c7a333ad22d9d179d22a4cc9bdf39c20a462674b5bf8a",
     "snapshot": {
       "ask": {
-        "inMenu": true,
+        "inMenu": false,
         "running": null,
         "threads": []
       },
@@ -821,8 +822,9 @@
           "plugins": {},
           "routes": {}
         },
-        "askInMenu": true,
+        "askInMenu": false,
         "background": false,
+        "captureEnabled": false,
         "clientId": "client-id",
         "criticalRepeat": true,
         "focusUntil": null,
@@ -932,7 +934,7 @@
   },
   "delta": {
     "ask": {
-      "inMenu": true,
+      "inMenu": false,
       "running": null,
       "threads": []
     },
@@ -1286,8 +1288,9 @@
         "plugins": {},
         "routes": {}
       },
-      "askInMenu": true,
+      "askInMenu": false,
       "background": false,
+      "captureEnabled": false,
       "clientId": "client-id",
       "criticalRepeat": true,
       "focusUntil": null,

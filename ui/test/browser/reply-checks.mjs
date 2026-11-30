@@ -658,7 +658,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // message as its About, Esc gives focus back to the box with its words, Enter asks once and
   // sends nothing from the composer (its ⌘↩ and Enter never see the field's keys).
   for (const view of ['default', 'compact']) {
-    const { page, context, errors } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? { view: 'compact' } : null });
+    const { page, context, errors } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? { view: 'compact' } : null, features: true });
     await check(`reply R15 (${view}): ⌘K inside the reply box focuses the Ask field and sends no reply`, async () => {
       await openRow(page, settled, view, 'c-reply-1');
       await page.fill('#reply-body', 'See you at 11.');

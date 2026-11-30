@@ -1,13 +1,13 @@
 // Browser checks of Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md
 // § 2, § 5–§ 12, § Copy, § Accessibility), run by workspace-e2e.mjs with its MOCKED native bridge.
-// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q11 below: the Ask page of a done thread across both
+// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q12 below: the Ask page of a done thread across both
 // themes, both views and three widths (history column or "History ▾"), the menu's field with its
 // About chip and Recent, ⌘K on every page and where it does nothing (the terminal dock, a dialog,
 // the setup sheet), a question answered by the `ask` job and a follow-up, every state from
 // ask-states.json (Stop and ⌘., Ask again, Try again, the chooser on `needs_choice`, Microsoft not
 // connected), the actions, history with Delete and Clear history, quick capture with every
 // when-cases.json text, × and the source fields, ⌘↩, Note and Undo, Settings, Default/Compact
-// parity, and nothing sent or kept by rendering. layout-checks.mjs E10–E13, tasks-provider P13
+// parity, nothing sent or kept by rendering, and both features off by default (Q12). layout-checks.mjs E10–E13, tasks-provider P13
 // and plugins-checks.mjs keep their own angles (the field's place and the rail, Back's focus, the
 // By-date fold, the bar's live region and Tab order, the bar over plugin frames).
 // `open({ ask: '<state>' })` takes an ask-states.json state and makes the mock's `ask_start` and
@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { noClip, FIXED_NOW } from './compact-checks.mjs';
 import { askStates, askThread } from '../fixtures/workspace-fixture.mjs';
 import { dueLabel } from '../../workspace/capture-model.js';
-import { NAV } from '../../workspace/shell.js';
+import { NAV, firstVisiblePage } from '../../workspace/shell.js';
 
 const WHEN_CASES = JSON.parse(readFileSync(new URL('../fixtures/contract/when-cases.json', import.meta.url), 'utf8'));
 const PRIVACY = 'Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, meeting notes, and facts from Knowledge when your voice is on. Only what fits each question goes to the AI profile Ask uses (Settings › AI). Ask never sends or changes anything; you choose each action.';
@@ -42,6 +42,13 @@ const noOverflow = async (page, assert, what) => {
 };
 const count = async (page, op) => (await page.evaluate(o => window.__bridgeCalls.filter(([x]) => x === o).length, op));
 const waitCount = (page, op, n) => page.waitForFunction(([o, n]) => window.__bridgeCalls.filter(([x]) => x === o).length === n, [op, n]);
+
+/** Whether the window prevents a ⌘ key (`init`: code and key), sent as a cancelable keydown on the page. */
+const keyPrevented = (page, init) => page.evaluate(init => {
+  const ev = new KeyboardEvent('keydown', { ...init, metaKey: true, bubbles: true, cancelable: true });
+  (document.activeElement || document.body).dispatchEvent(ev);
+  return ev.defaultPrevented;
+}, init);
 
 /** ask-thread.json's done turn with its cites, About and actions on seeded records, and a done
  *  follow-up: the two turns of ask-states.json's `idle` thread "ask-7f2c". */
@@ -92,7 +99,13 @@ const RUNNING_JOB = { id: 'job-9', kind: 'ask', key: 'ask:ask-7f2c', state: 'run
 /** Priya's seeded mail from "Priya N." (spec § 2's chip). */
 const priyaN = s => { s.records.find(r => r.id === 'm-reply-1').data.from = 'Priya N.'; };
 
-export async function askChecks({ open, check, assert, shot, settled, calls, OUT: _OUT }) {
+export async function askChecks({ open: openPlain, check, assert, shot, settled, calls, OUT: _OUT }) {
+  // Ask and quick capture are off by default: these checks start with both on, and the ones about
+  // them being off say `features: false`.
+  const open = options => openPlain({ features: true, ...options });
+  /** ask-states.json's `state` with Ask on (the fixture's own `inMenu` is the default, off). */
+  const asking = state => ({ ...askStates()[state], inMenu: true });
+
   // ---------------------------------------------------------------- Q1: the page, both themes, both views, three widths
 
   for (const theme of ['dark', 'light']) {
@@ -246,16 +259,18 @@ export async function askChecks({ open, check, assert, shot, settled, calls, OUT
     });
     await context.close().catch(() => {});
   }
-  // With "Ask in the menu" off, ⌘K opens the Ask page.
+  // With "Ask in the menu" off, ⌘K does nothing.
   {
-    const off = s => { s.settings.askInMenu = false; s.ask.inMenu = false; };
-    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, hash: '#/calendar', ask: 'idle', patch: off });
-    await check('ask Q3: with the field off the menu, ⌘K opens #/ask with its box focused', async () => {
+    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, hash: '#/calendar', ask: 'idle', features: false });
+    await check('ask Q3: with Ask off, ⌘K does nothing: no field, no Ask page, focus and hash stay, the key is not prevented', async () => {
       assert(await page.locator('.ws-ask-field').count() === 0, 'the field is drawn');
+      const before = { hash: hashOf(page), focus: await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)) };
       await page.keyboard.press('Meta+KeyK');
-      await page.waitForFunction(() => document.activeElement?.id === 'ask-follow-up');
-      assert(hashOf(page) === '#/ask', hashOf(page));
-      assert(squash(await text(page, '.ws-ask-back')) === '← Back to Calendar', 'Back names Calendar');
+      await page.waitForTimeout(250);
+      assert(hashOf(page) === before.hash && before.hash === '#/calendar', hashOf(page));
+      assert(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)) === before.focus, 'focus moved');
+      assert(await page.evaluate(() => !document.getElementById('ask-input') && !document.getElementById('ask-follow-up')), 'a box appeared');
+      assert(await keyPrevented(page, { code: 'KeyK', key: 'k' }) === false, '⌘K was prevented');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
@@ -323,7 +338,7 @@ export async function askChecks({ open, check, assert, shot, settled, calls, OUT
         await page.evaluate(({ thread, ask, job }) => {
           window.__askThreads[thread.id] = thread;
           window.__askSet(ask, [job]);
-        }, { thread: running, ask: askStates().running, job: RUNNING_JOB });
+        }, { thread: running, ask: asking('running'), job: RUNNING_JOB });
         await page.waitForSelector('.ws-ask-stop');
         await page.keyboard.press('Meta+Period');
         await waitCount(page, 'job_cancel', 2);
@@ -346,7 +361,7 @@ export async function askChecks({ open, check, assert, shot, settled, calls, OUT
         await page.waitForSelector('[data-ask-turn="turn-3"] [data-ask-run]');
         // No profile chosen: the existing first-use chooser, then the same question again.
         await showThread(page, threadEndingWith({ state: 'stopped' }));
-        await page.evaluate(s => window.__askSet(s), askStates().stoppedLast);
+        await page.evaluate(s => window.__askSet(s), asking('stoppedLast'));
         await page.waitForSelector('[data-ask-turn="turn-2"] [data-action="ask-again"]');
         await page.evaluate(() => { window.__askRefuse = { op: 'ask_start', code: 'needs_choice', message: 'Choose which AI writes for you.' }; });
         await page.click('[data-ask-turn="turn-2"] [data-action="ask-again"]');
@@ -660,6 +675,7 @@ export async function askChecks({ open, check, assert, shot, settled, calls, OUT
       await page.waitForSelector('[data-setting="askInMenu"]');
       const rows = await page.evaluate(() => [...document.querySelectorAll('.ws-setting-row')].filter(r => r.querySelector('kbd.ws-kbd')).map(r => `${r.querySelector('kbd').textContent} — ${r.querySelector('strong').textContent}`));
       for (const line of ['⌘K — Ask', '⌘N — Quick capture', '⌘. — Stop an answer']) assert(rows.includes(line), `no "${line}" in ${rows.join(' | ')}`);
+      assert(await page.locator('[data-setting="askInMenu"]').isChecked() && await page.locator('[data-setting="captureEnabled"]').isChecked(), 'the switches are not on');
       await page.click('.ws-switch:has([data-setting="askInMenu"])');
       await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'settings_update' && 'askInMenu' in d));
       const updates = (await calls(page, 'settings_update')).filter(d => 'askInMenu' in d);
@@ -737,6 +753,82 @@ export async function askChecks({ open, check, assert, shot, settled, calls, OUT
       assert(written.length === 0, `rendering sent: ${written.join(',')}`);
       const stored = await page.evaluate(() => Object.keys(localStorage).map(k => `${k}=${localStorage.getItem(k)}`).join('\n'));
       for (const words of [SENTINEL, 'What did I promise Priya', 'When is the QBR', 'Atlas budget', 'And Jordan Lee?', 'Say the deck comes Thursday']) assert(!stored.includes(words), `localStorage holds "${words}"`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  // ---------------------------------------------------------------- Q12: off by default, and the switches
+
+  const setSetting = (page, data) => page.evaluate(d => window.__workspace.store.mutate('settings_update', d), data);
+
+  for (const view of ['default', 'compact']) {
+    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, hash: '#/ask/ask-7f2c', ask: 'running', features: false, settings: viewSettings(view) });
+    await check(`ask Q12 (${view}): by default there is no field or rail button, ⌘K ⌘. and ⌘N are not prevented, and #/ask/x opens Today`, async () => {
+      await page.waitForSelector('.ws-page-today');
+      assert(hashOf(page) === '#/today', `the hash: ${hashOf(page)}`);
+      assert(await page.locator('.ws-ask-field, .ws-ask-rail').count() === 0, 'a field or rail button is drawn');
+      for (const [what, init] of [['⌘K', { code: 'KeyK', key: 'k' }], ['⌘.', { code: 'Period', key: '.' }], ['⌘N', { code: 'KeyN', key: 'n' }]]) {
+        assert(await keyPrevented(page, init) === false, `${what} was prevented`);
+      }
+      await page.goto(page.url().replace(/#.*$/, '#/ask/x'));
+      await page.reload();
+      await page.waitForSelector('.ws-page-today');
+      assert(hashOf(page) === '#/today', `#/ask/x: ${hashOf(page)}`);
+      assert(await page.locator('.ws-capture').count() === 0 && await count(page, 'ask_start') === 0, 'something opened or asked');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/inbox', ask: 'idle', settings: { hiddenPages: ['today'] } });
+    await check('ask Q12: Ask turned off on its page with Today hidden opens the first visible page; turned on again, the threads are back with the answer that finished while it was off', async () => {
+      await page.keyboard.press('Meta+KeyK');
+      await page.keyboard.type('What did I promise Priya?');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /^#\/ask\/ask-/.test(location.hash));
+      const threadId = decodeURIComponent(hashOf(page).slice('#/ask/'.length));
+      await page.waitForSelector('[data-ask-run]');
+      await setSetting(page, { askInMenu: false });
+      const first = firstVisiblePage(['today']);
+      await page.waitForFunction(h => location.hash === h, `#/${first}`);
+      assert(first !== 'today' && await page.locator(`.ws-page-${first}`).count() === 1, `page ${first}`);
+      assert(await page.locator('.ws-ask-field, .ws-ask-rail').count() === 0, 'the field stays');
+      await finishJob(page, threadId, jobAnswer());
+      await setSetting(page, { askInMenu: true });
+      await page.waitForSelector('.ws-ask-field');
+      await page.keyboard.press('Meta+KeyK');
+      await page.waitForSelector('.ws-ask-recent [role=option]');
+      const recent = squash(await text(page, '.ws-ask-recent'));
+      assert(recent.includes('What did I promise Priya?'), `Recent: ${recent}`);
+      await page.keyboard.press('Escape');
+      await page.evaluate(id => window.__workspace.route('ask', id), threadId);
+      await page.waitForSelector('[data-ask-turn="turn-1"] .ws-ask-answer');
+      assert(squash(await text(page, '[data-ask-turn="turn-1"]')).includes(jobAnswer().answer.slice(0, 20)), 'the finished answer is not shown');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, now: FIXED_NOW, ask: 'idle', features: true, settings: { captureEnabled: false } });
+    await check('ask Q12: with quick capture off ⌘N is not prevented, turning it on makes ⌘N open the bar, and Ask\'s Add as task opens it while it is off', async () => {
+      assert(await keyPrevented(page, { code: 'KeyN', key: 'n' }) === false, '⌘N was prevented');
+      await page.keyboard.press('Meta+KeyN');
+      await page.waitForTimeout(250);
+      assert(await page.locator('.ws-capture').count() === 0, 'the bar opened');
+      await showThread(page, doneThread());
+      await page.click('[data-ask-turn="turn-1"] [data-action="ask-task"]');
+      await page.waitForSelector('.ws-capture');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-capture', { state: 'detached' });
+      await setSetting(page, { captureEnabled: true });
+      await page.keyboard.press('Meta+KeyN');
+      await page.waitForSelector('.ws-capture');
+      await page.keyboard.type('send the deck');
+      await setSetting(page, { captureEnabled: false });
+      await page.waitForSelector('.ws-capture', { state: 'detached' });
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

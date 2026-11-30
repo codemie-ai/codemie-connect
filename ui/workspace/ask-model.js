@@ -102,8 +102,9 @@ export function recentQuestions(snap) {
 /** Whether an Ask answer is running now (one at a time, app-wide). */
 export const fieldRunning = snap => !!snap?.ask?.running;
 
-/** Whether the menu draws Ask (Settings › Layout's "Ask in the menu", on by default). */
-export const askInMenu = snap => snap?.ask?.inMenu !== false;
+/** Whether Ask is on: the field, rail button, ⌘K, ⌘. and the page (Settings › Layout's "Ask in the
+ *  menu", off unless saved on). The one check for all of them. */
+export const askInMenu = snap => snap?.ask?.inMenu === true;
 
 /** Recent is shown: the field open and empty, with questions to show. */
 export const recentShown = (state, snap) => !!state?.ask?.open && !state.ask.text && recentQuestions(snap).length > 0;

@@ -1818,7 +1818,7 @@ function aiForRoutes(ai, { aiDefault, aiSettings, aiProfilePatch } = {}) {
   return out;
 }
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, ask = null, timezoneId } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, ask = null, features = false, timezoneId } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1, timezoneId });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1844,6 +1844,8 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (pluginRecords) connected.records.push(...pluginRecords(now));
   if (workspace) Object.assign(connected.workspaces.find(w => w.id === connected.settings.activeWorkspace), workspace);
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
+  // `features: true` turns Ask and quick capture on (both are off by default): the three places that say so.
+  if (features) Object.assign(snapshot.settings, { askInMenu: true, captureEnabled: true });
   if (settings) Object.assign(snapshot.settings, settings);
   // voice-checks.mjs: `voice` names a voice-states.json state for `replyVoice` (Off otherwise);
   // `draftVoice: true` gives AI drafts draft-ai-voice.json's `provenance.voice`; `replyPlugin`
@@ -1852,6 +1854,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   // ask-checks.mjs: `ask` names an ask-states.json state for the snapshot's `ask` (`empty`
   // otherwise), and makes the mock's `ask_start` and Stop write the turn as native does.
   if (ask) withAsk(snapshot, ask);
+  if (features) snapshot.ask = { ...snapshot.ask, inMenu: true };
   // A check's own changes to the snapshot (e.g. a task provider and its tasks), before the page loads.
   if (patch) patch(snapshot, now);
   const { testOk, testFail, draft, draftChat, jobFailed, summary, draftVoice: voiceDraft } = contractFixtures();
