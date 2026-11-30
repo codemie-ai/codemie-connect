@@ -46,9 +46,9 @@ const SLOT_TEXT = 300;
 const SLOT_ITEMS = 8;
 /** A `call.minutes` item's text: longer than a chip or menu item, since it keeps its lines. */
 const MINUTES_TEXT = 20000;
-/** The most of a slot's raw HTML `minutesText` reads before stripping tags: unclosed `<` make the
- *  strip regexes costly (as in `textOf`), so very long input is capped first, well above any
- *  legitimate render(). */
+/** The most of a `call.minutes` item's raw HTML that is read, for its `minutes` (`minutesText`) and
+ *  its `lines` (`textOf`) alike: unclosed `<` make both functions' strip regexes costly, so very
+ *  long input is capped first, well above any legitimate render(). */
 const MINUTES_INPUT_MAX = 200000;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·', mdash: '—', ndash: '–', hellip: '…', rarr: '→' };
@@ -726,7 +726,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           // with it.
           const text = sliceSafe(renameHost(minutesText(html), s.rename), MINUTES_TEXT);
           if (text && out.minutes.length < SLOT_ITEMS) out.minutes.push(text);
-          const line = cutLine(renameHost(textOf(html), s.rename));
+          const line = cutLine(renameHost(textOf(html.slice(0, MINUTES_INPUT_MAX)), s.rename));
           if (line && out.lines.length < SLOT_ITEMS) out.lines.push(line);
         }
       } finally {

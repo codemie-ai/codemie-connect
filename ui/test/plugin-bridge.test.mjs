@@ -922,6 +922,24 @@ test('a rename that lengthens a minutes line is cut again, so the schema never d
   assert.match(sent.minutes[0], /Connect's dashboard$/, 'minutes keep it whole');
 });
 
+test('a minutes line reads the same first 200,000 characters of an item as its minutes do', async () => {
+  const LIMIT = 200000; // MINUTES_INPUT_MAX in shim.js
+  // One long tag, which draws nothing, so that `text` ends right at the limit.
+  const upTo = text => `<i title="${'a'.repeat(LIMIT - text.length - 12)}">${text}`;
+  const atLimit = upTo('<b>Just before</b>');
+  assert.equal(atLimit.length, LIMIT);
+  // Exactly at the limit: all of it, as textOf reads the whole item.
+  const whole = await minutesSent([atLimit]);
+  assert.deepEqual(whole.lines, [textOf(atLimit)]);
+  assert.deepEqual([whole.lines, whole.minutes], [['Just before'], ['Just before']]);
+  // Past it: what comes before the limit stays, what comes after goes, in both.
+  const past = await minutesSent([`${atLimit} and after`]);
+  assert.deepEqual([past.lines, past.minutes], [['Just before'], ['Just before']]);
+  // Text that only starts after the limit draws nothing, and the next item is read as usual.
+  const none = await minutesSent([`${upTo('')}After`, '<p>Next</p>']);
+  assert.deepEqual([none.lines, none.minutes], [['Next'], ['Next']]);
+});
+
 test('slots are sent when only the minutes or only their lines change, with one render per item each time', async () => {
   let html = '<p>A B</p>';
   let drawn = 0;
