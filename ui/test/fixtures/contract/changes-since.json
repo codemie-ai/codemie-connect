@@ -64,12 +64,10 @@
       },
       "menuBar": {
         "amber": false,
-        "count": 1,
-        "counted": [
-          "replies"
-        ],
+        "count": 0,
+        "counted": [],
         "fixes": [],
-        "label": "1",
+        "label": "",
         "newMeetings": [],
         "sources": {
           "automations": 0,
@@ -77,7 +75,7 @@
           "replies": 1,
           "tasks": 0
         },
-        "tooltip": "CodeMie Connect · 1 message needs a reply"
+        "tooltip": "CodeMie Connect"
       },
       "noteTemplates": [
         {
@@ -407,7 +405,7 @@
         "menuBar": {
           "automations": false,
           "meetings": false,
-          "replies": true,
+          "replies": false,
           "tasks": false
         },
         "notificationPermission": "not_requested",
@@ -530,9 +528,7 @@
       "menuBar": {
         "amber": false,
         "count": 0,
-        "counted": [
-          "replies"
-        ],
+        "counted": [],
         "fixes": [],
         "label": "",
         "newMeetings": [],
@@ -858,7 +854,7 @@
         "menuBar": {
           "automations": false,
           "meetings": false,
-          "replies": true,
+          "replies": false,
           "tasks": false
         },
         "notificationPermission": "not_requested",
@@ -996,12 +992,10 @@
     },
     "menuBar": {
       "amber": false,
-      "count": 1,
-      "counted": [
-        "replies"
-      ],
+      "count": 0,
+      "counted": [],
       "fixes": [],
-      "label": "1",
+      "label": "",
       "newMeetings": [],
       "sources": {
         "automations": 0,
@@ -1009,7 +1003,7 @@
         "replies": 1,
         "tasks": 0
       },
-      "tooltip": "CodeMie Connect · 1 message needs a reply"
+      "tooltip": "CodeMie Connect"
     },
     "noteTemplates": [
       {
@@ -1324,7 +1318,7 @@
       "menuBar": {
         "automations": false,
         "meetings": false,
-        "replies": true,
+        "replies": false,
         "tasks": false
       },
       "notificationPermission": "not_requested",

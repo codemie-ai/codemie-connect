@@ -26,24 +26,15 @@ fn invalid(message: &str) -> WorkspaceError {
 }
 
 /// Settings › Notifications › "Menu bar" (design §1): which of the four sources are added up.
-/// `#[serde(default)]` so settings written before this step read as the default.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// `#[serde(default)]` so settings written before this step, and a `menuBar` object without some
+/// of the keys, read those as off. Nothing is counted until the user chooses (design § 4).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MenuBarSettings {
     pub replies: bool,
     pub tasks: bool,
     pub meetings: bool,
     pub automations: bool,
-}
-impl Default for MenuBarSettings {
-    fn default() -> Self {
-        Self {
-            replies: true,
-            tasks: false,
-            meetings: false,
-            automations: false,
-        }
-    }
 }
 impl MenuBarSettings {
     /// Applies `settings_update {menuBar: {...}}`: only the fields given change, each one a
@@ -346,6 +337,9 @@ fn source_rows(m: &MenuBar) -> Vec<(String, String)> {
 fn tooltip(m: &MenuBar) -> String {
     let parts: Vec<String> = source_rows(m).into_iter().map(|(_, text)| text).collect();
     let mut text = "CodeMie Connect".to_string();
+    if m.counted.is_empty() {
+        return text;
+    }
     if !parts.is_empty() {
         text.push_str(" · ");
         text.push_str(&parts.join(", "));
@@ -362,6 +356,10 @@ fn tooltip(m: &MenuBar) -> String {
 pub fn rows(m: &MenuBar) -> Vec<(String, String)> {
     /// At most this many fix rows, then "and <n> more".
     const FIX_ROWS: usize = 3;
+    // Nothing chosen: the original menu, Open and Quit only.
+    if m.counted.is_empty() {
+        return Vec::new();
+    }
     let mut rows = source_rows(m);
     rows.extend(
         m.fixes
@@ -506,10 +504,13 @@ pub fn compute(
         .collect();
     let count = counted.iter().map(|name| count_of(&sources, name)).sum();
     let fixes = fixes(s, task_provider);
+    // With nothing chosen the icon is the plain one (design § 4): amber is for the user who asked
+    // for the count. The fixes are still found, so Settings can list them.
+    let amber = !counted.is_empty() && !fixes.is_empty();
     let mut m = MenuBar {
         count,
         label: label(count),
-        amber: !fixes.is_empty(),
+        amber,
         sources,
         counted,
         fixes,
@@ -1055,29 +1056,56 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_to_replies_only() {
+    fn no_source_is_counted_by_default() {
+        let none = MenuBarSettings {
+            replies: false,
+            tasks: false,
+            meetings: false,
+            automations: false,
+        };
         let s = Settings::default();
-        assert_eq!(
-            s.menu_bar,
-            MenuBarSettings {
-                replies: true,
-                tasks: false,
-                meetings: false,
-                automations: false,
-            }
-        );
+        assert_eq!(s.menu_bar, none);
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(
             v["menuBar"],
-            json!({"replies": true, "tasks": false, "meetings": false, "automations": false})
+            json!({"replies": false, "tasks": false, "meetings": false, "automations": false})
         );
 
+        // Settings saved before the menu bar existed, and with no `menuBar` at all.
         let old: Settings = serde_json::from_str(r#"{"syncDays":7}"#).unwrap();
-        assert_eq!(old.menu_bar, MenuBarSettings::default());
+        assert_eq!(old.menu_bar, none);
+
+        // A saved `replies: true` stays on: no migration.
+        let saved: Settings =
+            serde_json::from_str(r#"{"menuBar":{"replies":true,"tasks":false}}"#).unwrap();
+        assert_eq!(
+            saved.menu_bar,
+            MenuBarSettings {
+                replies: true,
+                ..none.clone()
+            }
+        );
+        // The whole object this branch saved before this change keeps its on switch.
+        let whole: Settings = serde_json::from_str(
+            r#"{"menuBar":{"replies":true,"tasks":false,"meetings":false,"automations":false}}"#,
+        )
+        .unwrap();
+        assert!(whole.menu_bar.replies);
+        // A partly saved object has no say about `replies`, which reads as off (design § 1).
+        let partly: Settings = serde_json::from_str(r#"{"menuBar":{"tasks":true}}"#).unwrap();
+        assert_eq!(
+            partly.menu_bar,
+            MenuBarSettings {
+                tasks: true,
+                ..none.clone()
+            }
+        );
+        let empty: Settings = serde_json::from_str(r#"{"menuBar":{}}"#).unwrap();
+        assert_eq!(empty.menu_bar, none);
 
         let mut m = MenuBarSettings::default();
         m.apply(&json!({"tasks": true})).unwrap();
-        assert!(m.replies);
+        assert!(!m.replies);
         assert!(m.tasks);
 
         let err = m.apply(&json!({"tasks": "yes"})).unwrap_err();
@@ -1466,6 +1494,80 @@ mod tests {
         assert!(m.counted.is_empty());
     }
 
+    fn todoist_needs_token() -> Value {
+        json!({"active": "plugin:todoist", "name": "Todoist", "state": "needs_token", "parked": 0})
+    }
+
+    fn plain_view() -> TrayView {
+        TrayView {
+            title: None,
+            amber: false,
+            tooltip: "CodeMie Connect".into(),
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn with_no_source_the_tray_is_plain_even_when_something_needs_fixing() {
+        let now = 1_000_000;
+        let me = MeAlias::default();
+        let seen = Seen {
+            since: 0,
+            automations: 0,
+            meetings: BTreeMap::new(),
+        };
+        let snap = snapshot(Settings::default(), inbox_cases());
+        let m = compute(&snap, &todoist_needs_token(), &me, &seen, now);
+        // What the window's Settings page still reads: every count and every fix.
+        assert_eq!(m.sources.replies, 3);
+        assert_eq!(ids_of(&m.fixes), ["tasks-token"]);
+        assert!(m.counted.is_empty());
+        assert_eq!((m.count, m.label.as_str()), (0, ""));
+        // The icon stays plain: no amber, no rows, the original tooltip.
+        assert!(!m.amber);
+        assert_eq!(m.tooltip, "CodeMie Connect");
+        assert!(rows(&m).is_empty());
+        assert_eq!(tray_view(&m), plain_view());
+    }
+
+    #[test]
+    fn with_any_source_chosen_a_fix_still_turns_the_icon_amber_even_at_zero() {
+        let now = 1_000_000;
+        let me = MeAlias::default();
+        let seen = Seen {
+            since: 0,
+            automations: 0,
+            meetings: BTreeMap::new(),
+        };
+        for name in SOURCE_NAMES {
+            let mut settings = Settings::default();
+            settings
+                .menu_bar
+                .apply(&Value::Object(
+                    std::iter::once((name.to_string(), Value::Bool(true))).collect(),
+                ))
+                .unwrap();
+            // No records, so the chosen source counts 0.
+            let m = compute(
+                &snapshot(settings, Vec::new()),
+                &todoist_needs_token(),
+                &me,
+                &seen,
+                now,
+            );
+            assert_eq!(m.count, 0, "{name}");
+            assert!(m.amber, "{name}");
+            let view = tray_view(&m);
+            assert_eq!(view.title, None, "{name}");
+            assert!(view.amber, "{name}");
+            assert!(view
+                .tooltip
+                .ends_with("Needs fixing: Todoist needs your API token."));
+            assert_eq!(view.rows.len(), 1, "{name}");
+            assert_eq!(view.rows[0].id, "mb:tasks-token", "{name}");
+        }
+    }
+
     fn automation(id: &str, name: &str, enabled: bool) -> Record {
         Record {
             id: id.into(),
@@ -1634,8 +1736,10 @@ mod tests {
         );
         assert!(fixes_of(None, vec![offline], Value::Null).is_empty());
 
-        // Amber is exactly "something needs fixing".
-        let mut s = snapshot(Settings::default(), vec![]);
+        // Amber is exactly "something needs fixing", while a source is chosen.
+        let mut chosen = Settings::default();
+        chosen.menu_bar.replies = true;
+        let mut s = snapshot(chosen.clone(), vec![]);
         s.connection = Some(account("needs_login"));
         let m = compute(&s, &Value::Null, &MeAlias::default(), &Seen::default(), 0);
         assert!(m.amber);
@@ -1828,6 +1932,15 @@ mod tests {
             )
             .unwrap();
         }
+        // These tests were written when replies were counted by default: they choose it here.
+        choose(&core, [true, false, false, false]);
+        core
+    }
+
+    /// `fixture_core` as the user finds it now: nothing chosen.
+    fn plain_core(dir: &std::path::Path) -> std::sync::Arc<crate::workspace::Core> {
+        let core = fixture_core(dir);
+        choose(&core, [false; 4]);
         core
     }
 
@@ -2305,6 +2418,158 @@ mod tests {
         assert_eq!(applied.len(), 2, "{applied:?}");
         assert_eq!(applied.last().cloned(), core.menu_bar.last());
         assert_eq!(applied[1].title.as_deref(), Some("1"));
+    }
+
+    /// The tray's own views, in order, with a fix listed (Todoist wants its token) and waiting
+    /// replies: plain with nothing chosen, then the number, amber and rows once replies is
+    /// chosen through `settings_update`, then plain again.
+    #[tokio::test]
+    async fn changing_menu_bar_replies_updates_the_tray_both_ways() {
+        use crate::workspace::ai::tests::mutation;
+        let dir = tempfile::tempdir().unwrap();
+        let core = plain_core(dir.path());
+        fill(&core);
+        core.menu_bar.set_clock(fixture_now);
+        let set = |on: bool| {
+            mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({"menuBar": {"replies": on}}),
+            )
+        };
+
+        let first = core.refresh_menu_bar_now().unwrap();
+        assert_eq!(first, plain_view());
+
+        core.request(set(true)).await.unwrap();
+        let on = core.refresh_menu_bar_now().unwrap();
+        assert_eq!(on.title.as_deref(), Some("2"));
+        assert_eq!(on.rows.len(), 1);
+        assert_eq!(on.rows[0].text, "2 messages need a reply");
+
+        core.request(set(false)).await.unwrap();
+        let off = core.refresh_menu_bar_now().unwrap();
+        assert_eq!(off, plain_view());
+        assert_eq!(core.menu_bar.fake().applied(), vec![first, on, off]);
+    }
+
+    /// Every path that sets the tray (the first count, a refresh after a change, the status
+    /// smoke's forced recount) goes through `refresh_menu_bar_now`, so the rule holds for each:
+    /// with nothing chosen the tray stays plain while a fix, a sign-in problem or a failed
+    /// automation waits.
+    #[tokio::test]
+    async fn nothing_chosen_keeps_the_tray_plain_through_every_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = plain_core(dir.path());
+        fill(&core);
+        core.menu_bar.set_clock(fixture_now);
+        core.start_menu_bar();
+        assert_eq!(applied_within(&core, 1, 2_000).await, vec![plain_view()]);
+        {
+            let mut r = core.repo().unwrap();
+            // A failed automation run is a fix too.
+            let mut run = run_of(
+                "run-failed",
+                "auto-brief",
+                "failed",
+                FIXTURE_NOW - 30,
+                "boom",
+            );
+            run.updated_at = FIXTURE_NOW - 30;
+            r.put_record(&run).unwrap();
+            // The sign-in is gone.
+            let mut c = r.connection(FIXTURE_ACCT).unwrap();
+            c.status = "needs_signin".into();
+            r.save_connection(&c).unwrap();
+        }
+        core.emit("workspace:changed");
+        core.emit("plugins:reloaded");
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        let state = core.menu_bar_for_delta();
+        assert!(
+            !state["fixes"].as_array().unwrap().is_empty(),
+            "the fixes are still computed: {state}"
+        );
+        assert_eq!(state["amber"], false, "{state}");
+        assert_eq!(state["tooltip"], "CodeMie Connect");
+        let forced = core.refresh_menu_bar_now().unwrap();
+        assert_eq!(forced, plain_view());
+        // Nothing but plain was ever applied.
+        assert!(core
+            .menu_bar
+            .fake()
+            .applied()
+            .iter()
+            .all(|v| *v == plain_view()));
+        core.stop_background();
+    }
+
+    /// Seen marks are written whatever is chosen, so choosing a source later never counts what
+    /// was already seen.
+    #[tokio::test]
+    async fn seen_marks_made_with_nothing_chosen_still_apply_later() {
+        use crate::workspace::ai::tests::mutation;
+        let dir = tempfile::tempdir().unwrap();
+        let core = plain_core(dir.path());
+        fill(&core);
+        core.menu_bar.set_clock(fixture_now);
+        let choose_all = || {
+            mutation(
+                &core,
+                Operation::SettingsUpdate,
+                json!({"menuBar": {"meetings": true, "automations": true}}),
+            )
+        };
+        let counted = |core: &crate::workspace::Core| {
+            let r = core.repo().unwrap();
+            let mut s = r.snapshot().unwrap();
+            let me = MeAlias::of(s.connection.as_ref().unwrap());
+            read(&r, &mut s, &Value::Null, &me, FIXTURE_NOW).unwrap()
+        };
+
+        // Nothing chosen: still counted for the window, nothing for the tray.
+        let before = counted(&core);
+        assert_eq!(before.sources.meetings, 1);
+        assert_eq!(before.sources.automations, 2);
+        assert_eq!(before.new_meetings, ["m-ready"]);
+        assert_eq!(before.count, 0);
+
+        // The window marks them seen (it still sends marks with nothing chosen).
+        core.request(mutation(
+            &core,
+            Operation::MenuBarSeen,
+            json!({"meetingId": "m-ready"}),
+        ))
+        .await
+        .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::MenuBarSeen,
+            json!({"automations": true}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(core.refresh_menu_bar_now().unwrap(), plain_view());
+
+        core.request(choose_all()).await.unwrap();
+        let after = counted(&core);
+        assert_eq!(after.counted, ["meetings", "automations"]);
+        assert_eq!(after.count, 0, "{after:?}");
+        assert_eq!(core.refresh_menu_bar_now().unwrap(), plain_view());
+
+        // Control: without the marks the same choice counts the unseen items.
+        let dir2 = tempfile::tempdir().unwrap();
+        let other = plain_core(dir2.path());
+        fill(&other);
+        other
+            .request(mutation(
+                &other,
+                Operation::SettingsUpdate,
+                json!({"menuBar": {"meetings": true, "automations": true}}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(counted(&other).count, 3);
     }
 
     fn view(title: &str, amber: bool) -> TrayView {

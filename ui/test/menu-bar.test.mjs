@@ -11,9 +11,10 @@ import { attentionMessages } from '../workspace/selectors.js';
 
 const NOW = Date.UTC(2026, 10, 24, 9);
 const STATES = JSON.parse(readFileSync(new URL('./fixtures/contract/task-provider-states.json', import.meta.url), 'utf8'));
+const STATES_MB = JSON.parse(readFileSync(new URL('./fixtures/contract/menu-bar-states.json', import.meta.url), 'utf8'));
 const REPLY_CASES = JSON.parse(readFileSync(new URL('./fixtures/contract/menu-bar-reply-cases.json', import.meta.url), 'utf8'));
 
-test('the card offers four switches, only replies on by default', () => {
+test('the card offers four switches, all off by default', () => {
   const s = buildSnapshot(NOW, { zone: 'UTC', photo: false });
   const html = menuBarCard(s);
   assert.match(html, /<h2 class="ws-card-title">[^]*?Menu bar<\/h2>/);
@@ -29,10 +30,16 @@ test('the card offers four switches, only replies on by default', () => {
   const withProvider = menuBarCard({ ...s, taskProvider: STATES.ready });
   assert.match(withProvider, /id="ws-mb-hint-tasks">Your open tasks in Todoist\.<\/p>/);
 
-  // Exactly one checked toggle, and it is replies.
+  // No checked toggle: nothing is counted until the user chooses.
   const checked = html.match(/<input [^>]*role="switch"[^>]*\schecked\b[^>]*>/g) || [];
-  assert.equal(checked.length, 1);
-  assert.match(checked[0], /data-source="replies"/);
+  assert.equal(checked.length, 0);
+  assert.equal((html.match(/<input [^>]*role="switch"/g) || []).length, 4);
+
+  // Replies chosen: that one switch is on.
+  const withReplies = menuBarCard({ ...s, settings: { ...s.settings, menuBar: { ...s.settings.menuBar, replies: true } } });
+  const on = withReplies.match(/<input [^>]*role="switch"[^>]*\schecked\b[^>]*>/g) || [];
+  assert.equal(on.length, 1);
+  assert.match(on[0], /data-source="replies"/);
 
   // Each toggle: aria-label its title, aria-describedby its own hint paragraph.
   for (const [key, title] of ROWS) {
@@ -54,12 +61,14 @@ test('the status line says what the number is made of', () => {
   const nothingChosen = { count: 0, counted: [], sources: { replies: 2, tasks: 1, meetings: 1, automations: 2 } };
   assert.equal(
     statusLine(nothingChosen, { replies: false, tasks: false, meetings: false, automations: false }),
-    'Nothing is counted. The icon still turns amber when something needs fixing.',
+    'Nothing is counted. The icon stays plain.',
   );
 
-  // The card draws it with role="status".
-  const html = menuBarCard(buildSnapshot(NOW, { zone: 'UTC' }));
-  assert.match(html, /<p class="ws-muted ws-hint" role="status">Now: 2 — 2 messages need a reply<\/p>/);
+  // The card draws it with role="status": nothing chosen by default, the "Now:" line once replies is.
+  const base = buildSnapshot(NOW, { zone: 'UTC' });
+  assert.match(menuBarCard(base), /<p class="ws-muted ws-hint" role="status">Nothing is counted\. The icon stays plain\.<\/p>/);
+  const withReplies = { ...base, settings: { ...base.settings, menuBar: { ...base.settings.menuBar, replies: true } }, menuBar: STATES_MB.replies };
+  assert.match(menuBarCard(withReplies), /<p class="ws-muted ws-hint" role="status">Now: 2 — 2 messages need a reply<\/p>/);
 });
 
 test('fixes are listed with a Fix button each', () => {
@@ -69,7 +78,15 @@ test('fixes are listed with a Fix button each', () => {
   assert.match(html, /<ul><li class="ws-mb-fix">/);
   assert.match(html, /<li class="ws-mb-fix"><span>Todoist needs your API token\.<\/span>/);
   assert.match(html, /data-action="menu-bar-fix" aria-label="Fix: Todoist needs your API token\." data-fix="tasks-token"/);
-  assert.match(html, /Amber means something needs fixing, such as a sign-in or a plugin token\. It can't be turned off\./);
+  assert.match(html, /Amber means something needs fixing, such as a sign-in or a plugin token\. It shows only while at least one of these is on\./);
+  assert.doesNotMatch(html, /can't be turned off/);
+
+  // Nothing chosen (the default): the fix is still listed, so it can be fixed.
+  const plain = withMenuBar(buildSnapshot(NOW, { zone: 'UTC' }), 'nothingChosen');
+  plain.menuBar = { ...plain.menuBar, amber: false, fixes: s.menuBar.fixes };
+  const plainHtml = menuBarCard(plain);
+  assert.match(plainHtml, /<li class="ws-mb-fix"><span>Todoist needs your API token\.<\/span>/);
+  assert.match(plainHtml, /role="status">Nothing is counted\. The icon stays plain\.<\/p>/);
 
   // Every fix text is escaped (an automation named '<b>x</b>').
   const xss = withMenuBar(buildSnapshot(NOW, { zone: 'UTC' }), 'amberWithCount');
@@ -139,6 +156,13 @@ test('seen waits for focus and no typing', () => {
   for (const situation of situations) {
     for (const block of blocked) assert.deepEqual(seenToSend({ snapshot, hidden, sent: new Set(), ...situation, ...block }), []);
   }
+});
+
+test('seen marks are sent with nothing chosen too, so a later choice never counts what was seen', () => {
+  const menuBar = { counted: [], count: 0, newMeetings: ['m-ready'], sources: { replies: 0, tasks: 0, meetings: 1, automations: 2 } };
+  const base = { snapshot: { revision: 7, records: [], menuBar }, hidden: HIDDEN_NONE, focused: true, editing: false, modal: false, sent: new Set() };
+  assert.deepEqual(seenToSend({ ...base, route: 'meetings', openMeeting: 'm-ready' }), [{ meetingId: 'm-ready' }]);
+  assert.deepEqual(seenToSend({ ...base, route: 'automations', openMeeting: null }), [{ automations: true }]);
 });
 
 test('menu rows open their place', () => {

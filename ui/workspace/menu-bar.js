@@ -35,7 +35,7 @@ const ROW_TEXT = {
  * the counts, even if a source still carries a number from before it was turned off.
  */
 export function statusLine(menuBar, settings) {
-  if (!ROWS.some(([key]) => settings?.[key])) return 'Nothing is counted. The icon still turns amber when something needs fixing.';
+  if (!ROWS.some(([key]) => settings?.[key])) return 'Nothing is counted. The icon stays plain.';
   const counted = menuBar?.counted || [];
   const sources = menuBar?.sources || {};
   const parts = ROWS
@@ -73,7 +73,7 @@ export function menuBarCard(s) {
       ${rows}
       <p class="ws-muted ws-hint" role="status">${e(statusLine(menuBar, settings))}</p>
       ${fixesSection(menuBar.fixes)}`,
-    footer: "Amber means something needs fixing, such as a sign-in or a plugin token. It can't be turned off.",
+    footer: 'Amber means something needs fixing, such as a sign-in or a plugin token. It shows only while at least one of these is on.',
   });
 }
 

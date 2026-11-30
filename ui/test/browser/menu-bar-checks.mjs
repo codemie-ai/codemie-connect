@@ -1,7 +1,8 @@
 // Browser checks of the Menu bar card (Settings › Notifications, design docs/superpowers/specs/
 // 2026-11-24-menu-bar-count-design.md §6, § Copy), its seen marks and its menu-row routing, run by
-// workspace-e2e.mjs with its MOCKED native bridge. M1 the card across both views, both themes and
-// three widths; M2 the Tasks switch's settings_update and a forced refusal putting it back off; M3
+// workspace-e2e.mjs with its MOCKED native bridge. Nothing is counted by default (spec 2026-11-30
+// default-view-parity § 4), so checks that need a count choose `replies` in their own setup. M1 the
+// card across both views, both themes and three widths, with nothing chosen and with replies on; M2 the Tasks switch's settings_update and a forced refusal putting it back off; M3
 // the amber "Needs fixing" row and its Fix button; M4 "Nothing is counted."; M5 menu_bar_seen marks
 // sent on open, never twice at the same revision, never while the page reports no focus; M6
 // `workspace:notification-open` routing; M7 Default/Compact markup parity; M8 nothing written or
@@ -26,26 +27,36 @@ const switchLabel = key => `label.ws-switch:has([data-source="${key}"])`;
 
 export async function menuBarChecks({ open, check, assert, shot, settled, calls, OUT: _OUT }) {
   // ---------------------------------------------------------------- M1: the card, both views, both themes, three widths
+  // Nothing chosen (the default): four switches off, "Nothing is counted…". With replies on: that
+  // one switch and the "Now: …" line.
 
-  for (const theme of ['dark', 'light']) {
-    for (const view of ['default', 'compact']) {
-      for (const width of [1000, 1440, 1680]) {
-        const { page, context, errors } = await open({ theme, width, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: view === 'compact' ? { view: 'compact' } : null });
-        await check(`menu-bar M1: ${theme} ${view} ${width}`, async () => {
-          await page.waitForSelector('[role="status"]');
-          await settled(page);
-          const sources = await page.locator('[data-source]').evaluateAll(els => els.map(el => [el.dataset.source, el.checked]));
-          assert(JSON.stringify(sources) === JSON.stringify([['replies', true], ['tasks', false], ['meetings', false], ['automations', false]]), `the four switches, only replies on: ${JSON.stringify(sources)}`);
-          const status = await page.locator('[role="status"]').innerText();
-          assert(status === 'Now: 2 — 2 messages need a reply', status);
-          await noOverflow(page, assert, `${theme} ${view} ${width}`);
-          const clipped = await noClip(page);
-          assert(clipped.length === 0, clipped.join(' | '));
-          await page.evaluate(() => document.querySelector('[role="status"]')?.scrollIntoView({ block: 'center' }));
-          await shot(page, `menu-bar-card-${theme}-${view}-${width}`);
-          assert(errors.length === 0, errors.join(' | '));
-        });
-        await context.close().catch(() => {});
+  const COUNTED = [
+    ['nothing', null, null, [['replies', false], ['tasks', false], ['meetings', false], ['automations', false]], 'Nothing is counted. The icon stays plain.'],
+    ['replies', { menuBar: { replies: true, tasks: false, meetings: false, automations: false } }, s => withMenuBar(s, 'replies'), [['replies', true], ['tasks', false], ['meetings', false], ['automations', false]], 'Now: 2 — 2 messages need a reply'],
+  ];
+  for (const [what, chosen, patch, expected, line] of COUNTED) {
+    for (const theme of ['dark', 'light']) {
+      for (const view of ['default', 'compact']) {
+        for (const width of [1000, 1440, 1680]) {
+          const { page, context, errors } = await open({ theme, width, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: { ...chosen, ...(view === 'compact' ? { view: 'compact' } : null) }, patch });
+          await check(`menu-bar M1: ${what} ${theme} ${view} ${width}`, async () => {
+            await page.waitForSelector('[role="status"]');
+            await settled(page);
+            const sources = await page.locator('[data-source]').evaluateAll(els => els.map(el => [el.dataset.source, el.checked]));
+            assert(JSON.stringify(sources) === JSON.stringify(expected), `the four switches (${what}): ${JSON.stringify(sources)}`);
+            const status = await page.locator('[role="status"]').innerText();
+            assert(status === line, status);
+            const footer = await page.locator(CARD).innerText();
+            assert(footer.includes('Amber means something needs fixing, such as a sign-in or a plugin token. It shows only while at least one of these is on.'), footer);
+            await noOverflow(page, assert, `${theme} ${view} ${width}`);
+            const clipped = await noClip(page);
+            assert(clipped.length === 0, clipped.join(' | '));
+            await page.evaluate(() => document.querySelector('[role="status"]')?.scrollIntoView({ block: 'center' }));
+            await shot(page, `menu-bar-card-${what === 'nothing' ? '' : 'replies-'}${theme}-${view}-${width}`);
+            assert(errors.length === 0, errors.join(' | '));
+          });
+          await context.close().catch(() => {});
+        }
       }
     }
   }
@@ -53,7 +64,32 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   // ---------------------------------------------------------------- M2: the Tasks switch, its settings_update, and a forced refusal
 
   {
+    // From the default (nothing chosen), turning on "Messages that need a reply" sends one
+    // settings_update and the status line reads the count; a refusal puts the switch back off.
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications' });
+    await check('menu-bar M2: from nothing chosen, turning on "Messages that need a reply" sends settings_update {menuBar:{replies:true}} and the status line reads "Now: 2 — 2 messages need a reply"', async () => {
+      await page.waitForSelector('[role="status"]');
+      await settled(page);
+      assert((await page.locator('[role="status"]').innerText()) === 'Nothing is counted. The icon stays plain.', 'not plain at the start');
+      const before = (await calls(page, 'settings_update')).length;
+      await page.evaluate(() => { window.__nextMenuBarState = 'replies'; });
+      await page.click(switchLabel('replies'));
+      await page.waitForFunction(n => window.__bridgeCalls.filter(([op]) => op === 'settings_update').length > n, before);
+      const sent = (await calls(page, 'settings_update')).slice(before);
+      assert(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify({ menuBar: { replies: true } }), JSON.stringify(sent));
+      await page.waitForFunction(() => document.querySelector('[role="status"]')?.textContent === 'Now: 2 — 2 messages need a reply');
+      assert(await page.locator('[data-source="replies"]').isChecked(), 'the replies switch did not turn on');
+      await page.evaluate(() => { window.__menuBarRefuse = true; });
+      await page.click(switchLabel('replies'));
+      await page.waitForFunction(() => document.querySelector('[data-source="replies"]').checked === true);
+      await page.evaluate(() => { window.__menuBarRefuse = false; });
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: { menuBar: { replies: true, tasks: false, meetings: false, automations: false } }, patch: s => withMenuBar(s, 'replies') });
     await check('menu-bar M2: turning on "Tasks due today or late" sends one settings_update, the status line reads the several state, and a forced refusal puts the switch back off', async () => {
       await page.waitForSelector('[role="status"]');
       await settled(page);
@@ -79,36 +115,51 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- M3: the amber "Needs fixing" row and its Fix button
+  // ---------------------------------------------------------------- M3: the "Needs fixing" row and its Fix button
+  // With replies on the icon is amber (the state says so); with nothing chosen the fix is still
+  // listed here, and the icon stays plain.
 
-  for (const theme of ['dark', 'light']) {
-    for (const view of ['default', 'compact']) {
-      const { page, context, errors } = await open({ theme, width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: view === 'compact' ? { view: 'compact' } : null, patch: s => withMenuBar(s, 'amberWithCount') });
-      await check(`menu-bar M3: ${theme} ${view}: "Needs fixing" lists Todoist’s fix, and its Fix button opens Settings › Tasks`, async () => {
-        await page.waitForSelector('.ws-mb-fixes');
-        await settled(page);
-        const fixes = await page.locator('.ws-mb-fix').allInnerTexts();
-        assert(fixes.length === 1 && fixes[0].includes('Todoist needs your API token.'), JSON.stringify(fixes));
-        await page.evaluate(() => document.querySelector('.ws-mb-fixes')?.scrollIntoView({ block: 'center' }));
-        await shot(page, `menu-bar-amber-${theme}-${view}`);
-        await page.click('[data-fix="tasks-token"]');
-        await page.waitForFunction(() => location.hash === '#/settings/meetings-tasks');
-        assert(errors.length === 0, errors.join(' | '));
-      });
-      await context.close().catch(() => {});
+  const nothingWithFix = s => {
+    withMenuBar(s, 'nothingChosen');
+    s.menuBar = { ...s.menuBar, amber: false, fixes: [{ id: 'tasks-token', open: { route: 'settings', tab: 'meetings-tasks' }, text: 'Todoist needs your API token.' }] };
+    return s;
+  };
+  const REPLIES_ON = { menuBar: { replies: true, tasks: false, meetings: false, automations: false } };
+  for (const [what, settings, patch, status] of [
+    ['replies on', REPLIES_ON, s => withMenuBar(s, 'amberWithCount'), 'Now: 2 — 2 messages need a reply'],
+    ['nothing chosen', null, nothingWithFix, 'Nothing is counted. The icon stays plain.'],
+  ]) {
+    for (const theme of ['dark', 'light']) {
+      for (const view of ['default', 'compact']) {
+        const { page, context, errors } = await open({ theme, width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: { ...settings, ...(view === 'compact' ? { view: 'compact' } : null) }, patch });
+        await check(`menu-bar M3: ${what} ${theme} ${view}: "Needs fixing" lists Todoist’s fix, and its Fix button opens Settings › Tasks`, async () => {
+          await page.waitForSelector('.ws-mb-fixes');
+          await settled(page);
+          const fixes = await page.locator('.ws-mb-fix').allInnerTexts();
+          assert(fixes.length === 1 && fixes[0].includes('Todoist needs your API token.'), JSON.stringify(fixes));
+          assert((await page.locator('[role="status"]').innerText()) === status, await page.locator('[role="status"]').innerText());
+          await page.evaluate(() => document.querySelector('.ws-mb-fixes')?.scrollIntoView({ block: 'center' }));
+          await shot(page, `menu-bar-${what === 'nothing chosen' ? 'plain-fix' : 'amber'}-${theme}-${view}`);
+          await page.click('[data-fix="tasks-token"]');
+          await page.waitForFunction(() => location.hash === '#/settings/meetings-tasks');
+          assert(errors.length === 0, errors.join(' | '));
+        });
+        await context.close().catch(() => {});
+      }
     }
   }
 
-  // ---------------------------------------------------------------- M4: nothing chosen
+  // ---------------------------------------------------------------- M4: nothing chosen is the default
 
   {
-    const settings = { menuBar: { replies: false, tasks: false, meetings: false, automations: false } };
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings, patch: s => withMenuBar(s, 'nothingChosen') });
-    await check('menu-bar M4: with all four off, the status line reads "Nothing is counted…"', async () => {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications' });
+    await check('menu-bar M4: by default all four are off, and the status line reads "Nothing is counted. The icon stays plain."', async () => {
       await page.waitForSelector('[role="status"]');
       await settled(page);
       const status = await page.locator('[role="status"]').innerText();
-      assert(status === 'Nothing is counted. The icon still turns amber when something needs fixing.', status);
+      assert(status === 'Nothing is counted. The icon stays plain.', status);
+      const checked = await page.locator('[data-source]').evaluateAll(els => els.filter(el => el.checked).length);
+      assert(checked === 0, `${checked} switches are on by default`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
@@ -224,7 +275,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   // ---------------------------------------------------------------- M8: nothing written or sent without a click
 
   {
-    // The default fixture's own menuBar (Task 2's "replies" state) still carries
+    // The default fixture's own menuBar (the "nothingChosen" state) still carries
     // `sources.automations: 2` (results exist, just not counted) — visiting Automations would
     // rightly mark them seen. "Nothing new" means Task 2's "zero" state: every source and
     // `newMeetings` empty.
