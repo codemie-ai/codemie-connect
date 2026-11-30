@@ -3,14 +3,19 @@
 // Each one needs a `reason` that quotes its line of § 9 in
 // docs/superpowers/specs/2026-11-30-default-view-parity-design.md. `drop` leaves out only the rows
 // § 9 allows, on the named screens and on either side ('base' is the original, 'now' this run).
-// `boxes: false` is for a row that moves the others: where it was dropped, boxes are compared by
-// their left edge and width only.
+// `boxes` is for a dropped row that moves others: where it was dropped, the rows the function
+// picks (every row for `false`) are compared by their left edge and width only. The other rows
+// keep their whole box.
 //
 // Nothing a later fix restores belongs here: until then, that screen's failure is right.
 
 const NEW_SETTINGS = '§ 9: “new Settings pages, cards and switches”';
 const AUTOMATIONS = '§ 9: “the Automations page, its editor and Today\'s automations card, which keep this branch\'s version in both views, including Morning briefing in place of Morning brief (the user\'s ruling)”';
 
+const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
+  'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
+  'cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health', 'activity', 'updates'].map(tab => `settings-${tab}`);
+const AI_PAGE = `${NEW_SETTINGS}; § 2: “The Ask row in Settings › AI stays”`;
 const PAGES = ['Today', 'Inbox', 'Calendar', 'Meetings', 'Tasks', 'Automations', 'Analytics'];
 
 /** Drops this run's rows that one of `tests` matches; the original's rows always count. */
@@ -18,24 +23,55 @@ const added = (...tests) => (row, side) => side === 'now' && tests.some(test => 
 const named = (...names) => row => names.includes(row.name);
 const says = (...texts) => row => !row.name && texts.includes(row.text);
 const does = action => row => row.action === action;
+/** Picks the rows one of `tests` matches. */
+const any = (...tests) => row => tests.some(test => test(row));
 
-/** @type {Array<{ id: string, reason: string, screens: string[], drop?: (row: object, side: 'base'|'now') => boolean, boxes?: false }>} */
+/** The Settings menu's items under Your voice, as `name|action`: a page's own links to these tabs
+ *  have other names. */
+const BELOW_VOICE = [
+  ...Object.entries({
+    'Rules & schedules': 'queues', 'Data & privacy': 'privacy', Plugins: 'plugins',
+    'Transcripts & folders': 'meetings-transcripts', 'Note templates': 'meetings-templates', 'Automatic rules': 'meetings-rules',
+    'Glossary & tags': 'meetings-glossary', Tasks: 'meetings-tasks',
+    Overview: 'cm-overview', Profiles: 'cm-profiles', 'Coding agents': 'cm-agents', 'Connected apps': 'cm-apps', Health: 'cm-health',
+    Activity: 'activity', 'Updates & about': 'updates',
+  }).map(([name, tab]) => `${name}|settings-tab ${tab}`),
+  ...['Meetings', 'CodeMie', 'Application'].map(group => `${group} · Hide ${group} · ⌥-click keeps only this group open|settings-group`),
+];
+
+/** @type {Array<{ id: string, reason: string, screens: string[], drop?: (row: object, side: 'base'|'now') => boolean, boxes?: false | ((row: object) => boolean) }>} */
 export const ALLOWED = [
   {
     id: 'settings-voice-page', // Your voice, in the Settings menu
     reason: NEW_SETTINGS,
-    screens: ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
-      'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
-      'cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health', 'activity', 'updates'].map(tab => `settings-${tab}`),
+    screens: SETTINGS,
     drop: added(does('settings-tab voice')),
-    boxes: false,
+    // The items under it, and the menu itself, which grows by one item.
+    boxes: row => BELOW_VOICE.includes(`${row.name}|${row.action}`) || (row.tag === 'nav' && row.name === 'Settings'),
+  },
+  {
+    id: 'settings-ai-page', // Settings › AI
+    reason: AI_PAGE,
+    screens: ['settings-ai'],
+    drop: () => true,
+  },
+  {
+    id: 'settings-ai-menu-name', // its name in the Settings menu
+    reason: AI_PAGE,
+    screens: SETTINGS,
+    drop: (row, side) => row.action === 'settings-tab ai' && row.name === (side === 'base' ? 'Claude' : 'AI'),
+  },
+  {
+    id: 'settings-ai-link-name', // its name on General's button
+    reason: AI_PAGE,
+    screens: ['settings-general'],
+    drop: (row, side) => row.action === 'settings-tab ai' && row.name === (side === 'base' ? 'Claude settings' : 'AI settings'),
   },
   {
     id: 'view-card', // Appearance › View
     reason: NEW_SETTINGS,
     screens: ['settings-appearance'],
     drop: added(named('View'), says('View', 'Compact uses smaller text and opens messages in place.'), does('view-set')),
-    boxes: false,
   },
   {
     id: 'menu-pages-card', // Layout › Menu: a switch for each page
@@ -46,7 +82,17 @@ export const ALLOWED = [
       named('Menu', ...PAGES.map(page => `Show ${page} in the menu`)),
       says('Menu', 'Hidden pages leave the menu. Links and notifications still open them.'),
     ),
-    boxes: false,
+    // The two cards under it.
+    boxes: any(
+      says('Side menus', 'Keyboard'),
+      named('Side menus', 'Keyboard', 'Collapse the main menu', 'Shrink the Settings menu to icons',
+        'Collapse the main menu Shows icons only, with a dot where a count was.',
+        'Settings menu groups Click a group name in the Settings menu to fold it. A folded group shows how many items it holds, keeps the page you are on and shows a dot when something inside needs you.',
+        'Shrink the Settings menu to icons Drag its edge to resize it, or double-click the edge to reset its width.',
+        'Collapse or expand the main menu ⌘\\', 'Shrink or expand the Settings menu ⌘⇧\\',
+        'Undo or redo a change to Today while customizing ⌘Z · ⇧⌘Z', 'Move a focused widget or section header Arrow keys',
+        'Resize it Shift + arrow keys', 'Keep only that group open ⌥-click a Settings group'),
+    ),
   },
   {
     id: 'menu-bar-card', // Notifications › Menu bar
@@ -62,14 +108,24 @@ export const ALLOWED = [
         'Nothing is counted. The icon still turns amber when something needs fixing.',
         'Amber means something needs fixing, such as a sign-in or a plugin token. It can\'t be turned off.'),
     ),
-    boxes: false,
   },
   {
     id: 'task-home-card', // Tasks › Where your tasks live
     reason: NEW_SETTINGS,
     screens: ['settings-meetings-tasks'],
     drop: added(named('Where your tasks live', 'Connect: kept on this Mac', 'Connect: kept on this Mac Nothing leaves this Mac.'), says('Where your tasks live')),
-    boxes: false,
+    // The two cards under it.
+    boxes: any(
+      says('Tasks from notes', 'Board'),
+      named('Tasks from notes', 'Board', 'Review before they reach the board', 'Only assign to people in the meeting',
+        'Due dates only when someone said one', 'Hide done tasks after', 'Remind me about tasks due today',
+        'Review before they reach the board New tasks wait in “To review” so you can fix an owner or a date first. Turn off to send them straight to “To do”.',
+        'Only assign to people in the meeting If the transcript names someone who wasn’t there, the task stays unassigned.',
+        'Due dates only when someone said one “By Friday” becomes a date; a vague “soon” stays empty instead of a guess.',
+        'Hide done tasks after They stay in the meeting and in tasks.json.',
+        'Remind me about tasks due today A desktop notification at 09:00 with what you owe today.',
+        ...['To review', 'To do', 'In progress', 'Waiting', 'Done'].map(column => `Name of the ${column} column`)),
+    ),
   },
   {
     id: 'open-meeting-card', // Note templates › When you open a meeting
@@ -81,7 +137,14 @@ export const ALLOWED = [
       does('meetings-settings-open-on'),
       row => row.action === 'meetings-settings-pin' && row.name !== 'Pin as a summary tab',
     ),
-    boxes: false,
+    // The default template and the template cards under it; only those cards have a footer.
+    boxes: any(
+      says('Built-in'),
+      named('Default template', 'Default template Used when you haven’t picked one for a meeting and no rule matches.',
+        ...['Meeting notes', 'Short summary', 'Formal summary'].flatMap(name => [name, `More for ${name}`])),
+      does('meetings-settings-tpl-edit'),
+      row => row.tag === 'footer' && !row.name,
+    ),
   },
   {
     id: 'template-pins', // Note templates: the pin switch in a template's menu
@@ -94,7 +157,14 @@ export const ALLOWED = [
     reason: AUTOMATIONS,
     screens: ['today', 'today-customize'],
     drop: added(row => row.tag === 'a' && row.name === 'Made 1 task in Connect ›'),
-    boxes: false,
+    // The run that made the task, which grows by the link's line, and what is under it in the card.
+    // Only this card's runs have a header without a name (the topbar's, at the top edge, aside) or a footer.
+    boxes: any(
+      says('Reply drafted for Ann'),
+      named('Latest run failed 5 min ago:', 'Reply drafted for Ann', 'Check the Q3 numbers before sending', 'Q3 budget · Open in the Inbox'),
+      row => row.action === 'automation-open-run' && row.name === 'Open run',
+      row => !row.name && (row.tag === 'footer' || (row.tag === 'header' && row.box?.[1] > 0)),
+    ),
   },
   {
     id: 'automations-empty-text', // Morning briefing in place of Morning brief

@@ -126,8 +126,9 @@ async function changedFromCommit(ui) {
 const line = row => JSON.stringify(row);
 const same = (a, b) => a.length === b.length && a.every((row, i) => line(row) === line(b[i]));
 const noBoxes = rows => rows.map(row => ({ ...row, box: null }));
-/** `rows` without what an added row above or inside a box changes: how far down it is, and its height. */
-const acrossOnly = rows => rows.map(row => ({ ...row, box: row.box && [row.box[0], null, row.box[2], null] }));
+/** `rows`, where those `picks` chooses lose what an added row above or inside a box changes: how
+ *  far down it is, and its height. */
+const acrossOnly = (rows, picks) => rows.map(row => (row.box && picks(row) ? { ...row, box: [row.box[0], null, row.box[2], null] } : row));
 
 /** `rows` less those in `others`, counting repeats. */
 function less(rows, others) {
@@ -175,10 +176,11 @@ export function compareRecords(base, now, allowed) {
     });
     let [was, is] = [keep(base[key], 'base'), keep(now[key], 'now')];
     dropped.forEach(a => used.add(a.id));
-    const loose = rules.filter(a => a.boxes === false && (!a.drop || dropped.has(a)));
+    const loose = rules.filter(a => (a.boxes === false || typeof a.boxes === 'function') && (!a.drop || dropped.has(a)));
     if (loose.length) {
       if (!same(was, is)) loose.forEach(a => used.add(a.id));
-      [was, is] = [acrossOnly(was), acrossOnly(is)];
+      const picks = row => loose.some(a => a.boxes === false || a.boxes(row));
+      [was, is] = [acrossOnly(was, picks), acrossOnly(is, picks)];
     }
     if (!same(was, is)) failures.push(`${key}: ${describe(was, is)}`);
   }

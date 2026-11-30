@@ -38,6 +38,30 @@ test('boxes may move down or grow taller only where the allowed row was dropped,
   assert.equal(compareRecords({ [key]: was }, { [key]: [row('New'), row('B')] }, allow).failures.length, 1, 'other text still counts');
 });
 
+test('a boxes function lets only the rows it picks move down or grow taller, and only where the row was dropped', () => {
+  const rule = { id: 'new', reason: '§ 9', screens: ['today'], drop: (r, side) => side === 'now' && r.text === 'New', boxes: r => r.text === 'Menu' };
+  const key = 'today@1000/light';
+  const was = [row('Menu'), row('Content')];
+  const fails = (now, allowed = [rule]) => compareRecords({ [key]: was }, { [key]: now }, allowed).failures;
+  assert.deepEqual(fails([row('New'), row('Menu', [0, 36, 10, 46]), row('Content')]), []);
+  for (const box of [[1, 0, 10, 10], [0, 0, 11, 10]]) assert.match(fails([row('New'), row('Menu', box), row('Content')]).join(), /1 boxes differ/, 'a picked row keeps its x and width');
+  for (const box of [[0, 1, 10, 10], [0, 0, 10, 11]]) assert.match(fails([row('New'), row('Menu', [0, 36, 10, 10]), row('Content', box)]).join(), /1 boxes differ/, 'any other row keeps its whole box');
+  assert.match(fails([row('Menu', [0, 36, 10, 10]), row('Content')]).join(), /1 boxes differ/, 'nothing dropped, nothing loosened');
+  const { drop, ...always } = rule;
+  assert.deepEqual(compareRecords({ [key]: was }, { [key]: [row('Menu', [0, 36, 10, 10]), row('Content')] }, [always]), { failures: [], unused: [] });
+  assert.deepEqual(compareRecords({ [key]: was }, { [key]: was }, [always]).unused, ['new'], 'a rule without drop that loosened nothing');
+});
+
+test('two allowances on one screen loosen only the rows either of them picks', () => {
+  const rule = text => ({ id: text, reason: '§ 9', screens: ['today'], drop: (r, side) => side === 'now' && r.text === `New ${text}`, boxes: r => r.text === text });
+  const key = 'today@1000/light';
+  const run = now => compareRecords({ [key]: [row('A'), row('B'), row('C')] }, { [key]: now }, [rule('A'), rule('B')]).failures;
+  const down = [0, 5, 10, 10];
+  assert.deepEqual(run([row('New A'), row('New B'), row('A', down), row('B', down), row('C')]), []);
+  assert.equal(run([row('New A'), row('A', down), row('B', down), row('C')]).length, 1, 'B’s row was not dropped');
+  assert.equal(run([row('New A'), row('New B'), row('A'), row('B'), row('C', down)]).length, 1, 'neither picks C');
+});
+
 test('a chosen run keeps the allowances of its screens, used by any one of them', () => {
   const rule = (id, screens) => ({ id, reason: '§ 9', screens, drop: r => r.text === 'New' });
   const allowed = [rule('both', ['today', 'inbox-mail']), rule('skipped', ['calendar'])];
@@ -81,4 +105,30 @@ test('each allowance has its own id, quotes § 9 and names real screens', () => 
     assert.match(a.reason, /^§ 9: “.+”$/, a.id);
     assert.ok(a.screens.length && a.screens.every(s => Object.hasOwn(SCREENS, s)), a.id);
   }
+});
+
+test('a box picker finds the rows its allowance moves, and no other row of the original', () => {
+  const records = baselineRecords(JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8')));
+  // How many rows with a box each picker takes in every record of its screens.
+  const counts = { 'settings-voice-page': 19, 'menu-pages-card': 17, 'task-home-card': 21, 'open-meeting-card': 19, 'today-automation-tasks': 12 };
+  assert.deepEqual(ALLOWED.filter(a => a.boxes !== undefined).map(a => a.id).sort(), Object.keys(counts).sort());
+  for (const a of ALLOWED.filter(x => x.boxes !== undefined)) {
+    for (const [key, rows] of Object.entries(records).filter(([k]) => a.screens.includes(k.split('@')[0]))) {
+      const picked = rows.filter(r => r.box && a.boxes(r));
+      assert.equal(picked.length, counts[a.id], `${a.id} in ${key}`);
+      // The Settings menu is one column: each of its rows has the same left edge and width.
+      if (a.id === 'settings-voice-page') assert.equal(new Set(picked.map(r => `${r.box[0]} ${r.box[2]}`)).size, 1, key);
+    }
+  }
+});
+
+test('the AI page’s new name is allowed only on its two buttons, each side with its own', () => {
+  const button = (name, action = 'settings-tab ai') => ({ ...row(name), action, text: '' });
+  const compare = (screen, was, now) => compareRecords({ [`${screen}@1440/dark`]: was }, { [`${screen}@1440/dark`]: now }, ALLOWED).failures.length;
+  assert.equal(compare('settings-general', [button('Claude'), button('Claude settings')], [button('AI'), button('AI settings')]), 0);
+  assert.equal(compare('settings-privacy', [button('Claude')], [button('AI')]), 0);
+  assert.equal(compare('settings-privacy', [button('Claude settings')], [button('AI settings')]), 1, 'the link is General’s');
+  assert.equal(compare('settings-privacy', [button('AI')], [button('Claude')]), 1, 'the names are not swapped');
+  assert.equal(compare('settings-privacy', [button('Claude')], [button('Claude AI')]), 1);
+  assert.equal(compare('settings-general', [button('Connect never sends without your review.', '')], [button('Nothing is sent without your click.', '')]), 1);
 });
