@@ -7,7 +7,7 @@
 // Screenshots go to output/playwright/workspace-e2e/ (git-ignored). Exit code 1 on any failure.
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSnapshot, aiStatus, aiUsage, chooseAll, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, meetingFolders, meetingContract, menuBarStates, voiceStates, withVoice, withAsk } from '../fixtures/workspace-fixture.mjs';
@@ -27,9 +27,15 @@ import { menuBarChecks } from './menu-bar-checks.mjs';
 import { aiRoutesChecks } from './ai-routes-checks.mjs';
 import { voiceChecks } from './voice-checks.mjs';
 import { askChecks } from './ask-checks.mjs';
+import { parityChecks } from './parity-checks.mjs';
 import { NAV } from '../../workspace/shell.js';
 
-const UI = fileURLToPath(new URL('../../', import.meta.url));
+const OWN_UI = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+// parity-checks.mjs: `PARITY_UI` serves another ui/ folder, for that set alone. What is under
+// test/ (the synthetic plugins) always comes from this checkout.
+const PARITY_UI = process.env.PARITY_UI ? realpathSync(process.env.PARITY_UI) : null;
+if (PARITY_UI && process.env.WORKSPACE_E2E_ONLY !== 'parity') throw new Error('PARITY_UI works only with WORKSPACE_E2E_ONLY=parity.');
+const UI = PARITY_UI || OWN_UI;
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
 // capture_parse's answers by text, for the mock (when-cases.json, written by `when::` tests).
 const WHEN_CASES = JSON.parse(readFileSync(new URL('../fixtures/contract/when-cases.json', import.meta.url), 'utf8'));
@@ -55,7 +61,7 @@ const server = createServer(async (req, res) => {
     if (path.startsWith(FRAMES)) {
       const file = framePath(path);
       if (!file) throw new Error('not a plugin file');
-      const body = await readFile(join(UI, file));
+      const body = await readFile(join(file.startsWith('test/') ? OWN_UI : UI, file));
       const origin = `http://127.0.0.1:${server.address().port}`;
       res.writeHead(200, {
         'content-type': TYPES[extname(file)] || 'application/octet-stream',
@@ -1812,8 +1818,8 @@ function aiForRoutes(ai, { aiDefault, aiSettings, aiProfilePatch } = {}) {
   return out;
 }
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, ask = null } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, ask = null, timezoneId } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1, timezoneId });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -1869,7 +1875,8 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
 // `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-view`, `meetings-settings`, `layout`, `compact`, `analytics`, `reply`, `tasks-dates`, `settings-tasks`, `tasks-provider`, `automations`, `menu-bar`, `ai-routes`, `voice`, `ask`) runs those checks alone (they run last otherwise).
-if (['plugins', 'meetings', 'meetings-view', 'meetings-settings', 'layout', 'compact', 'analytics', 'reply', 'tasks-dates', 'settings-tasks', 'tasks-provider', 'automations', 'menu-bar', 'ai-routes', 'voice', 'ask'].includes(process.env.WORKSPACE_E2E_ONLY)) {
+// `WORKSPACE_E2E_ONLY=parity` runs alone only; its PARITY_* options are in parity-checks.mjs.
+if (['plugins', 'meetings', 'meetings-view', 'meetings-settings', 'layout', 'compact', 'analytics', 'reply', 'tasks-dates', 'settings-tasks', 'tasks-provider', 'automations', 'menu-bar', 'ai-routes', 'voice', 'ask', 'parity'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'tasks-dates') await tasksDatesChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'settings-tasks') await settingsTasksChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'tasks-provider') await tasksProviderChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
@@ -1885,6 +1892,7 @@ if (['plugins', 'meetings', 'meetings-view', 'meetings-settings', 'layout', 'com
   else if (process.env.WORKSPACE_E2E_ONLY === 'ai-routes') await aiRoutesChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'voice') await voiceChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'ask') await askChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'parity') await parityChecks({ open, check, assert, settled, OUT, ui: PARITY_UI, own: OWN_UI });
   else await pluginChecks({ open, check, assert, shot, quiet, OUT });
   await browser.close();
   server.close();
