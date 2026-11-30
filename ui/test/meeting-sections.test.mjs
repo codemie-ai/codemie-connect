@@ -127,6 +127,27 @@ test('Tasks with a provider: Add N to its name and a done box on each accepted t
   assert.doesNotMatch(named, /data-action="task-status"/);
 });
 
+test('a provider’s rows to review have no done box and accepted rows have one; Local’s rows all have one', () => {
+  const rows = ['task-endpoint', 'task-legal-req', 'task-pilot-list'];
+  const boxes = (s, id, extra) => {
+    const row = rowFor(draw(s, 'mtg-philips', { pane: 'tasks' }, extra), id);
+    assert.ok(row, id);
+    return { actions: count(row, /data-action="task-done"/g), checkboxes: count(row, /type="checkbox"/g), ticked: count(row, /type="checkbox"[^>]* checked/g) };
+  };
+  const none = { actions: 0, checkboxes: 0, ticked: 0 };
+  const open = { actions: 1, checkboxes: 1, ticked: 0 };
+  const ticked = { ...open, ticked: 1 };
+  for (const [extra, make, review] of [[TODOIST, () => withProvider(snapshot()), none], [{ taskTarget: { label: 'Tasks' } }, snapshot, open]]) {
+    for (const id of rows) {
+      for (const [status, want] of [['review', review], ['todo', open], ['doing', open], ['waiting', open], ['done', ticked]]) {
+        const s = make();
+        Object.assign(task(s, id).data, { status, done: status === 'done' });
+        assert.deepEqual(boxes(s, id, extra), want, `${extra.taskTarget.label} ${id} ${status}`);
+      }
+    }
+  }
+});
+
 test('before a transcript: the explainer with the meeting’s tasks, and other open sections wait', () => {
   const s = snapshot();
   const designed = draw(s, 'mtg-sprint');

@@ -46,7 +46,9 @@ function statusChip(p, t) {
 }
 
 /** A task in two lines: the check, the title and what to do; then owner, due date and where it
- *  was said. A provider has no columns to choose from (`local` false): the check is its done box. */
+ *  was said. A provider (`local` false) has no columns to choose from, so the check is an accepted
+ *  task's done box; a task to review isn't in the provider yet and has none (each part has its
+ *  own grid area, so the rest stays in line). */
 function taskRow(p, mc, t, local) {
   const status = taskStatus(t);
   const isReview = status === 'review';
@@ -55,8 +57,9 @@ function taskRow(p, mc, t, local) {
   const act = isReview
     ? `${button('', { action: 'task-dismiss', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Dismiss — not a task', attrs: id })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: id })}`
     : local ? statusChip(p, t) : '';
+  const box = isReview && !local ? '' : `<label class="ws-check" title="${done ? 'Mark as not done' : 'Mark as done'}"><input type="checkbox" data-action="task-done" data-id="${e(t.id)}"${done ? ' checked' : ''} aria-label="${done ? 'Reopen' : 'Mark as done'}: ${e(t.data.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>`;
   return `<div class="ws-mtg-trow${isReview ? ' ws-mtg-trow-review' : ''}${done ? ' ws-mtg-trow-done' : ''}">
-      <label class="ws-check" title="${done ? 'Mark as not done' : 'Mark as done'}"><input type="checkbox" data-action="task-done" data-id="${e(t.id)}"${done ? ' checked' : ''} aria-label="${done ? 'Reopen' : 'Mark as done'}: ${e(t.data.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
+      ${box}
       <button type="button" class="ws-mtg-trow-title" data-action="task-open-today" data-id="${e(t.id)}">${e(t.data.text)}</button>
       <span class="ws-mtg-trow-act">${act}</span>
       <div class="ws-mtg-trow-meta">${ownerChip(p, t)}${dueMenu(p, t)}${itemQuote(p, mc, t)}</div>
