@@ -2829,8 +2829,8 @@ for (const theme of ['dark', 'light']) {
 }
 
 // Tasks (spec "Tasks page"): the board with the fixture's tasks (withTasks); accept, drag with the
-// drop line, the keyboard Move to menu, the drawer, delete and Undo, filters, the list, dismissed
-// tasks and quick add; both themes at 1440, 1000 and 1680 px.
+// drop line, the keyboard Move to menu, the drawer, delete and Undo, Dismiss, filters, the
+// Archive, the list and quick add; both themes at 1440, 1000 and 1680 px.
 const lastSave = async (page, op = 'task_save') => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).at(-1)?.[1];
 const taskIn = (col, id) => `.ws-task-col[data-col="${col}"] [data-task="${id}"]`;
 for (const theme of ['dark', 'light']) {
@@ -2938,12 +2938,14 @@ for (const theme of ['dark', 'light']) {
       await page.waitForSelector('.ws-task-history li:has-text("Due date set to")');
       // A typed date saves when it is left, once: nothing while typing, then Enter.
       const typedFrom = await page.evaluate(() => window.__bridgeCalls.length);
-      await page.fill('.ws-task-drawer [data-commit="task-due"]', '2026-12-01');
+      // Never the day Tomorrow just set (on 30 Nov 2026 that was 1 Dec, and an unchanged date saves nothing).
+      await page.fill('.ws-task-drawer [data-commit="task-due"]', '2030-01-15');
       await page.waitForTimeout(300);
       assert(!(await page.evaluate(n => window.__bridgeCalls.slice(n).some(([op]) => op === 'task_save'), typedFrom)), 'saved while typing');
       await page.keyboard.press('Enter');
-      await page.waitForSelector('.ws-task-history li:has-text("Due date set to 2026-12-01")');
-      assert((await page.evaluate(n => window.__bridgeCalls.slice(n).filter(([op]) => op === 'task_save').length, typedFrom)) === 1, 'one save');
+      await page.waitForSelector('.ws-task-history li:has-text("Due date set to 2030-01-15")');
+      const typedSaves = await page.evaluate(n => window.__bridgeCalls.slice(n).filter(([op]) => op === 'task_save'), typedFrom);
+      assert(typedSaves.length === 1, `one save: ${JSON.stringify(typedSaves)}`);
       await page.fill('.ws-task-drawer [data-change="task-notes"]', 'Check with QA first.');
       await page.keyboard.press('Escape');
       await page.waitForSelector('.ws-task-drawer', { state: 'detached' });
@@ -2963,14 +2965,11 @@ for (const theme of ['dark', 'light']) {
       const restored = await page.evaluate(() => window.__workspace.store.get().snapshot.records.find(r => r.id === 'task-tenant').data);
       assert(restored.history.length === 1 && restored.status === 'todo', JSON.stringify(restored));
 
-      // Dismiss a review card; it is listed below the board and Restore brings it back.
+      // Dismiss a review card: it is deleted, and Undo brings it back to To review.
       await page.click('[data-task="task-bug"] [data-action="task-dismiss"]');
       await page.waitForSelector('[data-task="task-bug"]', { state: 'detached' });
-      await page.click('[data-action="tasks-dismissed"]');
-      await page.waitForSelector('.ws-task-dismissed-list [data-action="task-restore"][data-id="task-bug"]');
-      await renderSettled(page);
-      await shot(page, `${tag}-tasks-dismissed`);
-      await page.click('.ws-task-dismissed-list [data-action="task-restore"][data-id="task-bug"]');
+      assert((await lastSave(page, 'task_delete'))?.id === 'task-bug', 'Dismiss deletes');
+      await page.click('.ws-toast:has-text("Dismissed “Move the recurring-meeting sync bug to 2…”") .ws-toast-action');
       await page.waitForSelector(taskIn('review', 'task-bug'));
 
       // Owed to me without a date: what others owe, open and done lately.
@@ -2981,6 +2980,34 @@ for (const theme of ['dark', 'light']) {
       assert(undated.join() === 'task-hr,task-pilot', `owed to me, no date: ${undated}`);
       await page.click('[data-action="tasks-clear"]');
       await page.waitForSelector('[data-action="tasks-clear"]', { state: 'detached' });
+
+      // Archive: a done card goes from its tools; the Archive lists it with the one done a month
+      // ago, by month; its search narrows the rows; Restore puts that one back in Done.
+      await renderSettled(page);
+      const pilot = page.locator('[data-task="task-pilot"]');
+      await pilot.hover();
+      await pilot.locator('.ws-task-tools > [data-action="task-archive"]').click();
+      await page.waitForSelector('[data-task="task-pilot"]', { state: 'detached' });
+      assert((await lastSave(page)).archivedAt > 0, 'archivedAt sent');
+      await page.click('[data-action="tasks-archive"]');
+      await page.waitForSelector('.ws-tasks-archive [data-archived="task-room"]');
+      await page.waitForFunction(() => document.activeElement?.dataset.action === 'tasks-archive-close');
+      const archived = await page.locator('[data-archived]').evaluateAll(rows => rows.map(r => r.dataset.archived));
+      assert(archived.join() === 'task-pilot,task-room', `archive rows: ${archived}`);
+      await noOverflow(page, 'archive');
+      await renderSettled(page);
+      await shot(page, `${tag}-tasks-archive`);
+      await page.fill('#tasks-archive-search', 'room');
+      await page.waitForFunction(() => document.querySelectorAll('[data-archived]').length === 1);
+      await page.fill('#tasks-archive-search', '');
+      await page.waitForFunction(() => document.querySelectorAll('[data-archived]').length === 2);
+      const room = page.locator('[data-archived="task-room"]');
+      await room.hover();
+      await room.locator('[data-action="task-unarchive"]').click();
+      await page.waitForSelector('[data-archived="task-room"]', { state: 'detached' });
+      assert((await lastSave(page)).restoredAt > 0, 'restoredAt sent');
+      await page.click('[data-action="tasks-archive-close"]');
+      await page.waitForSelector(taskIn('done', 'task-room'));
 
       // Quick add in In progress: Enter adds, the form stays for the next one.
       await page.click('.ws-task-col[data-col="doing"] .ws-task-col-add');
