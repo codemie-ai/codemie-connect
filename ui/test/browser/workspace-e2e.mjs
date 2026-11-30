@@ -28,6 +28,7 @@ import { aiRoutesChecks } from './ai-routes-checks.mjs';
 import { voiceChecks } from './voice-checks.mjs';
 import { askChecks } from './ask-checks.mjs';
 import { parityChecks } from './parity-checks.mjs';
+import { addDaysToKey, dayKey } from '../../workspace/format.js';
 import { NAV } from '../../workspace/shell.js';
 
 const OWN_UI = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
@@ -3684,13 +3685,17 @@ for (const theme of ['dark', 'light']) {
       await page.waitForSelector('.ws-task-history li:has-text("Owner set to Sam Okafor")');
       await page.click('.ws-task-drawer [data-action="task-due-pick"]:has-text("Tomorrow")');
       await page.waitForSelector('.ws-task-history li:has-text("Due date set to")');
-      // A typed date saves when it is left, once: nothing while typing, then Enter.
+      // A typed date saves when it is left, once: nothing while typing, then Enter. It is 30 days
+      // after the page's today (the buttons reach 7 at most), so it is always a change.
+      const typedDue = addDaysToKey(dayKey(await page.evaluate(() => Date.now()), 'Europe/Kyiv'), 30);
+      const quick = await page.locator('.ws-task-drawer [data-action="task-due-pick"]').evaluateAll(els => els.map(el => el.dataset.value));
+      assert(quick.length === 5 && !quick.includes(typedDue), `the typed date is a quick date: ${typedDue} of ${quick}`);
       const typedFrom = await page.evaluate(() => window.__bridgeCalls.length);
-      await page.fill('.ws-task-drawer [data-commit="task-due"]', '2026-12-01');
+      await page.fill('.ws-task-drawer [data-commit="task-due"]', typedDue);
       await page.waitForTimeout(300);
       assert(!(await page.evaluate(n => window.__bridgeCalls.slice(n).some(([op]) => op === 'task_save'), typedFrom)), 'saved while typing');
       await page.keyboard.press('Enter');
-      await page.waitForSelector('.ws-task-history li:has-text("Due date set to 2026-12-01")');
+      await page.waitForSelector(`.ws-task-history li:has-text("Due date set to ${typedDue}")`);
       assert((await page.evaluate(n => window.__bridgeCalls.slice(n).filter(([op]) => op === 'task_save').length, typedFrom)) === 1, 'one save');
       await page.fill('.ws-task-drawer [data-change="task-notes"]', 'Check with QA first.');
       await page.keyboard.press('Escape');
