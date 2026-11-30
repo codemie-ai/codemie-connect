@@ -69,8 +69,41 @@ export function createMeetingsController({
   taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }), undo: async () => ({ done: [], failed: [] }) },
 }) {
   const v = () => state.meetings;
+  /** The view drawn, by a name the functions that keep the page's state in `view` can use. */
+  const viewNow = view;
   /** Whether the page is Default's: the original sections. */
   const sections = () => view() === 'default';
+
+  // ---------------------------------------------------------------- where the person is
+
+  // A count of the person's moves: another page, view, meeting, or section or pane. An answer
+  // that comes late (a transcript line, a document to edit) is dropped when the count has moved
+  // since its click, so it never takes anyone back, also not after going away and coming back.
+  // `note()` counts a change of where the person is; every way into this controller calls it
+  // first and last, and app.js calls `moved()` when the page changes, so no move is missed
+  // between two calls. `click()` is a move of its own: of two late answers only the newest counts.
+  let moves = 0;
+  let at = '';
+  const place = () => `${state.route}|${view()}|${v().selected}|${v().pane}`;
+  function note() {
+    const now = place();
+    if (now !== at) {
+      at = now;
+      moves++;
+    }
+    return moves;
+  }
+  const moved = () => { note(); return ++moves; };
+  const click = moved;
+  /** `fn` as a way into the controller: what it changes is noted when it starts and when it ends. */
+  const way = fn => async (...args) => {
+    note();
+    try {
+      return await fn(...args);
+    } finally {
+      note();
+    }
+  };
   const items = () => meetingItems(snap(), now());
   const item = id => items().find(m => m.id === id) || null;
   const record = id => snap().records.find(r => r.kind === 'meeting' && r.id === id) || null;
@@ -153,6 +186,7 @@ export function createMeetingsController({
    *  when `tasksLink` says this `tasks` came from an arrival (the boot hash parse or `open()`'s
    *  own resolution), never from an in-page action re-rendering with `pane` left at `tasks`. */
   function ensureSelection() {
+    note();
     const s = snap();
     const all = meetingItems(s, now());
     if (sections()) follow();
@@ -162,8 +196,8 @@ export function createMeetingsController({
       v().focusColumn = !!v().tasksLink;
     }
     v().tasksLink = false;
-    if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
-    v().selected = order()[0] || null;
+    if (!v().selected || !all.some(m => m.id === v().selected)) v().selected = order()[0] || null;
+    note();
     return v().selected;
   }
 
@@ -181,11 +215,14 @@ export function createMeetingsController({
    * into view, so the stored layout stays as it is.
    */
   function follow(fresh = []) {
+    note();
+    listSeen();
     if (!sections()) return;
     const shown = shownTabs();
     const came = fresh.map(id => id.replace(/^mtg-/, '')).filter(tab => shown.includes(tab));
     if (came.length === 1) v().pane = came[0];
     else if (shown.length && !shown.includes(v().pane)) v().pane = shown[0];
+    note();
   }
 
   /** The window started on a link: in Default the section it names is brought into view (Notes
@@ -195,6 +232,7 @@ export function createMeetingsController({
     const pane = paneForView(v().pane, 'default');
     Object.assign(v(), { pane, tasksLink: false });
     if (pane) showTab(pane);
+    note();
   }
 
   /**
@@ -202,14 +240,20 @@ export function createMeetingsController({
    * shown becomes the other view's of the same name (Compact's summary is Notes in Default, which
    * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does), and an
    * unsaved document edit of the open meeting opens Notes with it. The selected meeting, its
-   * filters, the document shown and the edit stay; nothing is saved or drawn here.
+   * filters, the document shown, the edit and Side by side stay; nothing is saved or drawn here.
+   * The one thing written is the view's own layout, and only to open a list that Side by side
+   * folded there and that was left folded when it ended in the other view (`listBack`).
    */
   function changeView(next) {
+    moved();
     const view = v();
     const editing = !!view.editing && view.editing.meetingId === view.selected;
     const pane = editing ? 'notes' : paneForView(view.pane, next);
     Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
     if (next === 'default' && pane) showTab(pane);
+    for (const fold of Object.values(view.sideFold || {})) fold.crossed = true;
+    if (!view.compare) listBack();
+    note();
   }
 
   // ---------------------------------------------------------------- the summary tabs
@@ -322,8 +366,8 @@ export function createMeetingsController({
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
    *  filter switches when it doesn't show the meeting, `pane` opens (with none, the same meeting
    *  keeps its pane and another opens on the "Open a meeting on" setting), `line` highlights a
-   *  transcript line. In Default, as in the original: a section named is brought into view, and
-   *  with none another meeting opens on Notes, brought into view too. */
+   *  transcript line. In Default, as in the original: the section it settles on is brought into
+   *  view (one already there changes nothing), and with none another meeting opens on Notes. */
   async function open(id, pane = null, line = null) {
     const m = item(id);
     if (!m) {
@@ -334,7 +378,7 @@ export function createMeetingsController({
     const same = view.selected === id;
     if (!same) leave(view.selected);
     const named = sections() ? paneForView(pane, 'default') : null;
-    const resolvedPane = sections() ? named || (same ? view.pane : 'notes')
+    const resolvedPane = sections() ? named || (same && MEETING_SECTIONS.includes(view.pane) ? view.pane : 'notes')
       : PANES.includes(pane) ? pane : same && PANES.includes(view.pane) ? view.pane : openOn();
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
@@ -352,10 +396,15 @@ export function createMeetingsController({
     const day = shown.days.find(d => d.items.some(x => x.id === id));
     if (day && view.folded[day.key]) view.folded = Object.fromEntries(Object.entries(view.folded).filter(([k]) => k !== day.key));
     if (shown.needs.some(x => x.id === id)) view.needsFolded = false;
-    if (named || (sections() && !same)) showTab(resolvedPane);
+    if (sections()) showTab(resolvedPane);
     await route('meetings');
     focus([`[data-action="meeting-select"][data-id="${quoted(id)}"]`]);
   }
+
+  /** A meeting opened by a link that may name no section (a task's "Open meeting", a plugin's
+   *  folder link): with none, Default asks for Notes, as the original's `openMeeting` did; an
+   *  explicit null, and Compact, are `open`'s own rules. */
+  const openMeeting = (id, pane, line = null) => open(id, pane === undefined && sections() ? 'notes' : pane ?? null, line);
 
   /** Makes `id` the open meeting, on the "Open a meeting on" pane (in Default the section stays,
    *  so one can be read across meetings), without the last one's transcript search, speaker, line
@@ -372,17 +421,53 @@ export function createMeetingsController({
     await rerender();
   }
 
+  // Each view has its own list, so each has its own record of a fold made by Side by side:
+  // `state.meetings.sideFold[view]` is `{touched, crossed}` while that view's list is folded by
+  // it (`touched`: the person folded or opened the list themselves since; `crossed`: the view
+  // changed since). Only the list of the view on screen is ever opened or folded.
+  const folds = () => (v().sideFold ||= {});
+  /** Our own fold or opening of the list is under way: not the person's doing. */
+  let folding = false;
+  async function foldList(on) {
+    folding = true;
+    try {
+      await collapseList(on);
+    } finally {
+      folding = false;
+    }
+  }
+  /** The sections changed (app.js tells through `follow`): a list folded or opened by the person
+   *  while Side by side has it folded is theirs from then on. */
+  function listSeen() {
+    const fold = folds()[view()];
+    if (!fold || folding) return;
+    const collapsed = !!listSection()?.collapsed;
+    if (collapsed !== fold.collapsed) Object.assign(fold, { collapsed, touched: true });
+  }
+  /** Whether the list a fold of Side by side left may be opened again: still folded, and not
+   *  folded by the person themselves across a change of view. */
+  const mayOpen = fold => !!fold && !!listSection()?.collapsed && !(fold.crossed && fold.touched);
+  /** Entering a view with Side by side off: the list it folded there opens again, without a draw. */
+  function listBack() {
+    const fold = folds()[view()];
+    delete folds()[view()];
+    if (mayOpen(fold)) dock.show('mtg-list');
+  }
+
   /** Side by side takes the list's room: its section collapses, unless it holds the meeting (in
    *  Default, the notes) too, and opens again afterwards unless it was collapsed before. */
   async function setCompare(on) {
-    const view = v();
-    if (!!on === !!view.compare) return;
-    view.compare = !!on;
+    const page = v();
+    if (!!on === !!page.compare) return;
+    page.compare = !!on;
     const list = listSection();
+    const fold = folds()[view()];
+    delete folds()[view()];
     if (on) {
-      view.listBefore = !list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting');
-      if (!view.listBefore) await collapseList(true);
-    } else if (view.listBefore === false && list?.collapsed) await collapseList(false);
+      if (!list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting')) return;
+      await foldList(true);
+      folds()[view()] = { collapsed: true, touched: false, crossed: false };
+    } else if (mayOpen(fold)) await foldList(false);
   }
 
   /** ↑/↓ on the list moves the selection (not while typing, in a dialog or in the meeting); ←/→
@@ -725,32 +810,55 @@ export function createMeetingsController({
 
   // ---------------------------------------------------------------- documents
 
+  /** Edits started so far: a document that loads late opens no edit once another has started. */
+  let edits = 0;
+
+  /** Opens the editor on a document once its text is read. The answer is dropped when the person
+   *  moved on meanwhile (as for a transcript line), clicked Edit again, or another edit started,
+   *  even one closed since. An edit open at the click is replaced, as Edit always did. */
   function startEdit(id, docId) {
     const doc = docOf(id, docId);
     if (!doc) throw new Error('This document is no longer there.');
+    const clicked = click();
+    const started = edits;
     return docText(id, docId).then(text => {
+      if (note() !== clicked || edits !== started) return undefined;
+      edits++;
       v().editing = { meetingId: id, docId, version: doc.version, rev: doc.rev, draft: text, conflict: null, mine: null };
       return render().then(() => focus('#meeting-doc-editor'));
     });
   }
 
+  /** Saves the open edit. Its answer changes that edit only, and only while it is still the open
+   *  one: unchanged since Save it closes; typed in since, it stays open on what this save stored
+   *  (native keeps the version and adds one to the rev it was sent), so the next Save follows
+   *  the person's own. A Save while one is on its way sends nothing: its base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
-    if (!ed || ed.meetingId !== id || ed.docId !== docId) return;
+    if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
     const doc = docOf(id, docId);
+    const sent = { text: ed.draft, version: ed.version, rev: ed.rev };
+    ed.saving = true;
     try {
-      await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: ed.draft, baseVersion: ed.version, baseRev: ed.rev });
+      await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
     } catch (err) {
+      ed.saving = false;
       if (err?.code !== 'conflict') throw err;
+      // An edit cancelled or replaced meanwhile has nothing to show the conflict in.
+      if (v().editing !== ed) return;
       // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
       cache.delete(id);
       const text = await docText(id, docId).catch(() => '');
       const latest = docOf(id, docId) || doc;
       ed.conflict = { text, version: latest?.version, rev: latest?.rev };
-      await render();
+      if (v().editing === ed) await render();
       return;
     }
-    v().editing = null;
+    ed.saving = false;
+    if (v().editing === ed) {
+      if (ed.draft === sent.text) v().editing = null;
+      else Object.assign(ed, { version: sent.version, rev: sent.rev + 1 });
+    }
     await render();
     toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
   }
@@ -803,10 +911,11 @@ export function createMeetingsController({
     const view = v();
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
-      const from = sections();
+      const clicked = click();
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
-      // The view changed while the transcript was read: the person stays where that left them.
-      if (sections() !== from) return;
+      // The person moved on while the transcript was read (another meeting, section, page or
+      // view, or a newer click): they stay there. The transcript read is kept.
+      if (note() !== clicked) return;
       const segments = entry(id).transcript?.segments || [];
       const at = lineAt(segments, ref);
       index = at >= 0 ? at : null;
@@ -1020,8 +1129,9 @@ export function createMeetingsController({
         return startEdit(id, docId);
       case 'meeting-list-toggle': {
         const hide = !listSection()?.collapsed;
-        // Showing the list ends Side by side.
+        // Showing the list ends Side by side. Either way the list is as the person wants it now.
         if (!hide) view.compare = false;
+        delete folds()[viewNow()];
         return collapseList(hide);
       }
       case 'meeting-people-all': view.peopleAll = id; return render();
@@ -1260,5 +1370,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the column's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open, handle, input, submit, key, load, follow, arrive, changeView, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, follow, arrive, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { legacyMeetingsLayout, meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
-import { activateTab, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, visibleTabs } from '../workspace/dock-model.js';
-import { MEETING_SECTIONS_DOCK } from '../workspace/view-meeting-sections.js';
+import { activateTab, dockStore, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, toggleMax, visibleTabs } from '../workspace/dock-model.js';
+import { MEETING_SECTIONS_DOCK, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
 import { WIDGETS } from '../workspace/view-today.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { activeTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
@@ -1158,11 +1158,13 @@ test('Default: open() goes to Notes for another meeting, keeps the same meeting�
   assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-sprint', 'notes']);
   assert.deepEqual(d.shows, ['mtg-notes']);
   assert.equal(paneOf(d.layout, 'mtg-notes').active, 'mtg-notes');
-  // The same meeting keeps the section it shows.
+  // The same meeting keeps the section it shows: shown again, which changes nothing in view.
   choose(d, ctl, 'transcript');
+  const inView = JSON.stringify(d.layout);
   await ctl.open('mtg-sprint');
   assert.equal(state.meetings.pane, 'transcript');
-  assert.deepEqual(d.shows, ['mtg-notes']);
+  assert.deepEqual(d.shows, ['mtg-notes', 'mtg-transcript']);
+  assert.equal(JSON.stringify(d.layout), inView);
   // A section in the link is brought into view; an unknown one counts as none; Summary is Notes.
   await ctl.open('mtg-philips', 'files');
   assert.deepEqual([state.meetings.pane, d.shows.at(-1), paneOf(d.layout, 'mtg-files').active], ['files', 'mtg-files', 'mtg-files']);
@@ -1489,4 +1491,584 @@ test('Side by side collapses the list in both views’ sections, unless the list
   const hs = harness({ dock: cs.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
   await hs.ctl.handle('meeting-compare', control({ v: '1' }));
   assert.deepEqual(cs.calls, []);
+});
+
+// ---------------------------------------------------------------- fix round 1
+
+const V1 = 'codemie.layout.meetings.v1';
+const V2 = 'codemie.layout.meetings.v2';
+/** A controller over the real layout store with both views' sections, wired as app.js wires it:
+ *  `dock.collapse` tells the page what came into view (`follow`), `dock.show` only stores.
+ *  `stored()` is the two saved strings; `list()` the current view's list section. */
+function twoViews({ mode = 'default', items = {}, view = {}, ...rest } = {}) {
+  const storage = { items: { ...items }, getItem: k => (k in storage.items ? storage.items[k] : null), setItem: (k, val) => { storage.items[k] = String(val); } };
+  let h;
+  const now = () => h.mode();
+  const def = () => meetingsDockOf(now());
+  const docks = dockStore(storage, { get meetings() { return def(); } }, { meetings: () => meetingsLegacyOf(now(), (k, fallback) => storage.getItem(k) ?? fallback) });
+  const put = next => {
+    const cur = docks.get('meetings');
+    if (next === cur) return;
+    const was = visibleTabs(cur);
+    docks.set('meetings', next);
+    h.ctl.follow(visibleTabs(next).filter(t => !was.includes(t)));
+  };
+  const dock = {
+    layout: () => docks.get('meetings'),
+    collapse: async (id, on) => { put(setCollapsed(docks.get('meetings'), def(), id, on).layout); return true; },
+    visible: () => visibleTabs(docks.get('meetings')),
+    show: id => {
+      const cur = docks.get('meetings');
+      const shown = setCollapsed(activateTab(cur, id), def(), id, false).layout;
+      if (shown !== cur) docks.set('meetings', shown);
+    },
+  };
+  let current = mode;
+  h = harness({ mode, dock, view, ...rest });
+  h.mode = () => current;
+  /** The view changes, as app.js does it before it draws. */
+  h.toView = next => { current = next; h.setMode(next); h.ctl.changeView(next); h.ctl.ensureSelection(); };
+  h.stored = () => [storage.items[V1], storage.items[V2]];
+  h.list = () => paneOf(docks.get('meetings'), 'mtg-list');
+  /** The person changes the sections themselves (a rail, a divider, a menu). */
+  h.byHand = change => put(change(docks.get('meetings'), def()));
+  h.docks = docks;
+  return h;
+}
+const layoutOf = (def, change = l => l) => JSON.stringify(change(normalizeDock(def, null)));
+const folded = def => layoutOf(def, l => setCollapsed(l, def, 'mtg-list', true).layout);
+const isFolded = text => JSON.parse(text).panes.find(x => x.tabs.includes('mtg-list')).collapsed;
+/** A promise the test settles by hand. */
+function later() {
+  let done;
+  let fail;
+  const promise = new Promise((resolve, reject) => { done = resolve; fail = reject; });
+  return { promise, done, fail };
+}
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// ---- I1: Side by side and the two layouts
+
+test('I1: Side by side started in Compact and ended in Default leaves Default’s folded list and v1 alone; Compact’s list opens when Compact is drawn again', async () => {
+  const [one, two] = [folded(MEETING_SECTIONS_DOCK), layoutOf(MEETINGS_DOCK)];
+  const h = twoViews({ mode: 'compact', items: { [V1]: one, [V2]: two }, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await h.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.equal(isFolded(h.stored()[1]), true, 'Side by side folds Compact’s list');
+  const during = h.stored()[1];
+  h.toView('default');
+  assert.deepEqual(h.stored(), [one, during], 'the view change writes neither layout');
+  assert.equal(h.state.meetings.compare, true, 'Side by side stays on');
+  await h.ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.deepEqual(h.stored(), [one, during], 'ending it in Default writes neither: Default’s list was folded by the person');
+  h.toView('compact');
+  assert.equal(h.stored()[0], one);
+  assert.equal(isFolded(h.stored()[1]), false, 'Compact’s list opens again, in its own layout');
+  assert.equal(h.calls.render, 2, 'only the two button presses drew');
+});
+
+test('I1: Side by side started in Default and ended in Compact by choosing or deleting a document leaves Compact’s folded list and v2 alone', async () => {
+  for (const end of ['doc-view', 'delete', 'button']) {
+    const [one, two] = [layoutOf(MEETING_SECTIONS_DOCK), folded(MEETINGS_DOCK)];
+    const h = twoViews({ mode: 'default', items: { [V1]: one, [V2]: two }, view: { selected: 'mtg-philips', pane: 'notes' } });
+    h.ctl.ensureSelection();
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    const during = h.stored()[0];
+    assert.equal(isFolded(during), true, 'Side by side folds Default’s list');
+    h.toView('compact');
+    assert.deepEqual(h.stored(), [during, two]);
+    if (end === 'doc-view') await h.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    else if (end === 'button') await h.ctl.handle('meeting-compare', control({ v: '0' }));
+    else {
+      // One document left once this one is deleted: Side by side ends.
+      const rec = h.record('mtg-philips');
+      await h.ctl.handle('doc-delete', control({ id: 'mtg-philips', doc: 'short-summary' }));
+      rec.data.docs = rec.data.docs.filter(d => d.id !== 'short-summary');
+      await h.calls.modals.at(-1).onConfirm();
+    }
+    assert.equal(h.state.meetings.compare, false, end);
+    assert.deepEqual(h.stored(), [during, two], `${end}: ending it in Compact writes neither layout`);
+    h.toView('default');
+    assert.equal(isFolded(h.stored()[0]), false, `${end}: Default’s list opens again`);
+    assert.equal(h.stored()[1], two, end);
+  }
+});
+
+test('I1: there and back with Side by side on keeps the fold, and ending it where it started opens that list; the view entered is not folded for it', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    // Both views have a layout of their own (with none, Compact reads its list from v1).
+    const both = { [V1]: layoutOf(MEETING_SECTIONS_DOCK), [V2]: layoutOf(MEETINGS_DOCK) };
+    const h = twoViews({ mode: from, items: both, view: { selected: 'mtg-philips', pane: 'notes' } });
+    h.ctl.ensureSelection();
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    assert.equal(h.list().collapsed, true);
+    const key = from === 'default' ? 0 : 1;
+    const [during, other] = [h.stored()[key], h.stored()[1 - key]];
+    h.toView(to);
+    assert.equal(h.list().collapsed, false, `${to}’s list is not folded just because the view changed`);
+    assert.equal(h.stored()[1 - key], other, `nothing is written for ${to}`);
+    h.toView(from);
+    assert.equal(h.stored()[key], during, 'back, with Side by side still on: still folded');
+    await h.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.equal(h.list().collapsed, false, 'ended where it started: the list is back');
+    assert.equal(h.stored()[1 - key], other);
+  }
+});
+
+test('I1: a list already folded, or folded or opened by the person since, is left as the person has it', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    const key = from === 'default' ? 0 : 1;
+    // Folded before Side by side: never opened by it, in either view.
+    const before = twoViews({ mode: from, view: { selected: 'mtg-philips', pane: 'notes' } });
+    before.ctl.ensureSelection();
+    before.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+    const was = before.stored()[key];
+    await before.ctl.handle('meeting-compare', control({ v: '1' }));
+    before.toView(to);
+    await before.ctl.handle('meeting-compare', control({ v: '0' }));
+    before.toView(from);
+    assert.equal(before.stored()[key], was, `${from}: a list folded before stays folded`);
+    // Opened and folded again by the person while Side by side is on, then ended in the other view.
+    const h = twoViews({ mode: from, view: { selected: 'mtg-philips', pane: 'notes' } });
+    h.ctl.ensureSelection();
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    h.toView(to);
+    h.toView(from);
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout);
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+    const mine = h.stored()[key];
+    h.toView(to);
+    await h.ctl.handle('meeting-compare', control({ v: '0' }));
+    h.toView(from);
+    assert.equal(h.stored()[key], mine, `${from}: a list the person folded themselves stays folded`);
+    // Opened by the person through the list toggle: Side by side ends, nothing is folded later.
+    const t = twoViews({ mode: from, view: { selected: 'mtg-philips', pane: 'notes' } });
+    t.ctl.ensureSelection();
+    await t.ctl.handle('meeting-compare', control({ v: '1' }));
+    await t.ctl.handle('meeting-list-toggle', control());
+    assert.deepEqual([t.state.meetings.compare, t.list().collapsed], [false, false]);
+    await t.ctl.handle('meeting-list-toggle', control());
+    const hidden = t.stored()[key];
+    t.toView(to);
+    t.toView(from);
+    assert.equal(t.stored()[key], hidden, `${from}: a list the person hid stays hidden`);
+    assert.equal(t.stored()[1 - key], undefined);
+  }
+});
+
+test('I1: without a view change Side by side folds and gives back the list as before, in both views', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = twoViews({ mode, view: { selected: 'mtg-philips', pane: 'notes' } });
+    h.ctl.ensureSelection();
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    assert.equal(h.list().collapsed, true);
+    // Opened and folded again by hand while it is on: as before, ending it opens the list.
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout);
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+    await h.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.equal(h.list().collapsed, false, mode);
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    await h.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false], mode);
+  }
+});
+
+// ---- I2: a transcript line found late
+
+/** A Default or Compact page on `mtg-roadmap`, with a time link clicked whose transcript read is
+ *  still running; `finish()` answers it and waits for the click to end. */
+async function lateLine(mode, link = { id: 'mtg-philips', t: '00:00:05' }) {
+  const reads = [];
+  const answers = { meeting_read: () => { const r = later(); reads.push(r); return r.promise; } };
+  const h = twoViews({ mode, answers, view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  h.ctl.ensureSelection();
+  const clicked = h.ctl.handle('meeting-goto-line', control(link));
+  await tick();
+  h.finish = async (i = 0) => { reads[i].done({ segments: FOLDERS['mtg-philips'].segments }); await (i ? h.second : clicked); await tick(); };
+  h.reads = reads;
+  h.where = () => [h.state.route, h.state.meetings.selected, h.state.meetings.pane, h.state.meetings.focusLine, h.state.meetings.tq, h.state.meetings.speaker];
+  return h;
+}
+
+test('I2: a late transcript line still opens when the person hasn’t moved, also for another meeting’s link', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = await lateLine(mode);
+    await h.finish();
+    assert.deepEqual(h.where().slice(0, 3), ['meetings', 'mtg-philips', 'transcript'], mode);
+    assert.ok(Number.isInteger(h.state.meetings.focusLine), mode);
+    assert.equal(visibleTabs(h.docks.get('meetings')).includes(mode === 'default' ? 'mtg-transcript' : 'mtg-meeting'), true);
+  }
+});
+
+test('I2: a late transcript line moves nobody who chose another meeting, section, page or view since, went away and back, or clicked a newer line', async () => {
+  const moves = {
+    'another meeting': async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-sprint' })); },
+    'another meeting, from elsewhere': async h => { await h.ctl.open('mtg-critique'); },
+    'another section or pane': async h => {
+      if (h.mode() === 'default') h.byHand(l => activateTab(l, 'mtg-files'));
+      else await h.ctl.handle('meeting-pane', control({ pane: 'files' }));
+    },
+    'another page': async h => { h.state.route = 'today'; h.ctl.moved(); },
+    'another page and back': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.moved(); h.ctl.ensureSelection(); },
+    'another meeting and back': async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-sprint' })); await h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); },
+    'another view': async h => { h.toView(h.mode() === 'default' ? 'compact' : 'default'); },
+    'another view and back': async h => { const was = h.mode(); h.toView(was === 'default' ? 'compact' : 'default'); h.toView(was); },
+  };
+  for (const mode of ['default', 'compact']) {
+    for (const [name, move] of Object.entries(moves)) {
+      const h = await lateLine(mode);
+      Object.assign(h.state.meetings, { tq: 'pilot', speaker: 'sam' });
+      await move(h);
+      h.ctl.ensureSelection();
+      const [where, stored, renders] = [h.where(), h.stored(), h.calls.render];
+      await h.finish();
+      assert.deepEqual(h.where(), where, `${mode}, ${name}: the person stays where they went`);
+      assert.deepEqual(h.stored(), stored, `${mode}, ${name}: neither layout is written`);
+      assert.equal(h.calls.render, renders, `${mode}, ${name}: nothing is drawn`);
+      // The read itself is kept: the transcript is there for the next draw.
+      assert.equal(h.ctl.data('mtg-philips').transcript?.segments.length, FOLDERS['mtg-philips'].segments.length, `${mode}, ${name}`);
+    }
+    // Two clicks on lines of meetings not read yet: only the newest may finish.
+    const h = await lateLine(mode, { id: 'mtg-philips', t: '00:00:05' });
+    h.record('mtg-critique').data.folder = h.record('mtg-critique').data.folder || '/m/critique';
+    h.second = h.ctl.handle('meeting-goto-line', control({ id: 'mtg-critique', t: '00:00:01' }));
+    await tick();
+    await h.finish(0);
+    assert.deepEqual(h.where().slice(1, 3), ['mtg-roadmap', 'notes'], `${mode}: the older click does nothing`);
+    await h.finish(1);
+    assert.deepEqual(h.where().slice(1, 3), ['mtg-critique', 'transcript'], `${mode}: the newest click opens its line`);
+  }
+});
+
+// ---- I3: document edits and late answers
+
+/** A page on the Philips sync's Notes with document reads and saves the test settles by hand.
+ *  Roadmap review gets the same two documents, for edits in two meetings. */
+function editing(mode = 'default') {
+  const [reads, saves] = [[], []];
+  const s = snapshot();
+  s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.docs = JSON.parse(JSON.stringify(s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips').data.docs));
+  const answers = {
+    meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; },
+    meeting_doc: data => { const r = later(); saves.push({ ...r, data }); return r.promise; },
+  };
+  const h = twoViews({ mode, answers, s, view: { selected: 'mtg-philips', pane: 'notes' } });
+  h.ctl.ensureSelection();
+  /** Clicks Edit; with `text`, also answers the read and waits for the editor. */
+  h.edit = async (id, doc, text) => {
+    const from = reads.length;
+    const opening = h.ctl.handle('doc-edit', control({ id, doc }));
+    await tick();
+    if (text === undefined) return opening;
+    for (const r of reads.slice(from)) r.done({ text });
+    await opening;
+    return opening;
+  };
+  h.type = text => h.ctl.input({ id: 'meeting-doc-editor', value: text });
+  h.save = () => { const ed = h.state.meetings.editing; return h.ctl.handle('doc-edit-save', control({ id: ed.meetingId, doc: ed.docId })); };
+  /** Native stores save `i`, as it does: the document's rev goes up by one. */
+  h.stored1 = i => { const d = saves[i].data; h.record(d.meetingId).data.docs.find(x => x.id === d.docId).rev = d.baseRev + 1; saves[i].done({ saved: true }); };
+  return Object.assign(h, { reads, saves });
+}
+const draftOf = h => h.state.meetings.editing && [h.state.meetings.editing.meetingId, h.state.meetings.editing.docId, h.state.meetings.editing.draft];
+
+test('I3: a late save closes only its own edit, unchanged since Save: another document’s or meeting’s edit, and text typed after Save, stay', async () => {
+  for (const mode of ['default', 'compact']) {
+    // One document, nothing typed since: closed, as before.
+    const one = editing(mode);
+    await one.edit('mtg-philips', 'meeting-notes', '# A');
+    one.type('# A, mine');
+    const saving = one.save();
+    one.stored1(0);
+    await saving;
+    assert.equal(one.state.meetings.editing, null, mode);
+    assert.deepEqual(one.calls.toasts.map(t => t.message), ['Saved to notes.md']);
+    // Two documents of one meeting, and two meetings.
+    for (const [id, doc] of [['mtg-philips', 'short-summary'], ['mtg-roadmap', 'meeting-notes']]) {
+      const h = editing(mode);
+      await h.edit('mtg-philips', 'meeting-notes', '# A');
+      h.type('# A, mine');
+      h.save();
+      await tick();
+      // Cancel isn't asked for here: the next Edit replaces the edit, as the code lets it.
+      if (id !== 'mtg-philips') await h.ctl.handle('meeting-select', control({ id }));
+      await h.edit(id, doc, '# B');
+      h.type('# B, not saved');
+      const other = h.state.meetings.editing;
+      h.stored1(0);
+      await tick();
+      assert.equal(h.state.meetings.editing, other, `${mode}, ${id}/${doc}: the newer edit is the same object`);
+      assert.deepEqual(draftOf(h), [id, doc, '# B, not saved'], `${mode}: the newer edit keeps its text`);
+      assert.deepEqual(h.calls.toasts.map(t => t.message), ['Saved to notes.md'], 'the save still says so');
+    }
+  }
+});
+
+test('I3: text typed after Save stays in the open edit, and its next Save is on what the first one stored, with no conflict', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = editing(mode);
+    await h.edit('mtg-philips', 'meeting-notes', '# A');
+    const ed = h.state.meetings.editing;
+    h.type('# A, first');
+    const first = h.save();
+    await tick();
+    h.type('# A, first, and more');
+    // A second Save while the first is on its way sends nothing: its base would be the old one.
+    await h.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(h.saves.length, 1, `${mode}: one save on its way`);
+    h.stored1(0);
+    await first;
+    assert.equal(h.state.meetings.editing, ed, `${mode}: still open`);
+    assert.deepEqual([ed.draft, ed.version, ed.rev, ed.conflict], ['# A, first, and more', 1, 2, null], `${mode}: on the saved text’s version and rev`);
+    assert.deepEqual(h.saves[0].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first', baseVersion: 1, baseRev: 1 });
+    const second = h.save();
+    await tick();
+    assert.deepEqual(h.saves[1].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first, and more', baseVersion: 1, baseRev: 2 });
+    h.stored1(1);
+    await second;
+    assert.equal(h.state.meetings.editing, null, mode);
+    // Someone else's newer version is not taken: the base is what this save stored, whatever the record says by then.
+    const o = editing(mode);
+    await o.edit('mtg-philips', 'meeting-notes', '# A');
+    const mine = o.state.meetings.editing;
+    o.type('# A, first');
+    const saving = o.save();
+    await tick();
+    o.type('# A, first, and more');
+    o.saves[0].done({ saved: true });
+    Object.assign(o.record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes'), { version: 2, rev: 7 });
+    await saving;
+    assert.deepEqual([mine.version, mine.rev], [1, 2], `${mode}: not the version a run made meanwhile`);
+  }
+});
+
+test('I3: a save that answers after Cancel, after Cancel and Edit again, or after a view change touches no other edit', async () => {
+  for (const mode of ['default', 'compact']) {
+    // Cancelled (the draft was unchanged since it opened, so no question) while the save runs.
+    const c = editing(mode);
+    await c.edit('mtg-philips', 'meeting-notes', '# A');
+    const saving = c.save();
+    await tick();
+    await c.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(c.state.meetings.editing, null);
+    // Opened again and typed in: the late answer must not close the new edit.
+    await c.edit('mtg-philips', 'meeting-notes', '# A');
+    c.type('# A, again');
+    const again = c.state.meetings.editing;
+    c.stored1(0);
+    await saving;
+    assert.equal(c.state.meetings.editing, again, `${mode}: the reopened edit stays`);
+    assert.deepEqual([again.draft, again.rev], ['# A, again', 1], `${mode}: and is not given the other save’s base`);
+    // A view change while the save runs: the edit typed in since stays, and Notes opened with it.
+    const h = editing(mode);
+    await h.edit('mtg-philips', 'meeting-notes', '# A');
+    h.type('# A, first');
+    const first = h.save();
+    await tick();
+    h.type('# A, first, and more');
+    h.toView(mode === 'default' ? 'compact' : 'default');
+    h.stored1(0);
+    await first;
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A, first, and more'], mode);
+    assert.equal(h.state.meetings.pane, 'notes');
+  }
+});
+
+test('I3: a late conflict changes its own edit while it is open, and no other', async () => {
+  const conflict = () => failure('conflict', 'This document changed while you were editing it.');
+  // Still open: the newer text shows beside the person's, as before.
+  const h = editing();
+  await h.edit('mtg-philips', 'meeting-notes', '# A');
+  h.type('# A, mine');
+  const ed = h.state.meetings.editing;
+  const saving = h.save();
+  await tick();
+  h.type('# A, mine, and more');
+  h.saves[0].fail(conflict());
+  await tick();
+  h.reads.at(-1).done({ text: '# A, theirs' });
+  await saving;
+  assert.equal(h.state.meetings.editing, ed);
+  assert.deepEqual([ed.draft, ed.conflict?.text], ['# A, mine, and more', '# A, theirs']);
+  // A second Save is possible again after the conflict.
+  h.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(h.saves.length, 2);
+  // Replaced by another document's edit meanwhile: that edit gets no conflict and keeps its text.
+  const o = editing();
+  await o.edit('mtg-philips', 'meeting-notes', '# A');
+  o.type('# A, mine');
+  const first = o.save();
+  await tick();
+  await o.edit('mtg-philips', 'short-summary', '# B');
+  o.type('# B, not saved');
+  const other = o.state.meetings.editing;
+  const reads = o.reads.length;
+  o.saves[0].fail(conflict());
+  await first;
+  await tick();
+  assert.equal(o.state.meetings.editing, other);
+  assert.deepEqual([other.draft, other.conflict], ['# B, not saved', null]);
+  assert.equal(o.reads.length, reads, 'no read for an edit that is gone');
+  // Another error still reaches the person, and the edit can be saved again.
+  const e = editing();
+  await e.edit('mtg-philips', 'meeting-notes', '# A');
+  const failing = e.save();
+  await tick();
+  e.saves[0].fail(failure('too_large', 'Notes can be at most 300 KB.'));
+  await assert.rejects(failing, /300 KB/);
+  e.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(e.saves.length, 2);
+});
+
+test('I3: a document that loads late opens no edit over another one, after a move, or when a newer Edit was clicked', async () => {
+  for (const mode of ['default', 'compact']) {
+    // Two late opens: only the newest click opens, whichever read answers first.
+    for (const order of [[0, 1], [1, 0]]) {
+      const h = editing(mode);
+      const a = h.edit('mtg-philips', 'meeting-notes');
+      await tick();
+      const b = h.edit('mtg-philips', 'short-summary');
+      await tick();
+      for (const i of order) { h.reads[i].done({ text: i ? '# B' : '# A' }); await tick(); }
+      await Promise.all([a, b]);
+      assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B'], `${mode}, answers ${order}`);
+    }
+    // Another edit started since, and typed in.
+    const h = editing(mode);
+    const slow = h.edit('mtg-philips', 'meeting-notes');
+    await tick();
+    const fast = h.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await tick();
+    h.reads[1].done({ text: '# B' });
+    await fast;
+    h.type('# B, not saved');
+    h.reads[0].done({ text: '# A' });
+    await slow;
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B, not saved'], `${mode}: the unsaved edit stays`);
+    // Another edit started and closed since: still no late edit.
+    const closed = editing(mode);
+    const late = closed.edit('mtg-philips', 'meeting-notes');
+    await tick();
+    closed.state.meetings.docView['mtg-philips'] = 'short-summary';
+    const other = closed.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await tick();
+    closed.reads[1].done({ text: '# B' });
+    await other;
+    await closed.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    closed.reads[0].done({ text: '# A' });
+    await late;
+    assert.equal(closed.state.meetings.editing, null, `${mode}: nothing opens after another edit closed`);
+    // The person moved on: another meeting, another section, another view.
+    const moves = {
+      meeting: async x => { await x.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); },
+      section: async x => { if (mode === 'default') x.byHand(l => activateTab(l, 'mtg-files')); else await x.ctl.handle('meeting-pane', control({ pane: 'files' })); },
+      view: async x => { x.toView(mode === 'default' ? 'compact' : 'default'); },
+      page: async x => { x.state.route = 'today'; x.ctl.moved(); },
+    };
+    for (const [name, move] of Object.entries(moves)) {
+      const x = editing(mode);
+      const opening = x.edit('mtg-philips', 'meeting-notes');
+      await tick();
+      await move(x);
+      const renders = x.calls.render;
+      x.reads[0].done({ text: '# A' });
+      await opening;
+      assert.equal(x.state.meetings.editing, null, `${mode}: no edit opens after another ${name}`);
+      assert.equal(x.calls.render, renders, `${mode}, ${name}: nothing is drawn`);
+      assert.deepEqual(x.calls.focus.filter(f => f === '#meeting-doc-editor'), [], `${mode}, ${name}: no focus taken`);
+    }
+    // An ordinary late open still works.
+    const ok = editing(mode);
+    await ok.edit('mtg-philips', 'meeting-notes', '# A');
+    assert.deepEqual(draftOf(ok), ['mtg-philips', 'meeting-notes', '# A'], mode);
+    assert.equal(ok.calls.focus.at(-1), '#meeting-doc-editor');
+  }
+});
+
+test('I3: with Transcript the section in Default, an Edit that loads after the view changed opens nothing behind Compact’s Transcript', async () => {
+  const h = editing('default');
+  h.byHand((l, def) => moveTab(l, def, 'mtg-transcript', { type: 'split', pane: paneOf(l, 'mtg-notes').id, side: 'right' }).layout);
+  h.ctl.follow(['mtg-transcript']);
+  assert.equal(h.state.meetings.pane, 'transcript');
+  const opening = h.edit('mtg-philips', 'meeting-notes');
+  await tick();
+  h.toView('compact');
+  h.reads.find(r => r.data.part === 'doc').done({ text: '# A' });
+  await opening;
+  assert.deepEqual([h.state.meetings.pane, h.state.meetings.editing], ['transcript', null]);
+});
+
+// ---- I4: open() always shows the section it settles on, in Default
+
+test('I4: opening the selected meeting from elsewhere brings its section back from behind a maximized list or a collapsed section; one already in view writes nothing', async () => {
+  // The list maximized.
+  const max = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+  max.ctl.ensureSelection();
+  max.byHand(l => activateTab(l, 'mtg-transcript'));
+  max.byHand(l => toggleMax(l, 'mtg-list'));
+  max.ctl.ensureSelection();
+  assert.deepEqual(visibleTabs(max.docks.get('meetings')), ['mtg-list']);
+  assert.equal(max.state.meetings.pane, 'transcript', 'the section it keeps');
+  max.state.route = 'today';
+  await max.ctl.open('mtg-philips');
+  assert.deepEqual(visibleTabs(max.docks.get('meetings')), ['mtg-list', 'mtg-transcript'], 'the section is in view again');
+  assert.equal(max.state.meetings.pane, 'transcript');
+  // The section holding all four collapsed; and no section chosen yet: Notes.
+  for (const pane of ['files', null]) {
+    const h = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+    h.ctl.ensureSelection();
+    if (pane) h.byHand(l => activateTab(l, `mtg-${pane}`));
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-notes', true).layout);
+    if (!pane) h.state.meetings.pane = null;
+    h.state.route = 'today';
+    await h.ctl.handle('meeting-open', control({ id: 'mtg-philips' }));
+    assert.deepEqual(visibleTabs(h.docks.get('meetings')), ['mtg-list', `mtg-${pane || 'notes'}`], String(pane));
+    assert.equal(h.state.meetings.pane, pane || 'notes');
+  }
+  // Already in view: the same meeting again writes nothing.
+  const seen = twoViews({ mode: 'default', items: { [V1]: layoutOf(MEETING_SECTIONS_DOCK, l => activateTab(l, 'mtg-files')) }, view: { selected: 'mtg-philips' } });
+  seen.ctl.ensureSelection();
+  const before = seen.stored();
+  await seen.ctl.open('mtg-philips');
+  assert.deepEqual([seen.state.meetings.pane, seen.stored()], ['files', before]);
+  // The list and the start of the window still bring nothing into view.
+  const list = twoViews({ mode: 'default', items: { [V1]: layoutOf(MEETING_SECTIONS_DOCK, l => toggleMax(activateTab(l, 'mtg-files'), 'mtg-list')) }, view: {} });
+  list.ctl.arrive();
+  list.ctl.ensureSelection();
+  await list.ctl.handle('meeting-select', control({ id: 'mtg-sprint' }));
+  await list.ctl.key({ key: 'ArrowDown', target: null, preventDefault() {} });
+  assert.deepEqual(visibleTabs(list.docks.get('meetings')), ['mtg-list']);
+  assert.equal(list.stored()[0], layoutOf(MEETING_SECTIONS_DOCK, l => toggleMax(activateTab(l, 'mtg-files'), 'mtg-list')));
+  // Compact: open() shows nothing, as before.
+  const c = twoViews({ mode: 'compact', items: { [V2]: folded(MEETINGS_DOCK) }, view: { selected: 'mtg-philips', pane: 'files' } });
+  await c.ctl.open('mtg-philips');
+  assert.deepEqual([c.state.meetings.pane, c.stored()[1]], ['files', folded(MEETINGS_DOCK)]);
+});
+
+// ---- M3: openMeeting() without a section
+
+test('M3: openMeeting() without a section asks for Notes in Default, also for the meeting already open; an explicit null keeps open()’s rules; Compact is as before', async () => {
+  for (const id of ['mtg-philips', 'mtg-sprint']) {
+    const h = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+    h.ctl.ensureSelection();
+    h.byHand(l => activateTab(l, 'mtg-transcript'));
+    assert.equal(h.state.meetings.pane, 'transcript');
+    await h.ctl.openMeeting(id);
+    assert.deepEqual([h.state.meetings.selected, h.state.meetings.pane, paneOf(h.docks.get('meetings'), 'mtg-notes').active], [id, 'notes', 'mtg-notes'], id);
+    // A section named, a line, and an explicit null.
+    h.byHand(l => activateTab(l, 'mtg-files'));
+    await h.ctl.openMeeting(id, null);
+    assert.equal(h.state.meetings.pane, 'files', `${id}: null keeps the same meeting’s section`);
+    await h.ctl.openMeeting(id, 'transcript', 3);
+    assert.deepEqual([h.state.meetings.pane, h.state.meetings.focusLine], ['transcript', 3]);
+    await h.ctl.openMeeting(id === 'mtg-philips' ? 'mtg-sprint' : 'mtg-philips', null);
+    assert.equal(h.state.meetings.pane, 'notes', 'null for another meeting is Notes, as open() has it');
+    // Compact: with no pane the same meeting keeps its pane and another opens on the setting.
+    const c = twoViews({ mode: 'compact', view: { selected: 'mtg-philips', pane: 'files' } });
+    await c.ctl.openMeeting(id);
+    assert.deepEqual([c.state.meetings.selected, c.state.meetings.pane], [id, id === 'mtg-philips' ? 'files' : 'summary'], `Compact ${id}`);
+    await c.ctl.openMeeting(id, 'notes');
+    assert.equal(c.state.meetings.pane, 'notes');
+  }
 });

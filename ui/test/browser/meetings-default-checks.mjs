@@ -865,6 +865,94 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     await context.close().catch(() => {});
   }
 
+  // Answers that come late (fix round 1): a transcript line, a save, and opening from Today.
+  {
+    const layout = v1With('notes');
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, localPrefs: { [V1]: layout } });
+    await check('default: a transcript line found after the person went to another page takes them nowhere and writes no layout', async () => {
+      await page.waitForSelector('.ws-mtg-detail[data-panel="notes"] .ws-md h3');
+      await settled(page);
+      // A line of a meeting whose transcript isn't read yet, as a link from elsewhere asks for it.
+      await page.evaluate(() => {
+        window.__holdNext = 'meeting_read';
+        window.__late = window.__workspace.meetingsUi.handle('meeting-goto-line', { dataset: { id: 'mtg-roadmap', t: '00:00:05' } });
+      });
+      await page.waitForFunction(() => typeof window.__release === 'function');
+      await page.click('.ws-nav button[data-route=today]');
+      await page.waitForSelector('.ws-today-page [data-today-grid]');
+      await settled(page);
+      await page.evaluate(async () => { window.__release(); await window.__late; });
+      await settled(page);
+      assert(await hash(page) === '#/today', `still on Today: ${await hash(page)}`);
+      assert(await page.locator('.ws-today-page [data-today-grid]').count() === 1, 'Today is still drawn');
+      const where = await page.evaluate(() => { const m = window.__workspace.state.meetings; return [window.__workspace.state.route, m.selected, m.pane, m.focusLine]; });
+      assert(JSON.stringify(where) === JSON.stringify(['today', 'mtg-philips', 'notes', null]), `the meeting and section are as they were left: ${JSON.stringify(where)}`);
+      assert(await stored(page, V1) === layout && await stored(page, V2) === null, 'neither layout is written');
+      // The same link with nobody moving still opens its line.
+      await toMeetings(page);
+      await page.waitForSelector('.ws-mtg-detail[data-panel="notes"]');
+      await page.evaluate(() => window.__workspace.meetingsUi.handle('meeting-goto-line', { dataset: { id: 'mtg-roadmap', t: '00:00:05' } }));
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-roadmap/transcript');
+      await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"][data-meeting="mtg-roadmap"] .ws-mtg-focus');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('default: text typed after Save stays in the editor, and the next Save follows the first without a conflict', async () => {
+      await page.waitForSelector('.ws-mtg-doctools [data-action="doc-edit"]');
+      await settled(page);
+      await page.click('.ws-mtg-doctools [data-action="doc-edit"]');
+      await page.waitForSelector('#meeting-doc-editor');
+      await page.fill('#meeting-doc-editor', '# Notes\n\nFirst.');
+      await page.evaluate(() => { window.__holdNext = 'meeting_doc'; });
+      await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+      await page.waitForFunction(() => typeof window.__release === 'function');
+      await page.fill('#meeting-doc-editor', '# Notes\n\nFirst.\n\nAnd more, typed while it saved.');
+      // A second Save while the first is on its way sends nothing.
+      await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+      await page.evaluate(() => window.__release());
+      await page.waitForSelector('.ws-toast:has-text("Saved to notes.md")');
+      await settled(page);
+      assert(await page.inputValue('#meeting-doc-editor') === '# Notes\n\nFirst.\n\nAnd more, typed while it saved.', 'the editor stays open with the newer text');
+      assert(await page.locator('.ws-mtg-conflict').count() === 0, 'no conflict');
+      const first = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
+      assert(first.length === 1 && first[0].text === '# Notes\n\nFirst.', JSON.stringify(first));
+      await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
+      await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+      await page.waitForSelector('#meeting-doc-editor', { state: 'detached' });
+      assert(await page.locator('.ws-mtg-conflict, .ws-toast-error').count() === 0, 'the second Save doesn’t conflict with the first');
+      const edits = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
+      assert(edits.length === 2 && edits[1].baseVersion === edits[0].baseVersion && edits[1].baseRev === edits[0].baseRev + 1 && edits[1].text.endsWith('typed while it saved.'), JSON.stringify(edits.map(x => [x.baseVersion, x.baseRev, x.text])));
+      await page.waitForSelector('.ws-mtg-docpage .ws-md:has-text("And more, typed while it saved.")');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-critique/transcript', meetings: true });
+    await check('default: with the list maximized, Today’s card for the meeting already open brings its section back', async () => {
+      await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"][data-meeting="mtg-critique"]');
+      const listMenu = '.ws-dock[data-page="meetings"] > .ws-pane:has(.ws-dock-tab[data-tab="mtg-list"]) .ws-dock-menu';
+      await page.click(`${listMenu} > summary`);
+      await page.click(`${listMenu} [data-action="dock-max"]`);
+      await page.waitForFunction(() => !document.querySelector('.ws-mtg-detail'));
+      assert(await page.locator('.ws-mtg-list').isVisible(), 'only the list is in view');
+      await page.click('.ws-nav button[data-route=today]');
+      await page.waitForSelector('.ws-mtg-today');
+      await settled(page);
+      await page.click('.ws-mtg-today [data-action="meeting-open"][data-id="mtg-critique"]');
+      await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"][data-meeting="mtg-critique"]');
+      assert(await hash(page) === '#/meetings/mtg-critique/transcript', await hash(page));
+      assert(await shownSection(page) === 'transcript', 'the section it had');
+      await noOverflow(page, 'opened from Today');
+      await shot(page, 'default-open-from-today-list-maximized');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   // A change of view around an unsaved document edit: Default → Compact → Default.
   {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });

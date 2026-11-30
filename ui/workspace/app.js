@@ -913,6 +913,8 @@ async function route(name, tab, pluginPath = null) {
   const allowed = allowedRoute(name, snap());
   if (allowed !== name) tab = undefined;
   state.route = ROUTES.includes(allowed) ? allowed : 'today';
+  // A page opened is a move: an answer the Meetings page still waits for takes nobody back.
+  meetingsUi.moved();
   if (tab && state.route === 'settings') state.settingsTab = settingsTabFor(tab);
   if (state.route === 'ask') state.ask.threadId = askThreadOf(tab);
   // Leaving for another page forgets where ⌘K came from (the Ask page keeps it for its Back,
@@ -983,6 +985,7 @@ async function routePlugin(id, activity, rest = '') {
   await savePendingNote();
   if (state.route === 'inbox') closeRow();
   state.route = 'plugin';
+  meetingsUi.moved();
   state.pluginPage = { id, activity, route: rest };
   state.pluginPath = null;
   history.replaceState(null, '', `#/p/${id}/${activity}${rest ? `/${rest}` : ''}`);
@@ -2467,10 +2470,10 @@ function openMeetingFolder(folder) {
   return openMeeting(m.id).catch(fail);
 }
 
-/** Opens a meeting on the Meetings page (`#/meetings/<id>/<pane>`; with no pane, the "Open a
- *  meeting on" setting's; `line`: a transcript line). */
-function openMeeting(id, pane = null, line = null) {
-  return meetingsUi.open(id, pane, line);
+/** Opens a meeting on the Meetings page (`#/meetings/<id>/<pane>`; with no pane, Default's Notes
+ *  as in the original, and in Compact the "Open a meeting on" setting's; `line`: a transcript line). */
+function openMeeting(id, pane, line = null) {
+  return meetingsUi.openMeeting(id, pane, line);
 }
 
 // ---------------------------------------------------------------- dialogs
