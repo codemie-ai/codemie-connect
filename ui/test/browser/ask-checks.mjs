@@ -829,6 +829,17 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
       await page.keyboard.type('send the deck');
       await setSetting(page, { captureEnabled: false });
       await page.waitForSelector('.ws-capture', { state: 'detached' });
+      // Its words wait: the next ⌘N, once capture is on again, shows them; the one after is empty.
+      await setSetting(page, { captureEnabled: true });
+      await page.keyboard.press('Meta+KeyN');
+      await page.waitForSelector('.ws-capture');
+      assert(await page.inputValue('#capture-input') === 'send the deck', `kept text: "${await page.inputValue('#capture-input')}"`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-capture', { state: 'detached' });
+      await page.keyboard.press('Meta+KeyN');
+      await page.waitForSelector('.ws-capture');
+      assert(await page.inputValue('#capture-input') === '', 'the text came back twice');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

@@ -4107,14 +4107,10 @@ async function boot() {
     applyTheme(result.snapshot.settings.theme);
     applyView(viewOf(result.snapshot.settings));
     if (!ready) return;
-    // Quick capture turned off closes an open bar, keeping its text; Ask's Add as task may open
-    // it while it is off, and a later update leaves it alone.
+    // Quick capture turned off closes an open bar; the controller keeps its words for the next ⌘N.
+    // Ask's Add as task may open it while it is off, and a later update leaves it alone.
     const captureNowOn = captureOn(result.snapshot);
-    if (captureWasOn && !captureNowOn && state.capture.open) {
-      const kept = state.capture.text;
-      captureUi?.close({ refocus: false });
-      state.capture.text = kept;
-    }
+    if (captureWasOn && !captureNowOn) captureUi?.suspend();
     captureWasOn = captureNowOn;
     // Ask turned off while its page is open: the first visible page opens, and Back doesn't return.
     if (state.route === 'ask' && !askInMenu(result.snapshot)) {

@@ -26,6 +26,10 @@ export function createCaptureController({ state, snap, mutate, query, render = (
   let timer = null;
   // One number per ask: an answer for older words, arriving after newer ones, is dropped.
   let seq = 0;
+  // The words of a bar closed because quick capture was turned off, for the next open without
+  // words of its own (window state only). `adding` is the Add in progress, if any.
+  let kept = '';
+  let adding = null;
 
   const stopParse = () => {
     clearTimeout(timer);
@@ -65,6 +69,10 @@ export function createCaptureController({ state, snap, mutate, query, render = (
   function open({ mode, text = '', due = null, source } = {}) {
     const c = cap();
     stopParse();
+    if (!text && kept) {
+      text = kept;
+      kept = '';
+    }
     Object.assign(c, { open: true, mode: mode === 'note' || mode === 'task' ? mode : c.choice, text: String(text ?? ''), parsed: null, dueDropped: false, source: source === undefined ? pageSource(state, snap()) : source || null, error: '', busy: false });
     if (c.text && due) c.parsed = { text: c.text, title: c.text, due };
     else schedule();
@@ -77,6 +85,16 @@ export function createCaptureController({ state, snap, mutate, query, render = (
     Object.assign(cap(), { open: false, text: '', parsed: null, dueDropped: false, source: null, error: '', busy: false });
     render();
     if (refocus) focusBack();
+  }
+
+  /** Quick capture was turned off: the bar closes and its words wait for the next open without
+   *  words. Words being added are not kept now; a failed Add keeps them (`settled`). */
+  function suspend() {
+    const c = cap();
+    if (!c.open) return;
+    if (c.busy && adding) adding.detached = true;
+    else if (c.text.trim()) kept = c.text;
+    close({ refocus: false });
   }
 
   /** What is typed in the box. A change brings a dropped date back and asks again. */
@@ -112,26 +130,36 @@ export function createCaptureController({ state, snap, mutate, query, render = (
     if (!c.open || c.busy) return null;
     c.busy = true;
     c.error = '';
+    const run = { detached: false, text: c.text };
+    adding = run;
     try {
-      if (c.mode === 'note') return await addNote(keep);
-      return await addTask(keep);
+      if (c.mode === 'note') return await addNote(keep, run);
+      return await addTask(keep, run);
     } finally {
-      cap().busy = false;
-      if (cap().open) render();
+      // A bar opened after this one was turned off is not this Add's to touch.
+      if (!run.detached) {
+        cap().busy = false;
+        if (cap().open) render();
+      }
+      if (adding === run) adding = null;
     }
   }
 
-  async function addTask(keep) {
+  async function addTask(keep, run) {
     const c = cap();
     // Words not read yet (typed within the last 120 ms): read them now, so what is sent is what
     // the line would say.
     if (!c.dueDropped && c.text.trim() && c.parsed?.text !== c.text) await parseNow();
+    if (run.detached) {
+      settled(run, false);
+      return null;
+    }
     const s = snap();
     let result;
     try {
       result = await mutate('task_save', captureRequest(state, s, meOf(s)));
     } catch (err) {
-      refused(err);
+      refused(err, run);
       return null;
     }
     const id = result?.id;
@@ -143,35 +171,43 @@ export function createCaptureController({ state, snap, mutate, query, render = (
       }
     };
     toast(addedLine(snap(), 'Added to Connect'), 'success', id ? { label: 'Undo', run: undo } : null);
-    done(keep);
+    done(keep, run);
     return result;
   }
 
-  async function addNote(keep) {
+  async function addNote(keep, run) {
     const c = cap();
     const src = captureSource(state, snap());
     let result;
     try {
       // What is typed in the Notes widget is saved first, so the line never overwrites it.
       await savePendingNote();
-      result = await mutate('note_append', src ? { text: c.text, sourceId: src.id } : { text: c.text });
+      result = await mutate('note_append', src ? { text: run.text, sourceId: src.id } : { text: run.text });
     } catch (err) {
-      refused(err);
+      refused(err, run);
       return null;
     }
     toast('Added to Notes on Today', 'success', { label: 'Open', run: () => go('#/today') });
-    done(keep);
+    done(keep, run);
     return result;
   }
 
   /** A refusal (`validation`) shows under the box; anything else goes to the window's error path.
    *  The words stay either way. */
-  function refused(err) {
-    if (err?.code === 'validation') cap().error = err.message || String(err);
-    else fail(err);
+  function refused(err, run) {
+    if (run.detached) settled(run, false);
+    else if (err?.code === 'validation') cap().error = err.message || String(err);
+    if (err?.code !== 'validation') fail(err);
   }
 
-  function done(keep) {
+  /** An Add whose bar was closed by turning quick capture off: a failure keeps its words for the
+   *  next open, unless other words are kept already. */
+  function settled(run, ok) {
+    if (!ok && !kept && run.text.trim()) kept = run.text;
+  }
+
+  function done(keep, run) {
+    if (run.detached) return;
     if (keep) clearWords();
     else close();
   }
@@ -223,5 +259,5 @@ export function createCaptureController({ state, snap, mutate, query, render = (
     }
   }
 
-  return { open, close, input, add, key, handle };
+  return { open, close, suspend, input, add, key, handle };
 }

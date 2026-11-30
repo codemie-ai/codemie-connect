@@ -25,7 +25,7 @@ function snapshot({ provider = 'ready' } = {}) {
 
 /** A controller over fakes. `parse(text)` answers `capture_parse` (a promise or a value);
  *  `refuse[op]` makes that write throw `{code: 'validation', message}`. */
-function harness({ s = snapshot(), state = { route: 'today' }, parse = text => ({ title: text, due: null }), refuse = {}, broken = {}, wait = 0 } = {}) {
+function harness({ s = snapshot(), state = { route: 'today' }, parse = text => ({ title: text, due: null }), refuse = {}, broken = {}, hold = {}, wait = 0 } = {}) {
   const calls = { mutate: [], queries: [], render: 0, toasts: [], go: [], saved: 0, focusBack: 0, order: [], failed: [] };
   const ctl = createCaptureController({
     state,
@@ -33,6 +33,7 @@ function harness({ s = snapshot(), state = { route: 'today' }, parse = text => (
     mutate: async (op, data) => {
       calls.mutate.push([op, data]);
       calls.order.push(op);
+      if (hold[op]) await hold[op];
       if (refuse[op]) throw { code: 'validation', message: refuse[op], field: op === 'note_append' && /2,000/.test(refuse[op]) ? 'text' : undefined };
       if (broken[op]) throw broken[op];
       return op === 'note_append' ? { id: 'note-1' } : { id: 'task-new' };
@@ -326,3 +327,145 @@ test('a note from a meeting page links nothing (note_append names messages only)
   await h.ctl.add();
   assert.deepEqual(h.calls.mutate, [['note_append', { text: 'Follow up with Legal' }]]);
 });
+
+// ---------------------------------------------------------------- text kept when quick capture is turned off (R18)
+
+const deferred = () => {
+  let resolve; let reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+};
+
+test('turned off with words in the bar, the bar closes and the next open without text brings them back once', async () => {
+  const { ctl, state, calls } = harness();
+  ctl.open();
+  ctl.input('send the deck by fri');
+  state.capture.mode = 'note';
+  ctl.suspend();
+  assert.equal(state.capture.open, false);
+  assert.equal(state.capture.text, '');
+  assert.equal(calls.mutate.length, 0);
+  ctl.open();
+  assert.equal(state.capture.text, 'send the deck by fri');
+  assert.equal(state.capture.mode, state.capture.choice, 'only the text comes back');
+  await rest();
+  assert.deepEqual(calls.queries.at(-1), ['capture_parse', { text: 'send the deck by fri' }], 'the date is read from it');
+  ctl.close();
+  ctl.open();
+  assert.equal(state.capture.text, '', 'from then on it is ordinary text');
+});
+
+test('an empty box keeps nothing, and a close of any other kind clears the words', () => {
+  const { ctl, state } = harness();
+  ctl.open();
+  ctl.suspend();
+  ctl.open();
+  assert.equal(state.capture.text, '');
+  ctl.input('typed');
+  ctl.close();
+  ctl.open();
+  assert.equal(state.capture.text, '');
+  ctl.input('typed again');
+  ctl.key(keyEvent({ key: 'Escape' }));
+  ctl.key(keyEvent({ key: 'Escape' }));
+  ctl.open();
+  assert.equal(state.capture.text, '');
+});
+
+test('Add as task uses its own text, leaves the kept text for the next open, and closing it does not clear that', () => {
+  const { ctl, state } = harness();
+  ctl.open();
+  ctl.input('kept words');
+  ctl.suspend();
+  ctl.open({ text: 'Send Priya the budget', due: '2026-11-27' });
+  assert.equal(state.capture.text, 'Send Priya the budget');
+  ctl.close();
+  ctl.open();
+  assert.equal(state.capture.text, 'kept words');
+});
+
+for (const keep of [false, true]) {
+  const how = keep ? '⌘↩' : 'Enter';
+  const press = ctl => ctl.key(keyEvent(keep ? { key: 'Enter', metaKey: true } : { key: 'Enter' }));
+
+  test(`${how}: an Add in progress when it is turned off is not brought back, and a success keeps nothing`, async () => {
+    const gate = deferred();
+    const { ctl, state, calls } = harness({ hold: { task_save: gate.promise } });
+    ctl.open();
+    ctl.input('send the deck');
+    await rest();
+    press(ctl);
+    await tick();
+    ctl.suspend();
+    ctl.open();
+    assert.equal(state.capture.text, '', 'not offered twice while the Add runs');
+    ctl.close();
+    gate.resolve();
+    await tick();
+    await tick();
+    ctl.open();
+    assert.equal(state.capture.text, '');
+    assert.equal(calls.mutate.filter(([op]) => op === 'task_save').length, 1);
+  });
+
+  test(`${how}: an Add that is refused after it is turned off keeps its text for the next open`, async () => {
+    const gate = deferred();
+    const { ctl, state, calls } = harness({ hold: { task_save: gate.promise }, refuse: { task_save: 'Too long.' } });
+    ctl.open();
+    ctl.input('send the deck');
+    await rest();
+    press(ctl);
+    await tick();
+    ctl.suspend();
+    gate.resolve();
+    await tick();
+    await tick();
+    assert.equal(state.capture.open, false);
+    assert.equal(state.capture.error, '', 'no refusal shows on a closed bar');
+    ctl.open();
+    assert.equal(state.capture.text, 'send the deck');
+    assert.equal(calls.mutate.length, 1);
+  });
+
+  test(`${how}: an Add that fails late does not touch a bar opened in the meantime, nor the text kept from another opening`, async () => {
+    const gate = deferred();
+    const { ctl, state, calls } = harness({ hold: { note_append: gate.promise }, broken: { note_append: new Error('offline') } });
+    ctl.open({ mode: 'note' });
+    ctl.input('first words');
+    press(ctl);
+    await tick();
+    ctl.suspend();
+    ctl.open({ text: 'second' });
+    ctl.input('second words');
+    ctl.suspend();
+    ctl.open({ text: 'third' });
+    gate.reject(new Error('offline'));
+    await tick();
+    await tick();
+    assert.equal(state.capture.open, true, 'the new bar stays open');
+    assert.equal(state.capture.text, 'third');
+    assert.equal(state.capture.busy, false);
+    assert.equal(calls.failed.length, 1);
+    ctl.close();
+    ctl.open();
+    assert.equal(state.capture.text, 'second words', 'the other opening’s text stays');
+  });
+
+  test(`${how}: an Add that succeeds late does not close, clear or change a bar opened in the meantime`, async () => {
+    const gate = deferred();
+    const { ctl, state } = harness({ hold: { task_save: gate.promise } });
+    ctl.open();
+    ctl.input('send the deck');
+    await rest();
+    press(ctl);
+    await tick();
+    ctl.suspend();
+    ctl.open();
+    ctl.input('another');
+    gate.resolve();
+    await tick();
+    await tick();
+    assert.equal(state.capture.open, true);
+    assert.equal(state.capture.text, 'another');
+  });
+}
