@@ -25,7 +25,26 @@ const noOverflow = async (page, assert, what) => {
 const CARD = '.ws-card:has(.ws-card-title:has-text("Menu bar"))';
 const switchLabel = key => `label.ws-switch:has([data-source="${key}"])`;
 
-export async function menuBarChecks({ open, check, assert, shot, settled, calls, OUT: _OUT }) {
+const SOURCES = ['replies', 'tasks', 'meetings', 'automations'];
+const REPLIES_ON = { menuBar: { replies: true, tasks: false, meetings: false, automations: false } };
+const repliesState = s => withMenuBar(s, 'replies');
+
+export async function menuBarChecks({ open: openPage, check, assert, shot, settled, calls, OUT: _OUT }) {
+  // Every case opens through this guard: the sources its settings choose must be the ones its
+  // loaded `menuBar` state counts, as native computes them. A mismatch throws before the page loads,
+  // so a case can't run on a state native code couldn't produce with those settings.
+  const open = options => openPage({
+    ...options,
+    patch: (snapshot, now) => {
+      options.patch?.(snapshot, now);
+      const chosen = SOURCES.filter(key => snapshot.settings.menuBar[key]);
+      const counted = snapshot.menuBar.counted;
+      if (JSON.stringify(chosen) !== JSON.stringify(counted)) {
+        throw new Error(`menu-bar check at ${options.hash}: its settings choose ${JSON.stringify(chosen)} but the loaded menuBar state counts ${JSON.stringify(counted)}`);
+      }
+    },
+  });
+
   // ---------------------------------------------------------------- M1: the card, both views, both themes, three widths
   // Nothing chosen (the default): four switches off, "Nothing is counted…". With replies on: that
   // one switch and the "Now: …" line.
@@ -89,7 +108,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   }
 
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: { menuBar: { replies: true, tasks: false, meetings: false, automations: false } }, patch: s => withMenuBar(s, 'replies') });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: REPLIES_ON, patch: repliesState });
     await check('menu-bar M2: turning on "Tasks due today or late" sends one settings_update, the status line reads the several state, and a forced refusal puts the switch back off', async () => {
       await page.waitForSelector('[role="status"]');
       await settled(page);
@@ -124,7 +143,6 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
     s.menuBar = { ...s.menuBar, amber: false, fixes: [{ id: 'tasks-token', open: { route: 'settings', tab: 'meetings-tasks' }, text: 'Todoist needs your API token.' }] };
     return s;
   };
-  const REPLIES_ON = { menuBar: { replies: true, tasks: false, meetings: false, automations: false } };
   for (const [what, settings, patch, status] of [
     ['replies on', REPLIES_ON, s => withMenuBar(s, 'amberWithCount'), 'Now: 2 — 2 messages need a reply'],
     ['nothing chosen', null, nothingWithFix, 'Nothing is counted. The icon stays plain.'],
@@ -170,8 +188,8 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   {
     // Opening the new meeting sends one mark; nothing is sent while unfocused; a redraw after
     // sends none (the id has already left `newMeetings`, so there is nothing left to resend).
-    const addNew = s => { s.menuBar = { ...s.menuBar, newMeetings: ['mtg-philips'] }; };
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/meetings', meetings: true, patch: addNew });
+    const addNew = s => { repliesState(s); s.menuBar = { ...s.menuBar, newMeetings: ['mtg-philips'] }; };
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/meetings', meetings: true, settings: REPLIES_ON, patch: addNew });
     await check('menu-bar M5: opening the new meeting sends one menu_bar_seen mark, nothing is sent while the page reports no focus, and a redraw after sends none', async () => {
       await page.waitForSelector('.ws-mtg-row');
       await settled(page);
@@ -199,7 +217,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
 
   {
     // Automations shown (with results) sends one {automations:true}.
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/automations', patch: s => withMenuBar(s, 'several') });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/automations', settings: { menuBar: { replies: true, tasks: true, meetings: true, automations: true } }, patch: s => withMenuBar(s, 'several') });
     await check('menu-bar M5: opening Automations with results sends one menu_bar_seen {automations:true}', async () => {
       await page.waitForSelector('.ws-auto-list, .ws-auto-empty, .ws-run-log');
       await settled(page);
@@ -213,9 +231,9 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
 
   {
     // A hidden meeting in `newMeetings` is marked seen from Inbox (any route, not just Meetings).
-    const addNew = s => { s.menuBar = { ...s.menuBar, newMeetings: ['mtg-release'] }; };
+    const addNew = s => { repliesState(s); s.menuBar = { ...s.menuBar, newMeetings: ['mtg-release'] }; };
     const hidden = { 'codemie.meetings.hidden': JSON.stringify({ ids: ['mtg-release'], series: [] }) };
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/inbox', meetings: true, patch: addNew, localPrefs: hidden });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/inbox', meetings: true, settings: REPLIES_ON, patch: addNew, localPrefs: hidden });
     await check('menu-bar M5: a hidden meeting in newMeetings is marked seen from Inbox', async () => {
       await page.waitForSelector('.ws-page-inbox');
       await settled(page);
@@ -230,7 +248,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   // ---------------------------------------------------------------- M6: menu rows and workspace:notification-open
 
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/today', meetings: true });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/today', meetings: true, settings: REPLIES_ON, patch: repliesState });
     await check('menu-bar M6: workspace:notification-open routes {route:inbox,lane:reply} to Inbox › Needs reply, {route:settings,tab:meetings-tasks} to Settings › Tasks, {route:automations} to the Run log, and {meetingId} to that meeting', async () => {
       await page.waitForSelector('.ws-page-today');
       await settled(page);
@@ -257,7 +275,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   {
     const normalize = html => html.replace(/\s(id|aria-controls|aria-describedby)="[^"]*"/g, '');
     const capture = async settings => {
-      const { page, context } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings, patch: s => withMenuBar(s, 'amberWithCount') });
+      const { page, context } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: { ...REPLIES_ON, ...settings }, patch: s => withMenuBar(s, 'amberWithCount') });
       await page.waitForSelector('.ws-mb-fixes');
       await settled(page);
       const html = await page.locator(CARD).evaluate(el => el.outerHTML);
@@ -279,7 +297,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
     // `sources.automations: 2` (results exist, just not counted) — visiting Automations would
     // rightly mark them seen. "Nothing new" means Task 2's "zero" state: every source and
     // `newMeetings` empty.
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', patch: s => withMenuBar(s, 'zero') });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: REPLIES_ON, patch: s => withMenuBar(s, 'zero') });
     await check('menu-bar M8: opening Settings › Notifications, Today, Inbox and Automations with nothing new, and rendering five times, sends and writes nothing', async () => {
       const counts = async () => Promise.all(['settings_update', 'menu_bar_seen'].map(op => calls(page, op).then(c => c.length)));
       await page.waitForSelector('[role="status"]');
@@ -305,9 +323,9 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
   // the very first render that finds both marks due, not only for a later one.
 
   {
-    const addNew = s => { s.menuBar = { ...s.menuBar, newMeetings: ['mtg-philips', 'mtg-release'] }; };
+    const addNew = s => { repliesState(s); s.menuBar = { ...s.menuBar, newMeetings: ['mtg-philips', 'mtg-release'] }; };
     const hidden = { 'codemie.meetings.hidden': JSON.stringify({ ids: ['mtg-release'], series: [] }) };
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/meetings/mtg-philips/summary', meetings: true, patch: addNew, localPrefs: hidden });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/meetings/mtg-philips/summary', meetings: true, settings: REPLIES_ON, patch: addNew, localPrefs: hidden });
     await check('menu-bar (a): a persistent storage refusal of menu_bar_seen, with the open meeting and a hidden one both due, sends at most 2 in 1 s', async () => {
       await page.waitForFunction(() => location.hash.startsWith('#/meetings/mtg-philips/'));
       await page.addInitScript(() => { window.__menuBarSeenRefuse = true; });
@@ -328,6 +346,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
 
   {
     const twoFixes = s => {
+      repliesState(s);
       s.menuBar = {
         ...s.menuBar,
         amber: true,
@@ -337,7 +356,7 @@ export async function menuBarChecks({ open, check, assert, shot, settled, calls,
         ],
       };
     };
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', patch: twoFixes });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/settings/notifications', settings: REPLIES_ON, patch: twoFixes });
     await check('menu-bar (b): with two fixes at once, the card lists both, with no "and N more" cap', async () => {
       await page.waitForSelector('.ws-mb-fixes');
       await settled(page);

@@ -2420,16 +2420,32 @@ mod tests {
         assert_eq!(applied[1].title.as_deref(), Some("1"));
     }
 
-    /// The tray's own views, in order, with a fix listed (Todoist wants its token) and waiting
-    /// replies: plain with nothing chosen, then the number, amber and rows once replies is
-    /// chosen through `settings_update`, then plain again.
+    /// The tray as the user sees it change, with a real fix waiting (an automation's
+    /// newest run failed) and two waiting replies. Only the real `settings_update` request and the
+    /// refresher loop run: no refresh is called by hand, so the request's own
+    /// `workspace:changed` is what wakes the tray. `applied_within` waits until the fake tray
+    /// holds the next view (it returns as soon as that count is reached, up to 5 s), so the test
+    /// depends on a view arriving, not on how long a sleep lasts. The views are plain, then the
+    /// number, amber and rows (replies on), then plain again (off).
     #[tokio::test]
     async fn changing_menu_bar_replies_updates_the_tray_both_ways() {
         use crate::workspace::ai::tests::mutation;
         let dir = tempfile::tempdir().unwrap();
         let core = plain_core(dir.path());
         fill(&core);
+        // A real fix: the newest run of an automation failed.
+        core.repo()
+            .unwrap()
+            .put_record(&run_of(
+                "run-failed",
+                "auto-brief",
+                "failed",
+                FIXTURE_NOW - 30,
+                "boom",
+            ))
+            .unwrap();
         core.menu_bar.set_clock(fixture_now);
+        core.start_menu_bar();
         let set = |on: bool| {
             mutation(
                 &core,
@@ -2437,20 +2453,51 @@ mod tests {
                 json!({"menuBar": {"replies": on}}),
             )
         };
+        let fix_text = "Morning brief failed: boom";
 
-        let first = core.refresh_menu_bar_now().unwrap();
-        assert_eq!(first, plain_view());
+        // The first count: nothing chosen, so plain, although the fix is there.
+        let applied = applied_within(&core, 1, 5_000).await;
+        assert_eq!(applied, vec![plain_view()]);
+        let state = core.menu_bar_for_delta();
+        assert_eq!(state["fixes"][0]["text"], fix_text, "{state}");
+        assert_eq!(state["sources"]["replies"], 2, "{state}");
 
         core.request(set(true)).await.unwrap();
-        let on = core.refresh_menu_bar_now().unwrap();
+        let applied = applied_within(&core, 2, 5_000).await;
+        assert_eq!(applied.len(), 2, "{applied:?}");
+        let on = applied[1].clone();
         assert_eq!(on.title.as_deref(), Some("2"));
-        assert_eq!(on.rows.len(), 1);
-        assert_eq!(on.rows[0].text, "2 messages need a reply");
+        assert!(on.amber);
+        assert_eq!(
+            on.tooltip,
+            format!("CodeMie Connect · 2 messages need a reply · Needs fixing: {fix_text}")
+        );
+        let rows: Vec<(&str, &str)> = on
+            .rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("mb:replies", "2 messages need a reply"),
+                ("mb:automation:auto-brief", fix_text)
+            ]
+        );
 
         core.request(set(false)).await.unwrap();
-        let off = core.refresh_menu_bar_now().unwrap();
-        assert_eq!(off, plain_view());
-        assert_eq!(core.menu_bar.fake().applied(), vec![first, on, off]);
+        let applied = applied_within(&core, 3, 5_000).await;
+        assert_eq!(applied.len(), 3, "{applied:?}");
+        assert_eq!(applied[2], plain_view());
+        // The fix is still found, for Settings to list, while the tray is plain.
+        let state = core.menu_bar_for_delta();
+        assert_eq!(state["fixes"][0]["text"], fix_text, "{state}");
+        assert_eq!(state["amber"], false, "{state}");
+        assert_eq!(state["counted"], json!([]), "{state}");
+        // Nothing else was applied after the last view.
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert_eq!(core.menu_bar.fake().applied().len(), 3);
+        core.stop_background();
     }
 
     /// Every path that sets the tray (the first count, a refresh after a change, the status
@@ -2479,7 +2526,7 @@ mod tests {
             r.put_record(&run).unwrap();
             // The sign-in is gone.
             let mut c = r.connection(FIXTURE_ACCT).unwrap();
-            c.status = "needs_signin".into();
+            c.status = "needs_login".into();
             r.save_connection(&c).unwrap();
         }
         core.emit("workspace:changed");
