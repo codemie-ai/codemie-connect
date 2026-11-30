@@ -158,8 +158,15 @@ mod tests {
         assert!(!Settings::default().capture_enabled);
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
-        assert_eq!(full_snapshot(&core).await["settings"]["captureEnabled"], false);
-        for (sent, expected) in [(json!(true), true), (json!("yes"), true), (json!(false), false)] {
+        assert_eq!(
+            full_snapshot(&core).await["settings"]["captureEnabled"],
+            false
+        );
+        for (sent, expected) in [
+            (json!(true), true),
+            (json!("yes"), true),
+            (json!(false), false),
+        ] {
             core.request(crate::workspace::ai::tests::mutation(
                 &core,
                 Operation::SettingsUpdate,
@@ -167,8 +174,14 @@ mod tests {
             ))
             .await
             .unwrap();
-            assert_eq!(core.repo().unwrap().settings().unwrap().capture_enabled, expected);
-            assert_eq!(full_snapshot(&core).await["settings"]["captureEnabled"], expected);
+            assert_eq!(
+                core.repo().unwrap().settings().unwrap().capture_enabled,
+                expected
+            );
+            assert_eq!(
+                full_snapshot(&core).await["settings"]["captureEnabled"],
+                expected
+            );
         }
     }
 
