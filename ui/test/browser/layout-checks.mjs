@@ -61,19 +61,19 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   };
   const overlaps = items => items.some((a, i) => items.some((b, j) => i < j && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y));
   const openTodayMenu = async page => {
-    await page.click('.ws-today-actions details[data-menu="today-more"] > summary');
-    await page.waitForSelector('.ws-today-actions details[data-menu="today-more"][open]');
+    await page.click('.ws-today-actions details[data-menu="today-layouts"] > summary');
+    await page.waitForSelector('.ws-today-actions details[data-menu="today-layouts"][open]');
   };
   const layoutMenu = async (page, item) => {
     await openTodayMenu(page);
-    await page.click(`.ws-today-actions details[data-menu="today-more"] ${item}`);
+    await page.click(`.ws-today-actions details[data-menu="today-layouts"] ${item}`);
   };
   /** The name of the layout in use, read from the ⋯ menu (opened, read, then closed again). */
   const activeLayoutName = async page => {
     await openTodayMenu(page);
-    const name = await page.locator('[data-menu="today-more"] [data-action="today-layout-use"][aria-checked="true"]').innerText();
+    const name = await page.locator('[data-menu="today-layouts"] [data-action="today-layout-use"][aria-checked="true"]').innerText();
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.ws-today-actions details[data-menu="today-more"]:not([open])');
+    await page.waitForSelector('.ws-today-actions details[data-menu="today-layouts"]:not([open])');
     return name;
   };
   /** The tiles drawn, as {id: {x, y, w, h}}. */
@@ -207,8 +207,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   {
     const { page, context, errors } = await open({ width: 1440, height: 900, workspace: { today: DEFAULT_TODAY } });
     await check('layout E3: Customize: Focus timer dragged in from the gallery, a widget removed and back with Undo, Done', async () => {
-      await openTodayMenu(page);
-      await page.click('.ws-today-actions details[data-menu="today-more"] [data-action="today-customize"]:has-text("Customize")');
+      await page.click('.ws-today-actions > [data-action="today-customize"]');
       await page.waitForSelector('.ws-today-editbar:has-text("Customizing Today")');
       assert(await page.locator(`.ws-gallery-group:text-is("On Today · ${PRESETS.Default.length}")`).count() === 1, 'the gallery counts the Default widgets');
       await page.evaluate(() => { document.getElementById('workspace-main').scrollTop = 0; });
@@ -366,7 +365,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForSelector('[data-today-grid]:not(:has([data-tile="timer"]))');
       const back = await tilesNow(page);
       assert(JSON.stringify(back) === JSON.stringify(opened), `My layout came back as ${JSON.stringify(back)}, opened as ${JSON.stringify(opened)}`);
-      const pill = '.ws-today-actions details[data-menu="today-more"]';
+      const pill = '.ws-today-actions details[data-menu="today-layouts"]';
       await page.click(`${pill} > summary`);
       await page.waitForSelector(`${pill}[open]`);
       assert(await page.locator('[data-action="today-layout-use"][data-name="Focus"] .ws-today-changed').count() === 1, 'Focus is not marked changed');
@@ -396,10 +395,10 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
     await check('layout E6: locked nothing moves; keys move, resize, remove and undo, said aloud; a touch long press moves Notes', async () => {
       // Locked: dragging Up next by its header moves nothing and offers Unlock.
       await openTodayMenu(page);
-      await page.click('.ws-today-actions details[data-menu="today-more"] [data-action="today-lock"]');
+      await page.click('.ws-today-actions details[data-menu="today-layouts"] [data-action="today-lock"]');
       await page.waitForSelector('.ws-today-actions [data-action="today-lock"][aria-pressed="true"]');
       await page.keyboard.press('Escape');
-      await page.waitForSelector('.ws-today-actions details[data-menu="today-more"]:not([open])');
+      await page.waitForSelector('.ws-today-actions details[data-menu="today-layouts"]:not([open])');
       // While locked, a lock to undo it shows beside the ⋯.
       await page.waitForSelector('.ws-today-actions > [data-action="today-lock"][aria-pressed="true"]');
       await page.evaluate(() => { document.getElementById('workspace-main').scrollTop = 0; });

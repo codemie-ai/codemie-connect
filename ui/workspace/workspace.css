@@ -1163,6 +1163,10 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-read-from strong{font-size:var(--ws-fs-body)}
 .ws-read-from span{font-size:var(--ws-fs-secondary);color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-read-from time{font-size:var(--ws-fs-secondary);color:var(--ws-muted);white-space:nowrap}
+/* Default's action row (view-reply-default.js). */
+.ws-read-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
+.ws-read-lane{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}
+.ws-read-lane .ws-select{height:28px;font-size:var(--ws-fs-secondary);font-weight:600;width:150px}
 .ws-thread{display:grid;gap:10px}
 .ws-bubble{padding:var(--ws-bubble-pad);border:1px solid var(--ws-border);border-radius:var(--ws-r-row);background:var(--ws-card)}
 .ws-bubble.ws-current{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-accent) 25%,transparent)}
@@ -1171,7 +1175,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-bubble-head time{margin-left:auto;color:var(--ws-faint);font-size:var(--ws-fs-meta)}
 .ws-bubble-body{font-family:var(--font-sans);font-size:var(--ws-fs-body);line-height:22px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .ws-reply{display:grid;gap:8px;padding:var(--ws-reply-pad);border:1px solid var(--ws-border);border-radius:var(--ws-r-row);background:var(--ws-card)}
-/* The box with its ✦ hint laid over the textarea's top-left padding: the words let clicks through
+/* Default's form: its head (Draft with AI) and its action row. */
+.ws-reply-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:28px}
+.ws-reply-head .ws-btn-magic .ws-icon:last-child{width:12px;height:12px;margin-left:-2px;opacity:.85}
+.ws-reply-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+/* Compact's box with its ✦ hint laid over the textarea's top-left padding: the words let clicks through
    to the box, only the link takes them. */
 .ws-reply-box{position:relative;min-width:0}
 .ws-reply-hint{position:absolute;top:11px;left:13px;right:13px;display:flex;align-items:baseline;gap:4px;pointer-events:none;font-family:var(--font-sans);font-size:var(--ws-fs-body);line-height:21px;color:var(--ws-faint);white-space:nowrap;overflow:hidden}

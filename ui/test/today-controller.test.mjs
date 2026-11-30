@@ -435,7 +435,8 @@ test('the options panel saves options as they change and Reset widget clears the
 test('Customize mode draws the edit bar, an × on each widget, the add tile, the gallery and the options panel', () => {
   const snapshot = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
   const ctx = today => ({ auth: {}, hidden: new Set(), banners: '', plugins: { catalog: [] }, state: {}, today });
-  const plain = todayPage(snapshot, ctx({ ...newTodayView(), locked: true }));
+  // Compact's header menu; Default's is in reply-default.test.mjs.
+  const plain = todayPage(snapshot, { ...ctx({ ...newTodayView(), locked: true }), view: 'compact' });
   assert.match(plain, /<details class="ws-menu ws-menu-right ws-today-more" data-menu="today-more">/);
   assert.match(plain, /<div class="ws-menu-label">Layouts<\/div>[^]*?data-action="today-layout-use"[^>]*>[^]*?<span>Default<\/span>/);
   assert.match(plain, /role="menuitem" data-action="today-customize" data-focus="gallery">[^]*?Add widget/);

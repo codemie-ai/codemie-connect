@@ -325,8 +325,9 @@ export async function voiceChecks({ open, check, assert, shot, settled, calls, O
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/inbox', voice: 'ready', draftVoice: true, enable: ['mail_send'] });
     await check('voice V6: the Priya mail\'s draft says " · in your voice" and Context lists the voice, the facts and each fallback', async () => {
       await page.click('.ws-inbox-row[data-id="m-reply-1"]');
-      await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] .ws-reply-bar');
-      await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
+      await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] form[data-form="reply"]');
+      await page.click('.ws-reply-head [data-action="ai-draft-options"]');
+      await page.click('#draft-options [data-action="ai-draft"]');
       await page.waitForSelector('.ws-draft-provenance', { timeout: 6000 });
       const label = squash(await text(page, '.ws-draft-source'));
       assert(/ · in your voice Context$/.test(label), `provenance: ${label}`);
@@ -414,8 +415,9 @@ export async function voiceChecks({ open, check, assert, shot, settled, calls, O
     const { page, context } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/inbox', voice: 'ready', draftVoice: true });
     await check('voice V9: the tab and the composer send no voice op but Profile\'s voice_read, and localStorage keeps no voice text', async () => {
       await page.click('.ws-inbox-row[data-id="m-reply-1"]');
-      await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] .ws-reply-bar');
-      await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
+      await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] form[data-form="reply"]');
+      await page.click('.ws-reply-head [data-action="ai-draft-options"]');
+      await page.click('#draft-options [data-action="ai-draft"]');
       await page.waitForSelector('.ws-draft-provenance', { timeout: 6000 });
       await page.click('[data-action="ai-draft-context"]');
       await settled(page);

@@ -109,6 +109,21 @@ test('gate: while Default is saved, a request for Compact still counts as Defaul
   assert.equal(gate.start().mustReview(), false);
 });
 
+test('gate: a start made as reviewed needs review for good; it can never turn a review off', () => {
+  let saved = 'compact';
+  const gate = createReplyGate({ saved: () => saved });
+  gate.observe('compact');
+  const reviewed = gate.start(true);
+  assert.equal(reviewed.mustReview(), true, 'with both the saved and the requested view Compact');
+  gate.settle(gate.request('compact'));
+  assert.equal(reviewed.mustReview(), true);
+  assert.equal(gate.start().mustReview(), false, 'the next send is its own');
+  assert.equal(gate.start(false).mustReview(), false);
+  saved = 'default';
+  gate.observe('default');
+  assert.equal(gate.start(false).mustReview(), true, 'false does not turn a needed review off');
+});
+
 test('gate: a snapshot that changes to Default and back makes a started send need review', () => {
   let saved = 'compact';
   const gate = createReplyGate({ saved: () => saved });
@@ -366,6 +381,35 @@ test('sender: after Cancel drops a start, a new send with both views Compact tak
     assert.equal(r.calls.at(-1), channel === 'chat' ? 'action_confirm' : 'confirmMail');
   }
 });
+
+for (const channel of CHANNELS) {
+  test(`sender: a send from Default's own form is reviewed with both views Compact (${channel})`, async () => {
+    const r = rig('compact');
+    const m = message(channel);
+    r.sender.send(m, 'Hi', r.gate.start(true));
+    await r.finish('save');
+    await r.finish('action_prepare', PREPARED);
+    assert.deepEqual(r.calls, ['save', 'action_prepare', 'review']);
+    assert.deepEqual(r.confirmCalls, []);
+  });
+
+  test(`sender: a failed save or prepare passes on native's own error, once (${channel})`, async () => {
+    for (const at of ['save', 'action_prepare']) {
+      const told = [];
+      const error = Object.assign(new Error('Storage is gone.'), { code: 'storage_unavailable' });
+      const fails = name => async () => { if (name === at) throw error; return PREPARED; };
+      const gate = createReplyGate({ saved: () => 'default' });
+      const sender = createReplySender({
+        gate, save: fails('save'), mutate: fails('action_prepare'), review: () => assert.fail('opened a review'),
+        confirmMail: () => assert.fail('opened a confirm'), afterSent: () => assert.fail('ran afterSent'), status: (...args) => told.push(args),
+      });
+      const m = message(channel);
+      await sender.send(m, 'Hi');
+      assert.deepEqual(told.map(([to, value, err]) => [to, value.text, value.tone, err]), [[m, 'Storage is gone.', 'error', error]]);
+      assert.equal(told[0][2], error, 'the very error, with its code');
+    }
+  });
+}
 
 test('sender: with two arguments the start is made at the call, before the first await', async () => {
   const r = rig('default');

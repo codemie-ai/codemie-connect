@@ -183,10 +183,44 @@ async function c3(page, { open, assert, settled }) {
   for (const [name, px] of sizes) assert(px >= 10.5, `${name} computes to ${px}px (< 10.5)`);
 }
 
-/** C4: Today's toolbar (the saved layouts, Add widget, Customize and Lock/Unlock) lives in one ⋯
- *  menu in both views, with every control hidden until it opens; in Compact the head has no
- *  avatar or greeting and its "need you" part opens Inbox on the Needs reply lane. `page` is
- *  already open on Today at 1440, with messages needing a reply. */
+/** C4 in Default, as in the original: Customize is a button beside a ⋯ with the saved layouts, Add
+ *  widget and Lock, and while locked Unlock shows beside them. */
+async function c4Default(theme, page, { assert, shot, calls }) {
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const head = '.ws-today-actions';
+  const menu = `${head} details[data-menu="today-layouts"]`;
+  const controls = () => page.evaluate(() => [...document.querySelectorAll('.ws-today-actions > button, .ws-today-actions > details > summary')].map(el => el.getAttribute('aria-label') || el.textContent.trim()));
+  let shown = await controls();
+  assert(eq(shown, ['Customize', 'Layouts and more']), `the header shows ${JSON.stringify(shown)}`);
+  await page.click(`${menu} > summary`);
+  await page.waitForSelector(`${menu}[open]`);
+  const items = (await page.locator(`${menu} .ws-menu-panel`).innerText()).toLowerCase();
+  for (const word of ['Layouts', 'Default', 'Add widget', 'Lock layout']) assert(items.includes(word.toLowerCase()), `the ⋯ menu is missing "${word}": ${items}`);
+  assert(!items.includes('customize'), `Customize is in the ⋯ menu: ${items}`);
+  await shot(page, `compact-c4-default-${theme}-menu`);
+  const savesBefore = (await calls(page, 'layout_save')).length;
+  await page.click(`${menu} [data-action="today-lock"]`);
+  await page.waitForSelector(`${head} > [data-action="today-lock"][aria-pressed="true"]`);
+  assert((await calls(page, 'layout_save')).length === savesBefore, 'locking recorded a layout_save');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(`${menu}:not([open])`);
+  shown = await controls();
+  assert(eq(shown, ['Unlock layouts', 'Customize', 'Layouts and more']), `the locked header shows ${JSON.stringify(shown)}`);
+  await shot(page, `compact-c4-default-${theme}-locked`);
+  await page.click(`${head} > [data-action="today-lock"]`);
+  await page.waitForSelector(`${head} > [data-action="today-lock"]`, { state: 'detached' });
+  await page.click(`${menu} > summary`);
+  await page.click(`${menu} [data-action="today-customize"][data-focus="gallery"]`);
+  await page.waitForSelector('.ws-today-editbar');
+  await page.click('.ws-today-editbar [data-action="today-done"]');
+  await page.click(`${head} > [data-action="today-customize"]`);
+  await page.waitForSelector('.ws-today-editbar');
+}
+
+/** C4 in Compact: Today's toolbar (the saved layouts, Add widget, Customize and Lock/Unlock) lives
+ *  in one ⋯ menu, with every control hidden until it opens; the head has no avatar or greeting and
+ *  its "need you" part opens Inbox on the Needs reply lane. `page` is already open on Today at
+ *  1440, with messages needing a reply. */
 async function c4(theme, view, page, { assert, shot, calls, settled }) {
   const menu = '.ws-today-actions details[data-menu="today-more"]';
   const hiddenBefore = await page.evaluate(() => {
@@ -730,7 +764,8 @@ export async function compactChecks({ open, check, assert, shot, settled, calls,
     for (const view of ['compact', 'default']) {
       const settings = view === 'compact' ? { view: 'compact' } : null;
       const { page, context } = await open({ theme, width: 1440, height: 900, now: FIXED_NOW, tasks: true, meetings: true, automations: true, settings, hash: '#/today' });
-      await check(`compact C4 (${theme} ${view}): Today’s toolbar lives in ⋯`, () => c4(theme, view, page, { assert, shot, calls, settled }));
+      if (view === 'compact') await check(`compact C4 (${theme} ${view}): Today’s toolbar lives in ⋯`, () => c4(theme, view, page, { assert, shot, calls, settled }));
+      else await check(`compact C4 (${theme} ${view}): Today has Customize, the original ⋯ and Unlock`, () => c4Default(theme, page, { assert, shot, calls }));
       await context.close().catch(() => {});
     }
   }

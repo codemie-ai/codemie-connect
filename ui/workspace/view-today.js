@@ -12,7 +12,7 @@ import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPlugins
 import { activeProvider, isMine, meOf, ownerOf, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
 import { showMeetingsCard, todayMeetingsCard } from './view-meetings.js';
 import { GRID, autoCards, optionsOf, todayOf } from './today-grid.js';
-import { addTile, editBar, gallery, optionsPanel, todayMenu, widgetMenu } from './today-edit-view.js';
+import { addTile, editBar, gallery, optionsPanel, todayHeaderMenu, todayMenu, widgetMenu } from './today-edit-view.js';
 
 const toggle = (key, label, def) => ({ key, type: 'toggle', label, def });
 const choice = (key, label, choices, def) => ({ key, type: 'select', label, choices, def });
@@ -150,7 +150,7 @@ export function today(s, ctx) {
     brief: o => upNextCard(s, m, connected, o),
     focus: o => glanceCard(s, m, connected, o),
     calendar: o => scheduleCard(s, m, connected, o),
-    inbox: o => attentionCard(s, m, connected, ctx.state || {}, o),
+    inbox: o => attentionCard(s, m, connected, ctx.state || {}, o, ctx.view === 'compact'),
     commitments: o => commitmentsCard(s, m, o),
     notes: o => notesCard(s, m, w, o),
     meetings: o => todayMeetingsCard(s, m.nowMs, { needsMe: o.needsMe, hidden: ctx.meetingsHidden }),
@@ -177,10 +177,11 @@ export function today(s, ctx) {
     ? `<div class="ws-tiles" data-today-grid style="--rows:${rows + (editing ? 3 : 0)}">${tiles}${panel}${editing ? addTile(rows) : ''}</div>`
     : emptyState({ iconName: 'today', title: 'Make Today your own', text: 'Choose the cards you want on Today.', actions: button('Choose cards', { action: 'today-customize', variant: 'primary' }) });
   const locked = !!ui.locked;
-  // One ⋯ in both views (layouts, Add widget, Customize, Lock); while locked, a lock to undo it
-  // shows first.
+  // Default: Customize beside a ⋯ (layouts, Add widget, Lock). Compact: one ⋯ with all of them.
+  // While locked, a lock to undo it shows first.
   const unlock = locked ? button('', { action: 'today-lock', iconName: 'lock', title: 'Unlock layouts', attrs: { 'aria-label': 'Unlock layouts', 'aria-pressed': 'true' } }) : '';
-  const actions = editing ? '' : `${unlock}${todayMenu(t, { locked })}`;
+  const menus = ctx.view === 'compact' ? todayMenu(t, { locked }) : `${button('Customize', { action: 'today-customize', iconName: 'sliders' })}${todayHeaderMenu(t, { locked })}`;
+  const actions = editing ? '' : `${unlock}${menus}`;
   const date = e(formatDate(m.nowMs, m.zone, { weekday: 'long', month: 'long', day: 'numeric' }));
   const summaryLink = p => `<button type="button" class="ws-today-sum-link" data-action="route" data-route="${e(p.route)}"${p.lane ? ` data-lane="${e(p.lane)}"` : ''}>${e(p.text)}</button>`;
   const header = ctx.view === 'compact'
@@ -442,9 +443,10 @@ function scheduleCard(s, m, connected, o) {
 
 // ---------------------------------------------------------------- Attention
 
-/** A "Needs your reply" row. A click opens it in place (`isOpen`): the last messages of the thread,
- *  then the same composer and action line as the Inbox (`openRow`); a click again closes it. */
-function messageRow(s, msg, zone, canDraft, state, isOpen) {
+/** A "Needs your reply" row. In Default a click opens the message in Inbox. In Compact it opens
+ *  the row in place (`isOpen`): the last messages of the thread, then the same composer and action
+ *  line as its Inbox (`openRow`); a click again closes it. */
+function messageRow(s, msg, zone, canDraft, state, compact, isOpen) {
   const d = msg.data;
   const glyph = d.channel === 'chat' ? teamsGlyph : outlookGlyph;
   const body = `today-reply-${msg.id}`;
@@ -453,7 +455,8 @@ function messageRow(s, msg, zone, canDraft, state, isOpen) {
   const draft = canDraft && !isOpen && (d.channel === 'chat' || !d.isMine)
     ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="Draft reply to ${e(d.from || 'this message')}" title="Draft a reply with Claude">${icon('spark')}<span>Draft reply</span></button>`
     : '';
-  return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}${isOpen ? ' ws-msg-open' : ''}"><button type="button" class="ws-msg-row" data-action="attention-open" data-id="${e(msg.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}">
+  const opens = compact ? `data-action="attention-open" data-id="${e(msg.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}"` : `data-action="open-message" data-id="${e(msg.id)}"`;
+  return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}${isOpen ? ' ws-msg-open' : ''}"><button type="button" class="ws-msg-row" ${opens}>
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>
     <span class="ws-msg-main"><span class="ws-msg-top"><strong>${e(d.from || 'Unknown sender')}</strong><span class="ws-msg-title">${d.lane === 'critical' ? badge('Critical', 'error') : ''}<span class="ws-ellipsis">${e(listTitle(msg, s))}</span></span><time>${e(relativeAge(d.at, zone))}</time></span>
     <span class="ws-msg-preview">${e(d.text || '')}</span></span>
@@ -467,7 +470,7 @@ export function listTitle(msg, s) {
   return title;
 }
 
-function attentionCard(s, m, connected, state, o) {
+function attentionCard(s, m, connected, state, o, compact) {
   if (!connected) {
     return card({ title: 'Needs your reply', iconName: 'reply', className: 'ws-attention', body: emptyState({ iconName: 'inbox', title: 'Replies you owe, in one list', text: 'Direct questions from Outlook and Teams, with the newest first.' }) });
   }
@@ -476,7 +479,7 @@ function attentionCard(s, m, connected, state, o) {
   return card({
     title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
     actions: button(m.attention.length ? `Inbox · ${m.attention.length}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': 'reply' } }),
-    body: items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft, state, msg.id === state.todayOpen)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' }),
+    body: items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft, state, compact, compact && msg.id === state.todayOpen)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' }),
   });
 }
 

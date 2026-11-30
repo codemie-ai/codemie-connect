@@ -152,9 +152,7 @@ export async function tasksDatesChecks({ open, check, assert, shot, settled, cal
       await shot(page, 'tasks-dates-today-widget');
       // Inbox "Add a task": the toast names Todoist.
       await page.click('.ws-nav [data-action="route"][data-route="inbox"]');
-      await page.waitForSelector('[data-menu="reply-more"]');
-      await page.click('[data-menu="reply-more"] > summary');
-      await page.click('[data-menu="reply-more"] [data-action="commitment"]');
+      await page.click('.ws-read-actions [data-action="commitment"]');
       await page.waitForSelector('.ws-modal[open] button[type="submit"]');
       await page.click('.ws-modal[open] button[type="submit"]');
       await page.waitForSelector('.ws-toast:has-text("Added to Todoist")');

@@ -215,16 +215,19 @@ test('the Layout tab draws its panel in Settings', () => {
   assert.match(html, /Today layouts/);
 });
 
-test('Allow actions says a Teams reply goes on the click', () => {
-  const html = page('microsoft');
+/** A Settings page in Compact. */
+const compactPage = tab => settings({ ...s, settings: { ...s.settings, view: 'compact' } }, { state: { settingsTab: tab }, auth: {}, now: NOW, menu: menu({}) });
+
+test('Compact: Allow actions says a Teams reply goes on the click', () => {
+  const html = compactPage('microsoft');
   assert.match(html, /Connect reads only by default\. Turn on an action and Microsoft asks you to approve it once\. Nothing is sent without your click\./);
   assert.match(html, /Send Outlook replies from Connect\. You see To, Cc and the subject before each one goes\./);
   assert.match(html, /Send Teams replies from Connect when you click Send\. They go at once\./);
   assert.doesNotMatch(html, /Every action is shown for review before anything is sent/);
 });
 
-test('General › AI reply drafts says nothing is sent without your click', () => {
-  const html = page('general');
+test('Compact: General › AI reply drafts says nothing is sent without your click', () => {
+  const html = compactPage('general');
   assert.match(html, /Choose Claude Code or a CodeMie profile for drafts and summaries\. Nothing is sent without your click\./);
   assert.doesNotMatch(html, /never sends without your review/);
 });

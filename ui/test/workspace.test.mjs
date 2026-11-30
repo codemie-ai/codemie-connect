@@ -871,17 +871,22 @@ test('Today stays calm: the meeting on now is marked, the pill turns amber only 
   assert.match(tileOf(today(s, at(now + 21 * 60_000)), 'brief'), /class="ws-live-chip ws-ending"/);
 });
 
-test('Today’s header is one ⋯ (with Customize in it); Tasks has one review line and an add row; replies keep the name and conversation on one line', () => {
+test('Today’s header is Customize and a ⋯ (one ⋯ in Compact); Tasks has one review line and an add row; replies keep the name and conversation on one line', () => {
   const now = Date.now();
   const s = withTasks(buildSnapshot(now, { photo: false }), now);
   const html = today(s, { ...ctx(), now });
-  const actions = html.match(/<div class="ws-actions ws-today-actions">[^]*?<\/details><\/div>/)?.[0] || '';
-  // The ⋯ holds the layouts, Add widget, Customize and Lock in both views (compact-checks C4).
+  const headOf = page => page.match(/<div class="ws-actions ws-today-actions">[^]*?<\/details><\/div>/)?.[0] || '';
+  // Default, as in the original: Customize beside the ⋯.
+  assert.match(headOf(html), /^<div class="ws-actions ws-today-actions"><button[^>]*data-action="today-customize"[^>]*>[^]*?<span>Customize<\/span><\/button><details class="ws-menu ws-menu-right ws-today-layouts"/);
+  assert.doesNotMatch(headOf(html), /ws-today-layout-pill|data-menu="today-more"/);
+  assert.match(today(s, { ...ctx(), now, today: { locked: true } }), /<div class="ws-actions ws-today-actions"><button[^>]*data-action="today-lock"[^>]*aria-pressed="true"/, 'locked: a lock to undo it, first');
+  // Compact: the one ⋯ holds the layouts, Add widget, Customize and Lock (compact-checks C4).
+  const actions = headOf(today(s, { ...ctx(), now, view: 'compact' }));
   assert.match(actions, /^<div class="ws-actions ws-today-actions"><details class="ws-menu ws-menu-right ws-today-more" data-menu="today-more">/);
   assert.match(actions, /role="menuitem" data-action="today-customize">[^]*?<span>Customize<\/span>/, 'Customize is in the ⋯');
   assert.match(actions, /data-action="today-lock" aria-pressed="false">[^]*?Lock layouts/);
   assert.doesNotMatch(actions, /ws-today-layout-pill|<button[^>]*ws-btn[^>]*data-action="today-lock"/, 'no layout pill, no lock button while unlocked');
-  const locked = today(s, { ...ctx(), now, today: { locked: true } });
+  const locked = today(s, { ...ctx(), now, view: 'compact', today: { locked: true } });
   assert.match(locked, /<div class="ws-actions ws-today-actions"><button[^>]*data-action="today-lock"[^>]*aria-pressed="true"/, 'locked: a lock to undo it, first');
   const tasks = tileOf(html, 'commitments');
   assert.match(tasks, /class="ws-today-review" data-action="route" data-route="tasks"><svg[^]*?<span><strong>\d+<\/strong> tasks? from meeting notes to review<\/span>/);
@@ -973,7 +978,7 @@ test('Schedule draws an agenda list for narrow sizes', () => {
 
 test('Needs your reply shows the number of messages its options ask for', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
-  const ids = html => [...tileOf(html, 'inbox').matchAll(/class="ws-msg-row" data-action="attention-open" data-id="([^"]+)"/g)].map(m => m[1]);
+  const ids = html => [...tileOf(html, 'inbox').matchAll(/class="ws-msg-row" data-action="open-message" data-id="([^"]+)"/g)].map(m => m[1]);
   const waiting = attentionMessages(s);
   assert.ok(waiting.length > 3, 'the fixture has more than 3 to show');
   assert.equal(ids(today(s, ctx())).length, Math.min(6, waiting.length), '6 by default');
@@ -985,14 +990,14 @@ test('Needs your reply shows the number of messages its options ask for', () => 
   assert.ok(chats.every(id => s.records.find(r => r.id === id).data.channel === 'chat'), 'Teams only');
 });
 
-test('Needs your reply opens a row in place with the thread, the composer and Send', () => {
+test('Compact: Needs your reply opens a row in place with the thread, the composer and Send', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   // The whole tile, to the next one (the open row holds sections of its own).
   const tile = html => html.slice(html.indexOf('data-tile="inbox"'), html.indexOf('data-tile=', html.indexOf('data-tile="inbox"') + 1));
-  const closed = tile(today(s, ctx()));
+  const closed = tile(today(s, { ...ctx(), view: 'compact' }));
   assert.match(closed, /class="ws-msg-row" data-action="attention-open" data-id="c-reply-2" aria-expanded="false" aria-controls="today-reply-c-reply-2"/);
   assert.doesNotMatch(closed, /data-form="reply"|ws-thread-compact|today-reply-body/);
-  const open = tile(today(s, ctx({ todayOpen: 'c-reply-2', threadAll: new Set() })));
+  const open = tile(today(s, { ...ctx({ todayOpen: 'c-reply-2', threadAll: new Set() }), view: 'compact' }));
   assert.match(open, /data-action="attention-open" data-id="c-reply-2" aria-expanded="true"/);
   assert.equal((open.match(/aria-expanded="true"/g) || []).length, 1, 'one row open');
   assert.match(open, /<div class="ws-crow-body" id="today-reply-c-reply-2" data-message-id="c-reply-2">/);
@@ -1006,27 +1011,27 @@ test('Needs your reply opens a row in place with the thread, the composer and Se
   assert.doesNotMatch(open, /data-action="draft-reply" data-id="c-reply-2"/);
   assert.match(open, /data-action="draft-reply" data-id="m-reply-1"/);
   // A row no longer listed is not drawn open.
-  assert.doesNotMatch(tile(today(s, ctx({ todayOpen: 'gone', threadAll: new Set() }))), /aria-expanded="true"|data-form="reply"/);
+  assert.doesNotMatch(tile(today(s, { ...ctx({ todayOpen: 'gone', threadAll: new Set() }), view: 'compact' })), /aria-expanded="true"|data-form="reply"/);
 });
 
 // A short widget cannot fit Compact's 260 px thread and still show the composer (reply design
 // ruling 20): Today's open row offers Earlier before the 12-message cap Compact uses, so app.js
 // can reveal it (CSS `.ws-msg-tight`) when the widget is too short for the header, the thread and
 // the composer together. Closed by default; Compact Inbox never gets it (see compact-inbox.test.mjs).
-test("Today's open row can offer Earlier before 12 messages, for a short widget", () => {
+test("Compact: Today's open row can offer Earlier before 12 messages, for a short widget", () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const tile = html => html.slice(html.indexOf('data-tile="inbox"'), html.indexOf('data-tile=', html.indexOf('data-tile="inbox"') + 1));
   // c-reply-1 + c-reply-1b: a thread of 2, well under the 12-message cap.
-  const open = tile(today(s, ctx({ todayOpen: 'c-reply-1', threadAll: new Set() })));
+  const open = tile(today(s, { ...ctx({ todayOpen: 'c-reply-1', threadAll: new Set() }), view: 'compact' }));
   assert.equal((open.match(/class="ws-bubble[ "]/g) || []).length, 2);
   assert.match(open, /<button type="button" class="ws-thread-earlier ws-thread-earlier-auto" data-action="inbox-earlier" data-id="c-reply-1">Earlier<\/button>/);
   // A single-message thread (c-reply-2) has nothing to collapse to: no Earlier at all.
-  const single = tile(today(s, ctx({ todayOpen: 'c-reply-2', threadAll: new Set() })));
+  const single = tile(today(s, { ...ctx({ todayOpen: 'c-reply-2', threadAll: new Set() }), view: 'compact' }));
   assert.doesNotMatch(single, /ws-thread-earlier/);
   // Past the 12-message cap, Earlier is the plain (always-shown) one, same as Compact's.
   const first = s.records.find(r => r.id === 'c-reply-1b');
   for (let i = 0; i < 12; i++) s.records.push({ ...first, id: `c-old-${i}`, revision: `r-old-${i}`, data: { ...first.data, text: `older ${i}`, at: first.data.at - 600 * (i + 1), lane: 'fyi' } });
-  const over = tile(today(s, ctx({ todayOpen: 'c-reply-1', threadAll: new Set() })));
+  const over = tile(today(s, { ...ctx({ todayOpen: 'c-reply-1', threadAll: new Set() }), view: 'compact' }));
   assert.match(over, /<button type="button" class="ws-thread-earlier" data-action="inbox-earlier" data-id="c-reply-1">Earlier<\/button>/);
   assert.doesNotMatch(over, /ws-thread-earlier-auto/);
 });
@@ -1146,11 +1151,12 @@ test('Inbox reader escapes untrusted mail and offers provider actions', () => {
   assert.doesNotMatch(html, /<img src=x/);
   assert.doesNotMatch(html, /<script>window/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
-  // Without permission to reply from Connect, ⋯ links to the original as "Reply in Outlook ↗".
-  assert.match(html, /data-menu="reply-more"[^]*?Reply in Outlook ↗/);
+  assert.match(html, /class="ws-read-actions"[^]*?Open in Outlook/);
+  // Without permission to reply from Connect, the form links to the original.
+  assert.match(html, /class="ws-reply-actions"[^]*?Reply in Outlook/);
   assert.match(html, /Snooze/);
   s.connection.enabled.push('mail_send');
-  assert.match(inbox(s, ctx()), /data-menu="reply-more"[^]*?Open in Outlook/);
+  assert.doesNotMatch(inbox(s, ctx()), /Reply in Outlook/);
 });
 
 test('Inbox draws its two sections in the saved order', () => {

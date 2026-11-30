@@ -56,6 +56,14 @@ const view = (s, state = {}) => inbox(s, {
   },
   auth: {}, hidden: new Set(), banners: '',
 });
+/** The same conversation as Compact's open row; `view` draws Default's reader. */
+const compact = (s, state = {}) => inbox(s, {
+  state: {
+    lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: 'c-reply-1', openMessage: state.selectedMessage || 'c-reply-1', threadAll: new Set(),
+    ai: { status: 'ready', ...aiStatus('both') }, drafts: {}, draftPopover: null, draftDismissed: [], ...state,
+  },
+  auth: {}, hidden: new Set(), banners: '', view: 'compact',
+});
 const textarea = html => html.match(/<textarea id="reply-body"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
 const unescape = text => text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
@@ -63,25 +71,25 @@ const unescape = text => text.replace(/&#39;/g, "'").replace(/&quot;/g, '"').rep
 
 test('reply_box_offers_draft_with_ai_or_set_up_claude', () => {
   const s = snapshot();
-  const ready = view(s);
+  const ready = compact(s);
   assert.match(ready, /<button[^>]*data-action="ai-draft-quick"[^>]*aria-label="Draft a reply with AI"[^>]*>✦ draft with AI<\/button>/);
   assert.match(ready, /data-menu="reply-more"[^]*?data-action="ai-draft-options"[^>]*>(?:(?!<\/button>).)*Draft options…/);
   assert.doesNotMatch(ready, /id="draft-options"/, 'the popover is closed until asked for');
 
-  const none = view(s, { ai: { status: 'ready', ...aiStatus('none') } });
+  const none = compact(s, { ai: { status: 'ready', ...aiStatus('none') } });
   assert.doesNotMatch(none, /data-action="ai-draft-quick"|data-action="ai-draft-options"/);
   assert.match(none, /Write a reply, or <\/span><button[^>]*data-action="ai-open-settings"[^>]*>✦ set up AI<\/button>/);
 
-  const unknown = view(s, { ai: { status: 'idle', profiles: [], settings: {} } });
+  const unknown = compact(s, { ai: { status: 'idle', profiles: [], settings: {} } });
   assert.match(unknown, /data-action="ai-draft-quick"/, 'offered until detection says nothing is ready');
   assert.match(unknown, /data-action="ai-draft-options"/);
 
-  const own = view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' });
+  const own = compact(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' });
   assert.match(own, /data-message-id="m-thread-mine"/);
   assert.doesNotMatch(own, /data-action="ai-draft-(?:quick|options)"/, 'own mail cannot be replied to');
 
   const opts = { ...defaultOptions('chat'), intent: 'propose_times', tone: 'friendly', includeFreeTimes: true };
-  const open = view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: 'Keep it short' } });
+  const open = compact(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: 'Keep it short' } });
   assert.match(open, /id="draft-options"[^>]*role="dialog"/);
   for (const v of ['reply', 'acknowledge', 'decline', 'ask', 'propose_times']) assert.match(open, new RegExp(`data-draft-intent="${v}"`));
   for (const v of ['neutral', 'friendly', 'formal']) assert.match(open, new RegExp(`data-draft-tone="${v}"`));
@@ -92,7 +100,7 @@ test('reply_box_offers_draft_with_ai_or_set_up_claude', () => {
   assert.match(open, /<textarea[^>]*id="draft-instructions"[^>]*maxlength="1000"[^>]*>Keep it short<\/textarea>/);
   assert.match(open, /data-action="ai-draft"/);
   assert.match(open, /Sent only to Claude Code \(Anthropic\) to write this draft\./);
-  const codemie = view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: '' }, ai: { status: 'ready', ...aiStatus('both', { defaultProfile: 'codemie:prod' }) } });
+  const codemie = compact(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: '' }, ai: { status: 'ready', ...aiStatus('both', { defaultProfile: 'codemie:prod' }) } });
   assert.match(codemie, /Sent only to CodeMie · prod to write this draft\./);
   assert.equal(providerLabel('codemie:other', []), 'CodeMie · other');
 });
@@ -126,7 +134,7 @@ test('running_draft_shows_profile_model_and_stop', () => {
   assert.match(row, new RegExp(`data-action="ai-draft-stop"[^>]*data-id="${job.id}"`));
   assert.match(html, /<textarea id="reply-body"(?![^>]*disabled)/, 'the reply stays editable');
   assert.match(html, /data-action="ai-draft-options"[^>]*disabled/, 'one draft per conversation at a time');
-  assert.match(html, /<div class="ws-reply-hint" id="reply-hint" hidden>/, 'no ✦ draft with AI while one runs');
+  assert.match(compact(s), /<div class="ws-reply-hint" id="reply-hint" hidden>/, 'no ✦ draft with AI while one runs');
 
   const unknown = { ...job, payload: { ...job.payload, runModel: undefined } };
   assert.equal(runningLabel(unknown, { nowMs: NOW }).text, 'Drafting with Claude Code… 6 s', 'no model until Claude names it');
@@ -464,13 +472,13 @@ test('a change fills the box and offers Restore of the text it changed', () => {
 
 test('without_send_permission_the_reply_can_be_copied', () => {
   const s = snapshot();
-  const html = view(s);
+  const html = compact(s);
   const bar = html.match(/<div class="ws-reply-bar"[^]*$/)[0];
   assert.match(bar, /^<div class="ws-reply-bar"[^>]*>\s*<button[^>]*class="ws-btn ws-btn-primary"[^>]*data-action="reply-copy"[^>]*>(?:(?!<\/button>).)*Copy reply/);
   assert.match(bar, /data-menu="reply-more"[^]*?data-action="source"[^>]*>(?:(?!<\/button>).)*Reply in Teams ↗/);
   assert.doesNotMatch(bar, /data-action="reply-send"|>Open in Teams</);
   s.connection.enabled.push('chat_send');
-  const allowed = view(s);
+  const allowed = compact(s);
   assert.doesNotMatch(allowed, /data-action="reply-copy"/);
   assert.match(allowed, /<button type="button" class="ws-btn ws-btn-primary"[^>]*data-action="reply-send"[^>]*aria-label="Send to Jordan, Teams"[^>]*>(?:(?!<\/button>).)*Send to Jordan</);
   assert.match(allowed, /data-menu="reply-more"[^]*?>Open in Teams</);

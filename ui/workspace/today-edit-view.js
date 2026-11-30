@@ -15,9 +15,9 @@ const attrsOf = attrs => Object.entries(attrs).map(([k, v]) => ` ${k}="${e(v)}"`
 const menuItem = (action, iconName, label, attrs = {}, danger = false) => `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}" role="menuitem" data-action="${action}"${attrsOf(attrs)}>${icon(iconName)}<span>${e(label)}</span></button>`;
 const place = (it, order) => `--x:${e(it.x)};--y:${e(it.y)};--w:${e(it.w)};--h:${e(it.h)};--order:${e(order)}`;
 
-/** The rows, save form and Reset that `layoutMenu` (and `todayMenu`) draw for grid `t`: the
- *  built-in layouts, then the user's own (each can be deleted), Save as a new layout, and Reset
- *  while the layout in use is a changed built-in one. */
+/** The rows, save form and Reset that `layoutMenu`, `todayMenu` and `todayHeaderMenu` draw for
+ *  grid `t`: the built-in layouts, then the user's own (each can be deleted), Save as a new layout,
+ *  and Reset while the layout in use is a changed built-in one. */
 export function layoutItems(t) {
   const names = [...new Set([...BUILT_IN, ...Object.keys(t.layouts || {}), t.active])];
   const changed = layoutChanged(t, t.active);
@@ -40,8 +40,17 @@ export function layoutMenu(t, { small = false } = {}) {
     </div></details>`;
 }
 
-/** Today's header ⋯ menu: the saved layouts, Add widget, Customize and Lock/Unlock layouts — the
- *  toolbar folded into one menu in both views. */
+/** Default's header ⋯ menu, as in the original: the saved layouts, Add widget and Lock (Customize
+ *  is a button beside it). */
+export function todayHeaderMenu(t, { locked = false } = {}) {
+  return `<details class="ws-menu ws-menu-right ws-today-layouts" data-menu="today-layouts">
+    <summary class="ws-btn ws-btn-secondary ws-btn-icon ws-today-more" title="Layouts, Add widget, Lock" aria-label="Layouts and more" aria-haspopup="menu">${icon('dots')}</summary>
+    <div class="ws-menu-panel" role="menu"><div class="ws-menu-label">Layouts</div>${layoutItems(t)}<hr>${menuItem('today-customize', 'plus', 'Add widget', { 'data-focus': 'gallery' })}<button type="button" class="ws-menu-item" role="menuitemcheckbox" aria-checked="${!!locked}" aria-pressed="${!!locked}" data-action="today-lock">${icon('lock')}<span>${locked ? 'Unlock layout' : 'Lock layout'}</span></button>
+    </div></details>`;
+}
+
+/** Compact's header ⋯ menu: the saved layouts, Add widget, Customize and Lock/Unlock layouts — the
+ *  toolbar folded into one menu. */
 export function todayMenu(t, { locked = false } = {}) {
   return `<details class="ws-menu ws-menu-right ws-today-more" data-menu="today-more">
     <summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="Today options" aria-haspopup="menu">${icon('dots')}</summary>

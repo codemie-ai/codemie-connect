@@ -195,16 +195,17 @@ function generalPanel(s, storage = {}) {
       </form>
       ${settingRow({ title: 'Keep running in the menu bar', text: 'Closing the window keeps Connect syncing and reminding. Quit from the menu bar stops it.', control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': 'Keep running in the menu bar' } }) })}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
-      ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Nothing is sent without your click.', control: button('AI settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
+      ${settingRow({ title: 'AI reply drafts', text: `Choose Claude Code or a CodeMie profile for drafts and summaries. ${viewOf(s.settings) === 'compact' ? 'Nothing is sent without your click.' : 'Connect never sends without your review.'}`, control: button('AI settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
 }
 
 // ---------------------------------------------------------------- Microsoft 365
 
-const WRITE_CAPS = [
+// How replies are sent depends on the view: Default reviews each one, Compact has its own rules.
+const writeCaps = compact => [
   ['calendar_write', 'Create calendar events', 'Schedule events from Connect. You review every event before it is created.', 'calendar'],
-  ['mail_send', 'Reply in Outlook', 'Send Outlook replies from Connect. You see To, Cc and the subject before each one goes.', 'mail'],
-  ['chat_send', 'Reply in Teams', 'Send Teams replies from Connect when you click Send. They go at once.', 'chat'],
+  ['mail_send', 'Reply in Outlook', compact ? 'Send Outlook replies from Connect. You see To, Cc and the subject before each one goes.' : 'Send Outlook replies you wrote and reviewed in Connect.', 'mail'],
+  ['chat_send', 'Reply in Teams', compact ? 'Send Teams replies from Connect when you click Send. They go at once.' : 'Reply in existing Teams chats after review.', 'chat'],
 ];
 
 function microsoftPanel(s, auth) {
@@ -259,10 +260,11 @@ function microsoftPanel(s, auth) {
     ${settingRow({ title: 'Message history', text: 'How far back Outlook and Teams are read on first sync.', control: select([[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days']], s.settings.syncDays, { 'data-action': 'sync-days', 'aria-label': 'Message history' }) })}
     ${settingRow({ title: 'Check for new mail and chats', text: 'In the background, without a Syncing badge. A hidden window checks at most every 5 minutes; calendars refresh every 5 minutes.', control: select(SYNC_EVERY, s.settings.syncEveryMin || 1, { 'data-action': 'sync-every', 'aria-label': 'Check for new mail and chats' }) })}`,
   });
+  const compact = viewOf(s.settings) === 'compact';
   const permissions = card({
     title: 'Allow actions', iconName: 'shield',
-    body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. Nothing is sent without your click.</p>
-      ${WRITE_CAPS.map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
+    body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. ${compact ? 'Nothing is sent without your click.' : 'Every action is shown for review before anything is sent.'}</p>
+      ${writeCaps(compact).map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
   });
   return account + synced + permissions + advancedRegistration(s);
 }

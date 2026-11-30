@@ -6,14 +6,14 @@
  * `save(m, body)` saves the text; `review(result, m)` opens Review & send; `confirmMail(result, m,
  * { onSend })` the short Outlook confirm, whose Send calls `onSend()`: 'sent', or 'review' when the
  * confirm must close and `review` open instead. `afterSent(m, body)` is Compact's only, and
- * `status(m, value)` writes the reply's status line. Nothing here is retried, and a failure keeps
- * the text.
+ * `status(m, value, err)` tells the reply's status (`err`: the failure it words). Nothing here is
+ * retried, and a failure keeps the text.
  */
 export function createReplySender({ gate, save, mutate, review, confirmMail, afterSent, status }) {
   /** Sends `body` as the reply to `m`. `started` is the gate's start made at the user's click. */
   async function send(m, body, started = gate.start()) {
     const chat = m.data.channel === 'chat';
-    const failed = err => status(m, { text: err?.message || String(err), tone: 'error' });
+    const failed = err => status(m, { text: err?.message || String(err), tone: 'error' }, err);
     try {
       await save(m, body);
       const sending = chat && !started.mustReview();

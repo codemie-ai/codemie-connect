@@ -1965,13 +1965,15 @@ for (const theme of ['dark', 'light']) {
     assert(Number(z.line) < Number(z.event) && Number(z.dot) > Number(z.event), `now line is not under event text: ${JSON.stringify(z)}`);
     await shot(p, `${theme}-today-polish-${width}`);
     await p.click('.ws-nav button[data-route=inbox]');
-    await p.waitForSelector('.ws-reply-bar');
+    await p.waitForSelector('.ws-read-actions');
     const rows = await p.evaluate(() => {
-      const bar = document.querySelector('.ws-reply-bar');
-      const controls = [...bar.querySelectorAll(':scope > button, :scope > details > summary')].map(el => el.getBoundingClientRect());
-      return { count: controls.length, sameRow: controls.every(r => Math.abs(r.top - controls[0].top) < 2), tops: controls.map(r => Math.round(r.top)) };
+      const bar = document.querySelector('.ws-read-actions');
+      const tops = [...bar.querySelectorAll(':scope > *, .ws-read-lane > *')].map(el => Math.round(el.getBoundingClientRect().top));
+      const lane = bar.querySelector('.ws-read-lane').getBoundingClientRect();
+      const btn = bar.querySelector('[data-action="commitment"]').getBoundingClientRect();
+      return { sameRow: btn.top >= lane.top - 1 && btn.bottom <= lane.bottom + 1, tops };
     });
-    assert(rows.count === 3 && rows.sameRow, `the reply's three controls are not one row: ${JSON.stringify(rows)}`);
+    assert(rows.sameRow, `the commitment button wrapped away from the lane picker: ${JSON.stringify(rows)}`);
     await shot(p, `${theme}-inbox-actions-${width}`);
     await n.context.close().catch(() => {});
     const none = await open({ theme, width, height, ai: 'none', codemie: 'fresh', localPrefs: introduced });
@@ -2012,9 +2014,7 @@ for (const theme of ['dark', 'light']) {
   await check(`${theme}: Customize moves a widget by its header, undoes it, and removes and adds through the gallery`, async () => {
     const saves = () => page.evaluate(() => window.__bridgeCalls.filter(([op]) => op === 'layout_save').map(([, d]) => d));
     const before = (await saves()).length;
-    await page.click('.ws-today-actions details[data-menu="today-more"] > summary');
-    await page.waitForSelector('.ws-today-actions details[data-menu="today-more"][open]');
-    await page.click('.ws-today-actions details[data-menu="today-more"] [data-action="today-customize"]:has-text("Customize")');
+    await page.click('.ws-today-actions > [data-action="today-customize"]');
     await page.waitForSelector('.ws-today-editbar:has-text("Customizing Today")');
     await page.waitForSelector('.ws-gallery .ws-gallery-group:has-text("On Today")');
     await shot(page, `${theme}-customize`);
@@ -2105,12 +2105,11 @@ for (const theme of ['dark', 'light']) {
     const first = await page.locator('.ws-inbox-row').first().getAttribute('data-id');
     assert(first === 'c-reply-1', `newest row ${first}`);
     assert(await page.locator('.ws-inbox-row[data-id="c-reply-1"] .ws-thread-count').innerText() === '2', 'chat count badge');
-    await page.click('.ws-reply-bar details[data-menu="reply-snooze"] > summary');
+    await page.locator('.ws-read-actions summary:has-text("Snooze")').click();
     await page.locator('.ws-menu-item:has-text("Tomorrow")').click();
     await page.waitForTimeout(300);
     assert(await page.locator('.ws-inbox-row:has-text("Jordan Lee")').count() === 0, 'snooze left part of the Teams chat behind');
-    await page.click('.ws-reply-bar details[data-menu="reply-more"] > summary');
-    await page.click('.ws-reply-bar details[data-menu="reply-more"] [data-action="message-archive"]');
+    await page.locator('.ws-read-actions button:has-text("Done")').click();
     await page.waitForTimeout(200);
     await page.click('.ws-lane[data-lane=critical]');
     await page.waitForSelector('.ws-read:has-text("Production alert")');
@@ -2297,11 +2296,12 @@ for (const theme of ['dark', 'light']) {
 // Reply drafts with Claude (DESIGN 6.4): composer, progress, result, replace, errors, Today.
 const lastCall = async (page, name) => (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === name).at(-1)?.[1];
 const plan = (page, value) => page.evaluate(v => { window.__draftPlan = v; }, value);
-const MORE = '.ws-reply-bar details[data-menu="reply-more"]';
-const onMore = () => document.activeElement?.matches('.ws-reply-bar details[data-menu="reply-more"] > summary');
+// These checks use Default's form (Draft with AI, Save draft, Review & send); the ones for Compact's
+// composer say so, and reply-checks.mjs has the rest.
+const TRIGGER = '.ws-reply-head [data-action="ai-draft-options"]';
+const onTrigger = () => document.activeElement?.matches('.ws-reply-head [data-action="ai-draft-options"]');
 const openOptions = async page => {
-  await page.click(`${MORE} > summary`);
-  await page.click(`${MORE} [data-action="ai-draft-options"]`);
+  await page.click(TRIGGER);
   await page.waitForSelector('#draft-options');
   await page.waitForTimeout(150);
 };
@@ -2320,22 +2320,22 @@ for (const theme of ['dark', 'light']) {
   const { page, context, errors } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
 
   await check(`${theme}: ai draft flow`, async () => {
-    await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] [data-action="ai-draft-options"]', { state: 'attached' });
-    // The empty box: the ✦ hint over it, no change line.
-    assert(await page.locator('.ws-reply-hint:visible [data-action="ai-draft-quick"]').count() === 1, 'the empty box has no ✦ draft with AI');
-    assert(await page.locator('#reply-change').count() === 0, 'a change line under the empty box');
+    await page.waitForSelector(`.ws-read[data-message-id="c-reply-1"] ${TRIGGER}`);
+    assert((await text(page, TRIGGER)).trim() === 'Draft with AI', 'no Draft with AI');
+    assert(await page.locator('.ws-reply-hint, #reply-change, .ws-reply-status, [data-action="reply-send"]').count() === 0, 'Compact’s composer shows in Default');
     await openOptions(page);
     assert(await page.evaluate(() => document.activeElement?.dataset.action === 'ai-draft'), 'Draft is focused when the options open');
-    assert(await page.locator(`${MORE}[open]`).count() === 0, 'the ⋯ menu stays open under the options');
+    assert(await page.locator(TRIGGER).getAttribute('aria-expanded') === 'true', 'Draft with AI is not marked open');
     await page.keyboard.press('Escape');
     await page.waitForSelector('#draft-options', { state: 'detached' });
-    assert(await page.evaluate(onMore), 'Esc returns focus to ⋯');
+    assert(await page.evaluate(onTrigger), 'Esc returns focus to Draft with AI');
+    assert(await page.locator(TRIGGER).getAttribute('aria-expanded') === 'false', 'Draft with AI is still marked open');
     await openOptions(page);
     await page.keyboard.press('Tab');
     assert(await page.evaluate(() => document.activeElement?.dataset.draftIntent === 'reply'), 'Tab stays inside the popover');
     const geometry = await page.evaluate(() => {
       const pop = document.getElementById('draft-options').getBoundingClientRect();
-      const trigger = document.querySelector('.ws-reply-bar details[data-menu="reply-more"] > summary').getBoundingClientRect();
+      const trigger = document.querySelector('.ws-reply-head [data-action="ai-draft-options"]').getBoundingClientRect();
       return { pop: [pop.left, pop.top, pop.right, pop.bottom], trigger: [trigger.left, trigger.top, trigger.right, trigger.bottom], vw: innerWidth, vh: innerHeight };
     });
     const [l, t, r, b] = geometry.pop;
@@ -2364,7 +2364,6 @@ for (const theme of ['dark', 'light']) {
     await page.waitForFunction(() => document.getElementById('reply-body')?.value.startsWith('[Yes, 11:00 works for me / Sorry, I can'), null, { timeout: 4000 });
     await page.waitForSelector('.ws-draft-provenance:has-text("Drafted with Claude Code · Sonnet 4.5")');
     assert(/3 s · from 2 messages/.test(await text(page, '.ws-draft-provenance')), 'duration and message count');
-    assert(await page.locator('.ws-reply-hint:visible').count() === 0 && await page.locator('#reply-change').count() === 1, 'the filled box keeps the hint or has no change line');
     assert(/Choose an option in brackets before sending/.test(await text(page, '.ws-draft-todo')), 'bracket note');
     assert(/Can you join the call at 11:00\?/.test(await text(page, '.ws-draft-todo')), 'questions');
     await page.click('[data-action="ai-draft-context"]');
@@ -2382,8 +2381,8 @@ for (const theme of ['dark', 'light']) {
     await page.evaluate(() => window.__workspace.render());
     const refocused = await page.evaluate(() => ({ option: document.activeElement?.dataset.option, fresh: document.activeElement?.isConnected }));
     assert(refocused.option === "Sorry, I can't make 11:00" && refocused.fresh, `focus moved to ${JSON.stringify(refocused)}`);
-    await page.click('[data-action="reply-send"]');
-    await page.waitForSelector('.ws-modal[open]:has-text("Finish your reply first?")');
+    await page.click('.ws-reply-actions button[type=submit]');
+    await page.waitForSelector('.ws-modal[open]:has-text("Finish your reply first?") button:has-text("Review anyway")');
     await page.waitForTimeout(250);
     await shot(page, `${theme}-draft-unfinished`);
     await page.click('.ws-modal[open] button:has-text("Edit reply")');
@@ -2459,7 +2458,7 @@ for (const theme of ['dark', 'light']) {
   // The ⌘↩ gate (untouched draft disarmed, a click arms it once, re-armed only by typing, never
   // after a send) moved to reply-checks.mjs R7 — the single home for reply behaviour.
 
-  await check(`${theme}: a sent reply stays sent after a reload: the box is empty and Send waits for new text`, async () => {
+  await check(`${theme}: a sent reply stays sent after a reload: the box is empty and Review & send asks for text`, async () => {
     // Native keeps the drafts on disk: the mock carries the stored ones over the reload.
     await page.waitForTimeout(400);
     await page.evaluate(() => sessionStorage.setItem('e2e.drafts', JSON.stringify(window.__workspace.store.get().snapshot.records.filter(r => r.kind === 'draft'))));
@@ -2471,12 +2470,16 @@ for (const theme of ['dark', 'light']) {
     const value = await page.locator('#reply-body').inputValue();
     assert(value === '', `the sent text is back after a reload: ${JSON.stringify(value)}`);
     assert(await page.locator('.ws-draft-provenance').count() === 0, 'the sent draft still shows Drafted with Claude');
-    assert(await page.locator('[data-action="reply-send"]').isDisabled(), 'Send is enabled on an empty box');
+    const before = (await page.evaluate(() => window.__bridgeCalls)).length;
+    await page.click('.ws-reply-actions button[type=submit]');
+    await page.waitForSelector('.ws-toast-error:has-text("Write a reply first.")');
+    assert((await page.evaluate(() => window.__bridgeCalls)).slice(before).length === 0, 'an empty reply was saved or prepared');
   });
 
   await check(`${theme}: a draft arriving while you type asks first, in the same box; Restore survives edits`, async () => {
     await plan(page, { outcome: 'hold' });
-    await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
+    await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-draft-running:has-text("Drafting with")', { timeout: 4000 });
     // Type in the reply box while Claude writes; the box must stay the same element, focused.
     await page.fill('#reply-body', '');
@@ -2516,7 +2519,8 @@ for (const theme of ['dark', 'light']) {
     assert(await page.locator('[data-action="ai-draft-restore"]').count() === 0, 'Restore stays after restoring');
   });
 
-  await check(`${theme}: Tell AI what to change sends the words with the current text, and autosaves`, async () => {
+  await check(`${theme}: Compact: Tell AI what to change sends the words with the current text, and autosaves`, async () => {
+    await inView(page, 'compact', 'c-reply-1');
     await page.fill('#reply-body', 'Sure, sending it at 14:30.');
     await page.waitForSelector('.ws-reply-status:has-text("Saved on this device")', { timeout: 4000 });
     const saved = await page.evaluate(() => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'draft' && r.id === 'manual:c-reply-1')?.data.text);
@@ -2531,6 +2535,10 @@ for (const theme of ['dark', 'light']) {
     assert(await page.inputValue('#reply-change') === '', 'the change line keeps its words');
     await page.click('.ws-draft-running [data-action="ai-draft-stop"]');
     await page.waitForSelector('.ws-draft-running', { state: 'detached', timeout: 4000 });
+    // Default shows what Compact's box holds now.
+    const left = await page.inputValue('#reply-body');
+    await inView(page, 'default', 'c-reply-1');
+    assert(await page.inputValue('#reply-body') === left, `Default shows ${JSON.stringify(await page.inputValue('#reply-body'))}, Compact had ${JSON.stringify(left)}`);
   });
 
   await check(`${theme}: Stop cancels a running draft`, async () => {
@@ -2566,10 +2574,10 @@ for (const theme of ['dark', 'light']) {
     assert(await page.locator('.ws-inbox-row[data-id="m-reply-2"]').count() === 1, 'rendered under the open popover');
     await page.keyboard.press('Escape');
     await page.waitForSelector('.ws-inbox-row[data-id="m-reply-2"]', { state: 'detached', timeout: 3000 });
-    assert(await page.evaluate(onMore), 'focus returns to ⋯');
+    assert(await page.evaluate(onTrigger), 'focus returns to Draft with AI');
   });
 
-  await check(`${theme}: Today Draft reply opens the row in place and starts a draft`, async () => {
+  await check(`${theme}: Today Draft reply opens the conversation and starts a draft`, async () => {
     await plan(page, { outcome: 'hold' });
     await page.click('.ws-nav button[data-route=today]');
     await page.waitForSelector('.ws-attention [data-action="draft-reply"]');
@@ -2594,12 +2602,12 @@ for (const theme of ['dark', 'light']) {
     assert(geo.card - geo.time <= 12, `the time left the card edge ${JSON.stringify(geo)}`);
     await shot(page, `${theme}-today-draft-reply`);
     await action.click();
-    await page.waitForSelector('.ws-attention .ws-crow-body[data-message-id="c-reply-2"] .ws-draft-running');
-    assert(await page.evaluate(() => location.hash) === '#/today', 'Draft reply left Today');
+    await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-running');
+    assert(await page.evaluate(() => location.hash) === '#/inbox', 'Draft reply did not open Inbox');
     const call = await lastCall(page, 'ai_draft');
     assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly', `remembered options not used ${JSON.stringify(call)}`);
     await page.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
-    await page.waitForSelector('.ws-attention .ws-crow-body[data-message-id="c-reply-2"] .ws-draft-provenance', { timeout: 5000 });
+    await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-provenance', { timeout: 5000 });
   });
 
   await check(`${theme}: ai draft no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
@@ -2623,8 +2631,8 @@ for (const theme of ['dark', 'light']) {
     await p.evaluate(() => { navigator.clipboard.writeText = async t => { window.__copied = t; }; });
     await p.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
     await p.waitForSelector('.ws-draft-provenance:has-text("Drafted with CodeMie")', { timeout: 5000 });
-    assert(await p.locator('[data-action="reply-send"]').count() === 0, 'Send without permission');
-    assert(await p.locator('.ws-reply-bar > .ws-btn-primary[data-action="reply-copy"]').count() === 1, 'Copy reply is not the primary');
+    assert(await p.locator('.ws-reply button[type=submit]').count() === 0, 'Review & send without permission');
+    assert((await text(p, '.ws-reply-actions')).includes('Send from Teams, or allow replies in Settings → Microsoft 365.') && await p.locator('.ws-reply-actions [data-action="source"]:has-text("Reply in Teams")').count() === 1, 'no way to send it from Teams');
     await p.click('[data-action="reply-copy"]');
     await p.waitForSelector('.ws-modal[open]:has-text("Finish your reply first?")');
     // Return cancels this dialog, and its commit guard ignores a click right after it opens.
@@ -2666,11 +2674,9 @@ for (const theme of ['dark', 'light']) {
 // Thread summaries (DESIGN 6.5): Summarize on long conversations, progress, the card with its asks,
 // stale and failure.
 const summaryPlan = (page, value) => page.evaluate(v => { window.__summaryPlan = v; }, value);
-/** Summarize is under the action line's ⋯. */
-const summarize = async page => {
-  if (!(await page.locator(`${MORE}[open]`).count())) await page.click(`${MORE} > summary`);
-  await page.click(`${MORE} [data-action="ai-summarize"]`);
-};
+/** Summarize is in Default's action row. */
+const SUMMARIZE = '.ws-read-actions [data-action="ai-summarize"]';
+const summarize = page => page.click(SUMMARIZE);
 const ASKS = [{ text: 'Send Jordan the roadmap draft', due: '2026-11-20' }, { text: 'Book the review room for Thursday' }];
 for (const theme of ['dark', 'light']) {
   const { page, context, errors } = await open({ theme, hash: '#/inbox', longThread: true });
@@ -2680,9 +2686,8 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-read[data-message-id="m-reply-2"]');
     assert(await page.locator('[data-action="ai-summarize"]').count() === 0, 'Summarize on a one-message conversation');
     await page.click('.ws-inbox-row[data-id="m-reply-1"]');
-    await page.waitForSelector(`.ws-read[data-message-id="m-reply-1"] ${MORE} [data-action="ai-summarize"]`, { state: 'attached' });
-    await page.click(`${MORE} > summary`);
-    assert(/Summarize/.test(await text(page, `${MORE} [data-action="ai-summarize"]`)), 'label');
+    await page.waitForSelector(`.ws-read[data-message-id="m-reply-1"] ${SUMMARIZE}`);
+    assert(/Summarize/.test(await text(page, SUMMARIZE)), 'label');
     await shot(page, `${theme}-summary-button`);
     await page.fill('#reply-body', 'Typing while Claude reads');
     // The route for summaries is CodeMie in this fixture; it started long enough ago to be named.
@@ -2695,15 +2700,14 @@ for (const theme of ['dark', 'light']) {
     assert(/\d+ s/.test(await text(page, '.ws-summary .ws-draft-running')), 'elapsed seconds');
     assert(await page.locator('.ws-summary .ws-draft-running [data-action="ai-draft-stop"]').count() === 1, 'Stop');
     await shot(page, `${theme}-summary-running`);
+    await page.evaluate(() => { window.__replyNode = document.getElementById('reply-body'); });
     await page.evaluate(asks => window.__finishSummary({ outcome: 'ok', text: 'Priya asked for roadmap comments before Thursday. You said you would look today; she has since asked for the draft to go to Jordan and for the review room.', asks }), ASKS);
     await page.waitForSelector('.ws-summary .ws-summary-text');
-    // Summarize is under ⋯, so the box was left (and saved on blur) before the summary came: it may
-    // be drawn again, but with the text typed in it.
-    assert(await page.evaluate(() => document.getElementById('reply-body').value === 'Typing while Claude reads'), 'the reply lost its text');
+    assert(await page.evaluate(() => document.getElementById('reply-body') === window.__replyNode && document.getElementById('reply-body').value === 'Typing while Claude reads'), 'the reply box was recreated');
     assert(await page.locator('.ws-summary [data-action="summary-ask-commit"]').count() === 2, 'asks');
     assert(/Due Fri, Nov 20/.test(await text(page, '.ws-summary')), 'formatted due date');
     assert(/Summarized with CodeMie · Haiku 4\.5 · 3 s · from 5 messages/.test(await text(page, '.ws-summary')), 'provenance');
-    assert(await page.locator(`${MORE} [data-action="ai-summarize"]`).count() === 0, 'Summarize stays after a summary');
+    assert(await page.locator(SUMMARIZE).count() === 0, 'the button stays after a summary');
     // The card sits above the thread.
     assert(await page.evaluate(() => document.querySelector('.ws-summary').compareDocumentPosition(document.querySelector('.ws-thread')) & Node.DOCUMENT_POSITION_FOLLOWING), 'card below the thread');
     await page.waitForTimeout(250);
@@ -3241,7 +3245,20 @@ for (const theme of ['dark', 'light']) {
 // Claude set up while Connect is open: Inbox notices when the window gets focus again.
 {
   const { page, context, errors } = await open({ theme: 'dark', hash: '#/inbox', ai: 'none' });
-  await check('✦ set up AI turns into ✦ draft with AI once Claude is ready', async () => {
+  await check('Set up Claude turns into Draft with AI once Claude is ready', async () => {
+    await page.waitForSelector('.ws-reply-head [data-action="ai-open-settings"]:has-text("Set up Claude")');
+    await page.evaluate(profiles => window.__setAiProfiles(profiles), aiStatus('native').profiles);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForSelector(TRIGGER, { timeout: 4000 });
+    assert(errors.length === 0, errors.join(' | '));
+  });
+  await context.close().catch(() => {});
+  currentPage = null;
+}
+{
+  const { page, context, errors } = await open({ theme: 'dark', hash: '#/inbox', ai: 'none', settings: { view: 'compact' } });
+  await check('Compact: ✦ set up AI turns into ✦ draft with AI once Claude is ready', async () => {
+    await page.click('.ws-inbox-row[data-id="c-reply-1"]');
     await page.waitForSelector('.ws-reply-hint [data-action="ai-open-settings"]:has-text("✦ set up AI")');
     await page.evaluate(profiles => window.__setAiProfiles(profiles), aiStatus('native').profiles);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));

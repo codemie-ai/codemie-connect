@@ -27,10 +27,11 @@ export function createReplyGate({ saved }) {
       seen = view;
     },
     isDefault,
-    /** A send starts. `mustReview()`: once true for it, always true. */
-    start() {
+    /** A send starts. `mustReview()`: once true for it, always true. `reviewed` (a send from
+     *  Default's own form) makes it true whatever the view is; false never turns a review off. */
+    start(reviewed = false) {
       const before = chosen;
-      let review = isDefault();
+      let review = reviewed || isDefault();
       return {
         mustReview() {
           review ||= isDefault() || chosen !== before;

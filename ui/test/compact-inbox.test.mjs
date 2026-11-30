@@ -95,15 +95,6 @@ test('the open row: summary, thread, then the reply form with its three-control 
   assert.doesNotMatch(acked.slice(acked.indexOf('data-menu="reply-more"')), /message-snooze/);
 });
 
-test('Default and Compact draw the same reply bar', () => {
-  const s = buildSnapshot(Date.now(), { photo: false });
-  const def = replyBarOf(inbox(s, ctx({ selectedMessage: 'c-reply-1' }, 'default')));
-  const compact = replyBarOf(inbox(s, ctx({ selectedMessage: 'c-reply-1', openMessage: 'c-reply-1' })));
-  assert.ok(def, 'Default draws a reply bar');
-  assert.equal(def, compact);
-  assert.doesNotMatch(inbox(s, ctx({ selectedMessage: 'c-reply-1' }, 'default')), /ws-read-actions/);
-});
-
 test('after a send the status line says where it went, with a link to the conversation; a failure reads as an error', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const key = draftKeyOf(s.records.find(r => r.id === 'c-reply-1'));
@@ -134,26 +125,22 @@ test('the empty box offers ✦ draft with AI; text brings the change line', () =
 
 test('no Save draft, no Draft with AI button, Draft options under ⋯', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
-  for (const view of ['default', 'compact']) {
-    const html = inbox(s, ctx({ selectedMessage: 'c-reply-1', openMessage: 'c-reply-1' }, view));
-    assert.doesNotMatch(html, /draft-save|ai-draft-options" [^>]*aria-haspopup="dialog"/);
-    assert.doesNotMatch(html, />Draft with AI</);
-    assert.match(html, /data-menu="reply-more"[^]*?data-action="ai-draft-options"[^>]*>[^]*?Draft options…/);
-  }
+  const html = inbox(s, ctx({ selectedMessage: 'c-reply-1', openMessage: 'c-reply-1' }));
+  assert.doesNotMatch(html, /draft-save|ai-draft-options" [^>]*aria-haspopup="dialog"/);
+  assert.doesNotMatch(html, />Draft with AI</);
+  assert.match(html, /data-menu="reply-more"[^]*?data-action="ai-draft-options"[^>]*>[^]*?Draft options…/);
 });
 
 test('your own Outlook message has no reply box and Done is the only primary', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
-  for (const view of ['default', 'compact']) {
-    const html = inbox(s, ctx({ lane: 'fyi', selectedMessage: 'm-thread-mine', openMessage: 'm-thread-mine' }, view));
-    assert.doesNotMatch(html, /id="reply-body"|data-form="reply"/);
-    const bar = replyBarOf(html);
-    assert.equal(topControls(bar).length, 3, bar);
-    assert.match(bar, /^<div class="ws-reply-bar"[^>]*>\s*<button[^>]*class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/);
-    const more = bar.slice(bar.indexOf('data-menu="reply-more"'));
-    assert.doesNotMatch(more, /message-archive|ai-draft-options/);
-    assert.doesNotMatch(bar, /reply-send|reply-copy/);
-  }
+  const html = inbox(s, ctx({ lane: 'fyi', selectedMessage: 'm-thread-mine', openMessage: 'm-thread-mine' }));
+  assert.doesNotMatch(html, /id="reply-body"|data-form="reply"/);
+  const bar = replyBarOf(html);
+  assert.equal(topControls(bar).length, 3, bar);
+  assert.match(bar, /^<div class="ws-reply-bar"[^>]*>\s*<button[^>]*class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/);
+  const more = bar.slice(bar.indexOf('data-menu="reply-more"'));
+  assert.doesNotMatch(more, /message-archive|ai-draft-options/);
+  assert.doesNotMatch(bar, /reply-send|reply-copy/);
 });
 
 test('a thread longer than 12 shows Earlier until expanded', () => {

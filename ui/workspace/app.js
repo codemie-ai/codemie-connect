@@ -15,7 +15,8 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, dockStore, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, snoozeUntil, draftChecks, changeLine, replyStatusHtml, INBOX_DOCK } from './view-inbox.js';
+import { inbox, filteredMessages, snoozeUntil, changeLine, replyStatusHtml, INBOX_DOCK } from './view-inbox.js';
+import { draftChecks } from './view-reply-parts.js';
 import { sendTarget, primaryAction, confirmLines, sendKeyAllowed } from './reply-model.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
@@ -64,6 +65,7 @@ import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './toda
 import { viewOf, readViewMirror, writeViewMirror } from './view-mode.js';
 import { createReplyGate, createViewChange } from './reply-gate.js';
 import { createReplySender } from './reply-send.js';
+import { createReplyQueue, createReplyText, sameText } from './reply-text.js';
 import { clickRow, enterRow, escRow, nextAfter, followOpen, retrySource } from './inbox-open.js';
 import { captureBar, captureOn, isCaptureKey, newCaptureView } from './capture-model.js';
 import { createCaptureController } from './capture-controller.js';
@@ -124,7 +126,7 @@ const state = {
   // to select after a decision takes the open one away, threads shown whole ("Earlier"), and
   // reply text typed in a box that left the screen, per draft key (both views).
   openMessage: null, openKey: null, selectAfter: null, threadAll: new Set(), replyCarry: {},
-  // Today's "Needs your reply": the row shown open in place (both views) and its conversation.
+  // Today's "Needs your reply" in Compact: the row shown open in place and its conversation.
   todayOpen: null, todayOpenKey: null,
   appVersion: '', latestVersion: null, updateStatus: '', updateBusy: false,
   ai: { status: 'idle', profiles: [], settings: { defaultProfile: null, routes: {} }, chosen: {}, usage: null, error: '', tests: {}, testModels: {} },
@@ -133,7 +135,7 @@ const state = {
   // Reply drafts: this session's reply-box decisions per draft key (see `replyBox`), the open
   // options popover, and failed drafts the user dismissed.
   drafts: {}, summaryUi: {}, draftPopover: null, draftDismissed: localJson('codemie.draft.dismissed', []),
-  // The reply box the user clicked or typed in (its draft key; the ⌘↩ gate), and each
+  // Compact: the reply box the user clicked or typed in (its draft key; the ⌘↩ gate), and each
   // conversation's status line ("Saved on this device").
   replyTouched: null, replyStatus: {},
   // Automations: the open tab and the Run log pages read with `automation_runs` (null until read).
@@ -222,9 +224,8 @@ let ready = false;
 let deferredNotification;
 let calendarScrollKey = '';
 let noteTimer;
-// The reply box's autosave: the pending timer and the saves in order (one at a time).
+// The reply box's autosave (Compact): its pending timer.
 let replySaveTimer;
-let replySaving = Promise.resolve();
 let searchTimer;
 let taskSearchTimer;
 let meetingSearchTimer;
@@ -333,12 +334,20 @@ let drawnView = null;
  *  first snapshot the one mirrored for the first paint. */
 const viewOnScreen = () => drawnView || (store?.get()?.snapshot ? viewOf(snap().settings) : firstView);
 
-/** Called by `render` before it draws: on a change of view (never on the first draw) each screen
- *  that keeps state per view moves it to the new one, once. */
+/** Default applies to the reply box: it is saved, requested, or still the view on screen. */
+const replyInDefault = () => replyGate.isDefault() || drawnView === 'default';
+
+/** Called by `render` before it draws, once it has kept the reply box's text: on a change of view
+ *  (never on the first draw) each screen that keeps state per view moves it to the new one, once. */
 function followView(view) {
   const changed = drawnView !== null && drawnView !== view;
   // While the old view is still the one on screen: what it must end there (Side by side).
-  if (changed) meetingsUi.leaveView();
+  if (changed) {
+    meetingsUi.leaveView();
+    Object.assign(state, { draftPopover: null, replyTouched: null });
+    // Default's Today opens nothing in place.
+    if (view === 'default') Object.assign(state, { todayOpen: null, todayOpenKey: null });
+  }
   drawnView = view;
   if (changed) meetingsUi.changeView(view);
 }
@@ -354,6 +363,7 @@ const setView = createViewChange({
   flush: () => {
     flushReplySave();
     state.replyTouched = null;
+    closeDraftPopover(false);
   },
   apply: applyView,
   save: view => {
@@ -548,6 +558,9 @@ async function render() {
   const reply = document.getElementById('reply-body');
   const replyKey = reply?.closest('form')?.dataset.key;
   const unsavedReply = reply && reply.value !== reply.defaultValue ? { key: replyKey, text: reply.value } : null;
+  // Text typed in a box that leaves the screen (another row, another page, a view switch) is kept
+  // for that conversation and put back the next time its box is drawn with nothing newer in it.
+  if (reply) keepReplyText(reply);
   // Words typed in the change line stay through the render (the line itself is redrawn).
   const changeWords = document.getElementById('reply-change')?.value || '';
   // A reply box the user is in (or has typed in) is kept as it is, not recreated: its focus,
@@ -627,13 +640,9 @@ async function render() {
   const freshReply = document.getElementById('reply-body');
   const freshKey = freshReply?.closest('form')?.dataset.key;
   if (freshReply !== keepReply && unsavedReply && freshKey === unsavedReply.key) freshReply.value = unsavedReply.text;
-  // Text typed in a box that left the screen (another row, another page, a view switch) is kept
-  // for that conversation and put back the next time its box is drawn with nothing newer in it.
-  if (unsavedReply && freshKey !== unsavedReply.key) state.replyCarry[unsavedReply.key] = unsavedReply.text;
-  if (freshReply && freshReply !== keepReply && freshReply.value === freshReply.defaultValue && Object.hasOwn(state.replyCarry, freshKey)) {
-    freshReply.value = state.replyCarry[freshKey];
-    delete state.replyCarry[freshKey];
-  }
+  if (freshReply && freshReply !== keepReply && freshReply.value === freshReply.defaultValue && Object.hasOwn(state.replyCarry, freshKey)) freshReply.value = state.replyCarry[freshKey];
+  // A box on screen holds its conversation's newest text itself.
+  if (freshReply) delete state.replyCarry[freshKey];
   // A box drawn for another conversation (or none) is not the one the user touched.
   if (state.replyTouched !== freshKey) state.replyTouched = null;
   syncReplyBox(freshReply);
@@ -1450,6 +1459,7 @@ function applyArrivedDraft(s) {
     disarmSendKey(key);
     syncReplyBox(field);
   }
+  // Claude's own words, over a reply saved before; never what is typed in the box since.
   if (next.save != null) queueReplySave(m, next.save).catch(fail);
   return true;
 }
@@ -1520,40 +1530,65 @@ async function saveReply(m, text) {
   }
 }
 
+const replyQueue = createReplyQueue({
+  saved: m => savedReply(snap(), m),
+  write: saveReply,
+  refresh: () => store.refresh(),
+  remove: id => mutate('local_delete', { kind: 'draft', id }),
+});
+const replyText = createReplyText({ carry: state.replyCarry, isDefault: replyInDefault });
+
+/** Keeps the unsaved text of a reply box for its conversation, without saving it. */
+function keepReplyText(field) {
+  const key = field.closest('form')?.dataset.key;
+  if (key) replyText.keep({ key, text: field.value, saved: field.defaultValue, claude: state.drafts[key]?.baseline }, drawnView === 'default');
+}
+
+/** `text` is saved for `key`, from `field`: what is typed since is unsaved, and stays. */
+function replySaved(key, text, field) {
+  const { value } = field;
+  field.defaultValue = text;
+  // A box nobody changed follows its default value; what it holds stays.
+  if (field.value !== value) field.value = value;
+  // Default draws the box again around the save; the one on screen now has that text saved too.
+  const live = replyInDefault() && root.querySelector(`form[data-form="reply"][data-key="${CSS.escape(key)}"] #reply-body`);
+  if (live && live.value !== live.defaultValue) live.defaultValue = text;
+  replyText.saved(key, text);
+}
+
 /**
- * Saves the reply box on this device now when its text changed since the last save: the autosave
- * 1.5 s after typing stops, and at once before the box leaves the screen (another row, a route
- * or view change, the window hidden). The text is read now, so a render right after loses nothing.
+ * Compact saves the reply box on this device when its text changed since the last save: 1.5 s
+ * after typing stops, and at once before the box leaves the screen (another row, a route or view
+ * change, the window hidden). The text is read now, so a render right after loses nothing. From
+ * the moment Default is requested nothing is saved here, and the text is kept instead; saves
+ * already in the queue finish.
  */
 function flushReplySave(field = document.getElementById('reply-body')) {
+  clearTimeout(replySaveTimer);
+  replySaveTimer = null;
   const form = field?.closest?.('form[data-form="reply"]');
   const m = form && store?.get() && getRecord('message', form.dataset.id);
-  if (!m || field.value === field.defaultValue) {
-    clearTimeout(replySaveTimer);
-    replySaveTimer = null;
-    return replySaving;
-  }
+  if (!m) return replyQueue.idle();
+  if (replyInDefault()) keepReplyText(field);
   const { key } = form.dataset;
   const text = field.value;
+  if (text === field.defaultValue || !replyText.mayAutosave(key, text)) return replyQueue.idle();
   return queueReplySave(m, text).then(() => {
-    field.defaultValue = text;
-    delete state.replyCarry[key];
-    showReplyStatus(key, 'Saved on this device');
+    replySaved(key, text, field);
+    if (!replyInDefault()) showReplyStatus(key, 'Saved on this device');
   }).catch(fail);
 }
 
 /**
- * Every save of a reply goes through here, one at a time and in order: the autosave, Send's save
- * before the review, a draft filling the box, Keep/Replace/Restore. A pending autosave is
- * dropped (the caller's save is newer), and text already saved is not saved again. The returned
- * promise fails with the save; the queue goes on.
+ * Every save of a reply goes through here, one at a time and in order: Compact's autosave, Save
+ * draft, Send's save before the review, a draft filling the box, Keep/Replace/Restore. A pending
+ * autosave is dropped (the caller's save is newer), and text already saved is not saved again
+ * unless `again`. The returned promise fails with the save; the queue goes on.
  */
-function queueReplySave(m, text) {
+function queueReplySave(m, text, options) {
   clearTimeout(replySaveTimer);
   replySaveTimer = null;
-  const run = replySaving.then(() => ((savedReply(snap(), m)?.data.text || '') === text ? undefined : saveReply(m, text)));
-  replySaving = run.catch(() => {});
-  return run;
+  return replyQueue.save(m, text, options);
 }
 
 /** Writes a conversation's status line (text, or `{ text, tone, url }`), on screen at once and in
@@ -1563,6 +1598,15 @@ function showReplyStatus(key, status) {
   const line = root.querySelector(`form[data-form="reply"][data-key="${CSS.escape(key)}"] .ws-reply-status`);
   const m = line && getRecord('message', line.closest('form').dataset.id);
   if (m) line.outerHTML = replyStatusHtml(status, m);
+}
+
+/** A send's status: Compact's status line. Default has none, so it shows a failure (`err`) as a
+ *  toast, and nothing is left for Compact's line to show later. */
+function tellReplyStatus(m, status, err) {
+  const key = draftKeyOf(m);
+  if (!replyInDefault()) return showReplyStatus(key, status);
+  showReplyStatus(key, '');
+  if (err) fail(err);
 }
 
 /**
@@ -1596,10 +1640,11 @@ function syncReplyBox(field) {
   checks.closest('.ws-draft-todo').hidden = !checks.innerHTML.trim() && !form.querySelector('.ws-draft-questions');
 }
 
-/** The ⋯ of the reply's action line: the options popover's anchor, and where focus returns. */
-const draftAnchor = () => root.querySelector('form[data-form="reply"] [data-menu="reply-more"] > summary');
+/** What opened the options popover: its anchor, and where focus returns. Compact: the ⋯ of the
+ *  reply's action line; Default: Draft with AI. */
+const draftAnchor = () => root.querySelector('form[data-form="reply"] [data-menu="reply-more"] > summary, form[data-form="reply"] [data-action="ai-draft-options"][aria-haspopup]');
 
-/** Anchors the options popover to the action line's ⋯, below it when it fits, else above. */
+/** Anchors the options popover to its `draftAnchor`, below it when it fits, else above. */
 function placeDraftPopover() {
   const pop = document.getElementById('draft-options');
   const trigger = draftAnchor();
@@ -1625,12 +1670,13 @@ async function openDraftPopover(m) {
 /**
  * Closes the popover in place, so a click elsewhere still lands on what was under the
  * pointer; updates held while it was open render after that click (or at once from the
- * keyboard), then focus returns to the action line's ⋯.
+ * keyboard), then focus returns to its `draftAnchor`.
  */
 async function closeDraftPopover(focusTrigger = true) {
   if (!state.draftPopover) return;
   state.draftPopover = null;
   document.getElementById('draft-options')?.remove();
+  root.querySelector('[data-action="ai-draft-options"][aria-expanded]')?.setAttribute('aria-expanded', 'false');
   if (!focusTrigger) {
     if (heldRender) document.addEventListener('mouseup', () => setTimeout(flushHeldRender, 0), { once: true, capture: true });
     return;
@@ -2946,12 +2992,24 @@ async function handle(action, el, ev) {
     }
     case 'message-ack': await decideRow(id, { action: 'acknowledge' }); return;
     case 'commitment': return commitmentDialog(id ? getRecord('message', id) : null);
+    // Default's Save draft: the text at the click; what is typed while it saves stays unsaved.
+    case 'draft-save': {
+      const field = document.getElementById('reply-body');
+      const { key } = field.closest('form').dataset;
+      const text = field.value;
+      await queueReplySave(getRecord('message', id), text, { again: true });
+      replySaved(key, text, field);
+      return toast('Draft saved on this device.', 'success');
+    }
+
     // Reply drafts with Claude
-    // Today's Draft reply: the row opens in place and the draft starts there.
+    // Today's Draft reply: in Default the message opens in Inbox, in Compact the row opens in
+    // place; the draft starts there.
     case 'draft-reply': {
       const m = getRecord('message', id);
       if (!m) return toast('This message is no longer available. Refresh and try again.', 'error');
-      await openTodayRow(id);
+      if (compactView()) await openTodayRow(id);
+      else await handle('open-message', el);
       await startDraft(m, rememberedOptions(m.data.channel));
       fitTodayRow();
       document.getElementById('reply-body')?.focus({ preventScroll: true });
@@ -2989,7 +3047,7 @@ async function handle(action, el, ev) {
       if (field) field.value = '';
       return;
     }
-    // The primary Send, as a click or ⌘↩ (`submitForm('reply')`).
+    // Compact's primary Send, as a click or ⌘↩ (`submitForm('reply')`).
     case 'reply-send': {
       const form = el.closest('form[data-form="reply"]');
       return form ? submitForm(form) : undefined;
@@ -3087,7 +3145,8 @@ async function handle(action, el, ev) {
       if (field && field.value !== next.text) field.value = next.text;
       // The box now holds what the app chose: ⌘↩ waits for the user's next touch.
       if (choice !== 'forget') disarmSendKey(key);
-      if (next.save != null) await queueReplySave(m, next.save);
+      // Default saves at each of these clicks, as the original does, also text saved before.
+      if (next.save != null) await queueReplySave(m, next.save, { again: replyInDefault() });
       else await render();
       document.getElementById('reply-body')?.focus({ preventScroll: true });
       return;
@@ -3115,6 +3174,7 @@ async function handle(action, el, ev) {
       field.value = chooseOption(field.value, index, el.dataset.option, aiText);
       field.focus();
       field.setSelectionRange(choice.start + el.dataset.option.length, choice.start + el.dataset.option.length);
+      replyText.edited(field.closest('form').dataset.key, field.value);
       syncReplyBox(field);
       return;
     }
@@ -3188,7 +3248,8 @@ async function submitForm(form) {
       return confirmModal({ title: 'Change application registration?', text: 'You will need to sign in to Microsoft again.', confirm: 'Save and sign out', onConfirm: () => mutate('settings_update', { clientId: String(f.get('clientId')).trim(), tenant: String(f.get('tenant')).trim() }) });
     case 'reply': {
       // The send starts here, at the click: a Default chosen while the dialog below is open counts.
-      const started = replyGate.start();
+      // One from Default's own form is always reviewed, also when it outlives a change to Compact.
+      const started = replyGate.start(form.hasAttribute('data-review'));
       const id = form.dataset.id;
       const key = form.dataset.key || id;
       // A re-render can replace the form mid-request; never prepare two sends for one reply.
@@ -3196,7 +3257,7 @@ async function submitForm(form) {
       const body = String(f.get('body') || '');
       const chat = getRecord('message', id)?.data.channel === 'chat';
       const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
-      if (open.length) return confirmUnfinished(open, { submit: chat && !replyGate.isDefault() ? 'Send anyway' : 'Review anyway', then: () => guardedSend(key, id, body, started) });
+      if (open.length) return confirmUnfinished(open, { submit: chat && !started.mustReview() ? 'Send anyway' : 'Review anyway', then: () => guardedSend(key, id, body, started) });
       return guardedSend(key, id, body, started);
     }
     default: return undefined;
@@ -3223,14 +3284,14 @@ const replySender = createReplySender({
   review: reviewReply,
   confirmMail: mailConfirm,
   afterSent,
-  status: (m, value) => showReplyStatus(draftKeyOf(m), value),
+  status: tellReplyStatus,
 });
 
 /**
  * Sends the reply in the box (DESIGN 6.4 Sending), on the user's click or armed ⌘↩ (`started`,
  * made then). In Default it opens Review & send; in Compact a Teams reply is confirmed in the same
  * click and an Outlook reply asks "Send this reply?" first (reply-send.js). A failure keeps the
- * text and puts native's sentence in the status line.
+ * text and shows native's sentence (`tellReplyStatus`).
  */
 async function sendReply(id, body, started = replyGate.start()) {
   const m = getRecord('message', id);
@@ -3242,7 +3303,13 @@ async function sendReply(id, body, started = replyGate.start()) {
 /** Review & send for a reply. After it, the text and its saved draft stay; only Restore goes. */
 function reviewReply(result, m) {
   const key = draftKeyOf(m);
-  reviewAction(result, { onSent: () => { if (state.drafts[key]) state.drafts[key].restore = null; } });
+  reviewAction(result, {
+    onSent: () => {
+      if (state.drafts[key]) state.drafts[key].restore = null;
+      // Focus back in the reply box holds the next draw, so the button goes now.
+      root.querySelector(`form[data-form="reply"][data-key="${CSS.escape(key)}"] .ws-draft-restore`)?.remove();
+    },
+  });
 }
 
 /**
@@ -3284,17 +3351,18 @@ function mailConfirm(result, m, { onSend }) {
  * are deleted through the save queue (so no pending autosave, and no reload, brings the text
  * back), the carried text, Restore and the ⌘↩ arming go, and the status line says where it went.
  * Text typed while the send was in flight is not the sent text: it stays in the box and is saved
- * instead. The row stays where it is; no toast.
+ * instead. The row stays where it is; no toast. A change to Default meanwhile: text of Default's
+ * stays unsaved, only the sent text's saved reply goes, and Default says where it went in a toast.
  */
 async function afterSent(m, body) {
   const key = draftKeyOf(m);
   const field = document.getElementById('reply-body');
   const here = field?.closest('form')?.dataset.key === key;
   const live = here ? field.value : Object.hasOwn(state.replyCarry, key) ? state.replyCarry[key] : savedReply(snap(), m)?.data.text || '';
-  // Compared without line-break style (the form sends CRLF, the box holds LF) or edge whitespace
-  // (a re-drawn <textarea> drops a leading line break): only new words keep the box.
-  const same = (a, b) => a.replace(/\r\n?/g, '\n').trim() === b.replace(/\r\n?/g, '\n').trim();
-  const kept = same(live, body) ? '' : live;
+  // Only new words keep the box.
+  const kept = sameText(live, body) ? '' : live;
+  // Text of Default's is never saved here, also once Compact is back: it stays where it is.
+  const mayStore = replyText.mayAutosave(key, kept);
   if (here && !kept) {
     field.value = '';
     field.defaultValue = '';
@@ -3305,10 +3373,20 @@ async function afterSent(m, body) {
   const ai = latestDraft(snap(), key);
   state.drafts[key] = { ...draftUi(key), restore: null, confirm: null, baseline: null, changeFrom: null, ...(ai ? { kept: ai.revision } : {}) };
   state.replyTouched = null;
-  showReplyStatus(key, { text: `Sent to ${sendTarget(snap(), m) || 'the chat'}.`, url: m.data.url });
+  const sentTo = `Sent to ${sendTarget(snap(), m) || 'the chat'}.`;
+  if (replyInDefault()) {
+    showReplyStatus(key, '');
+    toast(sentTo, 'success');
+  } else {
+    showReplyStatus(key, { text: sentTo, url: m.data.url });
+  }
   try {
-    await queueReplySave(m, kept);
-    if (kept && here && field.value === kept) field.defaultValue = kept;
+    if (mayStore) await queueReplySave(m, kept);
+    else {
+      await replyQueue.clearSent(m, body);
+      if (kept && here) replySaved(key, savedReply(snap(), m)?.data.text || '', field);
+    }
+    if (mayStore && kept && here && field.value === kept) field.defaultValue = kept;
     await queueDraftDelete(key);
   } catch (err) {
     fail(err);
@@ -3318,13 +3396,11 @@ async function afterSent(m, body) {
 
 /** Deletes Claude's stored draft for a conversation, in turn with the reply saves (`queueReplySave`). */
 function queueDraftDelete(key) {
-  const run = replySaving.then(async () => {
+  return replyQueue.run(async () => {
     for (const r of records(snap(), 'draft').filter(d => d.data.aiSuggested && (d.data.draftKey === key || d.id === `ai:${key}`))) {
       await store.mutate('local_delete', { kind: 'draft', id: r.id });
     }
   });
-  replySaving = run.catch(() => {});
-  return run;
 }
 
 // ---------------------------------------------------------------- events
@@ -3392,9 +3468,10 @@ document.addEventListener('submit', async ev => {
   const form = ev.target.closest('form[data-form]');
   if (!form || !form.closest('#workspace-app')) return;
   ev.preventDefault();
-  // The reply form never sends on submit (implicit submission from Enter in a field); its Send
-  // is a plain button handled by the click handler and ⌘↩.
-  if (form.dataset.form === 'reply') return;
+  // Compact's reply form never sends on submit (implicit submission from Enter in a field); its
+  // Send is a plain button handled by the click handler and ⌘↩. Default's own form submits with
+  // its Review & send, told by its mark and not by the view, which may have changed since.
+  if (form.dataset.form === 'reply' && !form.hasAttribute('data-review')) return;
   const buttons = [...form.querySelectorAll('button[type=submit]')];
   buttons.forEach(b => { b.disabled = true; });
   try {
@@ -3480,9 +3557,10 @@ document.addEventListener('input', ev => {
     // "Saved on this device" holds only until the text changes again.
     const key = ev.target.closest('form')?.dataset.key;
     if (key && state.replyStatus[key]) showReplyStatus(key, '');
-    // Autosave on this device 1.5 s after the last keystroke.
+    if (key) replyText.edited(key, ev.target.value);
+    // Compact: autosave on this device 1.5 s after the last keystroke. Default never does.
     clearTimeout(replySaveTimer);
-    replySaveTimer = setTimeout(flushReplySave, 1500);
+    replySaveTimer = replyInDefault() ? null : setTimeout(flushReplySave, 1500);
   }
   if (ev.target.id === 'auto-prompt') {
     const count = ev.target.closest('form')?.querySelector('[data-auto-count]');
@@ -3514,13 +3592,21 @@ document.addEventListener('keydown', ev => {
   touchReply(ev.target);
 }, true);
 
-// ⌘↩ in the Inbox (and in Today's open row) runs the visible Send as a click would (DESIGN 6.4),
+// Default's reply form has a submit button, so Enter in one of its small fields (a draft option's
+// checkbox) would press it. Textareas and buttons keep their own Enter.
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && ev.target?.matches?.('form[data-form="reply"][data-review] :is(input, select)')) ev.preventDefault();
+});
+
+// Compact: ⌘↩ in the Inbox (and in Today's open row) runs the visible Send as a click would (DESIGN 6.4),
 // only once the user has clicked or typed in this reply box, never on a held key, and never with a
 // confirm, popover, sheet or menu open. Otherwise it does nothing. The change line and the draft popover keep
 // their own ⌘↩ (they handle it first, in capture).
 document.addEventListener('keydown', ev => {
   if (!ready || !['inbox', 'today'].includes(state.route) || ev.key !== 'Enter' || !(ev.metaKey || ev.ctrlKey) || ev.isComposing) return;
   if (ev.defaultPrevented) return;
+  // Default has no ⌘↩ for the reply, from the moment it is requested.
+  if (replyInDefault()) return;
   const form = root.querySelector('form[data-form="reply"]');
   // Today leaves ⌘↩ alone while no row is open (its other fields keep their own Return).
   if (state.route === 'today' && !form) return;
@@ -3556,12 +3642,12 @@ document.addEventListener('keydown', ev => {
   voiceUi?.cancel().catch(fail);
 }, true);
 
-// A box the user leaves saves its text at once.
+// Compact: a box the user leaves saves its text at once.
 document.addEventListener('focusout', ev => {
   if (ev.target?.id === 'reply-body') flushReplySave(ev.target);
 });
 
-// A hidden window saves the reply typed in it at once.
+// Compact: a hidden window saves the reply typed in it at once.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushReplySave();
 });
