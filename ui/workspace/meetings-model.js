@@ -11,6 +11,9 @@ import { dayKey } from './format.js';
  *  then the ones behind ⋯. */
 export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 
+/** Default's meeting sections, each its own page section (`mtg-notes` …). */
+export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
+
 /** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): the strip
  *  shows the summary tabs and ⋯ the panes only then; before it, the explainer card says why and
  *  what to do. Who was there is the header's popover. */

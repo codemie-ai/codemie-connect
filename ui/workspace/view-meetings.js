@@ -60,7 +60,7 @@ const PILL_TONE = { muted: 'neutral', info: 'info', purple: 'purple', success: '
 const STATE_ICON = { upcoming: 'clock', pending: 'refresh', available: 'transcript', downloaded: 'transcript', ready: 'sparkles', failed: 'alert', blocked: 'lock', none: 'minus', offline: 'pin' };
 
 /** Everything one render needs, computed once. */
-function pageOf(s, ctx = {}) {
+export function pageOf(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
   const v = { ...newMeetingsView(), ...(ctx.state?.meetings || {}) };
   const items = ctx.items || meetingItems(s, now);
@@ -83,15 +83,18 @@ function pageOf(s, ctx = {}) {
 }
 
 /** What plugins' call slots say for meeting `m` (the ones for its folder only). */
-function slotsOf(p, m) {
+export function slotsOf(p, m) {
   const call = callOfMeeting(m);
   return call ? p.callSlots.filter(x => x.call === call.name) : [];
 }
 
 /** A plugin's chips by the meeting's title (`call.header`), as text. */
-function pluginChips(slots) {
+export function pluginChips(slots) {
   return slots.flatMap(x => x.header.map(t => `<span class="ws-mtg-plugin-chip" title="${e(`${x.pluginName}: ${t}`)}">${icon('puzzle')}<span>${e(t)}</span></span>`)).join('');
 }
+
+/** One line a plugin says while the meeting's notes are being made, as text. */
+export const pluginLine = (slot, text) => `<p class="ws-mtg-plugin-line" title="${e(slot.pluginName)}">${icon('puzzle')}<span>${e(text)}</span></p>`;
 
 /** A plugin's line while the meeting's notes are being made (`call.minutes`): its first item's
  *  first non-empty line, cut to 300 characters — one line per plugin, however many lines or
@@ -104,7 +107,7 @@ function pluginLines(slots, m) {
   };
   return slots.flatMap(x => {
     const text = firstLine(x);
-    return text ? [`<p class="ws-mtg-plugin-line" title="${e(x.pluginName)}">${icon('puzzle')}<span>${e(text)}</span></p>`] : [];
+    return text ? [pluginLine(x, text)] : [];
   }).join('');
 }
 
@@ -286,7 +289,7 @@ function rowMenu(p) {
 
 const foldButton = (attrs, open, inner, title) => `<button type="button" class="ws-mtg-fold" ${attrs} aria-expanded="${open}"${title ? ` title="${e(title)}"` : ''}>${icon('chevron-down')}${inner}</button>`;
 
-function list(p) {
+export function list(p) {
   const { v, s, model } = p;
   const counts = meetingCounts(s, p.now, p.items, v.hidden);
   const lane = { process: 'needs', attention: 'needs' }[v.filter] || (FILTERS.some(([id]) => id === v.filter) ? v.filter : 'all');
@@ -415,21 +418,26 @@ function meetingMenu(p, mc, tab, slots = []) {
   ));
 }
 
+/** A header's title part: the list's toggle, the title once, when, `people` (who was there) and a
+ *  hidden meeting's note. */
+export function headTitle(p, { m, d }, people) {
+  const rel = relDay(m.start, p.zone, p.now);
+  const where = m.online ? 'Teams' : d.location || 'In person';
+  const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
+  const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
+  return `${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${people}${hidden}</div></div>`;
+}
+
 /** The meeting's header: the list's toggle, the title once, when and "with …", a hidden meeting's
  *  note, Review while the action items column is off, a plugin's chips, then a slim progress line
  *  during a run. `p.listHidden` says the list's section is collapsed. */
 export function meetingHeader(p, m, mc = meetingContext(p, m)) {
-  const { d } = mc;
-  const rel = relDay(m.start, p.zone, p.now);
-  const where = m.online ? 'Teams' : d.location || 'In person';
-  const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
   const slots = slotsOf(p, m);
   const review = mc.review.length && p.columnOn === false && hasTranscript(m) ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-pane', size: 'sm', attrs: { 'data-id': m.id, 'data-pane': 'tasks' } }) : '';
-  const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
   const actions = `${review}${pluginChips(slots)}`;
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${withButton(p, mc)}${hidden}</div></div>${actions ? `<div class="ws-actions">${actions}</div>` : ''}</div>
+      <div class="ws-mtg-head-title">${headTitle(p, mc, withButton(p, mc))}${actions ? `<div class="ws-actions">${actions}</div>` : ''}</div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;
@@ -506,14 +514,15 @@ function meetingSection(p, m, mc) {
   return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}" data-pane="${e(p.pane)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it }, slots)}<div class="ws-mtg-body"><div class="ws-mtg-pane ws-mtg-detail" role="tabpanel" id="${e(paneId(m))}"${labelled} data-meeting="${e(m.id)}" data-panel="${e(p.pane)}">${paneBody(p, mc, p.pane, tab, it)}</div>${column}</div></section>`;
 }
 
-function emptyDetail(s) {
+/** What the meeting's part of the page says while there is no meeting to show. */
+export function emptyDetail(s) {
   const c = s.connection;
   if (!c || c.status === 'disconnected') return emptyState({ iconName: 'meetings', title: 'Your meetings live here', text: 'Sign in with Microsoft 365: Teams meetings, their transcripts, notes and tasks show here.', actions: button('Sign in with Microsoft', { action: 'graph-connect', variant: 'primary' }) });
   return emptyState({ iconName: 'meetings', title: 'Pick a meeting', text: 'Its transcript, notes and tasks show here.' });
 }
 
 /** The meeting the Meetings page shows: the one picked, else the list's first. */
-function selectedOf(p) {
+export function selectedOf(p) {
   return p.byId.get(p.v.selected) || p.byId.get(listOrder(p.model, p.v)[0]) || null;
 }
 

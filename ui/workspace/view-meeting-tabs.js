@@ -13,7 +13,7 @@ import { hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, 
 import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
+export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
 export const selectBox = (attrs, options, cls = '') => `<span class="ws-select-wrap${cls ? ` ${cls}` : ''}"><select class="ws-select" ${attrs}>${options}</select>${icon('chevron-down', 'ws-select-caret')}</span>`;
 const attr = (k, v) => ` ${k}="${e(v)}"`;
 const COLOR = /^#[0-9a-f]{3,8}$/i;
@@ -549,7 +549,8 @@ export function transcriptTab(p, mc) {
 
 // ---------------------------------------------------------------- action items column
 
-function ownerSelect(p, t) {
+/** The owner select's options: nobody, the meeting's people, then everyone else. */
+export function ownerOptions(p, t) {
   const me = meOf(p.s);
   const people = peopleFor(p.s, t, me);
   const current = String(t.data.owner || '').trim().toLowerCase();
@@ -557,14 +558,17 @@ function ownerSelect(p, t) {
   const pick = x => (x.me ? mine : current === x.key.toLowerCase());
   const label = x => (x.me ? `${x.name || 'Me'} (you)` : x.name);
   const opts = list => list.map(x => option(x.key, label(x), pick(x))).join('');
-  const body = people.meeting.length ? `${option('', 'Nobody named', !current)}<optgroup label="In this meeting">${opts(people.meeting)}</optgroup><optgroup label="Everyone else">${opts(people.others)}</optgroup>` : `${option('', 'Nobody named', !current)}${opts(people.others)}`;
-  const owner = ownerOf(t, me);
-  return `<span class="ws-mtg-owner">${owner.key ? avatar({ name: owner.name, size: 20, seed: owner.seed }) : `<span class="ws-task-nobody" style="--size:20px" aria-hidden="true">${icon('user')}</span>`}${selectBox(`data-action="task-owner" data-id="${e(t.id)}" aria-label="Owner of ${e(t.data.text)}"`, body)}</span>`;
+  return people.meeting.length ? `${option('', 'Nobody named', !current)}<optgroup label="In this meeting">${opts(people.meeting)}</optgroup><optgroup label="Everyone else">${opts(people.others)}</optgroup>` : `${option('', 'Nobody named', !current)}${opts(people.others)}`;
 }
 
-/** The quote in an open to-add row (spec "The action items column"): its transcript line (today's
- *  `meeting-goto-line`), or "Added by you" when there is none. */
-function itemQuote(p, mc, t) {
+function ownerSelect(p, t) {
+  const owner = ownerOf(t, meOf(p.s));
+  return `<span class="ws-mtg-owner">${owner.key ? avatar({ name: owner.name, size: 20, seed: owner.seed }) : `<span class="ws-task-nobody" style="--size:20px" aria-hidden="true">${icon('user')}</span>`}${selectBox(`data-action="task-owner" data-id="${e(t.id)}" aria-label="Owner of ${e(t.data.text)}"`, ownerOptions(p, t))}</span>`;
+}
+
+/** The quote in an open to-add row (spec "The action items column") and in Default's task rows:
+ *  its transcript line (today's `meeting-goto-line`), or "Added by you" when there is none. */
+export function itemQuote(p, mc, t) {
   const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
   const text = seg?.text || t.data.quote;
   if (!text) return '<small class="ws-muted">Added by you</small>';
@@ -622,6 +626,13 @@ function boardRow(p, t) {
   </div>`;
 }
 
+/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet. */
+export function addTaskForm(p, mc) {
+  const people = mc.people.filter(x => x.address && !x.me);
+  const mine = meOf(p.s).address || 'You';
+  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`;
+}
+
 /** The action items column (spec "The action items column"): the meeting's To review tasks to
  *  add, "Add N to Tasks" with Undo, and the tasks already in Tasks. Beside every pane (`pane`
  *  false, the default), or the Action items pane with the column off (`pane` true) — the same
@@ -635,9 +646,7 @@ export function actionItems(p, mc, { pane = false } = {}) {
   const { toAdd, inTasks } = itemsOf(mc);
   const ticked = new Set(ticksOf(v, mc, me));
   const label = p.taskLabel || 'Tasks';
-  const people = mc.people.filter(x => x.address && !x.me);
-  const mine = me.address || 'You';
-  const addForm = v.addOpen ? `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>` : '';
+  const addForm = v.addOpen ? addTaskForm(p, mc) : '';
   const toAddHtml = toAdd.length ? `<div class="ws-mtg-item-list">${toAdd.map(t => toAddRow(p, mc, t, { open: v.itemOpen, ticked, me })).join('')}</div>` : '';
   const n = ticked.size;
   const addBtn = n >= 1 ? button(`Add ${n} to ${label}`, { action: 'meeting-items-add', variant: 'primary', attrs: { 'data-id': m.id }, className: 'ws-mtg-items-add' }) : '';
@@ -703,9 +712,16 @@ export function filesTab(p, mc) {
 
 // ---------------------------------------------------------------- people
 
+/** Where a person's tasks link leads in Compact. With the column on, there is no pane to send this
+ *  to (the Tasks pane is gone): the column already shows beside whatever pane is open, so the link
+ *  brings it into view instead. With the column off, the Action items pane is still the only place
+ *  the tasks show. */
+const itemsLink = p => (p.columnOn !== false ? 'data-action="meeting-items-focus"' : 'data-action="meeting-pane" data-pane="tasks"');
+
 /** Who was invited, as the meeting's people popover lists them: who each one is (organizer, you,
- *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12. */
-export function peopleList(p, mc) {
+ *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12.
+ *  `tasksLink` is the attributes of a person's tasks link. */
+export function peopleList(p, mc, tasksLink = itemsLink(p)) {
   const segs = mc.segments || [];
   const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
   const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);
@@ -718,12 +734,8 @@ export function peopleList(p, mc) {
     const share = chars === null ? null : Math.round((chars / total) * 100);
     const note = [x.organizer ? 'organizer' : '', x.me ? 'you' : '', x.company].filter(Boolean).join(' · ');
     const tasks = mc.tasks.filter(t => String(t.data.owner || '').toLowerCase() === address || (x.me && isMine(t, me))).length;
-    // With the column on, there is no pane to send this to (the Tasks pane is gone): the column
-    // already shows beside whatever pane is open, so the link brings it into view instead. With
-    // the column off, the Action items pane is still the only place the tasks show.
     const taskBtn = !tasks ? '' : !hasTranscript(mc.m) ? `<small>${plural(tasks, 'task')}</small>`
-      : p.columnOn !== false ? `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-items-focus">${plural(tasks, 'task')}</button>`
-        : `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-pane" data-pane="tasks">${plural(tasks, 'task')}</button>`;
+      : `<button type="button" class="ws-link ws-mtg-linkbtn" ${tasksLink}>${plural(tasks, 'task')}</button>`;
     return `<div class="ws-mtg-person${chars === 0 ? ' ws-mtg-quiet' : ''}" title="${e(x.address || x.name)}">
       ${avatar({ name: x.name, size: 24, seed: address || x.name })}
       <span class="ws-mtg-person-copy"><strong>${e(x.name)}</strong>${note ? `<small>${e(note)}</small>` : ''}</span>
