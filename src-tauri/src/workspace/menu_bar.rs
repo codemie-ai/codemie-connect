@@ -2420,13 +2420,53 @@ mod tests {
         assert_eq!(applied[1].title.as_deref(), Some("1"));
     }
 
-    /// The tray as the user sees it change, with a real fix waiting (an automation's
-    /// newest run failed) and two waiting replies. Only the real `settings_update` request and the
-    /// refresher loop run: no refresh is called by hand, so the request's own
-    /// `workspace:changed` is what wakes the tray. `applied_within` waits until the fake tray
-    /// holds the next view (it returns as soon as that count is reached, up to 5 s), so the test
-    /// depends on a view arriving, not on how long a sleep lasts. The views are plain, then the
-    /// number, amber and rows (replies on), then plain again (off).
+    /// Polls the count the refresher has saved (`Refresher::counted`, which it writes after it
+    /// has applied the view) until `ok` accepts it, for at most 5 s, and returns it. On a
+    /// timeout the failure shows `what` and the last value seen. `menu_bar_for_delta` would not
+    /// do here: before the first saved count it works one out itself.
+    async fn saved_count_where(
+        core: &crate::workspace::Core,
+        what: &str,
+        ok: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let last = core.menu_bar.counted();
+            if let Some(v) = last.as_ref().filter(|v| ok(v)) {
+                return v.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: the refresher never saved the expected count; last saved: {last:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The tray as the user sees it change, with a real fix waiting (an automation's newest run
+    /// failed) and two waiting replies: plain (nothing chosen), then the number, amber and rows
+    /// (replies on), then plain again (off). Only the real `settings_update` request and the
+    /// refresher loop run; no refresh is called by hand, so each request's own
+    /// `workspace:changed` is the only thing that wakes the tray for that step. Nothing else
+    /// can: the background loop never starts (the test `Core` has no app), the records are
+    /// written before the refresher starts and straight to the repository, and the only other
+    /// wake is the refresher's own (below).
+    ///
+    /// How a step's update is told from the others: after each request the test waits until the
+    /// refresher has *saved* the count that only that step produces (`counted`, `amber` and the
+    /// fix together). The saved values go none -> `["replies"]` -> none, so each wait starts
+    /// from a different value than the one it waits for. The refresher applies the view before
+    /// it saves the count, so once the count matches, the view is already in the fake tray.
+    ///
+    /// Settling: saving a count that changed wakes the refresher once more (a recount that finds
+    /// nothing new). Before the next request the test waits `4 * DEBOUNCE` (1.2 s): that wake
+    /// debounces 300 ms, then counts in a few milliseconds, so the wait is four times what is
+    /// needed. Nothing outside the product code says the refresher is idle, so this is a time
+    /// bound. If it were ever too short, a correct run still passes: a late recount only
+    /// repeats the view that is already applied, and the one thing at risk is that it could hide
+    /// a missing wake of the next request, which this test would then not notice. After the
+    /// wait the test checks that no view was added. The final settle is the check that nothing
+    /// extra arrives after the last view.
     #[tokio::test]
     async fn changing_menu_bar_replies_updates_the_tray_both_ways() {
         use crate::workspace::ai::tests::mutation;
@@ -2454,16 +2494,28 @@ mod tests {
             )
         };
         let fix_text = "Morning brief failed: boom";
+        let settle = || tokio::time::sleep(DEBOUNCE * 4);
+        // What a saved count says: which sources are counted, amber, and that the fix is still
+        // found whatever is chosen.
+        let counted_is = |names: &'static [&'static str], amber: bool| {
+            move |v: &Value| {
+                v["counted"] == json!(names)
+                    && v["amber"] == amber
+                    && v["fixes"][0]["text"] == fix_text
+                    && v["sources"]["replies"] == 2
+            }
+        };
 
         // The first count: nothing chosen, so plain, although the fix is there.
-        let applied = applied_within(&core, 1, 5_000).await;
-        assert_eq!(applied, vec![plain_view()]);
-        let state = core.menu_bar_for_delta();
-        assert_eq!(state["fixes"][0]["text"], fix_text, "{state}");
-        assert_eq!(state["sources"]["replies"], 2, "{state}");
+        let state = saved_count_where(&core, "first count", counted_is(&[], false)).await;
+        assert_eq!(state["tooltip"], "CodeMie Connect", "{state}");
+        assert_eq!(core.menu_bar.fake().applied(), vec![plain_view()]);
+        settle().await;
+        assert_eq!(core.menu_bar.fake().applied().len(), 1);
 
         core.request(set(true)).await.unwrap();
-        let applied = applied_within(&core, 2, 5_000).await;
+        saved_count_where(&core, "replies on", counted_is(&["replies"], true)).await;
+        let applied = core.menu_bar.fake().applied();
         assert_eq!(applied.len(), 2, "{applied:?}");
         let on = applied[1].clone();
         assert_eq!(on.title.as_deref(), Some("2"));
@@ -2484,18 +2536,18 @@ mod tests {
                 ("mb:automation:auto-brief", fix_text)
             ]
         );
+        settle().await;
+        assert_eq!(core.menu_bar.fake().applied().len(), 2);
 
         core.request(set(false)).await.unwrap();
-        let applied = applied_within(&core, 3, 5_000).await;
+        let state = saved_count_where(&core, "replies off", counted_is(&[], false)).await;
+        // The fix is still found, for Settings to list, while the tray is plain.
+        assert_eq!(state["tooltip"], "CodeMie Connect", "{state}");
+        let applied = core.menu_bar.fake().applied();
         assert_eq!(applied.len(), 3, "{applied:?}");
         assert_eq!(applied[2], plain_view());
-        // The fix is still found, for Settings to list, while the tray is plain.
-        let state = core.menu_bar_for_delta();
-        assert_eq!(state["fixes"][0]["text"], fix_text, "{state}");
-        assert_eq!(state["amber"], false, "{state}");
-        assert_eq!(state["counted"], json!([]), "{state}");
-        // Nothing else was applied after the last view.
-        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        // Nothing else arrives after the last view.
+        settle().await;
         assert_eq!(core.menu_bar.fake().applied().len(), 3);
         core.stop_background();
     }
