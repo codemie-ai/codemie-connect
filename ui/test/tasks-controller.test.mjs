@@ -81,19 +81,85 @@ test('Move to menu saves the chosen status', async () => {
   // From review it is an acceptance; the drawer's status buttons use the same action.
   await ctl.handle('task-move', control({ id: 'task-bug', col: 'doing' }));
   assert.equal(calls.mutate[1][1].log, 'Accepted from review');
-  // Accept and Dismiss on a review card; Dismiss offers Undo.
+  // Accept on a review card.
   await ctl.handle('task-accept', control({ id: 'task-share' }));
   assert.deepEqual([calls.mutate[2][1].status, calls.mutate[2][1].log], ['todo', 'Accepted from review']);
-  await ctl.handle('task-dismiss', control({ id: 'task-bug' }));
-  assert.deepEqual([calls.mutate[3][1].status, calls.mutate[3][1].log], ['dismissed', 'Dismissed — not a task']);
-  const undo = calls.toasts.at(-1).action;
-  assert.equal(undo.label, 'Undo');
-  await undo.run();
-  // Undo puts it back where it was (In progress, since the move above).
-  assert.deepEqual([calls.mutate[4][1].id, calls.mutate[4][1].status, calls.mutate[4][1].log], ['task-bug', 'doing', 'Restored']);
   // The list's status select.
   await ctl.handle('task-status', control({ id: 'task-names' }, { value: 'doing' }));
-  assert.equal(calls.mutate[5][1].status, 'doing');
+  assert.equal(calls.mutate[3][1].status, 'doing');
+});
+
+test('Dismiss deletes the suggestion, and Undo saves it back', async () => {
+  const { deleted } = taskContract();
+  const { ctl, calls } = harness({ answers: { task_delete: data => ({ ...deleted, id: data.id }) } });
+  await ctl.handle('task-dismiss', control({ id: 'task-bug' }));
+  assert.deepEqual(calls.mutate[0], ['task_delete', { id: 'task-bug' }]);
+  const toast = calls.toasts.at(-1);
+  assert.equal(toast.message, 'Dismissed “Move the recurring-meeting sync bug to 2…”');
+  assert.equal(toast.action.label, 'Undo');
+  await toast.action.run();
+  assert.deepEqual(calls.mutate[1], ['task_save', { ...deleted.body, id: 'task-bug' }]);
+});
+
+test('Archive puts a done card away; Undo brings back what it had', async () => {
+  const { ctl, calls, record } = harness();
+  await ctl.handle('task-archive', control({ id: 'task-pilot' }));
+  assert.deepEqual(calls.mutate[0], ['task_save', { id: 'task-pilot', archivedAt: NOW / 1000, log: 'Archived' }]);
+  const toast = calls.toasts.at(-1);
+  assert.equal(toast.message, 'Archived “Draft the January pilot plan”');
+  await toast.action.run();
+  assert.deepEqual(calls.mutate[1], ['task_save', { id: 'task-pilot', archivedAt: null, restoredAt: null, log: 'Back from the archive' }]);
+  // Restore from the Archive: back in Done, its days start again; Undo puts it back.
+  record('task-room').data.restoredAt = 1_794_000_000;
+  await ctl.handle('task-unarchive', control({ id: 'task-room' }));
+  assert.deepEqual(calls.mutate[2], ['task_save', { id: 'task-room', archivedAt: null, restoredAt: NOW / 1000, log: 'Back from the archive' }]);
+  assert.equal(calls.toasts.at(-1).message, 'Back in Done: “Book a room for demo day”');
+  await calls.toasts.at(-1).action.run();
+  assert.deepEqual(calls.mutate[3], ['task_save', { id: 'task-room', archivedAt: null, restoredAt: 1_794_000_000, log: 'Archived' }]);
+});
+
+test('Archive all puts away the done cards the column shows, filters included', async () => {
+  const { ctl, state, calls } = harness();
+  state.tasks.filters.who = 'others';
+  await ctl.handle('task-archive-all', control());
+  assert.deepEqual(calls.mutate.map(([op, d]) => [op, d.id, d.archivedAt]), [['task_save', 'task-pilot', NOW / 1000]]);
+  assert.equal(calls.toasts.at(-1).message, 'Archived 1 done task');
+  await calls.toasts.at(-1).action.run();
+  assert.deepEqual(calls.mutate[1], ['task_save', { id: 'task-pilot', archivedAt: null, restoredAt: null, log: 'Back from the archive' }]);
+});
+
+test('the Archive opens in place of the board and Delete everything asks first', async () => {
+  const { ctl, state, calls } = harness();
+  Object.assign(state.tasks, { drawer: 'task-bug', quickAdd: 'todo' });
+  await ctl.handle('tasks-archive', control());
+  assert.deepEqual([state.tasks.archive, state.tasks.drawer, state.tasks.quickAdd], [true, null, null]);
+  assert.equal(calls.focus.at(-1), '[data-action="tasks-archive-close"]');
+  await ctl.handle('tasks-archive-person', control({}, { value: 'You' }));
+  assert.equal(state.tasks.archivePerson, 'You');
+  // Delete everything deletes every archived task, whatever the search shows.
+  state.tasks.archiveQ = 'zzz';
+  await ctl.handle('tasks-archive-empty', control());
+  const ask = calls.modals.at(-1);
+  assert.equal(ask.title, 'Delete 1 archived task?');
+  assert.equal(ask.text, 'They’re deleted for good and can’t be restored. Tasks on the board aren’t touched.');
+  assert.equal(calls.mutate.length, 0, 'nothing before the answer');
+  await ask.onConfirm();
+  assert.deepEqual(calls.mutate, [['task_delete', { id: 'task-room' }]]);
+  assert.equal(calls.toasts.at(-1).message, 'Deleted 1 archived task.');
+  await ctl.handle('tasks-archive-close', control());
+  assert.equal(state.tasks.archive, false);
+  assert.equal(calls.focus.at(-1), '[data-action="tasks-archive"]');
+});
+
+test('deleting from the Archive lands on the next row, else the search box', async () => {
+  const { ctl, state, calls, record } = harness({ answers: { task_delete: data => ({ deleted: true, id: data.id, body: {} }) } });
+  record('task-pilot').data.archivedAt = NOW / 1000;
+  state.tasks.archive = true;
+  const first = list => (Array.isArray(list) ? list[0] : list);
+  await ctl.handle('task-delete', control({ id: 'task-pilot' }));
+  assert.equal(first(calls.focus.at(-1)), '[data-archived="task-room"] [data-action="task-open"]');
+  await ctl.handle('task-delete', control({ id: 'task-room' }));
+  assert.equal(first(calls.focus.at(-1)), '#tasks-archive-search');
 });
 
 test('delete shows Undo and Undo saves the returned body back', async () => {
@@ -265,7 +331,7 @@ test('a date typed only in part, left behind, keeps the due date', async () => {
 test('Accept and Dismiss move focus with the click; their toasts wait for native', async () => {
   let release;
   const native = new Promise(resolve => { release = resolve; });
-  const { ctl, calls } = harness({ answers: { task_save: () => native } });
+  const { ctl, calls } = harness({ answers: { task_save: () => native, task_delete: () => native } });
   const first = list => (Array.isArray(list) ? list[0] : list);
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const dismissing = ctl.handle('task-dismiss', control({ id: 'task-bug' }));
@@ -277,5 +343,5 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
   assert.equal(first(calls.focus.at(-1)), '[data-task="task-share"] .ws-task-title');
   release({ id: 'saved' });
   await Promise.all([dismissing, accepting]);
-  assert.match(calls.toasts.at(-1).message, /^Dismissed\./);
+  assert.ok(calls.toasts.some(t => t.message.startsWith('Dismissed “')), 'dismissed, once native had it');
 });

@@ -16,7 +16,8 @@
 - `archivedAt` / `restoredAt`: whole epoch seconds ≥ 0 or null; validation error `field` is the key, message "Choose when the task was archived." / "Choose when the task came back from the archive.".
 - Copy: "Archive", "Archive all N", "Done tasks move to the Archive after N days.", "Archived “…”", "Back in Done: “…”", "Dismissed “…”", "Delete N archived tasks?", "They’re deleted for good and can’t be restored. Tasks on the board aren’t touched.", setting "Archive done tasks after", native message "Archive done tasks after 1 to 365 days.".
 - History lines: "Archived", "Back from the archive".
-- After a record shape change: `cd src-tauri && UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`, commit the JSON.
+- After a record shape change: `cd src-tauri && UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixture` (singular, so `contract_fixture_changes_since` runs too), commit the JSON.
+- Plan review (2026-11-30) folded in: the list view drops archived tasks; the Archive reuses `filterTasks` (no `filterArchive`); Today's Completed list skips archived tasks; the drawer shows "Archived" with Restore; the browser archive check runs after the Owed-to-me check.
 - Full `cargo test` needs to run outside the sandbox (pty/HTTP tests).
 
 ## Review Focus

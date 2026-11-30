@@ -1,14 +1,15 @@
 // The Tasks controller (spec "Tasks page"): moves (drag and drop, the Move to menu, Accept,
-// Dismiss, Restore, done), the drawer's fields, quick add, the New task dialog, delete with Undo
-// and Escape. app.js routes the `task-*` and `tasks-*` actions here, the drawer's fields on
-// `change`, quick add on submit and the board's drag events. Everything it touches is injected,
-// so node:test drives it without a browser; only `attachBoardDrag` and the dialog's form are DOM.
+// done), the drawer's fields, quick add, the New task dialog, delete and Dismiss with Undo, the
+// Archive (archive, Archive all, restore, delete everything) and Escape. app.js routes the
+// `task-*` and `tasks-*` actions here, the drawer's fields on `change`, quick add on submit and
+// the board's drag events. Everything it touches is injected, so node:test drives it without a
+// browser; only `attachBoardDrag` and the dialog's form are DOM.
 // Every change is a `task_save` / `task_delete`. The store shows it at once (tasks-model.js
 // `previewTaskSave`, `previewTaskDelete`) and the snapshot after it confirms it, so focus follows
 // the click; a toast follows native's answer (a step that failed never shows a success), and a
 // refused change comes back with its error.
 import {
-  COLUMNS, DEFAULT_FILTERS, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
+  COLUMNS, DEFAULT_FILTERS, archivedTasks, columnName, dueInfo, filterTasks, meOf, meetingOf, orderBetween, peopleFor, personName, sortTasks, splitDone, taskOrder, taskStatus, tasksOf,
 } from './tasks-model.js';
 import { field, select, textArea, textInput } from './ui.js';
 import { formatDate } from './format.js';
@@ -23,28 +24,46 @@ const MIN_GAP = 1e-3;
 
 /**
  * `state.tasks` is the page's view state (`newTasksView()`); `snap()` the current snapshot;
- * `mutate(op, data)` a fenced write that re-renders; `render()` a re-render; `openModal` and `toast`
- * (`toast(message, tone, {label, run})`) the dialogs; `openMeeting(id, tab, line)` and
- * `openMessage(id)` navigation; `focus(selectors)` moves focus after a render to the first of the
- * selectors (a string or a list) that finds a control; `setPref` remembers the board/list choice.
+ * `mutate(op, data)` a fenced write that re-renders; `render()` a re-render; `openModal`,
+ * `confirmModal` and `toast` (`toast(message, tone, {label, run})`) the dialogs;
+ * `openMeeting(id, tab, line)` and `openMessage(id)` navigation; `focus(selectors)` moves focus
+ * after a render to the first of the selectors (a string or a list) that finds a control;
+ * `setPref` remembers the board/list choice.
  */
 export function createTasksController({
-  state, snap, mutate, render, openModal = () => null, toast = () => {}, openMeeting = () => {}, openMessage = () => {},
+  state, snap, mutate, render, openModal = () => null, confirmModal = () => null, toast = () => {}, openMeeting = () => {}, openMessage = () => {},
   focus = () => {}, setPref = () => {}, now = () => Date.now(),
 }) {
   const ui = () => state.tasks;
   const find = id => tasksOf(snap()).find(r => r.id === id);
   const me = () => meOf(snap());
   const zone = () => snap().settings.timeZone;
+  const sec = () => Math.floor(now() / 1000);
   const missing = () => new Error('This task is no longer there. Refresh and try again.');
   const nameOf = key => (key ? personName(snap(), key, me()) : null);
   /** Overdue cards show first in a column whatever their order (not in Done). */
   const late = (r, status) => status !== 'done' && dueInfo(r.data.due, now(), zone())?.tone === 'overdue';
   const titleOf = id => `[data-task="${quoted(id)}"] .ws-task-title`;
+  /** A task's archive times as they are now, for Undo. */
+  const archiveTimes = t => ({ archivedAt: t.data.archivedAt ?? null, restoredAt: t.data.restoredAt ?? null });
 
-  /** Where keyboard focus goes when a card leaves its column (deleted, dismissed): the next card,
-   *  else the one above, else the column's Add a task, else New task. */
+  /** The Archive's rows as the page shows them (its search and person filter apply). */
+  function archiveRows() {
+    const s = snap();
+    const filters = { ...DEFAULT_FILTERS, q: ui().archiveQ, person: ui().archivePerson };
+    return filterTasks(archivedTasks(s, now()), filters, me(), now(), { zone: zone(), meetingTitle: id => meetingOf(s, id)?.title || '' });
+  }
+
+  /** Where keyboard focus goes when a card leaves its column (deleted, dismissed, archived): the
+   *  next card, else the one above, else the column's Add a task, else New task. On the Archive:
+   *  the next row, else the one above, else the search box. */
   function landingAfter(id) {
+    if (ui().archive) {
+      const rows = archiveRows();
+      const i = rows.findIndex(r => r.id === id);
+      const near = i < 0 ? [] : [rows[i + 1], rows[i - 1]].filter(Boolean);
+      return [...near.map(r => `[data-archived="${quoted(r.id)}"] [data-action="task-open"]`), '#tasks-archive-search'];
+    }
     const t = find(id);
     if (!t) return ['[data-action="task-new"]'];
     const status = taskStatus(t);
@@ -54,13 +73,13 @@ export function createTasksController({
     return [...near.map(r => titleOf(r.id)), `.ws-task-col[data-col="${status}"] .ws-task-col-add`, '[data-action="task-new"]'];
   }
 
-  /** The cards a column shows now, in board order (the filters and Show older apply). */
+  /** The cards a column shows now, in board order (the filters apply; archived ones aren't there). */
   function shown(status) {
     const s = snap();
     const list = filterTasks(tasksOf(s), ui().filters, me(), now(), { zone: zone(), meetingTitle: id => meetingOf(s, id)?.title || '' })
       .filter(r => taskStatus(r) === status)
       .sort((a, b) => sortTasks(a, b, now(), zone()));
-    if (status !== 'done' || ui().showOlder) return list;
+    if (status !== 'done') return list;
     return splitDone(list, s.settings.meetings?.doneDays ?? 14, now()).shown;
   }
 
@@ -70,14 +89,14 @@ export function createTasksController({
     return orderBetween(orders.length ? Math.max(...orders) : null, null);
   }
 
-  const acceptance = (from, to) => (from === 'review' && !['review', 'dismissed'].includes(to) ? 'Accepted from review' : null);
+  const acceptance = (from, to) => (from === 'review' && to !== 'review' ? 'Accepted from review' : null);
 
   /** Moves a task to the end of `status` (the Move to menu, Accept, the drawer, the list). */
   async function move(id, status, { log } = {}) {
     const t = find(id);
     if (!t) throw missing();
     const from = taskStatus(t);
-    if (from === status || !COLUMNS.concat('dismissed').includes(status)) return null;
+    if (from === status || !COLUMNS.includes(status)) return null;
     const data = { id, status, order: endOf(status, id) };
     const why = log || acceptance(from, status);
     if (why) data.log = why;
@@ -147,16 +166,58 @@ export function createTasksController({
     if (id) focus(`[data-action="task-open"][data-id="${quoted(id)}"]`);
   }
 
-  async function dismiss(id) {
+  /** Puts a done task in the Archive; Undo gives back the times it had. */
+  async function archive(id) {
     const t = find(id);
     if (!t) throw missing();
-    const from = taskStatus(t);
+    const was = archiveTimes(t);
     const landing = landingAfter(id);
-    if (ui().drawer === id) ui().drawer = null;
-    const saving = move(id, 'dismissed', { log: 'Dismissed — not a task' });
+    const saving = mutate('task_save', { id, archivedAt: sec(), log: 'Archived' });
     focus(landing);
     await saving;
-    toast('Dismissed. Dismissed tasks are listed below the board.', 'info', { label: 'Undo', run: () => move(id, from, { log: 'Restored' }) });
+    toast(`Archived “${short(t.data.text)}”`, 'info', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Back from the archive' }) });
+  }
+
+  /** Every card the Done column shows (its filters apply) into the Archive, queued together. */
+  async function archiveAll() {
+    const list = shown('done');
+    if (!list.length) return;
+    const was = list.map(t => ({ id: t.id, ...archiveTimes(t) }));
+    const at = sec();
+    const saving = Promise.all(list.map(t => mutate('task_save', { id: t.id, archivedAt: at, log: 'Archived' })));
+    focus('[data-action="tasks-archive"]');
+    await saving;
+    toast(`Archived ${plural(list.length, 'done task')}`, 'info', { label: 'Undo', run: () => Promise.all(was.map(w => mutate('task_save', { ...w, log: 'Back from the archive' }))) });
+  }
+
+  /** Back from the Archive to Done; its days towards the Archive start again. */
+  async function unarchive(id) {
+    const t = find(id);
+    if (!t) throw missing();
+    const was = archiveTimes(t);
+    const landing = landingAfter(id);
+    const saving = mutate('task_save', { id, archivedAt: null, restoredAt: sec(), log: 'Back from the archive' });
+    focus(landing);
+    await saving;
+    toast(`Back in Done: “${short(t.data.text)}”`, 'success', { label: 'Undo', run: () => mutate('task_save', { id, ...was, log: 'Archived' }) });
+  }
+
+  /** Deletes every task in the Archive (whatever its search shows), once the person says so. */
+  function emptyArchive() {
+    const list = archivedTasks(snap(), now());
+    if (!list.length) return null;
+    const n = list.length;
+    return confirmModal({
+      title: `Delete ${plural(n, 'archived task')}?`,
+      text: 'They’re deleted for good and can’t be restored. Tasks on the board aren’t touched.',
+      confirm: `Delete ${plural(n, 'task')}`,
+      variant: 'danger',
+      onConfirm: async () => {
+        await Promise.all(list.map(t => mutate('task_delete', { id: t.id })));
+        toast(`Deleted ${plural(n, 'archived task')}.`, 'info');
+        focus('#tasks-archive-search');
+      },
+    });
   }
 
   /** Every card of To review to To do: queued together, each shown at once at the end of To do. */
@@ -177,7 +238,9 @@ export function createTasksController({
     return undefined;
   }
 
-  async function remove(id) {
+  /** Delete, and Dismiss of a suggestion (a deleted meeting task's line is remembered natively, so
+   *  notes made again don't suggest it again). */
+  async function remove(id, done = 'Deleted') {
     const t = find(id);
     if (!t) throw missing();
     const landing = landingAfter(id);
@@ -186,7 +249,7 @@ export function createTasksController({
     focus(landing);
     // Undo needs the body native kept, so this toast waits for its answer.
     const result = await deleting;
-    toast(`Deleted “${short(t.data.text)}”`, 'info', result?.body ? { label: 'Undo', run: () => mutate('task_save', { ...result.body, id }) } : null);
+    toast(`${done} “${short(t.data.text)}”`, 'info', result?.body ? { label: 'Undo', run: () => mutate('task_save', { ...result.body, id }) } : null);
   }
 
   async function rename(id, value) {
@@ -260,8 +323,21 @@ export function createTasksController({
       case 'tasks-who': v.filters.who = el.dataset.who || 'all'; return render();
       case 'tasks-filter': v.filters[el.dataset.filter] = el.value; return render();
       case 'tasks-clear': v.filters = { ...DEFAULT_FILTERS }; return render();
-      case 'tasks-older': v.showOlder = !v.showOlder; return render();
-      case 'tasks-dismissed': v.showDismissed = !v.showDismissed; return render();
+      case 'tasks-archive':
+        Object.assign(v, { archive: true, archiveQ: '', archivePerson: '', drawer: null, quickAdd: null });
+        await render();
+        focus('[data-action="tasks-archive-close"]');
+        return undefined;
+      case 'tasks-archive-close':
+        v.archive = false;
+        await render();
+        focus('[data-action="tasks-archive"]');
+        return undefined;
+      case 'tasks-archive-person': v.archivePerson = el.value || ''; return render();
+      case 'tasks-archive-empty': return emptyArchive();
+      case 'task-archive': return archive(id);
+      case 'task-archive-all': return archiveAll();
+      case 'task-unarchive': return unarchive(id);
       case 'task-new': return newTask();
       // The card's title, or Edit… in its menu.
       case 'task-open': case 'task-edit': return openDrawer(id);
@@ -274,12 +350,7 @@ export function createTasksController({
         return undefined;
       }
       case 'task-accept-all': return acceptAll();
-      case 'task-dismiss': return dismiss(id);
-      case 'task-restore': {
-        await move(id, 'review', { log: 'Restored' });
-        toast(`Restored to ${columnName('review', snap().settings)}.`, 'success');
-        return undefined;
-      }
+      case 'task-dismiss': return remove(id, 'Dismissed');
       case 'task-move': {
         const saving = move(id, el.dataset.col);
         // From a card's menu, focus follows the card to its new column (the drawer keeps its own).
@@ -399,7 +470,7 @@ export function attachBoardDrag(doc, ctl, { dragging = () => {}, fail = () => {}
       marker.className = 'ws-task-insert';
       marker.setAttribute('aria-hidden', 'true');
     }
-    const anchor = before(zone, ev.clientY) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick, :scope > .ws-task-col-more');
+    const anchor = before(zone, ev.clientY) || zone.querySelector(':scope > .ws-task-col-empty, :scope > .ws-task-quick');
     if (marker.parentNode !== zone || marker.nextSibling !== anchor) zone.insertBefore(marker, anchor);
   });
   doc.addEventListener('drop', ev => {

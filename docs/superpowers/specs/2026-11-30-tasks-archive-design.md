@@ -23,10 +23,12 @@ one button that shows what was put away.
 
 ## Non-goals
 
-- No auto-delete of archived tasks, no archive for tasks that aren't done, no change to the
-  meeting's Tasks tab or `tasks.json` (archived tasks stay there as `done`).
+- No auto-delete of archived tasks and no archive for tasks that aren't done. A meeting's Tasks
+  tab and `tasks.json` keep listing archived tasks as `done`; the tab's Dismiss goes through the
+  same controller, so it deletes too.
 - Dismissed tasks already stored stay stored and are shown nowhere (they still keep their
   transcript line from being suggested again).
+- Today's Completed list leaves out archived tasks, as the board does.
 
 ## Approaches
 
@@ -50,7 +52,8 @@ one button that shows what was put away.
 - Restore puts the task back in Done with `restoredAt = now`, so it stays `doneDays` more days.
 - The setting is reworded: "Archive done tasks after" (same `doneDays` key and values).
 - The Archive page is view state (`state.tasks.archive`), not a route; opening Tasks from the
-  menu shows the board.
+  menu shows the board. Its search and person filter are the board's `filterTasks`.
+- An archived task's drawer says "Archived" and offers Restore.
 
 ## Left to the builder
 

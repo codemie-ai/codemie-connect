@@ -21,7 +21,6 @@ import { renderShell, NAV } from '../workspace/shell.js';
 import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.js';
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
-import { createTasksController } from '../workspace/tasks-controller.js';
 import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
@@ -1240,14 +1239,22 @@ test('tasks board renders five columns, review cards with Accept/Dismiss, overdu
   assert.match(legal, /data-action="task-edit" data-id="task-legal"/);
   assert.doesNotMatch(legal, /data-action="task-move" data-id="task-legal" data-col="todo"/, 'not to where it is');
   assert.doesNotMatch(legal, /data-col="review"/, 'never back to review');
-  // Quick add in every column but To review; drop zones too.
-  assert.deepEqual([...html.matchAll(/data-action="task-quick" data-col="([a-z]+)"/g)].map(m => m[1]).filter((c, i, a) => a.indexOf(c) === i), ['todo', 'doing', 'waiting', 'done']);
+  // Add a task at the foot of every column but To review and Done (Done has its + above); drop
+  // zones in all but To review.
+  assert.deepEqual([...html.matchAll(/data-action="task-quick" data-col="([a-z]+)"/g)].map(m => m[1]).filter((c, i, a) => a.indexOf(c) === i), ['todo', 'doing', 'waiting']);
   assert.deepEqual([...html.matchAll(/data-drop="([a-z]+)"/g)].map(m => m[1]), ['todo', 'doing', 'waiting', 'done']);
-  // Done a month ago waits behind Show older; dismissed ones behind their link.
+  // Done a month ago is in the Archive, which the header opens; Done's foot archives the rest and
+  // says when they go on their own; a done card archives from its tools and its menu.
   assert.doesNotMatch(html, /data-task="task-room"/);
-  assert.match(html, /data-action="tasks-older"[^>]*>[^]*?Show 1 older done task/);
-  assert.match(tasksPage(s, tasksCtx({ showOlder: true })), /data-task="task-room"/);
-  assert.match(html, /data-action="tasks-dismissed"[^>]*>[^]*?1 dismissed task/);
+  assert.match(html, /data-action="tasks-archive"[^>]*>[^]*?<span>Archive<\/span><span class="ws-count"[^>]*>1<\/span>/);
+  const done = html.match(/<section class="ws-task-col" data-col="done"[^]*?<\/section>/)[0];
+  assert.match(done, /data-action="task-archive-all">[^]*?<span>Archive all 2<\/span>/);
+  assert.match(done, /Done tasks move to the Archive after <button[^>]*data-action="settings-tab" data-tab="meetings-tasks">14 days<\/button>/);
+  assert.doesNotMatch(done, /<span>Add a task<\/span>/);
+  assert.equal([...cardOf(html, 'task-pilot').matchAll(/data-action="task-archive" data-id="task-pilot"/g)].length, 2, 'its tools and its menu');
+  assert.doesNotMatch(cardOf(html, 'task-legal'), /task-archive/, 'only done cards');
+  // Older done tasks and dismissed ones have no links of their own any more.
+  assert.doesNotMatch(html, /tasks-older|tasks-dismissed|Re-check the old dashboard/);
   // Provider and person text is escaped.
   assert.doesNotMatch(html, /<img src=x/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt; escaped task/);
@@ -1325,17 +1332,43 @@ test('list view groups I owe, Owed to me, Nobody named', () => {
   assert.match(none, /No tasks match[^]*?data-action="tasks-clear"/);
 });
 
-test('dismissed tasks are listed and Restore puts them back in To review', async () => {
+test('the Archive page lists done tasks by month with Restore and Delete, searched and filtered', () => {
   const s = tasksSnapshot();
-  const html = tasksPage(s, tasksCtx({ showDismissed: true }));
-  const list = html.match(/<section class="ws-card ws-task-dismissed-list"[^]*?<\/section>/)?.[0] || '';
-  assert.match(list, /Re-check the old dashboard/);
-  assert.match(list, /data-action="task-restore" data-id="task-dashboard"/);
-  const calls = [];
-  const ctl = createTasksController({ state: { route: 'tasks', tasks: newTasksView() }, snap: () => s, mutate: async (op, data) => { calls.push([op, data]); return {}; }, render: async () => {}, toast: () => {}, now: () => TASKS_NOW });
-  await ctl.handle('task-restore', { dataset: { id: 'task-dashboard' }, closest: () => null });
-  assert.equal(calls[0][0], 'task_save');
-  assert.deepEqual([calls[0][1].id, calls[0][1].status, calls[0][1].log], ['task-dashboard', 'review', 'Restored']);
+  s.records.find(r => r.id === 'task-pilot').data.archivedAt = TASKS_NOW / 1000;
+  const html = tasksPage(s, tasksCtx({ archive: true }));
+  assert.match(html, /class="ws-tasks ws-tasks-archive"/);
+  assert.match(html, /<h1>Archive<\/h1>/);
+  assert.match(html, /data-action="tasks-archive-close"/);
+  assert.doesNotMatch(html, /data-col="todo"|data-action="tasks-archive"/, 'no board');
+  // By the month each was done, the latest first: task-pilot 2 days ago, task-room 30 days ago.
+  assert.deepEqual([...html.matchAll(/<section class="ws-card ws-task-archive-group" aria-label="([^"]+)"/g)].map(m => m[1]), ['November 2026', 'October 2026']);
+  const row = html.match(/<div class="ws-task-arow" data-archived="task-room"[^]*?<\/div>/)?.[0] || '';
+  assert.match(row, /data-action="task-open" data-id="task-room">Book a room for demo day</);
+  assert.match(row, /data-action="task-unarchive"[^>]*data-id="task-room"/);
+  assert.match(row, /data-action="task-delete"[^>]*data-id="task-room"/);
+  assert.match(row, /Archived on its own, 14 days after it was done/);
+  assert.match(html, /data-archived="task-pilot"[^]*?Archived by you on/);
+  assert.match(html, /ws-tasks-archive-total">2 tasks</);
+  assert.match(html, /data-action="tasks-archive-empty"/);
+  // A task's drawer opens over it, says it is archived and offers Restore.
+  const drawer = tasksPage(s, tasksCtx({ archive: true, drawer: 'task-room' })).match(/<aside class="ws-task-drawer"[^]*?<\/aside>/)?.[0] || '';
+  assert.match(drawer, />Archived</);
+  assert.match(drawer, /data-action="task-unarchive"[^>]*data-id="task-room"/);
+  assert.doesNotMatch(tasksPage(s, tasksCtx({ drawer: 'task-legal' })), /data-action="task-unarchive"/, 'not for a task on the board');
+  // Search and person, as on the board.
+  const ids = page => [...page.matchAll(/data-archived="([^"]+)"/g)].map(m => m[1]);
+  const found = tasksPage(s, tasksCtx({ archive: true, archiveQ: 'room' }));
+  assert.deepEqual(ids(found), ['task-room']);
+  assert.match(found, /ws-tasks-archive-total">1 of 2</);
+  assert.deepEqual(ids(tasksPage(s, tasksCtx({ archive: true, archivePerson: 'priya.n@example.test' }))), ['task-pilot']);
+  assert.match(tasksPage(s, tasksCtx({ archive: true, archiveQ: 'zzz' })), /Nothing in the archive matches/);
+  // Archived and dismissed tasks are on neither the board nor the list.
+  for (const view of ['board', 'list']) assert.doesNotMatch(tasksPage(s, tasksCtx({ view })), /"task-pilot"|"task-room"|task-dashboard/, view);
+  // Nothing archived: an empty Archive without Delete everything.
+  s.records = s.records.filter(r => !['task-pilot', 'task-room'].includes(r.id));
+  const empty = tasksPage(s, tasksCtx({ archive: true }));
+  assert.match(empty, /The archive is empty/);
+  assert.doesNotMatch(empty, /tasks-archive-empty/);
 });
 
 test('Activity and the decisions call the due-today reminder by its name, not a critical alert', () => {

@@ -640,6 +640,8 @@ async function route(name, tab, pluginPath = null) {
   await savePendingNote();
   state.meetings.rowMenu = null;
   state.route = ROUTES.includes(name) ? name : 'today';
+  // Tasks opens on the board; the Archive is a step inside the page.
+  if (state.route === 'tasks') state.tasks.archive = false;
   if (tab && state.route === 'settings') state.settingsTab = settingsTabFor(tab);
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
   state.pluginPath = onPluginsTab ? pluginPath : null;
@@ -1345,7 +1347,7 @@ function focusFirst(selectors, { scroll = false } = {}) {
 }
 
 const tasksUi = store && createTasksController({
-  state, snap, mutate, render, openModal, toast,
+  state, snap, mutate, render, openModal, confirmModal, toast,
   openMeeting: (id, tab, line) => openMeeting(id, tab, line),
   openMessage: id => handle('open-message', { dataset: { id } }),
   focus: focusFirst,
@@ -2467,13 +2469,15 @@ document.addEventListener('input', ev => {
       input?.setSelectionRange(pos, pos);
     }, 220);
   }
-  if (ev.target.id === 'tasks-search') {
-    state.tasks.filters.q = ev.target.value;
+  if (ev.target.id === 'tasks-search' || ev.target.id === 'tasks-archive-search') {
+    const id = ev.target.id;
+    if (id === 'tasks-search') state.tasks.filters.q = ev.target.value;
+    else state.tasks.archiveQ = ev.target.value;
     clearTimeout(taskSearchTimer);
     const pos = ev.target.selectionStart;
     taskSearchTimer = setTimeout(async () => {
       await render();
-      const input = document.getElementById('tasks-search');
+      const input = document.getElementById(id);
       input?.focus();
       input?.setSelectionRange(pos, pos);
     }, 220);

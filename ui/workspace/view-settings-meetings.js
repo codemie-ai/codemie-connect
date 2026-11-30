@@ -332,7 +332,7 @@ function tasksPanel(s, { v }) {
     body: `<span class="ws-field-label">Column names</span>
       <div class="ws-ms-col-names">${COLUMNS.map(c => `<div class="ws-ms-col"><label class="ws-ms-col-name"><span class="ws-ms-col-swatch" style="--col:var(--ws-${COLUMN_TONE[c]})"></span><input class="ws-input" data-commit="meetings-settings-field" data-key="columns.${c}" value="${e(v.drafts?.[`meetings.columns.${c}`] ?? columnName(c, s.settings))}" placeholder="${e(COLUMN_NAMES[c])}" maxlength="40" aria-label="Name of the ${e(COLUMN_NAMES[c])} column" autocomplete="off"></label>${fieldError(v, `meetings.columns.${c}`)}</div>`).join('')}</div>
       <small class="ws-field-hint ws-ms-col-hint">Leave one empty to use its usual name.</small>
-      ${row(v, 'doneDays', { title: 'Hide done tasks after', text: 'They stay in the meeting and in tasks.json.', control: choose('doneDays', [[7, '7 days'], [14, '14 days'], [30, '30 days']], m.doneDays ?? 14, 'Hide done tasks after', x => `${x} days`) })}
+      ${row(v, 'doneDays', { title: 'Archive done tasks after', text: 'They move to the Archive on the Tasks page and stay in the meeting’s tasks.json.', control: choose('doneDays', [[7, '7 days'], [14, '14 days'], [30, '30 days']], m.doneDays ?? 14, 'Archive done tasks after', x => `${x} days`) })}
       ${row(v, 'remind', { title: 'Remind me about tasks due today', text: 'A desktop notification at 09:00 with what you owe today.', control: set('remind', m.remind !== false, 'Remind me about tasks due today') })}`,
   });
   return fromNotes + board;

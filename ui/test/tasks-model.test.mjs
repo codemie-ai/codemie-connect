@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   taskStatus, isMine, meOf, filterTasks, sortTasks, orderBetween, dueInfo, splitDone, COLUMNS, columnName, laneCounts, quoteTime, quickDates, DEFAULT_FILTERS, previewTaskSave, previewTaskDelete,
+  isArchived, archivedTasks, archiveGroups, newTasksView,
 } from '../workspace/tasks-model.js';
 import { formatDate, dateFromKey } from '../workspace/format.js';
 import { buildSnapshot, withTasks } from './fixtures/workspace-fixture.mjs';
@@ -121,14 +122,55 @@ test('dueInfo labels yesterday, today, tomorrow, weekday and date with the right
   assert.equal(quoteTime(null), '');
 });
 
-test('done tasks older than doneDays are hidden behind Show older', () => {
+test('done tasks older than doneDays are in the Archive', () => {
   const s = snapshot();
   const done = tasks(s).filter(r => taskStatus(r) === 'done');
-  const { shown, older } = splitDone(done, 14, NOW);
+  const { shown, archived } = splitDone(done, 14, NOW);
   // commit-3 has no doneAt: when it last changed counts.
   assert.deepEqual(ids(shown), ['commit-3', 'task-pilot']);
-  assert.deepEqual(ids(older), ['task-room']);
-  assert.deepEqual(ids(splitDone(done, 60, NOW).older), []);
+  assert.deepEqual(ids(archived), ['task-room']);
+  assert.deepEqual(ids(splitDone(done, 60, NOW).archived), []);
+  assert.deepEqual(ids(archivedTasks(s, NOW)), ['task-room']);
+  s.settings.meetings = { doneDays: 60 };
+  assert.deepEqual(archivedTasks(s, NOW), []);
+});
+
+test('isArchived: by hand, after doneDays, and restored tasks start their days again', () => {
+  const sec = days => Math.floor((NOW - days * 86_400_000) / 1000);
+  const task = (status, data = {}) => ({ id: 't', updatedAt: sec(100), data: { text: 't', status, done: status === 'done', ...data } });
+  assert.ok(isArchived(task('done', { doneAt: sec(15) }), 14, NOW));
+  assert.ok(!isArchived(task('done', { doneAt: sec(13) }), 14, NOW));
+  assert.ok(isArchived(task('done', { doneAt: sec(2), archivedAt: sec(1) }), 14, NOW));
+  // Restored a day ago, done a month ago: on the board for 13 more days.
+  assert.ok(!isArchived(task('done', { doneAt: sec(30), restoredAt: sec(1) }), 14, NOW));
+  assert.ok(isArchived(task('done', { doneAt: sec(30), restoredAt: sec(15) }), 14, NOW));
+  // Only done tasks are ever archived; a dismissed one is shown nowhere.
+  assert.ok(!isArchived(task('todo', { doneAt: sec(30), archivedAt: sec(20) }), 14, NOW));
+  const s = snapshot();
+  assert.equal(taskStatus(s.records.find(r => r.id === 'task-dashboard')), 'dismissed');
+  assert.ok(!archivedTasks(s, NOW).some(r => r.id === 'task-dashboard'));
+});
+
+test('the Archive: grouped by the month a task was done, searched and filtered by person', () => {
+  const day = (y, m, d) => Date.UTC(y, m, d, 12) / 1000;
+  const task = (id, doneAt, data = {}) => ({ id, updatedAt: doneAt, data: { text: id, status: 'done', done: true, doneAt, ...data } });
+  const list = [task('nov-2', day(2026, 10, 2)), task('oct-30', day(2026, 9, 30)), task('nov-14', day(2026, 10, 14))];
+  const groups = archiveGroups(list, 'UTC');
+  assert.deepEqual(groups.map(g => [g.key, g.label, g.items.map(r => r.id)]), [
+    ['2026-11', 'November 2026', ['nov-14', 'nov-2']],
+    ['2026-10', 'October 2026', ['oct-30']],
+  ]);
+  // Midnight on 1 Nov in Kyiv is still October in UTC.
+  assert.equal(archiveGroups([task('edge', Date.UTC(2026, 9, 31, 23) / 1000)], 'Europe/Kyiv')[0].key, '2026-11');
+  // Its search and person filter are the board's.
+  const s = snapshot();
+  const me = meOf(s);
+  const all = tasks(s).filter(r => taskStatus(r) === 'done');
+  const run = filters => ids(filterTasks(all, { ...DEFAULT_FILTERS, ...filters }, me, NOW, { zone: 'UTC' }));
+  assert.deepEqual(run({ q: 'PILOT' }), ['task-pilot']);
+  assert.deepEqual(run({ person: 'priya.n@example.test' }), ['task-pilot']);
+  assert.deepEqual(run({ person: me.address }), ['commit-3', 'task-room']);
+  assert.deepEqual(run({}), ids(all));
 });
 
 test('a task save or delete shows on the board before native has it, as native will store it', () => {
@@ -164,4 +206,22 @@ test('a task save or delete shows on the board before native has it, as native w
   // Delete: gone at once.
   assert.equal(shownTask(previewTaskDelete(s, { id: review.id }), review.id), undefined);
   assert.equal(previewTaskDelete(s, { id: 'gone' }), null);
+  // Archive and back, as task_save keeps them: only while done, and Done again starts afresh.
+  const pair = (snap, id) => [shownTask(snap, id).data.archivedAt, shownTask(snap, id).data.restoredAt];
+  const archived = previewTaskSave(s, { id: 'task-pilot', archivedAt: 1_795_000_000, log: 'Archived' }, { now: NOW });
+  assert.deepEqual(pair(archived, 'task-pilot'), [1_795_000_000, undefined]);
+  assert.ok(isArchived(shownTask(archived, 'task-pilot'), 14, NOW));
+  const restored = previewTaskSave(archived, { id: 'task-pilot', archivedAt: null, restoredAt: 1_795_000_100 }, { now: NOW });
+  assert.deepEqual(pair(restored, 'task-pilot'), [null, 1_795_000_100]);
+  const reopened = previewTaskSave(archived, { id: 'task-pilot', status: 'todo' }, { now: NOW });
+  assert.deepEqual(pair(reopened, 'task-pilot'), [null, null]);
+  const redone = previewTaskSave(reopened, { id: 'task-pilot', status: 'done' }, { now: NOW });
+  assert.deepEqual(pair(redone, 'task-pilot'), [null, null]);
+  assert.deepEqual(pair(previewTaskSave(s, { id: review.id, archivedAt: 5 }, { now: NOW }), review.id), [null, null], 'not done: not archived');
+});
+
+test('the page opens on the board, not the Archive', () => {
+  assert.deepEqual(newTasksView('list'), {
+    view: 'list', filters: { ...DEFAULT_FILTERS }, drawer: null, quickAdd: null, archive: false, archiveQ: '', archivePerson: '',
+  });
 });
