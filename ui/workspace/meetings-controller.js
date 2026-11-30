@@ -139,9 +139,10 @@ export function createMeetingsController({
   /** Reads one part of a meeting folder into the cache; true when it read something new. A read
    *  of the same part already under way is shared: this caller waits for it and answers false,
    *  since the one that started it says what is new (so a page draws once for a read). When the
-   *  record changed meanwhile that answer is for an older revision, and whoever waited for it
-   *  reads the part again. A read that failed is kept as its error, and asked for again by the
-   *  next caller that needs the part (`docText`, Reload). */
+   *  record changed meanwhile (or Reload emptied the cache) that answer is for an older revision
+   *  and is never kept; whoever waited for it gets the part as the record has it now
+   *  (`caughtUp`). A read that failed is kept as its error, and asked for again only by a caller
+   *  that asks for the part itself (`docText`, Reload). */
   async function read(id, key, request) {
     const c = entry(id);
     /** The record changed while this was read: the answer is an older revision's. */
@@ -149,7 +150,7 @@ export function createMeetingsController({
     const running = c.pending.get(key);
     if (running) {
       await running;
-      return stale() ? read(id, key, request) : false;
+      return stale() ? caughtUp(id, key, request) : false;
     }
     const job = (async () => {
       let value;
@@ -171,7 +172,22 @@ export function createMeetingsController({
     } finally {
       c.pending.delete(key);
     }
-    return stale() ? read(id, key, request) : fresh;
+    return stale() ? caughtUp(id, key, request) : fresh;
+  }
+
+  /** After a read that the record overtook: the part for the record as it is now. What is already
+   *  there is taken as it is, an error too (a newer read ended first; nothing is asked again and
+   *  this caller has nothing new); a read of it under way is waited for; with neither, it is
+   *  read. The record can change again while this waits, so it looks again each time. */
+  async function caughtUp(id, key, request) {
+    for (;;) {
+      const c = entry(id);
+      const got = key === 'transcript' ? c.transcript : key === 'files' ? c.files : c.docs[key.slice(4)];
+      if (got !== undefined) return false;
+      const running = c.pending.get(key);
+      if (!running) return read(id, key, request);
+      await running;
+    }
   }
 
   const glossary = () => glossaryRead.value;

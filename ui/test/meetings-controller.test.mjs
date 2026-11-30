@@ -2136,9 +2136,9 @@ test('M3: openMeeting() without a section asks for Notes in Default, also for th
 
 /** A page on the Philips sync, Notes and Transcript side by side in Default, with every
  *  `meeting_read` held until the test answers it (`reads[i].done(...)`). */
-function slowReads(mode = 'default', view = {}) {
+function slowReads(mode = 'default', view = {}, more = {}) {
   const reads = [];
-  const answers = { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; }, meeting_text: { text: '' } };
+  const answers = { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; }, meeting_text: { text: '' }, ...more };
   const h = twoViews({ mode, answers, view: { selected: 'mtg-philips', pane: mode === 'default' ? 'transcript' : 'notes', ...view } });
   if (mode === 'default') h.byHand((l, def) => moveTab(l, def, 'mtg-transcript', { type: 'split', pane: paneOf(l, 'mtg-notes').id, side: 'right' }).layout);
   h.ctl.ensureSelection();
@@ -2389,5 +2389,177 @@ test('I3 (R40): an edit cancelled or replaced while the newer text is read gets 
     await tick();
     assert.equal(f.saves.length, n + 1, `${mode}: Save works again`);
     assert.equal(f.saves[n].data.text, 'MY WORK');
+  }
+});
+
+// ---------------------------------------------------------------- fix round 3 (B1)
+
+/** A Compact page on the Philips sync showing `pane`, every `meeting_read` held. `load()` reads
+ *  the pane's part; `bump()` changes the record's revision, `reload()` is the Reload action. */
+function reading(pane, view = {}) {
+  // The glossary can't be read here, so a draw is only ever for the part itself.
+  const h = slowReads('compact', { pane, ...view }, { meeting_text: new Error('no glossary') });
+  let n = 0;
+  h.bump = () => { h.record('mtg-philips').revision = `r-newer-${++n}`; };
+  h.reload = () => h.ctl.handle('meeting-reload', control({ id: 'mtg-philips' }));
+  h.part = pane === 'transcript' ? 'transcript' : pane === 'files' ? 'files' : 'doc';
+  /** The reads of this pane's own part, oldest first (Notes also reads the transcript). */
+  h.own = () => h.reads.filter(r => r.data.part === h.part && !r.data.version);
+  h.answer = (r, text) => r.done(r.data.part === 'transcript' ? { segments: SEGMENTS.slice(0, text) } : r.data.part === 'files' ? { files: Array.from({ length: text }, (_, i) => ({ name: `f${i}` })) } : { text: `# ${text}` });
+  h.refuse = r => r.fail(failure('folder_missing', 'The meeting folder is gone.'));
+  h.others = () => { for (const r of h.reads) if (!h.own().includes(r)) h.answer(r, 1); };
+  /** What the page has for the part now: a size or text, or its error's code. */
+  h.has = () => {
+    const d = h.ctl.data('mtg-philips');
+    const got = h.part === 'transcript' ? d.transcript : h.part === 'files' ? d.files : d.docs?.['meeting-notes'];
+    return got?.error ? got.error.code : got?.segments?.length ?? got?.files?.length ?? got?.text ?? null;
+  };
+  return h;
+}
+const sized = (pane, n) => (pane === 'notes' ? `# ${n}` : n);
+
+test('B1: an old read that ends after a newer one sends no third request and never replaces the newer answer, an error included', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    for (const change of ['revision', 'reload']) {
+      for (const newer of ['succeeds', 'fails']) {
+        for (const waiting of [false, true]) {
+          const what = `${pane}, ${change}, the newer read ${newer}${waiting ? ', a second caller waiting for the old one' : ''}`;
+          const h = reading(pane);
+          const old = [h.ctl.load()];
+          await tick();
+          if (waiting) old.push(h.ctl.load());
+          await tick();
+          assert.equal(h.own().length, 1, what);
+          let next;
+          if (change === 'revision') { h.bump(); next = h.ctl.load(); } else next = h.reload();
+          await tick();
+          assert.equal(h.own().length, 2, `${what}: the newer read`);
+          h.others();
+          await tick();
+          const before = h.calls.render;
+          if (newer === 'succeeds') h.answer(h.own()[1], 3); else h.refuse(h.own()[1]);
+          await next;
+          const kept = newer === 'succeeds' ? sized(pane, 3) : 'folder_missing';
+          assert.equal(h.has(), kept, `${what}: the newer answer shows`);
+          const draws = h.calls.render;
+          assert.ok(draws - before <= 1, what);
+          h.answer(h.own()[0], 9);
+          await Promise.all(old);
+          await tick();
+          assert.equal(h.own().length, 2, `${what}: exactly two requests`);
+          assert.equal(h.has(), kept, `${what}: the newer answer is kept`);
+          assert.equal(h.calls.render, draws, `${what}: no draw for the old answer`);
+        }
+      }
+    }
+  }
+});
+
+test('B1: a document’s cached error is still read again when asked for directly, and an earlier version’s read is not taken for the current text', async () => {
+  // A failed newer read, then Copy asks for the document itself: read again.
+  const h = reading('notes');
+  const old = h.ctl.load();
+  await tick();
+  h.bump();
+  const next = h.ctl.load();
+  await tick();
+  h.others();
+  h.refuse(h.own()[1]);
+  await next;
+  h.answer(h.own()[0], 9);
+  await old;
+  assert.deepEqual([h.own().length, h.has()], [2, 'folder_missing']);
+  const copy = h.ctl.handle('doc-copy', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(h.own().length, 3, 'a direct ask reads the failed document again');
+  h.answer(h.own()[2], 4);
+  await copy;
+  assert.deepEqual([h.calls.copied.at(-1), h.has()], ['# 4', '# 4']);
+  // A failed transcript is not read again by a draw: only Reload does that.
+  const t = reading('transcript');
+  const first = t.ctl.load();
+  await tick();
+  t.refuse(t.own()[0]);
+  await first;
+  await t.ctl.load();
+  assert.equal(t.own().length, 1);
+  const again = t.reload();
+  await tick();
+  assert.equal(t.own().length, 2);
+  t.answer(t.own()[1], 2);
+  await again;
+  assert.equal(t.has(), 2);
+  // The current entry has the earlier version's text only: the old read still needs the current one.
+  const v = reading('notes');
+  const stale = v.ctl.load();
+  await tick();
+  v.bump();
+  v.state.meetings.version = { 'mtg-philips:meeting-notes': 1 };
+  const fresh = v.ctl.load();
+  await tick();
+  const versions = () => v.reads.filter(r => r.data.part === 'doc' && r.data.version === 1);
+  assert.deepEqual([v.own().length, versions().length], [2, 1]);
+  versions()[0].done({ text: '# v1' });
+  v.others();
+  await tick();
+  v.answer(v.own()[0], 9);
+  await tick();
+  assert.equal(v.own().length, 2, 'it waits for the current text’s own read, and asks for nothing');
+  assert.equal(v.has(), null, 'the earlier version is not shown as the current text');
+  v.answer(v.own()[1], 5);
+  await Promise.all([stale, fresh]);
+  assert.deepEqual([v.own().length, v.has(), v.ctl.data('mtg-philips').docs['meeting-notes@1'].text], [2, '# 5', '# v1']);
+});
+
+test('B1: three reads after two changes keep the newest answer whichever older one ends last', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    for (const order of [[2, 1, 0], [2, 0, 1], [1, 2, 0], [1, 0, 2], [0, 2, 1]]) {
+      const what = `${pane}, ending in the order ${order}`;
+      const h = reading(pane);
+      const loads = [h.ctl.load()];
+      await tick();
+      for (let i = 0; i < 2; i++) { h.bump(); loads.push(h.ctl.load()); await tick(); }
+      assert.equal(h.own().length, 3, what);
+      h.others();
+      const before = h.calls.render;
+      for (const i of order) { h.answer(h.own()[i], i + 1); await tick(); await tick(); }
+      await Promise.all(loads);
+      assert.equal(h.own().length, 3, `${what}: three requests, no more`);
+      assert.equal(h.has(), sized(pane, 3), `${what}: the newest answer`);
+      assert.equal(h.calls.render - before, 1, `${what}: drawn once, for the newest`);
+    }
+  }
+});
+
+test('B1: an old read that ends first waits for the newer one, or starts it when nobody has asked yet', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    // The newer read is running.
+    const h = reading(pane);
+    const old = h.ctl.load();
+    await tick();
+    h.bump();
+    const next = h.ctl.load();
+    await tick();
+    h.others();
+    h.answer(h.own()[0], 9);
+    await tick();
+    assert.deepEqual([h.own().length, h.has()], [2, null], `${pane}: nothing shown yet, nothing more asked`);
+    h.answer(h.own()[1], 3);
+    await Promise.all([old, next]);
+    assert.deepEqual([h.own().length, h.has()], [2, sized(pane, 3)], pane);
+    // Nobody has asked since the change: the old read's caller reads again, once.
+    const n = reading(pane);
+    const only = n.ctl.load();
+    await tick();
+    n.others();
+    await tick();
+    n.bump();
+    const before = n.calls.render;
+    n.answer(n.own()[0], 9);
+    await tick();
+    assert.equal(n.own().length, 2, `${pane}: read again for the new revision`);
+    n.answer(n.own()[1], 3);
+    await only;
+    assert.deepEqual([n.own().length, n.has(), n.calls.render - before], [2, sized(pane, 3), 1], pane);
   }
 });
