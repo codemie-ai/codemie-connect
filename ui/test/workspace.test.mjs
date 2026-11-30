@@ -1886,6 +1886,13 @@ test('save and notes errors show apart: a failed Download again on saved notes, 
   assert.match(stripOf(critique), /data-action="meeting-retry" data-id="mtg-critique"[^>]*>[^]*?Try again/);
   // In the Notes pane, which has no primary, the banner keeps its own.
   assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-critique', pane: 'notes' }))), /The notes weren’t written[^]*?data-action="meeting-retry" data-id="mtg-critique"/);
+  assert.doesNotMatch(critique, /data-action="setup-tools"/);
+  // A CodeMie CLI the server no longer takes: its own words, Update CodeMie in the banner, Try again in the strip.
+  meetingData(s, 'mtg-critique').notesError = { code: 'codemie_outdated', message: 'This CodeMie CLI is too old for CodeMie. Update CodeMie in Settings › CodeMie, then try again.' };
+  const outdated = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-critique' })));
+  assert.match(outdated, /The notes weren’t written[^]*?This CodeMie CLI is too old for CodeMie\.[^]*?data-action="setup-tools"[^>]*>[^]*?Update CodeMie/);
+  // This branch's one Try again is the strip's, so it sits before the banner.
+  assert.match(stripOf(outdated), /data-action="meeting-retry" data-id="mtg-critique"[^>]*>[^]*?Try again/);
   assert.doesNotMatch(critique, /Download again didn’t work|Couldn’t get the transcript/);
   // An older record with one lastError reads as before: on a found transcript, the save's.
   const vendor = meetingData(s, 'mtg-vendor');
