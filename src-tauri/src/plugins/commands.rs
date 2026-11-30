@@ -14,9 +14,10 @@
 //! | `update` | `{id, agreed?, sheetHash?}` | the same, or `{status: "needs_consent", id, name, version, lines, sheet, sheetHash}` |
 //! | `set_enabled` | `{id, enabled, agreed?, sheetHash?}` | `Installed`, or turning it on with lines not agreed to: `{status: "needs_consent", …}` as `update` |
 //! | `set_addresses` | `{id, key, value}` | `Installed`: the addresses the user typed for a `hosts_from` setting |
+//! | `set_setting` | `{id, key, value}` | `Installed`: a text or on/off setting the user set (`null` or `""` clears it) |
 //! | `client_storage` | `{id, items?}` | `{items}`: what its client half keeps (read, or replaced with `items`) |
 //! | `remove` | `{id, deleteData}` | `{removed, deletedData}` (also for the kept data of a removed plugin) |
-//! | `installed` | | `[Installed]`, each with its `client`, `widgets`, `signin` and `addresses` (`extras`), and `loadError` when it is on but its host half didn't load |
+//! | `installed` | | `[Installed]`, each with its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`), and `loadError` when it is on but its host half didn't load |
 //! | `registry_reset` | | `{saved, adopted, leftovers}`, only when the list is `registry_unreadable` |
 //! | `signin` | `{id, host}` | `{signedIn, host, from}`: the user's Sign in on the plugin's settings |
 //! | `signout` | `{id, host}` | `{signedIn: false, host}` |
@@ -248,6 +249,13 @@ struct AddressArg {
     id: String,
     key: String,
     value: String,
+}
+#[derive(Deserialize)]
+struct SettingArg {
+    id: String,
+    key: String,
+    #[serde(default)]
+    value: Value,
 }
 #[derive(Deserialize)]
 struct StorageArg {
@@ -499,6 +507,11 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
         "set_addresses" => {
             let a: AddressArg = arg(data)?;
             extras::set_addresses(paths, &a.id, &a.key, &a.value)?;
+            to_json(installed_view(paths, &a.id)?)
+        }
+        "set_setting" => {
+            let a: SettingArg = arg(data)?;
+            extras::set_setting(paths, &a.id, &a.key, &a.value)?;
             to_json(installed_view(paths, &a.id)?)
         }
         "host_phrases" => {
@@ -1079,6 +1092,15 @@ mod tests {
             run(
                 "set_addresses",
                 json!({"id": "hello", "key": "servers", "value": "x"})
+            )
+            .unwrap_err()
+            .code,
+            "invalid"
+        );
+        assert_eq!(
+            run(
+                "set_setting",
+                json!({"id": "hello", "key": "mode", "value": "x"})
             )
             .unwrap_err()
             .code,

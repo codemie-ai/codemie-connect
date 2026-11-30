@@ -718,6 +718,7 @@ const pluginsUi = createPluginsController({
     pluginHost?.sync(list);
   },
   navigate: path => route('settings', 'plugins', path),
+  settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
 });
 
 /** What the views need of the plugins: Settings' tab state and Today's widget catalog. */
@@ -2344,7 +2345,7 @@ async function submitForm(form) {
       form.closest('details')?.removeAttribute('open');
       return todayUi.handle('today-layout-save', { dataset: { name: String(f.get('name') || '') } });
     case 'meeting-notes': case 'meeting-task': return meetingsUi.submit(form, f);
-    case 'plugin-addresses': return pluginsUi.submit(form);
+    case 'plugin-addresses': case 'plugin-setting': return pluginsUi.submit(form, f);
     case 'time-zone': await mutate('settings_update', { timeZone: String(f.get('timeZone')).trim() }); return toast('Time zone saved.', 'success');
     case 'quiet-hours': await mutate('settings_update', { quietStart: f.get('quietStart'), quietEnd: f.get('quietEnd') }); return toast('Quiet hours saved.', 'success');
     case 'registration':

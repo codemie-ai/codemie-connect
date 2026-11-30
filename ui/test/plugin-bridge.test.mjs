@@ -249,6 +249,45 @@ test('settings_section_and_palette_contributions_reach_main', async () => {
   assert.equal(html, '<p>&lt;img src=x onerror=alert(1)&gt;</p>');
 });
 
+test('a_settings_section_names_the_settings_it_shows_and_hears_when_one_is_saved', async () => {
+  const heard = [];
+  const t = await connected(ctx => {
+    ctx.settings.section({
+      id: 'main', label: 'Knowledge', render: () => '<p>Your vaults</p>',
+      // Each key once, in its order; a key that can't be a setting is left out.
+      settings: ['skills', { key: 'web_sites', draw: false }, 'skills', 'Bad key!'], settingsAt: 'bottom',
+      changed: key => heard.push(key),
+    });
+    ctx.settings.section({ id: 'more', label: 'More', render: () => '' });
+  });
+  const last = t.got.filter(m => m.kind === 'contribution').at(-1);
+  assert.deepEqual(last.sections, [
+    { id: 'main', label: 'Knowledge', badge: '', settings: [{ key: 'skills', draw: true }, { key: 'web_sites', draw: false }], at: 'bottom' },
+    { id: 'more', label: 'More', badge: '' },
+  ]);
+  assert.ok(checkFromFrame(last), 'the window takes it');
+
+  // The window saved one of them from its fields: the section showing it hears it.
+  t.send({ kind: 'event', type: 'setting', key: 'web_sites' });
+  t.send({ kind: 'event', type: 'setting', key: 'nobody-shows-it' });
+  await settle(30);
+  assert.deepEqual(heard, ['web_sites']);
+});
+
+test('the_window_tells_a_frame_which_of_its_settings_it_saved', async () => {
+  const w = await helloLoaded();
+  const heard = [];
+  w.shim.ctx.settings.section({ id: 'more', label: 'More', render: () => '', settings: ['mode'], changed: k => heard.push(k) });
+  await settle(30);
+  assert.deepEqual(w.host.sections().find(s => s.id === 'more'), {
+    id: 'more', label: 'More', badge: '', settings: [{ key: 'mode', draw: true }], at: 'top', plugin: 'hello', pluginName: 'Hello',
+  });
+  w.host.settingSaved('hello', 'mode');
+  w.host.settingSaved('ghost', 'mode');
+  await settle(30);
+  assert.deepEqual(heard, ['mode']);
+});
+
 test('local_storage_shim_persists_through_plugin_store', async () => {
   const w = await helloLoaded();
   const storage = w.fw.win.localStorage;
@@ -356,6 +395,25 @@ test('go leads only to internal routes', () => {
   for (const bad of ['https://evil.example', 'javascript:alert(1)', 'settings/../x', 'settings/Evil:main', '', 'a\nb', 'x'.repeat(700), 'file:///etc/passwd']) {
     assert.equal(internalRoute('hello', bad), null, bad);
   }
+});
+
+test('the_schema_takes_a_sections_settings_and_a_saved_setting_only_as_named', () => {
+  const contribution = sections => ({ v: V, id: 1, kind: 'contribution', activities: [], sections, card: false, panels: [], palette: [], widgets: [] });
+  const main = { id: 'main', label: 'Knowledge', badge: '' };
+  assert.ok(checkFromFrame(contribution([main])));
+  assert.ok(checkFromFrame(contribution([{ ...main, settings: [{ key: 'web_sites', draw: false }], at: 'bottom' }])));
+  for (const bad of [
+    { ...main, settings: [{ key: 'Web Sites', draw: true }], at: 'top' },
+    { ...main, settings: [{ key: 'x', draw: 'yes' }], at: 'top' },
+    { ...main, settings: [{ key: 'x', draw: true, label: 'x' }], at: 'top' },
+    { ...main, settings: [{ key: 'x', draw: true }], at: 'middle' },
+    { ...main, settings: 'x', at: 'top' },
+  ]) {
+    assert.equal(checkFromFrame(contribution([bad])), null, JSON.stringify(bad));
+  }
+  assert.ok(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'web_sites' }));
+  assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: '../x' }), null);
+  assert.equal(checkFromWindow({ v: V, id: 0, kind: 'event', type: 'setting', key: 'x', value: 1 }), null);
 });
 
 test('the schema takes only the messages it names', () => {

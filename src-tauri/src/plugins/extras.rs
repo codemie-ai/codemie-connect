@@ -4,10 +4,12 @@
 //! - its GitHub sign-ins (`uses.signin.hosts`): whether the user signed it in, never the token;
 //! - the network addresses only the user gives it (`uses.network.hosts_from`): the plugin can't
 //!   set those settings itself (`services::settings::set`);
+//! - its other text and on/off settings, which the user sets as in Echo's fields (secret and
+//!   folder settings are not shown or set here);
 //! - what its client half keeps in its frame's `localStorage` stand-in (an opaque frame has no
 //!   storage of its own), in `<data>/plugins/data/<id>/client-storage.json`, which goes with
 //!   "Also delete its data".
-use super::manifest::Manifest;
+use super::manifest::{Manifest, SettingDef};
 use super::registry::{Installed, PluginPaths, Registry};
 use super::services::{read_json, write_json};
 use crate::workspace::models::{Result, WorkspaceError};
@@ -27,6 +29,7 @@ pub struct Extras {
     pub widgets: Vec<WidgetView>,
     pub signin: Vec<SigninView>,
     pub addresses: Vec<AddressView>,
+    pub settings: Vec<SettingView>,
 }
 
 #[derive(Serialize)]
@@ -54,6 +57,18 @@ pub struct AddressView {
     help: Option<String>,
     /// What the user typed, `""` when nothing.
     value: String,
+}
+
+#[derive(Serialize)]
+pub struct SettingView {
+    key: String,
+    label: String,
+    /// `string` or `bool`.
+    kind: String,
+    help: Option<String>,
+    /// What the plugin reads (`ctx.settings.get`): what was set, else the manifest's default,
+    /// else `null`.
+    value: Value,
 }
 
 /// The agreed `uses.<key>.<field>` words; nothing when the key wasn't agreed to.
@@ -137,7 +152,38 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
                 help,
             })
             .collect(),
+        settings: plain_settings(m)
+            .map(|s| SettingView {
+                value: set
+                    .get(&s.key)
+                    .filter(|v| !v.is_null())
+                    .or(s.default.as_ref())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                key: s.key.clone(),
+                label: s.label.clone(),
+                kind: s.kind.clone(),
+                help: s.help.clone(),
+            })
+            .collect(),
     }
+}
+
+/// The text and on/off settings the user sets in the window: not an address list
+/// (`uses.network.hosts_from`, agreed or not), a secret or a folder.
+fn plain_settings(m: &Manifest) -> impl Iterator<Item = &SettingDef> {
+    let addresses: Vec<&str> = m
+        .uses
+        .get("network")
+        .and_then(|v| v.get("hosts_from"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    m.settings.iter().filter(move |s| {
+        matches!(s.kind.as_str(), "string" | "bool") && !addresses.contains(&s.key.as_str())
+    })
 }
 
 /// The declared settings `uses.network.hosts_from` names: `(key, label, help)`.
@@ -193,6 +239,47 @@ pub fn set_addresses(paths: &PluginPaths, id: &str, key: &str, value: &str) -> R
         all.remove(key);
     } else {
         all.insert(key.to_string(), json!(value));
+    }
+    write_json(&file, &Value::Object(all)).map_err(saved)
+}
+
+/// The user set plugin `id`'s text or on/off setting `key` (one `plain_settings` names): a text
+/// of one line, 8 KB at most, or true or false; `null` or `""` clears it, so the plugin reads
+/// its manifest's default again.
+pub fn set_setting(paths: &PluginPaths, id: &str, key: &str, value: &Value) -> Result<()> {
+    let (_, m) = installed_with_manifest(paths, id)?;
+    let Some(def) = plain_settings(&m).find(|s| s.key == key) else {
+        return Err(WorkspaceError::new(
+            "invalid",
+            format!(
+                "“{id}” has no setting “{}” you set here.",
+                key.escape_debug()
+            ),
+        ));
+    };
+    let clear = matches!(value, Value::Null) || value.as_str() == Some("");
+    let fits = match (def.kind.as_str(), value) {
+        _ if clear => true,
+        ("bool", v) => v.is_boolean(),
+        (_, Value::String(t)) => t.len() <= MAX_ADDRESSES && !t.chars().any(char::is_control),
+        _ => false,
+    };
+    if !fits {
+        return Err(WorkspaceError::new(
+            "invalid",
+            if def.kind == "bool" {
+                format!("“{}” is on or off.", def.label)
+            } else {
+                format!("“{}” is one line of text, 8 KB at most.", def.label)
+            },
+        ));
+    }
+    let file = settings_file(paths, id);
+    let mut all = object(read_json(&file, json!({})));
+    if clear {
+        all.remove(key);
+    } else {
+        all.insert(key.to_string(), value.clone());
     }
     write_json(&file, &Value::Object(all)).map_err(saved)
 }
@@ -277,6 +364,9 @@ mod tests {
         m["settings"] = json!([
             {"key": "servers", "label": "Your servers", "help": "Comma-separated"},
             {"key": "mode", "label": "Mode"},
+            {"key": "loud", "label": "Loud", "type": "bool", "default": true, "help": "Say more"},
+            {"key": "token", "label": "Token", "type": "secret"},
+            {"key": "vault", "label": "Vault", "type": "folder"},
         ]);
         m["widgets"] =
             json!([{"id": "glance", "label": "At a glance", "kind": "stat", "sizes": ["S"]}]);
@@ -333,6 +423,57 @@ mod tests {
         set_addresses(&env.paths, "relay", "servers", "").unwrap();
         let cleared = serde_json::to_value(extras(&env.paths, "relay", p, Some(&m))).unwrap();
         assert_eq!(cleared["addresses"][0]["value"], "");
+    }
+
+    #[test]
+    fn the_user_sets_its_text_and_on_off_settings_never_addresses_secrets_or_folders() {
+        let env = testkit::env();
+        installed(&env, relay());
+        let reg = Registry::load(&env.paths).unwrap();
+        let p = &reg.installed["relay"];
+        let m = install::installed_manifest(&env.paths, "relay", p).unwrap();
+        let shown = || serde_json::to_value(extras(&env.paths, "relay", p, Some(&m))).unwrap();
+        // What the plugin reads: nothing set, so the manifest's default (or null).
+        assert_eq!(
+            shown()["settings"],
+            json!([
+                {"key": "mode", "label": "Mode", "kind": "string", "help": null, "value": null},
+                {"key": "loud", "label": "Loud", "kind": "bool", "help": "Say more", "value": true},
+            ])
+        );
+        set_setting(&env.paths, "relay", "mode", &json!("fast")).unwrap();
+        set_setting(&env.paths, "relay", "loud", &json!(false)).unwrap();
+        assert_eq!(shown()["settings"][0]["value"], "fast");
+        assert_eq!(shown()["settings"][1]["value"], false);
+        // The plugin's host half reads the same file.
+        let saved = read_json(&settings_file(&env.paths, "relay"), json!({}));
+        assert_eq!(saved, json!({"mode": "fast", "loud": false}));
+        // Cleared: the default again.
+        set_setting(&env.paths, "relay", "mode", &json!("")).unwrap();
+        set_setting(&env.paths, "relay", "loud", &Value::Null).unwrap();
+        assert_eq!(shown()["settings"][0]["value"], Value::Null);
+        assert_eq!(shown()["settings"][1]["value"], true);
+        let refused = |key: &str, value: Value| {
+            set_setting(&env.paths, "relay", key, &value)
+                .unwrap_err()
+                .code
+        };
+        for key in ["servers", "token", "vault", "nothing"] {
+            assert_eq!(refused(key, json!("x")), "invalid", "{key}");
+        }
+        assert_eq!(refused("loud", json!("yes")), "invalid");
+        assert_eq!(refused("mode", json!(true)), "invalid");
+        assert_eq!(refused("mode", json!("a\nb")), "invalid");
+        assert_eq!(
+            refused("mode", json!("x".repeat(MAX_ADDRESSES + 1))),
+            "invalid"
+        );
+        assert_eq!(
+            set_setting(&env.paths, "ghost", "mode", &json!("x"))
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
     }
 
     #[test]
