@@ -25,7 +25,7 @@ function snapshot({ provider = 'ready' } = {}) {
 
 /** A controller over fakes. `parse(text)` answers `capture_parse` (a promise or a value);
  *  `refuse[op]` makes that write throw `{code: 'validation', message}`. */
-function harness({ s = snapshot(), state = { route: 'today' }, parse = text => ({ title: text, due: null }), refuse = {}, broken = {}, hold = {}, wait = 0 } = {}) {
+function harness({ s = snapshot(), state = { route: 'today' }, parse = text => ({ title: text, due: null }), refuse = {}, broken = {}, hold = {}, saveHold = null, wait = 0 } = {}) {
   const calls = { mutate: [], queries: [], render: 0, toasts: [], go: [], saved: 0, focusBack: 0, order: [], failed: [] };
   const ctl = createCaptureController({
     state,
@@ -33,7 +33,8 @@ function harness({ s = snapshot(), state = { route: 'today' }, parse = text => (
     mutate: async (op, data) => {
       calls.mutate.push([op, data]);
       calls.order.push(op);
-      if (hold[op]) await hold[op];
+      const gate = Array.isArray(hold[op]) ? hold[op].shift() : hold[op];
+      if (gate) await gate;
       if (refuse[op]) throw { code: 'validation', message: refuse[op], field: op === 'note_append' && /2,000/.test(refuse[op]) ? 'text' : undefined };
       if (broken[op]) throw broken[op];
       return op === 'note_append' ? { id: 'note-1' } : { id: 'task-new' };
@@ -45,7 +46,7 @@ function harness({ s = snapshot(), state = { route: 'today' }, parse = text => (
     render: () => { calls.render++; calls.html = state.capture.open ? captureBar(state, s) : ''; },
     toast: (message, tone, action) => calls.toasts.push({ message, tone, action }),
     go: hash => calls.go.push(hash),
-    savePendingNote: async () => { calls.saved++; calls.order.push('savePendingNote'); },
+    savePendingNote: async () => { calls.saved++; calls.order.push('savePendingNote'); if (saveHold) await saveHold; },
     focusBack: () => { calls.focusBack++; },
     fail: err => calls.failed.push(err),
     wait,
@@ -469,3 +470,220 @@ for (const keep of [false, true]) {
     assert.equal(state.capture.text, 'another');
   });
 }
+
+// ---------------------------------------------------------------- fix round 2 (R19, R20): each Add belongs to its opening
+
+const flush = async () => { for (let i = 0; i < 4; i++) await tick(); };
+const writes = calls => calls.mutate.map(([op, data]) => `${op}:${data.text}`);
+const enter = ctl => ctl.key(keyEvent());
+const cmdEnter = ctl => ctl.key(keyEvent({ key: 'Enter', metaKey: true }));
+
+test('R19 finding 1: an Add of a closed bar that fails does not clear the next bar’s busy, so its text is kept once and added once', async () => {
+  const a = deferred();
+  const b = deferred();
+  const { ctl, state, calls } = harness({ hold: { task_save: [a.promise, b.promise] } });
+  ctl.open();
+  ctl.input('A text');
+  await rest();
+  enter(ctl);
+  await tick();
+  ctl.close();
+  ctl.open();
+  ctl.input('B text');
+  await rest();
+  enter(ctl);
+  await tick();
+  a.reject(new Error('offline'));
+  await flush();
+  assert.equal(state.capture.busy, true, 'B is still saving');
+  ctl.suspend();
+  b.resolve();
+  await flush();
+  ctl.open();
+  assert.equal(state.capture.text, '', 'B’s text is not offered again');
+  assert.deepEqual(writes(calls), ['task_save:A text', 'task_save:B text']);
+});
+
+test('R19 finding 2 (new text): a late success of a closed bar’s Add leaves a bar opened after the switch went off and on alone', async () => {
+  const a = deferred();
+  const { ctl, state, calls } = harness({ hold: { task_save: [a.promise] } });
+  ctl.open();
+  ctl.input('A text');
+  await rest();
+  enter(ctl);
+  await tick();
+  ctl.close();
+  ctl.suspend();
+  ctl.open();
+  ctl.input('B text');
+  a.resolve();
+  await flush();
+  assert.equal(state.capture.open, true);
+  assert.equal(state.capture.text, 'B text');
+  assert.deepEqual(writes(calls), ['task_save:A text']);
+});
+
+test('R19 finding 2 (restored text): a late success of a closed bar’s Add leaves restored text alone', async () => {
+  const a = deferred();
+  const { ctl, state, calls } = harness({ hold: { task_save: [a.promise] } });
+  ctl.open();
+  ctl.input('A text');
+  await rest();
+  enter(ctl);
+  await tick();
+  ctl.close();
+  ctl.open();
+  ctl.input('B text');
+  ctl.suspend();
+  ctl.open();
+  assert.equal(state.capture.text, 'B text');
+  a.resolve();
+  await flush();
+  assert.equal(state.capture.open, true);
+  assert.equal(state.capture.text, 'B text');
+  ctl.close();
+  ctl.open();
+  assert.equal(state.capture.text, '');
+  assert.deepEqual(writes(calls), ['task_save:A text']);
+});
+
+test('R20 finding 3: a note sends what is in the box after the Notes widget saved, not what it held when Add began', async () => {
+  const save = deferred();
+  const { ctl, state, calls } = harness({ saveHold: save.promise });
+  ctl.open({ mode: 'note' });
+  ctl.input('abc');
+  enter(ctl);
+  await tick();
+  ctl.input('abcdef');
+  save.resolve();
+  await flush();
+  assert.deepEqual(writes(calls), ['note_append:abcdef']);
+  assert.equal(state.capture.open, false);
+});
+
+for (const [how, press] of [['Enter', enter], ['⌘↩', cmdEnter]]) {
+  for (const outcome of ['succeeds', 'fails']) {
+    test(`R20 (${how}): the switch goes off during the parse, so no task is sent and its text is kept (${outcome} is moot)`, async () => {
+      const gate = deferred();
+      const { ctl, state, calls } = harness({ parse: () => gate.promise });
+      ctl.open();
+      ctl.input('send the deck');
+      press(ctl);
+      await tick();
+      ctl.suspend();
+      gate.resolve({ title: 'send the deck', due: null });
+      await flush();
+      assert.deepEqual(writes(calls), []);
+      ctl.open();
+      assert.equal(state.capture.text, 'send the deck');
+    });
+
+    test(`R20 (${how}): the switch goes off during the Notes save, the note is sent with the last text and the write ${outcome}`, async () => {
+      const save = deferred();
+      const { ctl, state, calls } = harness({ saveHold: save.promise, broken: outcome === 'fails' ? { note_append: new Error('offline') } : {} });
+      ctl.open({ mode: 'note' });
+      ctl.input('a note');
+      press(ctl);
+      await tick();
+      ctl.input('a note, edited');
+      ctl.suspend();
+      assert.equal(state.capture.text, '');
+      save.resolve();
+      await flush();
+      assert.deepEqual(writes(calls), ['note_append:a note, edited']);
+      ctl.open();
+      assert.equal(state.capture.text, outcome === 'fails' ? 'a note, edited' : '');
+    });
+  }
+
+  test(`R20 (${how}): an edit after Add is pressed is the text kept when the write then fails`, async () => {
+    const gate = deferred();
+    const { ctl, state } = harness({ hold: { task_save: [gate.promise] } });
+    ctl.open();
+    ctl.input('first');
+    await rest();
+    press(ctl);
+    await tick();
+    ctl.input('first and more');
+    ctl.suspend();
+    gate.reject(new Error('offline'));
+    await flush();
+    ctl.open();
+    assert.equal(state.capture.text, 'first and more');
+  });
+
+  test(`regression (${how}): an ordinary Add succeeds and closes or empties the bar, and a refusal shows under the box`, async () => {
+    const { ctl, state, calls } = harness();
+    ctl.open();
+    ctl.input('ok');
+    await rest();
+    press(ctl);
+    await flush();
+    assert.equal(state.capture.open, how === '⌘↩');
+    assert.equal(state.capture.text, '');
+    assert.equal(state.capture.busy, false);
+    const refusing = harness({ refuse: { task_save: 'Too long.' } });
+    refusing.ctl.open();
+    refusing.ctl.input('nope');
+    await rest();
+    press(refusing.ctl);
+    await flush();
+    assert.equal(refusing.state.capture.error, 'Too long.');
+    assert.equal(refusing.state.capture.text, 'nope');
+    assert.equal(refusing.state.capture.busy, false);
+    assert.deepEqual(writes(calls), ['task_save:ok']);
+  });
+}
+
+test('R20: a bar closed normally during the parse sends no task and leaves a newer bar with other text, source and mode alone', async () => {
+  const gate = deferred();
+  const { ctl, state, calls } = harness({ parse: () => gate.promise });
+  ctl.open({ source: { kind: 'message', id: 'm-atlas' } });
+  ctl.input('A text');
+  enter(ctl);
+  await tick();
+  ctl.close();
+  ctl.open({ mode: 'note', text: 'B text', source: null });
+  gate.resolve({ title: 'A text', due: null });
+  await flush();
+  assert.deepEqual(writes(calls), []);
+  assert.equal(state.capture.open, true);
+  assert.deepEqual([state.capture.text, state.capture.mode, state.capture.source, state.capture.busy], ['B text', 'note', null, false]);
+  ctl.close();
+  ctl.open();
+  assert.equal(state.capture.text, '', 'a normal close keeps nothing');
+});
+
+test('R20: a bar closed normally during the Notes save still sends its note with its own text and source, and leaves the newer bar alone', async () => {
+  const save = deferred();
+  const { ctl, state, calls } = harness({ saveHold: save.promise });
+  ctl.open({ mode: 'note', text: 'A note', source: { kind: 'message', id: 'm-atlas' } });
+  enter(ctl);
+  await tick();
+  ctl.close();
+  ctl.open({ mode: 'task', text: 'B text', source: null });
+  save.resolve();
+  await flush();
+  assert.deepEqual(calls.mutate, [['note_append', { text: 'A note', sourceId: 'm-atlas' }]]);
+  assert.deepEqual([state.capture.open, state.capture.text, state.capture.mode, state.capture.source, state.capture.busy], [true, 'B text', 'task', null, false]);
+});
+
+test('R20: text kept from Add as task replaces older kept text, and an empty box leaves older kept text alone', () => {
+  const { ctl, state } = harness();
+  ctl.open();
+  ctl.input('old');
+  ctl.suspend();
+  ctl.open({ text: 'from Ask' });
+  ctl.suspend();
+  ctl.open();
+  assert.equal(state.capture.text, 'from Ask');
+  ctl.close();
+  ctl.open();
+  ctl.input('older still');
+  ctl.suspend();
+  ctl.open({ text: 'x' });
+  ctl.input('');
+  ctl.suspend();
+  ctl.open();
+  assert.equal(state.capture.text, 'older still');
+});
