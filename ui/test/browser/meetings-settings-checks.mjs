@@ -109,6 +109,19 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.waitForSelector('.ws-ms-tpl-card[data-template="meeting-notes"]');
         assert(await page.locator('.ws-ms-tpl-card').count() === 3, 'the three built-ins');
         assert(/default/i.test(await page.locator('.ws-ms-tpl-card[data-template="meeting-notes"] .ws-ms-tpl-badges').innerText()), 'Meeting notes is the default');
+        // The choices only Compact's Meetings page uses say so: the card, and Pin in a template's menu.
+        assert(await page.locator('.ws-card:has(h2:has-text("When you open a meeting")) .ws-card-body > p.ws-ms-view-note').innerText() === 'Used in Compact view.', 'the card says which view uses it');
+        const tplMenu = '.ws-ms-tpl-card[data-template="meeting-notes"] details[data-menu="ms-tpl-meeting-notes"]';
+        await page.click(`${tplMenu} > summary`);
+        const pin = page.locator(`${tplMenu} .ws-menu-item:has(.ws-menu-hint)`);
+        assert(await pin.count() === 1 && /^(Pin as a summary tab|Unpin from summary tabs)\s*Used in Compact view\.$/.test((await pin.innerText()).trim()), `the pin item: ${await pin.allInnerTexts()}`);
+        const lines = await pin.evaluate(el => { const [label, hint] = [el.querySelector('span'), el.querySelector('.ws-menu-hint')].map(x => x.getBoundingClientRect()); const item = el.getBoundingClientRect(); return { under: hint.top >= label.top + 10, inside: hint.bottom <= item.bottom + 1 && hint.right <= item.right + 1 }; });
+        assert(lines.under && lines.inside, `the line sits under the label, inside the item: ${JSON.stringify(lines)}`);
+        await pin.scrollIntoViewIfNeeded();
+        await noOverflow(page, 'templates');
+        await shot(page, `${tag}-settings-meetings-template-menu`);
+        await page.click(`${tplMenu} > summary`);
+        await page.waitForSelector(`${tplMenu}:not([open])`);
         await noOverflow(page, 'templates');
         await shot(page, `${tag}-settings-meetings-templates`);
         await page.click('.ws-ms-tpl-open[data-id="meeting-notes"]');
@@ -234,13 +247,10 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
           await page.click('[data-menu="meetings-filter"] > summary');
           await page.click('[data-menu="meetings-filter"] [data-action="meeting-filter"][data-filter="all"]');
           await page.click('.ws-mtg-row[data-id="mtg-philips"]');
-          // The Notes pane, behind the meeting's ⋯.
-          await page.waitForSelector('.ws-mtg-strip > .ws-menu > summary');
-          await settled(page);
-          if (!/\/notes$/.test(await page.evaluate(() => location.hash))) {
-            await page.click('.ws-mtg-strip > .ws-menu > summary');
-            await page.click('.ws-mtg-strip > .ws-menu [data-action="meeting-pane"][data-pane="notes"]');
-          }
+          // Default's Notes section, as in the original.
+          const notesTab = '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-notes"]';
+          await page.waitForSelector(notesTab);
+          if (await page.locator(`${notesTab}[aria-selected="true"]`).count() === 0) await page.click(notesTab);
           // The document's ⋯ is the last menu of the toolbar over the notes.
           const docMenu = '.ws-mtg-doctools [data-menu="doc-mtg-philips-meeting-notes-left"]';
           await page.waitForSelector(`${docMenu} > summary`);

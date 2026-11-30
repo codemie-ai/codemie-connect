@@ -14,6 +14,14 @@ export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 /** Default's meeting sections, each its own page section (`mtg-notes` …). */
 export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
 
+/** What `pane` (of a link, or the one the other view showed) is in `view`: in Default the section
+ *  of that name, Notes for Compact's summary; in Compact any of its panes. Null for anything else,
+ *  which each view then opens its own way. */
+export function paneForView(pane, view) {
+  if (view === 'compact') return PANES.includes(pane) ? pane : null;
+  return pane === 'summary' ? 'notes' : MEETING_SECTIONS.includes(pane) ? pane : null;
+}
+
 /** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): the strip
  *  shows the summary tabs and ⋯ the panes only then; before it, the explainer card says why and
  *  what to do. Who was there is the header's popover. */
@@ -670,4 +678,7 @@ export function parseHash(hash) {
 }
 
 /** The hash for a meeting on `pane` (`summary` by default, for an unknown one). */
-export const meetingHash = (id, pane) => (id ? `#/meetings/${encodeURIComponent(id)}/${PANES.includes(pane) ? pane : 'summary'}` : '#/meetings');
+export function meetingHash(id, pane, view = 'compact') {
+  if (!id) return '#/meetings';
+  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane, view) || (view === 'compact' ? 'summary' : 'notes')}`;
+}

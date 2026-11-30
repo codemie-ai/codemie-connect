@@ -1725,6 +1725,12 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
         // Fake background sync: bump the revision once so the next fenced write is stale.
         if (window.__syncBump && !['snapshot', 'revision', 'changes_since'].includes(r.op)) { window.__syncBump = false; s.revision++; }
         if (r.op !== 'snapshot' && r.expectedRevision !== undefined && r.expectedRevision !== s.revision) throw { code: 'stale_view', message: 'This view changed.' };
+        // `__failNext = { op, code, message }`: native refuses the next request of that operation, once.
+        if (window.__failNext?.op === r.op) {
+          const { code, message } = window.__failNext;
+          window.__failNext = null;
+          throw { code, message };
+        }
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);

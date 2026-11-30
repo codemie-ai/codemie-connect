@@ -14,7 +14,7 @@ import { MEETING_SECTIONS, hasTranscript, tasksByMeeting } from './meetings-mode
 import { tasksOf } from './tasks-model.js';
 import { dotsSummary, explainer, filesTab, meetingContext, menu, notesTab, peopleList, plural, transcriptTab } from './view-meeting-tabs.js';
 import { sectionTasks } from './view-meeting-tasks.js';
-import { emptyDetail, headTitle, hideMenuItems, list, pageOf, pluginChips, pluginLine, runLine, selectedOf, slotsOf } from './view-meetings.js';
+import { MEETINGS_DOCK, emptyDetail, headTitle, hideMenuItems, legacyMeetingsLayout, list, pageOf, pluginChips, pluginLine, runLine, selectedOf, slotsOf } from './view-meetings.js';
 import { FILE_MANAGER } from './platform.js';
 
 /** The original sections, under the original layout key (version 1, so no `version`): the list,
@@ -132,4 +132,17 @@ export function meetingSections(s, ctx = {}) {
     before: pane => (pane.id === top?.id && header ? `<div class="ws-mtg-top">${header}</div>` : ''),
     count: id => counts[id],
   });
+}
+
+/** The Meetings sections `view` draws: Compact's, or the original ones. */
+export const meetingsDockOf = view => (view === 'compact' ? MEETINGS_DOCK : MEETING_SECTIONS_DOCK);
+
+/** What an older build left for `view`'s sections, when they have no layout of their own (see
+ *  dock-model.js `loadDock`): for the original ones the old hidden list (`codemie.meetings.wide`),
+ *  as the original read it; for Compact's the list's width and fold of the version 1 layout too.
+ *  `pref(key, fallback)` reads a preference of this Mac. */
+export function meetingsLegacyOf(view, pref) {
+  const wide = pref('codemie.meetings.wide', 'false') === 'true';
+  if (view === 'compact') return legacyMeetingsLayout(pref('codemie.layout.meetings.v1', null), wide);
+  return wide ? { collapse: ['mtg-list'] } : null;
 }

@@ -3069,6 +3069,10 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-ms-tpl-card footer small span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-ms-tpl-card footer small .ws-icon{width:11px;height:11px;flex-shrink:0}
 .ws-ms-tpl-card .ws-menu-panel{min-width:190px}
+/* A menu item with a second line saying where its choice applies. */
+.ws-menu-item:has(.ws-menu-hint){height:auto;padding-block:6px}
+.ws-menu-hint{display:block;font-size:var(--ws-fs-meta);font-weight:400;line-height:16px;color:var(--ws-faint)}
+.ws-ms-view-note{margin:0 0 4px}
 
 /* The template editor */
 .ws-ms-editor{display:grid;gap:12px}

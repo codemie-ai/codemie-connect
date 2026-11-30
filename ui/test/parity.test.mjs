@@ -133,10 +133,13 @@ test('the AI page’s new name is allowed only on its two buttons, each side wit
   assert.equal(compare('settings-general', [button('Connect never sends without your review.', '')], [button('Nothing is sent without your click.', '')]), 1);
 });
 
-// The original's records, and the same ones as they look with the three allowed renames.
+// The original's records, and the same ones as they look with the four allowed renames.
 const original = () => baselineRecords(JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8')));
 const NAMES = { Claude: 'AI', 'Claude settings': 'AI settings' };
-const renamed = rows => rows.map(r => ({ ...r, name: r.action === 'settings-tab ai' ? NAMES[r.name] : r.name, text: r.text.replace('such as Morning brief,', 'such as Morning briefing,') }));
+const LINK = { 'Settings › Claude': 'Settings › AI' };
+const renamed = rows => rows.map(r => (r.action === 'ai-open-settings' && LINK[r.name]
+  ? { ...r, name: LINK[r.name], text: LINK[r.name] }
+  : { ...r, name: r.action === 'settings-tab ai' ? NAMES[r.name] : r.name, text: r.text.replace('such as Morning brief,', 'such as Morning briefing,') }));
 
 test('a paired allowance needs as many rows on each side of a record, and none on both is no failure', () => {
   const rule = { id: 'renamed', reason: '§ 9', screens: ['today'], paired: true, drop: (r, side) => r.text === (side === 'base' ? 'Old' : 'New') };
@@ -153,12 +156,13 @@ test('a paired allowance needs as many rows on each side of a record, and none o
   assert.equal(two.failures.length, 2, 'the counts are each record’s own');
 });
 
-test('only the three renames are paired, and each fails when either side’s row is missing or repeated', () => {
+test('only the four renames are paired, and each fails when either side’s row is missing or repeated', () => {
   const records = original();
   const renames = {
     'settings-ai-menu-name': ['settings-privacy@1440/dark', r => r.action === 'settings-tab ai' && ['Claude', 'AI'].includes(r.name)],
     'settings-ai-link-name': ['settings-general@1440/dark', r => r.action === 'settings-tab ai' && ['Claude settings', 'AI settings'].includes(r.name)],
     'automations-empty-text': ['automations-empty@1440/dark', r => r.text.startsWith('Start from a template such as Morning brief')],
+    'meeting-ai-link-name': ['meeting-no-notes@1440/dark', r => r.action === 'ai-open-settings' && ['Settings › Claude', 'Settings › AI'].includes(r.name)],
   };
   assert.deepEqual(ALLOWED.filter(a => a.paired).map(a => a.id).sort(), Object.keys(renames).sort());
   for (const [id, [key, is]] of Object.entries(renames)) {
@@ -178,6 +182,37 @@ test('only the three renames are paired, and each fails when either side’s row
       assert.ok(failures[0].startsWith(`${key}: ${id} `), `${id}: ${what}: ${failures[0]}`);
     }
   }
+});
+
+test('the Make notes card’s link to Settings › AI is allowed on the meeting without notes only, and only as that link', () => {
+  const link = name => ({ ...row(name), tag: 'button', role: 'button', action: 'ai-open-settings', text: name });
+  const said = { ...row('The transcript goes only to the Claude chosen for Meeting notes in . Saved in .', null), tag: 'span', role: '', name: '', action: '' };
+  const compare = (screen, was, now) => compareRecords({ [`${screen}@1440/dark`]: was }, { [`${screen}@1440/dark`]: now }, ALLOWED).failures.length;
+  assert.equal(compare('meeting-no-notes', [said, link('Settings › Claude')], [said, link('Settings › AI')]), 0);
+  assert.equal(compare('meeting-no-notes', [said, link('Settings › AI')], [said, link('Settings › Claude')]), 1, 'the names are not swapped');
+  assert.equal(compare('meeting-no-notes', [said, link('Settings › Claude')], [said, link('Settings › AI settings')]), 2, 'no other name');
+  assert.equal(compare('meeting-no-notes', [said, link('Settings › Claude')], [{ ...said, text: 'The transcript goes to Claude.' }, link('Settings › AI')]), 1, 'its sentence is compared as it is');
+  assert.equal(compare('meeting-no-notes', [said, link('Settings › Claude')], [said, { ...link('Settings › AI'), action: 'settings-tab ai' }]), 2, 'no other control');
+  for (const screen of ['meeting-notes', 'meeting-upcoming', 'inbox-mail', 'today']) assert.equal(compare(screen, [link('Settings › Claude')], [link('Settings › AI')]), 1, screen);
+  const rule = ALLOWED.find(a => a.id === 'meeting-ai-link-name');
+  assert.deepEqual([rule.screens, rule.paired, rule.boxes], [['meeting-no-notes'], true, undefined]);
+  assert.match(rule.reason, /“new Settings pages, cards and switches”.*“The Ask row in Settings › AI stays”/);
+});
+
+test('“Used in Compact view.” is allowed in this run’s open-a-meeting card and on a template’s pin item only', () => {
+  const key = 'settings-meetings-templates@1440/dark';
+  const was = original()[key];
+  const line = { ...row('Used in Compact view.', null), tag: 'p', role: '', name: '', action: '' };
+  const pin = name => ({ ...row(name, null), tag: 'button', role: 'button', action: 'meetings-settings-pin', text: '' });
+  const run = (a, b) => compareRecords({ [key]: a }, { [key]: b }, ALLOWED).failures;
+  assert.deepEqual(run(was, [...renamed(was), line, pin('Pin as a summary tab Used in Compact view.')]), []);
+  // The original's side never has them, another tag or text isn't the line, and another action isn't the pin.
+  assert.equal(run([...was, line], renamed(was)).length, 1);
+  assert.equal(run(was, [...renamed(was), { ...line, text: 'Used in Default view.' }]).length, 1);
+  assert.equal(run(was, [...renamed(was), { ...line, tag: 'button', role: 'button', name: 'Used in Compact view.' }]).length, 1);
+  assert.equal(run(was, [...renamed(was), { ...pin('Pin as a summary tab Used in Compact view.'), action: 'meetings-settings-tpl-edit' }]).length, 1);
+  const other = 'settings-meetings-rules@1440/dark';
+  assert.equal(compareRecords({ [other]: original()[other] }, { [other]: [...renamed(original()[other]), line] }, ALLOWED).failures.length, 1, 'only on Note templates');
 });
 
 test('the Menu bar card may have the design’s final texts (§ 4), and not the ones they replace', () => {

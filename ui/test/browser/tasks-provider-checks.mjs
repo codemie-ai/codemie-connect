@@ -376,7 +376,7 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
   // ---------------------------------------------------------------- P6: the meeting column (singular)
 
   {
-    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, patch: allTodoist });
+    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, patch: allTodoist, settings: { view: 'compact' } });
     await check('tasks-provider P6: "Add 1 to Todoist" saves once; "Added 1 to Todoist · Undo" withdraws once; "In Todoist" heading', async () => {
       await page.waitForSelector('.ws-mtg-items');
       assert(/Add 1 to Todoist/.test(await page.locator('[data-action="meeting-items-add"]').innerText()), 'Add 1 to Todoist');
@@ -611,7 +611,7 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
   // ---------------------------------------------------------------- P12: Local untouched (Review Focus 3)
 
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, tasks: true, meetings: true, hash: '#/meetings/mtg-philips/summary' });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, tasks: true, meetings: true, hash: '#/meetings/mtg-philips/summary', settings: { view: 'compact' } });
     await check('tasks-provider P12: with no taskProvider, the meeting column, Today’s widget and the Tasks views stay Local’s own', async () => {
       await page.waitForSelector('.ws-mtg-items');
       assert(await page.locator('[data-task="task-endpoint"] [data-action="meeting-item-tick"]').isChecked(), 'task-endpoint ticks itself (mine, sure)');

@@ -470,10 +470,125 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- E7
+  // ---------------------------------------------------------------- E7: Default's sections, as in the original; Calendar and Inbox
   {
     const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY } });
-    await check('layout E7: page sections: the meeting’s Notes pane, the list resizes and collapses, the strip stays in view, kept and Reset; Calendar and Inbox', async () => {
+    await check('layout E7: page sections: Transcript beside Notes, dividers, a rail, kept and Reset; Calendar and Inbox', async () => {
+      const dock = '.ws-dock[data-page="meetings"]';
+      await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
+      // Transcript dragged onto the right 30% of the Notes section opens beside it.
+      const tab = await box(page, '.ws-dock-tab[data-tab="mtg-transcript"]');
+      const notes = await box(page, `${dock} > .ws-pane:has(.ws-dock-tab[data-tab="mtg-notes"]) > .ws-pane-body`);
+      await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(notes.x + notes.width * 0.85, notes.y + notes.height / 2, { steps: 12 });
+      await page.waitForSelector(`${dock} .ws-dock-zone:not([hidden]):has-text("Open beside Notes")`);
+      await page.mouse.up();
+      await page.waitForSelector('.ws-toast:has-text("Transcript opened beside Notes")');
+      await page.waitForSelector('.ws-mtg-detail[data-panel="notes"] .ws-md h3');
+      await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
+      const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
+      let row = await panes();
+      assert(row.length === 3 && row[1].tabs.includes('mtg-notes') && row[2].tabs.join() === 'mtg-transcript', `sections ${JSON.stringify(row)}`);
+      const header = await page.evaluate(sel => {
+        const heads = [...document.querySelectorAll(`${sel} .ws-mtg-head`)];
+        const pane = heads[0]?.closest('.ws-pane');
+        return { count: heads.length, onNotes: !!pane?.querySelector('.ws-dock-tab[data-tab="mtg-notes"]'), above: !!pane && heads[0].getBoundingClientRect().bottom <= pane.querySelector(':scope > .ws-pane-strip').getBoundingClientRect().top + 1 };
+      }, dock);
+      assert(header.count === 1 && header.onNotes && header.above, `the meeting header: ${JSON.stringify(header)}`);
+      await shot(page, 'layout-e7-beside');
+      // The new divider pulled 120 px: Notes wider, Transcript narrower.
+      const split = async i => { const b = await box(page, `${dock} > .ws-split[data-split="${i}"]`); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+      let s = await split(1);
+      await page.mouse.move(s.x, s.y);
+      await page.mouse.down();
+      await page.mouse.move(s.x + 120, s.y, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForFunction(([sel, w]) => Math.round(document.querySelector(`${sel} > .ws-pane:nth-of-type(2)`).getBoundingClientRect().width) > w, [dock, row[1].width]);
+      const pulled = await panes();
+      assert(pulled[1].width > row[1].width && pulled[2].width < row[2].width && Math.abs(pulled[1].width + pulled[2].width - row[1].width - row[2].width) <= 2, `widths ${JSON.stringify(row)} → ${JSON.stringify(pulled)}`);
+      // The list's divider pulled far left: the list becomes a 42 px rail.
+      s = await split(0);
+      await page.mouse.move(s.x, s.y);
+      await page.mouse.down();
+      await page.mouse.move(s.x - 400, s.y, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForSelector('.ws-toast:has-text("Meetings collapsed to a rail")');
+      row = await panes();
+      assert(row[0].collapsed && row[0].width === 42, `the list: ${JSON.stringify(row[0])}`);
+      // In the Transcript section, about 320 px now, the "speaker without a name" card keeps its
+      // name and "Who is it?" control inside it.
+      const speakers = await page.evaluate(sel => {
+        const pane = document.querySelector(`${sel} > .ws-pane:has(.ws-dock-tab[data-tab="mtg-transcript"])`);
+        const card = pane.querySelector('.ws-mtg-speakers-banner').getBoundingClientRect();
+        const parts = [...pane.querySelectorAll('.ws-mtg-speakers-banner .ws-mtg-speaker-map :is(label, label > span, .ws-select-wrap)')];
+        const out = parts.map(el => [el.tagName, el.getBoundingClientRect()]).filter(([, r]) => r.left < card.left + 1 || r.right > card.right - 1).map(([tag, r]) => `${tag} ${Math.round(r.left)}–${Math.round(r.right)}`);
+        return { pane: Math.round(pane.getBoundingClientRect().width), card: `${Math.round(card.left)}–${Math.round(card.right)}`, parts: parts.length, out };
+      }, dock);
+      assert(speakers.pane <= 340 && speakers.parts > 0 && !speakers.out.length, `the speaker card in the Transcript section: ${JSON.stringify(speakers)}`);
+      await shot(page, 'layout-e7-rail');
+      const stored = await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1'));
+      // Kept after a reload, then Reset brings the page back with a toast.
+      await page.reload();
+      await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="transcript"] #meeting-line-3`);
+      const reloaded = await panes();
+      assert(JSON.stringify(reloaded) === JSON.stringify(row), `after reload ${JSON.stringify(reloaded)} (before ${JSON.stringify(row)})`);
+      assert(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === stored, 'the stored layout changed on reload');
+      const menu = `${dock} > .ws-pane:has(.ws-dock-tab[data-tab="mtg-notes"]) .ws-dock-menu`;
+      await page.click(`${menu} > summary`);
+      await page.click(`${menu} [data-action="dock-reset"]`);
+      await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+      row = await panes();
+      assert(row.length === 2 && !row[0].collapsed && row[0].tabs.join() === 'mtg-list' && row[1].tabs.length === 4, `after Reset ${JSON.stringify(row)}`);
+      // Calendar at 1000 px: the Calendars section is at its 220 px minimum, and its ⋯ menu stays
+      // inside it (the section clips what sticks out).
+      await page.click('.ws-nav button[data-route=calendar]');
+      const calSplit = '.ws-dock[data-page="calendar"] > .ws-split[data-split="0"]';
+      await page.waitForSelector(calSplit);
+      await page.setViewportSize({ width: 1000, height: 900 });
+      const sideMenu = '.ws-dock[data-page="calendar"] > .ws-pane:has(.ws-dock-tab[data-tab="cal-side"]) .ws-dock-menu';
+      await page.click(`${sideMenu} > summary`);
+      await page.waitForSelector(`${sideMenu}[open] .ws-menu-panel`);
+      const fit = await page.evaluate(sel => {
+        const menu = document.querySelector(`${sel} .ws-menu-panel`).getBoundingClientRect();
+        const pane = document.querySelector(sel).closest('.ws-pane').getBoundingClientRect();
+        const shown = [...document.querySelectorAll(`${sel} .ws-menu-item:not([hidden])`)];
+        const items = shown.map(el => el.getBoundingClientRect());
+        // A label too long for the section wraps; none is cut.
+        const cut = shown.map(el => el.querySelector('span')).filter(s => s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1).map(s => s.textContent);
+        return { pane: [Math.round(pane.left), Math.round(pane.right)], menu: [Math.round(menu.left), Math.round(menu.right)], cut, inside: menu.left >= pane.left && menu.right <= pane.right && items.every(r => r.left >= menu.left && r.right <= menu.right) };
+      }, sideMenu);
+      assert(fit.pane[1] - fit.pane[0] <= 222 && fit.inside && !fit.cut.length, `the Calendars menu at 1000 px: ${JSON.stringify(fit)}`);
+      await shot(page, 'layout-e7-calendar-menu-1000');
+      await page.click(`${sideMenu} > summary`);
+      await page.waitForSelector(`${sideMenu}:not([open])`);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const week = await page.locator('.ws-cal-title').innerText();
+      const value = Number(await page.getAttribute(calSplit, 'aria-valuenow'));
+      await page.focus(calSplit);
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForFunction(([sel, v]) => Number(document.querySelector(sel)?.getAttribute('aria-valuenow')) < v, [calSplit, value]);
+      assert(await page.locator('.ws-cal-title').innerText() === week, 'the week changed');
+      await shot(page, 'layout-e7-calendar');
+      // Inbox: ⋯ → Move section left on Message.
+      await page.click('.ws-nav button[data-route=inbox]');
+      const reader = '.ws-dock[data-page="inbox"] > .ws-pane:has(.ws-dock-tab[data-tab="inbox-reader"]) .ws-dock-menu';
+      await page.waitForSelector(reader);
+      await page.click(`${reader} > summary`);
+      await page.click(`${reader} [data-action="dock-move"][data-dir="-1"]`);
+      await page.waitForFunction(() => document.querySelector('.ws-dock[data-page="inbox"] > .ws-pane')?.querySelector('.ws-dock-tab[data-tab="inbox-reader"]'));
+      const order = await page.evaluate(() => [...document.querySelectorAll('.ws-dock[data-page="inbox"] > .ws-pane .ws-dock-tab')].map(t => `${t.dataset.tab}:${t.textContent.trim()}`));
+      assert(order.join() === 'inbox-reader:Message,inbox-list:Messages', `Inbox sections ${order}`);
+      await shot(page, 'layout-e7-inbox');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- E7 (Compact): the list and one meeting section
+  {
+    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY }, settings: { view: 'compact' } });
+    await check('layout E7 (Compact): page sections: the meeting’s Notes pane, the list resizes and collapses, the strip stays in view, kept and Reset', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
       await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
       const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
@@ -515,7 +630,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       row = await panes();
       assert(row[0].collapsed && row[0].width === 42, `the list: ${JSON.stringify(row[0])}`);
       assert((await strip()).inView, 'the strip with the list folded');
-      await shot(page, 'layout-e7-rail');
+      await shot(page, 'layout-e7-compact-rail');
       const stored = await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2'));
       assert(stored && await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === null, 'kept under v2 only');
       // Kept after a reload, then Reset brings the page back with a toast.
@@ -530,46 +645,6 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
       row = await panes();
       assert(row.length === 2 && !row[0].collapsed && row[0].tabs.join() === 'mtg-list' && row[1].tabs.join() === 'mtg-meeting', `after Reset ${JSON.stringify(row)}`);
-      // Calendar at 1000 px: the Calendars section is at its 220 px minimum, and its ⋯ menu stays
-      // inside it (the section clips what sticks out).
-      await page.click('.ws-nav button[data-route=calendar]');
-      const calSplit = '.ws-dock[data-page="calendar"] > .ws-split[data-split="0"]';
-      await page.waitForSelector(calSplit);
-      await page.setViewportSize({ width: 1000, height: 900 });
-      const sideMenu = '.ws-dock[data-page="calendar"] > .ws-pane:has(.ws-dock-tab[data-tab="cal-side"]) .ws-dock-menu';
-      await page.click(`${sideMenu} > summary`);
-      await page.waitForSelector(`${sideMenu}[open] .ws-menu-panel`);
-      const fit = await page.evaluate(sel => {
-        const menu = document.querySelector(`${sel} .ws-menu-panel`).getBoundingClientRect();
-        const pane = document.querySelector(sel).closest('.ws-pane').getBoundingClientRect();
-        const shown = [...document.querySelectorAll(`${sel} .ws-menu-item:not([hidden])`)];
-        const items = shown.map(el => el.getBoundingClientRect());
-        // A label too long for the section wraps; none is cut.
-        const cut = shown.map(el => el.querySelector('span')).filter(s => s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1).map(s => s.textContent);
-        return { pane: [Math.round(pane.left), Math.round(pane.right)], menu: [Math.round(menu.left), Math.round(menu.right)], cut, inside: menu.left >= pane.left && menu.right <= pane.right && items.every(r => r.left >= menu.left && r.right <= menu.right) };
-      }, sideMenu);
-      assert(fit.pane[1] - fit.pane[0] <= 222 && fit.inside && !fit.cut.length, `the Calendars menu at 1000 px: ${JSON.stringify(fit)}`);
-      await shot(page, 'layout-e7-calendar-menu-1000');
-      await page.click(`${sideMenu} > summary`);
-      await page.waitForSelector(`${sideMenu}:not([open])`);
-      await page.setViewportSize({ width: 1440, height: 900 });
-      const week = await page.locator('.ws-cal-title').innerText();
-      const value = Number(await page.getAttribute(calSplit, 'aria-valuenow'));
-      await page.focus(calSplit);
-      await page.keyboard.press('ArrowLeft');
-      await page.waitForFunction(([sel, v]) => Number(document.querySelector(sel)?.getAttribute('aria-valuenow')) < v, [calSplit, value]);
-      assert(await page.locator('.ws-cal-title').innerText() === week, 'the week changed');
-      await shot(page, 'layout-e7-calendar');
-      // Inbox: ⋯ → Move section left on Message.
-      await page.click('.ws-nav button[data-route=inbox]');
-      const reader = '.ws-dock[data-page="inbox"] > .ws-pane:has(.ws-dock-tab[data-tab="inbox-reader"]) .ws-dock-menu';
-      await page.waitForSelector(reader);
-      await page.click(`${reader} > summary`);
-      await page.click(`${reader} [data-action="dock-move"][data-dir="-1"]`);
-      await page.waitForFunction(() => document.querySelector('.ws-dock[data-page="inbox"] > .ws-pane')?.querySelector('.ws-dock-tab[data-tab="inbox-reader"]'));
-      const order = await page.evaluate(() => [...document.querySelectorAll('.ws-dock[data-page="inbox"] > .ws-pane .ws-dock-tab')].map(t => `${t.dataset.tab}:${t.textContent.trim()}`));
-      assert(order.join() === 'inbox-reader:Message,inbox-list:Messages', `Inbox sections ${order}`);
-      await shot(page, 'layout-e7-inbox');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
@@ -1193,5 +1268,166 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- E14: one Meetings layout per view (default-view parity design § 5)
+  const V1 = 'codemie.layout.meetings.v1';
+  const V2 = 'codemie.layout.meetings.v2';
+  const mdock = '.ws-dock[data-page="meetings"]';
+  const kept = (page, key) => page.evaluate(k => localStorage.getItem(k), key);
+  const mpanes = page => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), collapsed: p.classList.contains('ws-pane-collapsed') })), mdock);
+  const toView = async (page, view) => {
+    await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
+    await page.waitForSelector(view === 'compact' ? `${mdock} .ws-mtg-meeting-section` : `${mdock} .ws-dock-tab[data-tab="mtg-notes"]`);
+    await settled(page);
+  };
+  /** The same from a page that isn't Meetings. */
+  const toView2 = async (page, view) => {
+    await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
+    await page.waitForFunction(v => document.getElementById('workspace-app').dataset.view === v && window.__workspace.store.get().snapshot.settings.view === v, view);
+    await settled(page);
+  };
+  /** Pulls divider `i` of the Meetings sections `dx` px with the mouse. */
+  const pull = async (page, i, dx) => {
+    const b = await box(page, `${mdock} > .ws-split[data-split="${i}"]`);
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await settled(page);
+  };
+  const layoutLine = page => page.locator('.ws-settings-layout .ws-setting-row:has([data-action="dock-reset"][data-page="meetings"]) p').innerText();
+  const toLayoutSettings = async page => {
+    await page.evaluate(() => window.__workspace.route('settings', 'layout'));
+    await page.waitForSelector('.ws-settings-layout [data-action="dock-reset"][data-page="meetings"]');
+    await settled(page);
+  };
+  const toMeetings = async (page, view) => {
+    await page.evaluate(() => window.__workspace.route('meetings'));
+    await page.waitForSelector(view === 'compact' ? `${mdock} .ws-mtg-meeting-section` : `${mdock} .ws-dock-tab[data-tab="mtg-notes"]`);
+    await settled(page);
+  };
+  for (const theme of ['dark', 'light']) {
+    for (const [width, height] of [[1000, 760], [1440, 900], [1680, 960]]) {
+      const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings/mtg-philips/notes', meetings: true });
+      await check(`layout E14 (${theme} ${width}): sections dragged, shown, collapsed and reset in each view keep the other view’s layout as it was, through a reload and in Settings › Layout`, async () => {
+        await page.waitForSelector(`${mdock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
+        assert(await kept(page, V1) === null && await kept(page, V2) === null, 'nothing is stored before a change');
+        // Default: Transcript opens beside Notes, and the list's divider is pulled.
+        const menu = `${mdock} > .ws-pane:has(.ws-dock-tab[data-tab="mtg-notes"]) .ws-dock-menu`;
+        await page.click('.ws-dock-tab[data-tab="mtg-transcript"]');
+        await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
+        await page.click(`${menu} > summary`);
+        await page.click(`${menu} [data-action="dock-beside"]`);
+        await page.waitForSelector('.ws-toast:has-text("Transcript opened beside")');
+        await pull(page, 0, 40);
+        const sections = await mpanes(page);
+        assert(sections.length === 3 && sections[2].tabs.join() === 'mtg-transcript' && sections[1].tabs.join() === 'mtg-notes,mtg-tasks,mtg-files', `Default’s sections: ${JSON.stringify(sections)}`);
+        let one = await kept(page, V1);
+        assert(one && JSON.parse(one).panes.length === 3 && JSON.parse(one).panes[0].w !== 340, `kept under v1: ${one}`);
+        assert(await kept(page, V2) === null, 'Default writes nothing for Compact');
+        await shot(page, `layout-e14-${theme}-${width}-default`);
+        // Compact: its own two sections; the divider pulled, then the list folded.
+        await toView(page, 'compact');
+        let row = await mpanes(page);
+        assert(row.length === 2 && row[1].tabs.join() === 'mtg-meeting', `Compact’s sections: ${JSON.stringify(row)}`);
+        assert(await kept(page, V1) === one, 'drawing Compact leaves v1 as it was');
+        await pull(page, 0, 30);
+        await page.click('[data-action="meeting-list-toggle"]');
+        await page.waitForSelector(`${mdock} > .ws-pane.ws-pane-collapsed`);
+        const two = await kept(page, V2);
+        assert(two && JSON.parse(two).panes.length === 2 && JSON.parse(two).panes[0].collapsed === true, `kept under v2: ${two}`);
+        assert(await kept(page, V1) === one, 'Compact’s changes leave v1 as it was');
+        await shot(page, `layout-e14-${theme}-${width}-compact`);
+        // Settings › Layout says the sections of the view on screen, and its Reset is that view's.
+        await toLayoutSettings(page);
+        assert(await layoutLine(page) === 'Meetings (collapsed) · Meeting', `Compact’s line: ${await layoutLine(page)}`);
+        await toView2(page, 'default');
+        assert(await layoutLine(page) === 'Meetings · Notes + Tasks + Files · Transcript', `Default’s line: ${await layoutLine(page)}`);
+        assert(await kept(page, V1) === one && await kept(page, V2) === two, 'Settings › Layout reads, and writes neither');
+        // A reload (the mock starts in Default again): each view draws its own layout, unchanged.
+        await page.goto(page.url().replace(/#.*$/, '#/meetings/mtg-philips'));
+        await page.reload();
+        await page.waitForSelector(`${mdock} .ws-mtg-detail[data-panel="transcript"] #meeting-line-3`);
+        assert(JSON.stringify(await mpanes(page)) === JSON.stringify(sections), `Default after a reload: ${JSON.stringify(await mpanes(page))}`);
+        assert(await kept(page, V1) === one && await kept(page, V2) === two, 'a reload changes neither');
+        // Default's list folded and opened again, and a section chosen: v1 only.
+        await page.click('[data-action="meeting-list-toggle"]');
+        await page.waitForSelector(`${mdock} > .ws-pane.ws-pane-collapsed`);
+        assert(JSON.parse(await kept(page, V1)).panes[0].collapsed === true && await kept(page, V2) === two, 'folding Default’s list leaves v2 as it was');
+        await page.click('[data-action="meeting-list-toggle"]');
+        await page.waitForSelector(`${mdock} .ws-mtg-list`);
+        await page.click('.ws-dock-tab[data-tab="mtg-files"]');
+        await page.waitForSelector('.ws-mtg-detail[data-panel="files"]');
+        await settled(page);
+        assert(await kept(page, V1) !== one && JSON.parse(await kept(page, V1)).panes[1].active === 'mtg-files' && await kept(page, V2) === two, 'showing a section in Default leaves v2 as it was');
+        one = await kept(page, V1);
+        await toView(page, 'compact');
+        row = await mpanes(page);
+        assert(row.length === 2 && row[0].collapsed && row[1].tabs.join() === 'mtg-meeting', `Compact after a reload: ${JSON.stringify(row)}`);
+        assert(await kept(page, V1) === one && await kept(page, V2) === two, 'drawing Compact again changes neither');
+        // Reset in Compact: its own layout as designed; Default's stays.
+        await toLayoutSettings(page);
+        await page.click('.ws-settings-layout [data-action="dock-reset"][data-page="meetings"]');
+        await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+        await page.waitForFunction(() => document.querySelector('.ws-settings-layout .ws-setting-row:has([data-action="dock-reset"][data-page="meetings"]) p')?.textContent === 'Meetings · Meeting');
+        assert(JSON.parse(await kept(page, V2)).panes.every(x => !x.collapsed), 'v2 is the designed layout');
+        assert(await kept(page, V1) === one, 'Reset in Compact leaves v1 as it was');
+        const reset = await kept(page, V2);
+        // Reset in Default, from the section's own menu: v1 as designed; Compact's stays.
+        await toView2(page, 'default');
+        await toMeetings(page, 'default');
+        assert((await mpanes(page)).length === 3, 'Default still has its three sections');
+        // Compact's own Reset toast goes, so the one Undo left is Default's.
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
+        await page.click(`${menu} > summary`);
+        await page.click(`${menu} [data-action="dock-reset"]`);
+        await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+        row = await mpanes(page);
+        assert(row.length === 2 && row[1].tabs.length === 4, `Default after Reset: ${JSON.stringify(row)}`);
+        assert(await kept(page, V2) === reset, 'Reset in Default leaves v2 as it was');
+        // Undo of that Reset, clicked once the view has changed, is not kept as Compact's layout.
+        await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), 'compact');
+        await page.waitForSelector(`${mdock} .ws-mtg-meeting-section`);
+        const afterReset = await kept(page, V1);
+        await page.click('.ws-toast:has-text("Meetings is back to its original layout") .ws-toast-action');
+        await settled(page);
+        row = await mpanes(page);
+        assert(row.length === 2 && row[1].tabs.join() === 'mtg-meeting', `Compact after a late Undo: ${JSON.stringify(row)}`);
+        assert(await kept(page, V2) === reset && await kept(page, V1) === afterReset, 'a late Undo writes neither layout');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  // Review Focus 3: a damaged version 1 layout, or one that names only unknown sections.
+  {
+    const two = JSON.stringify({ panes: [{ id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 420, collapsed: true }, { id: 'p2', tabs: ['mtg-meeting'], active: 'mtg-meeting', w: 900, collapsed: false }], max: null });
+    const unknown = JSON.stringify({ panes: [{ id: 'p1', tabs: ['mtg-people'], active: 'mtg-people', w: 300, collapsed: false }, { id: 'p2', tabs: ['mtg-meeting'], active: 'mtg-meeting', w: 900, collapsed: true }], max: null });
+    for (const [name, bad] of [['damaged', '{"panes":[{"id":"p1","tabs":["mtg-list"'], ['of unknown sections only', unknown]]) {
+      const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips', meetings: true, localPrefs: { [V1]: bad, [V2]: two, 'codemie.meetings.wide': 'true' } });
+      await check(`layout E14: a stored v1 Meetings layout that is ${name} opens Default as designed, and leaves v2 as it was`, async () => {
+        await page.waitForSelector(`${mdock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
+        const row = await mpanes(page);
+        assert(row.length === 2 && !row[0].collapsed && row[0].tabs.join() === 'mtg-list' && row[1].tabs.join() === 'mtg-notes,mtg-transcript,mtg-tasks,mtg-files', `the designed layout: ${JSON.stringify(row)}`);
+        assert(await page.locator('.ws-dock-tab[data-tab="mtg-notes"][aria-selected="true"]').count() === 1 && new URL(page.url()).hash === '#/meetings/mtg-philips/notes', `Notes, the section it shows: ${new URL(page.url()).hash}`);
+        assert(await kept(page, V1) === bad && await kept(page, V2) === two, 'drawing writes neither');
+        // Every section still opens, and a change is kept as a sound v1 layout.
+        for (const tab of ['transcript', 'tasks', 'files']) {
+          await page.click(`.ws-dock-tab[data-tab="mtg-${tab}"]`);
+          await page.waitForSelector(`.ws-mtg-detail[data-panel="${tab}"]`);
+        }
+        const fixed = JSON.parse(await kept(page, V1));
+        assert(fixed.panes.flatMap(x => x.tabs).join() === 'mtg-list,mtg-notes,mtg-transcript,mtg-tasks,mtg-files' && fixed.panes[1].active === 'mtg-files', `v1 after a change: ${JSON.stringify(fixed)}`);
+        assert(await kept(page, V2) === two, 'v2 is unchanged');
+        await toView(page, 'compact');
+        const compact = await mpanes(page);
+        assert(compact.length === 2 && compact[0].collapsed && compact[1].tabs.join() === 'mtg-meeting', `Compact draws its stored layout: ${JSON.stringify(compact)}`);
+        assert(await kept(page, V2) === two, 'v2 is still unchanged');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
   }
 }

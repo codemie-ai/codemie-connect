@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { legacyMeetingsLayout, meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
-import { loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed } from '../workspace/dock-model.js';
+import { activateTab, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, visibleTabs } from '../workspace/dock-model.js';
+import { MEETING_SECTIONS_DOCK } from '../workspace/view-meeting-sections.js';
 import { WIDGETS } from '../workspace/view-today.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { activeTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
@@ -37,9 +38,31 @@ const page = (s, view, layout) => meetings(s, { state: { meetings: { ...newMeeti
 /** One section of a drawn page, from its tag to the next divider. */
 const sectionOf = (html, id) => html.match(new RegExp(`<section class="ws-pane[^"]*" data-pane="${id}"[^]*?(?=<div class="ws-split"|$)`))?.[0] || '';
 
+/** Default's sections as app.js keeps them, over `layout`: `shows` lists the sections brought
+ *  into view (`dock.show`), `calls` what was collapsed or expanded. */
+function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
+  const calls = [];
+  const shows = [];
+  const dock = {
+    layout: () => layout,
+    collapse: async (id, on) => {
+      calls.push([id, on]);
+      layout = setCollapsed(layout, MEETING_SECTIONS_DOCK, id, on).layout;
+      return true;
+    },
+    visible: () => visibleTabs(layout),
+    show: id => {
+      shows.push(id);
+      layout = setCollapsed(activateTab(layout, id), MEETING_SECTIONS_DOCK, id, false).layout;
+    },
+  };
+  return { dock, calls, shows, get layout() { return layout; }, set layout(next) { layout = next; } };
+}
+
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
- *  value, or an error to throw). */
-function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget } = {}) {
+ *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
+ *  `setMode` changes it, as app.js does before it calls `changeView`. */
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, mode = 'compact' } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -62,12 +85,13 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTar
     focus: (selector, opts) => { calls.focus.push(selector); if (opts) calls.focusOpts = opts; },
     setPref: (key, value) => calls.prefs.push([key, value]),
     now: () => NOW,
+    view: () => mode,
     ...(dock ? { dock } : {}),
     ...(timer ? { timer } : {}),
     ...(taskTarget ? { taskTarget } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
-  return { ctl, state, calls, s, record };
+  return { ctl, state, calls, s, record, setMode: next => { mode = next; } };
 }
 const control = (dataset = {}, extra = {}) => ({ dataset, closest: () => null, ...extra });
 const taskRecord = (s, id) => s.records.find(r => r.kind === 'commitment' && r.id === id);
@@ -1063,4 +1087,406 @@ test('while a More tab is shown, the first visible tab stays the tablist’s Tab
   const stops = [...plain.matchAll(/<button type="button" class="ws-mtg-tab" role="tab"[^>]*tabindex="0"[^>]*>/g)].map(m => m[0]);
   assert.equal(stops.length, 1);
   assert.match(stops[0], /data-key="doc:extra-1"/);
+});
+
+// ---------------------------------------------------------------- Default: the original sections
+
+/** Todoist (a fake) as the active task provider, with the fixture's tasks in it. */
+function withProvider(s) {
+  s.taskProvider = { active: 'plugin:todoist', name: 'Todoist' };
+  for (const r of s.records) if (r.kind === 'commitment') r.data.provider = 'plugin:todoist';
+  return s;
+}
+/** Section `tab` chosen in the dock, as the section controller tells the page (`follow`). */
+function choose(d, ctl, tab) {
+  const was = visibleTabs(d.layout);
+  d.layout = setCollapsed(activateTab(d.layout, `mtg-${tab}`), MEETING_SECTIONS_DOCK, `mtg-${tab}`, false).layout;
+  ctl.follow(visibleTabs(d.layout).filter(t => !was.includes(t)));
+}
+
+test('Default: another meeting chosen in the list keeps the section, and brings nothing into view', async () => {
+  const d = sectionsDock();
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'files' };
+  ctl.ensureSelection();
+  choose(d, ctl, 'transcript');
+  assert.equal(state.meetings.pane, 'transcript');
+  const before = JSON.stringify(d.layout);
+  await ctl.handle('meeting-select', control({ id: 'mtg-sprint' }));
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-sprint', 'transcript']);
+  assert.deepEqual(d.shows, []);
+  assert.equal(JSON.stringify(d.layout), before);
+  // ↓ in the list is the same choice.
+  await ctl.key({ key: 'ArrowDown', target: null, preventDefault() {} });
+  ctl.ensureSelection();
+  assert.notEqual(state.meetings.selected, 'mtg-sprint');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.deepEqual(d.shows, []);
+});
+
+test('Default: with no section in the link the saved layout decides, whatever Open a meeting on says', () => {
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'transcript' };
+  const before = JSON.stringify(d.layout);
+  ctl.arrive();
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'files');
+  assert.ok(state.meetings.selected, 'the first meeting of the list');
+  assert.deepEqual(d.shows, []);
+  assert.equal(JSON.stringify(d.layout), before);
+  // Two sections in view: the first one, until one is chosen.
+  const two = sectionsDock(moveTab(normalizeDock(MEETING_SECTIONS_DOCK, null), MEETING_SECTIONS_DOCK, 'mtg-tasks', { type: 'split', pane: 'p2', side: 'right' }).layout);
+  const h = harness({ mode: 'default', dock: two.dock });
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'notes');
+  h.ctl.follow(['mtg-tasks']);
+  assert.equal(h.state.meetings.pane, 'tasks');
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'tasks', 'a section in view stays the one the hash names');
+  assert.deepEqual(two.shows, []);
+});
+
+test('Default: open() goes to Notes for another meeting, keeps the same meeting’s section, and shows a section it is given', async () => {
+  const d = sectionsDock();
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'files' };
+  ctl.ensureSelection();
+  choose(d, ctl, 'transcript');
+  await ctl.open('mtg-sprint');
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-sprint', 'notes']);
+  assert.deepEqual(d.shows, ['mtg-notes']);
+  assert.equal(paneOf(d.layout, 'mtg-notes').active, 'mtg-notes');
+  // The same meeting keeps the section it shows.
+  choose(d, ctl, 'transcript');
+  await ctl.open('mtg-sprint');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.deepEqual(d.shows, ['mtg-notes']);
+  // A section in the link is brought into view; an unknown one counts as none; Summary is Notes.
+  await ctl.open('mtg-philips', 'files');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1), paneOf(d.layout, 'mtg-files').active], ['files', 'mtg-files', 'mtg-files']);
+  await ctl.open('mtg-sprint', 'nope');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1)], ['notes', 'mtg-notes']);
+  choose(d, ctl, 'files');
+  await ctl.open('mtg-sprint', 'summary');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1)], ['notes', 'mtg-notes']);
+  // A transcript line keeps its target.
+  await ctl.open('mtg-philips', 'transcript', 3);
+  assert.deepEqual([state.meetings.pane, state.meetings.focusLine, d.shows.at(-1)], ['transcript', 3, 'mtg-transcript']);
+  assert.equal(state.meetings.tasksLink, false);
+});
+
+test('Default: a /tasks link stays on Tasks with the action items column on, and /summary opens Notes', async () => {
+  const d = sectionsDock();
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips', pane: 'tasks', tasksLink: true } });
+  assert.notEqual(s.settings?.meetings?.actionItems, false);
+  // The window starts on the link: its section is brought into view once.
+  ctl.arrive();
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn, state.meetings.tasksLink], ['tasks', false, false]);
+  assert.deepEqual(d.shows, ['mtg-tasks']);
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'tasks');
+  // From elsewhere in Connect.
+  await ctl.open('mtg-sprint', 'tasks');
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['tasks', false]);
+  const sum = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const h = harness({ mode: 'default', dock: sum.dock, view: { selected: 'mtg-philips', pane: 'summary' } });
+  h.ctl.arrive();
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'notes');
+  assert.deepEqual(sum.shows, ['mtg-notes']);
+  // Compact's start is untouched by `arrive`.
+  const c = harness({ view: { selected: 'mtg-philips', pane: 'tasks', tasksLink: true } });
+  c.ctl.arrive();
+  assert.deepEqual([c.state.meetings.pane, c.state.meetings.tasksLink], ['tasks', true]);
+});
+
+test('Default: Review and the people popover show the Tasks section; a transcript line shows Transcript', async () => {
+  const d = sectionsDock();
+  const answers = { meeting_read: { segments: FOLDERS['mtg-philips'].segments } };
+  const { ctl, state, calls } = harness({ mode: 'default', dock: d.dock, answers, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-philips', 'tasks']);
+  assert.deepEqual(d.shows, ['mtg-tasks']);
+  assert.equal(calls.focus.at(-1), '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-tasks"]');
+  await ctl.handle('meeting-tab', control({ tab: 'nope', id: 'mtg-sprint' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane, d.shows.at(-1)], ['mtg-sprint', 'notes', 'mtg-notes']);
+  await ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane, state.meetings.focusLine, d.shows.at(-1)], ['mtg-philips', 'transcript', 2, 'mtg-transcript']);
+  // Compact draws no `meeting-tab`, and a transcript line there brings nothing into view.
+  const c = fakeDock();
+  const shows = [];
+  const h = harness({ dock: { ...c.dock, visible: () => ['mtg-list', 'mtg-meeting'], show: id => shows.push(id) }, view: { selected: 'mtg-philips', pane: 'summary' } });
+  await h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  assert.equal(h.state.meetings.pane, 'summary');
+  await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
+  assert.equal(h.state.meetings.pane, 'transcript');
+  assert.deepEqual(shows, []);
+});
+
+test('a transcript line found after the view changed moves nobody to another section or meeting', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    const d = sectionsDock();
+    let answer;
+    const answers = { meeting_read: () => new Promise(resolve => { answer = resolve; }) };
+    const { ctl, state, calls, setMode } = harness({ mode: from, dock: d.dock, answers, view: { selected: 'mtg-roadmap', pane: 'notes' } });
+    const late = ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', t: '00:00:05' }));
+    setMode(to);
+    ctl.changeView(to);
+    const shows = d.shows.length;
+    answer({ segments: FOLDERS['mtg-philips'].segments });
+    await late;
+    assert.deepEqual([state.meetings.selected, state.meetings.pane, state.meetings.focusLine], ['mtg-roadmap', 'notes', null], `${from} → ${to}`);
+    assert.equal(d.shows.length, shows, 'nothing more is brought into view');
+    assert.equal(calls.render, 0);
+  }
+});
+
+test('Default: load reads every section in view; Esc and ←/→ are not Compact’s', async () => {
+  const answers = { meeting_read: data => (data.part === 'transcript' ? { segments: [] } : data.part === 'files' ? { files: [] } : { text: '# Notes' }), meeting_text: { text: '' } };
+  let layout = normalizeDock(MEETING_SECTIONS_DOCK, null);
+  for (const tab of ['mtg-transcript', 'mtg-files']) layout = moveTab(layout, MEETING_SECTIONS_DOCK, tab, { type: 'split', pane: paneOf(layout, 'mtg-notes').id, side: 'right' }).layout;
+  const d = sectionsDock(layout);
+  const { ctl, calls, state } = harness({ mode: 'default', dock: d.dock, answers, view: { selected: 'mtg-philips' } });
+  ctl.ensureSelection();
+  assert.deepEqual(visibleTabs(d.layout).sort(), ['mtg-files', 'mtg-list', 'mtg-notes', 'mtg-transcript']);
+  await ctl.load();
+  const reads = calls.query.filter(([op]) => op === 'meeting_read').map(([, x]) => (x.docId ? `${x.part}:${x.docId}` : x.part));
+  assert.deepEqual(reads.sort(), ['doc:meeting-notes', 'files', 'transcript']);
+  assert.ok(calls.query.some(([op]) => op === 'meeting_text'), 'the glossary, for the transcript in view');
+  // Only Notes in view: neither the files nor the glossary.
+  const one = sectionsDock();
+  const h = harness({ mode: 'default', dock: one.dock, answers, view: { selected: 'mtg-philips' } });
+  h.ctl.ensureSelection();
+  await h.ctl.load();
+  assert.deepEqual(h.calls.query.map(([op, x]) => (op === 'meeting_read' ? (x.docId ? `${x.part}:${x.docId}` : x.part) : op)).sort(), ['doc:meeting-notes', 'transcript']);
+  // Esc leaves the section alone, and the arrows have no summary tabs to move between.
+  choose(d, ctl, 'tasks');
+  const pane = state.meetings.pane;
+  const renders = calls.render;
+  assert.equal(await ctl.key({ key: 'Escape', target: { closest: () => null }, preventDefault() { throw new Error('Esc is not handled'); } }), false);
+  assert.equal(await ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('.ws-mtg-tabs') ? { dataset: {} } : null) }, preventDefault() { throw new Error('→ is not handled'); } }), false);
+  assert.deepEqual([state.meetings.pane, calls.render], [pane, renders]);
+});
+
+test('changing view keeps the meeting, its filters, the document shown and an unsaved edit', async () => {
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const kept = { selected: 'mtg-philips', filter: 'ready', q: 'phil', showNone: true, docView: { 'mtg-philips': 'short-summary' }, compareWith: { 'mtg-philips': 'meeting-notes' }, tq: 'pricing', speaker: 'sam', folded: { '2026-11-17': true } };
+  const { ctl, state, setMode, calls } = harness({ dock: d.dock, view: { ...kept, pane: 'summary' } });
+  const stays = () => assert.deepEqual(Object.fromEntries(Object.keys(kept).map(k => [k, state.meetings[k]])), kept);
+  // Compact → Default: Summary is Notes, brought into view.
+  setMode('default');
+  ctl.changeView('default');
+  assert.equal(state.meetings.pane, 'notes');
+  assert.deepEqual(d.shows, ['mtg-notes']);
+  stays();
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'notes');
+  // Default → Compact: the pane of the same name.
+  choose(d, ctl, 'transcript');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'transcript');
+  stays();
+  // Compact → Default from Transcript and Files: the section of the same name.
+  for (const pane of ['transcript', 'files', 'notes', 'tasks']) {
+    state.meetings.pane = pane;
+    choose(d, ctl, pane === 'files' ? 'notes' : 'files');
+    setMode('default');
+    ctl.changeView('default');
+    ctl.ensureSelection();
+    assert.deepEqual([state.meetings.pane, d.shows.at(-1), visibleTabs(d.layout).includes(`mtg-${pane}`)], [pane, `mtg-${pane}`, true]);
+    setMode('compact');
+    ctl.changeView('compact');
+    state.meetings.tasksLink = false;
+  }
+  stays();
+  assert.equal(calls.render, 0, 'the caller draws');
+  assert.deepEqual(calls.mutate, []);
+  // A pane not chosen yet (Meetings never opened) stays unchosen: each view picks its own.
+  const fresh = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const h = harness({ dock: fresh.dock });
+  h.setMode('default');
+  h.ctl.changeView('default');
+  assert.equal(h.state.meetings.pane, null);
+  assert.deepEqual(fresh.shows, []);
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'files');
+});
+
+test('changing view from Default’s Tasks follows Compact’s /tasks rule', () => {
+  const d = sectionsDock();
+  const { ctl, state, s, setMode } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  ctl.ensureSelection();
+  choose(d, ctl, 'tasks');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['summary', true], 'the summary, focused on the column');
+  // With the column off: the Action items pane.
+  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
+  state.meetings.focusColumn = false;
+  setMode('default');
+  ctl.changeView('default');
+  choose(d, ctl, 'tasks');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['tasks', false]);
+});
+
+test('changing view with an unsaved document edit open shows Notes with it, in both directions', async () => {
+  const answers = { meeting_read: { text: '# Notes\n\nOld' } };
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-transcript'));
+  const { ctl, state, setMode } = harness({ answers, dock: d.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  assert.equal(ctl.input({ id: 'meeting-doc-editor', value: '# Notes\n\nMine' }), true);
+  const editing = JSON.stringify(state.meetings.editing);
+  // The pane moved on under the edit (Back, or a summary tab): Notes opens with it all the same.
+  state.meetings.pane = 'summary';
+  setMode('default');
+  ctl.changeView('default');
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1), state.meetings.selected], ['notes', 'mtg-notes', 'mtg-philips']);
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+  // Default → Compact, from a section that isn't Notes.
+  choose(d, ctl, 'transcript');
+  assert.equal(state.meetings.pane, 'transcript');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'notes');
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+  assert.equal(state.meetings.editing.draft, '# Notes\n\nMine');
+  // An edit of another meeting than the one shown is not open: the section stays.
+  state.meetings.selected = 'mtg-sprint';
+  state.meetings.pane = 'transcript';
+  setMode('default');
+  ctl.changeView('default');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+});
+
+for (const provider of ['Local', 'Todoist']) {
+  const setup = () => (provider === 'Local' ? snapshot() : withProvider(snapshot()));
+  const label = provider === 'Local' ? 'Tasks' : 'Todoist';
+
+  test(`Default with ${provider}: Accept sends one task to the task target; a failure keeps it in To review and says why`, async () => {
+    const added = [];
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; }, undo: async () => ({ done: [], failed: [] }) };
+    const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+    await ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added, [['task-endpoint']]);
+    assert.deepEqual(calls.toasts, [], 'no toast for one task, as in the original');
+    assert.deepEqual(calls.mutate, [], 'only through the target');
+    taskTarget.add = async ids => { added.push(ids); return { done: [], failed: ids.map(id => ({ id, message: 'Todoist is offline.' })) }; };
+    await ctl.acceptTask('task-pilot-list');
+    assert.deepEqual(added.at(-1), ['task-pilot-list']);
+    assert.deepEqual(calls.toasts, [{ message: 'Todoist is offline.', tone: 'error', action: undefined }]);
+    // A target that rejects is every task failed, never an unhandled rejection.
+    taskTarget.add = async () => { throw new Error('No connection.'); };
+    await ctl.acceptTask('task-pilot-list');
+    assert.deepEqual(calls.toasts.at(-1), { message: 'No connection.', tone: 'error', action: undefined });
+  });
+
+  test(`Default with ${provider}: Accept all sends the shown tasks to review once, and counts only the ones added`, async () => {
+    const s = setup();
+    // The other provider's tasks of this meeting are not on the page, so they are not sent.
+    const other = provider === 'Local' ? 'plugin:todoist' : undefined;
+    const shown = taskRecord(s, 'task-endpoint');
+    s.records.push({ ...shown, id: 'task-elsewhere', data: { ...shown.data, ...(other ? { provider: other } : { provider: undefined }), status: 'review' } });
+    const added = [];
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; }, undo: async () => ({ done: [], failed: [] }) };
+    const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-sprint', pane: 'tasks' } });
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(added, [['task-endpoint', 'task-pilot-list']], 'one call, with every task to review of the active provider');
+    assert.deepEqual(calls.toasts, [{ message: provider === 'Local' ? '2 tasks accepted. They’re on your board.' : 'Added to Todoist', tone: 'success', action: undefined }]);
+    assert.deepEqual(calls.mutate, []);
+    // One of two fails: it is not counted, and its message shows.
+    taskTarget.add = async ids => { added.push(ids); return { done: [ids[0]], failed: [{ id: ids[1], message: 'This task was changed elsewhere.' }] }; };
+    calls.toasts.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(calls.toasts, [
+      { message: 'This task was changed elsewhere.', tone: 'error', action: undefined },
+      { message: provider === 'Local' ? '1 task accepted. They’re on your board.' : 'Added to Todoist', tone: 'success', action: undefined },
+    ]);
+    // All fail, two with the same message: said once, and nothing is called added.
+    taskTarget.add = async ids => ({ done: [], failed: ids.map(id => ({ id, message: 'Todoist is offline.' })) });
+    calls.toasts.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(calls.toasts, [{ message: 'Todoist is offline.', tone: 'error', action: undefined }]);
+    // Nothing to review: nothing is sent.
+    added.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-sprint' }));
+    assert.deepEqual(added, []);
+  });
+
+  test(`Default with ${provider}: a second click while tasks are being accepted sends none of them again`, async () => {
+    const added = [];
+    const waiting = [];
+    const finish = () => waiting.splice(0).forEach(done => done());
+    const taskTarget = { label, add: ids => { added.push(ids); return new Promise(resolve => { waiting.push(() => resolve({ done: ids, failed: [] })); }); }, undo: async () => ({ done: [], failed: [] }) };
+    const { ctl } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+    const first = ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    await ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added, [['task-endpoint', 'task-pilot-list']]);
+    finish();
+    await first;
+    // Once it has answered, a task can be sent again (one that failed, say).
+    const again = ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added.at(-1), ['task-endpoint']);
+    const one = ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(added.at(-1), ['task-pilot-list'], 'only the task not on its way');
+    finish();
+    await Promise.all([again, one]);
+  });
+}
+
+test('Default: Accept all with the real task target moves each shown task once, and keeps a failed one in To review', async () => {
+  const s = snapshot();
+  const moved = [];
+  const taskTarget = activeTaskTarget({
+    snap: () => s,
+    moveTask: async (id, status, o) => {
+      moved.push([id, status, o]);
+      if (id === 'task-pilot-list') throw new Error('Couldn’t save this task.');
+      taskRecord(s, id).data.status = status;
+    },
+    withdraw: async () => ({}),
+  });
+  const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+  await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+  assert.deepEqual(moved, [['task-endpoint', 'todo', { log: 'Accepted from review' }], ['task-pilot-list', 'todo', { log: 'Accepted from review' }]]);
+  assert.deepEqual([taskRecord(s, 'task-endpoint').data.status, taskRecord(s, 'task-pilot-list').data.status], ['todo', 'review']);
+  assert.deepEqual(calls.toasts.map(t => [t.message, t.tone]), [['Couldn’t save this task.', 'error'], ['1 task accepted. They’re on your board.', 'success']]);
+});
+
+test('Side by side collapses the list in both views’ sections, unless the list shares its section with the notes', async () => {
+  // Default: the list beside Notes collapses and comes back.
+  const d = sectionsDock();
+  const { ctl, state } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual([state.meetings.compare, paneOf(d.layout, 'mtg-list').collapsed, d.calls], [true, true, [['mtg-list', true]]]);
+  await ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.deepEqual([state.meetings.compare, paneOf(d.layout, 'mtg-list').collapsed], [false, false]);
+  // Default: the list in the Notes section stays open.
+  const shared = sectionsDock(moveTab(normalizeDock(MEETING_SECTIONS_DOCK, null), MEETING_SECTIONS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
+  const h = harness({ mode: 'default', dock: shared.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await h.ctl.handle('meeting-compare', control({ v: '1' }));
+  await h.ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.deepEqual(shared.calls, []);
+  // Compact: the same two cases over its own sections.
+  const c = fakeDock();
+  const hc = harness({ dock: c.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await hc.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual(c.calls, [['mtg-list', true]]);
+  const cs = fakeDock(moveTab(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
+  const hs = harness({ dock: cs.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await hs.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual(cs.calls, []);
 });

@@ -249,3 +249,25 @@ export function saveDock(storage, page, layout, def = null) {
     storage.setItem(KEY(page, def), JSON.stringify(layout));
   } catch { /* a preference only */ }
 }
+
+/**
+ * The pages' layouts, each read once from `storage` and kept here. `defs[page]` is the page's
+ * definition now (Meetings has one per view) and `legacy[page]()` what an older build left for
+ * it; a layout is kept under its definition as well as its page, so a page with two definitions
+ * has two layouts and neither replaces the other. `set` drops a layout that isn't of the
+ * definition's sections (one made for the other definition, such as an Undo that comes late).
+ */
+export function dockStore(storage, defs, legacy = {}) {
+  const layouts = {};
+  const key = page => `${page}.v${defs[page].version || 1}`;
+  return {
+    get: page => (layouts[key(page)] ||= loadDock(storage, page, defs[page], legacy[page]?.() || null)),
+    set: (page, layout) => {
+      const def = defs[page];
+      const tabs = layout.panes.flatMap(p => p.tabs);
+      if (tabs.length !== Object.keys(def.tabs).length || !tabs.every(t => Object.hasOwn(def.tabs, t))) return;
+      layouts[key(page)] = layout;
+      saveDock(storage, page, layout, def);
+    },
+  };
+}

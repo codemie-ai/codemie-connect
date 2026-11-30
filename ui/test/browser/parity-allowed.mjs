@@ -19,6 +19,9 @@ const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notific
 const AI_PAGE = `${NEW_SETTINGS}; § 2: “The Ask row in Settings › AI stays”`;
 const PAGES = ['Today', 'Inbox', 'Calendar', 'Meetings', 'Tasks', 'Automations', 'Analytics'];
 
+/** The pin item of a template's menu, with its line saying which view uses it. */
+const PIN_ITEM = 'Pin as a summary tab Used in Compact view.';
+
 /** Drops this run's rows that one of `tests` matches; the original's rows always count. */
 const added = (...tests) => (row, side) => side === 'now' && tests.some(test => test(row));
 const named = (...names) => row => names.includes(row.name);
@@ -68,6 +71,13 @@ export const ALLOWED = [
     reason: AI_PAGE,
     screens: ['settings-general'],
     drop: (row, side) => row.action === 'settings-tab ai' && row.name === (side === 'base' ? 'Claude settings' : 'AI settings'),
+    paired: true,
+  },
+  {
+    id: 'meeting-ai-link-name', // its name in the Make notes card's line about where the transcript goes
+    reason: AI_PAGE,
+    screens: ['meeting-no-notes'],
+    drop: (row, side) => row.action === 'ai-open-settings' && row.name === (side === 'base' ? 'Settings › Claude' : 'Settings › AI'),
     paired: true,
   },
   {
@@ -146,7 +156,9 @@ export const ALLOWED = [
       named('When you open a meeting', 'Open a meeting on', 'Open a meeting on Which pane a meeting’s own page opens on.', 'Show action items beside the summary', 'Pin a summary'),
       says('When you open a meeting', 'Summary tabs', 'The first one that has a summary opens. With none pinned, a meeting shows its own documents.'),
       does('meetings-settings-open-on'),
-      row => row.action === 'meetings-settings-pin' && row.name !== 'Pin as a summary tab',
+      row => row.action === 'meetings-settings-pin' && row.name !== PIN_ITEM,
+      // The card's line saying which view uses it.
+      row => row.tag === 'p' && !row.name && row.text === 'Used in Compact view.',
     ),
     // The default template and the template cards under it; only those cards have a footer.
     boxes: any(
@@ -161,7 +173,7 @@ export const ALLOWED = [
     id: 'template-pins', // Note templates: the pin switch in a template's menu
     reason: NEW_SETTINGS,
     screens: ['settings-meetings-templates'],
-    drop: added(row => row.action === 'meetings-settings-pin' && row.name === 'Pin as a summary tab'),
+    drop: added(row => row.action === 'meetings-settings-pin' && row.name === PIN_ITEM),
   },
   {
     id: 'today-automation-tasks', // Today's automations card: the tasks a run made

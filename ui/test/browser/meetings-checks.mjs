@@ -1,10 +1,12 @@
-// Browser checks of the Meetings page, the calendar's transcript badges and Today's "From your
+// Browser checks of Compact's Meetings page, the calendar's transcript badges and Today's "From your
 // meetings" card (spec "Meetings page", Task 4; the calmer page, 2026-11-19-meetings-calm), run by
 // workspace-e2e.mjs with its MOCKED native
 // bridge: the fixture's meetings in every state (withMeetings), what `meeting_read` answers for
 // their folders (meetingFolders), and checks, saves and notes runs the mock carries out. Both
 // themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen. It proves the window's
 // side, never native Graph, folders or Claude.
+import { meetingSectionsChecks } from './meetings-default-checks.mjs';
+
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const row = id => `.ws-mtg-row[data-id="${id}"]`;
@@ -20,7 +22,9 @@ const VTT = `WEBVTT
 <v Taylor Morgan>Great, I’ll send the draft agreement on Friday.</v>
 `;
 
-export async function meetingChecks({ open, check, assert, shot, settled, OUT }) {
+export async function meetingChecks({ open: openAny, check, assert, shot, settled, OUT }) {
+  /** Every page of these checks is Compact's; Default's are meetings-default-checks.mjs, run last. */
+  const open = options => openAny({ ...options, settings: { view: 'compact', ...options.settings } });
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
   const noOverflow = async (page, what) => {
@@ -742,4 +746,5 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     assert(errors.length === 0, errors.join('\n'));
   });
   await context.close().catch(() => {});
+  await meetingSectionsChecks({ open: openAny, check, assert, shot, settled, OUT });
 }

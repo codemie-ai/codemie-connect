@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, hasTranscript, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
@@ -353,4 +353,24 @@ test('meeting writes show before native has them: the switch, the template, the 
   // The snapshot it came from stays as it was.
   assert.equal(runOf(s, 'mtg-vendor'), null);
   assert.equal(item(s, 'mtg-philips').rec.data.docs.length, 2);
+});
+
+test('each view maps the pane it is given', () => {
+  assert.deepEqual(['summary', 'notes', 'transcript', 'tasks', 'files', 'nope', null].map(p => paneForView(p, 'default')),
+    ['notes', 'notes', 'transcript', 'tasks', 'files', null, null]);
+  assert.equal(paneForView('summary', 'compact'), 'summary');
+  assert.deepEqual(['notes', 'transcript', 'tasks', 'files', 'nope', null, undefined].map(p => paneForView(p, 'compact')),
+    ['notes', 'transcript', 'tasks', 'files', null, null, null]);
+});
+
+test('the hash names a section in Default (Notes when none) and a pane in Compact (Summary when none)', () => {
+  assert.equal(meetingHash('m', 'transcript', 'default'), '#/meetings/m/transcript');
+  assert.equal(meetingHash('m', 'summary', 'default'), '#/meetings/m/notes');
+  assert.equal(meetingHash('m', null, 'default'), '#/meetings/m/notes');
+  assert.equal(meetingHash('m', 'nope', 'default'), '#/meetings/m/notes');
+  assert.equal(meetingHash(null, 'tasks', 'default'), '#/meetings');
+  // Compact, and a call that names no view, as before.
+  assert.equal(meetingHash('m', null, 'compact'), '#/meetings/m/summary');
+  assert.equal(meetingHash('m', 'tasks', 'compact'), '#/meetings/m/tasks');
+  assert.equal(meetingHash('m', null), '#/meetings/m/summary');
 });

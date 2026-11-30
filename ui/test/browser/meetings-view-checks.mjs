@@ -2,9 +2,10 @@
 // Task 7, V1–V11), run by workspace-e2e.mjs with its MOCKED native bridge: the one meeting section
 // (the strip, its tabs or "← Back to summary", panes behind ⋯, old links, Esc, the stored v1
 // layout read once), the action items column beside the pane or below it, pins that vanish without
-// an empty tab, and a plugin's minutes rendered as escaped Markdown, never markup. Both themes,
-// Default and Compact, 1000/1440/1680 px for V1; the rest run once each, at whichever width and
-// theme exercises them. It proves the window's side, never native Graph, folders or Claude.
+// an empty tab, and a plugin's minutes rendered as escaped Markdown, never markup. Compact only
+// (Default draws the original sections: meetings-default-checks.mjs). Both themes and
+// 1000/1440/1680 px for V1; the rest run once each, at whichever width and theme exercises
+// them. It proves the window's side, never native Graph, folders or Claude.
 import { CLIP_SELECTORS, FIXED_NOW } from './compact-checks.mjs';
 
 const row = id => `.ws-mtg-row[data-id="${id}"]`;
@@ -94,19 +95,21 @@ const itemsLayout = page => page.evaluate(() => {
   };
 });
 
-export async function meetingsViewChecks({ open, check, assert, shot, settled, calls, OUT }) {
+export async function meetingsViewChecks({ open: openAny, check, assert, shot, settled, calls, OUT }) {
+  /** Every page of these checks is Compact's. */
+  const open = options => openAny({ ...options, settings: { view: 'compact', ...options.settings } });
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
 
-  // ---------------------------------------------------------------- V1: both views, both themes, three widths
+  // ---------------------------------------------------------------- V1: both themes, three widths
   for (const theme of ['dark', 'light']) {
-    for (const view of ['default', 'compact']) {
+    {
       for (const width of [1000, 1440, 1680]) {
-        const tag = `${theme}-${view}-${width}`;
+        const tag = `${theme}-compact-${width}`;
         const { page, context, errors } = await open({
           theme, width, height: width === 1680 ? 960 : 900, now: FIXED_NOW, meetings: true,
-          hash: '#/meetings/mtg-philips/summary', settings: view === 'compact' ? { view: 'compact' } : null,
+          hash: '#/meetings/mtg-philips/summary',
         });
-        await check(`meetings-view V1: ${theme} ${view} ${width}`, async () => {
+        await check(`meetings-view V1: ${theme} compact ${width}`, async () => {
           await setMeetings(page, settled, { summaryTabs: ['meeting-notes', 'short-summary'] });
           await page.waitForSelector('.ws-mtg-summary .ws-md h3');
           // The strip: the tablist, exactly one primary (Copy, the main document shown) and ⋯.
@@ -401,30 +404,6 @@ export async function meetingsViewChecks({ open, check, assert, shot, settled, c
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- V10: Default/Compact markup parity
-  {
-    const normalize = html => html.replace(/\sid="[^"]*"/g, '').replace(/\saria-controls="[^"]*"/g, '');
-    // Captured outside check() (each needs its own page/context); check() itself does only the
-    // string comparison, so its "close a stray dialog" preamble never touches an already-closed page.
-    const capture = async settings => {
-      const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'dark', width: 1440, height: 900, settings });
-      await page.waitForSelector('.ws-mtg-summary .ws-md');
-      const html = await page.evaluate(() => ({
-        strip: document.querySelector('.ws-mtg-strip').outerHTML,
-        items: document.querySelector('.ws-mtg-items')?.outerHTML || '',
-      }));
-      return { context, strip: normalize(html.strip), items: normalize(html.items) };
-    };
-    const def = await capture(null);
-    await def.context.close().catch(() => {});
-    const compact = await capture({ view: 'compact' });
-    await check('meetings-view V10: .ws-mtg-strip and .ws-mtg-items draw the same markup in Default and Compact', async () => {
-      assert(def.strip === compact.strip, `strip differs:\n${def.strip}\n${compact.strip}`);
-      assert(def.items === compact.items, `items differs:\n${def.items}\n${compact.items}`);
-    });
-    await compact.context.close().catch(() => {});
-  }
-
   // ---------------------------------------------------------------- V11: nothing sent or written without a click
   {
     const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'dark', width: 1440, height: 900 });
@@ -440,9 +419,9 @@ export async function meetingsViewChecks({ open, check, assert, shot, settled, c
       await openPane(page, settled, 'transcript');
       await openPane(page, settled, 'summary');
       // Switch the view, then back.
-      await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'compact' }));
-      await settled(page);
       await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'default' }));
+      await settled(page);
+      await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'compact' }));
       await settled(page);
       await page.evaluate(async () => { for (let i = 0; i < 5; i++) window.__workspace.render(); });
       await settled(page);

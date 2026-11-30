@@ -22,14 +22,14 @@ export const tplColor = t => (COLOR.test(String(t?.color || '')) ? t.color : '#5
 /** The icon a template shows: a skill's own, else one of the template icons (a note by default). */
 export const tplIcon = t => (t?.kind === 'skill' ? 'skill' : ['note', 'list', 'users', 'sparkles', 'quote', 'tasks', 'transcript'].includes(t?.icon) ? t.icon : 'note');
 
-/** One item of a ⋯ menu: `[label, action, attrs, icon, danger]`; `'-'` is a divider, `['#', text]` a heading. */
+/** One item of a ⋯ menu: `[label, action, attrs, icon, danger, hint]` (`hint` a second line); `'-'` is a divider, `['#', text]` a heading. */
 export function menuItems(items) {
   return items.filter(Boolean).map(it => {
     if (it === '-') return '<hr>';
     if (it[0] === '#') return `<div class="ws-menu-label">${e(it[1])}</div>`;
-    const [label, action, attrs = {}, ico, danger] = it;
+    const [label, action, attrs = {}, ico, danger, hint] = it;
     const checked = attrs['aria-checked'] === 'true';
-    return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}${checked ? ' ws-mtg-menu-on' : ''}" data-action="${e(action)}"${Object.entries(attrs).map(([k, v]) => attr(k, v)).join('')}${checked ? ' role="menuitemradio"' : ''}>${ico ? icon(ico) : '<span class="ws-mtg-menu-pad"></span>'}<span>${e(label)}</span>${checked ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
+    return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}${checked ? ' ws-mtg-menu-on' : ''}" data-action="${e(action)}"${Object.entries(attrs).map(([k, v]) => attr(k, v)).join('')}${checked ? ' role="menuitemradio"' : ''}>${ico ? icon(ico) : '<span class="ws-mtg-menu-pad"></span>'}<span>${e(label)}${hint ? `<small class="ws-menu-hint">${e(hint)}</small>` : ''}</span>${checked ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
   }).join('');
 }
 

@@ -182,6 +182,9 @@ function usage(s, t, rules) {
   return [notes ? `${plural(notes, 'note')} written` : '', by.length ? `rule: ${by.map(ruleText).join(', ')}` : ''].filter(Boolean).join(' · ');
 }
 
+/** Said on the choices only Compact's Meetings page uses (Default draws the original page). */
+const COMPACT_ONLY = 'Used in Compact view.';
+
 function templateCard(s, t, { def, rules, pins = [] }) {
   const ids = { 'data-id': t.id };
   const pinned = pins.includes(t.id);
@@ -189,7 +192,7 @@ function templateCard(s, t, { def, rules, pins = [] }) {
     ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
     ['Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
     t.id !== def ? ['Make default', 'meetings-settings-tpl-default', ids, 'check'] : null,
-    [pinned ? 'Unpin from summary tabs' : 'Pin as a summary tab', pinned ? 'meetings-settings-unpin' : 'meetings-settings-pin', { 'data-pin': t.id }, 'pin'],
+    [pinned ? 'Unpin from summary tabs' : 'Pin as a summary tab', pinned ? 'meetings-settings-unpin' : 'meetings-settings-pin', { 'data-pin': t.id }, 'pin', false, COMPACT_ONLY],
     t.kind === 'builtin' && t.edited ? ['Reset to built-in', 'meetings-settings-tpl-reset', ids, 'undo'] : null,
     t.kind !== 'builtin' ? '-' : null,
     t.kind !== 'builtin' ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
@@ -259,7 +262,7 @@ export function meetingViewCard(s, { v, plugins = [] } = {}) {
   const actionItemsText = m.actionItems !== false ? '' : 'Off: they move to ⋯ › Action items.';
   return card({
     title: 'When you open a meeting', iconName: 'eye',
-    body: `${row(v, 'openOn', { title: 'Open a meeting on', text: 'Which pane a meeting’s own page opens on.', control: openOnControl })}
+    body: `<p class="ws-field-hint ws-ms-view-note">${COMPACT_ONLY}</p>${row(v, 'openOn', { title: 'Open a meeting on', text: 'Which pane a meeting’s own page opens on.', control: openOnControl })}
       ${row(v, 'actionItems', { title: 'Show action items beside the summary', text: actionItemsText, control: set('actionItems', m.actionItems !== false, 'Show action items beside the summary') })}
       <div class="ws-ms-pins-block">
         <span class="ws-field-label">Summary tabs</span>

@@ -10,16 +10,18 @@
 // `doc-*` actions here; everything it touches is injected, so node:test drives it without a
 // browser. No optimistic updates: every change is an operation and the snapshot after it.
 import { escapeHtml } from './store.js';
-import { DEFAULT_FILTERS, meOf } from './tasks-model.js';
+import { DEFAULT_FILTERS, meOf, tasksOf, taskStatus } from './tasks-model.js';
+import { addedLine } from './task-target.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  PANES, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
+  MEETING_SECTIONS, PANES, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
 import { meetingContext, plural, ticksOf, undoableOf } from './view-meeting-tabs.js';
 import { shownTab, summaryTabs } from './meeting-view-model.js';
+import { viewOf } from './view-mode.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
 const GLOSSARY_FOR_MS = 60_000;
@@ -48,20 +50,27 @@ const ONE_MEETING = {
  * `connect(capabilities)` a Microsoft sign-in for more access; `showEvent(id)` the calendar's
  * event card; `canRender()` whether a read may re-render now; `summaryInputs()` the plugins'
  * call slots and the plugins installed and on, for the summary tabs; `timer(fn, ms)` a delay.
- * `dock` is the page's sections: `layout()` and `collapse(id, on)` (a section, or the one holding
- * tab `id`; it re-renders).
+ * `dock` is the page's sections: `layout()`, `collapse(id, on)` (a section, or the one holding
+ * tab `id`; it re-renders), `visible()` the tabs in view, and `show(id)` brings tab `id` into view
+ * in the section that holds it (the caller re-renders). `view()` is the view drawn, `'default'`
+ * (the original sections: Notes, Transcript, Tasks and Files, `state.meetings.pane` the one the
+ * hash names) or `'compact'` (one meeting section and its panes).
  */
 export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
   summaryInputs = () => ({ slots: [], plugins: [] }), timer = (fn, ms) => setTimeout(fn, ms),
-  dock = { layout: () => null, collapse: async () => false },
-  // The action items column's "Add N to Tasks" and Undo (spec "The task target"): Connect's own
-  // board by default; app.js passes `activeTaskTarget`, the active provider's.
+  dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
+  view = () => viewOf(snap().settings),
+  // The action items column's "Add N to Tasks" and Undo, and Default's Accept and Accept all
+  // (spec "The task target"): Connect's own board by default; app.js passes `activeTaskTarget`,
+  // the active provider's.
   taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }), undo: async () => ({ done: [], failed: [] }) },
 }) {
   const v = () => state.meetings;
+  /** Whether the page is Default's: the original sections. */
+  const sections = () => view() === 'default';
   const items = () => meetingItems(snap(), now());
   const item = id => items().find(m => m.id === id) || null;
   const record = id => snap().records.find(r => r.kind === 'meeting' && r.id === id) || null;
@@ -146,7 +155,8 @@ export function createMeetingsController({
   function ensureSelection() {
     const s = snap();
     const all = meetingItems(s, now());
-    if (!PANES.includes(v().pane)) v().pane = openOn();
+    if (sections()) follow();
+    else if (!PANES.includes(v().pane)) v().pane = openOn();
     else if (v().pane === 'tasks' && s.settings?.meetings?.actionItems !== false) {
       v().pane = 'summary';
       v().focusColumn = !!v().tasksLink;
@@ -155,6 +165,51 @@ export function createMeetingsController({
     if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
     v().selected = order()[0] || null;
     return v().selected;
+  }
+
+  // ---------------------------------------------------------------- Default's sections
+
+  /** The meeting sections in view (`notes` …), in every page section. */
+  const shownTabs = () => dock.visible().map(id => id.replace(/^mtg-/, '')).filter(tab => MEETING_SECTIONS.includes(tab));
+  /** Brings meeting section `tab` into view, in the page section that holds it. */
+  const showTab = tab => dock.show(`mtg-${tab}`);
+
+  /**
+   * In Default the section the hash names follows the page's sections: the one meeting section
+   * `fresh` brought into view (chosen, moved or expanded there), or, when the one named last is
+   * out of view (or none is named yet), the first meeting section in view. Nothing is brought
+   * into view, so the stored layout stays as it is.
+   */
+  function follow(fresh = []) {
+    if (!sections()) return;
+    const shown = shownTabs();
+    const came = fresh.map(id => id.replace(/^mtg-/, '')).filter(tab => shown.includes(tab));
+    if (came.length === 1) v().pane = came[0];
+    else if (shown.length && !shown.includes(v().pane)) v().pane = shown[0];
+  }
+
+  /** The window started on a link: in Default the section it names is brought into view (Notes
+   *  for `/summary`); with none, or one unknown, the stored layout decides (`follow`). */
+  function arrive() {
+    if (!sections()) return;
+    const pane = paneForView(v().pane, 'default');
+    Object.assign(v(), { pane, tasksLink: false });
+    if (pane) showTab(pane);
+  }
+
+  /**
+   * The view changed to `next` (app.js calls this once, before it draws the new view): the pane
+   * shown becomes the other view's of the same name (Compact's summary is Notes in Default, which
+   * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does), and an
+   * unsaved document edit of the open meeting opens Notes with it. The selected meeting, its
+   * filters, the document shown and the edit stay; nothing is saved or drawn here.
+   */
+  function changeView(next) {
+    const view = v();
+    const editing = !!view.editing && view.editing.meetingId === view.selected;
+    const pane = editing ? 'notes' : paneForView(view.pane, next);
+    Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
+    if (next === 'default' && pane) showTab(pane);
   }
 
   // ---------------------------------------------------------------- the summary tabs
@@ -212,9 +267,9 @@ export function createMeetingsController({
     return layout ? paneOf(layout, 'mtg-list') : null;
   };
 
-  /** Reads what the open meeting's pane shows that isn't read yet, then re-renders once: the
-   *  transcript once saved, the glossary for the Transcript pane, the files for Files, the
-   *  documents the Notes pane shows, and the summary tab's document. */
+  /** Reads what the open meeting's pane (in Default, each section in view) shows that isn't read
+   *  yet, then re-renders once: the transcript once saved, the glossary for the Transcript pane,
+   *  the files for Files, the documents the Notes pane shows, and the summary tab's document. */
   async function load() {
     if (state.route !== 'meetings') return;
     const id = v().selected;
@@ -223,16 +278,17 @@ export function createMeetingsController({
     const rec = m.rec?.data || {};
     const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
     const c = entry(id);
-    const pane = PANES.includes(v().pane) ? v().pane : openOn();
+    // Default shows several sections at once; Compact one pane.
+    const panes = sections() ? shownTabs() : [PANES.includes(v().pane) ? v().pane : openOn()];
     const jobs = [];
     if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
-    if (pane === 'transcript') jobs.push(loadGlossary());
-    if (pane === 'files' && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
-    if (pane === 'summary' && saved) {
+    if (panes.includes('transcript')) jobs.push(loadGlossary());
+    if (panes.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
+    if (panes.includes('summary') && saved) {
       const doc = tabsFor(id).tab?.doc;
       if (doc && c.docs[doc.id] === undefined) jobs.push(read(id, `doc:${doc.id}`, { part: 'doc', docId: doc.id }));
     }
-    if (pane === 'notes' && saved) {
+    if (panes.includes('notes') && saved) {
       const docs = rec.docs || [];
       const view = docs.find(d => d.id === v().docView[id]) || docs.find(d => d.id === rec.main) || docs[0];
       const shown = view ? [view] : [];
@@ -266,7 +322,8 @@ export function createMeetingsController({
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
    *  filter switches when it doesn't show the meeting, `pane` opens (with none, the same meeting
    *  keeps its pane and another opens on the "Open a meeting on" setting), `line` highlights a
-   *  transcript line. */
+   *  transcript line. In Default, as in the original: a section named is brought into view, and
+   *  with none another meeting opens on Notes, brought into view too. */
   async function open(id, pane = null, line = null) {
     const m = item(id);
     if (!m) {
@@ -276,14 +333,16 @@ export function createMeetingsController({
     const view = v();
     const same = view.selected === id;
     if (!same) leave(view.selected);
-    const resolvedPane = PANES.includes(pane) ? pane : same && PANES.includes(view.pane) ? view.pane : openOn();
+    const named = sections() ? paneForView(pane, 'default') : null;
+    const resolvedPane = sections() ? named || (same ? view.pane : 'notes')
+      : PANES.includes(pane) ? pane : same && PANES.includes(view.pane) ? view.pane : openOn();
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
       pane: resolvedPane,
       // An arrival (this is the one function every "go to this meeting" route passes through):
       // `ensureSelection` reads this to tell a genuine old `/tasks` link from an in-page action
       // that happens to leave `pane` at `tasks`, so only the former moves focus to the column.
-      tasksLink: resolvedPane === 'tasks',
+      tasksLink: !sections() && resolvedPane === 'tasks',
       focusLine: Number.isInteger(line) ? line : null,
     });
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
@@ -293,17 +352,19 @@ export function createMeetingsController({
     const day = shown.days.find(d => d.items.some(x => x.id === id));
     if (day && view.folded[day.key]) view.folded = Object.fromEntries(Object.entries(view.folded).filter(([k]) => k !== day.key));
     if (shown.needs.some(x => x.id === id)) view.needsFolded = false;
+    if (named || (sections() && !same)) showTab(resolvedPane);
     await route('meetings');
     focus([`[data-action="meeting-select"][data-id="${quoted(id)}"]`]);
   }
 
-  /** Makes `id` the open meeting, on the "Open a meeting on" pane, without the last one's
-   *  transcript search, speaker, line and guest list. */
+  /** Makes `id` the open meeting, on the "Open a meeting on" pane (in Default the section stays,
+   *  so one can be read across meetings), without the last one's transcript search, speaker, line
+   *  and guest list. */
   function pick(id) {
     const view = v();
     if (view.selected === id) return;
     leave(view.selected);
-    Object.assign(view, { selected: id, pane: openOn(), tq: '', speaker: '', focusLine: null, peopleAll: null });
+    Object.assign(view, { selected: id, tq: '', speaker: '', focusLine: null, peopleAll: null }, sections() ? {} : { pane: openOn() });
   }
 
   async function select(id) {
@@ -311,15 +372,15 @@ export function createMeetingsController({
     await rerender();
   }
 
-  /** Side by side takes the list's room: its section collapses, unless it holds the meeting too,
-   *  and opens again afterwards unless it was collapsed before. */
+  /** Side by side takes the list's room: its section collapses, unless it holds the meeting (in
+   *  Default, the notes) too, and opens again afterwards unless it was collapsed before. */
   async function setCompare(on) {
     const view = v();
     if (!!on === !!view.compare) return;
     view.compare = !!on;
     const list = listSection();
     if (on) {
-      view.listBefore = !list || list.collapsed || list.tabs.includes('mtg-meeting');
+      view.listBefore = !list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting');
       if (!view.listBefore) await collapseList(true);
     } else if (view.listBefore === false && list?.collapsed) await collapseList(false);
   }
@@ -332,7 +393,8 @@ export function createMeetingsController({
       await render();
       return true;
     }
-    if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+    // Default has no summary to go back to, and no summary tabs.
+    if (!sections() && ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
       // Not while typing, in a dialog or in an open menu (which Escape closes first).
       if (!PANES.includes(v().pane) || v().pane === 'summary' || ev.target?.closest?.('input, textarea, select, dialog, details[open], [contenteditable]')) return false;
       ev.preventDefault?.();
@@ -342,7 +404,7 @@ export function createMeetingsController({
       return true;
     }
     // ←/→ on a tab, or on More ▾ (closed: an open menu keeps its own keys).
-    if (['ArrowLeft', 'ArrowRight'].includes(ev.key) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.target?.closest?.('.ws-mtg-tabs [role=tab], .ws-mtg-tabs .ws-mtg-more') && !ev.target.closest('details[open]')) {
+    if (!sections() && ['ArrowLeft', 'ArrowRight'].includes(ev.key) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.target?.closest?.('.ws-mtg-tabs [role=tab], .ws-mtg-tabs .ws-mtg-more') && !ev.target.closest('details[open]')) {
       const id = v().selected;
       const { tabs, more, tab } = tabsFor(id);
       const all = [...tabs, ...more];
@@ -741,13 +803,54 @@ export function createMeetingsController({
     const view = v();
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
+      const from = sections();
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
+      // The view changed while the transcript was read: the person stays where that left them.
+      if (sections() !== from) return;
       const segments = entry(id).transcript?.segments || [];
       const at = lineAt(segments, ref);
       index = at >= 0 ? at : null;
     }
     Object.assign(view, { selected: id, pane: 'transcript', tq: '', speaker: '', focusLine: index });
+    if (sections()) showTab('transcript');
     await rerender();
+  }
+
+  // ---------------------------------------------------------------- Default's Tasks section
+
+  /** Tasks on their way to the task target: a second click while they are sends none again. */
+  const accepting = new Set();
+
+  /** Sends `ids` (tasks to review) to the task target in one `add`, as accepting each does: the
+   *  ones added leave To review with the snapshot; a failed one keeps its row, and why shows.
+   *  Returns the ids added. A rejection (the provider is unreachable, say) fails every id. */
+  async function acceptTasks(ids) {
+    const fresh = ids.filter(id => !accepting.has(id));
+    if (!fresh.length) return [];
+    fresh.forEach(id => accepting.add(id));
+    let done = [];
+    let failed = [];
+    try {
+      ({ done, failed } = await taskTarget.add(fresh));
+    } catch (err) {
+      failed = fresh.map(id => ({ id, message: err?.message || String(err) }));
+    } finally {
+      fresh.forEach(id => accepting.delete(id));
+    }
+    for (const message of new Set(failed.map(f => f.message))) toast(message, 'error');
+    return done;
+  }
+
+  /** Accept on a row of the Tasks section. */
+  const acceptTask = id => acceptTasks([id]);
+
+  /** The meeting's tasks to review that the section shows (the active provider's), accepted
+   *  together. With Local they are on the board, as the original said; a provider is named. */
+  async function acceptAll(id) {
+    const review = tasksOf(snap()).filter(t => t.data?.meetingId === id && taskStatus(t) === 'review');
+    const done = await acceptTasks(review.map(t => t.id));
+    if (!done.length) return;
+    toast(addedLine(snap(), `${plural(done.length, 'task')} accepted. They’re on your board.`), 'success');
   }
 
   // ---------------------------------------------------------------- the action items column
@@ -882,6 +985,16 @@ export function createMeetingsController({
       case 'meeting-hide': return hide(id);
       case 'meeting-hide-series': return hide(id, { series: true });
       case 'meeting-unhide': return unhide(id);
+      // Default: a meeting section (`notes` …) is the page section tab `mtg-notes` …, wherever it sits.
+      case 'meeting-tab': {
+        if (!sections()) return undefined;
+        if (el.dataset.id) view.selected = el.dataset.id;
+        view.pane = MEETING_SECTIONS.includes(el.dataset.tab) ? el.dataset.tab : 'notes';
+        showTab(view.pane);
+        await rerender();
+        return focus(`[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${quoted(view.pane)}"]`);
+      }
+      case 'meeting-tasks-accept': return acceptAll(id);
       // A pane behind ⋯ (or Review, with the column off), and back to the summary.
       case 'meeting-pane':
         view.pane = PANES.includes(el.dataset.pane) ? el.dataset.pane : 'summary';
@@ -1147,5 +1260,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the column's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open, handle, input, submit, key, load, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open, handle, input, submit, key, load, follow, arrive, changeView, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

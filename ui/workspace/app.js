@@ -12,7 +12,7 @@ import { dayKey, dateFromKey, zonedParts } from './format.js';
 import { today, drawnGrid, tileDefs } from './view-today.js';
 import { createTodayController, attachTodayDrag, newTodayView } from './today-controller.js';
 import { GRID, todayOf } from './today-grid.js';
-import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
+import { activateTab, dockStore, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, snoozeUntil, draftChecks, changeLine, replyStatusHtml, INBOX_DOCK } from './view-inbox.js';
@@ -37,7 +37,8 @@ import { tasksPage } from './view-tasks.js';
 import { createTasksController, attachBoardDrag } from './tasks-controller.js';
 import { activeProvider, newTasksView, previewTaskDelete, previewTaskSave, tasksOf } from './tasks-model.js';
 import { datesTasks, foldOf, shownView } from './tasks-dates-model.js';
-import { legacyMeetingsLayout, meetings, shownCall, MEETINGS_DOCK } from './view-meetings.js';
+import { meetings, shownCall } from './view-meetings.js';
+import { meetingSections, meetingsDockOf, meetingsLegacyOf } from './view-meeting-sections.js';
 import { createMeetingsController } from './meetings-controller.js';
 import { activeTaskTarget, addedLine } from './task-target.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
@@ -318,6 +319,22 @@ function applyTheme(theme) {
   if (legacyToggle) legacyToggle.checked = resolved === 'dark';
 }
 
+// The view the window drew last (null before its first draw). The screens that keep state per
+// view follow this one, not the setting, so they change together with what is on screen: a
+// snapshot with another view is held back while a dialog is open or a section is being dragged.
+let drawnView = null;
+/** The view on screen: the one drawn last; before the first draw the snapshot's, and before the
+ *  first snapshot the one mirrored for the first paint. */
+const viewOnScreen = () => drawnView || (store?.get()?.snapshot ? viewOf(snap().settings) : firstView);
+
+/** Called by `render` before it draws: on a change of view (never on the first draw) each screen
+ *  that keeps state per view moves it to the new one, once. */
+function followView(view) {
+  const changed = drawnView !== null && drawnView !== view;
+  drawnView = view;
+  if (changed) meetingsUi.changeView(view);
+}
+
 function applyView(view) {
   root.dataset.view = view;
   document.documentElement.dataset.view = view;
@@ -528,6 +545,7 @@ async function render() {
   const s = snap();
   applyTheme(s.settings.theme);
   applyView(viewOf(s.settings));
+  followView(viewOf(s.settings));
   const locked = !!todayUi?.locked();
   applyLayoutPrefs(locked);
   // Find a setting starts empty each time Settings opens.
@@ -562,7 +580,7 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel() })
+          : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
           : state.route === 'plugin' ? pluginPageHtml()
           : state.route === 'ask' ? askPage(state, s, askUi?.thread(), { wide: (state.ask.wide = askWide(s)), now: Date.now(), profiles: state.ai.profiles, ai: state.ai })
             : settings(s, ctx);
@@ -949,7 +967,7 @@ function askThreadOf(part) {
 /** The hash of the page open now: `#/route/tab`, `#/meetings/<id>/<pane>` for a meeting,
  *  `#/ask/<id>` for an Ask thread. */
 function routeHash() {
-  if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.pane);
+  if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.pane, viewOnScreen());
   if (state.route === 'ask') return `#/ask${state.ask.threadId ? `/${encodeURIComponent(state.ask.threadId)}` : ''}`;
   return `#/${state.route}${state.route === 'settings' ? `/${state.settingsTab}` : state.route === 'automations' && state.automations.tab !== 'automations' ? `/${state.automations.tab}` : ''}`;
 }
@@ -1802,24 +1820,24 @@ if (todayUi) {
 // ---------------------------------------------------------------- page sections (spec "Page sections")
 
 // Each page's sections are a preference of this Mac (`codemie.layout.<page>.v<version>`), read
-// once and kept here. With nothing stored yet, Calendar takes the old calendar list choice
-// (`codemie.calendar.sidebar`), and Meetings the list's width and fold from its version 1 layout
-// (`codemie.layout.meetings.v1`) or the old hidden list (`codemie.meetings.wide`), none of which
-// are written again.
-const DOCKS = { inbox: INBOX_DOCK, calendar: CALENDAR_DOCK, meetings: MEETINGS_DOCK, automations: AUTOMATIONS_DOCK };
+// once and kept here. Meetings has two sets of sections and the view on screen picks one: the
+// original ones in Default (version 1) and Compact's (version 2), each with its own layout, so
+// everything that reads `DOCKS.meetings` or the Meetings layout gets that view's. With nothing
+// stored yet, Calendar takes the old calendar list choice (`codemie.calendar.sidebar`), Default's
+// Meetings the old hidden list (`codemie.meetings.wide`), and Compact's the list's width and fold
+// from the version 1 layout too; none of these is written for it.
+const DOCKS = {
+  inbox: INBOX_DOCK,
+  calendar: CALENDAR_DOCK,
+  get meetings() { return meetingsDockOf(viewOnScreen()); },
+  automations: AUTOMATIONS_DOCK,
+};
 const DOCK_LEGACY = {
   calendar: () => (localPref('codemie.calendar.sidebar', 'true') === 'false' ? { collapse: ['cal-side'] } : null),
-  meetings: () => legacyMeetingsLayout(localPref('codemie.layout.meetings.v1', null), localPref('codemie.meetings.wide', 'false') === 'true'),
+  meetings: () => meetingsLegacyOf(viewOnScreen(), localPref),
 };
 const dockStorage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
-const dockLayouts = {};
-const docks = {
-  get: page => (dockLayouts[page] ||= loadDock(dockStorage, page, DOCKS[page], DOCK_LEGACY[page]?.() || null)),
-  set: (page, layout) => {
-    dockLayouts[page] = layout;
-    saveDock(dockStorage, page, layout, DOCKS[page]);
-  },
-};
+const docks = dockStore(dockStorage, DOCKS, DOCK_LEGACY);
 
 /** Brings tab `tab` of `page` into view in the section that holds it, expanding that section;
  *  the caller draws the page. */
@@ -1856,6 +1874,8 @@ const dockUi = store && attachDock(document, {
       const was = visibleTabs(docks.get(page));
       docks.set(page, layout);
       const fresh = visibleTabs(layout).filter(tab => !was.includes(tab));
+      // Default's Meetings: the section the hash names (the page is drawn after this).
+      if (page === 'meetings') meetingsUi.follow(fresh);
       if (page === 'automations') automationsUi.follow(fresh)?.catch(fail);
     },
   },
@@ -2404,6 +2424,7 @@ const meetingsUi = store && createMeetingsController({
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   dock: dockFor('meetings'),
+  view: viewOnScreen,
 });
 
 // ---------------------------------------------------------------- Settings › Meetings
@@ -2685,6 +2706,8 @@ async function handle(action, el, ev) {
     if (card?.open) refreshEventDialog();
     return undefined;
   }
+  // Accept on a row of Default's Meetings page goes to the active task provider, like Accept all there.
+  if (action === 'task-accept' && el.closest?.('.ws-mtg-trow')) return meetingsUi.acceptTask(el.dataset.id);
   if (action.startsWith('task')) return tasksUi.handle(action, el);
   if (action.startsWith('plugin') || action.startsWith('market-')) return pluginAction(action, el);
   if (action.startsWith('cm-') && await codemie.handle(action, el)) return undefined;
@@ -3798,7 +3821,8 @@ async function openNotification(payload) {
     return eventDialog(getRecord('event', payload.eventId));
   }
   // Notes made by themselves (and anything else about a meeting): the meeting.
-  if (payload.meetingId) return meetingsUi.open(payload.meetingId);
+  // Default goes to its Notes, as the original did.
+  if (payload.meetingId) return meetingsUi.open(payload.meetingId, viewOnScreen() === 'default' ? 'notes' : null);
   // A menu row, a fix, or a notification naming the page it opens (design §6 "Opening from the
   // menu"): tasks due today, the chat lane in Inbox, more than one new meeting, a settings tab,
   // or Automations (that run, when named, else the Run log).
@@ -4024,7 +4048,8 @@ async function boot() {
     const target = parseHash(location.hash);
     if (target.route) state.route = target.route;
     else useFirstVisible = true;
-    // The hash's pane is the meeting's; with none, the setting decides once the snapshot is in.
+    // The hash's pane is the meeting's; with none, the setting decides once the snapshot is in
+    // (in Default, the sections in view do).
     if (target.route === 'meetings') {
       if (target.meetingId) state.meetings.selected = target.meetingId;
       state.meetings.pane = target.pane;
@@ -4053,6 +4078,8 @@ async function boot() {
     state.ask.threadId = null;
     history.replaceState(null, '', routeHash());
   }
+  // A link to a meeting's section: Default brings it into view, now that the view is known.
+  if (state.route === 'meetings') meetingsUi.arrive();
   await bootWorkspace(store, snap());
   state.appVersion = await invoke('get_app_version').catch(() => '');
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
