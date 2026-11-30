@@ -500,6 +500,123 @@ test('sending rebases; native guards the review itself', async () => {
   assert.equal(writes, 1);
 });
 
+// `onSnapshot` (the reply gate's, R42) sees every snapshot shown; subscribers hear what they did.
+/** Runs one script over a store: what `onSnapshot` saw, what the subscribers heard and what
+ *  `get()` gave, in order. */
+async function traceStore(make) {
+  const trace = [];
+  const native = { revision: 1, value: 0 };
+  let refuse = null;
+  let stale = 0;
+  let hold = null;
+  const invoke = async (_, { request: r }) => {
+    if (r.op === 'snapshot') return { snapshot: { revision: native.revision, value: native.value, settings: { activeWorkspace: 'personal' } } };
+    if (r.op === 'revision') return { revision: native.revision };
+    if (stale) { stale--; native.value += 10; native.revision++; throw { code: 'stale_view' }; }
+    if (hold) await hold;
+    if (refuse) { const err = refuse; refuse = null; throw err; }
+    native.revision++;
+    if ('value' in r.data) native.value = r.data.value;
+    return {};
+  };
+  const store = make(invoke, { optimistic: preview, onSnapshot: result => trace.push(`seen ${result.snapshot.value}`) });
+  store.subscribe(result => trace.push(`heard ${result.snapshot.value}`));
+  const step = async (name, run) => { trace.push(`-- ${name}`); await run(); trace.push(`get ${store.get().snapshot.value}`); };
+  await step('first snapshot', () => store.refresh());
+  await step('stale_view read', () => { stale = 1; return store.mutate('draft_save', {}); });
+  await step('a silent refresh during a write', async () => {
+    let go;
+    hold = new Promise(resolve => { go = resolve; });
+    const write = store.mutate('draft_save', {});
+    native.value = 70;
+    await store.refresh();
+    native.value = 71;
+    hold = null;
+    go();
+    await write;
+  });
+  await step('a preview kept', () => store.mutate('task_save', { value: 80 }).then(() => store.idle()));
+  await step('a preview taken back', () => { refuse = { code: 'validation' }; return store.mutate('task_save', { value: 90 }).catch(() => {}).then(() => store.idle()); });
+  return trace;
+}
+const seenOnly = trace => trace.filter(line => line.startsWith('seen'));
+
+test('onSnapshot sees every snapshot shown: the first, silent reads, stale_view reads, previews and their rollback', async () => {
+  const trace = await traceStore(createStore);
+  const part = name => {
+    const from = trace.indexOf(`-- ${name}`) + 1;
+    const to = trace.findIndex((line, i) => i >= from && line.startsWith('-- '));
+    return trace.slice(from, to === -1 ? undefined : to);
+  };
+  assert.equal(part('first snapshot')[0], 'seen 0');
+  assert.ok(part('stale_view read').includes('seen 10'));
+  const silent = part('a silent refresh during a write');
+  assert.ok(silent.includes('seen 70') && !silent.includes('heard 70'), silent.join());
+  assert.ok(part('a preview kept')[0] === 'seen 80');
+  const back = part('a preview taken back');
+  assert.ok(back[0] === 'seen 90' && seenOnly(back).at(-1) === 'seen 80', back.join());
+  // Nothing is shown to a subscriber, or left in `get()`, that onSnapshot has not seen first.
+  trace.forEach((line, i) => {
+    const [kind, value] = line.split(' ');
+    if (kind === 'heard' || kind === 'get') assert.equal(seenOnly(trace.slice(0, i)).at(-1), `seen ${value}`, `${i}: ${line}`);
+  });
+});
+
+test('onSnapshot changes nothing subscribers hear: what, and in which order (as at c538137)', async () => {
+  const told = (await traceStore(createStore)).filter(line => !line.startsWith('seen'));
+  assert.deepEqual(told, [
+    '-- first snapshot', 'heard 0', 'get 0',
+    '-- stale_view read', 'heard 10', 'get 10',
+    '-- a silent refresh during a write', 'heard 71', 'get 71',
+    '-- a preview kept', 'heard 80', 'heard 80', 'get 80',
+    '-- a preview taken back', 'heard 90', 'heard 80', 'heard 80', 'get 80',
+  ]);
+});
+
+test('onSnapshot is not called before there is a snapshot, and runs before a write that depends on one resolves', async () => {
+  let offline = true;
+  const order = [];
+  const store = createStore(async (_, { request: r }) => {
+    if (offline) throw new Error('offline');
+    return r.op === 'snapshot' ? { snapshot: { revision: 1, settings: { activeWorkspace: 'personal' } } } : {};
+  }, { onSnapshot: () => order.push('seen') });
+  await assert.rejects(store.refresh());
+  await assert.rejects(store.mutate('draft_save', {}));
+  assert.deepEqual(order, []);
+  offline = false;
+  await store.refresh();
+  order.length = 0;
+  await store.mutate('draft_save', {}).then(() => order.push('resolved'));
+  assert.equal(order[0], 'seen');
+  assert.equal(order.at(-1), 'resolved');
+});
+
+test('an error in onSnapshot breaks no read or write, and is reported', async () => {
+  const reported = [];
+  const listeners = process.listeners('uncaughtException');
+  process.removeAllListeners('uncaughtException');
+  process.on('uncaughtException', err => reported.push(err.message));
+  try {
+    let revision = 1;
+    const store = createStore(async (_, { request: r }) => {
+      if (r.op === 'snapshot') return { snapshot: { revision, settings: { activeWorkspace: 'personal' } } };
+      revision++;
+      return { saved: true };
+    }, { onSnapshot: () => { throw new Error('observer broke'); } });
+    const heard = [];
+    store.subscribe(result => heard.push(result.snapshot.revision));
+    await store.refresh();
+    assert.deepEqual(await store.mutate('draft_save', {}), { saved: true });
+    assert.equal(store.get().snapshot.revision, 2);
+    assert.deepEqual(heard, [1, 2]);
+    await tick();
+    assert.ok(reported.length > 0 && reported.every(m => m === 'observer broke'), reported.join());
+  } finally {
+    process.removeAllListeners('uncaughtException');
+    listeners.forEach(fn => process.on('uncaughtException', fn));
+  }
+});
+
 test('untrusted source text is escaped before HTML rendering', () => {
   assert.equal(escapeHtml('<img onerror="run()">&\''), '&lt;img onerror=&quot;run()&quot;&gt;&amp;&#39;');
 });

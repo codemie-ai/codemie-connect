@@ -4,6 +4,8 @@
 // critical items and Default/Compact parity. Run alone with `WORKSPACE_E2E_ONLY=reply`. This is
 // the single home for reply behaviour; related AI-drafting mechanics (options UI, provenance,
 // context panel, Stop, failures, Today hover, thread summaries) stay in workspace-e2e.mjs.
+// In Default every send goes through Review & send (default view parity design § 7), so the checks
+// that send with one click or the short confirm run in Compact; R17–R23 are the guard's.
 // `open` is always called before `check` (never inside its callback): `check`'s own look for a
 // stray open dialog reads the page `open` last set as current, which must already be this one.
 import { CLIP_SELECTORS } from './compact-checks.mjs';
@@ -64,6 +66,95 @@ const noOverflow = async (page, assert, what) => {
 const barControls = page => page.evaluate(() => [...document.querySelectorAll('.ws-reply-bar > button, .ws-reply-bar > details')].filter(el => el.checkVisibility({ checkOpacityCSS: true, checkVisibilityCSS: true })).length);
 
 const IDS = ['c-reply-1', 'm-reply-1', 'm-critical'];
+
+const COMPACT = { view: 'compact' };
+const REVIEW = '.ws-modal[open]:has-text("Review before sending")';
+const CONFIRM = '.ws-modal[open]:has-text("Send this reply?")';
+const NO_SUBMIT = 'form[data-form="reply"] :is(button:not([type]), button[type=submit], input[type=submit], input[type=image])';
+const REPLIES = { chat: { id: 'c-reply-1', to: 'Jordan' }, mail: { id: 'm-reply-1', to: 'Priya' } };
+const BODY = 'See you at 11, with the notes.';
+const count = async (page, calls, op) => (await calls(page, op)).length;
+const cancelDialog = async page => {
+  await page.click('.ws-modal[open] .ws-modal-footer button:has-text("Cancel")');
+  await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+};
+/** The dialog's own commit button, once its guard (a submit right after it opens) is over. */
+const submitDialog = async page => {
+  await page.waitForTimeout(450);
+  await page.click('.ws-modal[open] button[type=submit]');
+};
+/** Holds native's next request of `op`; `release` lets it go, and may first hold another one. */
+const hold = (page, op) => page.evaluate(o => { window.__release = null; window.__holdNext = o; }, op);
+const isHeld = page => page.waitForFunction(() => window.__holdNext === null && typeof window.__release === 'function', null, { timeout: 4000 });
+const release = (page, next = null) => page.evaluate(n => {
+  const go = window.__release;
+  window.__release = null;
+  window.__holdNext = n;
+  go();
+}, next);
+const failView = page => page.evaluate(() => { window.__failNext = { op: 'settings_update', code: 'validation', message: 'The view was not saved.' }; });
+
+/**
+ * Chooses `view` while a dialog is open, which blocks the mouse: the script clicks a View button
+ * it adds, so the app's own click handler and setView run. Added, clicked and removed in one task,
+ * before any draw. Throws unless setView ran: in that task it writes the page's data-view (a write
+ * of the same value counts too). The caller also checks the settings_update native got.
+ */
+const changeViewByScript = async (page, assert, view) => {
+  const wrote = await page.evaluate(v => {
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
+    const button = document.createElement('button');
+    Object.assign(button, { type: 'button' });
+    Object.assign(button.dataset, { action: 'view-set', view: v });
+    document.getElementById('workspace-app').append(button);
+    button.click();
+    const writes = observer.takeRecords().length;
+    observer.disconnect();
+    button.remove();
+    return writes > 0 && document.documentElement.dataset.view === v;
+  }, view);
+  assert(wrote, `the script's click on ${view} never reached setView`);
+};
+/** Chooses `view` with Settings' own switch, and checks setView showed it at once. */
+const changeViewInSettings = async (page, assert, view) => {
+  if (!await page.locator('[data-action="view-set"]').count()) {
+    await page.evaluate(() => { window.__workspace.route('settings', 'appearance'); });
+    await page.waitForSelector('[data-action="view-set"]');
+  }
+  await page.evaluate(() => {
+    window.__viewWrites = 0;
+    window.__viewObserver?.disconnect();
+    window.__viewObserver = new MutationObserver(records => { window.__viewWrites += records.length; });
+    window.__viewObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-view'] });
+  });
+  await page.click(`[data-action="view-set"][data-view="${view}"]`);
+  await page.waitForFunction(() => window.__viewWrites > 0, null, { timeout: 2000 });
+  assert(await page.evaluate(() => window.__viewWrites > 0), `Settings' ${view} never reached setView`);
+};
+/** The views native was asked to save, once there are `n` of them. */
+const savedViews = async (page, n) => {
+  await page.waitForFunction(k => window.__bridgeCalls.filter(([op, d]) => op === 'settings_update' && 'view' in d).length >= k, n, { timeout: 4000 });
+  return page.evaluate(() => window.__bridgeCalls.filter(([op, d]) => op === 'settings_update' && 'view' in d).map(([, d]) => d.view));
+};
+const viewNow = page => page.evaluate(() => ({ page: document.documentElement.dataset.view, root: document.getElementById('workspace-app').dataset.view, mirror: localStorage.getItem('codemie.view'), settings: window.__workspace.store.get().snapshot.settings.view || 'default' }));
+/** The page, the mirror and the settings end on `view`. */
+const viewEnds = async (page, view) => {
+  await page.waitForFunction(v => document.documentElement.dataset.view === v && localStorage.getItem('codemie.view') === v
+    && (window.__workspace.store.get().snapshot.settings.view || 'default') === v, view, { timeout: 4000 });
+  return viewNow(page);
+};
+/** The text is still in the conversation's box, whichever view shows it now. */
+const textStays = async (page, settled, assert, id, want, what) => {
+  const view = (await viewNow(page)).page;
+  if (!await page.locator(`form[data-form="reply"][data-id="${id}"]`).count()) {
+    await page.evaluate(() => window.__workspace.route('inbox'));
+    await settled(page);
+    if (!await page.locator(`form[data-form="reply"][data-id="${id}"]`).count()) await openRow(page, settled, view, id);
+  }
+  const value = await page.inputValue('#reply-body');
+  assert(value === want, `${what}: the box holds ${JSON.stringify(value)}`);
+};
 
 export async function replyChecks({ open, check, assert, shot, settled, calls, OUT }) {
   // R1: three controls, nothing clipped, both themes, both views, three widths, on all three kinds
@@ -146,9 +237,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // row mid-send, still sends exactly once.
   for (const theme of ['dark', 'light']) {
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R4 (${theme}): a double click on Send to Jordan sends once`, async () => {
-        await openRow(page, settled, 'default', 'c-reply-1');
+        await openRow(page, settled, 'compact', 'c-reply-1');
         await page.fill('#reply-body', 'See you at 11.');
         assert(await text(page, '[data-action="reply-send"]') === 'Send to Jordan', await text(page, '[data-action="reply-send"]'));
         const before = { prepare: (await calls(page, 'action_prepare')).length, confirm: (await calls(page, 'action_confirm')).length };
@@ -162,9 +253,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await context.close().catch(() => {});
     }
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R4 (${theme}): a re-render during a Teams send still sends once`, async () => {
-        await openRow(page, settled, 'default', 'c-reply-2');
+        await openRow(page, settled, 'compact', 'c-reply-2');
         await page.fill('#reply-body', 'Approved, go ahead.');
         assert(await text(page, '[data-action="reply-send"]') === 'Send to Release crew', await text(page, '[data-action="reply-send"]'));
         const before = { prepare: (await calls(page, 'action_prepare')).length, confirm: (await calls(page, 'action_confirm')).length };
@@ -182,10 +273,10 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // select under ⋯, Draft options' "Suggest times from my calendar" and its instructions) never
   // sends: the form has no submit button, so implicit submission cannot click Send. A button
   // takes Enter as its own click, so the sweep covers fields only. A real click on Send, and an
-  // armed ⌘↩, still send once each.
-  for (const theme of ['dark', 'light']) {
-    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
-    await check(`reply R13 (${theme}): Enter on a field in the reply form never sends`, async () => {
+  // armed ⌘↩, still send once each in Compact; in Default each opens Review & send.
+  for (const theme of ['dark', 'light']) for (const view of ['default', 'compact']) {
+    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: { view } });
+    await check(`reply R13 (${theme}, ${view}): Enter on a field in the reply form never sends`, async () => {
       const FIELDS = 'form[data-form="reply"] :is(input, select, textarea)';
       const nothingSent = async what => {
         await page.waitForTimeout(300);
@@ -207,7 +298,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
         }
         return pressed;
       };
-      await openRow(page, settled, 'default', 'c-reply-1');
+      await openRow(page, settled, view, 'c-reply-1');
       await page.fill('#reply-body', 'See you at 11.');
 
       await openOptions(page);
@@ -232,6 +323,18 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await page.waitForSelector(`${MORE}[open]`, { state: 'detached' });
       assert(await sweep('the reply form') >= 2, 'the reply form sweep pressed too few fields');
 
+      assert(await page.locator(NO_SUBMIT).count() === 0, 'the reply form has a submit-capable button');
+      if (view === 'default') {
+        await page.click('[data-action="reply-send"]');
+        await page.waitForSelector(REVIEW);
+        await cancelDialog(page);
+        await page.click('#reply-body');
+        await page.keyboard.type(' One more thing.');
+        await page.keyboard.press('Meta+Enter');
+        await page.waitForSelector(REVIEW);
+        assert(await sent(page, calls) === 0 && (await calls(page, 'action_prepare')).length === 2, `Default recorded ${await sent(page, calls)} confirms`);
+        return;
+      }
       await page.click('[data-action="reply-send"]');
       await page.waitForSelector('.ws-reply-status:has-text("Sent to Jordan.")', { timeout: 4000 });
       assert(await sent(page, calls) === 1 && (await calls(page, 'action_prepare')).length === 1, `a click on Send recorded ${await sent(page, calls)} confirms`);
@@ -245,7 +348,6 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await page.waitForTimeout(300);
       assert(await sent(page, calls) === 2 && (await calls(page, 'action_prepare')).length === 2, `an armed ⌘↩ recorded ${await sent(page, calls)} confirms in all`);
       assert((await lastCall(page, 'action_prepare'))?.body === 'One more thing.', JSON.stringify(await lastCall(page, 'action_prepare')));
-      assert(await page.locator('form[data-form="reply"] :is(button:not([type]), button[type=submit], input[type=submit], input[type=image])').count() === 0, 'the reply form has a submit-capable button');
     });
     await context.close().catch(() => {});
   }
@@ -253,9 +355,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // R14 (I1): text typed while a Teams send is in flight stays in the box and is saved; only the
   // text that was sent leaves.
   for (const theme of ['dark', 'light']) {
-    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
     await check(`reply R14 (${theme}): text typed during a Teams send survives it`, async () => {
-      await openRow(page, settled, 'default', 'c-reply-1');
+      await openRow(page, settled, 'compact', 'c-reply-1');
       await page.fill('#reply-body', 'See you at 11.');
       await page.evaluate(() => { window.__confirmHold = true; window.__finishConfirm = null; });
       await page.click('[data-action="reply-send"]');
@@ -272,8 +374,8 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       assert(await page.inputValue('#reply-body') === want, `the box lost the new text: "${await page.inputValue('#reply-body')}"`);
       const saves = await calls(page, 'draft_save');
       assert(saves.at(-1)?.text === want, `the new text was not saved: ${JSON.stringify(saves.map(d => d.text))}`);
-      await openRow(page, settled, 'default', 'm-reply-1');
-      await openRow(page, settled, 'default', 'c-reply-1');
+      await openRow(page, settled, 'compact', 'm-reply-1');
+      await openRow(page, settled, 'compact', 'c-reply-1');
       assert(await page.inputValue('#reply-body') === want, `the new text did not survive re-opening: "${await page.inputValue('#reply-body')}"`);
     });
     await context.close().catch(() => {});
@@ -308,9 +410,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // refused inline with the text kept.
   for (const theme of ['dark', 'light']) {
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R6 (${theme}): the mail confirm, and Return never confirms it`, async () => {
-        await openRow(page, settled, 'default', 'm-reply-1');
+        await openRow(page, settled, 'compact', 'm-reply-1');
         await page.fill('#reply-body', 'Looks good, thanks.');
         await page.click('[data-action="reply-send"]');
         await page.waitForSelector('.ws-modal[open]:has-text("Send this reply?")');
@@ -339,9 +441,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await context.close().catch(() => {});
     }
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R6 (${theme}): a redirected Reply-To is tagged "(new)"`, async () => {
-        await openRow(page, settled, 'default', 'm-reply-1');
+        await openRow(page, settled, 'compact', 'm-reply-1');
         await page.evaluate(() => { window.__replyTo = 'assistant@other.test'; });
         await page.fill('#reply-body', 'Looks good, thanks.');
         await page.click('[data-action="reply-send"]');
@@ -351,9 +453,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await context.close().catch(() => {});
     }
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R6 (${theme}): a changed destination is refused inline, with the text kept`, async () => {
-        await openRow(page, settled, 'default', 'm-reply-1');
+        await openRow(page, settled, 'compact', 'm-reply-1');
         await page.evaluate(() => { window.__replyToChanged = true; });
         await page.fill('#reply-body', 'Looks good, thanks.');
         await page.click('[data-action="reply-send"]');
@@ -376,9 +478,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // own ⌘↩ without sending.
   for (const theme of ['dark', 'light']) {
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R7 (${theme}): ⌘↩ waits for a touch, ignores a repeat, and a menu blocks it`, async () => {
-        await openRow(page, settled, 'default', 'c-reply-1');
+        await openRow(page, settled, 'compact', 'c-reply-1');
         await plan(page, { outcome: 'hold' });
         await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
         await page.waitForSelector('.ws-draft-running', { timeout: 4000 });
@@ -428,9 +530,9 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await context.close().catch(() => {});
     }
     {
-      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+      const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
       await check(`reply R7 (${theme}): ⌘↩ on a touched mail reply opens the confirm; Enter inside it sends nothing`, async () => {
-        await openRow(page, settled, 'default', 'm-reply-1');
+        await openRow(page, settled, 'compact', 'm-reply-1');
         await page.click('#reply-body');
         await page.keyboard.type('Looks good.');
         await page.keyboard.press('Meta+Enter');
@@ -521,8 +623,8 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   }
 
   // R16 (reply design ruling 19, amended): a Today row opens in place with the thread, the
-  // composer and the named Send; ✦ draft runs there, a Teams Send sends once on the click, a mail
-  // Send asks the short confirm, one row is open at a time, a click again or Esc closes it, and
+  // composer and the named Send; ✦ draft runs there, in Compact a Teams Send sends once on the
+  // click and a mail Send asks the short confirm, in Default both open Review & send, one row is open at a time, a click again or Esc closes it, and
   // nothing overflows. Both views, both themes, 1000 and 1440.
   for (const theme of ['dark', 'light']) {
     for (const view of ['default', 'compact']) {
@@ -560,9 +662,16 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
           await page.waitForTimeout(350);
           assert((await calls(page, 'action_prepare')).length === before, 'an untouched draft was sent by ⌘↩');
           await page.click(`${jordan} [data-action="reply-send"]`);
-          await page.waitForSelector(`${jordan} .ws-reply-status:has-text("Sent to Jordan.")`, { timeout: 4000 });
+          // What has gone out: the Compact click sent it; Default's opened Review & send, cancelled here.
+          const gone = view === 'compact' ? 1 : 0;
+          if (view === 'compact') await page.waitForSelector(`${jordan} .ws-reply-status:has-text("Sent to Jordan.")`, { timeout: 4000 });
+          else {
+            await page.waitForSelector(REVIEW);
+            await cancelDialog(page);
+            assert(await page.inputValue('#reply-body') === 'Sure, the notes are attached.', 'Cancel changed the text');
+          }
           await page.waitForTimeout(300);
-          assert(await sent(page, calls) === 1, `Teams Send sent ${await sent(page, calls)} times`);
+          assert(await sent(page, calls) === gone, `Teams Send sent ${await sent(page, calls)} times`);
 
           // Another row opens and the first closes; the mail reply autosaves and Send asks first.
           const priya = TODAY_ROW('m-reply-1');
@@ -574,11 +683,11 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
           await page.waitForTimeout(1600);
           assert((await calls(page, 'draft_save')).some(d => d.text === 'Looks good.'), 'no autosave of the Today reply');
           await page.click(`${priya} [data-action="reply-send"]`);
-          await page.waitForSelector('.ws-modal[open]:has-text("Send this reply?")');
-          assert((await text(page, '.ws-modal[open] .ws-modal-body')).includes('To: priya.n@example.test'), await text(page, '.ws-modal[open] .ws-modal-body'));
+          await page.waitForSelector(view === 'compact' ? CONFIRM : REVIEW);
+          assert((await text(page, '.ws-modal[open] .ws-modal-body')).includes(view === 'compact' ? 'To: priya.n@example.test' : 'priya.n@example.test'), await text(page, '.ws-modal[open] .ws-modal-body'));
           await page.click('.ws-modal[open] button:has-text("Cancel")');
           await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
-          assert(await sent(page, calls) === 1, 'the mail confirm sent on Cancel');
+          assert(await sent(page, calls) === gone, 'Cancel sent the mail reply');
 
           // A click again closes the row; Esc closes it too.
           await page.click('.ws-attention .ws-msg-row[data-id="m-reply-1"]');
@@ -698,5 +807,468 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
     });
     await dc.close().catch(() => {});
     await cc.close().catch(() => {});
+  }
+
+  // R17: in Default, the Send button and ⌘↩, for Teams and Outlook, open Review & send. Nothing is
+  // confirmed before its "Send reply", nor on Cancel or Return; then exactly once. The text and its
+  // saved draft stay, the toast shows, and no recipient is marked "(new)".
+  for (const theme of ['dark', 'light']) for (const [channel, { id, to }] of Object.entries(REPLIES)) for (const how of ['click', '⌘↩']) {
+    const { page, context, errors } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+    await check(`reply R17 (${theme}, ${channel}, ${how}): Default reviews every send`, async () => {
+      const send = async () => {
+        if (how === 'click') await page.click('[data-action="reply-send"]');
+        else {
+          await page.click('#reply-body');
+          await page.keyboard.press('Meta+Enter');
+        }
+        await page.waitForSelector(REVIEW);
+      };
+      await openRow(page, settled, 'default', id);
+      await page.evaluate(() => { window.__replyTo = 'assistant@other.test'; });
+      await page.click('#reply-body');
+      await page.keyboard.type(BODY);
+      await send();
+      const dialog = await text(page, '.ws-modal[open] .ws-modal-body');
+      assert(dialog.includes(BODY) && !dialog.includes('(new)'), dialog);
+      if (channel === 'mail') assert(dialog.includes('assistant@other.test'), dialog);
+      assert(await text(page, '.ws-modal[open] button[type=submit]') === 'Send reply', 'no Send reply');
+      assert(await page.locator(CONFIRM).count() === 0, 'the short confirm opened');
+      assert(await count(page, calls, 'action_prepare') === 1 && await sent(page, calls) === 0, 'something was confirmed before Send reply');
+      await page.waitForTimeout(250);
+      if (how === 'click') await shot(page, `reply-review-default-${theme}-${channel}`);
+      await cancelDialog(page);
+      assert(await sent(page, calls) === 0, 'Cancel sent the reply');
+      await textStays(page, settled, assert, id, BODY, 'Cancel');
+
+      await send();
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      assert(await sent(page, calls) === 0, 'Return sent the reply');
+      await textStays(page, settled, assert, id, BODY, 'Return');
+
+      await send();
+      await submitDialog(page);
+      await page.waitForSelector('.ws-toast:has-text("Sent for delivery.")', { timeout: 4000 });
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await page.waitForTimeout(1900);
+      assert(await sent(page, calls) === 1 && await count(page, calls, 'action_prepare') === 3, `Send reply recorded ${await sent(page, calls)} confirms`);
+      await textStays(page, settled, assert, id, BODY, 'after Send reply');
+      const stored = await page.evaluate(i => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'draft' && r.id === `manual:${i}`)?.data.text, id);
+      assert(stored === BODY, `the saved draft is ${JSON.stringify(stored)}`);
+      assert(await page.locator(`.ws-reply-status:has-text("Sent to ${to}")`).count() === 0, 'Compact’s sent line shows in Default');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R18 (R41): until Default has its own submit button, submitting the form does nothing in either view.
+  for (const view of ['default', 'compact']) for (const [channel, { id }] of Object.entries(REPLIES)) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: { view } });
+    await check(`reply R18 (${view}, ${channel}): submitting the form saves, prepares, confirms and opens nothing`, async () => {
+      await openRow(page, settled, view, id);
+      const before = await page.evaluate(() => window.__bridgeCalls.length);
+      // Set without an input event: no autosave is due, so any save would be the submit's.
+      const submitted = await page.evaluate(body => {
+        const field = document.getElementById('reply-body');
+        field.value = body;
+        let heard = 0;
+        field.form.addEventListener('submit', () => { heard++; }, { once: true });
+        field.form.requestSubmit();
+        return heard;
+      }, BODY);
+      assert(submitted === 1, 'the form was not submitted');
+      await page.waitForTimeout(700);
+      const after = (await page.evaluate(n => window.__bridgeCalls.slice(n), before)).map(([op]) => op).filter(op => /^(draft_save|action_)/.test(op));
+      assert(after.length === 0 && await page.locator('.ws-modal[open]').count() === 0, `submitting the form did ${after.join() || 'open a dialog'}`);
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R19: a Compact send overtaken by a change to Default, held at each step: the save, the prepare
+  // and the read after it (the snapshot still says Compact). It opens Review & send and confirms
+  // nothing; also when the view's save fails, or the view goes back to Compact. Settings' own switch.
+  for (const [channel, { id }] of Object.entries(REPLIES)) for (const at of ['save', 'prepare', 'read']) for (const then of ['saved', 'fails', 'back']) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R19 (${channel}): Default chosen during the ${at} of a Compact send (${then}) opens Review & send`, async () => {
+      await openRow(page, settled, 'compact', id);
+      await page.fill('#reply-body', BODY);
+      await hold(page, at === 'save' ? 'draft_save' : 'action_prepare');
+      await page.click('[data-action="reply-send"]');
+      await isHeld(page);
+      if (at === 'read') {
+        await release(page, 'changes_since');
+        await isHeld(page);
+        assert(await count(page, calls, 'action_prepare') === 1, 'the read held is not the one after the prepare');
+      }
+      if (then === 'fails') await failView(page);
+      await changeViewInSettings(page, assert, 'default');
+      if (then === 'back') await changeViewInSettings(page, assert, 'compact');
+      assert((await viewNow(page)).settings === 'compact', 'the snapshot no longer says Compact');
+      assert(await page.locator('.ws-modal[open]').count() === 0 && await sent(page, calls) === 0, 'the send went on while it was held');
+      await release(page);
+      await page.waitForSelector(REVIEW, { timeout: 5000 });
+      assert((await text(page, '.ws-modal[open] .ws-modal-body')).includes(BODY), 'Review & send has another text');
+      if (then === 'fails') {
+        await page.waitForFunction(() => window.__failNext === null, null, { timeout: 4000 });
+        await page.waitForSelector('.ws-toast:has-text("The view was not saved.")', { timeout: 4000 });
+      } else {
+        const views = await savedViews(page, then === 'back' ? 2 : 1);
+        assert(views.join() === (then === 'back' ? 'default,compact' : 'default'), `native was asked for ${views}`);
+      }
+      const want = then === 'saved' ? 'default' : 'compact';
+      const ends = await viewEnds(page, want);
+      assert(ends.root === want, JSON.stringify(ends));
+      await page.waitForTimeout(300);
+      assert(await page.locator(CONFIRM).count() === 0 && await page.locator('.ws-modal[open]').count() === 1, 'not exactly the review dialog');
+      assert(await count(page, calls, 'action_prepare') === 1 && await sent(page, calls) === 0, `${await sent(page, calls)} confirms without Send reply`);
+      await cancelDialog(page);
+      assert(await sent(page, calls) === 0, 'Cancel sent the reply');
+      await textStays(page, settled, assert, id, BODY, 'Cancel');
+      assert(await page.locator('.ws-reply-status:has-text("Sending")').count() === 0, 'the status still says Sending…');
+      if (want === 'compact') {
+        // A new send, with both the saved and the requested view Compact, takes Compact's route.
+        await page.click('[data-action="reply-send"]');
+        if (channel === 'mail') {
+          await page.waitForSelector(CONFIRM);
+          await submitDialog(page);
+        }
+        await page.waitForFunction(() => window.__bridgeCalls.filter(([op]) => op === 'action_confirm').length === 1, null, { timeout: 4000 });
+        await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+        assert(await page.locator(REVIEW).count() === 0, 'a new Compact send was reviewed');
+      }
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R20: Default chosen with the short Outlook confirm open. Its Send closes it and opens Review &
+  // send for the same prepared action, with the view's save done, still on its way, failed, or the
+  // view back to Compact. Cancel or Escape on the confirm instead sends and opens nothing.
+  for (const then of ['saved', 'held', 'fails', 'back']) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R20: Default chosen with the Outlook confirm open (${then}): its Send opens Review & send`, async () => {
+      await openRow(page, settled, 'compact', 'm-reply-1');
+      await page.fill('#reply-body', BODY);
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(CONFIRM);
+      if (then === 'held') await hold(page, 'settings_update');
+      if (then === 'fails') await failView(page);
+      await changeViewByScript(page, assert, 'default');
+      if (then === 'back') await changeViewByScript(page, assert, 'compact');
+      if (then === 'held') {
+        await isHeld(page);
+        assert((await viewNow(page)).settings === 'compact', 'the snapshot no longer says Compact');
+      } else if (then === 'fails') {
+        await page.waitForFunction(() => window.__failNext === null, null, { timeout: 4000 });
+        await page.waitForSelector('.ws-toast:has-text("The view was not saved.")', { timeout: 4000 });
+      } else {
+        const views = await savedViews(page, then === 'back' ? 2 : 1);
+        assert(views.join() === (then === 'back' ? 'default,compact' : 'default'), `native was asked for ${views}`);
+      }
+      if (then !== 'held') await viewEnds(page, then === 'saved' ? 'default' : 'compact');
+      assert(await page.locator(CONFIRM).count() === 1, 'the view change closed the confirm');
+      await submitDialog(page);
+      await page.waitForSelector(REVIEW);
+      assert(await page.locator('.ws-modal[open]').count() === 1, 'the short confirm is still open');
+      await page.waitForFunction(() => document.querySelectorAll('.ws-modal').length === 1, null, { timeout: 2000 });
+      if (then === 'held') {
+        await release(page);
+        assert((await savedViews(page, 1)).join() === 'default', 'the held save was not the view’s');
+        await viewEnds(page, 'default');
+      }
+      assert(await count(page, calls, 'action_prepare') === 1 && await sent(page, calls) === 0, `${await sent(page, calls)} confirms without Send reply`);
+      if (then === 'back') {
+        await cancelDialog(page);
+        assert(await sent(page, calls) === 0, 'Cancel sent the reply');
+      } else {
+        await submitDialog(page);
+        await page.waitForSelector('.ws-toast:has-text("Sent for delivery.")', { timeout: 4000 });
+        await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+        const confirms = await calls(page, 'action_confirm');
+        assert(confirms.length === 1 && confirms[0].actionId === 'action-1' && await count(page, calls, 'action_prepare') === 1, JSON.stringify(confirms));
+      }
+      // Default's steps after a send, whichever view shows now: the text stays.
+      await textStays(page, settled, assert, 'm-reply-1', BODY, 'after Review & send');
+    });
+    await context.close().catch(() => {});
+  }
+  for (const how of ['Cancel', 'Escape']) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R20: ${how} on the Outlook confirm after Default was chosen opens and sends nothing`, async () => {
+      await openRow(page, settled, 'compact', 'm-reply-1');
+      await page.fill('#reply-body', BODY);
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(CONFIRM);
+      await changeViewByScript(page, assert, 'default');
+      assert((await savedViews(page, 1)).join() === 'default', 'the view was not saved');
+      if (how === 'Cancel') await cancelDialog(page);
+      else await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal', { state: 'detached' });
+      await page.waitForTimeout(300);
+      assert(await page.locator('.ws-modal').count() === 0 && await sent(page, calls) === 0 && await count(page, calls, 'action_prepare') === 1, `${how} opened or sent something`);
+      await textStays(page, settled, assert, 'm-reply-1', BODY, how);
+    });
+    await context.close().catch(() => {});
+  }
+  for (const how of ['Cancel', 'Escape']) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R20: ${how} while the Outlook confirm is being sent: it goes out once, and nothing opens`, async () => {
+      await openRow(page, settled, 'compact', 'm-reply-1');
+      await page.fill('#reply-body', BODY);
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(CONFIRM);
+      await page.evaluate(() => { window.__confirmHold = true; window.__finishConfirm = null; });
+      await page.waitForTimeout(450);
+      // Two clicks in one task: the second finds the button off.
+      await page.evaluate(() => { const b = document.querySelector('.ws-modal[open] button[type=submit]'); b.click(); b.click(); });
+      await page.waitForFunction(() => typeof window.__finishConfirm === 'function', null, { timeout: 4000 });
+      await changeViewByScript(page, assert, 'default');
+      if (how === 'Cancel') await cancelDialog(page);
+      else await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal', { state: 'detached' });
+      await page.evaluate(() => { window.__confirmHold = false; window.__finishConfirm(); });
+      assert((await savedViews(page, 1)).join() === 'default', 'the view was not saved');
+      await viewEnds(page, 'default');
+      await page.waitForTimeout(500);
+      assert(await sent(page, calls) === 1 && await page.locator('.ws-modal').count() === 0, `${await sent(page, calls)} confirms`);
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R21 (Review Focus 1): the review a Compact send was moved to has expired: native's message
+  // shows in the dialog, the text stays, and nothing is prepared or sent again by itself.
+  for (const [channel, { id }] of Object.entries(REPLIES)) {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R21 (${channel}): an expired review shows native's message, keeps the text and retries nothing`, async () => {
+      const message = 'Review expired. Prepare the action again.';
+      await openRow(page, settled, 'compact', id);
+      await page.fill('#reply-body', BODY);
+      await hold(page, 'action_prepare');
+      await page.click('[data-action="reply-send"]');
+      await isHeld(page);
+      await changeViewInSettings(page, assert, 'default');
+      await release(page);
+      await page.waitForSelector(REVIEW);
+      assert((await savedViews(page, 1)).join() === 'default', 'the view was not saved');
+      await page.evaluate(m => { window.__failNext = { op: 'action_confirm', code: 'review_expired', message: m }; }, message);
+      await submitDialog(page);
+      await page.waitForSelector(`.ws-modal[open] .ws-modal-error:has-text("${message}")`);
+      assert(await page.evaluate(() => window.__failNext) === null, 'native was not asked to confirm');
+      await page.waitForTimeout(800);
+      // The refused confirm is not recorded by the mock: any recorded one would be a retry.
+      assert(await sent(page, calls) === 0 && await count(page, calls, 'action_prepare') === 1, 'something was prepared or confirmed again');
+      assert(await page.locator(REVIEW).count() === 1 && await page.locator('.ws-toast:has-text("Sent for delivery.")').count() === 0, 'the review closed or says it was sent');
+      await cancelDialog(page);
+      await textStays(page, settled, assert, id, BODY, 'an expired review');
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R22: a stale Compact Send, still on screen while the change to Default is being saved, is
+  // reviewed; and a save of the reply or a prepare that fails sends nothing, in both views.
+  for (const [channel, { id }] of Object.entries(REPLIES)) {
+    {
+      const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+      await check(`reply R22 (${channel}): a stale Compact Send after Default was chosen opens Review & send`, async () => {
+        await openRow(page, settled, 'compact', id);
+        await page.fill('#reply-body', BODY);
+        await page.waitForSelector('.ws-reply-status:has-text("Saved on this device")', { timeout: 4000 });
+        await settled(page);
+        await hold(page, 'settings_update');
+        await page.evaluate(() => { window.__staleSend = document.querySelector('.ws-crow-body [data-action="reply-send"]'); });
+        await changeViewByScript(page, assert, 'default');
+        await isHeld(page);
+        assert(await page.evaluate(() => {
+          const button = window.__staleSend;
+          const live = button.isConnected && !button.disabled && !!button.closest('.ws-crow-body');
+          button.click();
+          return live;
+        }), 'the Compact Send was no longer on screen');
+        await release(page);
+        await page.waitForSelector(REVIEW);
+        assert((await savedViews(page, 1)).join() === 'default', 'the view was not saved');
+        assert(await sent(page, calls) === 0 && await page.locator('.ws-modal[open]').count() === 1, 'the stale Send sent the reply');
+        await cancelDialog(page);
+        await textStays(page, settled, assert, id, BODY, 'the stale Send');
+      });
+      await context.close().catch(() => {});
+    }
+    for (const view of ['default', 'compact']) {
+      const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: { view } });
+      await check(`reply R22 (${channel}, ${view}): a failed save or prepare opens and sends nothing`, async () => {
+        await openRow(page, settled, view, id);
+        for (const op of ['draft_save', 'action_prepare']) {
+          // ⌘↩, not a click: the box's blur saves too, and would meet the failure before Send's own save.
+          await page.fill('#reply-body', '');
+          await page.click('#reply-body');
+          await page.keyboard.type(BODY);
+          await page.evaluate(o => { window.__failNext = { op: o, code: 'offline', message: `No answer to ${o}.` }; }, op);
+          await page.keyboard.press('Meta+Enter');
+          await page.waitForSelector(`.ws-reply-status:has-text("No answer to ${op}.")`, { timeout: 4000 });
+          await page.waitForTimeout(500);
+          assert(await page.locator('.ws-modal').count() === 0 && await count(page, calls, 'action_prepare') === 0 && await sent(page, calls) === 0, `a failed ${op} went on`);
+          assert(await page.inputValue('#reply-body') === BODY, `a failed ${op} changed the text`);
+        }
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  // R23 (R43): the unfinished-choices dialog. The send starts at the click that opened it, so a
+  // Default chosen before or while it is open is reviewed even if Compact is back by its button.
+  // Cancel drops that start: the next Send, with both views Compact, takes Compact's route.
+  for (const theme of ['dark', 'light']) for (const [channel, { id, to }] of Object.entries(REPLIES)) {
+    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R23 (${theme}, ${channel}): the unfinished-choices button follows the start made at Send`, async () => {
+      const UNFINISHED = '.ws-modal[open]:has-text("Finish your reply first?")';
+      const draft = 'Yes [11:00 / 12:00] works for me.';
+      const label = async () => (await text(page, '.ws-modal[open] button[type=submit]')).trim();
+      const editReply = async () => {
+        await page.click('.ws-modal[open] button:has-text("Edit reply")');
+        await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      };
+      const openUnfinished = async () => {
+        await page.click('[data-action="reply-send"]');
+        await page.waitForSelector(UNFINISHED);
+      };
+      /** Opens the conversation in the view on screen, once that view is drawn. */
+      const show = async view => {
+        await viewEnds(page, view);
+        await settled(page);
+        await textStays(page, settled, assert, id, draft, `the ${view} box`);
+      };
+      const goesToReview = async what => {
+        const before = await count(page, calls, 'action_prepare');
+        await submitDialog(page);
+        await page.waitForSelector(REVIEW);
+        assert(await count(page, calls, 'action_prepare') === before + 1 && await sent(page, calls) === 0, `${what}: confirmed`);
+        await cancelDialog(page);
+      };
+      await openRow(page, settled, 'compact', id);
+      await plan(page, { outcome: 'ok', ms: 200, text: draft, questions: [] });
+      await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
+      await page.waitForFunction(t => document.getElementById('reply-body')?.value === t, draft, { timeout: 4000 });
+      await settled(page);
+
+      // Default requested and back to Compact while the dialog is open.
+      await openUnfinished();
+      assert(await label() === (channel === 'chat' ? 'Send anyway' : 'Review anyway'), await label());
+      await changeViewByScript(page, assert, 'default');
+      await changeViewByScript(page, assert, 'compact');
+      assert((await savedViews(page, 2)).join() === 'default,compact', 'the views were not saved');
+      await viewEnds(page, 'compact');
+      await goesToReview('Default and back');
+
+      // Only the saved view changes, with no request: set through the store, as another writer would.
+      await show('compact');
+      await openUnfinished();
+      for (const view of ['default', 'compact']) {
+        await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
+        await viewEnds(page, view);
+      }
+      await goesToReview('only the saved view changed');
+
+      // Default when the dialog opened; both views are Compact when its button is clicked.
+      await show('compact');
+      await changeViewInSettings(page, assert, 'default');
+      await show('default');
+      await openUnfinished();
+      assert(await label() === 'Review anyway', await label());
+      await changeViewByScript(page, assert, 'compact');
+      await viewEnds(page, 'compact');
+      assert(await label() === 'Review anyway', 'the label changed while the dialog was open');
+      await goesToReview('Default when it opened');
+
+      // Cancelled after a Default chosen while it was open: that start is gone.
+      await show('compact');
+      await openUnfinished();
+      await changeViewByScript(page, assert, 'default');
+      await changeViewByScript(page, assert, 'compact');
+      await viewEnds(page, 'compact');
+      const prepared = await count(page, calls, 'action_prepare');
+      await editReply();
+      await page.waitForTimeout(300);
+      assert(await count(page, calls, 'action_prepare') === prepared, 'cancelling the dialog prepared a send');
+      await show('compact');
+      await openUnfinished();
+      await submitDialog(page);
+      if (channel === 'mail') {
+        await page.waitForSelector(CONFIRM);
+        await submitDialog(page);
+      }
+      await page.waitForFunction(() => window.__bridgeCalls.filter(([op]) => op === 'action_confirm').length === 1, null, { timeout: 4000 });
+      await page.waitForSelector(`.ws-reply-status:has-text("Sent to ${to}.")`, { timeout: 4000 });
+      assert(await page.locator('.ws-modal[open]').count() === 0, 'a dialog stayed open');
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R24: a prepared reply reopened from Decisions is confirmed only by its review's Send reply, in
+  // both views and for both kinds; a prepared event keeps its own button.
+  for (const view of ['default', 'compact']) for (const kind of ['chat_reply', 'mail_reply', 'event']) {
+    const review = kind === 'event'
+      ? { title: 'Roadmap review', start: '2026-12-01T10:00:00Z', end: '2026-12-01T10:30:00Z', timeZone: 'UTC', calendar: 'Calendar', attendees: [], body: BODY }
+      : { title: 'Create event', recipients: [{ emailAddress: { address: 'priya.n@example.test' } }], body: BODY };
+    const { page, context } = await open({
+      hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: { view },
+      patch: (s, now) => s.records.push({ id: 'prepared-1', kind: 'action', source: 'action', connectionId: s.connection.id, workspaceId: 'personal', revision: 'p1', updatedAt: Math.floor(now / 1000), data: { kind, state: 'prepared', nonce: 'nonce-p', account: s.connection.email, review } }),
+    });
+    await check(`reply R24 (${view}, ${kind}): reopened from Decisions, it goes out only from its review`, async () => {
+      await page.click('.ws-lane[data-lane="decisions"]');
+      await page.click('[data-action="action-detail"][data-id="prepared-1"]');
+      await page.waitForSelector(REVIEW);
+      const label = (await text(page, '.ws-modal[open] button[type=submit]')).trim();
+      assert(label === (kind === 'event' ? 'Create event' : 'Send reply'), label);
+      assert(await sent(page, calls) === 0, 'opening it confirmed it');
+      await cancelDialog(page);
+      assert(await sent(page, calls) === 0, 'Cancel confirmed it');
+      await page.click('[data-action="action-detail"][data-id="prepared-1"]');
+      await page.waitForSelector(REVIEW);
+      await submitDialog(page);
+      await page.waitForSelector('.ws-toast:has-text("Sent for delivery.")', { timeout: 4000 });
+      const confirms = await calls(page, 'action_confirm');
+      assert(confirms.length === 1 && confirms[0].actionId === 'prepared-1' && confirms[0].nonce === 'nonce-p', JSON.stringify(confirms));
+      assert(await count(page, calls, 'action_prepare') === 0, 'it was prepared again');
+    });
+    await context.close().catch(() => {});
+  }
+
+  // R25: Restore stays on Cancel and goes after Send reply; the text stays.
+  {
+    const { page, context } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+    await check('reply R25: after Send reply in Default, Restore is cleared and the text stays', async () => {
+      await openRow(page, settled, 'default', 'c-reply-1');
+      await page.fill('#reply-body', BODY);
+      await plan(page, { outcome: 'ok', ms: 200 });
+      await page.fill('#reply-change', 'shorter');
+      await page.press('#reply-change', 'Enter');
+      await page.waitForSelector('[data-action="ai-draft-restore"]', { timeout: 4000 });
+      const changed = await page.inputValue('#reply-body');
+      await settled(page);
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(REVIEW);
+      await cancelDialog(page);
+      await settled(page);
+      assert(await page.locator('[data-action="ai-draft-restore"]').count() === 1, 'Cancel cleared Restore');
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(REVIEW);
+      await submitDialog(page);
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await page.waitForSelector('[data-action="ai-draft-restore"]', { state: 'detached', timeout: 4000 });
+      assert(await page.inputValue('#reply-body') === changed && await sent(page, calls) === 1, 'the text went or it was not sent once');
+    });
+    await context.close().catch(() => {});
+  }
+  for (const theme of ['dark', 'light']) {
+    const { page, context } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: COMPACT });
+    await check(`reply R25 (${theme}): Compact's Outlook confirm looks as before`, async () => {
+      await openRow(page, settled, 'compact', 'm-reply-1');
+      await page.fill('#reply-body', BODY);
+      await page.click('[data-action="reply-send"]');
+      await page.waitForSelector(CONFIRM);
+      await page.waitForTimeout(250);
+      await shot(page, `reply-confirm-compact-${theme}`);
+      assert((await text(page, '.ws-modal[open] button[type=submit]')).trim() === 'Send', 'the confirm’s button changed');
+    });
+    await context.close().catch(() => {});
   }
 }

@@ -2305,6 +2305,17 @@ const openOptions = async page => {
   await page.waitForSelector('#draft-options');
   await page.waitForTimeout(150);
 };
+/** Changes the view with Settings' own switch, then opens `id` in the Inbox. */
+const inView = async (page, view, id) => {
+  await page.evaluate(() => window.__workspace.route('settings', 'appearance'));
+  await page.click(`[data-action="view-set"][data-view="${view}"]`);
+  await page.waitForFunction(v => window.__workspace.store.get().snapshot.settings.view === v, view);
+  await page.evaluate(() => window.__workspace.route('inbox'));
+  await settled(page);
+  await page.click(`.ws-inbox-row[data-id="${id}"]`);
+  await page.waitForSelector(`${view === 'compact' ? '.ws-crow-body' : '.ws-read'}[data-message-id="${id}"] #reply-body`);
+  await settled(page);
+};
 for (const theme of ['dark', 'light']) {
   const { page, context, errors } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
 
@@ -2380,7 +2391,10 @@ for (const theme of ['dark', 'light']) {
     await page.click('[data-action="ai-draft-choice"][data-option="Yes, 11:00 works for me"]');
     const value = await page.locator('#reply-body').inputValue();
     assert(value.startsWith('Yes, 11:00 works for me. If that changes') && !value.includes('['), value);
-    // Teams sends on the click: no dialog, action_prepare then action_confirm with its nonce.
+    // In Compact (Default reviews every send, reply-checks.mjs R17) Teams sends on the click: no
+    // dialog, action_prepare then action_confirm with its nonce.
+    await inView(page, 'compact', 'c-reply-1');
+    assert(await page.locator('#reply-body').inputValue() === value, 'the view change lost the text');
     const before = (await page.evaluate(() => window.__bridgeCalls)).length;
     assert(await text(page, '[data-action="reply-send"]') === 'Send to Jordan', `primary reads ${await text(page, '[data-action="reply-send"]')}`);
     // A double click sends one message.
@@ -2404,7 +2418,7 @@ for (const theme of ['dark', 'light']) {
 
   await check(`${theme}: the user's own brackets send without a warning`, async () => {
     await page.click('.ws-inbox-row[data-id="m-reply-1"]');
-    await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] #reply-body');
+    await page.waitForSelector('.ws-crow-body[data-message-id="m-reply-1"] #reply-body');
     await page.fill('#reply-body', 'Merged in [EPMCDME-1234], the rest is [WIP]. [Yes / No] for the demo?');
     assert(await text(page, '[data-action="reply-send"]') === 'Send to Priya…', `primary reads ${await text(page, '[data-action="reply-send"]')}`);
     const before = (await page.evaluate(() => window.__bridgeCalls)).length;

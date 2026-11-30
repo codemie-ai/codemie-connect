@@ -62,6 +62,8 @@ import { createPluginsController } from './settings-plugins.js';
 import { createRemovalSwitch } from './task-provider-watch.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { viewOf, readViewMirror, writeViewMirror } from './view-mode.js';
+import { createReplyGate, createViewChange } from './reply-gate.js';
+import { createReplySender } from './reply-send.js';
 import { clickRow, enterRow, escRow, nextAfter, followOpen, retrySource } from './inbox-open.js';
 import { captureBar, captureOn, isCaptureKey, newCaptureView } from './capture-model.js';
 import { createCaptureController } from './capture-controller.js';
@@ -107,8 +109,12 @@ const OPTIMISTIC = {
   meeting_download: previewRun('transcript_download'),
   job_cancel: previewJobCancel,
 };
+// Whether a reply must go through Review & send. It sees every snapshot shown, drawn or not.
+const replyGate = createReplyGate({ saved: () => viewOf(store?.get()?.snapshot?.settings) });
 // A read with a snapshot in hand asks only what changed since it (changes.js).
-const store = invoke ? createStore(watched, { optimistic: OPTIMISTIC, deltas: true }) : null;
+const store = invoke ? createStore(watched, {
+  optimistic: OPTIMISTIC, deltas: true, onSnapshot: result => replyGate.observe(viewOf(result.snapshot.settings)),
+}) : null;
 
 const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
@@ -343,13 +349,25 @@ function applyView(view) {
   writeViewMirror(localStorage, view);
 }
 
-function setView(view) {
-  flushReplySave();
-  state.replyTouched = null;
-  applyView(view);
-  closeRow();
-  return mutate('settings_update', { view });
-}
+const setView = createViewChange({
+  gate: replyGate,
+  flush: () => {
+    flushReplySave();
+    state.replyTouched = null;
+  },
+  apply: applyView,
+  save: view => {
+    closeRow();
+    return mutate('settings_update', { view });
+  },
+  saved: () => viewOf(snap().settings),
+  // Held like every other draw: under a dialog, or while the mouse button is down.
+  redraw: async () => {
+    if (!ready) return;
+    if (modalOpen() || pressing) heldRender = true;
+    else await render();
+  },
+});
 
 // ---------------------------------------------------------------- shell
 
@@ -2571,7 +2589,8 @@ function newEventDialog() {
   });
 }
 
-function reviewAction(result) {
+/** Review & send, or a new event's review. `onSent` runs once native answered the confirm. */
+function reviewAction(result, { onSent } = {}) {
   const review = result.review || {};
   const people = review.recipients || review.attendees || [];
   openModal({
@@ -2590,6 +2609,7 @@ function reviewAction(result) {
     returnCancels: true,
     onSubmit: async () => {
       const r = await mutate('action_confirm', { actionId: result.actionId, nonce: result.nonce });
+      onSent?.();
       toast(r.message || 'Sent for delivery.', 'success');
     },
   });
@@ -2969,7 +2989,7 @@ async function handle(action, el, ev) {
       if (field) field.value = '';
       return;
     }
-    // The primary Send: today's review (`submitForm('reply')`).
+    // The primary Send, as a click or ⌘↩ (`submitForm('reply')`).
     case 'reply-send': {
       const form = el.closest('form[data-form="reply"]');
       return form ? submitForm(form) : undefined;
@@ -3167,6 +3187,8 @@ async function submitForm(form) {
     case 'registration':
       return confirmModal({ title: 'Change application registration?', text: 'You will need to sign in to Microsoft again.', confirm: 'Save and sign out', onConfirm: () => mutate('settings_update', { clientId: String(f.get('clientId')).trim(), tenant: String(f.get('tenant')).trim() }) });
     case 'reply': {
+      // The send starts here, at the click: a Default chosen while the dialog below is open counts.
+      const started = replyGate.start();
       const id = form.dataset.id;
       const key = form.dataset.key || id;
       // A re-render can replace the form mid-request; never prepare two sends for one reply.
@@ -3174,57 +3196,62 @@ async function submitForm(form) {
       const body = String(f.get('body') || '');
       const chat = getRecord('message', id)?.data.channel === 'chat';
       const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
-      if (open.length) return confirmUnfinished(open, { submit: chat ? 'Send anyway' : 'Review anyway', then: () => guardedSend(key, id, body) });
-      return guardedSend(key, id, body);
+      if (open.length) return confirmUnfinished(open, { submit: chat && !replyGate.isDefault() ? 'Send anyway' : 'Review anyway', then: () => guardedSend(key, id, body, started) });
+      return guardedSend(key, id, body, started);
     }
     default: return undefined;
   }
 }
 
 /** One send per reply at a time: a second click, ⌘↩ or a re-rendered form mid-send sends nothing. */
-async function guardedSend(key, id, body) {
+async function guardedSend(key, id, body, started) {
   if (replyInFlight.has(key)) return undefined;
   replyInFlight.add(key);
   syncReplyBox(document.getElementById('reply-body'));
   try {
-    return await sendReply(id, body);
+    return await sendReply(id, body, started);
   } finally {
     replyInFlight.delete(key);
     syncReplyBox(document.getElementById('reply-body'));
   }
 }
 
+const replySender = createReplySender({
+  gate: replyGate,
+  save: queueReplySave,
+  mutate,
+  review: reviewReply,
+  confirmMail: mailConfirm,
+  afterSent,
+  status: (m, value) => showReplyStatus(draftKeyOf(m), value),
+});
+
 /**
- * Sends the reply in the box (DESIGN 6.4 Sending), on the user's click or armed ⌘↩: saves it, has
- * native prepare it, then a Teams reply is confirmed in the same click and an Outlook reply asks
- * "Send this reply?" first. A failure keeps the text and puts native's sentence in the status line.
+ * Sends the reply in the box (DESIGN 6.4 Sending), on the user's click or armed ⌘↩ (`started`,
+ * made then). In Default it opens Review & send; in Compact a Teams reply is confirmed in the same
+ * click and an Outlook reply asks "Send this reply?" first (reply-send.js). A failure keeps the
+ * text and puts native's sentence in the status line.
  */
-async function sendReply(id, body) {
+async function sendReply(id, body, started = replyGate.start()) {
   const m = getRecord('message', id);
   if (!m) throw new Error('This conversation is no longer available. Refresh and try again.');
   if (!body.trim()) throw new Error('Write a reply first.');
+  return replySender.send(m, body, started);
+}
+
+/** Review & send for a reply. After it, the text and its saved draft stay; only Restore goes. */
+function reviewReply(result, m) {
   const key = draftKeyOf(m);
-  const chat = m.data.channel === 'chat';
-  let result;
-  try {
-    await queueReplySave(m, body);
-    if (chat) showReplyStatus(key, 'Sending…');
-    result = await mutate('action_prepare', { kind: chat ? 'chat_reply' : 'mail_reply', sourceId: id, body });
-    if (!chat) return mailConfirm(result, m, body);
-    await mutate('action_confirm', { actionId: result.actionId, nonce: result.nonce });
-  } catch (err) {
-    showReplyStatus(key, { text: err?.message || String(err), tone: 'error' });
-    return undefined;
-  }
-  return afterSent(m, body);
+  reviewAction(result, { onSent: () => { if (state.drafts[key]) state.drafts[key].restore = null; } });
 }
 
 /**
  * The short Outlook confirm (DESIGN 6.4): where the mail goes — To (a Reply-To the thread never
  * showed tagged "(new)"), Cc, the subject and the signature — not the body, which is on screen.
- * Cancel is focused and Return cancels; Send takes a click or Space.
+ * Cancel is focused and Return cancels; Send takes a click or Space. When the reply needs review by
+ * then (Default was chosen), it closes and Review & send opens for the same prepared action.
  */
-function mailConfirm(result, m, body) {
+function mailConfirm(result, m, { onSend }) {
   return openModal({
     title: 'Send this reply?',
     subtitle: `${result.account || 'Microsoft 365'} · expires in 5 minutes`,
@@ -3234,14 +3261,20 @@ function mailConfirm(result, m, body) {
     size: 'sm',
     returnCancels: true,
     workspaceId: result.workspaceId,
-    onSubmit: async () => {
-      try {
-        await mutate('action_confirm', { actionId: result.actionId, nonce: result.nonce });
-      } catch (err) {
+    onSubmit: async (_form, dialog) => {
+      const outcome = await onSend().catch(err => {
         if (err?.code === 'review_expired') throw new Error('This confirm expired. Click Send again.');
         throw err;
+      });
+      // Closed meanwhile is a Cancel: nothing opens.
+      if (outcome !== 'review' || !dialog.open) return undefined;
+      dialog.close();
+      try {
+        reviewReply(result, m);
+      } catch (err) {
+        fail(err);
       }
-      await afterSent(m, body);
+      return false;
     },
   });
 }

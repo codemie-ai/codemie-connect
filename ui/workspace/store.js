@@ -41,8 +41,10 @@ const REBASE_TRIES = 5;
  *  (null: none). The operation id is the one sent, so a record native names by it (a new task)
  *  is shown under its final id. With `deltas`, a read with a snapshot in hand asks native what
  *  changed since it (`changes_since`, changes.js) and reads the whole snapshot only at first, on
- *  a reset or when that fails. */
-export function createStore(invoke, { now = () => performance.now(), optimistic = {}, deltas = false } = {}) {
+ *  a reset or when that fails. `onSnapshot(result)` is called at once each time what `get()`
+ *  gives is updated, also by the reads and previews `subscribe` is not told of (a read landing
+ *  while a write is on its way); it only observes. */
+export function createStore(invoke, { now = () => performance.now(), optimistic = {}, deltas = false, onSnapshot = null } = {}) {
   // What native last gave, and what is shown: that with the changes on their way laid over it.
   let state = null;
   let shown = null;
@@ -71,6 +73,14 @@ export function createStore(invoke, { now = () => performance.now(), optimistic 
   const show = () => {
     changes = changes.filter(c => c.after === null || c.after >= applied);
     shown = state && changes.reduce(lay, state);
+    if (!shown || !onSnapshot) return;
+    try {
+      onSnapshot(shown);
+    } catch (err) {
+      // Thrown on its own, so it is reported without failing the read or write that showed this
+      // (an error thrown here, as from a subscriber, would leave the queue's writes unsettled).
+      queueMicrotask(() => { throw err; });
+    }
   };
   const tell = () => {
     show();
