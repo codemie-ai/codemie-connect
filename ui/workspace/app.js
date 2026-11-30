@@ -331,6 +331,8 @@ const viewOnScreen = () => drawnView || (store?.get()?.snapshot ? viewOf(snap().
  *  that keeps state per view moves it to the new one, once. */
 function followView(view) {
   const changed = drawnView !== null && drawnView !== view;
+  // While the old view is still the one on screen: what it must end there (Side by side).
+  if (changed) meetingsUi.leaveView();
   drawnView = view;
   if (changed) meetingsUi.changeView(view);
 }
@@ -1855,6 +1857,12 @@ function dockFor(page) {
   return {
     layout: () => docks.get(page),
     collapse: (id, on) => dockUi.setCollapsed(page, id, on),
+    // The same change of the layout, stored without a draw or a word said.
+    fold: (id, on) => {
+      const layout = docks.get(page);
+      const made = setCollapsed(layout, DOCKS[page], id, on);
+      if (!made.refused && made.layout !== layout) docks.set(page, made.layout);
+    },
     visible: () => visibleTabs(docks.get(page)),
     show: id => showDockTab(page, id),
   };

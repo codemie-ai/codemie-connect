@@ -51,8 +51,9 @@ const ONE_MEETING = {
  * event card; `canRender()` whether a read may re-render now; `summaryInputs()` the plugins'
  * call slots and the plugins installed and on, for the summary tabs; `timer(fn, ms)` a delay.
  * `dock` is the page's sections: `layout()`, `collapse(id, on)` (a section, or the one holding
- * tab `id`; it re-renders), `visible()` the tabs in view, and `show(id)` brings tab `id` into view
- * in the section that holds it (the caller re-renders). `view()` is the view drawn, `'default'`
+ * tab `id`; it re-renders), `fold(id, on)` the same change stored without a draw, `visible()` the
+ * tabs in view, and `show(id)` brings tab `id` into view in the section that holds it (the caller
+ * re-renders). `view()` is the view drawn, `'default'`
  * (the original sections: Notes, Transcript, Tasks and Files, `state.meetings.pane` the one the
  * hash names) or `'compact'` (one meeting section and its panes).
  */
@@ -61,7 +62,7 @@ export function createMeetingsController({
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
   summaryInputs = () => ({ slots: [], plugins: [] }), timer = (fn, ms) => setTimeout(fn, ms),
-  dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
+  dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
   view = () => viewOf(snap().settings),
   // The action items column's "Add N to Tasks" and Undo, and Default's Accept and Accept all
   // (spec "The task target"): Connect's own board by default; app.js passes `activeTaskTarget`,
@@ -69,8 +70,6 @@ export function createMeetingsController({
   taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }), undo: async () => ({ done: [], failed: [] }) },
 }) {
   const v = () => state.meetings;
-  /** The view drawn, by a name the functions that keep the page's state in `view` can use. */
-  const viewNow = view;
   /** Whether the page is Default's: the original sections. */
   const sections = () => view() === 'default';
 
@@ -116,7 +115,8 @@ export function createMeetingsController({
 
   // ---------------------------------------------------------------- reads
 
-  /** id → {rev, transcript, files, docs: {key: {text}|{error}}, pending}; `rev` is the meeting
+  /** id → {rev, transcript, files, docs: {key: {text}|{error}}, pending}; `pending` maps the
+   *  key of each read under way to its promise; `rev` is the meeting
    *  record's revision when it was read (a new revision empties it). */
   const cache = new Map();
   let glossaryRead = { at: 0, value: null, pending: false };
@@ -124,7 +124,7 @@ export function createMeetingsController({
   function entry(id) {
     let c = cache.get(id);
     if (!c || c.rev !== revOf(id)) {
-      c = { rev: revOf(id), transcript: undefined, files: undefined, docs: {}, pending: new Set() };
+      c = { rev: revOf(id), transcript: undefined, files: undefined, docs: {}, pending: new Map() };
       cache.set(id, c);
     }
     return c;
@@ -136,24 +136,42 @@ export function createMeetingsController({
   }
   const docKey = (docId, version) => (version ? `${docId}@${version}` : docId);
 
-  /** Reads one part of a meeting folder into the cache; true when it read something new. */
+  /** Reads one part of a meeting folder into the cache; true when it read something new. A read
+   *  of the same part already under way is shared: this caller waits for it and answers false,
+   *  since the one that started it says what is new (so a page draws once for a read). When the
+   *  record changed meanwhile that answer is for an older revision, and whoever waited for it
+   *  reads the part again. A read that failed is kept as its error, and asked for again by the
+   *  next caller that needs the part (`docText`, Reload). */
   async function read(id, key, request) {
     const c = entry(id);
-    if (c.pending.has(key)) return false;
-    c.pending.add(key);
-    let value;
+    /** The record changed while this was read: the answer is an older revision's. */
+    const stale = () => cache.get(id) !== c || c.rev !== revOf(id);
+    const running = c.pending.get(key);
+    if (running) {
+      await running;
+      return stale() ? read(id, key, request) : false;
+    }
+    const job = (async () => {
+      let value;
+      try {
+        value = await store.query('meeting_read', { meetingId: id, ...request });
+      } catch (err) {
+        value = { error: { code: err?.code || 'error', message: err?.message || String(err) } };
+      }
+      if (cache.get(id) !== c) return false;
+      if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
+      else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
+      else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
+      return true;
+    })();
+    c.pending.set(key, job);
+    let fresh;
     try {
-      value = await store.query('meeting_read', { meetingId: id, ...request });
-    } catch (err) {
-      value = { error: { code: err?.code || 'error', message: err?.message || String(err) } };
+      fresh = await job;
     } finally {
       c.pending.delete(key);
     }
-    if (cache.get(id) !== c) return false;
-    if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
-    else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
-    else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
-    return true;
+    return stale() ? read(id, key, request) : fresh;
   }
 
   const glossary = () => glossaryRead.value;
@@ -216,7 +234,6 @@ export function createMeetingsController({
    */
   function follow(fresh = []) {
     note();
-    listSeen();
     if (!sections()) return;
     const shown = shownTabs();
     const came = fresh.map(id => id.replace(/^mtg-/, '')).filter(tab => shown.includes(tab));
@@ -240,9 +257,8 @@ export function createMeetingsController({
    * shown becomes the other view's of the same name (Compact's summary is Notes in Default, which
    * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does), and an
    * unsaved document edit of the open meeting opens Notes with it. The selected meeting, its
-   * filters, the document shown, the edit and Side by side stay; nothing is saved or drawn here.
-   * The one thing written is the view's own layout, and only to open a list that Side by side
-   * folded there and that was left folded when it ended in the other view (`listBack`).
+   * filters, the document shown and the edit stay; nothing is saved or drawn here. Side by side
+   * has ended by now (`leaveView`).
    */
   function changeView(next) {
     moved();
@@ -251,9 +267,20 @@ export function createMeetingsController({
     const pane = editing ? 'notes' : paneForView(view.pane, next);
     Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
     if (next === 'default' && pane) showTab(pane);
-    for (const fold of Object.values(view.sideFold || {})) fold.crossed = true;
-    if (!view.compare) listBack();
     note();
+  }
+
+  /**
+   * The view is about to change (app.js calls this while the old view is still the one drawn,
+   * before `changeView`): Side by side ends in the view being left, with what the person ending
+   * it there would get, the list's section opened again when Side by side had folded it, but
+   * stored without a draw. Each view has its own list, so nothing of it is carried over.
+   */
+  function leaveView() {
+    const view = v();
+    if (!view.compare) return;
+    view.compare = false;
+    if (view.listBefore === false && listSection()?.collapsed) dock.fold('mtg-list', false);
   }
 
   // ---------------------------------------------------------------- the summary tabs
@@ -421,53 +448,19 @@ export function createMeetingsController({
     await rerender();
   }
 
-  // Each view has its own list, so each has its own record of a fold made by Side by side:
-  // `state.meetings.sideFold[view]` is `{touched, crossed}` while that view's list is folded by
-  // it (`touched`: the person folded or opened the list themselves since; `crossed`: the view
-  // changed since). Only the list of the view on screen is ever opened or folded.
-  const folds = () => (v().sideFold ||= {});
-  /** Our own fold or opening of the list is under way: not the person's doing. */
-  let folding = false;
-  async function foldList(on) {
-    folding = true;
-    try {
-      await collapseList(on);
-    } finally {
-      folding = false;
-    }
-  }
-  /** The sections changed (app.js tells through `follow`): a list folded or opened by the person
-   *  while Side by side has it folded is theirs from then on. */
-  function listSeen() {
-    const fold = folds()[view()];
-    if (!fold || folding) return;
-    const collapsed = !!listSection()?.collapsed;
-    if (collapsed !== fold.collapsed) Object.assign(fold, { collapsed, touched: true });
-  }
-  /** Whether the list a fold of Side by side left may be opened again: still folded, and not
-   *  folded by the person themselves across a change of view. */
-  const mayOpen = fold => !!fold && !!listSection()?.collapsed && !(fold.crossed && fold.touched);
-  /** Entering a view with Side by side off: the list it folded there opens again, without a draw. */
-  function listBack() {
-    const fold = folds()[view()];
-    delete folds()[view()];
-    if (mayOpen(fold)) dock.show('mtg-list');
-  }
-
   /** Side by side takes the list's room: its section collapses, unless it holds the meeting (in
-   *  Default, the notes) too, and opens again afterwards unless it was collapsed before. */
+   *  Default, the notes) too, and opens again afterwards unless it was collapsed before. The fold
+   *  draws the page, and that draw may be the one that changes the view (`leaveView` ends Side
+   *  by side then): everything is decided before it, and nothing is done after it. */
   async function setCompare(on) {
-    const page = v();
-    if (!!on === !!page.compare) return;
-    page.compare = !!on;
+    const view = v();
+    if (!!on === !!view.compare) return;
+    view.compare = !!on;
     const list = listSection();
-    const fold = folds()[view()];
-    delete folds()[view()];
     if (on) {
-      if (!list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting')) return;
-      await foldList(true);
-      folds()[view()] = { collapsed: true, touched: false, crossed: false };
-    } else if (mayOpen(fold)) await foldList(false);
+      view.listBefore = !list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting');
+      if (!view.listBefore) await collapseList(true);
+    } else if (view.listBefore === false && list?.collapsed) await collapseList(false);
   }
 
   /** ↑/↓ on the list moves the selection (not while typing, in a dialog or in the meeting); ←/→
@@ -830,37 +823,48 @@ export function createMeetingsController({
   }
 
   /** Saves the open edit. Its answer changes that edit only, and only while it is still the open
-   *  one: unchanged since Save it closes; typed in since, it stays open on what this save stored
-   *  (native keeps the version and adds one to the rev it was sent), so the next Save follows
-   *  the person's own. A Save while one is on its way sends nothing: its base would be the old one. */
+   *  one on the base (version and rev) this Save sent: unchanged since Save it closes; typed in
+   *  since, it stays open on what this save stored (native keeps the version and adds one to the
+   *  rev it was sent), so the next Save follows the person's own. A refusal shows the newer text
+   *  beside the person's. Until all of that is on the edit a Save sends nothing (`saving`): its
+   *  base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
     if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
     const doc = docOf(id, docId);
     const sent = { text: ed.draft, version: ed.version, rev: ed.rev };
+    /** Still the open edit, on the base this Save sent (not started from a newer text since). */
+    const mine = () => v().editing === ed && ed.version === sent.version && ed.rev === sent.rev;
+    let saved = false;
+    let draw = false;
     ed.saving = true;
     try {
-      await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
-    } catch (err) {
+      try {
+        await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
+        saved = true;
+      } catch (err) {
+        if (err?.code !== 'conflict') throw err;
+      }
+      if (saved) {
+        if (mine()) {
+          if (ed.draft === sent.text) v().editing = null;
+          else Object.assign(ed, { version: sent.version, rev: sent.rev + 1 });
+        }
+      } else if (mine()) {
+        // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
+        cache.delete(id);
+        const text = await docText(id, docId).catch(() => '');
+        if (mine()) {
+          const latest = docOf(id, docId) || doc;
+          ed.conflict = { text, version: latest?.version, rev: latest?.rev };
+          draw = true;
+        }
+      }
+    } finally {
       ed.saving = false;
-      if (err?.code !== 'conflict') throw err;
-      // An edit cancelled or replaced meanwhile has nothing to show the conflict in.
-      if (v().editing !== ed) return;
-      // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
-      cache.delete(id);
-      const text = await docText(id, docId).catch(() => '');
-      const latest = docOf(id, docId) || doc;
-      ed.conflict = { text, version: latest?.version, rev: latest?.rev };
-      if (v().editing === ed) await render();
-      return;
     }
-    ed.saving = false;
-    if (v().editing === ed) {
-      if (ed.draft === sent.text) v().editing = null;
-      else Object.assign(ed, { version: sent.version, rev: sent.rev + 1 });
-    }
-    await render();
-    toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
+    if (saved || draw) await render();
+    if (saved) toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
   }
 
   async function deleteDoc(id, docId) {
@@ -909,9 +913,10 @@ export function createMeetingsController({
 
   async function gotoLine(id, ref, line) {
     const view = v();
+    // Every click on a line is a move of its own, so an older one's late answer never wins.
+    const clicked = click();
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
-      const clicked = click();
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
       // The person moved on while the transcript was read (another meeting, section, page or
       // view, or a newer click): they stay there. The transcript read is kept.
@@ -1129,9 +1134,8 @@ export function createMeetingsController({
         return startEdit(id, docId);
       case 'meeting-list-toggle': {
         const hide = !listSection()?.collapsed;
-        // Showing the list ends Side by side. Either way the list is as the person wants it now.
+        // Showing the list ends Side by side.
         if (!hide) view.compare = false;
-        delete folds()[viewNow()];
         return collapseList(hide);
       }
       case 'meeting-people-all': view.peopleAll = id; return render();
@@ -1370,5 +1374,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the column's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, follow, arrive, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

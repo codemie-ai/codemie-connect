@@ -1005,6 +1005,65 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     await context.close().catch(() => {});
   }
 
+  // A view change ends Side by side in the view it leaves (fix round 2, R38), in both directions.
+  {
+    const lists = {
+      default: JSON.stringify({ panes: [{ id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 340, collapsed: false }, { id: 'p2', tabs: ['mtg-notes', 'mtg-transcript', 'mtg-tasks', 'mtg-files'], active: 'mtg-notes', w: 760, collapsed: false }], max: null }),
+      compact: JSON.stringify({ panes: [{ id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 340, collapsed: false }, { id: 'p2', tabs: ['mtg-meeting'], active: 'mtg-meeting', w: 900, collapsed: false }], max: null }),
+    };
+    const foldedList = text => JSON.stringify({ ...JSON.parse(text), panes: JSON.parse(text).panes.map((x, i) => (i ? x : { ...x, collapsed: true })) });
+    const keys = { default: V1, compact: V2 };
+    /** Side by side on in `from`, over the other view's list folded by the person. */
+    const sideBySide = async (from, to) => {
+      const opened = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, settings: { view: from }, localPrefs: { [keys[from]]: lists[from], [keys[to]]: foldedList(lists[to]) } });
+      const { page } = opened;
+      await page.waitForSelector('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
+      await settled(page);
+      await page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
+      await page.waitForSelector('.ws-mtg-compare .ws-mtg-doc:nth-child(2) .ws-md');
+      await page.waitForSelector('.ws-dock[data-page="meetings"] > .ws-pane.ws-pane-collapsed');
+      await settled(page);
+      return opened;
+    };
+    let last = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings', meetings: true });
+    await check('views: a view change ends Side by side where it was on, leaves that view’s layout as ending it there does, and the other view’s folded list and layout as they were', async () => {
+      for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+        // Ended by the person, with no view change.
+        const byHand = await sideBySide(from, to);
+        await last.context.close().catch(() => {});
+        last = byHand;
+        await byHand.page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="0"]');
+        await byHand.page.waitForSelector('.ws-mtg-list');
+        await settled(byHand.page);
+        const expected = await stored(byHand.page, keys[from]);
+        assert(JSON.parse(expected).panes[0].collapsed === false, `${from}: ending it opens the list`);
+        // Ended by the view change.
+        const { page, context, errors } = await sideBySide(from, to);
+        await last.context.close().catch(() => {});
+        last = { page, context };
+        assert(JSON.parse(await stored(page, keys[from])).panes[0].collapsed === true, `${from}: Side by side folds the list`);
+        await setView(page, to);
+        await page.waitForSelector(to === 'compact' ? '.ws-mtg-meeting-section[data-pane="notes"]' : '.ws-mtg-detail[data-panel="notes"]');
+        await settled(page);
+        assert(await page.locator('.ws-mtg-compare').count() === 0 && await page.evaluate(() => window.__workspace.state.meetings.compare) === false, `${from} → ${to}: Side by side has ended`);
+        assert(await stored(page, keys[from]) === expected, `${from} → ${to}: ${from}’s layout is the one ending it by hand leaves: ${await stored(page, keys[from])}`);
+        assert(await stored(page, keys[to]) === foldedList(lists[to]), `${from} → ${to}: ${to}’s layout is unchanged`);
+        assert(await page.locator('.ws-dock[data-page="meetings"] > .ws-pane.ws-pane-collapsed').count() === 1 && await page.locator('.ws-mtg-list').count() === 0, `${from} → ${to}: the list the person folded in ${to} stays folded`);
+        assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
+        // Choosing a document there, and going back: still nothing of the other view's is written.
+        await page.click('.ws-mtg-doc-picker > summary');
+        await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="short-summary"]');
+        await settled(page);
+        assert(await stored(page, keys[to]) === foldedList(lists[to]), `${from} → ${to}: choosing a document writes nothing`);
+        await setView(page, from);
+        await page.waitForSelector('.ws-mtg-list');
+        assert(await stored(page, keys[from]) === expected && await stored(page, keys[to]) === foldedList(lists[to]), `${from} → ${to} → ${from}: both layouts as they were`);
+        assert(errors.length === 0, errors.join(' | '));
+      }
+    });
+    await last.context.close().catch(() => {});
+  }
+
   // A view changed with a dialog open, and while a section is dragged: drawn once both are done.
   {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/transcript', meetings: true });
