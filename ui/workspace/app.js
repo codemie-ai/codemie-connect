@@ -22,7 +22,7 @@ import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   startChange, changeRequest,
 } from './draft-state.js';
-import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
+import { settings, settingsTabFor, settingsGroups, SETTINGS_MENU } from './view-settings.js';
 import { trackPress } from './press.js';
 import { createCodemieService } from './codemie/service.js';
 import { createCodemieController } from './codemie/controller.js';
@@ -1992,9 +1992,11 @@ function settingsMenu() {
   const saved = localJson(MENU_KEY, null);
   return { collapsed: saved?.collapsed === true, width: clampWidth(saved?.width) };
 }
+/** The Settings groups of the view on screen (the same names in both views). */
+const shownGroups = () => settingsGroups(viewOf(snap().settings));
 function foldedGroups() {
   const saved = localJson(FOLDED_KEY, []);
-  return Array.isArray(saved) ? saved.filter(name => SETTINGS_GROUPS.some(g => g.name === name)) : [];
+  return Array.isArray(saved) ? saved.filter(name => shownGroups().some(g => g.name === name)) : [];
 }
 const saveMenu = patch => setLocalPref(MENU_KEY, JSON.stringify({ ...settingsMenu(), ...patch }));
 const saveFolded = names => setLocalPref(FOLDED_KEY, JSON.stringify(names));
@@ -2039,7 +2041,7 @@ const focusEdge = () => document.querySelector('.ws-settings-edge')?.focus();
 
 /** Folds or unfolds Settings group `name`; with `only` (⌥-click) every other group folds. */
 async function foldGroup(name, only) {
-  const all = SETTINGS_GROUPS.map(g => g.name);
+  const all = shownGroups().map(g => g.name);
   if (!all.includes(name)) return;
   const folded = foldedGroups();
   const next = only ? all.filter(n => n !== name) : folded.includes(name) ? folded.filter(n => n !== name) : [...folded, name];
@@ -2051,8 +2053,8 @@ async function foldGroup(name, only) {
 /** Folds every group, or, when all are folded, unfolds them. */
 async function foldAll() {
   const folded = foldedGroups();
-  const fold = SETTINGS_GROUPS.some(g => !folded.includes(g.name));
-  saveFolded(fold ? SETTINGS_GROUPS.map(g => g.name) : []);
+  const fold = shownGroups().some(g => !folded.includes(g.name));
+  saveFolded(fold ? shownGroups().map(g => g.name) : []);
   announce(fold ? 'All groups folded' : 'All groups unfolded');
   await render();
 }

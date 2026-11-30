@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeService, controllerHarness } from './codemie-fakes.mjs';
-import { SETTINGS_TABS, LEGACY_TAB_REDIRECTS } from '../workspace/view-settings.js';
+import { settingsTabs, LEGACY_TAB_REDIRECTS } from '../workspace/view-settings.js';
 
 const el = (data = {}, extra = {}) => ({ dataset: data, value: extra.value, closest: () => null, ...extra });
 
@@ -15,7 +15,7 @@ test('unknown_action_is_not_handled', async () => {
 test('legacy_tab_ids_redirect', () => {
   assert.equal(LEGACY_TAB_REDIRECTS.usage, 'cm-overview');
   assert.equal(LEGACY_TAB_REDIRECTS.desktop, 'cm-apps');
-  const ids = SETTINGS_TABS.map(([, id]) => id);
+  const ids = settingsTabs('default').map(([, id]) => id);
   for (const gone of ['usage', 'installation', 'tools', 'desktop', 'health']) assert.ok(!ids.includes(gone), gone);
   for (const tab of ['cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health']) assert.ok(ids.includes(tab), tab);
 });

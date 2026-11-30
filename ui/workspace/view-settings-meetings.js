@@ -9,6 +9,7 @@ import { badge, button, card, checkbox, emptyState, field, select, settingRow, s
 import { zonedParts } from './format.js';
 import { COLUMNS, COLUMN_NAMES, columnName } from './tasks-model.js';
 import { RULE_FIELDS, meetingItems, ruleMatches, ruleText, templatesOf, transcriptsAllowed, firstRule } from './meetings-model.js';
+import { viewOf } from './view-mode.js';
 import { pinsOf } from './meeting-view-model.js';
 import { dotsSummary, menu, menuItems, plural, tplColor } from './view-meeting-tabs.js';
 import {
@@ -39,6 +40,9 @@ export const TAB_TEXT = {
   'meetings-glossary': 'Two plain Markdown documents the AI reads before every run: how names and terms are spelled, and which tags notes may use.',
   'meetings-tasks': 'Where your tasks live, and how tasks found in notes reach your board.',
 };
+
+/** Default's Tasks description is the original's; the rest is the same in both views. */
+const DEFAULT_TASKS_TEXT = 'How tasks found in notes reach your board.';
 
 const set = (key, checked, label) => toggle({ action: 'meetings-settings-set', checked: !!checked, attrs: { 'data-key': key, 'aria-label': label } });
 /** A select over `options`, keeping a stored value the list doesn't name. */
@@ -436,5 +440,5 @@ export function meetingsSettingsHeader(tab, s, v) {
   const actions = tab === 'meetings-templates'
     ? `${button('Add a skill', { action: 'meetings-settings-skill-add', iconName: 'skill' })}${button('New template', { action: 'meetings-settings-tpl-new', variant: 'primary', iconName: 'plus' })}`
     : tab === 'meetings-rules' ? button('Add rule', { action: 'meetings-settings-rule-add', variant: 'primary', iconName: 'plus' }) : '';
-  return { label: null, back: '', description: TAB_TEXT[tab], actions };
+  return { label: null, back: '', description: tab === 'meetings-tasks' && viewOf(s.settings) === 'default' ? DEFAULT_TASKS_TEXT : TAB_TEXT[tab], actions };
 }

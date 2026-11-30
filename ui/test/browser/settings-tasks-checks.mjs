@@ -157,4 +157,48 @@ export async function settingsTasksChecks({ open, check, assert, shot, settled, 
     });
     await context.close().catch(() => {});
   }
+
+  // ---------------------------------------------------------------- the menu follows the view, the page stays
+
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-tasks' });
+    await check('settings-tasks: the Settings menu changes order when the view changes under the open Tasks page, in both directions; the page, selection and focus stay', async () => {
+      await page.waitForSelector('.ws-settings-nav [data-tab="meetings-tasks"][aria-current="page"]');
+      const invoke = (op, data) => page.evaluate(([name, body]) => window.__TAURI__.core.invoke('workspace_request', { request: { op: name, data: body, workspaceId: 'personal' } }), [op, data]);
+      const menu = () => page.evaluate(() => ({
+        order: [...document.querySelectorAll('.ws-settings-nav [data-action="settings-tab"]')].map(b => b.dataset.tab).join(),
+        groups: [...document.querySelectorAll('.ws-settings-nav .ws-nav-section')].map(g => `${g.querySelector('.ws-nav-group')?.dataset.group}:${[...g.querySelectorAll('[data-action="settings-tab"]')].map(b => b.dataset.tab).join('+')}`).join('|'),
+        current: [...document.querySelectorAll('.ws-settings-nav [aria-current="page"]')].map(b => b.dataset.tab).join(),
+        title: document.querySelector('.ws-settings-header h2')?.textContent,
+        description: document.querySelector('.ws-settings-header p')?.textContent,
+        focus: document.activeElement?.dataset?.tab || document.activeElement?.tagName,
+        hash: location.hash,
+        panel: !!document.querySelector('.ws-tasks-provider-list'),
+      }));
+      const DEFAULT = 'general,ai,microsoft,appearance,layout,notifications,voice,queues,privacy,plugins,meetings-transcripts,meetings-templates,meetings-rules,meetings-glossary,meetings-tasks,cm-overview,cm-profiles,cm-agents,cm-apps,cm-health,activity,updates';
+      const COMPACT = 'general,ai,microsoft,appearance,layout,notifications,meetings-tasks,voice,queues,privacy,plugins,meetings-transcripts,meetings-templates,meetings-rules,meetings-glossary,cm-overview,cm-profiles,cm-agents,cm-apps,cm-health,activity,updates';
+      let got = await menu();
+      assert(got.order === DEFAULT && got.groups.includes('Meetings:meetings-transcripts+meetings-templates+meetings-rules+meetings-glossary+meetings-tasks'), `Default menu ${got.order}`);
+      assert(got.description === 'How tasks found in notes reach your board.', got.description);
+      await shot(page, 'settings-tasks-menu-default');
+      const steps = [['compact', COMPACT, 'Workspace', 'Where your tasks live, and how tasks found in notes reach your board.'], ['default', DEFAULT, 'Meetings', 'How tasks found in notes reach your board.'], ['compact', COMPACT, 'Workspace', null]];
+      for (const [view, order, holder, description] of steps) {
+        // Keyboard focus is on the Tasks item when the view changes.
+        await page.focus('.ws-settings-nav [data-tab="meetings-tasks"]');
+        await invoke('settings_update', { view });
+        await page.waitForFunction(v => document.documentElement.dataset.view === v, view);
+        await page.waitForFunction(o => [...document.querySelectorAll('.ws-settings-nav [data-action="settings-tab"]')].map(b => b.dataset.tab).join() === o, order);
+        await settled(page);
+        got = await menu();
+        assert(got.order === order, `${view} menu ${got.order}`);
+        assert(got.groups.split('|').find(g => g.startsWith(`${holder}:`)).includes('meetings-tasks'), `${view}: Tasks in ${holder}: ${got.groups}`);
+        assert(got.current === 'meetings-tasks' && got.title === 'Tasks' && got.panel && got.hash === '#/settings/meetings-tasks', `${view}: the page moved ${JSON.stringify(got)}`);
+        assert(description === null || got.description === description, `${view}: description ${got.description}`);
+        assert(got.focus === 'meetings-tasks', `${view}: focus is on ${got.focus}`);
+        await shot(page, `settings-tasks-menu-${view}`);
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

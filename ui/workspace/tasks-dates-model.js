@@ -3,6 +3,7 @@
 // the workspace time zone; "Check with <name>" rows; the date chips; the header's status line;
 // and which views the page offers. view-tasks-dates.js draws them.
 import { addDaysToKey, agoLabel, dateFromKey, dayKey, formatDate, formatTime } from './format.js';
+import { viewOf } from './view-mode.js';
 import { activeProvider, daysBetween, dueInfo, meetingOf, ownerOf, taskOrder, taskStatus } from './tasks-model.js';
 
 /** Statuses By date lists by their due date (To review has its own section). */
@@ -161,15 +162,18 @@ export function statusLine(tp, now = Date.now(), zone) {
 /** The view the Tasks page opens on: By date with a provider, the Board with Local. */
 export const defaultView = s => (activeProvider(s) === 'local' ? 'board' : 'dates');
 
-/** The views the page offers, `[id, label, icon]`: Board, List and By date with Local; By date
- *  and List with a provider (Todoist has no lanes). */
+/** The views the page offers, `[id, label, icon]`: Board and List in Default with Local (the
+ *  original page); Board, List and By date in Compact with Local; By date and List with a provider
+ *  in either view (Todoist has no lanes). Only the View setting (`viewOf`) decides. */
 export function viewsFor(s) {
-  if (activeProvider(s) === 'local') return [['board', 'Board', 'board'], ['list', 'List', 'list'], ['dates', 'By date', 'calendar']];
-  return [['dates', 'By date', 'calendar'], ['list', 'List', 'list']];
+  if (activeProvider(s) !== 'local') return [['dates', 'By date', 'calendar'], ['list', 'List', 'list']];
+  const own = [['board', 'Board', 'board'], ['list', 'List', 'list']];
+  return viewOf(s.settings) === 'compact' ? [...own, ['dates', 'By date', 'calendar']] : own;
 }
 
 /** The view shown: Local's choice (`view`) or the provider's (`providerView`), when the page
- *  offers it, else the default. */
+ *  offers it in this view, else the default. Never changes `v`: a saved choice the page doesn't
+ *  offer (By date in Default with Local) is shown as the default and kept. */
 export function shownView(v, s) {
   const chosen = activeProvider(s) === 'local' ? v?.view : v?.providerView;
   return viewsFor(s).some(([id]) => id === chosen) ? chosen : defaultView(s);

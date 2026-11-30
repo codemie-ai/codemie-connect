@@ -7,6 +7,7 @@ import { escapeHtml as e } from './store.js';
 import { badge, button, card, settingRow, toggle } from './ui.js';
 import { PRESETS, layoutChanged } from './today-grid.js';
 import { NAV } from './shell.js';
+import { viewOf } from './view-mode.js';
 import { MOD, MOD_SHIFT, MOD_THEN_SHIFT } from './platform.js';
 
 const BUILT_IN = Object.keys(PRESETS);
@@ -29,10 +30,13 @@ export const shortcutsFor = settings => [
   ...(settings?.askInMenu === true ? [['⌘.', 'Stop an answer']] : []),
 ];
 
-function movingCard({ locked, handles }) {
+/** The lock hint names where Today's lock is: its own button in Default (the original), the ⋯ menu in Compact. */
+const lockHint = view => (view === 'compact' ? 'Lock layouts in Today’s ⋯ menu' : 'The lock button on Today');
+
+function movingCard({ locked, handles }, view) {
   return card({
     title: 'Moving and resizing', iconName: 'sliders',
-    body: `${settingRow({ title: 'Lock layouts', text: 'Nothing on Today or on a page moves or resizes until you unlock. Lock layouts in Today’s ⋯ menu does the same.', control: toggle({ action: 'layout-lock', checked: locked, attrs: { 'aria-label': 'Lock layouts' } }) })}
+    body: `${settingRow({ title: 'Lock layouts', text: `Nothing on Today or on a page moves or resizes until you unlock. ${lockHint(view)} does the same.`, control: toggle({ action: 'layout-lock', checked: locked, attrs: { 'aria-label': 'Lock layouts' } }) })}
       ${settingRow({ title: 'Show handles', text: 'When the grips and resize edges appear.', control: `<div class="ws-segmented" role="group" aria-label="Show handles">${HANDLES.map(([value, text]) => `<button type="button" data-action="layout-handles" data-value="${value}" aria-pressed="${handles === value}">${e(text)}</button>`).join('')}</div>` })}`,
   });
 }
@@ -108,5 +112,5 @@ const keyboardCard = settings => card({
 /** The Layout tab. `prefs`: {locked, handles, sidebarCollapsed, menuCollapsed}; `docks`: {defs,
  *  layouts} by page; `today`: the Today grid ({active, layouts}). */
 export function layoutPanel(s, { prefs, docks, today }) {
-  return `${movingCard(prefs)}${todayCard(today)}${pagesCard(docks)}${menuCard(s.settings.hiddenPages, s.settings.askInMenu === true, s.settings.captureEnabled === true)}${menusCard(prefs)}${keyboardCard(s.settings)}`;
+  return `${movingCard(prefs, viewOf(s.settings))}${todayCard(today)}${pagesCard(docks)}${menuCard(s.settings.hiddenPages, s.settings.askInMenu === true, s.settings.captureEnabled === true)}${menusCard(prefs)}${keyboardCard(s.settings)}`;
 }

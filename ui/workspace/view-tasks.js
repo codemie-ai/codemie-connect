@@ -12,6 +12,7 @@ import {
 } from './tasks-model.js';
 import { shownView, statusLine, viewsFor } from './tasks-dates-model.js';
 import { datesView } from './view-tasks-dates.js';
+import { viewOf } from './view-mode.js';
 
 const TONES = { review: 'purple', todo: 'muted', doing: 'blue', waiting: 'amber', done: 'green' };
 const BADGE = { review: 'purple', todo: 'neutral', doing: 'info', waiting: 'warning', done: 'success', dismissed: 'neutral' };
@@ -76,9 +77,14 @@ function heading(p) {
   // The status line is no live region: "synced <ago>" changes text on every redraw.
   const views = viewsFor(p.s);
   const provider = activeProvider(p.s) !== 'local';
+  // Default with Local is the original page: Board and List under the board's description, and
+  // no status line (it says "Connect · on this Mac"). A provider's status shows in both views.
+  const original = !provider && viewOf(p.s.settings) === 'default';
+  const description = original ? DESCRIPTIONS.board : DESCRIPTIONS[p.v.shown] || DESCRIPTIONS.board;
+  const status = original ? '' : `
+      <div class="ws-tasks-status"><p class="ws-tasks-line">${e(statusLine(p.s.taskProvider, p.now, p.zone))}</p>${meetingChip(p)}</div>`;
   return `<header class="ws-page-heading ws-tasks-heading">
-    <div><h1>Tasks</h1><p class="ws-description">${e(DESCRIPTIONS[p.v.shown] || DESCRIPTIONS.board)}</p>
-      <div class="ws-tasks-status"><p class="ws-tasks-line">${e(statusLine(p.s.taskProvider, p.now, p.zone))}</p>${meetingChip(p)}</div></div>
+    <div><h1>Tasks</h1><p class="ws-description">${e(description)}</p>${status}</div>
     <div class="ws-actions">
       <div class="ws-segmented" role="tablist" aria-label="View">${views.map(([id, label, ico]) => `<button type="button" role="tab" data-action="tasks-view" data-view="${id}" aria-selected="${p.v.shown === id}">${icon(ico)}${label}</button>`).join('')}</div>
       ${button('New task', { action: 'task-new', variant: p.v.shown === 'dates' && reviewCount(p) > 1 ? 'secondary' : 'primary', iconName: 'plus' })}

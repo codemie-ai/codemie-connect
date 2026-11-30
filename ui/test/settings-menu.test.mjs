@@ -1,7 +1,7 @@
 // The Settings menu: groups that fold, the menu shrunk to icons, Find a setting, and the Layout page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { settings, SETTINGS_TABS, SETTINGS_GROUPS, settingsTabFor } from '../workspace/view-settings.js';
+import { settings, settingsTabs, settingsGroups, settingsTabFor } from '../workspace/view-settings.js';
 import { layoutPanel, shortcutsFor } from '../workspace/settings-layout.js';
 import { NAV } from '../workspace/shell.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -21,7 +21,7 @@ const drawn = (html, id) => new RegExp(`data-action="settings-tab" data-tab="${i
 test('a folded group hides its items but keeps the current one, with its count', () => {
   const html = page('meetings-templates', { folded: ['Meetings'] });
   assert.match(group(html, 'Meetings'), /aria-expanded="false"/);
-  assert.match(group(html, 'Meetings'), /<small class="ws-count">4<\/small>/);
+  assert.match(group(html, 'Meetings'), /<small class="ws-count">5<\/small>/);
   assert.ok(drawn(html, 'meetings-templates'), 'the current page stays');
   assert.ok(!drawn(html, 'meetings-rules'), 'the others fold away');
   assert.ok(drawn(html, 'general'), 'other groups stay open');
@@ -66,7 +66,7 @@ test('the shrunk menu draws icons with data-tip and no group names', () => {
   assert.match(html, /ws-settings-sidebar ws-settings-rail/);
   assert.match(html, /--ws-settings-w:58px/);
   assert.doesNotMatch(nav(html), /ws-nav-group|>Workspace<|>CodeMie<|>Meetings</);
-  for (const [, id, text] of SETTINGS_TABS) {
+  for (const [, id, text] of settingsTabs('default')) {
     assert.match(nav(html), new RegExp(`data-tab="${id}"[^>]*data-tip="${text.replace(/&/g, '&amp;')}"`), `${id} has a tip`);
   }
   assert.doesNotMatch(html, /data-action="settings-groups-all"/);
@@ -79,7 +79,7 @@ test('the menu edge is a separator with its width and a toggle button names the 
   assert.match(html, /--ws-settings-w:320px/);
   assert.doesNotMatch(page('general'), /--ws-settings-w/, 'the default width leaves the responsive CSS alone');
   assert.match(html, /data-action="settings-groups-all"[^>]*aria-label="Fold all groups"/);
-  assert.match(page('general', { folded: SETTINGS_TABS.map(t => t[0]).filter(Boolean) }), /aria-label="Unfold all groups"/);
+  assert.match(page('general', { folded: settingsTabs('default').map(t => t[0]).filter(Boolean) }), /aria-label="Unfold all groups"/);
   assert.match(html, /data-action="settings-menu-toggle"[^>]*⌘⇧\\/);
 });
 
@@ -92,22 +92,26 @@ test('Appearance shows the View card with Compact and Default', () => {
   assert.match(html, /Compact uses smaller text and opens messages in place\./);
 });
 
-test('Layout is the tab after Appearance', () => {
-  const ids = SETTINGS_TABS.map(t => t[1]);
-  assert.equal(ids[ids.indexOf('appearance') + 1], 'layout');
-  assert.deepEqual(SETTINGS_TABS[ids.indexOf('layout')], ['', 'layout', 'Layout', 'layout']);
+test('Layout is the tab after Appearance, in both views', () => {
+  for (const view of ['default', 'compact']) {
+    const tabs = settingsTabs(view);
+    const ids = tabs.map(t => t[1]);
+    assert.equal(ids[ids.indexOf('appearance') + 1], 'layout');
+    assert.deepEqual(tabs[ids.indexOf('layout')], ['', 'layout', 'Layout', 'layout']);
+  }
 });
 
-test('the Tasks tab sits in the Workspace group after Notifications; #/settings/meetings-tasks still opens it', () => {
-  const ids = SETTINGS_TABS.map(t => t[1]);
+test('Compact: the Tasks tab sits in the Workspace group after Notifications; #/settings/meetings-tasks still opens it (Default has it in Meetings: settings-view-order.test.mjs)', () => {
+  const tabs = settingsTabs('compact');
+  const ids = tabs.map(t => t[1]);
   assert.equal(ids[ids.indexOf('notifications') + 1], 'meetings-tasks', 'right after Notifications');
   // The id (and so its links) is unchanged.
-  assert.deepEqual(SETTINGS_TABS[ids.indexOf('meetings-tasks')], ['', 'meetings-tasks', 'Tasks', 'tasks']);
+  assert.deepEqual(tabs[ids.indexOf('meetings-tasks')], ['', 'meetings-tasks', 'Tasks', 'tasks']);
   assert.equal(settingsTabFor('meetings-tasks'), 'meetings-tasks');
-  const workspace = SETTINGS_GROUPS.find(g => g.name === 'Workspace');
-  assert.ok(workspace.items.some(([id]) => id === 'meetings-tasks'), 'now in the Workspace group');
-  const meetingsGroup = SETTINGS_GROUPS.find(g => g.name === 'Meetings');
-  assert.ok(!meetingsGroup.items.some(([id]) => id === 'meetings-tasks'), 'no longer in the Meetings group');
+  const workspace = settingsGroups('compact').find(g => g.name === 'Workspace');
+  assert.ok(workspace.items.some(([id]) => id === 'meetings-tasks'), 'in the Workspace group');
+  const meetingsGroup = settingsGroups('compact').find(g => g.name === 'Meetings');
+  assert.ok(!meetingsGroup.items.some(([id]) => id === 'meetings-tasks'), 'not in the Meetings group');
   // The panel draws "Where your tasks live" first, its own content unchanged below it.
   const html = page('meetings-tasks');
   assert.match(html, /<h2[^>]*>Tasks<\/h2>/);

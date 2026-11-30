@@ -187,4 +187,82 @@ export async function tasksDatesChecks({ open, check, assert, shot, settled, cal
     assert(errors.length === 0, errors.join(' | '));
   });
   await context.close().catch(() => {});
+
+  // ---------------------------------------------------------------- the view and provider change, the saved choice stays (parity § 8)
+
+  const local = snapshot => {
+    snapshot.taskProvider = {
+      active: 'local', name: 'Connect',
+      available: [{ id: 'local', name: 'Connect' }, { id: 'plugin:todoist', name: 'Todoist', on: true, ready: true, pending: 0 }],
+      state: 'local', pending: 0, parked: 0, lastSync: null, retryAt: null, message: null, copyOffered: true,
+    };
+    snapshot.settings.tasks = { provider: 'local', copyOffered: ['plugin:todoist'] };
+  };
+  const { page: four, context: fourContext, errors: fourErrors } = await open({
+    theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, tasks: true, hash: '#/tasks', patch: local, settings: { view: 'compact' }, localPrefs: { 'codemie.tasks.view': 'dates' },
+  });
+  await check('tasks-dates: Default and Compact with Local and Todoist, one session from a saved By date: each shows its view and the saved choice never changes', async () => {
+    await four.waitForSelector('.ws-tasks-heading');
+    // Every write of the choice the page makes, and every write the page sends natively.
+    await four.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      window.__viewWrites = [];
+      Storage.prototype.setItem = function setItem(key, value) {
+        if (key === 'codemie.tasks.view') window.__viewWrites.push(value);
+        return set.apply(this, arguments);
+      };
+    });
+    const invoke = (op, data) => four.evaluate(([name, body]) => window.__TAURI__.core.invoke('workspace_request', { request: { op: name, data: body, workspaceId: 'personal' } }), [op, data]);
+    const read = () => four.evaluate(() => ({
+      saved: localStorage.getItem('codemie.tasks.view'),
+      views: [...document.querySelectorAll('.ws-tasks-heading [data-action="tasks-view"]')].map(b => `${b.dataset.view}${b.getAttribute('aria-selected') === 'true' ? '*' : ''}`).join(),
+      board: !!document.querySelector('.ws-task-board'),
+      dates: !!document.querySelector('.ws-tdate'),
+      status: document.querySelector('.ws-tasks-line')?.textContent || null,
+      more: !!document.querySelector('[data-menu="tasks-more"]'),
+      description: document.querySelector('.ws-tasks-heading .ws-description')?.textContent || '',
+      view: document.getElementById('workspace-app')?.dataset.view || document.documentElement.dataset.view,
+    }));
+    const expectations = [
+      // [View, provider, buttons, drawn part, status line]
+      ['compact', 'local', 'board,list,dates*', 'dates', 'Connect · on this Mac'],
+      ['default', 'local', 'board*,list', 'board', null],
+      ['default', 'plugin:todoist', 'dates*,list', 'dates', 'Todoist'],
+      ['compact', 'plugin:todoist', 'dates*,list', 'dates', 'Todoist'],
+      ['compact', 'local', 'board,list,dates*', 'dates', 'Connect · on this Mac'],
+      ['default', 'local', 'board*,list', 'board', null],
+      ['default', 'plugin:todoist', 'dates*,list', 'dates', 'Todoist'],
+      ['default', 'local', 'board*,list', 'board', null],
+    ];
+    let view = 'compact';
+    let provider = 'local';
+    for (const [wantView, wantProvider, buttons, part, status] of expectations) {
+      if (wantView !== view) await invoke('settings_update', { view: wantView });
+      if (wantProvider !== provider) await invoke('task_provider_set', { provider: wantProvider });
+      [view, provider] = [wantView, wantProvider];
+      await four.waitForFunction(([v, b]) => document.documentElement.dataset.view === v
+        && [...document.querySelectorAll('.ws-tasks-heading [data-action="tasks-view"]')].map(x => `${x.dataset.view}${x.getAttribute('aria-selected') === 'true' ? '*' : ''}`).join() === b, [wantView, buttons]);
+      await settled(four);
+      const got = await read();
+      const label = `${wantView} with ${wantProvider}`;
+      assert(got.view === wantView, `${label}: the view on screen is ${got.view}`);
+      assert(got.views === buttons, `${label}: buttons ${got.views}`);
+      assert(part === 'board' ? got.board && !got.dates : got.dates && !got.board, `${label}: drew ${JSON.stringify(got)}`);
+      assert(status === null ? got.status === null : String(got.status).startsWith(status), `${label}: status line ${JSON.stringify(got.status)}`);
+      assert(got.more === (wantProvider !== 'local'), `${label}: ⋯ menu ${got.more}`);
+      assert(wantView !== 'default' || wantProvider !== 'local' || /^What people agreed to do in your meetings, and anything you add yourself\. Drag cards between columns/.test(got.description), `${label}: description ${got.description}`);
+      assert(got.saved === 'dates', `${label}: the saved choice is ${got.saved}`);
+      await shot(four, `tasks-dates-four-${wantView}-${wantProvider.replace(/\W/g, '')}`);
+    }
+    assert(JSON.stringify(await four.evaluate(() => window.__viewWrites)) === '[]', `the page wrote the choice: ${await four.evaluate(() => window.__viewWrites)}`);
+    const sent = await calls(four, 'settings_update');
+    assert(sent.every(d => Object.keys(d).join() === 'view'), `settings sent ${JSON.stringify(sent)}`);
+    // A click on a view button is the one thing that saves it: Default with Local offers Board and List.
+    await four.click('[data-action="tasks-view"][data-view="list"]');
+    await four.waitForSelector('.ws-task-list, .ws-task-empty');
+    assert(await four.evaluate(() => localStorage.getItem('codemie.tasks.view')) === 'list', 'the click saved List');
+    assert(JSON.stringify(await four.evaluate(() => window.__viewWrites)) === '["list"]', 'only the click wrote');
+    assert(fourErrors.length === 0, fourErrors.join(' | '));
+  });
+  await fourContext.close().catch(() => {});
 }

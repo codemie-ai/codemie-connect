@@ -16,7 +16,8 @@ import { menuBarCard } from './menu-bar.js';
 import { voiceCard } from './settings-voice.js';
 import { MOD_THEN_SHIFT } from './platform.js';
 
-export const SETTINGS_TABS = [
+/** Compact's tabs: Tasks sits in Workspace after Notifications. */
+const COMPACT_TABS = [
   ['Workspace', 'general', 'General', 'settings'],
   ['', 'ai', 'AI', 'spark'],
   ['', 'microsoft', 'Microsoft 365', 'link'],
@@ -40,22 +41,37 @@ export const SETTINGS_TABS = [
   ['Application', 'activity', 'Activity', 'activity'],
   ['', 'updates', 'Updates & about', 'update'],
 ];
-/** The tabs by group, in order: [{name, items: [[id, text, icon]]}]. */
-export const SETTINGS_GROUPS = SETTINGS_TABS.reduce((groups, [name, id, text, ico]) => {
+/** Default's tabs: the same ids and names, with Tasks as the last item of Meetings, as in the
+ *  original (the one move; "Your voice" and "AI" keep their places). */
+const DEFAULT_TABS = (() => {
+  const tasks = COMPACT_TABS.find(([, id]) => id === 'meetings-tasks');
+  const rest = COMPACT_TABS.filter(tab => tab !== tasks);
+  const at = rest.findIndex(([, id]) => id === 'cm-overview');
+  return [...rest.slice(0, at), tasks, ...rest.slice(at)];
+})();
+/** The tabs for a View (`viewOf(settings)`), `[group, id, text, icon]` where `group` names the
+ *  group an item starts: Compact's order, or Default's (anything that isn't 'compact'). */
+export const settingsTabs = view => (view === 'compact' ? COMPACT_TABS : DEFAULT_TABS);
+const groupsOf = tabs => tabs.reduce((groups, [name, id, text, ico]) => {
   if (name) groups.push({ name, items: [] });
   groups.at(-1).items.push([id, text, ico]);
   return groups;
 }, []);
+const GROUPS = { compact: groupsOf(COMPACT_TABS), default: groupsOf(DEFAULT_TABS) };
+/** The tabs of a View by group, in order: [{name, items: [[id, text, icon]]}]. The group names
+ *  are the same in both (saved folds keep working). */
+export const settingsGroups = view => (view === 'compact' ? GROUPS.compact : GROUPS.default);
 /** The Settings menu's rail width, its limits and its default width, in px. */
 export const SETTINGS_MENU = { rail: 58, min: 200, max: 400, def: 272 };
 
 /** Tab ids from before the native CodeMie tabs (bookmarks, notifications, old hash links). */
 export const LEGACY_TAB_REDIRECTS = { installation: 'cm-overview', tools: 'cm-agents', desktop: 'cm-apps', health: 'cm-health', usage: 'cm-overview' };
 
-/** The tab a requested id resolves to: a current tab, a redirected old one, or General. */
+/** The tab a requested id resolves to: a current tab, a redirected old one, or General. Both
+ *  views have the same ids, so a link opens its page in either. */
 export function settingsTabFor(tab) {
   const id = LEGACY_TAB_REDIRECTS[tab] || tab;
-  return SETTINGS_TABS.some(([, t]) => t === id) ? id : 'general';
+  return COMPACT_TABS.some(([, t]) => t === id) ? id : 'general';
 }
 
 const TAB_DESCRIPTIONS = {
@@ -76,10 +92,15 @@ const TAB_DESCRIPTIONS = {
   updates: 'Version information and application updates.',
   ...MEETINGS_TAB_TEXT,
 };
+/** Default's page descriptions that went back to the original's (the others are the same in both views). */
+const DEFAULT_DESCRIPTIONS = { notifications: 'Desktop reminders, critical alerts and quiet hours.' };
 
 export function settings(s, ctx) {
   const { state, auth } = ctx;
   const tab = state.settingsTab;
+  const view = viewOf(s.settings);
+  const tabs = settingsTabs(view);
+  const groups = settingsGroups(view);
   const panels = {
     general: () => generalPanel(s, state.storage),
     // A CodeMie profile's sign-in as Settings → CodeMie read it (one readiness per profile).
@@ -110,8 +131,8 @@ export function settings(s, ctx) {
   const ms = meetingsTab ? meetingsSettingsHeader(tab, s, msView) : null;
   const content = plugins ? plugins.content : tab.startsWith('cm-') ? (codemie?.panel(tab) ?? '')
     : meetingsTab ? (tab === 'meetings-tasks' ? taskProviderCards(s, ctx) : '') + meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), plugins: ctx.minutesPlugins || [] }) : (panels[tab] || panels.general)();
-  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || 'Settings';
-  const description = plugins ? plugins.description : ms ? ms.description : TAB_DESCRIPTIONS[tab];
+  const label = plugins ? plugins.label : ms?.label || tabs.find(([, id]) => id === tab)?.[2] || 'Settings';
+  const description = plugins ? plugins.description : ms ? ms.description : view === 'default' && DEFAULT_DESCRIPTIONS[tab] || TAB_DESCRIPTIONS[tab];
   const path = ctx.plugins?.path;
   const sections = ctx.plugins?.sections || [];
   const subnav = id => (id === 'plugins' && sections.length
@@ -137,12 +158,12 @@ export function settings(s, ctx) {
     const gid = `ws-group-${g.name.toLowerCase()}`;
     return `<div class="ws-nav-section${folded ? ' ws-folded' : ''}"><button type="button" class="ws-nav-group" data-action="settings-group" data-group="${e(g.name)}" aria-expanded="${!folded}" aria-controls="${gid}" title="${folded ? 'Show' : 'Hide'} ${e(g.name)} · ⌥-click keeps only this group open" ${q ? 'disabled' : ''}>${icon('chevron-down', 'ws-group-chev')}<span>${e(g.name)}</span>${folded ? `<small class="ws-count">${hits.length}</small>` : ''}${alert ? '<span class="ws-dot-alert" aria-label="Something here needs attention"></span>' : ''}</button><div class="ws-nav-items" id="${gid}">${shown.map(([id, text, ico]) => item(id, text, ico)).join('')}</div></div>`;
   };
-  const anyOpen = SETTINGS_GROUPS.some(g => !menu.folded.includes(g.name));
+  const anyOpen = groups.some(g => !menu.folded.includes(g.name));
   const foldTitle = anyOpen ? 'Fold all groups' : 'Unfold all groups';
   const shrinkTitle = `${rail ? 'Expand' : 'Shrink'} the Settings menu (${MOD_THEN_SHIFT}\\)`;
   const width = rail ? SETTINGS_MENU.rail : Math.min(SETTINGS_MENU.max, Math.max(SETTINGS_MENU.min, menu.width));
   const sized = rail || width !== SETTINGS_MENU.def ? ` style="--ws-settings-w:${width}px"` : '';
-  const found = SETTINGS_GROUPS.map(menuGroup).join('');
+  const found = groups.map(menuGroup).join('');
   return `<div class="ws-settings-layout"${sized}>
     <aside class="ws-settings-sidebar${rail ? ' ws-settings-rail' : ''}">
       <div class="ws-settings-heading"><div class="ws-settings-heading-copy"><h1>Settings</h1><p>Preferences and connected services.</p></div>${rail ? '' : button('', { action: 'settings-groups-all', iconName: anyOpen ? 'collapse' : 'expand', variant: 'ghost', size: 'sm', title: foldTitle })}${button('', { action: 'settings-menu-toggle', iconName: rail ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', size: 'sm', title: shrinkTitle, attrs: { 'aria-expanded': String(!rail), 'data-tip': rail ? 'Expand menu' : undefined } })}</div>

@@ -3,7 +3,7 @@
 // faked. Editors update in place (the dirty bar, the summary, the tester) and never re-render.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SETTINGS_TABS, settings, settingsTabFor } from '../workspace/view-settings.js';
+import { settingsTabs, settings, settingsTabFor } from '../workspace/view-settings.js';
 import { meetingsSettingsPanel, folderName, folderSamples } from '../workspace/view-settings-meetings.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from '../workspace/meetings-settings-controller.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
@@ -66,7 +66,8 @@ function harness({ s = snapshot(), answers = {}, view = {}, tab = 'meetings-temp
   return { ctl, state, calls, s, v, panel, runTimers };
 }
 
-test('settings has a Meetings group with four tabs in order; Tasks moved to Workspace (task-provider ruling 1)', () => {
+test('Compact: settings has a Meetings group with four tabs in order; Tasks moved to Workspace (task-provider ruling 1)', () => {
+  const SETTINGS_TABS = settingsTabs('compact');
   const ids = SETTINGS_TABS.map(([, id]) => id);
   const at = ids.indexOf('meetings-transcripts');
   const meetingsOnly = MEETING_TABS.filter(id => id !== 'meetings-tasks');

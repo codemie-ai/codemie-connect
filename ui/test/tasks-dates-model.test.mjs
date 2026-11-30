@@ -165,7 +165,7 @@ test('datesView escapes provider text and draws only folds with rows', () => {
 
 test('defaultView: dates with a provider, board with Local; Board hidden with a provider', () => {
   const todoist = snapshot([]);
-  const local = { ...snapshot([]), taskProvider: STATES.local };
+  const local = { ...snapshot([]), taskProvider: STATES.local, settings: { ...snapshot([]).settings, view: 'compact' } };
   const none = { ...snapshot([]), taskProvider: undefined };
   assert.equal(defaultView(todoist), 'dates');
   assert.equal(defaultView(local), 'board');
@@ -223,4 +223,63 @@ test('a refused pull shows the failed banner with the provider sentence, not "di
   // A plugin that didn't load keeps its own banner.
   const notLoaded = tasksPage(snapshot([], 'failed'), { state: { tasks: newTasksView() }, now: NOW });
   assert.ok(notLoaded.includes("The Todoist plugin didn't load."));
+});
+
+// ---------------------------------------------------------------- Default shows the original page for Local (parity § 8)
+
+/** The snapshot with the View and the task provider (`local` or Todoist) set. */
+const inView = (view, providerId) => {
+  const base = snapshot([]);
+  const withView = { ...base, settings: { ...base.settings, view } };
+  return providerId === 'local' ? { ...withView, taskProvider: STATES.local } : withView;
+};
+const ASKED = Object.freeze({ view: 'dates', providerView: null });
+const TABLE = [
+  ['default', 'local', ['board', 'list'], 'board'],
+  ['compact', 'local', ['board', 'list', 'dates'], 'dates'],
+  ['default', 'todoist', ['dates', 'list'], 'dates'],
+  ['compact', 'todoist', ['dates', 'list'], 'dates'],
+];
+
+test('viewsFor and shownView follow the view and the provider, and never change the saved choice', () => {
+  for (const [view, who, ids, shown] of TABLE) {
+    const s = inView(view, who === 'local' ? 'local' : 'todoist');
+    const v = { ...ASKED };
+    assert.deepEqual(viewsFor(s).map(([id]) => id), ids, `${view} ${who}: offered`);
+    assert.equal(shownView(v, s), shown, `${view} ${who}: shown`);
+    assert.deepEqual(v, ASKED, `${view} ${who}: the saved choice is untouched`);
+    assert.equal(defaultView(s), who === 'local' ? 'board' : 'dates');
+  }
+  // A saved choice the page doesn't offer shows the table's view: List stays List.
+  assert.equal(shownView({ view: 'list', providerView: null }, inView('default', 'local')), 'list');
+  assert.equal(shownView({ view: 'dates', providerView: 'board' }, inView('default', 'todoist')), 'dates');
+  // Only the View setting decides: a missing or unknown one is Default.
+  const unknown = { ...inView('default', 'local'), settings: { timeZone: ZONE, meetings: {}, view: 'wide' } };
+  assert.deepEqual(viewsFor(unknown).map(([id]) => id), ['board', 'list']);
+});
+
+test('Default with Local: Board and List both show the board description and no status line or By date', () => {
+  const s = inView('default', 'local');
+  for (const view of ['board', 'list', 'dates']) {
+    const html = tasksPage(s, { state: { tasks: { ...newTasksView(view) } }, now: NOW });
+    assert.ok(!html.includes('ws-tasks-status') && !html.includes('ws-tasks-line'), `${view}: no status line`);
+    assert.ok(!html.includes('data-view="dates"') && !html.includes('By date') && !html.includes('ws-tdate'), `${view}: no By date`);
+    assert.ok(!html.includes('tasks-more'), `${view}: no ⋯ menu`);
+    assert.ok(html.includes('Drag cards between columns, or use a card’s menu.'), `${view}: the original description`);
+    assert.ok(!html.includes('by who owes it'), `${view}: no list description`);
+    assert.deepEqual([...html.matchAll(/data-action="tasks-view" data-view="(\w+)"/g)].map(m => m[1]), ['board', 'list']);
+  }
+  assert.ok(!tasksPage(s, { state: { tasks: newTasksView('list') }, now: NOW }).includes('ws-task-board'), 'List draws no board');
+  assert.ok(tasksPage(s, { state: { tasks: newTasksView('dates') }, now: NOW }).includes('ws-task-board'), 'a saved By date shows as Board');
+});
+
+test('the status line and ⋯ menu show with a provider in both views, and with Local only in Compact', () => {
+  for (const view of ['default', 'compact']) {
+    const html = tasksPage(inView(view, 'todoist'), { state: { tasks: newTasksView() }, now: NOW });
+    assert.ok(html.includes('ws-tasks-status'), `${view}: status line`);
+    assert.ok(html.includes('data-menu="tasks-more"'), `${view}: ⋯ menu`);
+    assert.ok(html.includes('ws-tdate'), `${view}: By date`);
+  }
+  const compact = tasksPage(inView('compact', 'local'), { state: { tasks: newTasksView('dates') }, now: NOW });
+  assert.ok(compact.includes('Connect · on this Mac') && compact.includes('data-view="dates"'));
 });

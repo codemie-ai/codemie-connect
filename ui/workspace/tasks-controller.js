@@ -12,7 +12,7 @@ import {
 } from './tasks-model.js';
 import { button, field, select, textArea, textInput } from './ui.js';
 import { dateFromKey, formatDate } from './format.js';
-import { dateGroups, datesTasks, dayFor, rowOf, shownView } from './tasks-dates-model.js';
+import { dateGroups, datesTasks, dayFor, rowOf, shownView, viewsFor } from './tasks-dates-model.js';
 import { escapeHtml } from './store.js';
 import { copyDialog } from './settings-tasks.js';
 
@@ -520,12 +520,14 @@ export function createTasksController({
     if (v.footer && v.footer.provider !== activeProvider(snap())) v.footer = null;
     switch (action) {
       case 'tasks-view': {
-        // Local remembers its choice; a provider's lasts this session (By date first, no Board).
+        // The one place a view choice is made: Local remembers its choice; a provider's lasts this
+        // session (By date first, no Board). A view this page doesn't offer (a stale button) is no choice.
         const view = ['board', 'list', 'dates'].includes(el.dataset.view) ? el.dataset.view : 'board';
+        if (!viewsFor(snap()).some(([id]) => id === view)) return render();
         if (activeProvider(snap()) === 'local') {
           v.view = view;
           setPref('codemie.tasks.view', v.view);
-        } else if (view !== 'board') v.providerView = view;
+        } else v.providerView = view;
         return render();
       }
       case 'tasks-fold': v.folds = { ...v.folds, [el.dataset.fold]: !v.folds?.[el.dataset.fold] }; return render();

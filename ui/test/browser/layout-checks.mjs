@@ -6,8 +6,11 @@
 // the mock (`calls`), and a reload keeps the workspaces (the mock holds them in sessionStorage). It
 // proves the window's side, not native storage.
 import { PRESETS, compact, todayOf } from '../../workspace/today-grid.js';
-import { SETTINGS_GROUPS } from '../../workspace/view-settings.js';
+import { settingsGroups } from '../../workspace/view-settings.js';
 import { askStates, askThread } from '../fixtures/workspace-fixture.mjs';
+
+// The menus' checks run in Default (the opened workspace has no View saved).
+const SETTINGS_GROUPS = settingsGroups('default');
 
 // The Default layout as todayOf builds it for a workspace never customized.
 const DEFAULT_TODAY = todayOf({ widgetWidths: {} }, {});
@@ -1104,11 +1107,20 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
         await page.click('.ws-toast .ws-toast-action:text-is("← Back to Ask")');
         await page.waitForSelector('[data-ask-turn="turn-1"] .ws-ask-actions');
         assert(new URL(page.url()).hash === '#/ask/ask-7f2c', new URL(page.url()).hash);
-        // I1: the task cite on By date opens the task's fold and unfolds its row, on screen.
+        // I1: the task cite on By date (Compact: a saved By date with Local) opens the task's fold and
+        // unfolds its row, on screen. Default with Local shows a saved By date as the Board: the cite
+        // opens the task's drawer there, and the saved choice stays.
         await page.click('[data-action="ask-cite"][data-ask-cite="t2"]');
-        await page.waitForSelector('.ws-tdate-row.ws-tdate-open[data-task="task-soon"]', { state: 'visible' });
+        if (view === 'compact') {
+          await page.waitForSelector('.ws-tdate-row.ws-tdate-open[data-task="task-soon"]', { state: 'visible' });
+          assert(await page.locator('[data-fold="next7"][aria-expanded="true"]').count() === 1, 'Next 7 days stayed closed');
+        } else {
+          await page.waitForSelector('.ws-task-board .ws-task-open[data-task="task-soon"]', { state: 'visible' });
+          await page.waitForSelector('.ws-task-drawer', { state: 'visible' });
+          assert(await page.locator('.ws-tdate').count() === 0, 'Default with Local drew By date');
+          assert(await page.evaluate(() => localStorage.getItem('codemie.tasks.view')) === 'dates', 'the saved By date was overwritten');
+        }
         assert(new URL(page.url()).hash.startsWith('#/tasks'), new URL(page.url()).hash);
-        assert(await page.locator('[data-fold="next7"][aria-expanded="true"]').count() === 1, 'Next 7 days stayed closed');
         // Taken as it is: `shot` would drop the toast used next.
         await page.screenshot({ path: `${OUT.replace(/\/$/, '')}/${name}-task-1000.png` });
         await page.click('.ws-toast .ws-toast-action:text-is("← Back to Ask")');

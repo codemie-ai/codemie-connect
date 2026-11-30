@@ -14,7 +14,7 @@ const NOW = Date.UTC(2026, 10, 18, 12);
 /** A controller over fakes. `mutate` applies saves and deletes to the snapshot, as the snapshot
  *  after a real write would show them; `answers` maps an op to what it returns. */
 function harness({ answers = {}, snapshot = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW) } = {}) {
-  const calls = { mutate: [], render: 0, toasts: [], modals: [], meetings: [], focus: [], replies: [], queries: [], links: [] };
+  const calls = { prefs: [], mutate: [], render: 0, toasts: [], modals: [], meetings: [], focus: [], replies: [], queries: [], links: [] };
   const state = { route: 'tasks', tasks: newTasksView() };
   const ctl = createTasksController({
     state,
@@ -50,6 +50,7 @@ function harness({ answers = {}, snapshot = withTasks(buildSnapshot(NOW, { photo
     toast: (message, tone, action) => calls.toasts.push({ message, tone, action }),
     openMeeting: (...args) => calls.meetings.push(args),
     focus: selector => calls.focus.push(selector),
+    setPref: (key, value) => calls.prefs.push([key, value]),
     openReply: (...args) => calls.replies.push(args),
     openLink: (...args) => calls.links.push(args),
     query: async (op, data) => { calls.queries.push([op, data]); return { queued: true }; },
@@ -540,13 +541,20 @@ test('the Tasks header: the provider status line, ⋯ › Sync now and Settings 
   assert.ok(calls.html.includes('data-task="late-2"'));
   await ctl.handle('tasks-sync', control());
   assert.deepEqual(calls.queries.at(-1), ['task_sync_now', { full: true }]);
-  // Local: "Connect · on this Mac", no ⋯, the Board's own description.
+  // Local in Compact: "Connect · on this Mac", no ⋯, the Board's own description.
   const local = harness();
+  local.snapshot.settings.view = 'compact';
   await local.ctl.handle('tasks-older', control());
   head = headingOf(local.calls.html);
   assert.match(head, /<p class="ws-tasks-line">Connect · on this Mac<\/p>/);
   assert.match(textOf(head), /Drag cards between columns/);
   assert.doesNotMatch(head, /tasks-more/);
+  // Local in Default is the original header: no status line at all.
+  local.snapshot.settings.view = 'default';
+  await local.ctl.handle('tasks-older', control());
+  head = headingOf(local.calls.html);
+  assert.doesNotMatch(head, /ws-tasks-line|Connect · on this Mac/);
+  assert.match(textOf(head), /Drag cards between columns/);
 });
 
 test('Open in Todoist ↗ opens the task’s own link from Connect, only for a Todoist address', async () => {
@@ -598,4 +606,50 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
   release({ id: 'saved' });
   await Promise.all([dismissing, accepting]);
   assert.match(calls.toasts.at(-1).message, /^Dismissed\./);
+});
+
+// ---------------------------------------------------------------- the saved view choice (parity § 8)
+
+test('only a click on a view button saves the view choice; a view or provider change never does', async () => {
+  const snap = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+  const { ctl, state, calls } = harness({ snapshot: snap });
+  state.tasks = newTasksView('dates');
+  const saved = () => JSON.stringify([state.tasks.view, state.tasks.providerView, calls.prefs]);
+  const before = saved();
+  // Drawing the page, a view change, a provider change, opening a task and Accept all in every combination.
+  for (const view of ['default', 'compact', 'default']) {
+    for (const provider of ['local', 'plugin:todoist', 'local']) {
+      snap.settings.view = view;
+      snap.taskProvider = { ...STATES.local, active: provider, state: provider === 'local' ? 'local' : 'ready' };
+      tasksPage(snap, { state, now: NOW });
+      await ctl.openDrawer('task-legal').catch(() => {});
+      await ctl.closeDrawer();
+    }
+  }
+  assert.equal(saved(), before, 'nothing saved by any of them');
+  assert.deepEqual(calls.prefs, []);
+  // A click saves: Default with Local offers Board and List.
+  snap.settings.view = 'default';
+  snap.taskProvider = STATES.local;
+  await ctl.handle('tasks-view', control({ view: 'list' }));
+  assert.deepEqual([state.tasks.view, calls.prefs], ['list', [['codemie.tasks.view', 'list']]]);
+  // A click on a view the page doesn't offer (a stale button) saves nothing.
+  await ctl.handle('tasks-view', control({ view: 'dates' }));
+  assert.deepEqual([state.tasks.view, state.tasks.providerView, calls.prefs.length], ['list', null, 1]);
+  // Compact with Local offers By date: the click saves it.
+  snap.settings.view = 'compact';
+  await ctl.handle('tasks-view', control({ view: 'dates' }));
+  assert.deepEqual([state.tasks.view, calls.prefs.at(-1)], ['dates', ['codemie.tasks.view', 'dates']]);
+});
+
+test('Accept all in Default with Local and a saved By date moves the board’s To review tasks', async () => {
+  const snap = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+  snap.settings.view = 'default';
+  const { ctl, state, calls } = harness({ snapshot: snap });
+  state.tasks = newTasksView('dates');
+  await ctl.handle('task-accept-all', control());
+  const moved = calls.mutate.filter(([op, d]) => op === 'task_save' && d.status === 'todo');
+  assert.ok(moved.length >= 2, 'every task to review moved to To do');
+  assert.equal(state.tasks.view, 'dates', 'the saved choice stays');
+  assert.deepEqual(calls.prefs, []);
 });

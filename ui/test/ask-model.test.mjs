@@ -38,7 +38,12 @@ test('aboutOf: a selected or open Inbox message, a meeting route, an open task, 
   s.settings.view = 'default';
   assert.deepEqual(aboutOf({ route: 'meetings', meetings: { selected: 'mtg-qbr' } }, s), { kind: 'meeting', recordId: 'mtg-qbr', label: 'Meeting · Atlas QBR · Fri 20 Nov' });
   assert.deepEqual(aboutOf({ route: 'tasks', tasks: { view: 'board', drawer: 'task-budget' } }, s), { kind: 'task', recordId: 'task-budget', label: 'Task · Send the Atlas budget' });
+  // A saved By date shows as Board in Default, so its drawer counts, not a row left unfolded; Compact shows By date.
+  assert.equal(aboutOf({ route: 'tasks', tasks: { view: 'dates', rowOpen: 'task-budget', drawer: null } }, s), null);
+  assert.equal(aboutOf({ route: 'tasks', tasks: { view: 'dates', rowOpen: null, drawer: 'task-budget' } }, s).recordId, 'task-budget');
+  s.settings.view = 'compact';
   assert.equal(aboutOf({ route: 'tasks', tasks: { view: 'dates', rowOpen: 'task-budget', drawer: null } }, s).recordId, 'task-budget');
+  s.settings.view = 'default';
   assert.deepEqual(aboutOf({ route: 'calendar', openEvent: 'ev-qbr' }, s), { kind: 'event', recordId: 'ev-qbr', label: 'Event · Fri 27 Nov 10:00 · QBR' });
   // Ruling 32: nowhere else, and not a record that is gone.
   for (const st of [
