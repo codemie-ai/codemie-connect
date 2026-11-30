@@ -2091,4 +2091,82 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
     });
     await context.close().catch(() => {});
   }
+
+  // R37: text typed in Default and carried to Compact, where "Tell AI what to change" is asked of
+  // it, is still the user's: back in Default it stays in its box through another message or page,
+  // whatever became of the change (a change makes it the draft state's `baseline`, which is not
+  // Claude's text then). Nothing is saved, and back in Compact only after an edit.
+  for (const [channel, { id }] of Object.entries(REPLIES)) for (const change of ['none', 'running', 'failed', 'stopped', 'dismissed', 'asked again and refused']) for (const leave of ['message', 'page']) {
+    const { page, context, errors } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
+    await check(`reply R37 (${channel}, change: ${change}, another ${leave}): Default keeps the text a Compact change was asked about`, async () => {
+      const other = id === 'c-reply-1' ? 'm-reply-1' : 'c-reply-1';
+      const unsaved = async what => {
+        const ops = await replyOps(page);
+        assert(ops.length === 0 && (await savedReplies(page)).length === 0, `${what}: ${JSON.stringify([ops, await savedReplies(page)])}`);
+      };
+      await openRow(page, settled, 'default', id);
+      await page.click('#reply-body');
+      await page.keyboard.type(BODY);
+      await changeViewByScript(page, assert, 'compact');
+      await viewEnds(page, 'compact');
+      await textStays(page, settled, assert, id, BODY, 'in Compact');
+      if (change !== 'none') {
+        await plan(page, { outcome: 'hold' });
+        await page.fill('#reply-change', 'shorter');
+        await page.press('#reply-change', 'Enter');
+        await page.waitForSelector('.ws-draft-running', { timeout: 4000 });
+        assert((await lastCall(page, 'ai_draft')).revise === BODY, 'the change was asked of other text');
+      }
+      if (['failed', 'dismissed', 'asked again and refused'].includes(change)) {
+        await page.evaluate(() => window.__finishDraft({ outcome: 'failed', errorClass: 'timeout' }));
+        await page.waitForSelector('.ws-draft-error', { timeout: 4000 });
+      }
+      await changeViewByScript(page, assert, 'default');
+      await viewEnds(page, 'default');
+      await textStays(page, settled, assert, id, BODY, 'back in Default');
+      assert(await page.locator('.ws-draft-running').count() === (['running', 'stopped'].includes(change) ? 1 : 0), 'the change’s row');
+      if (change === 'stopped') {
+        await page.click('.ws-draft-running [data-action="ai-draft-stop"]');
+        await page.waitForSelector('.ws-draft-running', { state: 'detached' });
+      }
+      if (change === 'dismissed') {
+        await page.click('[data-action="ai-draft-dismiss"]');
+        await page.waitForSelector('.ws-draft-error', { state: 'detached' });
+      }
+      if (change === 'asked again and refused') {
+        await page.evaluate(() => { window.__failNext = { op: 'ai_draft', code: 'offline', message: 'The change was not asked.' }; });
+        await page.click('[data-action="ai-draft-retry"]');
+        await page.waitForSelector('.ws-toast-error:has-text("The change was not asked.")', { timeout: 4000 });
+      }
+      assert(await page.inputValue('#reply-body') === BODY, 'the box lost the text before it was left');
+      for (const turn of [1, 2]) {
+        if (leave === 'message') {
+          await openRow(page, settled, 'default', other);
+          assert(await page.inputValue('#reply-body') === '', 'the text shows in another conversation');
+        } else {
+          await page.evaluate(() => window.__workspace.route('calendar'));
+          await settled(page);
+          await page.evaluate(() => window.__workspace.route('inbox'));
+          await settled(page);
+        }
+        await openRow(page, settled, 'default', id);
+        const back = await page.inputValue('#reply-body');
+        assert(back === BODY, `the typed text is gone (turn ${turn}): the box holds ${JSON.stringify(back)}, kept ${JSON.stringify(await page.evaluate(() => window.__workspace.state.replyCarry))}`);
+      }
+      await unsaved('in Default');
+      await changeViewByScript(page, assert, 'compact');
+      await viewEnds(page, 'compact');
+      await textStays(page, settled, assert, id, BODY, 'in Compact again');
+      await everyCompactSave(page, settled, id, other);
+      assert(await page.inputValue('#reply-body') === BODY, 'Compact lost the text');
+      await unsaved('back in Compact, before an edit');
+      await page.click('#reply-body');
+      await page.keyboard.press('End');
+      await page.keyboard.type('!');
+      await page.waitForSelector('.ws-reply-status:has-text("Saved on this device")', { timeout: 4000 });
+      assert(JSON.stringify(await savedReplies(page)) === JSON.stringify([[`manual:${id}`, `${BODY}!`]]), JSON.stringify(await savedReplies(page)));
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

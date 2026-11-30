@@ -1453,6 +1453,7 @@ function applyArrivedDraft(s) {
   const next = reconcile({ ui: draftUi(key), ai: latestDraft(s, key), manual: savedReply(s, m), live: field.value });
   if (!next) return false;
   state.drafts[key] = next.ui;
+  replyText.arrived(key, next);
   if (next.action === 'fill' && field.value !== next.text) {
     field.value = next.text;
     // Text the app put in the box is not the user's: ⌘↩ waits for their next click or keystroke.
@@ -1479,6 +1480,7 @@ function rememberDraftBaseline(s) {
   if (ui.changeFrom != null) return;
   const box = replyBox({ manual: savedReply(s, m), ai: latestDraft(s, key), ui });
   ui.baseline = box.fromAi ? box.text : null;
+  replyText.drawn(key, box);
 }
 
 /** A change request ended without filling the box (stopped, failed and dismissed, the chooser
@@ -1541,7 +1543,7 @@ const replyText = createReplyText({ carry: state.replyCarry, isDefault: replyInD
 /** Keeps the unsaved text of a reply box for its conversation, without saving it. */
 function keepReplyText(field) {
   const key = field.closest('form')?.dataset.key;
-  if (key) replyText.keep({ key, text: field.value, saved: field.defaultValue, claude: state.drafts[key]?.baseline }, drawnView === 'default');
+  if (key) replyText.keep({ key, text: field.value, saved: field.defaultValue }, drawnView === 'default');
 }
 
 /** `text` is saved for `key`, from `field`: what is typed since is unsaved, and stays. */
@@ -3142,6 +3144,7 @@ async function handle(action, el, ev) {
       const choice = action.slice('ai-draft-'.length);
       const next = answer(draftUi(key), latestDraft(s, key), choice, field?.value ?? '');
       state.drafts[key] = next.ui;
+      replyText.answered(key, choice, next);
       if (field && field.value !== next.text) field.value = next.text;
       // The box now holds what the app chose: ⌘↩ waits for the user's next touch.
       if (choice !== 'forget') disarmSendKey(key);
@@ -3372,6 +3375,7 @@ async function afterSent(m, body) {
   // Claude's draft that was sent is done with: the emptied box does not offer it again.
   const ai = latestDraft(snap(), key);
   state.drafts[key] = { ...draftUi(key), restore: null, confirm: null, baseline: null, changeFrom: null, ...(ai ? { kept: ai.revision } : {}) };
+  replyText.sent(key);
   state.replyTouched = null;
   const sentTo = `Sent to ${sendTarget(snap(), m) || 'the chat'}.`;
   if (replyInDefault()) {

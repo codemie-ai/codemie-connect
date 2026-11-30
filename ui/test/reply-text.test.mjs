@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createReplyQueue, createReplyText, sameText } from '../workspace/reply-text.js';
 import { createStore } from '../workspace/store.js';
 import { savedReply } from '../workspace/selectors.js';
-import { reconcile, replyBox } from '../workspace/draft-state.js';
+import { answer, reconcile, replyBox, startChange } from '../workspace/draft-state.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => {
@@ -21,7 +21,7 @@ function keeper() {
   t.text = createReplyText({ carry: t.carry, isDefault: () => t.applies });
   return t;
 }
-const box = (key, text, saved = '', claude = null) => ({ key, text, saved, claude });
+const box = (key, text, saved = '') => ({ key, text, saved });
 
 test('keep: unsaved text is kept for its own conversation; a box without any drops what was kept', () => {
   const { text, carry } = keeper();
@@ -34,14 +34,171 @@ test('keep: unsaved text is kept for its own conversation; a box without any dro
   assert.deepEqual(carry, { a: '' }, 'a box emptied without saving stays empty');
 });
 
-test('keep: untouched Claude text is left to the record in Default, and kept in Compact as before', () => {
-  const { text, carry } = keeper();
-  text.keep(box('a', 'Claude’s words', '', 'Claude’s words'), true);
-  assert.deepEqual(carry, {});
-  text.keep(box('a', 'Claude’s words, edited', '', 'Claude’s words'), true);
-  assert.deepEqual(carry, { a: 'Claude’s words, edited' });
-  text.keep(box('b', 'Claude’s words', '', 'Claude’s words'), false);
-  assert.equal(carry.b, 'Claude’s words');
+/** One conversation's reply box over the real draft functions, told to `createReplyText` as app.js
+ *  tells it. `draw()` is the end of a render (`rememberDraftBaseline`), `end()` is `endChange`. */
+function drafting({ manual = null, ai = null } = {}) {
+  const b = { ui: {}, manual, ai, live: '', ...keeper() };
+  b.draw = () => {
+    if (b.ui.changeFrom != null) return;
+    const drawn = replyBox(b);
+    b.ui.baseline = drawn.fromAi ? drawn.text : null;
+    b.text.drawn('a', drawn);
+  };
+  b.arrive = record => {
+    b.ai = record;
+    const next = reconcile(b);
+    if (!next) return;
+    Object.assign(b, { ui: next.ui, live: next.text });
+    b.text.arrived('a', next);
+  };
+  b.answer = choice => {
+    const next = answer(b.ui, b.ai, choice, b.live);
+    Object.assign(b, { ui: next.ui, live: next.text });
+    b.text.answered('a', choice, next);
+  };
+  b.change = () => { b.ui = startChange(b.ui, b.live); };
+  b.end = () => { b.ui.changeFrom = null; };
+  /** What is kept when the box leaves a Default screen (`undefined`: nothing). */
+  b.leave = () => {
+    b.text.keep(box('a', b.live), true);
+    return b.carry.a;
+  };
+  return b;
+}
+const D1 = { revision: 'r1', updatedAt: 20, data: { text: 'Draft one' } };
+const D2 = { revision: 'r2', updatedAt: 30, data: { text: 'Draft two' } };
+const MINE = 'My own words';
+
+for (const ai of [null, D1]) {
+  const stored = ai ? 'over a draft turned down before' : 'with no draft';
+  const start = () => {
+    const b = drafting({ ai });
+    b.draw();
+    b.live = MINE;
+    if (ai) b.answer('keep');
+    b.draw();
+    b.change();
+    b.draw();
+    return b;
+  };
+  const steps = {
+    'running, or failed and not dismissed': () => {},
+    'stopped or dismissed, before the next draw': b => b.end(),
+    'stopped or dismissed, after the next draw': b => { b.end(); b.draw(); },
+    'asked again': b => { b.change(); b.draw(); },
+    'asked again and refused, before the next draw': b => { b.change(); b.draw(); b.end(); },
+    'replaced by a new draft request': b => b.end(),
+  };
+  for (const [name, step] of Object.entries(steps)) {
+    test(`keep: the user's text under a change ${name} is kept (${stored})`, () => {
+      const b = start();
+      step(b);
+      assert.equal(b.leave(), MINE);
+    });
+  }
+}
+
+test('keep: a change that arrives puts Claude\'s text in the box; Restore makes it the user\'s again', () => {
+  const b = drafting();
+  b.live = MINE;
+  b.change();
+  b.arrive(D1);
+  assert.deepEqual([b.live, b.ui.changeFrom, b.ui.restore.previous, b.leave()], ['Draft one', null, MINE, undefined]);
+  b.answer('restore');
+  assert.deepEqual([b.live, b.leave()], [MINE, MINE]);
+});
+
+test('keep: a change that arrives over newer words asks, and they are kept, also if they match an older draft', () => {
+  const b = drafting({ ai: D1 });
+  b.draw();
+  assert.equal((b.live = 'Draft one', b.leave()), undefined, 'untouched so far');
+  b.live = MINE;
+  b.change();
+  b.live = 'Draft one';
+  b.arrive(D2);
+  assert.equal(b.ui.confirm, 'r2');
+  assert.equal(b.leave(), 'Draft one', 'asking means the box holds the user\'s words');
+});
+
+test('keep: Claude\'s untouched draft is left to its record in Default, however it got there', () => {
+  const filled = drafting();
+  filled.arrive(D1);
+  assert.equal(filled.leave(), undefined, 'filled, before a draw');
+  filled.draw();
+  assert.equal(filled.leave(), undefined, 'and after it');
+  filled.live = 'Draft one, edited';
+  assert.equal(filled.leave(), 'Draft one, edited');
+  filled.live = 'Draft one';
+  assert.equal(filled.leave(), undefined, 'changed back');
+  // The snapshot can have a newer draft before it is put in the box: the older one still must not hide it.
+  filled.ai = D2;
+  assert.equal(filled.leave(), undefined, 'a newer draft is stored');
+  assert.equal(replyBox(filled).text, 'Draft two', 'and shows on return');
+
+  const drawn = drafting({ ai: D1 });
+  drawn.draw();
+  drawn.live = replyBox(drawn).text;
+  assert.equal(drawn.leave(), undefined, 'drawn from its record, as after a reload');
+
+  const replaced = drafting();
+  replaced.live = MINE;
+  replaced.arrive(D1);
+  assert.equal(replaced.leave(), MINE, 'the question is open');
+  replaced.answer('replace');
+  assert.equal(replaced.leave(), undefined);
+  replaced.answer('forget');
+  assert.equal(replaced.leave(), undefined, 'dropping Restore changes no text');
+});
+
+test('keep: text the user kept or restored is theirs, also in Claude\'s words; a stale answer makes nothing Claude\'s', () => {
+  for (const choice of ['keep', 'restore']) {
+    const b = drafting({ ai: D1 });
+    b.draw();
+    if (choice === 'restore') { b.live = 'Draft one'; b.answer('replace'); }
+    b.live = 'Draft one';
+    b.answer(choice);
+    assert.equal(b.live, 'Draft one');
+    assert.equal(b.leave(), 'Draft one', choice);
+    b.draw();
+    assert.equal(b.leave(), 'Draft one', `${choice}, after a draw`);
+  }
+  for (const choice of ['restore', 'forget']) {
+    const stale = drafting();
+    stale.live = MINE;
+    stale.change();
+    stale.answer(choice);
+    assert.equal(stale.ui.baseline, MINE, 'the baseline is still the user\'s text');
+    assert.equal(stale.leave(), MINE, `a stale ${choice}`);
+  }
+});
+
+test('keep: a draw of the user\'s saved reply makes no text Claude\'s, and ends what an earlier draw said', () => {
+  const b = drafting({ manual: { updatedAt: 10, data: { text: MINE } } });
+  b.draw();
+  b.live = MINE;
+  assert.equal(b.leave(), MINE, 'saved words the box still counts as unsaved');
+  const later = drafting({ ai: D1 });
+  later.draw();
+  later.manual = { updatedAt: 25, data: { text: MINE } };
+  later.draw();
+  assert.equal(replyBox(later).text, MINE, 'its record would draw other words');
+  later.live = 'Draft one';
+  assert.equal(later.leave(), 'Draft one');
+});
+
+test('keep: no draft, a sent reply and other conversations make no text Claude\'s; in Compact even Claude\'s is kept', () => {
+  const none = drafting();
+  none.draw();
+  none.live = MINE;
+  assert.equal(none.leave(), MINE);
+  const b = drafting();
+  b.arrive(D1);
+  b.text.keep(box('b', 'Draft one'), true);
+  assert.equal(b.carry.b, 'Draft one');
+  b.text.keep(box('a', 'Draft one'), false);
+  assert.equal(b.carry.a, 'Draft one');
+  b.text.sent('a');
+  assert.equal(b.leave(), 'Draft one');
 });
 
 test('autosave: never while Default applies; as before for text typed in Compact', () => {
@@ -298,7 +455,8 @@ test('a draft that fills the box saves Claude\'s text once, and only over a diff
     const typed = keeper();
     typed.applies = true;
     typed.text.edited('chat:c1', `${next.text} typed since`);
-    typed.text.keep(box('chat:c1', `${next.text} typed since`, '', next.ui.baseline), true);
+    typed.text.arrived('chat:c1', next);
+    typed.text.keep(box('chat:c1', `${next.text} typed since`), true);
     held.resolve();
     await saving;
     assert.deepEqual(native.log, log, name);

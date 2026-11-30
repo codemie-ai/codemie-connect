@@ -49,17 +49,36 @@ export function createReplyQueue({ saved, write, refresh, remove }) {
 export function createReplyText({ carry, isDefault }) {
   // Text that came from Default, or was typed while it applied, by conversation.
   const fromDefault = {};
+  // Claude's words the app put in the box, by conversation. The draft state's `baseline` can't
+  // say: a change request makes it the user's own text, also for a while after it ended.
+  const fromClaude = {};
+  const put = (key, text) => {
+    if (text == null) delete fromClaude[key];
+    else fromClaude[key] = text;
+  };
   return {
+    /** The box's record was read for a draw (`replyBox`), outside a change request. */
+    drawn: (key, box) => put(key, box.fromAi ? box.text : null),
+    /** A draft arrived (`reconcile`): it filled the box, or asks because the box holds the user's
+     *  words. */
+    arrived: (key, next) => put(key, next.action === 'fill' ? next.text : null),
+    /** The user answered (`answer`): only Replace puts Claude's words in the box, and forgetting
+     *  Restore changes no text. */
+    answered(key, choice, next) {
+      if (choice !== 'forget') put(key, choice === 'replace' ? next.text : null);
+    },
+    /** The reply was sent: what the box holds next is the user's. */
+    sent: key => put(key, null),
     /** The user changed the box. In Compact that makes its text ordinary again. */
     edited(key, text) {
       if (isDefault()) fromDefault[key] = text;
       else delete fromDefault[key];
     },
     /** Keeps the box's unsaved text; a box without any has nothing to keep. From a Default box
-     *  (`drawnDefault`), Claude's untouched draft (`claude`) is left to its record, so it can't
-     *  hide a newer one. */
-    keep({ key, text, saved, claude }, drawnDefault) {
-      if (text === saved || (drawnDefault && text === claude)) {
+     *  (`drawnDefault`), Claude's untouched draft is left to its record, so it can't hide a newer
+     *  one. Any other text is kept. */
+    keep({ key, text, saved }, drawnDefault) {
+      if (text === saved || (drawnDefault && text === fromClaude[key])) {
         delete carry[key];
         return;
       }
