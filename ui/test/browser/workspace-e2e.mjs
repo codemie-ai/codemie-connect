@@ -219,7 +219,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         case 'checkEveryMin': one(k, v, [5, 10, 30], 'Look for transcripts every 5, 10 or 30 minutes.'); break;
         case 'autoNotes': one(k, v, ['off', 'rules', 'all'], 'Choose when notes are made automatically.'); break;
         case 'waitMin': int(k, v, 0, 240, 'Wait between 0 and 240 minutes after the meeting.'); break;
-        case 'doneDays': int(k, v, 1, 365, 'Hide done tasks after 1 to 365 days.'); break;
+        case 'doneDays': int(k, v, 1, 365, 'Archive done tasks after 1 to 365 days.'); break;
         case 'skipShort': case 'keepVtt': case 'keepVersions': case 'review': case 'onlyAttendees': case 'weMe': case 'askSpeakers': case 'remind': case 'dueOnlySaid':
           if (typeof v !== 'boolean') refuse(k, 'Turn this setting on or off.');
           next[k] = v;
@@ -992,6 +992,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const from = taskStatus(before);
       const to = fields.status || ('done' in fields ? (fields.done ? 'done' : from === 'done' ? 'todo' : from) : from);
       Object.assign(body, { status: to, done: to === 'done', doneAt: to === 'done' ? (from === 'done' ? before.doneAt : at) : null });
+      // The archive times live only while it is done; coming into Done starts without them.
+      for (const key of ['archivedAt', 'restoredAt']) if (to !== 'done' || (from !== 'done' && !(key in fields))) body[key] = null;
       const lines = [];
       if (to !== from) lines.push(log || `Moved from ${TASK_NAMES[from]} to ${TASK_NAMES[to]}`);
       if ('owner' in fields && (fields.owner || null) !== (before.owner || null)) {

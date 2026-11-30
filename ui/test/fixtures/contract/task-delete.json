@@ -1,5 +1,6 @@
 {
   "body": {
+    "archivedAt": 1795000400,
     "createdAt": 1795000000,
     "done": true,
     "doneAt": 1795000300,
@@ -11,11 +12,16 @@
       {
         "at": 1795000300,
         "text": "Moved from To do to Done"
+      },
+      {
+        "at": 1795000400,
+        "text": "Archived"
       }
     ],
     "order": 3.0,
     "owner": "You",
     "ownerName": null,
+    "restoredAt": null,
     "status": "done",
     "text": "Book a room for demo day"
   },

@@ -4,7 +4,9 @@
 //! A task is a local record of kind [`KIND`] (`commitment`, the kind older commitments and Today's
 //! card already use) in its workspace. Its body: `{text, owner, ownerName, due, done, status, notes,
 //! meetingId, line, quote, quoteAt, speaker, confidence, order, history, sourceId, sourceRevision}`
-//! plus `doneAt` and `createdAt`. `owner` is the person's e-mail when known, otherwise free text
+//! plus `doneAt`, `createdAt`, and while it is done `archivedAt` (archived by hand) and
+//! `restoredAt` (back from the archive). Which done tasks are in the Archive is the window's rule
+//! (`tasks-model.js` `isArchived`). `owner` is the person's e-mail when known, otherwise free text
 //! (older commitments say `"You"`); `ownerName` is the name to show. `done` always equals
 //! `status == "done"`; a body without a status reads as `done ? "done" : "todo"`.
 //!
@@ -345,6 +347,32 @@ pub(crate) fn task_save(
     }
     if creating {
         body["createdAt"] = data["createdAt"].as_i64().unwrap_or(now).into();
+    }
+    // Archived by hand and back from the archive (seconds): kept only while the task is done, and
+    // a task that comes into Done starts without them.
+    for (key, message) in [
+        ("archivedAt", "Choose when the task was archived."),
+        (
+            "restoredAt",
+            "Choose when the task came back from the archive.",
+        ),
+    ] {
+        let given = match &data[key] {
+            _ if !has(key) => None,
+            Value::Null => Some(Value::Null),
+            v => Some(
+                v.as_i64()
+                    .filter(|t| *t >= 0)
+                    .map(Value::from)
+                    .ok_or_else(|| invalid(key, message))?,
+            ),
+        };
+        body[key] = match given {
+            _ if status != "done" => Value::Null,
+            Some(v) => v,
+            None if previous != "done" => Value::Null,
+            None => before[key].clone(),
+        };
     }
 
     let mut log = text(
@@ -1023,6 +1051,76 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn task_save_keeps_archive_times_only_while_done() {
+        let e = env();
+        let pair = |b: &Value| (b["archivedAt"].clone(), b["restoredAt"].clone());
+        save(
+            &e.core,
+            json!({"id": "t1", "text": "Book a room for demo day", "status": "done"}),
+            NOW,
+        )
+        .unwrap();
+        let b = save(
+            &e.core,
+            json!({"id": "t1", "archivedAt": NOW + 60, "log": "Archived"}),
+            NOW + 60,
+        )
+        .unwrap()
+        .data;
+        assert_eq!(pair(&b), (json!(NOW + 60), Value::Null));
+        assert_eq!(history(&e.core, "t1").last().unwrap(), "Archived");
+        let b = save(
+            &e.core,
+            json!({"id": "t1", "archivedAt": null, "restoredAt": NOW + 120, "log": "Back from the archive"}),
+            NOW + 120,
+        )
+        .unwrap()
+        .data;
+        assert_eq!(pair(&b), (Value::Null, json!(NOW + 120)));
+        // A save that leaves them out keeps them.
+        let b = save(&e.core, json!({"id": "t1", "notes": "Room 4"}), NOW + 130)
+            .unwrap()
+            .data;
+        assert_eq!(pair(&b), (Value::Null, json!(NOW + 120)));
+        for (data, field) in [
+            (json!({"id": "t1", "archivedAt": "x"}), "archivedAt"),
+            (json!({"id": "t1", "archivedAt": 1.5}), "archivedAt"),
+            (json!({"id": "t1", "restoredAt": -1}), "restoredAt"),
+        ] {
+            let error = save(&e.core, data, NOW + 140).unwrap_err();
+            assert_eq!(
+                (error.code.as_str(), error.field.as_deref()),
+                ("validation", Some(field))
+            );
+        }
+        // Out of Done they go; back in Done its clock starts again.
+        save(
+            &e.core,
+            json!({"id": "t1", "archivedAt": NOW + 150}),
+            NOW + 150,
+        )
+        .unwrap();
+        let b = save(&e.core, json!({"id": "t1", "status": "todo"}), NOW + 200)
+            .unwrap()
+            .data;
+        assert_eq!(pair(&b), (Value::Null, Value::Null));
+        let b = save(&e.core, json!({"id": "t1", "status": "done"}), NOW + 300)
+            .unwrap()
+            .data;
+        assert_eq!(pair(&b), (Value::Null, Value::Null));
+        assert_eq!(b["doneAt"], NOW + 300);
+        // A task that isn't done isn't archived.
+        let b = save(
+            &e.core,
+            json!({"id": "t2", "text": "Call the venue", "archivedAt": NOW}),
+            NOW,
+        )
+        .unwrap()
+        .data;
+        assert_eq!(pair(&b), (Value::Null, Value::Null));
+    }
+
     #[tokio::test]
     async fn task_delete_returns_the_body_and_save_restores_it() {
         let e = env();
@@ -1430,6 +1528,13 @@ mod tests {
             &e.core,
             json!({"id": "task-done", "status": "done"}),
             at + 300,
+        )
+        .unwrap();
+        // And archived by hand.
+        save(
+            &e.core,
+            json!({"id": "task-done", "archivedAt": at + 400, "log": "Archived"}),
+            at + 400,
         )
         .unwrap();
         let mut records = Vec::new();

@@ -459,7 +459,7 @@ impl MeetingSettings {
                 }
                 "doneDays" => {
                     next.done_days =
-                        number(v, key, 1..=365, "Hide done tasks after 1 to 365 days.")?
+                        number(v, key, 1..=365, "Archive done tasks after 1 to 365 days.")?
                 }
                 _ => return Err(invalid(key, "Unknown meeting setting.")),
             }
