@@ -490,16 +490,31 @@ async fn view_answer(core: &Arc<Core>) -> Value {
 
 #[tokio::test]
 async fn view_reads_the_cli_output_from_a_file_not_stdout() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     // A CLI that prints a banner before anything else and writes its JSON to the -o file.
-    let script = dir.path().join("codemie");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\necho 'Migrating settings...'\necho '{\"junk\": true}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\nprintf '%s' '{\"schema\":\"codemie.analytics.summary/1\",\"sessions\":[]}' > \"$out\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.path().join("codemie");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'Migrating settings...'\necho '{\"junk\": true}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\nprintf '%s' '{\"schema\":\"codemie.analytics.summary/1\",\"sessions\":[]}' > \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+    // The same CLI as npm installs it on Windows: a `.cmd`.
+    #[cfg(windows)]
+    let script = {
+        let script = dir.path().join("codemie.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\necho Migrating settings...\r\necho {\"junk\": true}\r\n:next\r\nif \"%~1\"==\"\" goto write\r\nif \"%~1\"==\"-o\" set \"out=%~2\"\r\nshift\r\ngoto next\r\n:write\r\n>\"%out%\" echo {\"schema\":\"codemie.analytics.summary/1\",\"sessions\":[]}\r\n",
+        )
+        .unwrap();
+        script
+    };
     let paths = CorePaths {
         data: dir.path().join("data"),
         private: dir.path().join("private"),

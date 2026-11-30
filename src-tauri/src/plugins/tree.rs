@@ -306,6 +306,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no file identity check yet (volume serial + file index); docs/superpowers/plans/2026-11-30-windows-parity.md Task 4.3"
+    )]
     fn a_file_swapped_or_linked_after_the_walk_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("plugin");

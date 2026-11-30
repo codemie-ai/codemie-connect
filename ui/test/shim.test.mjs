@@ -183,7 +183,11 @@ test('tauri.macos.conf.json ships the shim under every CLI command name, nothing
   const want = Object.fromEntries(Object.keys(cliBins).map((n) => [`../assets/macos/bin/${n}`, `bin/${n}`]));
   assert.deepEqual(conf.bundle.resources, want);
   for (const n of Object.keys(cliBins)) {
-    assert.equal(readFileSync(`assets/macos/bin/${n}`, 'utf8'), macShim, `assets/macos/bin/${n} must be the shim`);
+    const text = readFileSync(`assets/macos/bin/${n}`, 'utf8');
+    // Every other name is a link to `codemie`. Without symlink support (Windows,
+    // core.symlinks=false) git checks a link out as a file that holds its target.
+    const linkAsText = onWindows && n !== 'codemie' && text === 'codemie';
+    assert.ok(text === macShim || linkAsText, `assets/macos/bin/${n} must be the shim or a link to it`);
   }
 });
 
@@ -216,6 +220,9 @@ test('the shared tauri.conf.json declares no resources; each platform has its ov
 
 // ---- macOS shim, executed ------------------------------------------------------
 
+// These run the POSIX shim with /bin/sh against symlinked runtime dirs.
+const POSIX_ONLY = onWindows && 'runs the macOS shim with /bin/sh';
+
 function shimIn(dir, name = 'codemie') {
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -246,14 +253,14 @@ function runtime(home, { cliComplete = true, entries = ['codemie.js'] } = {}) {
   symlinkSync('cli-1', join(rt, 'cli'));
 }
 
-test('macOS shim with no runtime in HOME says to open CodeMie Connect once and exits 1', () => {
+test('macOS shim with no runtime in HOME says to open CodeMie Connect once and exits 1', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const r = execShim(shimIn(dir), join(dir, 'home'));
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Open CodeMie Connect once/);
 });
 
-test('macOS shim runs the linked runtime and passes arguments and exit code through', () => {
+test('macOS shim runs the linked runtime and passes arguments and exit code through', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home);
@@ -262,7 +269,7 @@ test('macOS shim runs the linked runtime and passes arguments and exit code thro
   assert.equal(r.status, 7);
 });
 
-test('macOS shim run as another command name runs that command', () => {
+test('macOS shim run as another command name runs that command', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home, { entries: ['codemie.js', 'codemie-claude.js', 'agent-executor.js'] });
@@ -270,7 +277,7 @@ test('macOS shim run as another command name runs that command', () => {
   assert.equal(execShim(shimIn(dir, 'codemie-code'), home).stdout.trim(), 'fake-node agent-executor.js');
 });
 
-test('macOS shim run as a command this CLI does not have says so and exits 127', () => {
+test('macOS shim run as a command this CLI does not have says so and exits 127', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home);
@@ -280,7 +287,7 @@ test('macOS shim run as a command this CLI does not have says so and exits 127',
   assert.equal(r.stdout, '');
 });
 
-test('macOS shim does not use a CLI dir without the .complete marker', () => {
+test('macOS shim does not use a CLI dir without the .complete marker', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home, { cliComplete: false });

@@ -333,6 +333,7 @@ impl Place {
 
 /// `open -R` selects a data folder in its parent's Finder window; the logs folder and meeting
 /// folders open, so their files are in view.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Windows reveals through explorer.exe
 pub fn reveal_command(place: Place, path: &Path) -> (PathBuf, Vec<OsString>) {
     let mut args = Vec::new();
     if !matches!(place, Place::Logs | Place::Meetings | Place::Meeting) {
@@ -854,6 +855,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
+    )]
     fn a_full_disk_is_named_more_precisely_than_the_status() {
         let dir = tempfile::tempdir().unwrap();
         let full = Space(1024);
@@ -1100,10 +1105,15 @@ mod tests {
 
         // Made-up places instead of the temporary folders: the resolved form first, since the
         // plain one is part of it.
-        let places = [
+        let places: Vec<(std::path::PathBuf, &str)> = [
             (drive_dir.path(), "/Volumes/Work Drive"),
             (home_dir.path(), "/Users/taylor"),
-        ];
+        ]
+        .into_iter()
+        .flat_map(|(real, shown)| [(location::canonical(real), shown), (real.into(), shown)])
+        .collect();
+        let places: Vec<(&std::path::Path, &str)> =
+            places.iter().map(|(p, s)| (p.as_path(), *s)).collect();
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/test/fixtures/contract");
         let update = std::env::var("UPDATE_CONTRACT_FIXTURES").is_ok_and(|v| v == "1");
@@ -1113,18 +1123,18 @@ mod tests {
                 name == "check-tight.json",
                 name == "check-recovery.json",
             );
-            let mut text = serde_json::to_string_pretty(&value).unwrap() + "\n";
-            for (real, shown) in places {
-                let resolved = location::canonical(real);
-                text = text
-                    .replace(resolved.to_str().unwrap(), shown)
-                    .replace(real.to_str().unwrap(), shown);
-            }
+            crate::plugins::testkit::pin_paths(&mut value, &places);
+            let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
             assert!(
                 !text.contains("tmp"),
                 "{name} names a temporary folder: {text}"
             );
             let path = dir.join(name);
+            // Free space isn't checked on Windows yet, so a tight disk offers a move there
+            // (docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6).
+            if cfg!(windows) && name == "check-tight.json" {
+                continue;
+            }
             if update {
                 fs::create_dir_all(&dir).unwrap();
                 fs::write(&path, &text).unwrap();

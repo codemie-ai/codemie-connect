@@ -513,6 +513,12 @@ mod tests {
             url: url.into(),
             reference: r.map(str::to_string),
         };
+        // A folder's full path on this platform.
+        const LOCAL: &str = if cfg!(windows) {
+            r"C:\Users\taylor\plugins"
+        } else {
+            "/Users/taylor/plugins"
+        };
         for (text, want) in [
             (
                 "acme-corp/connect-plugins",
@@ -535,12 +541,7 @@ mod tests {
                 gh("https://gitlab.example.com/team/plugins", Some("stable")),
             ),
             ("onetest", Source::built_in()),
-            (
-                "/Users/taylor/plugins",
-                Source::Local {
-                    path: "/Users/taylor/plugins".into(),
-                },
-            ),
+            (LOCAL, Source::Local { path: LOCAL.into() }),
         ] {
             assert_eq!(parse_source(text).unwrap(), want, "{text}");
         }

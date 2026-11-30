@@ -9,7 +9,8 @@ pub(crate) mod store;
 
 #[cfg(test)]
 mod app_tests;
-#[cfg(test)]
+// Live checks against a real `codemie` through a pass-through shell script; macOS by hand only.
+#[cfg(all(test, unix))]
 mod live_tests;
 #[cfg(test)]
 mod tests;

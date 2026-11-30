@@ -41,6 +41,7 @@ impl CorePaths {
     /// folder that went away reads as `storage_unavailable` and is never recreated.
     pub fn ensure_staging(&self) -> Result<PathBuf> {
         let dir = self.staging();
+        #[cfg_attr(not(unix), allow(unused_mut))] // the mode is set on Unix only
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -232,10 +233,7 @@ pub(super) mod tests {
         );
         let cid = id();
         credentials::save(&core.paths.private, &cid, &synthetic_credential()).unwrap();
-        assert!(root
-            .join("credentials")
-            .join(format!("graph-{cid}.json"))
-            .is_file());
+        assert!(credentials::stored_path(&root, &cid).is_file());
         #[cfg(unix)]
         assert_eq!(mode(&root), 0o700);
     }

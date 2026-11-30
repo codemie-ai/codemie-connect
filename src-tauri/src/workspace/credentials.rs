@@ -8,6 +8,16 @@ pub(super) struct Credential {
     pub client_id: String,
     pub tenant: String,
 }
+/// The file [`save`] writes on this platform: the JSON cache on Unix, the DPAPI-protected file
+/// on Windows.
+#[cfg(test)]
+pub(super) fn stored_path(dir: &Path, cid: &str) -> PathBuf {
+    if cfg!(windows) {
+        dir.join(format!("{cid}.credential"))
+    } else {
+        dir.join("credentials").join(format!("graph-{cid}.json"))
+    }
+}
 fn cache_path(dir: &Path, cid: &str) -> Result<PathBuf> {
     uuid::Uuid::parse_str(cid).map_err(|_| {
         WorkspaceError::new("credential_store", "Invalid Microsoft session identifier.")

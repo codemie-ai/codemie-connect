@@ -10,6 +10,9 @@ const BASE = 'https://github.com/codemie-ai/codemie-connect/releases/download/v2
 const MAC = 'CodeMie-Connect-2.1.1-aarch64.dmg';
 const SETUP = 'CodeMie-Connect-2.1.1-x64-setup.exe';
 const AMD64 = 'CodeMie-Connect-2.1.1-windows-amd64.exe';
+// The CLI tests stand a `#!/bin/sh` script in for `gh`. The script itself runs only in the release
+// workflow (ubuntu-latest); on Windows, Node's execFile finds `gh.exe`, never a script.
+const POSIX_GH = process.platform === 'win32' && 'fakes gh with a POSIX script';
 
 test('mac-only release lists only darwin-aarch64, with the bare version', () => {
   const m = buildManifest({ tag: 'v2.1.1', assetNames: [MAC] });
@@ -38,7 +41,7 @@ test('checksums and unrelated assets are ignored', () => {
   assert.deepEqual(m.platforms, {});
 });
 
-test('CLI reads assets through gh and writes the manifest file', () => {
+test('CLI reads assets through gh and writes the manifest file', { skip: POSIX_GH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'manifest-'));
   const gh = join(dir, 'gh');
   writeFileSync(gh, `#!/bin/sh\necho '{"assets":[{"name":"${MAC}"},{"name":"${MAC}.sha256"}]}'\n`);
@@ -55,7 +58,7 @@ test('CLI reads assets through gh and writes the manifest file', () => {
   });
 });
 
-test('CLI fails and writes no manifest when no asset matches any platform', () => {
+test('CLI fails and writes no manifest when no asset matches any platform', { skip: POSIX_GH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'manifest-'));
   const gh = join(dir, 'gh');
   writeFileSync(gh, `#!/bin/sh\necho '{"assets":[{"name":"notes.txt"},{"name":"${MAC}.sha256"}]}'\n`);

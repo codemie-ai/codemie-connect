@@ -316,6 +316,9 @@ async fn without_the_cli_the_terminal_fields_are_zero_and_the_rest_still_answers
     }
 }
 
+// Symlinks need Developer Mode or an elevated token on Windows, where folders opened through a
+// link are rare; the match itself is the same code on every platform.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_launch_matches_its_session_through_a_symlinked_folder() {
     let dir = tempfile::tempdir().unwrap();

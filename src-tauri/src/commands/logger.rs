@@ -188,15 +188,17 @@ mod tests {
 
     #[test]
     fn cli_debug_log_is_the_dated_file_under_codemie_logs() {
+        // Compared as paths: Windows joins with `\`, so `/Users/u\.codemie\logs\…` is the same file.
+        use std::path::Path;
         let p = cli_debug_log_path_with(None, "/Users/u", "2026-09-28");
         assert_eq!(
-            p,
-            std::path::Path::new("/Users/u/.codemie/logs/debug-2026-09-28.log").to_string_lossy()
+            Path::new(&p),
+            Path::new("/Users/u/.codemie/logs/debug-2026-09-28.log")
         );
         let custom = cli_debug_log_path_with(Some("/opt/cm"), "/Users/u", "2026-09-28");
         assert_eq!(
-            custom,
-            std::path::Path::new("/opt/cm/logs/debug-2026-09-28.log").to_string_lossy()
+            Path::new(&custom),
+            Path::new("/opt/cm/logs/debug-2026-09-28.log")
         );
     }
 

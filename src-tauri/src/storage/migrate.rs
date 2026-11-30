@@ -595,6 +595,7 @@ fn new_marker() -> Marker {
 
 /// A folder only its owner can open: it will hold the workspace.
 fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))] // the mode is set on Unix only
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -843,10 +844,23 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
     }
-    /// Makes a folder look untouched for two hours.
+    /// Makes a folder look untouched for two hours. Windows opens a folder only with backup
+    /// semantics, and only a handle that may write attributes can change its time.
     fn backdate(dir: &Path) {
         let then = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
-        fs::File::open(dir).unwrap().set_modified(then).unwrap();
+        #[cfg(windows)]
+        let folder = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            fs::OpenOptions::new()
+                .access_mode(0x0100)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let folder = fs::File::open(dir).unwrap();
+        folder.set_modified(then).unwrap();
     }
     /// [`backdate`] for a symlink itself, not what it points at.
     #[cfg(unix)]
@@ -1283,7 +1297,13 @@ pub(crate) mod tests {
             .unwrap()
             .put_record(&note("n1", "Quoted"))
             .unwrap();
-        let picked = f.dir.path().join("Drive 'A' \"B\" & C");
+        // Windows allows no `"` in a file name; the rest is the same.
+        let name = if cfg!(windows) {
+            "Drive 'A' 'B' & C"
+        } else {
+            "Drive 'A' \"B\" & C"
+        };
+        let picked = f.dir.path().join(name);
         fs::create_dir(&picked).unwrap();
         let target = f.change_to(&picked, Mode::Move).unwrap();
         assert!(target.starts_with(location::canonical(&picked)));
@@ -1458,6 +1478,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows won't rename a folder whose database Connect holds open, so this can't happen there"
+    )]
     fn a_folder_lost_while_running_offers_no_move_and_a_move_holds_nothing() {
         let (f, core, _) = renamed_while_running();
         let elsewhere = f.dir.path().join("Elsewhere");
@@ -1496,6 +1520,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows won't rename a folder whose database Connect holds open, so this can't happen there"
+    )]
     fn start_empty_works_after_the_folder_is_lost_while_running() {
         let (f, core, _) = renamed_while_running();
         let elsewhere = f.dir.path().join("Elsewhere");
@@ -1528,6 +1556,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows won't rename a folder whose database Connect holds open, so this can't happen there"
+    )]
     fn the_renamed_folder_can_be_adopted_while_this_connect_still_runs() {
         let (f, core, renamed) = renamed_while_running();
         let places = places(&f.default, &core, &f.home);
@@ -1558,6 +1590,10 @@ pub(crate) mod tests {
     // ---------------------------------------------------------------- check
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
+    )]
     fn check_offers_the_modes_the_folder_allows() {
         let f = Fixture::new();
         fs::create_dir_all(f.default.join("plugins")).unwrap();
@@ -1621,6 +1657,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "free space isn't read on Windows yet (GetDiskFreeSpaceExW); docs/superpowers/plans/2026-11-30-windows-parity.md Task 3.6"
+    )]
     fn a_move_needs_twice_the_data_free() {
         let f = Fixture::new();
         // A large plugin file (sparse: it takes no disk space) makes the data 200 MiB.

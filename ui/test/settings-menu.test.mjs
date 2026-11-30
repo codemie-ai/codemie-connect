@@ -8,8 +8,11 @@ import { normalizeDock } from '../workspace/dock-model.js';
 import { INBOX_DOCK } from '../workspace/view-inbox.js';
 import { CALENDAR_DOCK } from '../workspace/view-calendar.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
+import { MOD, MOD_THEN_SHIFT } from '../workspace/platform.js';
 
 const NOW = Date.UTC(2026, 10, 19, 9);
+// A shortcut as this platform labels it: ⌘\ and ⌘⇧\ on macOS, Ctrl+\ and Ctrl+Shift+\ on Windows.
+const shortcut = label => `${label}\\`.replace(/[+\\]/g, '\\$&');
 const s = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
 const menu = (patch = {}) => ({ folded: [], collapsed: false, width: 272, query: '', ...patch });
 const page = (tab, m = {}, extra = {}) => settings(s, { state: { settingsTab: tab }, auth: {}, now: NOW, menu: menu(m), ...extra });
@@ -79,7 +82,7 @@ test('the menu edge is a separator with its width and a toggle button names the 
   assert.doesNotMatch(page('general'), /--ws-settings-w/, 'the default width leaves the responsive CSS alone');
   assert.match(html, /data-action="settings-groups-all"[^>]*aria-label="Fold all groups"/);
   assert.match(page('general', { folded: SETTINGS_TABS.map(t => t[0]).filter(Boolean) }), /aria-label="Unfold all groups"/);
-  assert.match(html, /data-action="settings-menu-toggle"[^>]*⌘⇧\\/);
+  assert.match(html, new RegExp(`data-action="settings-menu-toggle"[^>]*${shortcut(MOD_THEN_SHIFT)}`));
 });
 
 test('Layout is the tab after Appearance', () => {
@@ -130,8 +133,8 @@ test('Settings → Layout shows the preferences and the shortcuts', () => {
   assert.match(on, /<input[^>]*checked[^>]*data-action="settings-menu-toggle"/);
   const off = layoutPanel(s, sample());
   assert.doesNotMatch(off, /<input[^>]*checked[^>]*data-action="(layout-lock|sidebar-toggle|settings-menu-toggle)"/);
-  assert.match(off, /⌘\\/);
-  assert.match(off, /⌘⇧\\/);
+  assert.match(off, new RegExp(shortcut(MOD)));
+  assert.match(off, new RegExp(shortcut(MOD_THEN_SHIFT)));
 });
 
 test('the Layout tab draws its panel in Settings', () => {

@@ -451,7 +451,6 @@ mod tests {
 
     #[test]
     fn a_text_that_cannot_be_read_is_an_error_that_names_the_file() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         // A folder where the file should be.
         let folder = dir.path().join("glossary.md");
@@ -459,15 +458,19 @@ mod tests {
         let e = read_text(Some(&folder)).unwrap_err();
         assert_eq!(e.code, "unreadable");
         assert!(e.message.contains("glossary.md"), "{}", e.message);
-        // A file Connect may not read.
-        let locked = dir.path().join("tags.md");
-        std::fs::write(&locked, "- `meeting`\n").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = read_text(Some(&locked));
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let e = refused.unwrap_err();
-        assert_eq!(e.code, "unreadable");
-        assert!(e.message.contains("tags.md"), "{}", e.message);
+        // A file Connect may not read (mode bits; Windows denies reads through ACLs instead).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("tags.md");
+            std::fs::write(&locked, "- `meeting`\n").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let refused = read_text(Some(&locked));
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let e = refused.unwrap_err();
+            assert_eq!(e.code, "unreadable");
+            assert!(e.message.contains("tags.md"), "{}", e.message);
+        }
     }
 
     #[test]

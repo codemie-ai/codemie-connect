@@ -2388,9 +2388,7 @@ mod tests {
         // Sign-in goes to the private folder, and disconnecting removes it from there.
         let cid = id();
         credentials::save(&core.paths.private, &cid, &synthetic_credential()).unwrap();
-        let cache = default
-            .join("credentials")
-            .join(format!("graph-{cid}.json"));
+        let cache = credentials::stored_path(&default, &cid);
         assert!(cache.is_file());
         assert!(!data.join("credentials").exists());
         {
@@ -2551,6 +2549,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows can't delete a folder whose database Connect holds open, so a drive that goes away can't be acted out"
+    )]
     async fn an_ai_run_never_recreates_a_vanished_data_folder() {
         let dir = tempfile::tempdir().unwrap();
         let default = dir.path().join("workspace");
