@@ -5,7 +5,8 @@
 // § 9 allows, on the named screens and on either side ('base' is the original, 'now' this run).
 // `boxes` is for a dropped row that moves others: where it was dropped, the rows the function
 // picks (every row for `false`) are compared by their left edge and width only. The other rows
-// keep their whole box.
+// keep their whole box. `paired: true` is for a rename: each record must have as many rows that
+// `drop` matches on one side as on the other, so what was renamed can't go missing.
 //
 // Nothing a later fix restores belongs here: until then, that screen's failure is right.
 
@@ -39,7 +40,7 @@ const BELOW_VOICE = [
   ...['Meetings', 'CodeMie', 'Application'].map(group => `${group} · Hide ${group} · ⌥-click keeps only this group open|settings-group`),
 ];
 
-/** @type {Array<{ id: string, reason: string, screens: string[], drop?: (row: object, side: 'base'|'now') => boolean, boxes?: false | ((row: object) => boolean) }>} */
+/** @type {Array<{ id: string, reason: string, screens: string[], drop?: (row: object, side: 'base'|'now') => boolean, boxes?: false | ((row: object) => boolean), paired?: true }>} */
 export const ALLOWED = [
   {
     id: 'settings-voice-page', // Your voice, in the Settings menu
@@ -60,12 +61,14 @@ export const ALLOWED = [
     reason: AI_PAGE,
     screens: SETTINGS,
     drop: (row, side) => row.action === 'settings-tab ai' && row.name === (side === 'base' ? 'Claude' : 'AI'),
+    paired: true,
   },
   {
     id: 'settings-ai-link-name', // its name on General's button
     reason: AI_PAGE,
     screens: ['settings-general'],
     drop: (row, side) => row.action === 'settings-tab ai' && row.name === (side === 'base' ? 'Claude settings' : 'AI settings'),
+    paired: true,
   },
   {
     id: 'view-card', // Appearance › View
@@ -105,8 +108,8 @@ export const ALLOWED = [
         'Meetings with new notes', 'Meetings with new notes Notes made since you last opened the meeting.',
         'Automation results', 'Automation results Results since you last looked at Today or Automations.'),
       says('Menu bar', 'The number beside CodeMie Connect in the menu bar. Choose what it counts.',
-        'Nothing is counted. The icon still turns amber when something needs fixing.',
-        'Amber means something needs fixing, such as a sign-in or a plugin token. It can\'t be turned off.'),
+        'Nothing is counted. The icon stays plain.',
+        'Amber means something needs fixing, such as a sign-in or a plugin token. It shows only while at least one of these is on.'),
     ),
   },
   {
@@ -171,6 +174,7 @@ export const ALLOWED = [
     reason: AUTOMATIONS,
     screens: ['automations-empty'],
     drop: (row, side) => row.text === `Start from a template such as Morning ${side === 'base' ? 'brief' : 'briefing'}, or build your own. Each run reads only what you tick and never sends anything.`,
+    paired: true,
   },
   {
     id: 'automations-templates-and-editor', // the one template list, and the editor with its new choices

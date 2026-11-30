@@ -157,7 +157,8 @@ function describe(base, now) {
 
 /**
  * Compares two sets of records (`<screen>@<width>/<theme>` → rows). Each failure names its record
- * and lists the rows; `unused` holds the ids of the allowances that changed nothing.
+ * and lists the rows, or names the `paired` allowance whose matches differ in number; `unused`
+ * holds the ids of the allowances that changed nothing.
  */
 export function compareRecords(base, now, allowed) {
   const failures = [];
@@ -176,6 +177,10 @@ export function compareRecords(base, now, allowed) {
     });
     let [was, is] = [keep(base[key], 'base'), keep(now[key], 'now')];
     dropped.forEach(a => used.add(a.id));
+    for (const a of rules.filter(x => x.paired)) {
+      const [gone, came] = [base[key].filter(row => a.drop(row, 'base')).length, now[key].filter(row => a.drop(row, 'now')).length];
+      if (gone !== came) failures.push(`${key}: ${a.id} matches ${gone} in the original and ${came} in this run`);
+    }
     const loose = rules.filter(a => (a.boxes === false || typeof a.boxes === 'function') && (!a.drop || dropped.has(a)));
     if (loose.length) {
       if (!same(was, is)) loose.forEach(a => used.add(a.id));

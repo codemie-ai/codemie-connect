@@ -129,6 +129,67 @@ test('the AI page’s new name is allowed only on its two buttons, each side wit
   assert.equal(compare('settings-privacy', [button('Claude')], [button('AI')]), 0);
   assert.equal(compare('settings-privacy', [button('Claude settings')], [button('AI settings')]), 1, 'the link is General’s');
   assert.equal(compare('settings-privacy', [button('AI')], [button('Claude')]), 1, 'the names are not swapped');
-  assert.equal(compare('settings-privacy', [button('Claude')], [button('Claude AI')]), 1);
+  assert.equal(compare('settings-privacy', [button('Claude')], [button('Claude AI')]), 2, 'a row that isn’t allowed, and an unpaired “Claude”');
   assert.equal(compare('settings-general', [button('Connect never sends without your review.', '')], [button('Nothing is sent without your click.', '')]), 1);
+});
+
+// The original's records, and the same ones as they look with the three allowed renames.
+const original = () => baselineRecords(JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8')));
+const NAMES = { Claude: 'AI', 'Claude settings': 'AI settings' };
+const renamed = rows => rows.map(r => ({ ...r, name: r.action === 'settings-tab ai' ? NAMES[r.name] : r.name, text: r.text.replace('such as Morning brief,', 'such as Morning briefing,') }));
+
+test('a paired allowance needs as many rows on each side of a record, and none on both is no failure', () => {
+  const rule = { id: 'renamed', reason: '§ 9', screens: ['today'], paired: true, drop: (r, side) => r.text === (side === 'base' ? 'Old' : 'New') };
+  const key = 'today@1000/light';
+  const run = (was, now) => compareRecords({ [key]: was }, { [key]: now }, [rule]);
+  assert.deepEqual(run([row('Old')], [row('New')]), { failures: [], unused: [] });
+  assert.deepEqual(run([row('A')], [row('A')]), { failures: [], unused: ['renamed'] });
+  for (const [was, now] of [[['Old'], []], [[], ['New']], [['Old', 'Old'], ['New']], [['Old'], ['New', 'New']]]) {
+    const { failures } = run(was.map(t => row(t)), now.map(t => row(t)));
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].startsWith(`${key}: renamed `), failures[0]);
+  }
+  const two = compareRecords({ [key]: [row('Old')], 'today@1440/light': [] }, { [key]: [], 'today@1440/light': [row('New')] }, [rule]);
+  assert.equal(two.failures.length, 2, 'the counts are each record’s own');
+});
+
+test('only the three renames are paired, and each fails when either side’s row is missing or repeated', () => {
+  const records = original();
+  const renames = {
+    'settings-ai-menu-name': ['settings-privacy@1440/dark', r => r.action === 'settings-tab ai' && ['Claude', 'AI'].includes(r.name)],
+    'settings-ai-link-name': ['settings-general@1440/dark', r => r.action === 'settings-tab ai' && ['Claude settings', 'AI settings'].includes(r.name)],
+    'automations-empty-text': ['automations-empty@1440/dark', r => r.text.startsWith('Start from a template such as Morning brief')],
+  };
+  assert.deepEqual(ALLOWED.filter(a => a.paired).map(a => a.id).sort(), Object.keys(renames).sort());
+  for (const [id, [key, is]] of Object.entries(renames)) {
+    const was = records[key];
+    const now = renamed(was);
+    const without = rows => rows.filter(r => !is(r));
+    const twice = rows => rows.flatMap(r => (is(r) ? [r, r] : [r]));
+    assert.equal(was.filter(is).length, 1, id);
+    const run = (a, b) => compareRecords({ [key]: a }, { [key]: b }, ALLOWED).failures;
+    assert.deepEqual(run(was, now), [], `${id}: the rename passes`);
+    for (const [what, a, b] of [
+      ['now side missing', was, without(now)], ['base side missing', without(was), now],
+      ['extra on the now side', was, twice(now)], ['extra on the base side', twice(was), now],
+    ]) {
+      const failures = run(a, b);
+      assert.equal(failures.length, 1, `${id}: ${what}`);
+      assert.ok(failures[0].startsWith(`${key}: ${id} `), `${id}: ${what}: ${failures[0]}`);
+    }
+  }
+});
+
+test('the Menu bar card may have the design’s final texts (§ 4), and not the ones they replace', () => {
+  const key = 'settings-notifications@1440/dark';
+  const was = original()[key];
+  const withText = text => compareRecords({ [key]: was }, { [key]: [...renamed(was), { ...row(text, null), tag: 'p', role: '', name: '', action: '' }] }, ALLOWED).failures;
+  for (const text of ['Nothing is counted. The icon stays plain.',
+    'Amber means something needs fixing, such as a sign-in or a plugin token. It shows only while at least one of these is on.']) assert.deepEqual(withText(text), [], text);
+  for (const text of ['Nothing is counted. The icon still turns amber when something needs fixing.',
+    'Amber means something needs fixing, such as a sign-in or a plugin token. It can\'t be turned off.']) {
+    const failures = withText(text);
+    assert.equal(failures.length, 1, text);
+    assert.ok(failures[0].includes(`+ ${JSON.stringify({ ...row(text, null), tag: 'p', role: '', name: '', action: '' })}`), failures[0]);
+  }
 });
