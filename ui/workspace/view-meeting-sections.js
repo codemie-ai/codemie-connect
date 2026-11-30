@@ -10,7 +10,8 @@ import { escapeHtml as e } from './store.js';
 import { avatar, button } from './ui.js';
 import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
-import { MEETING_SECTIONS, hasTranscript } from './meetings-model.js';
+import { MEETING_SECTIONS, hasTranscript, tasksByMeeting } from './meetings-model.js';
+import { tasksOf } from './tasks-model.js';
 import { dotsSummary, explainer, filesTab, meetingContext, menu, notesTab, peopleList, plural, transcriptTab } from './view-meeting-tabs.js';
 import { sectionTasks } from './view-meeting-tasks.js';
 import { emptyDetail, headTitle, hideMenuItems, list, pageOf, pluginChips, pluginLine, runLine, selectedOf, slotsOf } from './view-meetings.js';
@@ -33,17 +34,17 @@ export const MEETING_SECTIONS_DOCK = {
 
 const LINE_MAX = 300;
 
-/** A plugin's minutes item (up to 20,000 characters, with line breaks) as the original drew it:
- *  one line of up to 300 characters. */
+/** A plugin's text as one line of up to 300 characters. */
 export function minutesLine(text) {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim();
   return line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line;
 }
 
-/** Each item plugins give (`call.minutes`) while the meeting's notes are being made, as a line. */
+/** Each line plugins give (`call.minutes`) while the meeting's notes are being made, as the
+ *  original drew it: `lines`, never Compact's `minutes`, which are read from the HTML differently. */
 function minutesLines(slots, m) {
   if (m.run?.kind !== 'meeting_notes') return '';
-  return slots.flatMap(x => x.minutes.map(t => pluginLine(x, minutesLine(t)))).join('');
+  return slots.flatMap(x => (x.lines || []).map(t => pluginLine(x, minutesLine(t)))).join('');
 }
 
 /** The people in the header: up to four faces and "N people"; the popover lists who they are. */
@@ -111,6 +112,8 @@ function sectionBody(p, mc, section, first) {
  *  stored layout, the designed one showing the section chosen last (`state.meetings.pane`). */
 export function meetingSections(s, ctx = {}) {
   const p = pageOf(s, { ...ctx, taskLabel: ctx.taskTarget?.label });
+  // Only the active provider's tasks, wherever the page shows or counts them.
+  p.tasksBy = tasksByMeeting({ records: tasksOf(s) });
   const selected = selectedOf(p);
   p.selectedId = selected?.id || null;
   const layout = ctx.dock?.layouts?.meetings || activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), `mtg-${MEETING_SECTIONS.includes(p.v.pane) ? p.v.pane : 'notes'}`);

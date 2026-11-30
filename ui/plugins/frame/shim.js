@@ -52,6 +52,8 @@ const MINUTES_TEXT = 20000;
 const MINUTES_INPUT_MAX = 200000;
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·', mdash: '—', ndash: '–', hellip: '…', rarr: '→' };
+/** One line of a slot's text, cut to `SLOT_TEXT`. */
+const cutLine = text => (text.length > SLOT_TEXT ? `${text.slice(0, SLOT_TEXT - 1)}…` : text);
 /** What a slot's HTML says, as one line of text (Connect's window shows words, never a plugin's
  *  HTML): tags dropped, a few entities read, white space folded. */
 export function textOf(html) {
@@ -67,7 +69,7 @@ export function textOf(html) {
     })
     .replace(/\s+/g, ' ')
     .trim();
-  return text.length > SLOT_TEXT ? `${text.slice(0, SLOT_TEXT - 1)}…` : text;
+  return cutLine(text);
 }
 
 /** Tags whose edges (open or close) end the line a `call.minutes` item draws; a heading's or a
@@ -682,11 +684,12 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
 
   /** The `call.*` slots for the meeting the window shows, drawn here and sent as text: each chip
    *  (`call.header`, its `after` told with a box holding its HTML), each ⋯ item whose `when` holds,
-   *  and each line for while its notes run (`call.minutes`). Sent when it changes. */
+   *  and each `call.minutes` item twice, from one render: with its lines kept (`minutes`) and as one
+   *  line, as a chip's text is read (`lines`, for while the notes run). Sent when it changes. */
   function drawSlots() {
     if (s.unloaded || !s.port) return;
     const call = s.call;
-    const out = { call: call ? call.name : '', header: [], menu: [], minutes: [], minutesSlot: (s.slots.get('call.minutes') || []).length > 0 };
+    const out = { call: call ? call.name : '', header: [], menu: [], minutes: [], lines: [], minutesSlot: (s.slots.get('call.minutes') || []).length > 0 };
     const shown = [];
     if (call) {
       const t = { kind: 'call', call: { ...call } };
@@ -716,11 +719,15 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           }
         }
         for (const item of s.slots.get('call.minutes') || []) {
+          const html = slotHtml('call.minutes', item, { ...call });
           // Cut again after renaming (never before): a rename that lengthens the text (e.g.
-          // "Echo" -> "Connect") must not push it past MINUTES_TEXT, or the schema would drop
-          // this whole `slots` message — header and menu with it.
-          const text = sliceSafe(renameHost(minutesText(slotHtml('call.minutes', item, { ...call })), s.rename), MINUTES_TEXT);
+          // "Echo" -> "Connect") must not push it past MINUTES_TEXT (a line past
+          // SLOT_TEXT), or the schema would drop this whole `slots` message — header and menu
+          // with it.
+          const text = sliceSafe(renameHost(minutesText(html), s.rename), MINUTES_TEXT);
           if (text && out.minutes.length < SLOT_ITEMS) out.minutes.push(text);
+          const line = cutLine(renameHost(textOf(html), s.rename));
+          if (line && out.lines.length < SLOT_ITEMS) out.lines.push(line);
         }
       } finally {
         s.drawing = false;

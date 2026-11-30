@@ -2093,8 +2093,8 @@ test('a meeting is Echo\'s call for plugins, and their call slots show as text o
   assert.equal(callOfMeeting(null), null);
   // What plugins' slots say, for this meeting only: a chip, ⋯ items, a line while notes run.
   const callSlots = [
-    { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: ['Minutes → Work <b>'], menu: ['Save to Knowledge…', 'Open in Work'], minutes: ['Then saved to Work, with a row in the index.'] },
-    { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: [] },
+    { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: ['Minutes → Work <b>'], menu: ['Save to Knowledge…', 'Open in Work'], minutes: ['Then saved to Work, with a row in the index.'], lines: ['Then saved to Work, with a row in the index.'] },
+    { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: [], lines: [] },
   ];
   const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));
   assert.match(html, /<span class="ws-mtg-plugin-chip" title="Knowledge: Minutes → Work &lt;b&gt;">.*<span>Minutes → Work &lt;b&gt;<\/span><\/span>/, 'text, escaped');
@@ -2116,7 +2116,7 @@ test('a plugin tab draws escaped Markdown, no links (Review Focus 5)', () => {
   const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
   const name = rec.data.folder.split('/').pop();
   const minutesPlugins = [{ id: 'obsidian', name: 'Knowledge' }];
-  const callSlots = [{ plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: [], menu: [], minutes: ['## Mood\n[x](https://e.test) <b>hi</b>'] }];
+  const callSlots = [{ plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: [], menu: [], minutes: ['## Mood\n[x](https://e.test) <b>hi</b>'], lines: ['Mood [x](https://e.test) <b>hi</b>'] }];
   const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots, minutesPlugins })));
   assert.match(html, /<article class="ws-md"><h[23]>Mood<\/h[23]>/, 'a plugin tab, drawn with its ## heading');
   assert.match(html, /&lt;b&gt;hi&lt;\/b&gt;/, 'the <b> tag is escaped text, not markup');
@@ -2124,7 +2124,7 @@ test('a plugin tab draws escaped Markdown, no links (Review Focus 5)', () => {
   assert.match(html, /data-action="meeting-copy-tab"[^>]*data-key="plugin:obsidian"/, 'Copy for the plugin tab');
   // Without minutes: the tab (chosen by hand, since without text it isn't picked by default
   // while the meeting has real documents) shows "No Knowledge summary…", not a broken pane.
-  const empty = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', summaryTab: { 'mtg-philips': 'plugin:obsidian' } }, { callSlots: [{ ...callSlots[0], minutes: [] }], minutesPlugins })));
+  const empty = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', summaryTab: { 'mtg-philips': 'plugin:obsidian' } }, { callSlots: [{ ...callSlots[0], minutes: [], lines: [] }], minutesPlugins })));
   assert.match(empty, /No Knowledge summary for this meeting yet\./);
 });
 
@@ -2134,11 +2134,11 @@ test('the run line shows one line per plugin, its first minutes line cut to 300'
   const name = rec.data.folder.split('/').pop();
   const long = 'x'.repeat(320);
   const callSlots = [
-    { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: [], menu: [], minutes: [`${long}\nSecond line`, 'Another entry'] },
-    { plugin: 'hello', pluginName: 'Hello', call: name, header: [], menu: [], minutes: ['One short line'] },
+    { plugin: 'obsidian', pluginName: 'Knowledge', call: name, header: [], menu: [], minutes: [`${long}\nSecond line`, 'Another entry'], lines: [`${'x'.repeat(299)}…`, 'Another entry'] },
+    { plugin: 'hello', pluginName: 'Hello', call: name, header: [], menu: [], minutes: ['One short line'], lines: ['One short line'] },
     // A leading blank/whitespace-only line (as plugin HTML can still produce, fix round 1) is
     // skipped: the first *non-empty* line is what shows.
-    { plugin: 'blank-lead', pluginName: 'Blanky', call: name, header: [], menu: [], minutes: ['\n   \nReal line'] },
+    { plugin: 'blank-lead', pluginName: 'Blanky', call: name, header: [], menu: [], minutes: ['\n   \nReal line'], lines: ['Real line'] },
   ];
   s.jobs.push(notesJob('mtg-philips', { step: 'Finding tasks' }));
   const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }, { callSlots })));

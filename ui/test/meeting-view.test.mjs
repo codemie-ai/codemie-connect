@@ -109,13 +109,13 @@ test('a pinned plugin with minutes is a tab with its text and Copy; without minu
   const mc = mcOf(s, 'mtg-philips');
   const plugins = [{ id: 'pod', name: 'Podervianskyi' }];
   const call = callOfMeeting(mc.m);
-  const withMinutes = [{ plugin: 'pod', pluginName: 'Podervianskyi', call: call.name, header: [], menu: [], minutes: ['Informal summary', 'More'] }];
+  const withMinutes = [{ plugin: 'pod', pluginName: 'Podervianskyi', call: call.name, header: [], menu: [], minutes: ['Informal summary', 'More'], lines: ['Informal summary', 'More'] }];
   const tab = summaryTabs(s, mc, { plugins, slots: withMinutes }).tabs[0];
   assert.equal(tab.key, 'plugin:pod');
   assert.equal(tab.text, 'Informal summary\n\nMore');
   assert.deepEqual(stripPrimary(mc, tab), { kind: 'copy', label: 'Copy' });
 
-  const withoutMinutes = [{ ...withMinutes[0], minutes: [] }];
+  const withoutMinutes = [{ ...withMinutes[0], minutes: [], lines: [] }];
   const empty = summaryTabs(s, mc, { plugins, slots: withoutMinutes }).tabs[0];
   assert.equal(empty.text, null, 'no minutes: nothing to show or copy');
   assert.deepEqual(stripPrimary(mc, empty), { kind: 'none', label: '' });

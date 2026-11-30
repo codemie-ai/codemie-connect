@@ -242,6 +242,7 @@ Each change saves at once through `mutate('settings_update', { meetings: { … }
   - `call.header` and `call.menu` keep `textOf` and its 300-character limit.
 - **What the window shows.** A plugin tab joins that plugin's minutes items with blank lines and draws them with `renderMarkdown`. It escapes every character and makes no links, as for notes. The run line under the header still shows each plugin's first minutes line during a notes run.
 - **Which plugins can be pinned.** The shim's `slots` event gains `minutesSlot: true` when the frame has added a `call.minutes` item, with or without a meeting shown. `pluginHost.minutesPlugins()` lists those plugins (`{id, name}`) for Settings.
+- **One-line text for Default (added 2026-11-30, see `2026-11-30-default-view-parity-design.md` § 5).** The `slots` event also gains `lines`: each `call.minutes` item read with `textOf`, as the first version did (one line, at most 300 characters, eight items per plugin). Both come from one render. Default draws `lines`; Compact keeps `minutes`, which don't change.
 - **What is pinned.** A pin is `plugin:<id>`. It shows while the plugin is installed and on, and is skipped otherwise.
 
 ### Native changes

@@ -379,6 +379,7 @@ export async function meetingsViewChecks({ open, check, assert, shot, settled, c
         window.__minutes = {
           pluginId: 'pod', name: 'Podervianskyi',
           minutes: ['## Настрій\n<script>window.__ran=1</script><img src=x onerror="window.__xss=1"> [l](https://e.test) <b>bold</b>'],
+          lines: ['Настрій <script>window.__ran=1</script><img src=x onerror="window.__xss=1"> [l](https://e.test) <b>bold</b>'],
         };
       });
       await page.evaluate(() => window.__workspace.render());

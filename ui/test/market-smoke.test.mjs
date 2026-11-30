@@ -173,11 +173,11 @@ test('last, every ready frame is told a meeting shows, and what its call slots d
     smokeCalls.push({ plugin: 'obsidian', command: 'call_knowledge', ok: true, error: '' });
     c.host.status('obsidian');
   };
-  c.host.callSlots = () => [{ plugin: 'obsidian', pluginName: 'Knowledge', call: SMOKE_CALL.name, header: ['Knowledge'], menu: ['Save to Knowledge…'], minutes: [] }];
+  c.host.callSlots = () => [{ plugin: 'obsidian', pluginName: 'Knowledge', call: SMOKE_CALL.name, header: ['Knowledge'], menu: ['Save to Knowledge…'], minutes: ['- Saved'], lines: ['Saved'] }];
   const report = await runMarketSmoke({ ...c, calls: smokeCalls, market: '/m', runId: 'run-9', ...quick });
   assert.deepEqual(told, [SMOKE_CALL, null], 'shown, then taken away');
   const by = Object.fromEntries(report.plugins.map(p => [p.id, p]));
-  assert.deepEqual(by.obsidian.call, { errors: [], calls: [{ command: 'call_knowledge', ok: true, error: '' }], header: ['Knowledge'], menu: ['Save to Knowledge…'], minutes: [] });
-  assert.deepEqual(by.github.call, { errors: [], calls: [], header: [], menu: [], minutes: [] });
+  assert.deepEqual(by.obsidian.call, { errors: [], calls: [{ command: 'call_knowledge', ok: true, error: '' }], header: ['Knowledge'], menu: ['Save to Knowledge…'], minutes: ['- Saved'], lines: ['Saved'] });
+  assert.deepEqual(by.github.call, { errors: [], calls: [], header: [], menu: [], minutes: [], lines: [] });
   assert.equal(by.telegram.call, undefined, 'no frame, no meeting page');
 });

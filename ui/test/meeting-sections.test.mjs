@@ -148,6 +148,58 @@ test('a provider’s rows to review have no done box and accepted rows have one;
   }
 });
 
+test('only the active provider’s tasks show or count, with Todoist and with Local', () => {
+  const TODO = 'plugin:todoist';
+  const LOCAL = { taskTarget: { label: 'Tasks' } };
+  // Each provider has its own tasks for the meeting; `other` adds the inactive one's: one accepted,
+  // one to review, one done, and a copy of an active task with the same words, line and owner.
+  const make = (active, other) => {
+    const s = snapshot();
+    if (active !== 'local') withProvider(s);
+    if (!other) return s;
+    const inactive = active === 'local' ? TODO : 'local';
+    const add = (id, from, extra) => {
+      const src = task(s, from);
+      const data = { ...src.data, ...extra };
+      if (inactive === 'local') delete data.provider; else data.provider = inactive;
+      s.records.push({ ...src, id, data });
+    };
+    add('other-accepted', 'task-legal-req', { text: 'Only the other provider has this' });
+    add('other-review', 'task-endpoint', { text: 'Other to review' });
+    add('other-done', 'task-legal-req', { text: 'Other done', status: 'done', done: true });
+    add('other-copy', 'task-legal-req', {});
+    // Also for a meeting without a transcript, and one whose only task to review is the other's.
+    add('other-alone', 'task-legal-req', { text: 'Other alone', meetingId: 'mtg-northwind' });
+    add('other-roadmap', 'task-endpoint', { text: 'Other roadmap', meetingId: 'mtg-roadmap' });
+    return s;
+  };
+  for (const [active, extra] of [[TODO, TODOIST], ['local', LOCAL]]) {
+    for (const id of ['mtg-philips', 'mtg-northwind', 'mtg-roadmap']) {
+      // Every section, and the list with its days folded (their dot counts tasks to review).
+      const folded = Object.fromEntries([-2, -1, 0, 1].map(d => [new Date(NOW + d * 86_400_000).toISOString().slice(0, 10), true]));
+      for (const view of [...MEETING_SECTIONS.map(pane => ({ pane })), { folded }]) {
+        assert.equal(draw(make(active, true), id, view, extra), draw(make(active, false), id, view, extra), `${active} ${id} ${JSON.stringify(view)}`);
+      }
+    }
+    const s = make(active, true);
+    const tasks = draw(s, 'mtg-philips', { pane: 'tasks' }, extra);
+    assert.deepEqual([...tasks.matchAll(/ws-mtg-trow-title" data-action="task-open-today" data-id="([\w-]+)"/g)].map(m => m[1]), ['task-endpoint', 'task-pilot-list', 'task-legal-req'], active);
+    assert.match(tasks, /<h3>2 to review<\/h3><small>· 1 on the board<\/small>/);
+    assert.equal(count(tasks, /data-action="task-status"/g), active === 'local' ? 1 : 0);
+    assert.match(tasks, active === 'local' ? /Accept all 2</ : /Add 2 to Todoist</);
+    const notes = draw(s, 'mtg-philips', {}, extra);
+    assert.match(headOf(notes), /Review 2 tasks/);
+    assert.match(notes, /data-tab="mtg-tasks"[^>]*>[^]*?<span class="ws-tab-count">2<\/span>/);
+    assert.match(notes, /2 to review<\/span>/, 'its row in the list');
+    // Priya owns one task; the copies would make it three.
+    assert.match(menuOf(notes, 'people-mtg-philips'), /Priya Natarajan<\/strong>[^]*?data-tab="tasks">1 task</);
+    assert.equal(count(draw(s, 'mtg-philips', { pane: 'transcript' }, extra), /class="ws-mtg-line-task"/g), 3, 'one per task on its line');
+    const roadmap = draw(s, 'mtg-roadmap', {}, extra);
+    assert.doesNotMatch(headOf(roadmap), /Review/);
+    assert.doesNotMatch(roadmap, /ws-tab-count/);
+  }
+});
+
 test('before a transcript: the explainer with the meeting’s tasks, and other open sections wait', () => {
   const s = snapshot();
   const designed = draw(s, 'mtg-sprint');
@@ -173,8 +225,8 @@ test('during a notes run every item a plugin gives has its own line, escaped', (
   const call = callOfMeeting(meetingItems(s, NOW).find(m => m.id === 'mtg-philips')).name;
   const evil = '<img onerror=x>';
   const callSlots = [
-    { plugin: 'pod', pluginName: evil, call, header: ['Chip'], menu: ['Save…'], minutes: ['First\n\n  item', `Second ${evil}`] },
-    { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: ['Nor this'] },
+    { plugin: 'pod', pluginName: evil, call, header: ['Chip'], menu: ['Save…'], minutes: ['# Not drawn', 'Nor drawn'], lines: ['First\n\n  item', `Second ${evil}`] },
+    { plugin: 'other', pluginName: 'Other', call: 'another-folder', header: ['Not this one'], menu: ['Nope'], minutes: ['Nor this'], lines: ['Nor this'] },
   ];
   assert.doesNotMatch(draw(s, 'mtg-philips', {}, { callSlots }), /ws-mtg-plugin-line/, 'only while notes are made');
   const job = meetingContract().job;
@@ -185,7 +237,9 @@ test('during a notes run every item a plugin gives has its own line, escaped', (
   ]);
   assert.match(html, /ws-mtg-plugin-chip" title="&lt;img onerror=x&gt;: Chip"/);
   assert.match(html, /data-action="plugin-call-menu" data-plugin-id="pod" data-index="0"/);
-  assert.doesNotMatch(html, /<img onerror|Not this one|Nope|Nor this/);
+  assert.doesNotMatch(html, /<img onerror|Not this one|Nope|Nor this|Not drawn|Nor drawn/);
+  // Without lines there is nothing to draw: minutes never stand in for them.
+  for (const lines of [[], undefined]) assert.doesNotMatch(draw(s, 'mtg-philips', {}, { callSlots: [{ ...callSlots[0], lines }] }), /ws-mtg-plugin-line|drawn/);
 });
 
 test('a failed meeting has exactly one Try again, and the original Make notes card', () => {
