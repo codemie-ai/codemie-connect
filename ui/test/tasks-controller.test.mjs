@@ -612,18 +612,27 @@ test('Accept and Dismiss move focus with the click; their toasts wait for native
 
 test('only a click on a view button saves the view choice; a view or provider change never does', async () => {
   const snap = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
-  const { ctl, state, calls } = harness({ snapshot: snap });
+  // One To review task with each provider.
+  const reviews = { local: 'task-share', 'plugin:todoist': 'todoist-review' };
+  const share = snap.records.find(r => r.id === reviews.local);
+  snap.records.push({ ...share, id: reviews['plugin:todoist'], data: { ...share.data, provider: 'plugin:todoist' } });
+  const { ctl, state, calls, record } = harness({ snapshot: snap });
   state.tasks = newTasksView('dates');
   const saved = () => JSON.stringify([state.tasks.view, state.tasks.providerView, calls.prefs]);
   const before = saved();
-  // Drawing the page, a view change, a provider change, opening a task and Accept all in every combination.
+  // Drawing the page, opening and closing a task and Accept all, in every combination of view and provider.
   for (const view of ['default', 'compact', 'default']) {
     for (const provider of ['local', 'plugin:todoist', 'local']) {
       snap.settings.view = view;
       snap.taskProvider = { ...STATES.local, active: provider, state: provider === 'local' ? 'local' : 'ready' };
       tasksPage(snap, { state, now: NOW });
-      await ctl.openDrawer('task-legal').catch(() => {});
+      const id = reviews[provider];
+      record(id).data.status = 'review';
+      await ctl.openDrawer(id);
+      assert.equal(state.tasks.drawer, id, 'the task opened');
       await ctl.closeDrawer();
+      await ctl.handle('task-accept-all', control());
+      assert.equal(record(id).data.status, 'todo', 'Accept all moved it');
     }
   }
   assert.equal(saved(), before, 'nothing saved by any of them');
@@ -642,14 +651,31 @@ test('only a click on a view button saves the view choice; a view or provider ch
   assert.deepEqual([state.tasks.view, calls.prefs.at(-1)], ['dates', ['codemie.tasks.view', 'dates']]);
 });
 
-test('Accept all in Default with Local and a saved By date moves the board’s To review tasks', async () => {
+/** Accept all in `view` with Local, a saved By date and a Board filter that hides one of three To
+ *  review tasks (one with no owner). */
+async function acceptAllFiltered(view) {
   const snap = withTasks(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
-  snap.settings.view = 'default';
-  const { ctl, state, calls } = harness({ snapshot: snap });
+  snap.settings.view = view;
+  const { ctl, state, calls, record } = harness({ snapshot: snap });
+  record('task-tenant').data.status = 'review';
   state.tasks = newTasksView('dates');
+  state.tasks.filters.who = 'others';
   await ctl.handle('task-accept-all', control());
-  const moved = calls.mutate.filter(([op, d]) => op === 'task_save' && d.status === 'todo');
-  assert.ok(moved.length >= 2, 'every task to review moved to To do');
+  const moved = calls.mutate.filter(([op, d]) => op === 'task_save' && d.status === 'todo').map(([, d]) => d.id).sort();
+  return { state, calls, record, moved };
+}
+
+test('Accept all in Default with Local and a saved By date moves only the To review tasks the board shows', async () => {
+  const { state, calls, record, moved } = await acceptAllFiltered('default');
+  assert.deepEqual(moved, ['task-bug', 'task-share']);
+  assert.equal(record('task-tenant').data.status, 'review', 'the task the filter hides stays');
+  assert.equal(state.tasks.view, 'dates', 'the saved choice stays');
+  assert.deepEqual(calls.prefs, []);
+});
+
+test('Accept all in Compact with Local and By date moves every To review task: By date doesn’t use the Board’s filters', async () => {
+  const { state, calls, moved } = await acceptAllFiltered('compact');
+  assert.deepEqual(moved, ['task-bug', 'task-share', 'task-tenant']);
   assert.equal(state.tasks.view, 'dates', 'the saved choice stays');
   assert.deepEqual(calls.prefs, []);
 });
