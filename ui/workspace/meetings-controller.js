@@ -122,6 +122,8 @@ export function createMeetingsController({
     note();
     const one = sections() || v().narrow.on;
     for (const x of part && !one ? [part] : ['main', 'side']) moves[x]++;
+    // The page was left: what comes after that doesn't choose the panel's tab again.
+    if (state.route !== 'meetings') starting = null;
     return note(part);
   }
   const click = moved;
@@ -368,8 +370,9 @@ export function createMeetingsController({
 
   /** The panel that started on a tab while plugins could still say they have minutes, which would
    *  start it on another: `{panel, answered, due}`, the `v.panel` it made, the plugins that have
-   *  answered for its meeting since, and whether one brought minutes. `v.panel` is a new object
-   *  after each choice in the panel. Null once that is settled. */
+   *  answered for its meeting since, and whether one brought minutes. Null once that is settled:
+   *  the panel was used (`panelUsed`), or the page was left (`moved`). `v.panel` is a new object
+   *  after each choice of what it shows. */
   let starting = null;
 
   /** Once another meeting shows in Compact: its own panel, and the narrow tab that stays. What
@@ -382,8 +385,18 @@ export function createMeetingsController({
     const of = panelOf(view.selected);
     view.panel = of && openingPanel(of.p, of.mc);
     view.narrow = { ...view.narrow, now: of && !hasTranscript(of.mc.m) && view.narrow.tab !== 'summary' ? 'summary' : null };
+    // Its "+ Add" is open on a task sent from it.
+    if (view.addSent[view.selected]) view.addOpen = true;
     const facts = of && panelFacts(of.p, of.mc);
     starting = facts?.has && !facts.made ? { panel: view.panel, answered: new Set(), due: false } : null;
+  }
+
+  /** An event on `el` in the page, before anything is done with it (app.js calls this for each
+   *  click, key and input): in the side panel it is a use of it, whatever is there, and
+   *  settles the tab it started on. It isn't a move (`chose` says which uses are). What shows or
+   *  hides the panel from outside it, and a time, settle it where they are handled. */
+  function panelUsed(el) {
+    if (el?.closest?.('.ws-mtg-side')) starting = null;
   }
 
   /** Plugin `plugin` has answered for the meeting whose call is `call` for the first time since
@@ -401,9 +414,10 @@ export function createMeetingsController({
   }
 
   /** The page is about to be drawn: the panel's tab is chosen again, once, when the minutes it
-   *  started without have come (`slotsAnswered`). It stays, for good, when the person chose in the
-   *  panel or a narrow tab, something opened a tab (`showPanel`), a document has come, or a field
-   *  of the panel is in use. Nothing is saved. */
+   *  started without have come (`slotsAnswered`). It stays, for good, when the panel was used
+   *  (`panelUsed`), opened or closed, the person chose a narrow tab or a time, something opened a
+   *  tab (`showPanel`), the page was left, a document has come, or a field of the panel is in use.
+   *  Nothing is saved. */
   function startAgain() {
     if (!starting || sections()) return;
     const { panel: made, due } = starting;
@@ -666,8 +680,17 @@ export function createMeetingsController({
     await render();
   }
 
-  /** The page was just drawn, with everything read so far: no choice waits any more. */
-  const drawn = () => { held = null; };
+  /** The page was just drawn, with everything read so far: no choice waits any more. `adds` is the
+   *  meeting whose "+ Add" is on screen: a refused task it shows is as any draft from now on, unless
+   *  another meeting's newer one is kept, which it never replaces. */
+  function drawn(adds = null) {
+    held = null;
+    const view = v();
+    const sent = adds !== null && !sections() && !view.addDraft ? view.addSent[adds] : null;
+    if (!sent || sent.saving) return;
+    delete view.addSent[adds];
+    view.addDraft = { id: adds, text: sent.text, owner: sent.owner };
+  }
 
   /** The text of a document as shown (an earlier version while one is read), read if needed. */
   async function docText(id, docId, version = null) {
@@ -1362,6 +1385,7 @@ export function createMeetingsController({
     const part = id === view.selected ? 'side' : null;
     // Every click on a line is a move of its own, so an older one's late answer never wins.
     const clicked = click(part);
+    if (!sections()) starting = null;
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) {
@@ -1491,36 +1515,37 @@ export function createMeetingsController({
     return render();
   }
 
-  /** Adds the task in `form`, the one of meeting `id`. Compact's "+ Add" keeps what was submitted
-   *  (`v.addDraft`, with `saving`) and is locked, at once and in each draw, until this save ends:
-   *  added, it is empty; refused, it is as it was. A draft that was dropped or replaced meanwhile
-   *  (another meeting) isn't this save's any more. Default's form has nothing of this, and a draft
-   *  of Compact's stays as it is. */
+  /** Adds the task in `form`, the one of meeting `id`. Compact's "+ Add" keeps what was sent with
+   *  that meeting (`v.addSent`), wherever the person goes, and is locked, at once and in each draw,
+   *  until this save ends: added, it is empty; refused, it is as it was, and once it has been shown
+   *  it is as any draft (`drawn`). Default's form has nothing of this. */
   async function addTask(id, form, f) {
     const text = String(f.get('text') || '').trim();
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     const owner = String(f.get('owner') || '').trim();
     const name = owner ? (item(id)?.ev?.data?.attendees || []).concat(item(id)?.ev?.data?.organizer || []).find(p => String(p?.address || '').toLowerCase() === owner.toLowerCase())?.name || null : null;
-    let sent = null;
-    if (!sections() && (v().addDraft?.id ?? id) === id) {
-      if (v().addDraft?.saving) return null;
-      sent = { id, text: String(f.get('text')), owner: String(f.get('owner') ?? ''), saving: true };
-      v().addDraft = sent;
+    const sent = sections() ? null : { text: String(f.get('text')), owner: String(f.get('owner') ?? ''), saving: true };
+    if (sent) {
+      if (v().addSent[id]?.saving) return null;
+      v().addSent[id] = sent;
+      if (v().addDraft?.id === id) v().addDraft = null;
       form.setAttribute('aria-busy', 'true');
       form.elements.text.readOnly = true;
     }
-    const ended = async draft => {
-      if (!sent || v().addDraft !== sent) return;
-      v().addDraft = draft;
-      if (!sections()) await render();
+    /** The page is drawn for it only where it shows. */
+    const ended = async added => {
+      if (!sent) return;
+      if (added) delete v().addSent[id];
+      else sent.saving = false;
+      if (!sections() && state.route === 'meetings' && v().selected === id) await render();
     };
     try {
       await mutate('task_save', { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
     } catch (err) {
-      await ended({ id, text: sent?.text, owner: sent?.owner });
+      await ended(false);
       throw err;
     }
-    await ended(null);
+    await ended(true);
     focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     return null;
   }
@@ -1834,15 +1859,16 @@ export function createMeetingsController({
       return true;
     }
     const form = !sections() && el?.form?.dataset?.form === 'meeting-task' ? el.form : null;
-    const { addDraft } = v();
-    if (form && addDraft?.saving && addDraft.id === form.dataset.id) {
-      form.elements.text.value = addDraft.text;
-      form.elements.owner.value = addDraft.owner;
+    const sent = form && v().addSent[form.dataset.id];
+    if (sent?.saving) {
+      form.elements.text.value = sent.text;
+      form.elements.owner.value = sent.owner;
       return true;
     }
     // As `panelInUse`'s fields: a checkbox isn't one.
     if (el?.type !== 'checkbox' && el?.closest?.('.ws-mtg-side')) chose('side');
     if (form) {
+      delete v().addSent[form.dataset.id];
       v().addDraft = { id: form.dataset.id, text: form.elements.text.value, owner: form.elements.owner.value };
       return true;
     }
@@ -1861,8 +1887,9 @@ export function createMeetingsController({
   /** The person left a meeting: its unsent Make notes form starts afresh next time, and the
    *  action items' "+ Add" with the task typed in it, open row, last add (its Undo) and add error
    *  go — none is kept per meeting (`v.addOpen`, `v.addDraft`, `v.itemOpen`, `v.added` and
-   *  `v.addError` are single, page-wide values, not maps). Versions closes, and Compact's Side by side ends. `meeting: false` (notes
-   *  just queued, still on the meeting) keeps those two, the last add and its error. */
+   *  `v.addError` are single, page-wide values, not maps). A task sent from it stays with it
+   *  (`v.addSent`). Versions closes, and Compact's Side by side ends. `meeting: false` (notes just
+   *  queued, still on the meeting) keeps those two, the last add and its error. */
   function leave(id, { meeting = true } = {}) {
     if (meeting) leaveShown();
     if (id && v().makeForm) delete v().makeForm[id];
@@ -1893,5 +1920,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the list's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, showPanel, slotsAnswered, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, showPanel, panelUsed, slotsAnswered, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

@@ -111,11 +111,13 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // whose Copy reads "Copied" for a moment ("<meeting id>:<tab key>"); the notes' folded action
   // items sections that are open ("<meeting id>:<document id>" → section numbers).
   summaryTab: {}, foldOpen: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
-  // Compact: the task typed in that form and not added yet ({id: meeting id, text, owner}); the
-  // side panel of the meeting shown ({id, tab, show}: `show` opens it for this meeting only); and
-  // the section's narrow tab, `summary` or a panel tab, while it is narrow (`on`): `now`, for this
-  // meeting only, else `tab`, which stays for the next one.
-  addDraft: null, panel: null, narrow: { on: false, tab: 'summary', now: null },
+  // Compact: the task typed in that form and not sent yet ({id: meeting id, text, owner}); the
+  // tasks sent (meeting id → {text, owner, saving}), each until it is added (`saving`), or refused
+  // and then shown in its meeting's form; the side panel of the meeting shown ({id, tab, show}:
+  // `show` opens it for this meeting only); and the section's narrow tab, `summary` or a panel
+  // tab, while it is narrow (`on`): `now`, for this meeting only, else `tab`, which stays for the
+  // next one.
+  addDraft: null, addSent: {}, panel: null, narrow: { on: false, tab: 'summary', now: null },
 });
 
 /** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't

@@ -1518,8 +1518,8 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
    *  gives `call.minutes` (`__said`, for every meeting). `answers.hold()` keeps the frame's
    *  `slots` messages from being sent, and `answers.send()` sends them. `window.__tabs` lists the
    *  panel's tab at each draw. */
-  const minutesPage = async () => {
-    const o = await panelPage({ saved: { tab: 'files' }, settings: { meetings: { summaryTabs: ['plugin:hello'] } } });
+  const minutesPage = async (options = {}) => {
+    const o = await panelPage({ saved: { tab: 'files' }, settings: { meetings: { summaryTabs: ['plugin:hello'] } }, ...options });
     const { page } = o;
     await page.addInitScript(() => {
       if (window.top === window) return;
@@ -1555,6 +1555,11 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       new MutationObserver(list => {
         for (const x of list) if (x.target.id === 'workspace-page' && x.addedNodes.length) window.__tabs.push(document.querySelector('.ws-mtg-side-tabs [aria-selected="true"]')?.dataset.tab);
       }).observe(document.getElementById('workspace-app'), { childList: true, subtree: true });
+      // The host tells the controller of each first answer: counted, then as it is.
+      const { meetingsUi } = window.__workspace;
+      const told = meetingsUi.slotsAnswered;
+      window.__answered = 0;
+      meetingsUi.slotsAnswered = (...args) => { told(...args); window.__answered++; };
     });
     const answers = {
       hold: () => frame.evaluate(() => { window.__hold = true; }),
@@ -1627,6 +1632,186 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await page.click('.ws-mtg-head h2');
       await page.evaluate(() => window.__workspace.render());
       assert(await tabNow(page) === 'transcript', 'also once it is left');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // What a person can use in the panel, with the tab it is on, as they do it, then leaving it.
+  // Transcript is the tab a meeting with only minutes starts on.
+  const CRITIQUE = 'mtg-critique';
+  const DUE = `${SIDE} .ws-mtg-item-detail input[type=date]`;
+  const PANEL_USES = {
+    'the search, left again': ['transcript', async page => {
+      await page.fill('#meeting-transcript-search', 'the');
+      await page.waitForSelector(`${SIDE} .ws-mtg-hit`);
+    }, page => page.locator(`${SIDE} .ws-mtg-hit`).count()],
+    'a speaker filter': ['transcript', page => page.locator(`${SIDE} .ws-mtg-spk`).nth(1).click(), page => page.locator(`${SIDE} .ws-mtg-spk.ws-mtg-on`).nth(0).getAttribute('data-key')],
+    'naming a speaker': ['transcript', async page => {
+      await page.selectOption(`${SIDE} select[data-action="meeting-speaker"]`, { index: 1 });
+      await page.waitForFunction(() => window.__bridgeCalls.some(([op]) => op === 'meeting_speakers'));
+    }],
+    'Who is this?': ['transcript', page => page.locator('[data-action="meeting-name-speaker"]').first().click()],
+    'opening "+ Add"': ['items', page => openAdd(page), page => page.locator(FIELD).count()],
+    'opening a row': ['items', page => page.click(`${SIDE} .ws-mtg-item-open`)],
+    'a tick': ['items', page => page.click(`${SIDE} .ws-mtg-item .ws-check`)],
+    'keys in a date, partly typed': ['items', async page => {
+      // Focused without a press, and nothing complete is typed: only its keys tell.
+      await page.evaluate(sel => { const x = document.querySelector(sel); x.value = ''; x.focus(); }, DUE);
+      await page.keyboard.type('1');
+    }],
+    'nothing used': ['transcript', async () => {}],
+  };
+  for (const [use, [tab, way, kept]] of Object.entries(PANEL_USES)) {
+    const { page, context, errors, answers } = await minutesPage({ patch: snapshot => {
+      const task = snapshot.records.find(r => r.kind === 'commitment' && r.data.meetingId === PHILIPS && r.data.status === 'review');
+      snapshot.records.push({ ...structuredClone(task), id: 'task-critique', data: { ...structuredClone(task.data), meetingId: CRITIQUE, due: null } });
+    } });
+    await check(`meetings-view side panel k: ${use}, and the plugin’s minutes come ${use === 'nothing used' ? 'and choose the tab' : 'later, or before it: the panel stays as it is'}`, async () => {
+      await page.evaluate(id => window.__meetingChanged(id, (m, f) => { Object.assign(f.segments[1], { voice: '@1', name: 'Speaker 1', address: null }); }), CRITIQUE);
+      for (const when of ['before the answer', 'before its draw']) {
+        await answers.hold();
+        // A narrow tab that stayed starts the panel on it, and it is still there once wide.
+        if (tab === 'items') await page.evaluate(() => { window.__workspace.meetingsUi.resized(700); window.__workspace.state.meetings.narrow.tab = 'items'; });
+        await select(page, settled, CRITIQUE);
+        if (tab === 'items') await page.evaluate(() => { window.__workspace.meetingsUi.resized(900); return window.__workspace.render(); });
+        await answers.held();
+        assert(await tabNow(page) === tab, `${when}: on ${await tabNow(page)}`);
+        // The date's row is opened before, as the page would have it: this isn't what is checked.
+        if (use.startsWith('keys')) await page.evaluate(() => { window.__workspace.state.meetings.itemOpen = 'task-critique'; return window.__workspace.render(); });
+        const answered = await page.evaluate(() => window.__answered);
+        const arrive = async () => {
+          await answers.send();
+          await page.waitForFunction(n => window.__answered > n, answered);
+        };
+        if (when === 'before its draw') {
+          // The page isn't drawn for an answer while a field is in use, here the list's search.
+          await page.evaluate(() => { window.__workspace.state.meetings.searchOpen = true; return window.__workspace.render(); });
+          await page.focus('#meetings-search');
+          await arrive();
+          assert(await tabNow(page) === tab && !(await reading(page)).includes('Said by the plugin'), 'answered and not drawn');
+        }
+        await way(page);
+        const was = kept && await kept(page);
+        // What is in use is left (a press or a key there would be a use of its own).
+        await page.evaluate(() => document.activeElement?.blur());
+        await worked(page);
+        if (when === 'before the answer') await arrive();
+        await page.evaluate(() => window.__workspace.render());
+        await said(page, 'Said by the plugin');
+        await settled(page);
+        const now = await tabNow(page);
+        assert(now === (use === 'nothing used' ? 'files' : tab), `${when}: ${now}`);
+        if (kept) assert(!!was && await kept(page) === was, `${when}: what it shows stays: ${await kept(page)} after ${was}`);
+        assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ tab: 'files' }), 'nothing is saved');
+        await page.evaluate(() => { window.__workspace.state.meetings.narrow.tab = 'summary'; });
+        await select(page, settled, PHILIPS);
+        // The next visit has its own speaker to name.
+        await page.evaluate(id => window.__meetingChanged(id, (m, f) => { Object.assign(f.segments[1], { voice: '@1', name: 'Speaker 1', address: null }); }), CRITIQUE);
+        await page.evaluate(() => { window.__bridgeCalls.length = 0; });
+        await settled(page);
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors, answers } = await minutesPage();
+    await check('meetings-view side panel k: leaving the page before a plugin answers settles the tab; a link to another meeting chooses again', async () => {
+      await answers.hold();
+      await select(page, settled, CRITIQUE);
+      await answers.held();
+      assert(await tabNow(page) === 'transcript', 'not answered yet');
+      await page.evaluate(() => window.__workspace.route('settings', 'plugins'));
+      await page.waitForFunction(() => location.hash === '#/settings/plugins');
+      await page.evaluate(() => window.__workspace.route('meetings'));
+      await page.waitForSelector('.ws-mtg-side-tabs');
+      await answers.send();
+      await said(page, 'Said by the plugin');
+      await settled(page);
+      assert(await tabNow(page) === 'transcript', `back on the page: ${await tabNow(page)}`);
+      await select(page, settled, PHILIPS);
+      await page.evaluate(() => window.__workspace.route('today'));
+      await page.waitForFunction(() => location.hash === '#/today');
+      await page.evaluate(id => window.__workspace.meetingsUi.open(id), CRITIQUE);
+      await said(page, 'Said by the plugin');
+      assert(await tabNow(page) === 'files', `a link from another page: ${await tabNow(page)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const end of ['refused after coming back', 'added after coming back', 'refused while away', 'added while away']) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view side panel l: a task sent, then another meeting and back: its meeting keeps it, ${end}`, async () => {
+      const refused = end.startsWith('refused');
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await openAdd(page);
+      const owners = await page.locator(`${OWNER} option`).evaluateAll(list => list.map(x => x.value));
+      await page.selectOption(OWNER, owners[1]);
+      await page.fill(FIELD, 'Call Sam');
+      await hold(page, 'task_save');
+      if (refused) await refuse(page, 'task_save');
+      await page.press(FIELD, 'Enter');
+      await holding(page);
+      const show = async () => {
+        if (await tabNow(page) !== 'items') await pickTab(page, settled, 'items');
+        if (!await page.locator(ADD).count()) await openAdd(page);
+        await page.waitForSelector(FIELD);
+        return JSON.parse(await addNow(page));
+      };
+      const is = async (want, what) => {
+        const now = (await show()).slice(0, 3);
+        assert(JSON.stringify(now) === JSON.stringify(want), `${what}: ${JSON.stringify(now)}, not ${JSON.stringify(want)}`);
+      };
+      const ended = async () => {
+        await letGo(page);
+        if (refused) await page.waitForSelector(refusedToast);
+        else await page.waitForFunction(() => window.__workspace.store.get().snapshot.records.some(r => r.kind === 'commitment' && r.data.text === 'Call Sam' && r.source === 'local'));
+        await settled(page);
+      };
+      await select(page, settled, 'mtg-roadmap');
+      await is(['', owners[0], false], 'the other meeting’s form');
+      await page.fill(FIELD, 'Roadmap’s own');
+      if (end.endsWith('away')) {
+        await page.click('.ws-mtg-head h2');
+        await ended();
+        await is(['Roadmap’s own', owners[0], false], 'the other meeting’s draft');
+      }
+      await select(page, settled, PHILIPS);
+      if (!end.endsWith('away')) {
+        await is(['Call Sam', owners[1], true], 'back while it is saved');
+        await page.focus(FIELD);
+        await page.keyboard.type('More');
+        await page.keyboard.press('Enter');
+        await worked(page);
+        await is(['Call Sam', owners[1], true], 'typing and Enter');
+        await ended();
+      }
+      await is(refused ? ['Call Sam', owners[1], false] : ['', owners[0], false], end);
+      await page.focus(FIELD);
+      await page.keyboard.press('End');
+      await page.keyboard.type(' today');
+      await is([refused ? 'Call Sam today' : ' today', refused ? owners[1] : owners[0], false], 'it can be edited');
+      const sent = (await calls(page, 'task_save')).map(x => x.text);
+      assert(sent.join() === (refused ? '' : 'Call Sam'), `sent once: ${sent}`);
+      if (end === 'refused while away') {
+        // Refused again, and only shown this time.
+        await hold(page, 'task_save');
+        await refuse(page, 'task_save');
+        await page.press(FIELD, 'Enter');
+        await holding(page);
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(x => x.remove()));
+        await select(page, settled, 'mtg-roadmap');
+        await ended();
+        await select(page, settled, PHILIPS);
+        await is(['Call Sam today', owners[1], false], 'refused again');
+      }
+      // From then on it is as any draft: another meeting and back drops it.
+      await select(page, settled, 'mtg-roadmap');
+      await select(page, settled, PHILIPS);
+      await is(['', owners[0], false], 'left once it was shown');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

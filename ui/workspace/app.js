@@ -695,7 +695,8 @@ async function render() {
   if (state.route === 'today') drawPageWidgets(s);
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
-    meetingsUi.drawn();
+    const add = root.querySelector('.ws-mtg-add-task');
+    meetingsUi.drawn(add?.offsetParent ? add.dataset.id : null);
     showFocusLine();
     if (state.meetings.focusColumn) {
       state.meetings.focusColumn = false;
@@ -3540,6 +3541,15 @@ document.addEventListener('submit', async ev => {
     if (form.dataset.form === 'reply') syncReplyBox(document.getElementById('reply-body'));
   }
 });
+
+// Each thing a person does on the page, before anything is done with it: one in Compact's side panel
+// is a use of it (Tab and the modifiers alone do nothing there; an `input` comes before each
+// `change`). Draws and reads aren't events.
+for (const type of ['click', 'keydown', 'input']) {
+  document.addEventListener(type, ev => {
+    if (type !== 'keydown' || !['Tab', 'Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) meetingsUi?.panelUsed(ev.target);
+  }, true);
+}
 
 // Compact's "+ Add" while its task is saved (its text is read-only): its owner and Add do nothing,
 // and a press on them leaves the focus where it is. Tab still moves it, and shortcuts work.

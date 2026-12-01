@@ -828,9 +828,12 @@ test('"+ Add" is drawn locked, with the same text and nothing new to read, while
   const draft = { id: 'mtg-philips', text: 'Call Sam', owner: '' };
   const form = html => html.match(/<form class="ws-mtg-add-task"[^]*?<\/form>/)?.[0] || '';
   const open = form(withPanel({ addOpen: true, addDraft: draft }));
-  const locked = form(withPanel({ addOpen: true, addDraft: { ...draft, saving: true } }));
+  const sent = { 'mtg-philips': { text: draft.text, owner: draft.owner, saving: true } };
+  const locked = form(withPanel({ addOpen: true, addSent: sent, addDraft: { ...draft, id: 'mtg-roadmap', text: 'Another meeting’s' } }));
   assert.match(locked, /^<form [^>]* aria-busy="true"/);
   assert.match(locked, /<input [^>]*name="text"[^>]* readonly/);
   assert.equal(locked.replace(' aria-busy="true"', '').replace(' readonly', ''), open, 'not disabled, so what has the focus keeps it');
-  assert.doesNotMatch(form(withPanel({ addOpen: true, addDraft: { ...draft, id: 'mtg-roadmap', saving: true } })), /aria-busy|readonly|Call Sam/);
+  assert.doesNotMatch(form(withPanel({ addOpen: true, addSent: { 'mtg-roadmap': sent['mtg-philips'] } })), /aria-busy|readonly|Call Sam/);
+  // Refused, it is there unlocked.
+  assert.equal(form(withPanel({ addOpen: true, addSent: { 'mtg-philips': { ...sent['mtg-philips'], saving: false } } })), open);
 });

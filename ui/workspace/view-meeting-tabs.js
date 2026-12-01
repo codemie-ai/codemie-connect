@@ -674,6 +674,10 @@ function boardRow(p, t) {
   </div>`;
 }
 
+/** What Compact's "+ Add" of meeting `id` holds (`{text, owner, saving}`): the task sent from it,
+ *  else the one typed in it, else null. */
+export const addTaskDraft = (v, id) => v.addSent[id] ?? (v.addDraft?.id === id ? v.addDraft : null);
+
 /** The form that adds a task to this meeting, owned by me, someone invited or nobody yet; `draft`
  *  (`{text, owner, saving}`) is what was typed in it so far. While that is `saving` the form is
  *  locked: its text is read-only, so it keeps the focus, and the controller takes no other change
@@ -697,7 +701,7 @@ export function actionItems(p, mc) {
   const { toAdd, inTasks } = itemsOf(mc);
   const ticked = new Set(ticksOf(v, mc, me));
   const label = p.taskLabel || 'Tasks';
-  const addForm = v.addOpen ? addTaskForm(p, mc, v.addDraft?.id === m.id ? v.addDraft : null) : '';
+  const addForm = v.addOpen ? addTaskForm(p, mc, addTaskDraft(v, m.id)) : '';
   const toAddHtml = toAdd.length ? `<div class="ws-mtg-item-list">${toAdd.map(t => toAddRow(p, mc, t, { open: v.itemOpen, ticked, me })).join('')}</div>` : '';
   const n = ticked.size;
   const addBtn = n >= 1 ? button(`Add ${n} to ${label}`, { action: 'meeting-items-add', variant: 'primary', attrs: { 'data-id': m.id }, className: 'ws-mtg-items-add' }) : '';
