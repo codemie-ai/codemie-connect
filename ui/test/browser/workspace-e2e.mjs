@@ -3788,14 +3788,15 @@ for (const theme of ['dark', 'light']) {
   }
 }
 
-// Meetings (Task 4): the list and the meeting, the calendar's badges and event card, Today's card,
+// Meetings (Task 4), in Compact, then Default's original sections
+// (meetings-default-checks.mjs): the list and the meeting, the calendar's badges and event card, Today's card,
 // import, speakers, Make notes as soon as it arrives, Try again, a task's quote, ↑/↓.
 await meetingChecks({ open, check, assert, shot, settled, OUT });
 
-// Meetings view (Task 7, spec 2026-11-23-meetings-view-design.md), V1–V11: the one meeting
-// section in both views, both themes and three widths, panes and old links, the action items
-// column, pins that vanish, the stored v1 layout, a plugin's minutes rendered safely, Default/
-// Compact markup parity, and nothing sent or written without a click.
+// Meetings view (Task 7, spec 2026-11-23-meetings-view-design.md), V1–V11: Compact's
+// one meeting section in both themes and three widths, panes and old links, the action items
+// column, pins that vanish, the stored v1 layout, a plugin's minutes rendered safely, and nothing
+// sent or written without a click.
 await meetingsViewChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
 
 // The task provider (task provider design, Task 11), P1–P12: both views and both themes across
@@ -3839,11 +3840,11 @@ await aiRoutesChecks({ open, check, assert, shot, settled, calls: bridgeCalls, O
 // or stored by drawing, and the skill import's pick, preview, Shorten with AI, save and layout.
 await voiceChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
 
-// Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md), Q1–Q11:
+// Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md), Q1–Q12:
 // the Ask page in both views/themes/three widths, the field and its About chip, ⌘K and where it
 // does nothing, a question answered by the job and a follow-up, every state, the actions,
-// history, quick capture with every when-cases.json text, Settings, parity and nothing sent by
-// rendering.
+// history, quick capture with every when-cases.json text, Settings, parity, nothing sent by
+// rendering, and both off by default.
 await askChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
 
 // By date (task provider design §9): completions with the footer's Undo, the row controls, one
@@ -3862,11 +3863,13 @@ await compactChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OU
 // screen of the original app, compared with the baseline recorded from it.
 await parityChecks({ open, check, assert, settled, OUT, ui: PARITY_UI, own: OWN_UI });
 
-// Reply (spec docs/superpowers/specs/2026-11-22-reply-design.md): R1–R12 — the three-control
-// action line in both views/themes/widths, the ✦ link and change line, Draft options, Teams
-// sends on the click (and once on a double click or a re-render), sending not allowed, the mail
-// confirm with Return never confirming it, the ⌘↩ gate, nothing sent without a click, autosave,
-// Today, a critical item's bar and Default/Compact parity.
+// Reply, R1–R37. Compact (spec docs/superpowers/specs/2026-11-22-reply-design.md): the
+// three-control action line in both themes and three widths, the ✦ link and change line, Draft
+// options, Teams sends on the click (and once on a double click or a re-render), sending not
+// allowed, the mail confirm with Return never confirming it, the ⌘↩ gate, autosave, Today and a
+// critical item's bar. Default (default view parity design § 6 and § 7): its reader and form,
+// nothing saved as the user types, every send through Review & send, also when a view change
+// overtakes it, and text kept through a view change.
 await replyChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
 
 // Settings › Meetings (Task 5): transcripts and folders, note templates and skills, rules and the
