@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { callOfMeeting, meetingItems, newMeetingsView, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
-import { meetingContext, summaryPane } from '../workspace/view-meeting-tabs.js';
+import { meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
 import { meOf } from '../workspace/tasks-model.js';
 import {
   defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs, withLine,
@@ -245,4 +245,27 @@ test('the summary pane folds the current version only, and only with such a task
   assert.match(pane(found, { 'mtg-philips:meeting-notes': [0] }), /aria-expanded="true"/);
   assert.doesNotMatch(pane([]), /aria-expanded|ws-md-fold/);
   assert.match(pane([]), /<h3>Action items<\/h3>/);
+});
+
+test('only the summary’s current version folds: not an earlier version, Side by side, Default’s Notes or plugin minutes', () => {
+  const s = snapshot();
+  const notes = '## Action items\n- Send the deck\n## Decisions\n- Go';
+  const found = [{ id: 't', kind: 'commitment', data: { text: 'x', status: 'todo', line: 2 } }];
+  const base = mcOf(s, 'mtg-philips');
+  const docs = base.docs.map(d => (d.id === 'meeting-notes' ? { ...d, versions: [{ version: 1, at: 1 }] } : d));
+  const reads = { 'meeting-notes': { text: notes }, 'meeting-notes@1': { text: notes }, 'short-summary': { text: notes } };
+  const mc = { ...base, docs, main: docs.find(d => d.id === base.main.id), tasks: found, data: { ...base.data, docs: reads } };
+  const page = v => ({ s, v: { ...newMeetingsView(), ...v }, now: NOW, zone: 'UTC' });
+  const FOLDED = /ws-md-fold|aria-expanded/;
+  const tab = summaryTabs(s, mc).tabs[0];
+  assert.match(summaryPane(page({}), mc, tab), FOLDED, 'the summary folds');
+  assert.doesNotMatch(notesTab(page({ version: { 'mtg-philips:meeting-notes': 1 } }), mc), FOLDED, 'an earlier version');
+  assert.match(notesTab(page({ version: { 'mtg-philips:meeting-notes': 1 } }), mc), /version 1/, 'the earlier version is the one shown');
+  assert.doesNotMatch(notesTab(page({ compare: true }), mc), FOLDED, 'Side by side');
+  assert.match(notesTab(page({ compare: true }), mc), /ws-mtg-doc-compare/, 'Side by side is what is shown');
+  assert.doesNotMatch(notesTab(page({}), mc), FOLDED, 'Default’s Notes pane');
+  const plugin = { key: 'plugin:pod', label: 'Pod', kind: 'plugin', templateId: null, doc: null, pluginId: 'pod', text: notes };
+  const minutes = summaryPane(page({}), mc, plugin);
+  assert.doesNotMatch(minutes, FOLDED, 'plugin minutes');
+  assert.match(minutes, /<h3>Action items<\/h3>/);
 });
