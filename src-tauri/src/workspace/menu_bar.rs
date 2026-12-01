@@ -1750,7 +1750,7 @@ mod tests {
             "CodeMie Connect · Needs fixing: Microsoft 365 needs you to sign in again."
         );
         let m = compute(
-            &snapshot(Settings::default(), vec![]),
+            &snapshot(chosen, vec![]),
             &Value::Null,
             &MeAlias::default(),
             &Seen::default(),
