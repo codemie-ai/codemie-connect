@@ -3042,6 +3042,169 @@ test('an edit in place stays through a newer snapshot, another meeting and back,
   assert.deepEqual([h.saves[0].data.text, h.saves[0].data.baseVersion, h.saves[0].data.baseRev], ['# B, mine', 1, 1]);
 });
 
+const CHOOSE_TAB = {
+  click: h => h.ctl.handle('meeting-summary-tab', control({ id: 'mtg-philips', key: 'doc:short-summary' })),
+  arrow: h => h.ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('ws-mtg-tabs') ? {} : null) } }),
+};
+for (const [name, tab] of Object.entries(CHOOSE_TAB)) {
+  test(`choosing another summary tab (${name}) drops a late Edit answer`, async () => {
+    const h = inPlace();
+    const opening = h.click('mtg-philips', 'meeting-notes');
+    await tick();
+    await tab(h);
+    const renders = h.calls.render;
+    h.calls.focus.length = 0;
+    h.reads[0].done({ text: '# A' });
+    await opening;
+    assert.deepEqual([h.state.meetings.editing, h.state.meetings.pane, h.state.meetings.summaryTab['mtg-philips']], [null, 'summary', 'doc:short-summary'], name);
+    assert.deepEqual([h.calls.render, h.calls.focus], [renders, []], `${name}: nothing is drawn and no focus is taken`);
+    // Edit on the tab chosen works as usual.
+    await h.start('mtg-philips', 'short-summary', '# B');
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B'], name);
+  });
+}
+
+/** Compact, with "# A, mine" unsaved: Edit on the Short summary has asked (`dialog`); `attempt()`
+ *  presses Discard, up to its read, and `fails()` lets that read fail. */
+async function askedToDiscard() {
+  const h = inPlace();
+  await h.start('mtg-philips', 'meeting-notes', '# A');
+  h.type('# A, mine');
+  await h.ask('mtg-philips', 'short-summary');
+  h.dialog = h.calls.modals.at(-1);
+  h.attempt = async () => { h.going = h.dialog.onConfirm(); await tick(); };
+  h.fails = async () => {
+    h.reads.at(-1).fail(failure('unreadable', 'It couldn’t be read.'));
+    await assert.rejects(h.going, /couldn’t be read/, 'the dialog shows why');
+  };
+  return h;
+}
+
+test('after a failed read, Discard can be pressed again in the same dialog', async () => {
+  const h = await askedToDiscard();
+  for (const failures of [1, 2]) {
+    const from = h.reads.length;
+    await h.attempt();
+    assert.equal(h.reads.length, from + 1, `attempt ${failures} reads the document`);
+    await h.fails();
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A, mine']);
+  }
+  const from = h.reads.length;
+  await h.attempt();
+  assert.equal(h.reads.length, from + 1, 'and so does the next');
+  h.calls.focus.length = 0;
+  h.reads.at(-1).done({ text: '# B' });
+  await h.going;
+  h.dialog.onClose();
+  assert.deepEqual([draftOf(h), h.calls.focus, h.calls.modals.length], [['mtg-philips', 'short-summary', '# B'], [EDITOR, EDITOR], 1]);
+});
+
+test('after a failed read, Discard does nothing once the person moved or the dialog closed', async () => {
+  const moves = {
+    meeting: h => h.ctl.open('mtg-roadmap'),
+    'meeting and back': async h => { await h.ctl.open('mtg-roadmap'); await h.ctl.open('mtg-philips'); },
+    page: async h => { h.state.route = 'today'; h.ctl.moved(); },
+    view: async h => h.toView('default'),
+    closed: async h => h.dialog.onClose(),
+  };
+  for (const [name, move] of Object.entries(moves)) {
+    for (const during of [true, false]) {
+      const h = await askedToDiscard();
+      await h.attempt();
+      if (during) await move(h);
+      await h.fails();
+      if (!during) await move(h);
+      const from = h.reads.length;
+      await Promise.race([h.dialog.onConfirm(), tick()]);
+      const why = `${name}, ${during ? 'during' : 'after'} the read`;
+      assert.equal(h.reads.length, from, `${why}: nothing is read`);
+      assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A, mine'], why);
+    }
+  }
+});
+
+/** A Compact or Default edit opened on "# A", with a save of "# saved" still running (`saving`). */
+async function savingEdit(mode = 'compact') {
+  const h = inPlace(mode);
+  await h.start('mtg-philips', 'meeting-notes', '# A');
+  h.type('# saved');
+  h.saving = h.save();
+  await tick();
+  h.ed = h.state.meetings.editing;
+  return h;
+}
+/** The two ways to close an edit: Cancel, and Edit on another document. */
+const CLOSERS = { Cancel: h => Promise.race([h.cancel(), tick()]), 'Another document’s Edit': h => h.ask('mtg-philips', 'short-summary') };
+
+for (const [name, close] of Object.entries(CLOSERS)) {
+  test(`${name} asks about text typed back to the opening text while other text is being saved`, async () => {
+    const h = await savingEdit();
+    h.type('# A');
+    const reads = h.reads.length;
+    await close(h);
+    assert.deepEqual([h.calls.modals.map(m => m.title), h.reads.length], [['Discard your changes?'], reads], name);
+    // Kept: the save stores "# saved", and "# A" is the newer, unsaved text.
+    h.calls.modals[0].onClose();
+    h.stored1(0);
+    await h.saving;
+    assert.equal(h.state.meetings.editing, h.ed, name);
+    assert.deepEqual([h.ed.draft, h.ed.original, editDirty(h.ed), h.ed.sent ?? null], ['# A', '# saved', true, null], name);
+    await close(h);
+    assert.equal(h.calls.modals.length, 2, `${name}: still asks`);
+  });
+}
+
+for (const [name, close] of Object.entries(CLOSERS)) {
+  test(`${name} right after Save asks, and the text survives a failed save`, async () => {
+    const h = await savingEdit();
+    await close(h);
+    assert.deepEqual([h.calls.modals.map(m => m.title), h.state.meetings.editing], [['Discard your changes?'], h.ed], name);
+    h.calls.modals[0].onClose();
+    h.saves[0].fail(failure('folder_unwritable'));
+    await assert.rejects(h.saving, /folder_unwritable/);
+    assert.deepEqual([draftOf(h), editDirty(h.ed)], [['mtg-philips', 'meeting-notes', '# saved'], true], name);
+  });
+}
+
+test('the text a save sent counts only while it runs, whether it works, conflicts or fails', async () => {
+  // Failed: back at its opening text, the edit closes, or is replaced, without asking.
+  for (const name of Object.keys(CLOSERS)) {
+    const h = await savingEdit();
+    assert.equal(h.ed.sent, '# saved');
+    h.type('# A');
+    h.saves[0].fail(failure('folder_unwritable'));
+    await assert.rejects(h.saving, /folder_unwritable/);
+    assert.deepEqual([h.ed.sent, editDirty(h.ed)], [null, false], name);
+    if (name === 'Cancel') await h.cancel();
+    else {
+      await h.ask('mtg-philips', 'short-summary');
+      assert.equal(h.reads.length, 2, 'reads the other document at once');
+      h.reads[1].done({ text: '# B' });
+      await tick();
+    }
+    assert.deepEqual([draftOf(h), h.calls.modals], [name === 'Cancel' ? null : ['mtg-philips', 'short-summary', '# B'], []], name);
+  }
+  // A conflict, then a save that worked while more was typed.
+  const c = await savingEdit();
+  c.saves[0].fail(failure('conflict'));
+  await tick();
+  c.reads.at(-1).done({ text: '# Newer' });
+  await c.saving;
+  assert.deepEqual([c.ed.conflict?.text, c.ed.sent], ['# Newer', null]);
+  const s = await savingEdit();
+  s.type('# saved, and more');
+  s.stored1(0);
+  await s.saving;
+  assert.deepEqual([s.ed.original, s.ed.sent], ['# saved', null]);
+});
+
+test('Default: Cancel doesn’t ask about text typed back to the opening text during a save', async () => {
+  const h = await savingEdit('default');
+  h.type('# A');
+  await Promise.race([h.cancel(), tick()]);
+  assert.deepEqual([h.state.meetings.editing, h.calls.modals], [null, []]);
+});
+
 // ---------------------------------------------------------------- Default: edits as they were
 
 /** A Default edit of the Philips notes, opened on "# A". */

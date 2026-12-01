@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  editDirty, meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, hasTranscript, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
@@ -373,4 +373,20 @@ test('the hash names a section in Default (Notes when none) and a pane in Compac
   assert.equal(meetingHash('m', null, 'compact'), '#/meetings/m/summary');
   assert.equal(meetingHash('m', 'tasks', 'compact'), '#/meetings/m/tasks');
   assert.equal(meetingHash('m', null), '#/meetings/m/summary');
+});
+
+test('editDirty: typed and not saved, a conflict, "Your earlier edit", or text other than what a running save sent', () => {
+  const ed = (more = {}) => ({ draft: '# A', original: '# A', conflict: null, mine: null, ...more });
+  for (const [why, edit, dirty] of [
+    ['none open', null, false],
+    ['unchanged', ed(), false],
+    ['typed', ed({ draft: '# B' }), true],
+    ['a conflict', ed({ conflict: { text: '' } }), true],
+    ['"Your earlier edit"', ed({ mine: '# B' }), true],
+    ['a save of it running', ed({ draft: '# B', sent: '# B' }), true],
+    ['a save of other text running', ed({ sent: '# B' }), true],
+    ['a save of no text running', ed({ sent: '' }), true],
+    ['an unchanged edit being saved', ed({ sent: '# A' }), false],
+    ['no save running any more', ed({ sent: null }), false],
+  ]) assert.equal(editDirty(edit), dirty, why);
 });

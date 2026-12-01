@@ -327,8 +327,10 @@ export function createMeetingsController({
     if (key) view.summaryTab = { ...view.summaryTab, [id]: key };
   }
 
-  /** Summary tab `key` shown for meeting `id`, in the summary. */
+  /** Summary tab `key` shown for meeting `id`, in the summary. Choosing a tab is a move: a late
+   *  answer (a document to edit) doesn't take the person back from it. */
   async function showSummaryTab(id, key) {
+    moved();
     const view = v();
     view.summaryTab = { ...view.summaryTab, [id]: key };
     view.pane = 'summary';
@@ -872,9 +874,15 @@ export function createMeetingsController({
     const ask = () => {
       const ed = v().editing;
       const unsaved = { ed, draft: ed.draft };
+      let at = clicked;
       return askDiscard(async () => {
         // Moved on behind the dialog: nothing to open, so nothing is discarded.
-        if (note() === clicked) await startEdit(id, docId, unsaved);
+        if (note() !== at) return;
+        const opening = startEdit(id, docId, unsaved);
+        // Its own click isn't a move: after a failed read, Discard can be pressed again. Taken
+        // before the read ends, so a move meanwhile still counts.
+        at = note();
+        await opening;
       }, done => {
         // Closed without a new edit: an answer still on its way opens none.
         if (!done) click();
@@ -960,6 +968,7 @@ export function createMeetingsController({
     let draw = false;
     let back = false;
     ed.saving = true;
+    ed.sent = sent.text;
     try {
       try {
         await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
@@ -984,6 +993,7 @@ export function createMeetingsController({
       }
     } finally {
       ed.saving = false;
+      ed.sent = null;
     }
     if (saved || draw) await render();
     // Not from a field the person went on to type in, nor behind a dialog.

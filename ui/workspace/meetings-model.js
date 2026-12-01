@@ -97,9 +97,10 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
   // The document editor ({meetingId, docId, name, version, rev, draft, original, conflict, mine};
-  // `original` is the text it was opened with or last saved), the document shown per meeting, the
-  // second one in Side by side, an earlier version being read, the transcript's search and
-  // speaker filter, and the meeting whose whole guest list is shown.
+  // `original` is the text it was opened with or last saved, and `sent` the text of its save while
+  // that runs), the document shown per meeting, the second one in Side by side, an earlier version
+  // being read, the transcript's search and speaker filter, and the meeting whose whole guest list
+  // is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
@@ -113,8 +114,10 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
 });
 
 /** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't
- *  saved, or was refused (`conflict`), or "Your earlier edit" (`mine`) is kept only there. */
-export const editDirty = ed => !!ed && (!!ed.conflict || !!ed.mine || ed.draft !== ed.original);
+ *  saved, or was refused (`conflict`), or "Your earlier edit" (`mine`) is kept only there. While
+ *  a save runs it may store `sent` or fail, so only a draft equal to both texts is safe. */
+export const editDirty = ed => !!ed && (!!ed.conflict || !!ed.mine || ed.draft !== ed.original
+  || (typeof ed.sent === 'string' && ed.draft !== ed.sent));
 
 const dataOf = x => (x && typeof x === 'object' && 'data' in x ? x.data : x) || null;
 const timeOf = v => {
