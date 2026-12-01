@@ -1,8 +1,9 @@
 // The real-app tour's runner (design docs/superpowers/specs/2026-11-24-real-app-tour-design.md § 5):
 // walks the stops of `script.js` inside the tour build's own window and asks Rust to capture each
-// one. Per stop: the view and theme (`settings_update`), the window size (`tour_window`), the
-// route, a settle (no `.ws-loading` or `.ws-spinner`, two frames, at most 8 s), the action, the
-// checks plus `noOverflow`, the focus probe (`tour_focus`) and the capture (`tour_capture`).
+// one. Per stop: the view and theme (`settings_update`), the window size (`tour_window`), what the
+// stop starts from (`before`), the route, a settle (no `.ws-loading` or `.ws-spinner`, two frames,
+// at most 8 s), the action, the checks plus `noOverflow`, the focus probe (`tour_focus`) and the
+// capture (`tour_capture`).
 // A stop that throws fails with the error as its detail, and the tour goes on. After each stop
 // the runner asks Rust what it refused (`tour_refused`): every refusal, the gate's and Rust's, is
 // that stop's, and fails it unless the stop's `expectRefused` names it.
@@ -297,6 +298,11 @@ export const ACTIONS = {
   untilText: (ctx, { selector, text }) => ctx.until(() => all(ctx.doc, selector).some(el => fold(el.textContent).includes(text))).catch(() => {
     throw new Error(`"${text}" did not show in ${selector} within 8 s`);
   }),
+  /** A check (`script.js`) that must hold now: the stop fails here when it doesn't. */
+  expect: (ctx, check) => {
+    const { pass, detail } = judge(ctx.doc, check);
+    if (!pass) throw new Error(`${check.name}: ${detail}`);
+  },
   /** Waits `ms` (an animation, an autosave). */
   wait: (ctx, ms) => ctx.wait(ms),
   /** Compact: opens a conversation's row in place (on its lane first). */
@@ -544,6 +550,7 @@ export async function runTour({
         if (s.theme && settings.theme !== s.theme) change.theme = s.theme;
         if (Object.keys(change).length) await ctx.mutate('settings_update', change);
         await call('tour_window', { width: s.width, height: HEIGHT });
+        if (s.before) await step(s.before, 'before');
         closeMenus(doc);
         clearToasts(doc);
         await goHash(s.route);

@@ -16,6 +16,8 @@
 // - `before`: the first match comes before the first match of this selector in the page;
 // - `ids`: the matches' `data-id`s start with these, in order;
 // - `css`: `[property, value]` of the first match's computed style.
+// `before` (optional) runs before the route opens: it puts the app where the stop starts from, so a
+// check can't pass on what an earlier stop left. Its ops aren't counted.
 // `after` (optional) puts back what the stop changed; with `always`, also when a step failed.
 // `scroll` (optional) names the part to scroll into view before the capture.
 // `expectRefused` (optional) names the refusals the stop legitimately hits (the window gate's or
@@ -73,6 +75,7 @@ const SHOW_ALL = { name: 'mutate', arg: { op: 'settings_update', data: { hiddenP
 const click = arg => ({ name: 'click', arg });
 const menu = arg => ({ name: 'menu', arg });
 const until = arg => ({ name: 'until', arg });
+const expect = check => ({ name: 'expect', arg: check });
 const settings = data => ({ name: 'mutate', arg: { op: 'settings_update', data } });
 
 /** Stops added after spec § 6's first table (Task 6's fix rounds): every built feature of steps
@@ -737,16 +740,38 @@ const ASK_STOPS = [
 ];
 
 /** Default's own screens, as the original app draws them, and what is off by default
- *  (docs/superpowers/specs/2026-11-30-default-view-parity-design.md). T86 looks at the form and
- *  clicks nothing in it; T87 puts the seed's settings back, also when one of its steps fails. */
+ *  (docs/superpowers/specs/2026-11-30-default-view-parity-design.md). Each starts from a state of its
+ *  own (`before`) that its checks fail on. T86 looks at the form and clicks nothing in it; T87
+ *  puts the seed's settings back, also when one of its steps fails. */
 const MENU_BAR_SOURCES = on => ({ replies: on, tasks: on, meetings: on, automations: on });
 const TODAY_ROW = `.ws-attention .ws-msg-row[data-action="open-message"][data-id="${SEED_IDS.priyaMail}"]`;
+const MEETING_DETAIL = (id, section) => `.ws-mtg-detail[data-meeting="${id}"][data-panel="${section}"]`;
 const MEETING_TAB = tab => `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${tab}"]`;
+/** The one message selected in Default's Inbox, in the list and in the reading pane. */
+const selected = (id, who) => [
+  { name: `${who} message is the one selected row`, selector: '.ws-inbox-row[aria-selected="true"]', count: 1, ids: [id] },
+  { name: 'and the one in the reading pane', selector: '.ws-read', count: 1, attr: ['data-message-id', id] },
+];
+/** Jordan's, where T85 and T86 start before Priya's: the lane's first message, so Inbox shows it,
+ *  never Priya's, when nothing is selected (app.js `ensureSelection`). The critical message
+ *  wouldn't do: it is alone in its lane, so Inbox shows it without being told to. */
+const JORDAN_SELECTED = selected(SEED_IDS.teams1to1, 'Jordan’s').map(expect);
+const FROM_JORDAN = [{ name: 'go', arg: '#/inbox' }, { name: 'selectRow', arg: SEED_IDS.teams1to1 }, ...JORDAN_SELECTED];
 const DEFAULT_STOPS = [
   {
     id: 'T84', step: [3], title: 'Default Meetings: its sections, no strip and no action items column', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
     view: 'default', theme: 'light', width: 1440,
+    // Notes is also the section shown at first, and where another meeting opens with no section in
+    // its link. So the meeting changes first, on Transcript; the route then changes only the section.
+    before: [
+      { name: 'go', arg: '#/meetings/mtg-roadmap/transcript' },
+      expect({ name: 'another meeting’s Transcript', selector: MEETING_DETAIL('mtg-roadmap', 'transcript'), count: 1 }),
+      { name: 'go', arg: `#/meetings/${SEED_IDS.readyMeeting}/transcript` },
+      expect({ name: 'the meeting changed, still on Transcript', selector: MEETING_DETAIL(SEED_IDS.readyMeeting, 'transcript'), count: 1 }),
+      expect({ name: 'Notes isn’t the section shown', selector: `${MEETING_TAB('notes')}[aria-selected="true"]`, absent: true }),
+    ],
     checks: [
+      { name: 'the link’s meeting and its Notes', selector: MEETING_DETAIL(SEED_IDS.readyMeeting, 'notes'), count: 1 },
       { name: 'the meetings list', selector: '.ws-mtg-row', min: 2 },
       { name: 'Notes is the section shown', selector: `${MEETING_TAB('notes')}[aria-selected="true"]`, count: 1 },
       ...['transcript', 'tasks', 'files'].map(tab => ({ name: `the ${tab} section`, selector: MEETING_TAB(tab), count: 1 })),
@@ -761,13 +786,16 @@ const DEFAULT_STOPS = [
   {
     id: 'T85', step: [1], title: 'Default Today: Customize, ⋯, and rows that don’t open in place', route: '#/today',
     view: 'default', theme: 'light', width: 1680,
-    // The row's click, in a second picture: the message opens in Inbox.
+    before: FROM_JORDAN,
+    // Priya's row, in a second picture: Inbox goes from Jordan's message to hers. The wait ends
+    // either way, so the checks say which one happened.
     next: {
       title: 'The row’s click opens the message in Inbox',
-      action: [click(TODAY_ROW), until(read(SEED_IDS.priyaMail))],
+      action: [click(TODAY_ROW), until('.ws-page-inbox, .ws-today-page .ws-msg-open')],
       checks: [
         { name: 'the Inbox', selector: '.ws-page-inbox', count: 1 },
-        { name: 'the message is in the reading pane', selector: read(SEED_IDS.priyaMail), count: 1 },
+        ...selected(SEED_IDS.priyaMail, 'Priya’s'),
+        { name: 'nothing opened in place', selector: '.ws-crow-body, .ws-msg-open', absent: true },
         { name: 'Today is gone', selector: '.ws-today-page', absent: true },
       ],
     },
@@ -785,8 +813,11 @@ const DEFAULT_STOPS = [
   {
     id: 'T86', step: [2], title: 'Default Inbox: the reply form, with Save draft and Review & send', route: '#/inbox',
     view: 'default', theme: 'dark', width: 1440, scroll: `${read(SEED_IDS.priyaMail)} [data-form="reply"]`,
-    action: { name: 'selectRow', arg: SEED_IDS.priyaMail },
+    before: FROM_JORDAN,
+    // The wait outlasts Compact's 1.5 s autosave, so a save that late is counted too.
+    action: [...JORDAN_SELECTED, { name: 'selectRow', arg: SEED_IDS.priyaMail }, { name: 'wait', arg: 2000 }],
     checks: [
+      ...selected(SEED_IDS.priyaMail, 'Priya’s'),
       { name: 'the header: Open in Outlook, Done, Snooze, the lane', selector: `${read(SEED_IDS.priyaMail)} .ws-read-actions`, text: ['Open in Outlook', 'Done', 'Snooze'], order: true },
       { name: 'the lane choice', selector: `${read(SEED_IDS.priyaMail)} .ws-read-actions select[data-action="message-lane"]`, count: 1 },
       { name: 'Draft with AI', selector: `${read(SEED_IDS.priyaMail)} .ws-reply-head [data-action="ai-draft-options"]`, text: 'Draft with AI' },
@@ -802,9 +833,19 @@ const DEFAULT_STOPS = [
     covers: ['d2.reply-form'],
   },
   {
-    // The seed turns these on for the other stops; off is the default. ⌘K and ⌘N do nothing then.
+    // The seed turns these on for the other stops; off is the default. ⌘K and ⌘N do nothing then,
+    // so first both must work, with the field and the four sources there.
     id: 'T87', step: [6, 9], title: 'Ask, quick capture and the menu-bar count off, as by default', route: '#/settings/notifications',
     view: 'default', theme: 'dark', width: 1440, scroll: '.ws-card:has(input[data-source])',
+    before: [
+      { name: 'go', arg: '#/settings/notifications' },
+      expect({ name: 'the Ask field shows', selector: '#ask-input', count: 1 }),
+      expect({ name: 'the four sources are on', selector: 'input[data-source]:checked', any: true, count: 4 }),
+      key('k', { meta: true }), until('.ws-ask-recent'), key('Escape', { on: '#ask-input' }),
+      expect({ name: 'Recent is closed', selector: '.ws-ask-recent', absent: true }),
+      key('n', { meta: true }), until('.ws-capture'), key('Escape', { on: CAPTURE_BOX }),
+      expect({ name: 'the capture bar is closed', selector: '.ws-capture', absent: true }),
+    ],
     action: [settings({ askInMenu: false, captureEnabled: false, menuBar: MENU_BAR_SOURCES(false) }), key('k', { meta: true }), key('n', { meta: true }), { name: 'menuBar' }],
     after: settings({ askInMenu: true, captureEnabled: true, menuBar: MENU_BAR_SOURCES(true) }),
     always: true,

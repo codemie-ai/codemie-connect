@@ -151,11 +151,11 @@ test('a stop that looks for what only Compact draws uses Compact', () => {
   const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|detail\[data-panel="summary"\])|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
   for (const s of STOPS) {
     const wanted = [...s.checks, ...(s.next?.checks || [])].filter(c => c.selector && !c.absent).map(c => c.selector);
-    const used = [s.action, s.next?.action, s.after].flat().filter(a => typeof a?.arg === 'string').map(a => a.arg);
+    const used = [s.before, s.action, s.next?.action, s.after].flat().filter(a => typeof a?.arg === 'string').map(a => a.arg);
     const only = [...wanted, ...used].find(x => compactOnly.test(x));
     if (only) assert.equal(s.view, 'compact', `${s.id} looks for ${only}`);
     // The helpers for Compact's own controls.
-    const helpers = [s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply', 'backToSummary'].includes(a?.name));
+    const helpers = [s.before, s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply', 'backToSummary'].includes(a?.name));
     if (helpers.length) assert.equal(s.view, 'compact', `${s.id} uses ${helpers[0].name}`);
   }
 });
@@ -172,11 +172,139 @@ test('T84–T87 show the original screens in Default, each with its own coverage
   }
 });
 
-test('T86 looks at the reply form and only selects the message: nothing is clicked, typed or allowed', () => {
+/** Default's Inbox and Today's rows as T85 and T86 use them, on the real runner. `selected` is what
+ *  an earlier stop left; `open` is Today's row click and `select` an Inbox row's, each given the
+ *  app and the message's id. Returns the stop's result and what was sent. */
+async function runInbox(id, { selected, open, select } = {}) {
+  const FIRST = SEED_IDS.teams1to1;
+  const app = { page: 'today', selected, inPlace: false, ops: [] };
+  const choose = select || ((a, m) => { a.selected = m; });
+  const show = open || ((a, m) => { a.page = 'inbox'; a.selected = m; });
+  const inbox = fn => () => (app.page === 'inbox' ? fn() : []);
+  // As `ensureSelection` does: with nothing selected, the lane's first message.
+  const shown = () => app.selected || FIRST;
+  const nodes = {
+    '.ws-page-inbox': inbox(() => [node()]),
+    '.ws-today-page': () => (app.page === 'today' ? [node()] : []),
+    '.ws-page-inbox, .ws-today-page .ws-msg-open': () => (app.page === 'inbox' || app.inPlace ? [node()] : []),
+    '.ws-crow-body, .ws-msg-open': () => (app.inPlace ? [node()] : []),
+    '.ws-inbox-row[aria-selected="true"]': inbox(() => [node({ attrs: { 'data-id': shown() } })]),
+    '.ws-read': inbox(() => [node({ attrs: { 'data-message-id': shown() } })]),
+    [`.ws-attention .ws-msg-row[data-action="open-message"][data-id="${SEED_IDS.priyaMail}"]`]: () => (app.page === 'today' ? [node({ attrs: { 'data-action': 'open-message' }, onClick: () => show(app, SEED_IDS.priyaMail) })] : []),
+    [`.ws-read[data-message-id="${SEED_IDS.priyaMail}"] [data-form="reply"]`]: inbox(() => [node()]),
+  };
+  for (const m of [FIRST, SEED_IDS.priyaMail]) {
+    nodes[`.ws-inbox-row[data-id="${m}"]`] = inbox(() => [node({ attrs: { 'data-action': 'select-message' }, onClick: () => choose(app, m) })]);
+    nodes[`.ws-crow-body[data-message-id="${m}"] .ws-reply-bar, .ws-read[data-message-id="${m}"] .ws-read-actions`] = inbox(() => (shown() === m ? [node()] : []));
+  }
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  try {
+    const out = await runTour({
+      invoke: fakeInvoke(), doc: fakeDoc(nodes), stops: [STOPS.find(x => x.id === id)], ops: app.ops, raf: fn => fn(),
+      // Time passes only while the runner waits.
+      wait: async ms => { t += ms; app.late?.(); },
+      goHash: async hash => { app.page = hash.startsWith('#/inbox') ? 'inbox' : 'today'; },
+      store: { get: () => ({ snapshot: { settings: { view: 'default', theme: 'light' } } }) },
+      mutate: async () => ({}),
+    });
+    return out.stops[0];
+  } finally {
+    Date.now = realNow;
+  }
+}
+const PRIYA = SEED_IDS.priyaMail;
+/** What `selected` can be when the stop starts: the full tour's, another message's, and none. */
+const STARTS = [PRIYA, SEED_IDS.voiceMail, null];
+const passed = (r, names) => names.map(n => checkOf(r, n)?.pass);
+const OPENED = ['next: Priya’s message is the one selected row', 'next: and the one in the reading pane'];
+
+test('T85 fails when the row’s click opens Inbox without its message, whatever was selected before', async () => {
+  for (const selected of STARTS) {
+    const good = await runInbox('T85', { selected });
+    assert.equal(good.error, null, String(selected));
+    assert.deepEqual(passed(good, [...OPENED, 'next: nothing opened in place']), [true, true, true], String(selected));
+    const bad = await runInbox('T85', { selected, open: a => { a.page = 'inbox'; } });
+    assert.equal(bad.pass, false);
+    assert.deepEqual(passed(bad, OPENED), [false, false], String(selected));
+    // It also clears the selection, so Inbox falls back to the lane's first message.
+    assert.deepEqual(passed(await runInbox('T85', { selected, open: a => Object.assign(a, { page: 'inbox', selected: null }) }), OPENED), [false, false]);
+  }
+});
+
+test('T85 fails when the row opens in place', async () => {
+  const r = await runInbox('T85', { open: a => { a.inPlace = true; } });
+  assert.equal(r.pass, false);
+  assert.deepEqual(passed(r, ['next: nothing opened in place', 'next: the Inbox', 'next: Today is gone']), [false, false, false]);
+});
+
+test('T85 and T86 stop before their click when the message they start from can’t be selected', async () => {
+  for (const id of ['T85', 'T86']) {
+    // Priya stays selected whatever is clicked.
+    const r = await runInbox(id, { selected: PRIYA, select: () => {} });
+    assert.equal(r.pass, false, id);
+    assert.ok(r.error, id);
+  }
+});
+
+test('T86 changes the selection itself, whatever was selected before, and fails when its own selection does nothing', async () => {
+  const clicks = [];
+  for (const selected of STARTS) {
+    const good = await runInbox('T86', { selected, select: (a, m) => { clicks.push(m); a.selected = m; } });
+    assert.equal(good.error, null, String(selected));
+    assert.equal(clicks.at(-1), PRIYA, String(selected));
+    const bad = await runInbox('T86', { selected, select: (a, m) => { if (m !== PRIYA) a.selected = m; } });
+    assert.equal(bad.pass, false);
+    assert.ok(bad.error, 'the selection never showed');
+  }
+  assert.equal(clicks.filter(m => m === PRIYA).length, STARTS.length, 'Priya is clicked in each run');
+});
+
+test('T86 counts what its own selection sends, at once or within the autosave’s delay, and not what comes before', async () => {
+  for (const op of ['draft_save', 'action_prepare', 'action_confirm']) {
+    const name = `no ${op}`;
+    const sends = only => (a, m) => { a.selected = m; if (only(m)) a.ops.push(op); };
+    for (const selected of STARTS) {
+      assert.equal(checkOf(await runInbox('T86', { selected, select: sends(m => m === PRIYA) }), name).pass, false, `${op} ${selected}`);
+      assert.equal(checkOf(await runInbox('T86', { selected, select: sends(m => m !== PRIYA) }), name).pass, true, `${op} before its action`);
+    }
+    const late = (a, m) => {
+      a.selected = m;
+      const due = Date.now() + 1500;
+      if (m === PRIYA) a.late = () => { if (Date.now() >= due) { a.late = null; a.ops.push(op); } };
+    };
+    assert.equal(checkOf(await runInbox('T86', { select: late }), name).pass, false, `${op} 1.5 s later`);
+  }
+});
+
+test('T86 only selects messages: nothing else is clicked, nothing is typed, saved or allowed', () => {
   const t86 = STOPS.find(s => s.id === 'T86');
-  assert.deepEqual([t86.action].flat(), [{ name: 'selectRow', arg: SEED_IDS.priyaMail }]);
+  const [jordan, read] = t86.before.slice(-2).map(a => a.arg);
+  // Before it: Inbox, the starting message, and two looks at what is selected.
+  assert.deepEqual(t86.before, [{ name: 'go', arg: '#/inbox' }, { name: 'selectRow', arg: SEED_IDS.teams1to1 }, { name: 'expect', arg: jordan }, { name: 'expect', arg: read }]);
+  // Its action: the same two looks, its one selection, and a wait that sends nothing.
+  assert.deepEqual(t86.action, [{ name: 'expect', arg: jordan }, { name: 'expect', arg: read }, { name: 'selectRow', arg: PRIYA }, { name: 'wait', arg: 2000 }]);
+  assert.deepEqual([jordan.ids, read.attr], [[SEED_IDS.teams1to1], ['data-message-id', SEED_IDS.teams1to1]]);
   assert.deepEqual([t86.next, t86.after, t86.allow, t86.expectRefused], [undefined, undefined, undefined, undefined]);
   for (const op of ['action_prepare', 'action_confirm', 'draft_save']) assert.ok(t86.checks.some(c => c.op === op && c.count === 0), op);
+});
+
+test('T84 changes the meeting, then only the section: its link must do that itself', async () => {
+  const { buildSeed } = await import('../../scripts/tour/seed.mjs');
+  const t84 = STOPS.find(s => s.id === 'T84');
+  // A link without a section opens another meeting on Notes, but keeps the same meeting's section
+  // (default view parity design § 5), so the route's own step must stay on the same meeting.
+  const detail = (id, panel) => `.ws-mtg-detail[data-meeting="${id}"][data-panel="${panel}"]`;
+  const ready = SEED_IDS.readyMeeting;
+  assert.deepEqual(t84.before.map(a => (a.name === 'go' ? a.arg : `${a.arg.selector} ${a.arg.absent ? 'absent' : a.arg.count}`)), [
+    '#/meetings/mtg-roadmap/transcript', `${detail('mtg-roadmap', 'transcript')} 1`,
+    `#/meetings/${ready}/transcript`, `${detail(ready, 'transcript')} 1`,
+    '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-notes"][aria-selected="true"] absent',
+  ]);
+  assert.ok(buildSeed('/tmp/connect-tour-x/workspace', Date.now()).seed.records.some(r => r.id === 'mtg-roadmap' && r.kind === 'meeting'));
+  assert.equal(t84.route, `#/meetings/${ready}/notes`);
+  assert.ok(t84.checks.some(c => c.selector === detail(ready, 'notes') && c.count === 1));
 });
 
 test('T87 turns Ask, quick capture and every menu-bar source off, and puts them back even if it fails', async () => {
@@ -188,16 +316,22 @@ test('T87 turns Ask, quick capture and every menu-bar source off, and puts them 
   const back = { askInMenu: seeded.askInMenu, captureEnabled: seeded.captureEnabled, menuBar: seeded.menuBar };
   assert.deepEqual(t87.after, { name: 'mutate', arg: { op: 'settings_update', data: back } });
   assert.equal(t87.always, true);
-  // Every check fails and the first wait too: the settings still go back, and the failure stands.
-  const doc = fakeDoc();
+  // First it sees the field, the four sources and both shortcuts work, and closes what they open.
+  const steps = t87.before.map(a => (a.name === 'key' ? `${a.arg.meta ? '⌘' : ''}${a.arg.key}` : a.name === 'expect' ? `${a.arg.selector} ${a.arg.absent ? 'absent' : a.arg.count}` : `${a.name} ${a.arg}`));
+  assert.deepEqual(steps, ['go #/settings/notifications', '#ask-input 1', 'input[data-source]:checked 4',
+    '⌘k', 'until .ws-ask-recent', 'Escape', '.ws-ask-recent absent', '⌘n', 'until .ws-capture', 'Escape', '.ws-capture absent']);
+  // A step fails, before the settings change or after it: they still go back, and the failure stands.
+  const doc = fakeDoc({ '#ask-input': [node()], 'input[data-source]:checked': [node(), node(), node(), node()] });
   doc.dispatchEvent = () => { throw new Error('the shortcut step failed'); };
   doc.defaultView.KeyboardEvent = class {};
-  const h = harness({ doc, stops: [t87] });
-  const [r] = (await h.run()).stops;
-  assert.equal(r.pass, false);
-  assert.match(r.error, /the shortcut step failed/);
-  assert.deepEqual(h.mutations.at(-1), ['settings_update', back]);
-  assert.equal(h.mutations.filter(([, d]) => d.askInMenu === true).length, 1, 'once');
+  for (const stop of [t87, { ...t87, before: undefined }]) {
+    const h = harness({ doc, stops: [stop] });
+    const [r] = (await h.run()).stops;
+    assert.equal(r.pass, false);
+    assert.match(r.error, /the shortcut step failed/);
+    assert.deepEqual(h.mutations.at(-1), ['settings_update', back]);
+    assert.equal(h.mutations.filter(([, d]) => d.askInMenu === true).length, 1, 'once');
+  }
 });
 
 test('SEED_IDS in script.js equal those of scripts/tour/seed.mjs', () => {
@@ -468,6 +602,25 @@ test('an after action runs once the stop is captured', async () => {
   const [result] = (await h.run()).stops;
   assert.equal(result.pass, true, JSON.stringify(result));
   assert.deepEqual(order, ['click', 'capture', 'click']);
+});
+
+test('`before` runs before the route opens and its ops don’t count; `expect` fails the stop when its check fails', async () => {
+  const order = [];
+  const doc = fakeDoc({ '.ws-inbox-row': [node({ attrs: { 'data-id': 'a' } })] });
+  const save = { name: 'mutate', arg: { op: 'task_save', data: {} } };
+  const look = ids => ({ name: 'expect', arg: { name: 'only a', selector: '.ws-inbox-row', count: 1, ids } });
+  const none = { name: 'no task_save', op: 'task_save', count: 0 };
+  const h = harness({ doc, stops: [
+    stop('T02', { before: [{ name: 'go', arg: '#/first' }, save, look(['a'])], checks: [none] }),
+    stop('T03', { before: look(['b']), action: save, checks: [none] }),
+    stop('T04', { action: [look(['b']), save], checks: [none] }),
+  ] });
+  h.routes.push = function push(hash) { order.push(hash); return Array.prototype.push.call(this, hash); };
+  const out = await h.run();
+  assert.deepEqual(order, ['#/first', '#/inbox', '#/inbox']);
+  assert.deepEqual(out.stops.map(r => r.pass), [true, false, false]);
+  assert.equal(h.mutations.filter(([op]) => op === 'task_save').length, 1, 'a failed look stops the steps after it');
+  for (const r of out.stops.slice(1)) assert.match(r.error, /^only a: ids a/);
 });
 
 test('a stop marked `always` runs its after action when a step fails, once, and keeps the first error', async () => {
@@ -827,7 +980,7 @@ test('step 9 stops route to the seeded Ask threads and never ask', () => {
   assert.deepEqual(ask.map(s => s.id), [...Array.from({ length: 13 }, (_, i) => `T${71 + i}`), 'T87']);
   for (const id of ['askDone', 'askFailed', 'askQueued']) assert.ok(ask.some(s => s.route === `#/ask/${SEED_IDS[id]}`), id);
   // No action clicks a control that asks, drafts or stops, or mutates an op that does.
-  const actions = ask.flatMap(s => [s.action, s.next?.action, s.after].flat().filter(Boolean));
+  const actions = ask.flatMap(s => [s.before, s.action, s.next?.action, s.after].flat().filter(Boolean));
   const named = actions.map(a => (a.name === 'click' ? a.arg : a.name === 'mutate' ? a.arg.op : '')).join(' ');
   assert.ok(!/ask_start|job_cancel|ai_draft|data-action="ask-(follow-up|again|retry|reply|stop|example|recent)"/.test(named), named);
   assert.ok(ask.every(s => !s.allow), 'no allow');
