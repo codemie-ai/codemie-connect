@@ -117,7 +117,9 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         assert(await pin.count() === 1 && /^(Pin as a summary tab|Unpin from summary tabs)\s*Used in Compact view\.$/.test((await pin.innerText()).trim()), `the pin item: ${await pin.allInnerTexts()}`);
         const lines = await pin.evaluate(el => { const [label, hint] = [el.querySelector('span'), el.querySelector('.ws-menu-hint')].map(x => x.getBoundingClientRect()); const item = el.getBoundingClientRect(); return { under: hint.top >= label.top + 10, inside: hint.bottom <= item.bottom + 1 && hint.right <= item.right + 1 }; });
         assert(lines.under && lines.inside, `the line sits under the label, inside the item: ${JSON.stringify(lines)}`);
-        await pin.scrollIntoViewIfNeeded();
+        // Found and scrolled in one step: the read that Keep original .vtt's save asks for above can
+        // redraw the page up to 300 ms later, between Playwright's two. The menu stays open in it.
+        await page.evaluate(sel => document.querySelector(sel).scrollIntoView({ block: 'nearest' }), `${tplMenu}[open] .ws-menu-item:has(.ws-menu-hint)`);
         await noOverflow(page, 'templates');
         await shot(page, `${tag}-settings-meetings-template-menu`);
         await page.click(`${tplMenu} > summary`);

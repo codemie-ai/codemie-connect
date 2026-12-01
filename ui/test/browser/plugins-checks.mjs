@@ -28,6 +28,9 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-settings-panels')].map(el => el.scrollWidth - el.clientWidth)));
     assert(overflow <= 0, `${what} overflows by ${overflow}px`);
   };
+  /** Brings the card into view for a picture, found and scrolled in one step: the read a save's
+   *  `workspace:changed` asks for can redraw Today up to 300 ms later, between Playwright's two. */
+  const showCard = page => page.evaluate(() => document.querySelector('.ws-plugins-card').scrollIntoView({ block: 'nearest' }));
   /** The frame lies over its slot, and is shown. */
   const framed = async page => {
     const [frame, slot] = await page.evaluate(sel => [document.querySelector(sel), document.querySelector('[data-plugin-slot="hello"]')].map(el => {
@@ -213,7 +216,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       assert(await page.evaluate(() => !window.__pwned), 'nothing a plugin gave ran');
       // The frames' widget text arrives in more than one render.
       await quiet(page);
-      await page.locator('.ws-plugins-card').scrollIntoViewIfNeeded();
+      await showCard(page);
       await settle(page);
       await shot(page, `plugins-${tag}-today`);
 
@@ -242,7 +245,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
         await page.waitForSelector('.ws-plugins-card');
         await noOverflow(page, `Today ${width}`);
         await quiet(page);
-        await page.locator('.ws-plugins-card').scrollIntoViewIfNeeded();
+        await showCard(page);
         await settle(page);
         await shot(page, `plugins-${theme}-${width}-today`);
       }
