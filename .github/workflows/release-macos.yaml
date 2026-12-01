@@ -196,7 +196,7 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
+        run: .github/scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
         continue-on-error: true
 
       - name: Notarize and Staple DMG (retry)
@@ -207,7 +207,7 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           sleep 30
-          scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
+          .github/scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
 
       - name: Generate Checksums
         working-directory: src-tauri/target/release/bundle/dmg

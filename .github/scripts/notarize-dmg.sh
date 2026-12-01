@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Notarize and staple a DMG with an App Store Connect Team API key.
-# Usage: scripts/notarize-dmg.sh <path-to-dmg>
+# Usage: .github/scripts/notarize-dmg.sh <path-to-dmg>
 # Requires env: APPLE_API_KEY_ID, APPLE_API_ISSUER, APPLE_API_KEY_P8 (base64-encoded .p8)
 # Optional env: NOTARY_TIMEOUT (default 20m)
 set -euo pipefail
