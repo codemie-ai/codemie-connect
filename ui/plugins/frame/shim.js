@@ -10,7 +10,7 @@
 // which a plugin reads as it does in Echo. The hash is changed with `history.replaceState`, never
 // by navigating: WebKit tells the window a frame loaded again after each fragment navigation.
 // `openEchoPanel` is left out (the spec's rule 3).
-import { V, checkFromWindow, errorOf } from './messages.js';
+import { V, checkFromWindow, errorOf, SETTING_KEY } from './messages.js';
 import { esc, setRow, setCard, sw, ICON, relDay, ago, patch as domPatch } from './kit.js';
 import { hostWords, renameTable, renameHost } from './host-words.js';
 
@@ -33,7 +33,7 @@ export const ECHO_SLOTS = ['call.header', 'call.menu', 'call.minutes', 'thread.p
 /** Connect's skin for a plugin's own components, by plugin and the versions it was checked
  *  against (`skins/<id>.css`): loaded after the plugin's stylesheets; a newer version gets
  *  Connect's colours and controls only, until its skin is checked against it. */
-const SKINS = { obsidian: /^1\.[01]\.\d+$/ };
+const SKINS = { obsidian: /^1\.[0-2]\.\d+$/ };
 export function skinFor(id, version) {
   const fits = SKINS[String(id)];
   return fits && fits.test(String(version ?? '')) ? `skins/${id}.css` : null;
@@ -375,6 +375,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
       case 'files': return dropFiles(m.files);
       case 'call': s.call = m.call; s.where = m.where; renderSoon(); return;
       case 'slot': return runMenuItem(m.index);
+      case 'setting': return settingSaved(m.key);
       case 'unload': return unload();
       default:
     }
@@ -645,11 +646,40 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     }
   }
 
+  /** The manifest settings a section shows as Connect's fields (`settings`, Echo 0.10.7): each
+   *  key once, in its order, `draw: false` for one it takes in its own flow; and whether they go
+   *  above what it draws or below (`settingsAt: 'bottom'`). Nothing when it names none. */
+  function claims(section) {
+    if (!Array.isArray(section.settings)) return {};
+    const settings = [];
+    for (const entry of section.settings) {
+      const key = typeof entry === 'string' ? entry : entry?.key;
+      if (typeof key !== 'string' || !SETTING_KEY.test(key) || settings.some(x => x.key === key)) continue;
+      if (settings.length === MAX_LIST) break;
+      settings.push({ key, draw: !(entry && typeof entry === 'object' && entry.draw === false) });
+    }
+    return settings.length ? { settings, at: section.settingsAt === 'bottom' ? 'bottom' : 'top' } : {};
+  }
+
+  /** The user saved setting `key` in Connect's fields: the section that shows it hears
+   *  `changed(key)`, and what is on screen is drawn again. */
+  function settingSaved(key) {
+    const section = [...s.sections.values()].find(x => claims(x).settings?.some(c => c.key === key));
+    if (typeof section?.changed === 'function') {
+      try {
+        Promise.resolve(section.changed(key)).catch(e => pageError(`${section.id}: ${errorOf(e).message}`));
+      } catch (e) {
+        pageError(`${section.id}: ${errorOf(e).message}`);
+      }
+    }
+    renderSoon();
+  }
+
   function contribute() {
     if (s.unloaded) return;
     const c = {
       activities: [...s.activities.values()].slice(0, MAX_LIST).map(a => ({ id: a.id, label: label(a.label, a.id), badge: badgeOf(a) })),
-      sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x) })),
+      sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x), ...claims(x) })),
       card: !!s.card,
       panels: [...s.panels.values()].slice(0, MAX_LIST).map(p => ({ id: p.id, label: label(p.label, p.id) })),
       palette: s.palette.map(p => ({ label: label(p.label, 'Run'), keywords: String(p.keywords ?? '').slice(0, 200) })),

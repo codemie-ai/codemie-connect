@@ -14,7 +14,7 @@
 //! | `update` | `{id, agreed?, sheetHash?}` | the same, or `{status: "needs_consent", id, name, version, lines, sheet, sheetHash}` |
 //! | `set_enabled` | `{id, enabled, agreed?, sheetHash?}` | `Installed`, or turning it on with lines not agreed to: `{status: "needs_consent", …}` as `update` |
 //! | `set_addresses` | `{id, key, value}` | `Installed`: the addresses the user typed for a `hosts_from` setting |
-//! | `set_setting` | `{id, key, value}` | `Installed`: a declared setting the user set in Connect (not a `hosts_from` one); a `secret` is write-only (`""` or `null` clears it), and saving or clearing a task provider's secret queues a sync |
+//! | `set_setting` | `{id, key, value}` | `Installed`: a declared setting the user set in Connect (not a `hosts_from` one or a folder); `null` or `""` clears it; a `secret` is write-only, and saving or clearing a task provider's secret queues a sync |
 //! | `client_storage` | `{id, items?}` | `{items}`: what its client half keeps (read, or replaced with `items`) |
 //! | `remove` | `{id, deleteData}` | `{removed, deletedData}` (also for the kept data of a removed plugin) |
 //! | `installed` | | `[Installed]`, each with its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`; a secret only as `set: true\|false`), and `loadError` when it is on but its host half didn't load |
@@ -1537,6 +1537,15 @@ mod tests {
             run(
                 "set_addresses",
                 json!({"id": "hello", "key": "servers", "value": "x"})
+            )
+            .unwrap_err()
+            .code,
+            "invalid"
+        );
+        assert_eq!(
+            run(
+                "set_setting",
+                json!({"id": "hello", "key": "mode", "value": "x"})
             )
             .unwrap_err()
             .code,

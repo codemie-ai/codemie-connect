@@ -2,6 +2,7 @@
   {
     "connectionId": null,
     "data": {
+      "archivedAt": null,
       "confidence": "low",
       "createdAt": 1795000000,
       "done": false,
@@ -21,6 +22,7 @@
       "ownerName": "Priya Natarajan",
       "quote": "Priya, can you take the recurring sync bug into 2.5?",
       "quoteAt": 173.0,
+      "restoredAt": null,
       "speaker": "Jordan Lee",
       "status": "review",
       "text": "Move the recurring-meeting sync bug to 2.5"
@@ -35,6 +37,7 @@
   {
     "connectionId": null,
     "data": {
+      "archivedAt": null,
       "createdAt": 1795000000,
       "done": false,
       "doneAt": null,
@@ -62,6 +65,7 @@
       "order": 2.0,
       "owner": "taylor@example.test",
       "ownerName": "Taylor Morgan",
+      "restoredAt": null,
       "status": "doing",
       "text": "Prepare the export demo for the Philips sync"
     },
@@ -75,6 +79,7 @@
   {
     "connectionId": null,
     "data": {
+      "archivedAt": 1795000400,
       "createdAt": 1795000000,
       "done": true,
       "doneAt": 1795000300,
@@ -86,12 +91,17 @@
         {
           "at": 1795000300,
           "text": "Moved from To do to Done"
+        },
+        {
+          "at": 1795000400,
+          "text": "Archived"
         }
       ],
       "key": "f24753240d677625",
       "order": 3.0,
       "owner": "You",
       "ownerName": null,
+      "restoredAt": null,
       "status": "done",
       "text": "Book a room for demo day"
     },
@@ -99,7 +109,7 @@
     "kind": "commitment",
     "revision": "rev-2",
     "source": "local",
-    "updatedAt": 1795000300,
+    "updatedAt": 1795000400,
     "workspaceId": "personal"
   }
 ]

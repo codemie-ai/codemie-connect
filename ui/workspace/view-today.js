@@ -9,7 +9,7 @@ import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownL
 import { automationResultsCard } from './view-automations.js';
 import { openRow } from './view-inbox.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
-import { activeProvider, isMine, meOf, ownerOf, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
+import { activeProvider, isArchived, isMine, meOf, ownerOf, sortTasks, taskStatus, tasksOf } from './tasks-model.js';
 import { showMeetingsCard, todayMeetingsCard } from './view-meetings.js';
 import { GRID, autoCards, optionsOf, todayOf } from './today-grid.js';
 import { addTile, editBar, gallery, optionsPanel, todayHeaderMenu, todayMenu, widgetMenu } from './today-edit-view.js';
@@ -491,9 +491,11 @@ function commitmentsCard(s, m, o) {
   // date, not the Board (design §10).
   const local = activeProvider(s) === 'local';
   const shown = c => !o.mine || isMine(c, me);
-  // Today lists what is on the board to do; To review and dismissed ones stay on the Tasks page.
+  // Today lists what is on the board to do; To review ones stay on the Tasks page, and done ones
+  // in the Archive stay there.
   const open = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c)) && shown(c)).sort((a, b) => sortTasks(a, b, m.nowMs, m.zone));
-  const done = !o.done ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
+  const doneDays = s.settings.meetings?.doneDays ?? 14;
+  const done = !o.done ? [] : m.commitments.filter(c => taskStatus(c) === 'done' && !isArchived(c, doneDays, m.nowMs) && shown(c)).sort((a, b) => (b.data.doneAt || b.updatedAt) - (a.data.doneAt || a.updatedAt)).slice(0, 5);
   const review = m.commitments.filter(c => taskStatus(c) === 'review').length;
   const row = c => {
     const isDone = taskStatus(c) === 'done';

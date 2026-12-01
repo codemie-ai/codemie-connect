@@ -82,7 +82,35 @@ fn support_for(key: &str, v: &Value) -> Option<Support> {
     match key {
         "events" => Some(events_support(v)),
         "echo" => Some(echo_support(v)),
+        "network" => Some(network_support(v)),
         _ => support_of(key),
+    }
+}
+
+/// What `network.web` asks for, as Echo's sheet says it.
+const PUBLIC_WEB: &str = "web pages on the public internet (https), and send what it knows to \
+                          any site through the addresses it opens";
+
+/// `network`: supported, but for `web` (Echo 0.10.3: any https page on the public internet),
+/// which Connect doesn't give: partial when the plugin also reaches addresses Connect does give,
+/// unsupported when the public web is all it asks for.
+fn network_support(v: &Value) -> Support {
+    if !flag(v, "web").unwrap_or(false) {
+        return Support::Supported;
+    }
+    let reaches = !words(v, "hosts", 20, is_host)
+        .unwrap_or_default()
+        .is_empty()
+        || !words(v, "hosts_from", 8, is_name)
+            .unwrap_or_default()
+            .is_empty()
+        || flag(v, "ask").unwrap_or(false);
+    if reaches {
+        Support::Partial(Cow::Borrowed(
+            "Connect doesn't let it read pages on the public internet, only the addresses named here",
+        ))
+    } else {
+        Support::Unsupported
     }
 }
 
@@ -388,7 +416,17 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
         "network" => {
             let hosts = words(v, "hosts", 20, is_host)?;
             let from = words(v, "hosts_from", 8, is_name)?;
+            // `web` (Echo 0.10.3): any https page on the public internet (`network_support`).
+            let web = flag(v, "web")?;
             if hosts.is_empty() && from.is_empty() {
+                if web {
+                    let ask = if flag(v, "ask")? {
+                        "Fetch one web page from an address you type in Connect's box; read"
+                    } else {
+                        "Read"
+                    };
+                    return Ok(format!("{ask} {PUBLIC_WEB}"));
+                }
                 return Err("it names no host (hosts, hosts_from)".into());
             }
             let mut parts = vec![];
@@ -409,6 +447,10 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             let mut text = format!("Connect to {}", parts.join(" and to "));
             if flag(v, "ask")? {
                 text.push_str(" and fetch one web page from an address you type in Connect's box");
+            }
+            if web {
+                text.push_str("; read ");
+                text.push_str(PUBLIC_WEB);
             }
             Ok(text)
         }
@@ -812,6 +854,48 @@ mod tests {
             assert!(bad(json!({ key: [1] })), "{key}");
         }
         assert!(!bad(json!({"folders": {"what": "Obsidian vaults"}})));
+    }
+
+    #[test]
+    fn the_public_web_is_named_on_the_sheet_and_not_given() {
+        let line = |network: Value| {
+            sheet(&manifest_with(json!({ "network": network })))
+                .unwrap()
+                .remove(0)
+        };
+        // Without `web`, nothing changes.
+        let plain = line(json!({"hosts": ["api.example.com"]}));
+        assert_eq!(plain.text, "Connect to api.example.com");
+        assert_eq!(plain.support, Support::Supported);
+        // With addresses Connect gives: the line says what it asks, partial.
+        let both = line(json!({"hosts_from": ["sites"], "ask": true, "web": true}));
+        assert_eq!(
+            both.text,
+            "Connect to the addresses you enter in its setting \"sites\" and fetch one web page \
+             from an address you type in Connect's box; read web pages on the public internet \
+             (https), and send what it knows to any site through the addresses it opens"
+        );
+        assert!(
+            matches!(both.support, Support::Partial(ref l) if l.contains("public internet")),
+            "{both:?}"
+        );
+        // The public web alone: nothing of it works in Connect.
+        let web = line(json!({"web": true}));
+        assert_eq!(
+            web.text,
+            "Read web pages on the public internet (https), and send what it knows to any site \
+             through the addresses it opens"
+        );
+        assert_eq!(web.support, Support::Unsupported);
+        let typed = line(json!({"web": true, "ask": true}));
+        assert!(typed
+            .text
+            .starts_with("Fetch one web page from an address you type"));
+        assert!(matches!(typed.support, Support::Partial(_)));
+        assert!(matches!(
+            sheet(&manifest_with(json!({"network": {"web": "yes"}}))),
+            Err(ManifestError::BadValue { .. })
+        ));
     }
 
     /// Knowledge 1.0.1's `uses`, as published.

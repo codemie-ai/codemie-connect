@@ -97,16 +97,16 @@ test('the full run includes parity, and so does WORKSPACE_E2E_ONLY', () => {
   assert.ok(calls[1] > exit, 'the full run');
 });
 
-test('the baseline is written only from ea5d251’s own ui folder, whole', () => {
+test('the baseline is written only from 1969384’s own ui folder, whole', () => {
   const own = '/repo/ui';
-  assert.equal(writeProblem({ write: 'ea5d251', ui: '/tmp/x/ui', own }), '');
-  assert.match(writeProblem({ write: 'HEAD', ui: '/tmp/x/ui', own }), /ea5d251/);
-  assert.match(writeProblem({ write: 'ea5d251', ui: null, own }), /PARITY_UI/);
-  assert.match(writeProblem({ write: 'ea5d251', ui: own, own }), /this checkout/);
-  assert.match(writeProblem({ write: 'ea5d251', ui: '/tmp/x/ui', own, screens: 'menu' }), /PARITY_SCREENS/);
+  assert.equal(writeProblem({ write: '1969384', ui: '/tmp/x/ui', own }), '');
+  assert.match(writeProblem({ write: 'HEAD', ui: '/tmp/x/ui', own }), /1969384/);
+  assert.match(writeProblem({ write: '1969384', ui: null, own }), /PARITY_UI/);
+  assert.match(writeProblem({ write: '1969384', ui: own, own }), /this checkout/);
+  assert.match(writeProblem({ write: '1969384', ui: '/tmp/x/ui', own, screens: 'menu' }), /PARITY_SCREENS/);
 });
 
-test('the baseline is ea5d251’s and holds every screen at each width in both themes, unchanged', () => {
+test('the baseline is 1969384’s and holds every screen at each width in both themes, unchanged', () => {
   const baseline = JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8'));
   assert.equal(baseline.commit, COMMIT);
   const records = baselineRecords(baseline);

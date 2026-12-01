@@ -411,8 +411,10 @@ export function createPluginHost({
           continue;
         }
         // A card takes the height its frame reports; until then the frame is laid out a pixel high,
-        // so it can measure what it drew (a hidden frame has no layout to measure).
-        const card = target?.view === 'card';
+        // so it can measure what it drew (a hidden frame has no layout to measure). So does a
+        // section that shows its settings as Connect's fields, which sit above or below it.
+        const card = target?.view === 'card' || (target?.view === 'section'
+          && rec.contrib.sections.some(x => x.id === target.section && x.settings?.length));
         if (card) slot.style.height = `${Math.max(rec.height, 1)}px`;
         const r = slot.getBoundingClientRect();
         const clip = (slot.closest('[data-plugin-clip]') || slot).getBoundingClientRect();
@@ -500,11 +502,18 @@ export function createPluginHost({
     send(rec, { kind: 'event', type: 'slot', slot: 'call.menu', index });
   }
 
+  /** The user saved plugin `id`'s setting `key` in Connect's fields: its frame is told, so the
+   *  section showing it hears `changed(key)`. */
+  function settingSaved(id, key) {
+    const rec = frames.get(id);
+    if (rec) send(rec, { kind: 'event', type: 'setting', key: String(key) });
+  }
+
   const api = {
-    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot,
+    mount, sync, show, place, placeSoon, setTheme, runPalette, draw, unload, dropFiles, setCall, callSlots, runSlot, settingSaved,
     /** The pages plugins add, for the sidebar: [{plugin, pluginName, id, label}]. */
     activities: () => list('activities'),
-    /** Their Settings sections: [{plugin, pluginName, id, label, badge}]. */
+    /** Their Settings sections: [{plugin, pluginName, id, label, badge, settings?, at?}]. */
     sections: () => list('sections'),
     /** The plugins installed and on whose client declared `call.minutes` (the meetings page's
      *  pinned summary tabs, and Settings' "Pin a summary" list): [{id, name}]. */

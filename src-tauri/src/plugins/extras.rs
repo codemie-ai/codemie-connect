@@ -4,8 +4,9 @@
 //! - its GitHub sign-ins (`uses.signin.hosts`): whether the user signed it in, never the token;
 //! - the network addresses only the user gives it (`uses.network.hosts_from`): the plugin can't
 //!   set those settings itself (`services::settings::set`);
-//! - its other declared settings, which the user sets in Connect (`set_setting`): a `secret` is
-//!   write-only, reported only as set or not, never read back to the window;
+//! - its other text, on/off and secret settings, which the user sets in Connect (`set_setting`):
+//!   a `secret` is write-only, reported only as set or not, never read back to the window; a
+//!   folder setting is not shown or set here;
 //! - what its client half keeps in its frame's `localStorage` stand-in (an opaque frame has no
 //!   storage of its own), in `<data>/plugins/data/<id>/client-storage.json`, which goes with
 //!   "Also delete its data".
@@ -221,12 +222,13 @@ fn hosts_from(m: &Manifest) -> Vec<&str> {
         .collect()
 }
 
-/// The declared settings the user sets with `set_setting`: all but the address settings.
+/// The declared settings the user sets with `set_setting`: all but the address settings and the
+/// folders.
 fn user_settings(m: &Manifest) -> impl Iterator<Item = &super::manifest::SettingDef> {
     let addresses = hosts_from(m);
     m.settings
         .iter()
-        .filter(move |s| !addresses.contains(&s.key.as_str()))
+        .filter(move |s| s.kind != "folder" && !addresses.contains(&s.key.as_str()))
 }
 
 /// A setting of a plugin that provides tasks, as `set_setting` saw it (the caller tells the core).
@@ -238,9 +240,9 @@ pub enum TaskSetting {
     Other,
 }
 
-/// The user set plugin `id`'s declared setting `key` in Connect (Settings › Tasks). `null`, or
-/// `""` for a secret, clears it. A secret goes only to the private root (0600) and is never read
-/// back. Answers which setting of a plugin that provides tasks it was, if it was one.
+/// The user set plugin `id`'s declared setting `key` in Connect (Settings › Tasks). `null` or
+/// `""` clears it, so the plugin reads its manifest's default again. Text is one line. A secret
+/// goes only to the private root (0600) and is never read back. Answers which setting of a plugin that provides tasks it was, if it was one.
 pub fn set_setting(
     paths: &PluginPaths,
     id: &str,
@@ -266,6 +268,16 @@ pub fn set_setting(
             ),
         )
     })?;
+    let value = match value.as_str() {
+        Some("") => &Value::Null,
+        Some(t) if t.chars().any(char::is_control) => {
+            return Err(WorkspaceError::new(
+                "invalid",
+                format!("“{}” is one line of text, 8 KB at most.", def.label),
+            ));
+        }
+        _ => value,
+    };
     settings::store(paths, id, def, value).map_err(|e| match e.code {
         crate::plugins::host::ErrorCode::PluginError => WorkspaceError::new("invalid", e.message),
         _ => saved(e),
@@ -407,6 +419,9 @@ mod tests {
         m["settings"] = json!([
             {"key": "servers", "label": "Your servers", "help": "Comma-separated"},
             {"key": "mode", "label": "Mode"},
+            {"key": "loud", "label": "Loud", "type": "bool", "default": true, "help": "Say more"},
+            {"key": "token", "label": "Token", "type": "secret"},
+            {"key": "vault", "label": "Vault", "type": "folder"},
         ]);
         m["widgets"] =
             json!([{"id": "glance", "label": "At a glance", "kind": "stat", "sizes": ["S"]}]);
@@ -486,8 +501,69 @@ mod tests {
         let m = install::installed_manifest(&env.paths, "relay", p).unwrap();
         let view = serde_json::to_value(extras(&env.paths, "relay", p, Some(&m))).unwrap();
         assert_eq!(
-            view["settings"],
-            json!([{"key": "mode", "label": "Mode", "type": "string", "help": null, "value": "fast"}])
+            view["settings"][0],
+            json!({"key": "mode", "label": "Mode", "type": "string", "help": null, "value": "fast"})
+        );
+    }
+
+    #[test]
+    fn the_user_sets_its_text_on_off_and_secret_settings_never_addresses_or_folders() {
+        let env = testkit::env();
+        installed(&env, relay());
+        let reg = Registry::load(&env.paths).unwrap();
+        let p = &reg.installed["relay"];
+        let m = install::installed_manifest(&env.paths, "relay", p).unwrap();
+        let shown = || serde_json::to_value(extras(&env.paths, "relay", p, Some(&m))).unwrap();
+        // What the plugin reads: nothing set, so the manifest's default (or null).
+        assert_eq!(
+            shown()["settings"],
+            json!([
+                {"key": "mode", "label": "Mode", "type": "string", "help": null, "value": null},
+                {"key": "loud", "label": "Loud", "type": "bool", "help": "Say more", "value": true},
+                {"key": "token", "label": "Token", "type": "secret", "help": null, "set": false},
+            ])
+        );
+        set_setting(&env.paths, "relay", "mode", &json!("fast")).unwrap();
+        set_setting(&env.paths, "relay", "loud", &json!(false)).unwrap();
+        assert_eq!(shown()["settings"][0]["value"], "fast");
+        assert_eq!(shown()["settings"][1]["value"], false);
+        // The plugin's host half reads the same file.
+        let saved = read_json(&settings_file(&env.paths, "relay"), json!({}));
+        assert_eq!(saved, json!({"mode": "fast", "loud": false}));
+        // Cleared: the default again.
+        set_setting(&env.paths, "relay", "mode", &json!("")).unwrap();
+        set_setting(&env.paths, "relay", "loud", &Value::Null).unwrap();
+        assert_eq!(shown()["settings"][0]["value"], Value::Null);
+        assert_eq!(shown()["settings"][1]["value"], true);
+        let refused = |key: &str, value: Value| {
+            set_setting(&env.paths, "relay", key, &value)
+                .unwrap_err()
+                .code
+        };
+        // A secret is only ever said to be set, and stays out of the data folder's file.
+        set_setting(&env.paths, "relay", "token", &json!("s3cret-value")).unwrap();
+        assert_eq!(shown()["settings"][2]["set"], true);
+        assert!(!shown().to_string().contains("s3cret-value"));
+        let file = std::fs::read_to_string(settings_file(&env.paths, "relay")).unwrap();
+        assert!(!file.contains("s3cret-value"));
+        assert_eq!(refused("token", json!("a\nb")), "invalid");
+        set_setting(&env.paths, "relay", "token", &json!("")).unwrap();
+        assert_eq!(shown()["settings"][2]["set"], false);
+        for key in ["servers", "vault", "nothing"] {
+            assert_eq!(refused(key, json!("x")), "invalid", "{key}");
+        }
+        assert_eq!(refused("loud", json!("yes")), "invalid");
+        assert_eq!(refused("mode", json!(true)), "invalid");
+        assert_eq!(refused("mode", json!("a\nb")), "invalid");
+        assert_eq!(
+            refused("mode", json!("x".repeat(MAX_ADDRESSES + 1))),
+            "invalid"
+        );
+        assert_eq!(
+            set_setting(&env.paths, "ghost", "mode", &json!("x"))
+                .unwrap_err()
+                .code,
+            "not_found"
         );
     }
 

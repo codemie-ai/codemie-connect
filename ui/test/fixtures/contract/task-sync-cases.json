@@ -3,6 +3,7 @@
     {
       "connectionId": null,
       "data": {
+        "archivedAt": null,
         "createdAt": 1795003200,
         "done": false,
         "doneAt": null,
@@ -35,6 +36,7 @@
           "updatedAt": "2026-11-18T12:00:00Z",
           "url": "https://app.todoist.com/app/task/8124"
         },
+        "restoredAt": null,
         "status": "todo",
         "syncError": null,
         "text": "Send the pilot user list"
@@ -51,6 +53,7 @@
     {
       "connectionId": null,
       "data": {
+        "archivedAt": null,
         "createdAt": 1795003200,
         "done": false,
         "doneAt": null,
@@ -87,6 +90,7 @@
           "updatedAt": "2026-11-18T12:01:40Z",
           "url": "https://app.todoist.com/app/task/8124"
         },
+        "restoredAt": null,
         "status": "todo",
         "syncError": null,
         "text": "Send the pilot user list to Marek"
@@ -103,6 +107,7 @@
     {
       "connectionId": null,
       "data": {
+        "archivedAt": null,
         "createdAt": 1795003200,
         "done": false,
         "doneAt": null,
@@ -139,6 +144,7 @@
           "updatedAt": "2026-11-18T12:00:00Z",
           "url": "https://app.todoist.com/app/task/8124"
         },
+        "restoredAt": null,
         "status": "todo",
         "syncError": null,
         "text": "Send the pilot user list"
@@ -153,6 +159,7 @@
     {
       "connectionId": null,
       "data": {
+        "archivedAt": null,
         "createdAt": 1795003202,
         "done": false,
         "doneAt": null,
@@ -185,6 +192,7 @@
           "updatedAt": "2026-11-18T12:00:00Z",
           "url": "https://app.todoist.com/app/task/8125"
         },
+        "restoredAt": null,
         "status": "todo",
         "syncError": null,
         "text": "Book a room for demo day"
@@ -201,6 +209,7 @@
     {
       "connectionId": null,
       "data": {
+        "archivedAt": null,
         "createdAt": 1795003200,
         "done": false,
         "doneAt": null,
@@ -237,6 +246,7 @@
           "updatedAt": "2026-11-18T12:00:00Z",
           "url": "https://app.todoist.com/app/task/8124"
         },
+        "restoredAt": null,
         "status": "todo",
         "syncError": "Todoist needs a date like 2026-11-20.",
         "text": "Send the pilot user list"

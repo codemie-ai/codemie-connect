@@ -139,11 +139,11 @@ export const ALLOWED = [
     boxes: any(
       says('Tasks from notes', 'Board'),
       named('Tasks from notes', 'Board', 'Review before they reach the board', 'Only assign to people in the meeting',
-        'Due dates only when someone said one', 'Hide done tasks after', 'Remind me about tasks due today',
+        'Due dates only when someone said one', 'Archive done tasks after', 'Remind me about tasks due today',
         'Review before they reach the board New tasks wait in “To review” so you can fix an owner or a date first. Turn off to send them straight to “To do”.',
         'Only assign to people in the meeting If the transcript names someone who wasn’t there, the task stays unassigned.',
         'Due dates only when someone said one “By Friday” becomes a date; a vague “soon” stays empty instead of a guess.',
-        'Hide done tasks after They stay in the meeting and in tasks.json.',
+        'Archive done tasks after They move to the Archive on the Tasks page and stay in the meeting’s tasks.json.',
         'Remind me about tasks due today A desktop notification at 09:00 with what you owe today.',
         ...['To review', 'To do', 'In progress', 'Waiting', 'Done'].map(column => `Name of the ${column} column`)),
     ),

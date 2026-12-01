@@ -27,8 +27,10 @@
 //                                       `call`), for the meetings page's pinned tabs
 //                 {type: 'sheet', open}   its sheet opened or closed (the window lays the frame over
 //                                       itself while a page that isn't on screen shows one)
-//   contribution  {activities: [{id, label, badge}], sections: [{id, label, badge}], card,
-//                  panels: [{id, label}], palette: [{label, keywords}], widgets: [id]}
+//   contribution  {activities: [{id, label, badge}], sections: [{id, label, badge, settings?, at?}],
+//                  card, panels: [{id, label}], palette: [{label, keywords}], widgets: [id]}
+//                 (a section's `settings`: [{key, draw}], the manifest settings it shows as
+//                 Connect's fields, `at` 'top' or 'bottom' of it: Echo 0.10.7)
 //   reply         {ok, value} | {ok: false, error: {code, message}}   to the window's call
 // Window → frame
 //   event         {type: 'connect', plugin, host, theme, where, storage}   (posted with the port;
@@ -39,6 +41,7 @@
 //                                       (`{name, stamp, title, started_at, notes, profile, memo,
 //                                       threads, client}`), or null
 //                 {type: 'slot', slot: 'call.menu', index}   the user chose that ⋯ item
+//                 {type: 'setting', key}   the user saved that setting in Connect's fields
 //                 {type: 'unload'}
 //   call          {method: 'draw', widget, data, size, theme}    a page widget → reply {value: html}
 //   reply         as above, to the frame's call
@@ -67,6 +70,9 @@ const MAX_SLOT_ITEMS = 8;
 const MINUTES_TEXT = 20000;
 /** Ids of activities, sections, panels and widgets. */
 const ITEM_ID = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+/** A manifest setting's key (a–z, 0–9, `-`, `_`). */
+export const SETTING_KEY = /^[a-z0-9_-]{1,64}$/;
+const claim = x => isObject(x) && exactly(x, ['key', 'draw']) && text(x.key, 64) && SETTING_KEY.test(x.key) && typeof x.draw === 'boolean';
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 const text = (v, max) => typeof v === 'string' && v.length <= max;
@@ -141,7 +147,8 @@ export function checkFromFrame(m) {
     case 'contribution': {
       const ok = exactly(m, ['v', 'id', 'kind', 'activities', 'sections', 'card', 'panels', 'palette', 'widgets'])
         && list(m.activities, x => labelled(x) && exactly(x, ['id', 'label', 'badge']) && text(x.id, 64) && ITEM_ID.test(x.id) && (x.badge === undefined || text(x.badge, 8)))
-        && list(m.sections, x => labelled(x) && exactly(x, ['id', 'label', 'badge']) && text(x.id, 64) && ITEM_ID.test(x.id) && text(x.badge, 8))
+        && list(m.sections, x => labelled(x) && exactly(x, ['id', 'label', 'badge', 'settings', 'at']) && text(x.id, 64) && ITEM_ID.test(x.id) && text(x.badge, 8)
+          && (x.settings === undefined || list(x.settings, claim)) && (x.at === undefined || ['top', 'bottom'].includes(x.at)))
         && typeof m.card === 'boolean'
         && list(m.panels, x => labelled(x) && exactly(x, ['id', 'label']) && text(x.id, 64) && ITEM_ID.test(x.id))
         && list(m.palette, x => labelled(x) && exactly(x, ['label', 'keywords']) && text(x.keywords, 200))
@@ -192,6 +199,7 @@ export function checkFromWindow(m) {
         case 'files': return exactly(m, ['v', 'id', 'kind', 'type', 'files']) && Array.isArray(m.files) && m.files.length <= MAX_FILES && m.files.every(fileHandle) ? m : null;
         case 'call': return exactly(m, ['v', 'id', 'kind', 'type', 'call', 'where']) && (m.call === null || call(m.call)) && where(m.where) ? m : null;
         case 'slot': return exactly(m, ['v', 'id', 'kind', 'type', 'slot', 'index']) && m.slot === 'call.menu' && Number.isInteger(m.index) && m.index >= 0 && m.index < MAX_SLOT_ITEMS ? m : null;
+        case 'setting': return exactly(m, ['v', 'id', 'kind', 'type', 'key']) && text(m.key, 64) && SETTING_KEY.test(m.key) ? m : null;
         case 'unload': return exactly(m, ['v', 'id', 'kind', 'type']) ? m : null;
         default: return null;
       }

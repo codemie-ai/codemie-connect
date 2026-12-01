@@ -142,6 +142,7 @@
         {
           "connectionId": null,
           "data": {
+            "archivedAt": null,
             "createdAt": 1795000000,
             "done": false,
             "doneAt": null,
@@ -157,6 +158,7 @@
             ],
             "key": "b0fe90d9ba9f7418",
             "order": 1.0,
+            "restoredAt": null,
             "status": "doing",
             "text": "Send the roadmap comments"
           },
@@ -605,6 +607,7 @@
         {
           "connectionId": null,
           "data": {
+            "archivedAt": null,
             "createdAt": 1795000000,
             "done": false,
             "doneAt": null,
@@ -616,6 +619,7 @@
             ],
             "key": "d8cb26db67034580",
             "order": 2.0,
+            "restoredAt": null,
             "status": "todo",
             "text": "Book the room"
           },
@@ -629,6 +633,7 @@
         {
           "connectionId": null,
           "data": {
+            "archivedAt": null,
             "createdAt": 1795000000,
             "done": false,
             "doneAt": null,
@@ -640,6 +645,7 @@
             ],
             "key": "b0fe90d9ba9f7418",
             "order": 1.0,
+            "restoredAt": null,
             "status": "todo",
             "text": "Send the roadmap comments"
           },
@@ -1070,6 +1076,7 @@
       {
         "connectionId": null,
         "data": {
+          "archivedAt": null,
           "createdAt": 1795000000,
           "done": false,
           "doneAt": null,
@@ -1085,6 +1092,7 @@
           ],
           "key": "b0fe90d9ba9f7418",
           "order": 1.0,
+          "restoredAt": null,
           "status": "doing",
           "text": "Send the roadmap comments"
         },

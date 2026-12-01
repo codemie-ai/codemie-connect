@@ -213,8 +213,14 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await page.waitForSelector('[data-task="task-pilot-list"] .ws-mtg-item-detail select[data-action="task-owner"]');
       assert(await page.locator('[data-task="task-pilot-list"] .ws-mtg-item-detail input.ws-mtg-date').count() === 1, 'the due date shows');
       await page.click('[data-task="task-pilot-list"] [data-action="task-dismiss"]');
-      const dismissed = await lastCall(page, 'task_save');
-      assert(dismissed.id === 'task-pilot-list' && dismissed.status === 'dismissed', JSON.stringify(dismissed));
+      // Dismiss deletes the suggestion, and Undo saves it back.
+      await page.waitForSelector('.ws-toast:has-text("Dismissed “Prepare the pilot user list”") .ws-toast-action');
+      const dismissed = await lastCall(page, 'task_delete');
+      assert(dismissed.id === 'task-pilot-list', JSON.stringify(dismissed));
+      await page.waitForSelector('[data-task="task-pilot-list"]', { state: 'detached' });
+      await page.click('.ws-toast:has-text("Dismissed “Prepare the pilot user list”") .ws-toast-action');
+      await page.waitForSelector('[data-task="task-pilot-list"]');
+      assert((await lastCall(page, 'task_save')).id === 'task-pilot-list', 'Undo saves it back');
     });
     await context.close().catch(() => {});
   }

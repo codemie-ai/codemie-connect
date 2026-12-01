@@ -1,7 +1,7 @@
 # Default view parity · design
 
 **Status:** approved by the user on 2026-11-30, after the builder check. The user picked approach A, then ruled: *"keep in both views. default should be like original, it's just a matter of automation"*. So the Automations changes stay in both views, and Default otherwise follows the original.
-**Baseline:** `origin/workspace-app` at `ea5d251`. "The original" below means the app at that commit.
+**Baseline:** `origin/workspace-app` at `1969384` since 2026-12-01, and `ea5d251` before that. "The original" below means the app at the baseline commit. It was captured again from that commit's own `ui/`, because `workspace-app` gained the Tasks Archive (and Dismiss now deletes) and Echo 0.10.7's plugin API (`2026-11-30-tasks-archive-design.md`). Default has the Archive as the original does, and no allowance was added.
 **Amends:** the "both views" decisions in `2026-11-22-workspace-next-rollout-design.md` and in the compact view, reply, meetings view, menu-bar count and Ask designs (see "Documents to amend").
 
 ## Intent

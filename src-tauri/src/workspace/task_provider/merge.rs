@@ -153,6 +153,33 @@ mod tests {
     }
 
     #[test]
+    fn reopened_or_done_in_the_provider_clears_the_archive_times() {
+        let mut archived = local("A", "2026-11-20", true);
+        archived["remote"]["base"]["done"] = true.into();
+        archived["archivedAt"] = 70.into();
+        archived["restoredAt"] = 65.into();
+        // An edit there keeps them; they are Connect's own.
+        let (body, _) = merge(&archived, &remote("B", "2026-11-20", true, 100), 60);
+        assert_eq!(
+            (&body["archivedAt"], &body["restoredAt"]),
+            (&json!(70), &json!(65))
+        );
+        // Reopened there: done again later, it starts in Done, not in the Archive.
+        let (body, _) = merge(&archived, &remote("A", "2026-11-20", false, 100), 60);
+        assert_eq!(body["status"], "todo");
+        assert_eq!(
+            (&body["archivedAt"], &body["restoredAt"]),
+            (&Value::Null, &Value::Null)
+        );
+        let (body, _) = merge(&body, &remote("A", "2026-11-20", true, 200), 60);
+        assert_eq!(
+            (&body["status"], &body["doneAt"]),
+            (&json!("done"), &json!(200))
+        );
+        assert_eq!(body["archivedAt"], Value::Null);
+    }
+
+    #[test]
     fn done_beats_an_edit_and_a_delete_beats_everything() {
         // Connect edited the text at t=200; Todoist closed the task earlier, at t=100.
         let (body, history) = merge(

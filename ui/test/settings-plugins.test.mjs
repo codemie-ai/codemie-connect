@@ -210,6 +210,102 @@ test('a task provider’s summary gains "Provides tasks · Settings › Tasks", 
   assert.match(page.content, /Provides tasks/);
 });
 
+/** Knowledge 1.2.1 as Connect lists it: its sites (an address list), where its twin skill goes
+ *  (text), and an on/off setting of the test's own. */
+const knowledge = (extra = {}) => ({
+  ...contract('plugins-installed')[0], id: 'obsidian', name: 'Knowledge', enabled: true, signin: [],
+  addresses: [{ key: 'web_sites', label: 'Sites Knowledge reads pages from', help: 'Any other page, Echo asks you for its address in its own box', value: 'https://wiki.example' }],
+  settings: [
+    { key: 'skills', label: `Where the twin preset puts its twin skill ${HOSTILE}`, type: 'string', help: 'vault or global', value: 'vault' },
+    { key: 'loud', label: 'Loud', type: 'bool', help: null, value: true },
+    { key: 'token', label: 'Secret token', type: 'secret', help: null, set: true },
+  ],
+  ...extra,
+});
+const claiming = (settings, at = 'bottom') => [{ plugin: 'obsidian', pluginName: 'Knowledge', id: 'main', label: 'Knowledge', badge: '', settings, at }];
+const both = [{ key: 'skills', draw: true }, { key: 'web_sites', draw: true }];
+
+test('a section that shows its settings has Connect’s fields below or above its frame', () => {
+  const ui = readyUi({ installed: [knowledge()] });
+  const path = { id: 'obsidian', section: 'main' };
+  const below = pluginsPage(ui, path, { sections: claiming([...both, { key: 'loud', draw: true }, { key: 'token', draw: true }]) });
+  assert.equal(below.fill, undefined, 'the frame takes its own height, the fields follow it');
+  const html = below.content;
+  assert.ok(escaped(html), html);
+  assert.match(html, /data-form="plugin-setting" data-plugin-id="obsidian" data-key="skills"/);
+  assert.match(html, /name="value" value="vault"/);
+  assert.match(html, /data-form="plugin-addresses" data-plugin-id="obsidian" data-key="web_sites"/);
+  assert.match(html, /Connect asks you for its address/, 'its words say Connect');
+  assert.match(html, /role="switch" checked data-action="plugin-setting-toggle" data-plugin-id="obsidian" data-key="loud"/);
+  assert.match(html, /“token” isn’t one of its settings Connect shows/);
+  assert.ok(html.indexOf('data-plugin-slot="obsidian"') < html.indexOf('data-key="skills"'), 'below what it draws');
+  const above = pluginsPage(ui, path, { sections: claiming(both, 'top') }).content;
+  assert.ok(above.indexOf('data-plugin-slot="obsidian"') > above.indexOf('data-key="skills"'), 'above what it draws');
+
+  // One it takes in its own flow has no field, but an address list is Connect's to take.
+  const own = pluginsPage(ui, path, { sections: claiming([{ key: 'skills', draw: false }, { key: 'web_sites', draw: false }]) }).content;
+  assert.doesNotMatch(own, /data-key="skills"/);
+  assert.match(own, /data-key="web_sites"/);
+  assert.match(own, /“web_sites” is an address: only Connect takes it, so its field is drawn here/);
+
+  // A section that names none fills the panel, as before.
+  const plain = pluginsPage(ui, path, { sections: [{ plugin: 'obsidian', pluginName: 'Knowledge', id: 'main', label: 'Knowledge', badge: '' }] });
+  assert.equal(plain.fill, true);
+  assert.doesNotMatch(plain.content, /data-form/);
+});
+
+test('its page in Settings → Plugins says which section sets a setting, and draws the rest', () => {
+  const ui = readyUi({ installed: [knowledge()] });
+  const html = installedDetail(ui, 'obsidian', { card: false, sections: claiming(both), palette: [], error: '' });
+  assert.ok(escaped(html), html);
+  assert.doesNotMatch(html, /data-key="skills"/);
+  assert.doesNotMatch(html, /data-form="plugin-addresses"/);
+  assert.match(html, /Set in Knowledge/);
+  assert.match(html, /Sites Knowledge reads pages from/);
+  assert.match(html, /data-action="plugin-section" data-plugin-id="obsidian" data-section="main"/);
+  assert.match(html, /data-key="loud"/, 'a setting no section shows is drawn here');
+  assert.doesNotMatch(html, /data-key="token"|Secret token/, 'a secret is never a plain field');
+  // Off, or before its page has loaded, every setting is drawn here.
+  for (const [p, status] of [[knowledge({ enabled: false }), { sections: claiming(both) }], [knowledge(), null]]) {
+    const all = installedDetail(readyUi({ installed: [p] }), 'obsidian', status);
+    assert.match(all, /data-form="plugin-setting" data-plugin-id="obsidian" data-key="skills"/);
+    assert.match(all, /data-form="plugin-addresses" data-plugin-id="obsidian" data-key="web_sites"/);
+    assert.doesNotMatch(all, /Set in Knowledge/);
+  }
+});
+
+test('Connect’s fields save a setting and tell its frame which one', async () => {
+  const sent = [];
+  const told = [];
+  const toasts = [];
+  const c = createPluginsController({
+    request: async (op, data) => { sent.push([op, data]); return op === 'installed' ? [knowledge()] : knowledge(); },
+    render: () => {}, toast: m => toasts.push(m), openModal: () => ({}),
+    settingSaved: (id, key) => told.push([id, key]),
+  });
+  const form = (name, key) => ({ dataset: { form: name, pluginId: 'obsidian', key } });
+  const typed = value => ({ get: () => value });
+  await c.submit(form('plugin-setting', 'skills'), typed('global'));
+  await c.submit(form('plugin-addresses', 'web_sites'), typed(' https://wiki.example '));
+  await c.handle('plugin-setting-toggle', { dataset: { pluginId: 'obsidian', key: 'loud' }, checked: false });
+  assert.deepEqual(sent.filter(([op]) => op !== 'installed'), [
+    ['set_setting', { id: 'obsidian', key: 'skills', value: 'global' }],
+    ['set_addresses', { id: 'obsidian', key: 'web_sites', value: ' https://wiki.example ' }],
+    ['set_setting', { id: 'obsidian', key: 'loud', value: false }],
+  ]);
+  assert.deepEqual(told, [['obsidian', 'skills'], ['obsidian', 'web_sites'], ['obsidian', 'loud']]);
+  assert.deepEqual(toasts, ['Setting saved.', 'Addresses saved.', 'Setting saved.']);
+
+  // A refused switch goes back.
+  const refusing = createPluginsController({
+    request: async op => { if (op === 'set_setting') throw new Error('“Loud” is on or off.'); return []; },
+    render: () => {}, toast: () => {}, openModal: () => ({}),
+  });
+  const el = { dataset: { pluginId: 'obsidian', key: 'loud' }, checked: false };
+  await assert.rejects(refusing.handle('plugin-setting-toggle', el), /on or off/);
+  assert.equal(el.checked, true);
+});
+
 test('Remove asks first and sends whether to delete its data', async () => {
   const sent = [];
   let modal;

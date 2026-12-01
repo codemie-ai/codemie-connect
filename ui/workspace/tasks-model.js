@@ -14,10 +14,11 @@ export const DEFAULT_FILTERS = Object.freeze({ who: 'all', person: '', meeting: 
  *  `view` is Local's Board, List or By date; `providerView` the view chosen while a provider is
  *  active (null: By date); `folds` the Later folds opened, `rowOpen` the By date row unfolded and
  *  `footer` By date's last action with its Undo. `provider` is Settings › Tasks's own state: a
- *  "Turn on" in flight (`busy`), the last Check (`check`) and a token save in flight (`savingSecret`). */
+ *  "Turn on" in flight (`busy`), the last Check (`check`) and a token save in flight (`savingSecret`).
+ *  `archive` shows the Archive in place of the board, with its search and person filter. */
 export const newTasksView = (view = 'board') => ({
   view: ['list', 'dates'].includes(view) ? view : 'board', providerView: null,
-  filters: { ...DEFAULT_FILTERS }, drawer: null, quickAdd: null, showDismissed: false, showOlder: false,
+  filters: { ...DEFAULT_FILTERS }, drawer: null, quickAdd: null, archive: false, archiveQ: '', archivePerson: '',
   folds: {}, rowOpen: null, footer: null,
   provider: { busy: {}, check: null, checking: false, savingSecret: false },
 });
@@ -204,7 +205,10 @@ function created(snapshot, id, data, now) {
     : Math.max(sec, ...snapshot.records.filter(r => r.kind === 'commitment').map(taskOrder)) + 1;
   const task = {
     id, kind: 'commitment', connectionId: null, workspaceId: snapshot.settings?.activeWorkspace ?? null, source: 'local', revision: 'preview', updatedAt: sec,
-    data: { ...fields, text, status, done: status === 'done', doneAt: status === 'done' ? fields.doneAt ?? sec : null, order, createdAt: fields.createdAt ?? sec },
+    data: {
+      ...fields, text, status, done: status === 'done', doneAt: status === 'done' ? fields.doneAt ?? sec : null, order, createdAt: fields.createdAt ?? sec,
+      archivedAt: status === 'done' ? fields.archivedAt ?? null : null, restoredAt: status === 'done' ? fields.restoredAt ?? null : null,
+    },
   };
   return { ...snapshot, records: [task, ...snapshot.records] };
 }
@@ -222,6 +226,10 @@ function saved(task, data, now) {
   d.status = status;
   d.done = status === 'done';
   d.doneAt = status !== 'done' ? null : before === 'done' ? task.data.doneAt ?? sec : sec;
+  for (const key of ['archivedAt', 'restoredAt']) {
+    if (status !== 'done' || (before !== 'done' && !has(key))) d[key] = null;
+    else if (has(key)) d[key] = data[key];
+  }
   return { ...task, data: d };
 }
 
@@ -256,13 +264,46 @@ export function orderBetween(before, after) {
 /** When a done task was done (a commitment from before the board: when it last changed), ms. */
 export const doneAt = r => (Number(r.data.doneAt) || Number(r.updatedAt) || 0) * 1000;
 
-/** Done tasks split into those done in the last `doneDays` days and the older ones. */
+const given = v => v !== null && v !== undefined;
+
+/** When a done task's days towards the Archive began: when it was done, or when it last came
+ *  back from the Archive (`restoredAt`), ms. */
+export const archiveClock = r => Math.max(doneAt(r), (Number(r.data.restoredAt) || 0) * 1000);
+
+/** In the Archive: a done task archived by hand (`archivedAt`), or whose days began more than
+ *  `doneDays` days ago (Settings › Meetings › Tasks). Native keeps the two times only while a
+ *  task is done (tasks.rs `task_save`). */
+export function isArchived(record, doneDays = 14, now = Date.now()) {
+  if (taskStatus(record) !== 'done') return false;
+  if (given(record.data.archivedAt)) return true;
+  return archiveClock(record) < now - Math.max(1, Number(doneDays) || 14) * DAY_MS;
+}
+
+/** Done tasks split into those the Done column shows and those in the Archive. */
 export function splitDone(records, doneDays = 14, now = Date.now()) {
-  const cutoff = now - Math.max(1, Number(doneDays) || 14) * DAY_MS;
   const shown = [];
-  const older = [];
-  for (const r of records) (doneAt(r) >= cutoff ? shown : older).push(r);
-  return { shown, older };
+  const archived = [];
+  for (const r of records) (isArchived(r, doneDays, now) ? archived : shown).push(r);
+  return { shown, archived };
+}
+
+/** Every task in the Archive, the latest done first. */
+export function archivedTasks(s, now = Date.now()) {
+  const days = s.settings.meetings?.doneDays ?? 14;
+  return tasksOf(s).filter(r => isArchived(r, days, now))
+    .sort((a, b) => doneAt(b) - doneAt(a) || String(a.id).localeCompare(String(b.id)));
+}
+
+/** Archived tasks by the month they were done in `zone`, latest first:
+ *  `[{key: 'YYYY-MM', label: 'November 2026', items}]`, items latest first. */
+export function archiveGroups(records, zone) {
+  const groups = new Map();
+  for (const r of [...records].sort((a, b) => doneAt(b) - doneAt(a))) {
+    const key = dayKey(doneAt(r), zone).slice(0, 7);
+    if (!groups.has(key)) groups.set(key, { key, label: formatDate(dateFromKey(`${key}-01`), undefined, { month: 'long', year: 'numeric' }), items: [] });
+    groups.get(key).items.push(r);
+  }
+  return [...groups.values()].sort((a, b) => b.key.localeCompare(a.key));
 }
 
 /** The end of this week (Sunday) as a day key. */

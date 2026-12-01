@@ -226,10 +226,79 @@ export function offerDetail(ui) {
     </section>`;
 }
 
+// ---------------------------------------------------------------- its settings
+
+/** An address list only the user gives it (`uses.network.hosts_from`). */
+function addressForm(p, a) {
+  return `<form class="ws-inline-form ws-address-form" data-form="plugin-addresses" data-plugin-id="${e(p.id)}" data-key="${e(a.key)}">
+      <label class="ws-field"><span class="ws-field-label">${e(hostWords(a.label))}</span><input class="ws-input" name="value" value="${e(a.value)}" autocomplete="off" spellcheck="false" placeholder="10.0.0.5, nas.local" aria-label="${e(a.label)}"><small class="ws-field-hint">${e(a.help ? hostWords(a.help) : 'Addresses on your own network it may reach, separated by commas. Only you set these.')}</small></label>
+      ${button('Save', { type: 'submit' })}
+    </form>`;
+}
+
+/** A text setting (one line) or an on/off one, as the plugin reads it. */
+function settingField(p, s) {
+  const attrs = { 'data-plugin-id': p.id, 'data-key': s.key };
+  if (s.type === 'bool') {
+    const on = s.value === true;
+    return settingRow({ title: hostWords(s.label), text: s.help ? hostWords(s.help) : '', control: toggle({ action: 'plugin-setting-toggle', checked: on, label: on ? 'On' : 'Off', attrs: { ...attrs, 'aria-label': s.label } }) });
+  }
+  return `<form class="ws-inline-form ws-address-form" data-form="plugin-setting" data-plugin-id="${e(p.id)}" data-key="${e(s.key)}">
+      <label class="ws-field"><span class="ws-field-label">${e(hostWords(s.label))}</span><input class="ws-input" name="value" value="${e(s.value ?? '')}" autocomplete="off" spellcheck="false" aria-label="${e(s.label)}">${s.help ? `<small class="ws-field-hint">${e(hostWords(s.help))}</small>` : ''}</label>
+      ${button('Save', { type: 'submit' })}
+    </form>`;
+}
+
+/** Its text and on/off settings: a secret is drawn only where it can be typed and never shown. */
+const plainSettings = p => (p?.settings || []).filter(s => s.type === 'string' || s.type === 'bool');
+
+/** The fields for the settings a section names (`[{key, draw}]`, Echo 0.10.7): an address list
+ *  even when the plugin takes it in its own flow (only Connect takes addresses), a text or
+ *  on/off setting unless it does; a key Connect can't show (a secret, a folder) says so. */
+export function settingFields(p, claims) {
+  return claims.map(({ key, draw }) => {
+    const address = (p?.addresses || []).find(a => a.key === key);
+    if (address) {
+      return `${addressForm(p, address)}${draw ? '' : `<p class="ws-muted ws-hint">“${e(key)}” is an address: only Connect takes it, so its field is drawn here.</p>`}`;
+    }
+    if (!draw) return '';
+    const setting = plainSettings(p).find(s => s.key === key);
+    return setting ? settingField(p, setting) : `<p class="ws-muted ws-hint">“${e(key)}” isn’t one of its settings Connect shows.</p>`;
+  }).join('');
+}
+
+/** Which of its sections shows each setting, while it is on and its page has loaded (the
+ *  section registered): the first that names it. */
+function claimedBy(p, status) {
+  const by = new Map();
+  if (!p.enabled) return by;
+  for (const s of status?.sections || []) {
+    for (const c of s.settings || []) if (!by.has(c.key)) by.set(c.key, s);
+  }
+  return by;
+}
+
+/** Its text and on/off settings on its page in Settings → Plugins, and a row for each section
+ *  that shows some of its settings instead: their labels, where they are set, and Open. */
+function settingsCard(p, status) {
+  const by = claimedBy(p, status);
+  const fields = settingFields(p, plainSettings(p).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true })));
+  const known = [...(p.addresses || []), ...plainSettings(p)];
+  const rows = [...new Set(by.values())].map(section => {
+    const labels = known.filter(x => by.get(x.key) === section).map(x => hostWords(x.label));
+    return labels.length ? settingRow({
+      iconName: 'settings', title: labels.join(' · '), text: `Set in ${section.label}`,
+      control: button('Open', { action: 'plugin-section', iconName: 'chevron-right', attrs: { 'data-plugin-id': p.id, 'data-section': section.id } }),
+    }) : '';
+  }).join('');
+  return fields || rows ? card({ title: 'Its settings', iconName: 'settings', body: `${fields}${rows}` }) : '';
+}
+
 /** An installed plugin: turning it on or off, its update, sign-ins, the addresses only the user
- *  gives it, its own Settings card (drawn in its frame), its sections and palette actions, and
- *  Remove. `status` is what its frame reported (`host.status`); `providesTasks` names it as a
- *  task provider, with a real link to Settings › Tasks. */
+ *  gives it, its other settings (or which of its sections sets them), its own Settings card
+ *  (drawn in its frame), its sections and palette actions, and Remove. `status` is what its
+ *  frame reported (`host.status`); `providesTasks` names it as a task provider, with a real link
+ *  to Settings › Tasks. */
 export function installedDetail(ui, id, status, providesTasks = false) {
   const p = ui.installed.find(x => x.id === id);
   if (!p) {
@@ -256,10 +325,8 @@ export function installedDetail(ui, id, status, providesTasks = false) {
       control,
     });
   }).join('');
-  const addresses = (p.addresses || []).map(a => `<form class="ws-inline-form ws-address-form" data-form="plugin-addresses" data-plugin-id="${e(p.id)}" data-key="${e(a.key)}">
-      <label class="ws-field"><span class="ws-field-label">${e(a.label)}</span><input class="ws-input" name="value" value="${e(a.value)}" autocomplete="off" spellcheck="false" placeholder="10.0.0.5, nas.local" aria-label="${e(a.label)}"><small class="ws-field-hint">${e(a.help || 'Addresses on your own network it may reach, separated by commas. Only you set these.')}</small></label>
-      ${button('Save', { type: 'submit' })}
-    </form>`).join('');
+  const by = claimedBy(p, status);
+  const addresses = (p.addresses || []).filter(a => !by.has(a.key)).map(a => addressForm(p, a)).join('');
   const sections = (status?.sections || []).map(s => button(s.label, { action: 'plugin-section', iconName: 'settings', attrs: { 'data-plugin-id': p.id, 'data-section': s.id } })).join('');
   const actions = (status?.palette || []).map((a, i) => button(a.label, { action: 'plugin-palette', variant: 'ghost', iconName: 'play', attrs: { 'data-plugin-id': p.id, 'data-index': String(i) } })).join('');
   const own = p.enabled && status?.card ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
@@ -274,6 +341,7 @@ export function installedDetail(ui, id, status, providesTasks = false) {
       ${own}
       ${sections || actions ? `<div class="ws-plugin-links">${sections}${actions}</div>` : ''}
     </div></section>
+    ${settingsCard(p, status)}
     ${access}
     <div class="ws-plugin-danger">${button('Remove…', { action: 'plugin-remove', variant: 'danger', iconName: 'trash', attrs: { 'data-plugin-id': p.id } })}</div>`;
 }
@@ -292,7 +360,14 @@ export function pluginsPage(ui, path, { status = () => null, sections = [], prov
     if (!s) {
       return { label: 'Plugins', description: '', content: `${backButton()}${emptyState({ iconName: 'puzzle', title: 'This section isn’t available', text: 'Its plugin is off, or still starting.' })}` };
     }
-    return { label: s.label, description: `From ${p?.name || s.pluginName}, drawn by the plugin`, content: sectionPage(path.id), fill: true };
+    const description = `From ${p?.name || s.pluginName}, drawn by the plugin`;
+    if (!s.settings?.length) return { label: s.label, description, content: sectionPage(path.id), fill: true };
+    // Settings it shows as Connect's fields: its frame takes the height it draws (`host.place`),
+    // and the fields go below it or above.
+    const fields = settingFields(p, s.settings);
+    const own = fields ? card({ title: 'Its settings', iconName: 'settings', body: fields }) : '';
+    const slot = `<div class="ws-plugin-card-slot" data-plugin-slot="${e(path.id)}"></div>`;
+    return { label: s.label, description, content: s.at === 'bottom' ? `${slot}${own}` : `${own}${slot}` };
   }
   if (path?.id) return { label: 'Plugins', description: '', content: installedDetail(ui, path.id, status(path.id), providesTasks(path.id)) };
   return { label: 'Plugins', description: 'Echo-compatible plugins: pages, Today widgets and routines from marketplaces you add.', content: pluginsPanel(ui, { status, providesTasks }) };
@@ -303,9 +378,10 @@ export function pluginsPage(ui, path, { status = () => null, sections = [], prov
 /**
  * The tab's state and actions. `request(op, data)` is `plugins_request`; `render()` draws again;
  * `openModal`/`confirmModal`/`toast` are the app's; `installedChanged(list)` tells the app (the
- * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null).
+ * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
+ * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {} }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -549,6 +625,14 @@ export function createPluginsController({ request, render, openModal, toast, ins
         case 'plugin-remove': remove(id); return true;
         case 'plugin-signin': await signIn(id, el.dataset.host, true); return true;
         case 'plugin-signout': await signIn(id, el.dataset.host, false); return true;
+        case 'plugin-setting-toggle':
+          try {
+            await saveSetting('set_setting', id, el.dataset.key, el.checked, 'Setting saved.');
+          } catch (err) {
+            el.checked = !el.checked;
+            throw err;
+          }
+          return true;
         case 'market-add': addMarket(); return true;
         case 'market-pick': await pickFolder(el); return true;
         case 'market-refresh': await refreshMarket(el.dataset.market); return true;
@@ -566,15 +650,21 @@ export function createPluginsController({ request, render, openModal, toast, ins
     }
   }
 
-  /** The addresses form on a plugin's page. */
-  async function submit(form) {
-    const id = form.dataset.pluginId;
-    const key = form.dataset.key;
-    const value = String(new FormData(form).get('value') || '');
-    await request('set_addresses', { id, key, value });
+  /** Saves one of its settings, then tells its frame which (a section showing it hears it). */
+  async function saveSetting(op, id, key, value, message) {
+    await request(op, { id, key, value });
     await loadInstalled();
-    toast(value.trim() ? 'Addresses saved.' : 'Addresses cleared.', 'success');
+    settingSaved(id, key);
+    toast(message, 'success');
     render();
+  }
+
+  /** A setting's form on a plugin's page or in its section: an address list, or a text. */
+  async function submit(form, f = new FormData(form)) {
+    const { pluginId: id, key } = form.dataset;
+    const value = String(f.get('value') || '');
+    if (form.dataset.form === 'plugin-setting') return saveSetting('set_setting', id, key, value, value.trim() ? 'Setting saved.' : 'Setting cleared.');
+    return saveSetting('set_addresses', id, key, value, value.trim() ? 'Addresses saved.' : 'Addresses cleared.');
   }
 
   return { ui, load, loadInstalled, handle, submit };

@@ -11,11 +11,11 @@
 //   PARITY_UI=<dir>                          serves another ui/ folder (the harness, the mock and
 //                                            the fixture data stay this checkout's), and
 //                                            compares it without parity-allowed.mjs
-//   PARITY_UI=<dir> PARITY_WRITE=ea5d251     records the baseline; <dir> must hold ea5d251's ui/
+//   PARITY_UI=<dir> PARITY_WRITE=1969384     records the baseline; <dir> must hold 1969384's ui/
 //
 // Never record the baseline from this branch's ui/. To record it again:
-//   D=$(mktemp -d); git archive ea5d251 ui | tar -x -C "$D"
-//   PARITY_UI="$D/ui" PARITY_WRITE=ea5d251 WORKSPACE_E2E_ONLY=parity node ui/test/browser/workspace-e2e.mjs
+//   D=$(mktemp -d); git archive 1969384 ui | tar -x -C "$D"
+//   PARITY_UI="$D/ui" PARITY_WRITE=1969384 WORKSPACE_E2E_ONLY=parity node ui/test/browser/workspace-e2e.mjs
 //
 // A screen that can't be reached, a page error, an error toast or an empty record fails. Each
 // failing screen's rows are written in full to OUT/parity-<screen>.txt.
@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { FIXED_NOW } from './compact-checks.mjs';
 import { ALLOWED } from './parity-allowed.mjs';
 
-export const COMMIT = 'ea5d251';
+export const COMMIT = '1969384';
 export const THEMES = ['dark', 'light'];
 export const WIDTHS = [1000, 1440, 1680];
 const ZONE = 'Europe/Kyiv';

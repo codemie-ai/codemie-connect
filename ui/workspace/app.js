@@ -944,6 +944,8 @@ async function route(name, tab, pluginPath = null) {
   state.route = ROUTES.includes(allowed) ? allowed : 'today';
   // A page opened is a move: an answer the Meetings page still waits for takes nobody back.
   meetingsUi.moved();
+  // Tasks opens on the board; the Archive is a step inside the page.
+  if (state.route === 'tasks') state.tasks.archive = false;
   if (tab && state.route === 'settings') state.settingsTab = settingsTabFor(tab);
   if (state.route === 'ask') state.ask.threadId = askThreadOf(tab);
   // Leaving for another page forgets where ⌘K came from (the Ask page keeps it for its Back,
@@ -1069,6 +1071,7 @@ const pluginsUi = createPluginsController({
       .catch(fail);
   },
   navigate: path => route('settings', 'plugins', path),
+  settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
 });
 
 /** What the views need of the plugins: Settings' tab state and Today's widget catalog. */
@@ -1829,7 +1832,7 @@ function focusFirst(selectors, { scroll = false } = {}) {
 }
 
 const tasksUi = store && createTasksController({
-  state, snap, mutate, render, openModal, toast,
+  state, snap, mutate, render, openModal, confirmModal, toast,
   openMeeting: (id, pane, line) => openMeeting(id, pane, line),
   openMessage: id => handle('open-message', { dataset: { id } }),
   focus: focusFirst,
@@ -3246,7 +3249,7 @@ async function submitForm(form) {
       form.closest('details')?.removeAttribute('open');
       return todayUi.handle('today-layout-save', { dataset: { name: String(f.get('name') || '') } });
     case 'meeting-notes': case 'meeting-task': return meetingsUi.submit(form, f);
-    case 'plugin-addresses': return pluginsUi.submit(form);
+    case 'plugin-addresses': case 'plugin-setting': return pluginsUi.submit(form, f);
     case 'time-zone': await mutate('settings_update', { timeZone: String(f.get('timeZone')).trim() }); return toast('Time zone saved.', 'success');
     case 'quiet-hours': await mutate('settings_update', { quietStart: f.get('quietStart'), quietEnd: f.get('quietEnd') }); return toast('Quiet hours saved.', 'success');
     case 'registration':
@@ -3515,13 +3518,15 @@ document.addEventListener('input', ev => {
       input?.setSelectionRange(pos, pos);
     }, 220);
   }
-  if (ev.target.id === 'tasks-search') {
-    state.tasks.filters.q = ev.target.value;
+  if (ev.target.id === 'tasks-search' || ev.target.id === 'tasks-archive-search') {
+    const id = ev.target.id;
+    if (id === 'tasks-search') state.tasks.filters.q = ev.target.value;
+    else state.tasks.archiveQ = ev.target.value;
     clearTimeout(taskSearchTimer);
     const pos = ev.target.selectionStart;
     taskSearchTimer = setTimeout(async () => {
       await render();
-      const input = document.getElementById('tasks-search');
+      const input = document.getElementById(id);
       input?.focus();
       input?.setSelectionRange(pos, pos);
     }, 220);

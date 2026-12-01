@@ -1,5 +1,6 @@
 // Tasks (spec "Tasks page"): the board (To review · To do · In progress · Waiting · Done), the
-// list (I owe · Owed to me · Nobody named), the filters, dismissed tasks and the task drawer.
+// list (I owe · Owed to me · Nobody named), the filters, the Archive (done tasks put away, by
+// hand or `doneDays` after they were done) and the task drawer.
 // Pure: takes the snapshot and the page's view state (`ctx.state.tasks`) and returns HTML;
 // tasks-controller.js handles the actions, drag and drop and the keyboard.
 import { escapeHtml as e } from './store.js';
@@ -7,8 +8,8 @@ import { icon, teamsGlyph } from './icons.js';
 import { avatar, badge, button, emptyState } from './ui.js';
 import { addDaysToKey, agoLabel, dayKey, formatDate, formatDateTime, formatTime } from './format.js';
 import {
-  COLUMNS, DEFAULT_FILTERS, columnName, dueInfo, filterTasks, isMine, laneCounts, meOf, meetingOf, newTasksView, ownerOf, peopleFor, quickDates, quoteTime,
-  sortTasks, splitDone, taskStatus, tasksOf, activeProvider,
+  COLUMNS, DEFAULT_FILTERS, archiveGroups, archivedTasks, columnName, doneAt, dueInfo, filterTasks, isArchived, isMine, laneCounts, meOf, meetingOf, newTasksView,
+  ownerOf, peopleFor, quickDates, quoteTime, sortTasks, splitDone, taskStatus, tasksOf, activeProvider,
 } from './tasks-model.js';
 import { shownView, statusLine, viewsFor } from './tasks-dates-model.js';
 import { datesView } from './view-tasks-dates.js';
@@ -37,16 +38,22 @@ function pageOf(s, ctx) {
   };
   const list = filterTasks(all, v.filters, me, now, { zone, meetingTitle: id => meeting(id)?.title || '' })
     .sort((a, b) => sortTasks(a, b, now, zone));
-  return { s, v, now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14 };
+  return { s, v, now, zone, me, all, list, meeting, doneDays: s.settings.meetings?.doneDays ?? 14, archived: archivedTasks(s, now) };
 }
 
 export function tasksPage(s, ctx = {}) {
   const p = pageOf(s, ctx);
+  if (p.v.archive) {
+    return `<div class="ws-tasks ws-tasks-archive">
+    ${archiveHeading(p)}
+    ${ctx.banners || ''}
+    ${archiveView(p)}
+  </div>${drawer(p)}`;
+  }
   return `<div class="ws-tasks">
     ${heading(p)}
     ${ctx.banners || ''}
     ${p.v.shown === 'dates' ? datesView(p) : `${toolbar(p)}${p.v.shown === 'list' ? listView(p) : boardView(p)}`}
-    ${dismissed(p)}
   </div>${drawer(p)}`;
 }
 
@@ -83,10 +90,12 @@ function heading(p) {
   const description = original ? DESCRIPTIONS.board : DESCRIPTIONS[p.v.shown] || DESCRIPTIONS.board;
   const status = original ? '' : `
       <div class="ws-tasks-status"><p class="ws-tasks-line">${e(statusLine(p.s.taskProvider, p.now, p.zone))}</p>${meetingChip(p)}</div>`;
+  const archived = p.archived.length;
   return `<header class="ws-page-heading ws-tasks-heading">
     <div><h1>Tasks</h1><p class="ws-description">${e(description)}</p>${status}</div>
     <div class="ws-actions">
       <div class="ws-segmented" role="tablist" aria-label="View">${views.map(([id, label, ico]) => `<button type="button" role="tab" data-action="tasks-view" data-view="${id}" aria-selected="${p.v.shown === id}">${icon(ico)}${label}</button>`).join('')}</div>
+      <button type="button" class="ws-btn ws-btn-secondary ws-tasks-archive-open" data-action="tasks-archive" title="Done tasks put away">${icon('archive')}<span>Archive</span>${archived ? `<span class="ws-count" aria-label="${plural(archived, 'task')}">${archived}</span>` : ''}</button>
       ${button('New task', { action: 'task-new', variant: p.v.shown === 'dates' && reviewCount(p) > 1 ? 'secondary' : 'primary', iconName: 'plus' })}
       ${provider ? moreMenu() : ''}
     </div>
@@ -133,12 +142,7 @@ function boardView(p) {
 
 function column(p, c) {
   let items = p.list.filter(r => taskStatus(r) === c);
-  let older = 0;
-  if (c === 'done') {
-    const split = splitDone(items, p.doneDays, p.now);
-    older = split.older.length;
-    if (!p.v.showOlder) items = split.shown;
-  }
+  if (c === 'done') items = splitDone(items, p.doneDays, p.now).shown;
   const name = columnName(c, p.s.settings);
   const review = c === 'review';
   const adding = p.v.quickAdd === c && !review;
@@ -154,11 +158,17 @@ function column(p, c) {
       ${items.map(r => taskCard(p, r)).join('')}
       ${!items.length && !adding ? `<div class="ws-task-col-empty">${e(empty)}</div>` : ''}
       ${adding ? quickForm(p, c, name) : ''}
-      ${older ? `<button type="button" class="ws-task-col-more" data-action="tasks-older">${icon('history')}<span>${p.v.showOlder ? 'Hide older done tasks' : `Show ${plural(older, 'older done task')}`}</span></button>` : ''}
     </div>
-    ${!review && !adding ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
+    ${!review && !adding && c !== 'done' ? `<button type="button" class="ws-task-col-add" data-action="task-quick" data-col="${c}">${icon('plus')}<span>Add a task</span></button>` : ''}
     ${review && items.length > 1 ? `<button type="button" class="ws-task-col-add" data-action="task-accept-all">${icon('check')}<span>Accept all ${items.length}</span></button>` : ''}
+    ${c === 'done' && !adding ? doneFoot(p, items) : ''}
   </section>`;
+}
+
+/** The foot of Done: Archive all (the cards it shows) and when the rest go on their own. */
+function doneFoot(p, items) {
+  return `${items.length ? `<button type="button" class="ws-task-col-add" data-action="task-archive-all">${icon('archive')}<span>Archive all ${items.length}</span></button>` : ''}
+    <p class="ws-task-col-hint">${icon('history')}<span>Done tasks move to the Archive after <button type="button" class="ws-link" data-action="settings-tab" data-tab="meetings-tasks">${plural(p.doneDays, 'day')}</button>.</span></p>`;
 }
 
 const face = (owner, size) => (owner.key
@@ -197,10 +207,14 @@ function taskCard(p, r) {
         ${menuItem('task-edit', 'edit', 'Edit…', { 'data-id': id })}
         ${m ? menuItem('task-open-meeting', 'video', 'Open the meeting', { 'data-id': m.id }) : ''}
         ${m && d.quote ? menuItem('task-quote', 'quote', 'Show where it was said', { 'data-id': id }) : ''}
-        <hr>${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
+        <hr>${done ? menuItem('task-archive', 'archive', 'Archive', { 'data-id': id }) : ''}
+        ${menuItem('task-delete', 'trash', 'Delete', { 'data-id': id }, true)}
       </div></details>`;
+  const quick = review ? ''
+    : done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" data-action="task-archive" data-id="${e(id)}" title="Archive" aria-label="Archive “${e(d.text)}”">${icon('archive')}</button>`
+      : `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>`;
   return `<article class="${classes}" draggable="true" data-task="${e(id)}" aria-label="${e(d.text)}">
-    <div class="ws-task-top">${source}<span class="ws-task-tools">${!review && !done ? `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-task-check" data-action="task-done" data-id="${e(id)}" title="Mark as done" aria-label="Mark “${e(d.text)}” as done">${icon('check')}</button>` : ''}${menu}</span></div>
+    <div class="ws-task-top">${source}<span class="ws-task-tools">${quick}${menu}</span></div>
     <button type="button" class="ws-task-title" data-action="task-open" data-id="${e(id)}">${done ? icon('check-circle', 'ws-task-done-icon') : ''}<span>${e(d.text)}</span></button>
     ${review && d.confidence === 'low' ? `<span class="ws-task-low">${icon('alert')}Check the owner</span>` : ''}
     ${review && d.quote ? `<p class="ws-task-said" title="${e(d.quote)}">“${e(d.quote)}”</p>` : ''}
@@ -239,24 +253,70 @@ function quickForm(p, c, name) {
   </form>`;
 }
 
-function dismissed(p) {
-  const items = p.all.filter(r => taskStatus(r) === 'dismissed').sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!items.length) return '';
-  if (!p.v.showDismissed) return `<div class="ws-task-dismissed"><button type="button" class="ws-link ws-task-dismissed-toggle" data-action="tasks-dismissed">${icon('archive')}<span>${plural(items.length, 'dismissed task')}</span></button></div>`;
-  const rows = items.map(r => {
-    const m = p.meeting(r.data.meetingId);
-    return `<div class="ws-task-dismissed-row"><span>${e(r.data.text)}</span><small class="ws-muted">${e(m ? m.title : origin(r.data))}</small>${button('Restore', { action: 'task-restore', size: 'sm', variant: 'ghost', iconName: 'undo', attrs: { 'data-id': r.id } })}</div>`;
-  }).join('');
-  return `<div class="ws-task-dismissed"><section class="ws-card ws-task-dismissed-list"><header class="ws-card-header"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('archive')}</span>Dismissed</h2>${button('Hide', { action: 'tasks-dismissed', variant: 'ghost', size: 'sm' })}</header><div class="ws-card-body">${rows}</div></section></div>`;
+// ---------------------------------------------------------------- archive
+
+function archiveHeading(p) {
+  const menu = `<details class="ws-menu ws-menu-right" data-menu="tasks-archive">
+      <summary class="ws-btn ws-btn-secondary ws-btn-icon" aria-label="Archive actions" title="Archive actions">${icon('dots')}</summary>
+      <div class="ws-menu-panel">${menuItem('settings-tab', 'settings', 'When tasks are archived…', { 'data-tab': 'meetings-tasks' })}
+        ${p.archived.length ? `<hr>${menuItem('tasks-archive-empty', 'trash', 'Delete everything in the archive…', {}, true)}` : ''}
+      </div></details>`;
+  return `<header class="ws-page-heading ws-tasks-heading">
+    <div><button type="button" class="ws-link ws-tasks-back" data-action="tasks-archive-close">${icon('chevron-left')}<span>Tasks</span></button>
+      <h1>Archive</h1><p class="ws-description">Done tasks leave the board ${plural(p.doneDays, 'day')} after they’re done and wait here. Restore one to put it back in Done, or delete it for good.</p></div>
+    <div class="ws-actions">${menu}</div>
+  </header>`;
+}
+
+function archiveView(p) {
+  const all = p.archived;
+  const filters = { ...DEFAULT_FILTERS, q: p.v.archiveQ, person: p.v.archivePerson };
+  const rows = filterTasks(all, filters, p.me, p.now, { zone: p.zone, meetingTitle: id => p.meeting(id)?.title || '' });
+  const people = new Map();
+  for (const r of all) {
+    const o = ownerOf(r, p.me);
+    if (o.key && !o.mine && !people.has(o.key.toLowerCase())) people.set(o.key.toLowerCase(), [o.key, o.name]);
+  }
+  const mineKey = p.me.address || 'You';
+  const person = p.v.archivePerson;
+  const persons = [...people.values()].sort((a, b) => a[1].localeCompare(b[1]));
+  const toolbar = `<div class="ws-tasks-toolbar"><div class="ws-tasks-filters">
+      ${selectBox('data-action="tasks-archive-person" aria-label="Person"', `${option('', 'Anyone', !person)}${option(mineKey, 'Me', person && isMine({ owner: person }, p.me))}${persons.map(([key, name]) => option(key, name, person.toLowerCase() === key.toLowerCase())).join('')}`)}
+      <label class="ws-search ws-tasks-search">${icon('search')}<input id="tasks-archive-search" type="search" value="${e(p.v.archiveQ)}" placeholder="Search the archive" aria-label="Search the archive" autocomplete="off"></label>
+      <small class="ws-muted ws-tasks-archive-total">${rows.length === all.length ? plural(all.length, 'task') : `${rows.length} of ${all.length}`}</small>
+    </div></div>`;
+  if (!rows.length) {
+    const searching = p.v.archiveQ.trim() || person;
+    return `${toolbar}<section class="ws-card ws-task-empty">${emptyState(searching
+      ? { iconName: 'search', title: 'Nothing in the archive matches', text: 'Try another word or person.' }
+      : { iconName: 'archive', title: 'The archive is empty', text: `Done tasks come here ${plural(p.doneDays, 'day')} after they’re done, or when you archive them.` })}</section>`;
+  }
+  const groups = archiveGroups(rows, p.zone).map(g => `<section class="ws-card ws-task-archive-group" aria-label="${e(g.label)}">
+      <header class="ws-card-header"><h2 class="ws-card-title">${e(g.label)}<span class="ws-tab-count">${g.items.length}</span></h2></header>
+      <div class="ws-task-archive-rows">${g.items.map(r => archiveRow(p, r)).join('')}</div></section>`).join('');
+  return `${toolbar}<div class="ws-task-archive">${groups}</div>`;
+}
+
+function archiveRow(p, r) {
+  const d = r.data;
+  const id = e(r.id);
+  const owner = ownerOf(r, p.me);
+  const m = p.meeting(d.meetingId);
+  const how = d.archivedAt !== null && d.archivedAt !== undefined ? `Archived by you on ${formatDate(d.archivedAt * 1000, p.zone)}` : `Archived on its own, ${plural(p.doneDays, 'day')} after it was done`;
+  return `<div class="ws-task-arow" data-archived="${id}">
+    ${icon('check-circle', 'ws-task-done-icon')}
+    <button type="button" class="ws-link-title ws-task-arow-title" data-action="task-open" data-id="${id}">${e(d.text)}</button>
+    <span class="ws-task-row-owner" title="${e(owner.name)}">${face(owner, 20)}<span>${e(owner.mine ? 'Me' : owner.key ? owner.name : 'Nobody')}</span></span>
+    <span class="ws-task-row-from">${m ? `<button type="button" class="ws-link" data-action="task-open-meeting" data-id="${e(m.id)}">${e(m.title)}</button>` : `<small class="ws-muted">${origin(d)}</small>`}</span>
+    <small class="ws-muted ws-task-arow-when" title="${e(how)}">Done ${e(formatDate(doneAt(r), p.zone))}</small>
+    <span class="ws-task-arow-actions">${button('', { action: 'task-unarchive', iconName: 'undo', variant: 'ghost', size: 'sm', title: 'Restore to Done', attrs: { 'data-id': r.id } })}${button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', size: 'sm', title: 'Delete for good', attrs: { 'data-id': r.id } })}</span>
+  </div>`;
 }
 
 // ---------------------------------------------------------------- list
 
 function listView(p) {
-  let list = p.list;
-  const done = list.filter(r => taskStatus(r) === 'done');
-  const { older } = splitDone(done, p.doneDays, p.now);
-  if (!p.v.showOlder && older.length) list = list.filter(r => !older.includes(r));
+  const list = p.list.filter(r => !isArchived(r, p.doneDays, p.now));
   const groups = [
     ['I owe', r => isMine(r, p.me)],
     ['Owed to me', r => String(r.data.owner || '').trim() && !isMine(r, p.me)],
@@ -271,13 +331,12 @@ function listView(p) {
         ${items.map(r => listRow(p, r)).join('')}
       </div></section>`;
   }).join('');
-  const more = older.length ? `<button type="button" class="ws-task-col-more ws-task-list-more" data-action="tasks-older">${icon('history')}<span>${p.v.showOlder ? 'Hide older done tasks' : `Show ${plural(older.length, 'older done task')}`}</span></button>` : '';
-  if (sections) return `<div class="ws-task-list">${sections}${more}</div>`;
+  if (sections) return `<div class="ws-task-list">${sections}</div>`;
   const f = p.v.filters;
   const filtered = f.who !== 'all' || f.person || f.meeting || f.due !== 'any' || f.q;
   return `<section class="ws-card ws-task-empty">${emptyState(filtered
     ? { iconName: 'tasks', title: 'No tasks match', text: 'Clear the filters to see everything.', actions: button('Clear filters', { action: 'tasks-clear' }) }
-    : { iconName: 'tasks', title: 'No tasks yet', text: 'Add one with New task, or from any Inbox message. Tasks found in meeting notes appear here too.', actions: button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' }) })}${more}</section>`;
+    : { iconName: 'tasks', title: 'No tasks yet', text: 'Add one with New task, or from any Inbox message. Tasks found in meeting notes appear here too.', actions: button('New task', { action: 'task-new', variant: 'primary', iconName: 'plus' }) })}</section>`;
 }
 
 function listRow(p, r) {
@@ -319,6 +378,7 @@ function drawer(p) {
   const id = e(r.id);
   const status = taskStatus(r);
   const review = status === 'review';
+  const archived = isArchived(r, p.doneDays, p.now);
   const low = d.confidence === 'low';
   const owner = ownerOf(r, p.me);
   const m = p.meeting(d.meetingId);
@@ -346,6 +406,7 @@ function drawer(p) {
   <aside class="ws-task-drawer" role="dialog" aria-modal="false" aria-label="Task details">
     <header class="ws-task-drawer-head">
       ${badge(columnName(status, p.s.settings), BADGE[status], review ? 'sparkles' : undefined)}
+      ${archived ? `${badge('Archived', 'neutral', 'archive')}${button('Restore', { action: 'task-unarchive', variant: 'ghost', size: 'sm', iconName: 'undo', title: 'Back to Done', attrs: { 'data-id': r.id } })}` : ''}
       <span class="ws-spacer"></span>
       ${button('', { action: 'task-delete', iconName: 'trash', variant: 'ghost', title: 'Delete task', attrs: { 'data-id': r.id } })}
       ${button('', { action: 'task-close', iconName: 'close', variant: 'ghost', title: 'Close' })}

@@ -174,6 +174,13 @@ pub(crate) fn apply_fields(body: &mut Value, f: &Value, at: i64) {
         .into();
         body["done"] = done.into();
         body["doneAt"] = if done { at.into() } else { Value::Null };
+        // As `task_save` does: out of Done its archive times go, and back in Done it starts
+        // without them.
+        for key in ["archivedAt", "restoredAt"] {
+            if body.get(key).is_some() {
+                body[key] = Value::Null;
+            }
+        }
     }
 }
 

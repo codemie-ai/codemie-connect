@@ -2259,9 +2259,11 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-drop-on .ws-task-col-empty{border-color:var(--col);color:var(--ws-muted)}
 .ws-task-col-add{display:flex;align-items:center;gap:6px;margin:0 8px 8px;padding:7px 8px;border:0;border-radius:8px;background:none;color:var(--ws-muted);font-size:var(--ws-fs-secondary);text-align:left}
 .ws-task-col-add:hover{background:var(--ws-hover);color:var(--ws-text)}
-.ws-task-col-add .ws-icon,.ws-task-col-more .ws-icon{width:14px;height:14px}
-.ws-task-col-more{display:flex;align-items:center;justify-content:center;gap:6px;padding:6px;border:0;border-radius:8px;background:none;color:var(--ws-link);font-size:var(--ws-fs-secondary)}
-.ws-task-col-more:hover{background:var(--ws-hover)}
+.ws-task-col-add .ws-icon{width:14px;height:14px}
+/* the foot of Done: when the rest go to the Archive on their own */
+.ws-task-col-hint{display:flex;gap:6px;align-items:flex-start;margin:-2px 10px 10px;color:var(--ws-faint);font-size:var(--ws-fs-meta);line-height:15px}
+.ws-task-col-hint .ws-icon{width:12px;height:12px;margin-top:2px;flex-shrink:0}
+.ws-task-col-hint .ws-link{font-size:inherit}
 .ws-task-insert{height:3px;margin:-2px 4px;border-radius:2px;background:var(--col,var(--ws-accent));box-shadow:0 0 0 2px color-mix(in srgb,var(--col,var(--ws-accent)) 25%,transparent)}
 /* cards */
 .ws-task{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:10px 10px 8px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow-sm);cursor:grab;transition:border-color .12s ease,box-shadow .12s ease,opacity .12s ease}
@@ -2316,14 +2318,22 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-task-quick-row .ws-select,.ws-task-quick-row .ws-input{height:28px;font-size:var(--ws-fs-secondary)}
 .ws-task-quick-row input[type=date]{width:128px;flex:0 0 128px;padding:0 6px}
 :root.dark .ws-task-quick input[type=date],:root.dark .ws-task-due-field input{color-scheme:dark}
-/* dismissed */
-.ws-task-dismissed{margin-top:10px}
-.ws-task-dismissed-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--ws-fs-secondary)}
-.ws-task-dismissed-toggle .ws-icon{width:14px;height:14px}
-.ws-task-dismissed-list{max-width:760px}
-.ws-task-dismissed-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--ws-border);font-size:var(--ws-fs-body-sm)}
-.ws-task-dismissed-row:first-child{border-top:0}
-.ws-task-dismissed-row>span{flex:1;min-width:0}
+/* the Archive: done tasks by the month they were done; Restore and Delete show on hover or focus */
+.ws-tasks-archive-open .ws-count{margin-left:2px;line-height:1}
+.ws-tasks-back{display:inline-flex;align-items:center;gap:2px;margin:0 0 6px -4px;font-size:var(--ws-fs-secondary)}
+.ws-tasks-back .ws-icon{width:14px;height:14px}
+.ws-tasks-archive-total{white-space:nowrap}
+.ws-task-archive{display:grid;gap:14px;max-width:1120px}
+.ws-task-arow{display:grid;grid-template-columns:16px minmax(0,1fr) 170px minmax(0,220px) 96px 64px;align-items:center;gap:12px;min-height:42px;padding:6px 12px 6px 18px;border-top:1px solid var(--ws-border);font-size:var(--ws-fs-body-sm)}
+.ws-task-arow:first-child{border-top:0}
+.ws-task-arow:is(:hover,:focus-within){background:color-mix(in srgb,var(--ws-hover) 70%,transparent)}
+.ws-task-arow>.ws-task-done-icon{margin-top:0}
+.ws-task-arow-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-family:var(--font-sans);font-size:var(--ws-fs-body-sm)}
+.ws-task-arow-when{white-space:nowrap}
+.ws-task-arow-actions{display:flex;justify-content:flex-end;gap:2px;opacity:0;transition:opacity .12s ease}
+.ws-task-arow:is(:hover,:focus-within) .ws-task-arow-actions{opacity:1}
+.ws-task-arow-actions [data-action="task-delete"]:hover{color:var(--ws-red)}
+@media (max-width:1180px){.ws-task-arow{grid-template-columns:16px minmax(0,1fr) 140px 96px 64px}.ws-task-arow>.ws-task-row-from{display:none}}
 /* list */
 .ws-task-list{display:grid;gap:14px}
 .ws-task-table{display:grid}
@@ -2339,8 +2349,6 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-task-row-from{display:flex;min-width:0;font-size:var(--ws-fs-secondary)}
 .ws-task-row .ws-select-wrap{width:100%}
 .ws-task-row .ws-select{height:28px;font-size:var(--ws-fs-secondary)}
-.ws-task-list-more{justify-self:start}
-.ws-task-empty .ws-task-list-more{margin:0 auto 16px}
 @media (max-width:1180px){.ws-task-row{grid-template-columns:24px minmax(0,1fr) 140px 96px 130px}.ws-task-row>[role=cell]:nth-child(5),.ws-task-row>[role=columnheader]:nth-child(5){display:none}}
 /* By date (task provider §9): two columns once the page is 1100 px wide, one below. */
 .ws-tdate{container:ws-tdate / inline-size;display:grid;gap:14px}

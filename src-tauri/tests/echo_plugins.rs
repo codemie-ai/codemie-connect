@@ -81,7 +81,7 @@ fn knowledge_needs_the_echo_api_connect_provides() {
     };
     let m = parse_manifest(&dir.join("obsidian")).unwrap();
     assert_eq!(m.name, "Knowledge");
-    // Knowledge 1.1.0 says `"echo": ">=0.10.1"`; Connect gives plugins Echo 0.10.1's API.
+    // Knowledge 1.2.1 says `"echo": ">=0.10.7"`; Connect gives plugins Echo 0.10.7's API.
     let echo = m.echo.clone().expect("Knowledge names the Echo it needs");
     assert!(echo.matches(&semver::Version::parse(ECHO_COMPAT).unwrap()));
     check_compat(&m).unwrap();
