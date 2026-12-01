@@ -11,7 +11,9 @@ import { readFileSync } from 'node:fs';
 import { buildSnapshot, meetingFolders, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { callOfMeeting, comparedDocs, meetingItems, newMeetingsView, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
 import { editorPane, meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
-import { meetings } from '../workspace/view-meetings.js';
+import { meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
+import { MEETING_SECTIONS_DOCK, meetingSections } from '../workspace/view-meeting-sections.js';
+import { normalizeDock, setCollapsed } from '../workspace/dock-model.js';
 import { meOf, newTasksView } from '../workspace/tasks-model.js';
 import {
   defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs,
@@ -836,4 +838,23 @@ test('"+ Add" is drawn locked, with the same text and nothing new to read, while
   assert.doesNotMatch(form(withPanel({ addOpen: true, addSent: { 'mtg-roadmap': sent['mtg-philips'] } })), /aria-busy|readonly|Call Sam/);
   // Refused, it is there unlocked.
   assert.equal(form(withPanel({ addOpen: true, addSent: { 'mtg-philips': { ...sent['mtg-philips'], saving: false } } })), open);
+});
+
+test('the page’s Reset is offered when its layout or anything saved of the panel has changed; in Default only for its layout', () => {
+  const s = snapshot();
+  const views = [[meetings, MEETINGS_DOCK], [meetingSections, MEETING_SECTIONS_DOCK]];
+  for (const [draw, def] of views) {
+    const layout = normalizeDock(def, null);
+    const offered = (panelSaved, at = layout, view = {}) => {
+      const html = draw(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', ...view }, tasks: newTasksView() }, now: NOW, banners: '', panelSaved, dock: { layouts: { meetings: at }, locked: false } });
+      const items = [...html.matchAll(/<button[^>]*data-action="dock-reset"[^>]*>/g)].map(m => !/ disabled/.test(m[0]));
+      assert.ok(items.length && items.every(x => x === items[0]));
+      return items[0];
+    };
+    const compact = draw === meetings;
+    assert.deepEqual([{}, undefined].map(x => offered(x)), [false, false]);
+    for (const saved of [{ w: 400 }, { open: false }, { open: true }, { tab: 'items' }]) assert.equal(offered(saved), compact, JSON.stringify(saved));
+    assert.equal(offered({}, layout, { panel: { id: 'mtg-philips', tab: 'files', show: true } }), false, 'a tab opened for one meeting isn’t saved');
+    for (const saved of [{}, { w: 400 }]) assert.equal(offered(saved, setCollapsed(layout, def, 'mtg-list', true).layout), true);
+  }
 });

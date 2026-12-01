@@ -15,11 +15,11 @@ const toolButton = (action, iconName, label, attrs = {}) => `<button type="butto
  * Page `page` drawn from `layout` (checked against definition `def`): `renderTab(id)` gives the
  * body of each open section's active tab, and `before(pane, index)` HTML above an open
  * section's tab strip. `locked` layouts draw no grips on the tabs. `count(id)` is a number shown
- * after a tab's title (none for 0 or null).
+ * after a tab's title (none for 0 or null). Reset is offered when the layout isn't as designed, or
+ * with `changed`: something else it resets isn't.
  */
-export function renderDock(page, def, layout, renderTab, { locked = false, before = () => '', count = () => null } = {}) {
-  const changed = JSON.stringify(layout) !== JSON.stringify(normalizeDock(def, null));
-  const ctx = { page, def, layout, locked, changed, renderTab, before, count };
+export function renderDock(page, def, layout, renderTab, { locked = false, before = () => '', count = () => null, changed = false } = {}) {
+  const ctx = { page, def, layout, locked, changed: changed || JSON.stringify(layout) !== JSON.stringify(normalizeDock(def, null)), renderTab, before, count };
   const row = layout.panes.map((p, i) => `${i ? divider(ctx, i - 1) : ''}${pane(ctx, p, i)}`).join('');
   return `<div class="ws-dock${locked ? ' ws-dock-locked' : ''}" data-page="${e(page)}">${row}</div>`;
 }

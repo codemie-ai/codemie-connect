@@ -698,10 +698,6 @@ async function render() {
     const add = root.querySelector('.ws-mtg-add-task');
     meetingsUi.drawn(add?.offsetParent ? add.dataset.id : null);
     showFocusLine();
-    if (state.meetings.focusColumn) {
-      state.meetings.focusColumn = false;
-      focusFirst(['.ws-mtg-items [data-action="meeting-item-add-open"]']);
-    }
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
@@ -756,8 +752,7 @@ function sendSeenMarks(s) {
 let focusLineTimer = null;
 function showFocusLine() {
   const line = state.meetings.focusLine;
-  // In Compact the panel's Transcript can show a line whatever pane a link named.
-  if (line === null || line === undefined || (viewOnScreen() === 'default' && state.meetings.pane !== 'transcript')) return;
+  if (line === null || line === undefined || !meetingsUi.transcriptShown()) return;
   const el = document.getElementById(`meeting-line-${line}`);
   if (!el) return;
   el.scrollIntoView({ block: 'center' });
@@ -953,7 +948,7 @@ async function saveNote(el) {
   }
 }
 
-async function route(name, tab, pluginPath = null) {
+async function route(name, tab, pluginPath = null, { link = false } = {}) {
   await savePendingNote();
   flushReplySave();
   state.meetings.rowMenu = null;
@@ -966,8 +961,9 @@ async function route(name, tab, pluginPath = null) {
   const allowed = allowedRoute(name, snap());
   if (allowed !== name) tab = undefined;
   state.route = ROUTES.includes(allowed) ? allowed : 'today';
-  // A page opened is a move: an answer the Meetings page still waits for takes nobody back.
-  meetingsUi.moved();
+  // A page opened is a move: an answer the Meetings page still waits for takes nobody back. A
+  // `link` to a meeting counts its own (`open`).
+  if (!link) meetingsUi.moved();
   // Tasks opens on the board; the Archive is a step inside the page.
   if (state.route === 'tasks') state.tasks.archive = false;
   if (tab && state.route === 'settings') state.settingsTab = settingsTabFor(tab);
@@ -1021,8 +1017,8 @@ function askThreadOf(part) {
   }
 }
 
-/** The hash of the page open now: `#/route/tab`, `#/meetings/<id>/<pane>` for a meeting,
- *  `#/ask/<id>` for an Ask thread. */
+/** The hash of the page open now: `#/route/tab`, `#/meetings/<id>/<pane>` for a meeting (Compact's
+ *  is always `summary`), `#/ask/<id>` for an Ask thread. */
 function routeHash() {
   if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.pane, viewOnScreen());
   if (state.route === 'ask') return `#/ask${state.ask.threadId ? `/${encodeURIComponent(state.ask.threadId)}` : ''}`;
@@ -1060,7 +1056,7 @@ function goHash(hash) {
   if (head === 'settings') return route('settings', a);
   if (head === 'meetings') {
     const target = parseHash(`#/${[head, a, b].filter(x => x !== undefined).join('/')}`);
-    // An old link's tab is the same pane (/notes, /transcript, /files, /tasks); none is the setting's.
+    // A link's part opens Default's section of that name, or in Compact a tab of the side panel.
     if (target.meetingId) return meetingsUi.open(target.meetingId, target.pane);
   }
   return route(ROUTES.includes(head) ? head : 'today', a);
@@ -2009,6 +2005,8 @@ const dockUi = store && attachDock(document, {
   nudge: () => todayUi.handle('today-locked'),
   pin: id => todayUi.handle('today-add', { dataset: { id } }),
   onToday,
+  // Reset clears what Compact's Meetings page keeps of its side panel too, while it is on screen.
+  extra: page => (page === 'meetings' ? meetingsUi.panelLayout() : null),
 });
 
 // ---------------------------------------------------------------- menus (spec "Menus")
@@ -2582,8 +2580,8 @@ const meetingsSettingsUi = store && createMeetingsSettingsController({
   guarded: (id, run) => meetingsUi.guarded(id, run),
   glossaryChanged: () => meetingsUi.forgetGlossary(),
   plugins: () => pluginHost?.minutesPlugins?.() || [],
-  openMeeting: async (id, tab, ref) => {
-    await meetingsUi.open(id, tab);
+  openMeeting: async (id, tab, ref, options) => {
+    await meetingsUi.open(id, tab, null, options);
     if (ref) await meetingsUi.handle('meeting-goto-line', { dataset: { id, t: ref } });
   },
 });
@@ -2598,9 +2596,10 @@ function openMeetingFolder(folder) {
 }
 
 /** Opens a meeting on the Meetings page (`#/meetings/<id>/<pane>`; with no pane, Default's Notes
- *  as in the original, and in Compact the summary; `line`: a transcript line). */
-function openMeeting(id, pane, line = null) {
-  return meetingsUi.openMeeting(id, pane, line);
+ *  as in the original, and in Compact the summary; `line`: a transcript line; `options.docId`: the
+ *  document to show). */
+function openMeeting(id, pane, line = null, options = {}) {
+  return meetingsUi.openMeeting(id, pane, line, options);
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -4269,8 +4268,8 @@ async function boot() {
     if (target.route === 'meetings') {
       if (target.meetingId) state.meetings.selected = target.meetingId;
       state.meetings.pane = target.pane;
-      // A boot hash is always a link arrival; `ensureSelection`'s first render reads this to
-      // decide whether an old `/tasks` link may move focus to the action items.
+      // A boot hash is always a link's arrival: in Compact `ensureSelection` reads this to decide
+      // whether a `tasks` part may move the focus to the action items.
       state.meetings.tasksLink = target.pane === 'tasks';
     } else if (state.route === 'ask') state.ask.threadId = askThreadOf(hash[2]);
     else if (hash[2] && state.route === 'automations') showAutomationsTab(hash[2]);

@@ -296,35 +296,58 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
   }
 
   // ---------------------------------------------------------------- V7: old links (Review Focus 4)
-  {
-    const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900 });
-    await check('meetings-view V7: #/meetings/<id>/notes and /files open those panes', async () => {
-      await page.waitForSelector('.ws-mtg-doc-pick-sum');
-      assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
-      await pickTab(page, settled, 'files');
-      await page.waitForSelector('.ws-mtg-file:has-text("transcript.vtt")');
-    });
-    await context.close().catch(() => {});
+  // What a link at the app's start shows; the panel was closed on Action items, or open on it.
+  for (const [part, tab, content] of [['notes', null], ['people', null], ['transcript', 'transcript', '.ws-mtg-line'], ['files', 'files', '.ws-mtg-file:has-text("transcript.vtt")'], ['tasks', 'items', '.ws-mtg-item-open']]) {
+    for (const saved of [{ open: false, tab: 'items' }, { open: true, tab: tab === 'files' ? 'items' : 'files' }]) {
+      const { page, context, errors } = await open({ meetings: true, hash: `#/meetings/mtg-philips/${part}`, theme: 'dark', width: 1440, height: 900, localPrefs: { 'codemie.meetings.panel.v1': JSON.stringify(saved) } });
+      await check(`meetings-view V7: #/meetings/<id>/${part} with the panel saved ${saved.open ? 'open' : 'closed'} shows the summary and ${tab ? `opens ${tab}, once` : 'leaves the panel'}`, async () => {
+        const SIDE = '.ws-mtg-side';
+        const is = () => page.evaluate(() => [document.querySelector('.ws-mtg-side-tabs [aria-selected="true"]')?.dataset.tab ?? null, location.hash, localStorage.getItem('codemie.meetings.panel.v1')]);
+        const want = tab ?? (saved.open ? saved.tab : null);
+        await page.waitForSelector('.ws-mtg-summary .ws-md');
+        await settled(page);
+        const now = await is();
+        assert(JSON.stringify(now) === JSON.stringify([want, '#/meetings/mtg-philips/summary', JSON.stringify(saved)]), JSON.stringify(now));
+        assert(await page.locator('.ws-mtg-summary .ws-md').isVisible(), 'the summary shows');
+        if (content) await page.locator(`${SIDE} ${content}`).first().waitFor({ state: 'visible' });
+        const focused = () => page.evaluate(() => (document.activeElement === document.querySelector('.ws-mtg-items .ws-mtg-item-open') ? 'the first row' : document.activeElement?.closest('.ws-mtg-side') ? 'in the panel' : 'elsewhere'));
+        assert(await focused() === (part === 'tasks' ? 'the first row' : 'elsewhere'), `the focus: ${await focused()}`);
+        if (!tab) return;
+        // Used once: after × no draw opens it or moves the focus again.
+        await page.click('[data-action="meeting-panel-close"]');
+        await page.waitForSelector(SIDE, { state: 'detached' });
+        for (let i = 0; i < 2; i++) {
+          await page.evaluate(() => window.__workspace.render());
+          await settled(page);
+          assert(await page.locator(SIDE).count() === 0 && await page.evaluate(() => document.activeElement?.matches('.ws-mtg-panel-open')), 'it stays closed, and the focus on "Side panel"');
+        }
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
   }
   {
-    const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/tasks', theme: 'dark', width: 1440, height: 900 });
-    await check('meetings-view V7: #/meetings/<id>/tasks with the column on shows the summary, focused on the column', async () => {
-      await page.waitForSelector('.ws-mtg-items');
+    const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-roadmap/tasks', theme: 'dark', width: 1440, height: 900 });
+    await check('meetings-view V7: #/meetings/<id>/tasks without tasks focuses "+ Add"', async () => {
+      await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-strip');
       await settled(page);
-      // Task 7 brief, V7: with the action items column on, the old `/tasks` link is expected to
-      // land on the summary pane (the column already shows the action items beside it), not the
-      // dedicated Action items pane `/tasks` used to mean before the column existed.
-      assert(await page.locator('.ws-mtg-detail[data-panel="summary"]').count() === 1, `expected the summary pane; got ${await hash(page)}`);
-      const focusedInColumn = await page.evaluate(() => !!document.activeElement?.closest('.ws-mtg-items'));
-      assert(focusedInColumn, 'focus lands in the action items column');
+      assert(await page.locator('.ws-mtg-side .ws-mtg-items').count() === 1, 'the action items');
+      assert(await page.locator('.ws-mtg-items .ws-mtg-item-open, .ws-mtg-items .ws-mtg-item-title').count() === 0, 'no rows');
+      assert(await page.evaluate(() => document.activeElement?.matches('.ws-mtg-items [data-action="meeting-item-add-open"]')), 'focus is on "+ Add"');
     });
     await context.close().catch(() => {});
   }
   {
-    const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/people', theme: 'dark', width: 1440, height: 900, settings: { meetings: { openOn: 'notes' } } });
-    await check('meetings-view V7: an unknown pane (the old /people link) follows "Open a meeting on"', async () => {
-      await page.waitForSelector('.ws-mtg-doc-pick-sum, .ws-mtg-summary');
-      assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
+    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/gone/transcript', theme: 'dark', width: 1440, height: 900, localPrefs: { 'codemie.meetings.panel.v1': '{"open":false}' } });
+    await check('meetings-view V7: a link to a meeting that’s gone shows the first one, with its panel as it was, and opens nothing later', async () => {
+      await page.waitForSelector('.ws-mtg-meeting-section[data-meeting]');
+      await settled(page);
+      const id = await page.locator('.ws-mtg-meeting-section').getAttribute('data-meeting');
+      assert(id === await page.locator('.ws-mtg-row').first().getAttribute('data-id') && await hash(page) === `#/meetings/${id}/summary`, `${id}, ${await hash(page)}`);
+      assert(await page.locator('.ws-mtg-side:visible').count() === 0, 'its panel stays closed');
+      await select(page, settled, 'mtg-philips');
+      assert(await page.locator('.ws-mtg-side').count() === 0 && await page.evaluate(() => localStorage.getItem('codemie.meetings.panel.v1')) === '{"open":false}', 'and so does the next one’s');
+      assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
   }
@@ -1812,6 +1835,458 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await select(page, settled, 'mtg-roadmap');
       await select(page, settled, PHILIPS);
       await is(['', owners[0], false], 'left once it was shown');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ------------------------------------------------- links, document links, changing view and Reset
+  const ROW_FOCUS = id => `[data-action="meeting-select"][data-id="${id}"]`;
+  const FIRST_ITEM = `${SIDE} .ws-mtg-item:first-child .ws-mtg-item-open`;
+  const follow = async (page, id, part = null, line = null, options = {}) => {
+    await page.evaluate(([...args]) => window.__workspace.meetingsUi.open(...args), [id, part, line, options]);
+    await settled(page);
+  };
+  /** What shows: the panel's tab (wide) or the narrow one, the document, and the hash. */
+  const shows = page => page.evaluate(() => {
+    const seen = sel => [...document.querySelectorAll(sel)].find(x => x.checkVisibility())?.dataset ?? null;
+    const wide = !seen('.ws-mtg-narrow-tabs [aria-selected="true"]');
+    return [wide ? seen('.ws-mtg-side-tabs [aria-selected="true"]')?.tab ?? null : seen('.ws-mtg-narrow-tabs [aria-selected="true"]').tab, seen('.ws-mtg-summary[data-doc]')?.doc ?? null, location.hash];
+  });
+  const showsAre = async (page, want, what) => {
+    const now = await shows(page);
+    assert(JSON.stringify(now) === JSON.stringify(want), `${what}: ${JSON.stringify(now)}, not ${JSON.stringify(want)}`);
+  };
+  const HASH = `#/meetings/${PHILIPS}/summary`;
+  /** Default's Notes shows document `doc`. */
+  const notesAre = async (page, doc) => {
+    await page.waitForSelector('.ws-mtg-docpage[data-doc]');
+    const now = await page.locator('.ws-mtg-docpage').getAttribute('data-doc');
+    assert(now === doc, `Notes shows ${now}, not ${doc}`);
+  };
+  const CONTENT = { items: `${SIDE} .ws-mtg-item`, transcript: `${SIDE} #meeting-line-3`, files: `${SIDE} .ws-mtg-file` };
+
+  for (const narrow of [false, true]) {
+    const size = narrow ? 'narrow' : 'wide';
+    const before = { open: false, tab: 'items' };
+    const at = { width: narrow ? 1000 : 1440, saved: before };
+    {
+      const { page, context, errors } = await panelPage(at);
+      await check(`meetings-view side panel m: ${size}, a link opens its tab for this meeting, with the right focus, and only once`, async () => {
+        if (narrow) await measured(page);
+        await page.waitForSelector('.ws-mtg-summary article');
+        for (const [part, tab, focus] of [['transcript', 'transcript'], ['files', 'files'], ['tasks', 'items', FIRST_ITEM], ['summary', null], ['notes', null], [null, null]]) {
+          for (const from of ['another page', 'the page']) {
+            const what = `/${part} from ${from}`;
+            await select(page, settled, 'mtg-critique');
+            await select(page, settled, PHILIPS);
+            if (from === 'another page') {
+              await page.evaluate(() => window.__workspace.route('today'));
+              await page.waitForFunction(() => location.hash === '#/today');
+            }
+            await follow(page, PHILIPS, part);
+            const want = [tab ?? (narrow ? 'summary' : null), narrow && tab ? null : 'meeting-notes', HASH];
+            await showsAre(page, want, what);
+            if (tab) await page.locator(CONTENT[tab]).first().waitFor({ state: 'visible' });
+            assert(await focusIs(page, focus || ROW_FOCUS(PHILIPS)), `${what}: the focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 90))}`);
+            assert(JSON.stringify(await savedPanel(page)) === JSON.stringify(before), `${what}: nothing is saved`);
+            if (!tab) continue;
+            if (narrow) await page.click(narrowTab('summary'));
+            else await page.click('[data-action="meeting-panel-close"]');
+            await settled(page);
+            const left = await page.evaluate(() => document.activeElement.getAttribute('data-action'));
+            for (let i = 0; i < 2; i++) {
+              await page.evaluate(() => window.__workspace.render());
+              await settled(page);
+              await showsAre(page, [narrow ? 'summary' : null, 'meeting-notes', HASH], `${what}, then left and drawn again`);
+              assert(await page.evaluate(() => document.activeElement.getAttribute('data-action')) === left, `${what}: the focus stays`);
+            }
+          }
+        }
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+
+    {
+      const { page, context, errors } = await panelPage(at);
+      await check(`meetings-view side panel n: ${size}, links keep an unsaved edit: a panel link opens beside it, a document link says to save or cancel first`, async () => {
+        if (narrow) await measured(page);
+        await page.waitForSelector('.ws-mtg-summary article');
+        await page.click('[data-action="meeting-edit-tab"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+        await page.evaluate(() => document.activeElement.setSelectionRange(0, 0));
+        await page.keyboard.type('Mine. ');
+        const text = await page.locator('#meeting-doc-editor').inputValue();
+        const kept = async what => {
+          const now = await page.evaluate(() => [document.getElementById('meeting-doc-editor')?.value, window.__workspace.state.meetings.editing?.draft, document.querySelectorAll('.ws-modal[open]').length]);
+          assert(text.startsWith('Mine. ') && JSON.stringify(now) === JSON.stringify([text, text, 0]), `${what}: ${JSON.stringify(now).slice(0, 80)}`);
+        };
+        for (const [part, tab] of [['files', 'files'], ['transcript', 'transcript'], ['tasks', 'items'], ['summary', null]]) {
+          await follow(page, PHILIPS, part);
+          await kept(part);
+          await showsAre(page, [tab ?? (narrow ? 'summary' : 'items'), null, HASH], part);
+          assert(await page.locator('#meeting-doc-editor').isVisible() === (!narrow || !tab), part);
+        }
+        assert(await page.locator('.ws-toast').count() === 0, 'nothing is said');
+        if (narrow) await page.click(narrowTab('files'));
+        await follow(page, PHILIPS, 'notes', null, { docId: 'short-summary' });
+        await page.waitForSelector('.ws-toast:has-text("Save or cancel your edit first.")');
+        await kept('a document link');
+        assert(await page.locator('#meeting-doc-editor').isVisible() && /Editing Meeting notes/.test(await page.locator('.ws-mtg-strip').innerText()), 'its own document is still edited');
+        // Another meeting and its document, and back by a link: the edit is there.
+        await follow(page, 'mtg-roadmap', 'files');
+        assert(await page.locator('#meeting-doc-editor').count() === 0, 'not in another meeting');
+        await follow(page, PHILIPS);
+        await kept('back');
+        await page.focus('#meeting-doc-editor');
+        await page.keyboard.type('More. ');
+        assert((await page.locator('#meeting-doc-editor').inputValue()).includes('More. '), 'it can be typed in');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+
+    {
+      const { page, context, errors } = await panelPage({ ...at, saved: { tab: 'items' } });
+      await check(`meetings-view side panel n: ${size}, a link keeps the task typed in "+ Add", a view change and Reset too`, async () => {
+        if (narrow) {
+          await measured(page);
+          await page.click(narrowTab('items'));
+        }
+        await page.locator(`${SIDE} .ws-mtg-item`).first().waitFor({ state: 'visible' });
+        await openAdd(page);
+        const owner = await page.locator(`${OWNER} option`).nth(1).getAttribute('value');
+        await page.selectOption(OWNER, owner);
+        await page.fill(FIELD, 'Call Sam');
+        const back = async what => {
+          if (!await page.locator(FIELD).isVisible().catch(() => false)) await page.click(narrow ? narrowTab('items') : panelTab('items'));
+          await page.locator(FIELD).waitFor({ state: 'visible' });
+          const now = JSON.parse(await addNow(page)).slice(0, 3);
+          assert(JSON.stringify(now) === JSON.stringify(['Call Sam', owner, false]), `${what}: ${JSON.stringify(now)}`);
+        };
+        for (const [part, docId] of [['files'], ['transcript'], ['summary'], [null], ['notes', 'short-summary'], ['tasks']]) {
+          await page.focus(FIELD);
+          await follow(page, PHILIPS, part, null, docId ? { docId } : {});
+          if (part === 'tasks') assert(await focusIs(page, FIRST_ITEM), 'the first row, not the open form');
+          await back(`/${part} ${docId || ''}`);
+        }
+        await toView(page, 'default');
+        await toView(page, 'compact');
+        await back('a view change');
+        await page.click('.ws-dock-menu > summary >> nth=1');
+        await page.click('[data-action="dock-reset"]:visible');
+        await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+        await back('Reset');
+        await page.click('.ws-toast:has-text("Meetings is back") button:has-text("Undo")');
+        await settled(page);
+        await back('Undo');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+
+    for (const start of narrow ? [false] : [false, true]) {
+      for (const [part, tab] of [['tasks', 'items'], ['transcript', 'transcript'], ['files', 'files']]) {
+        const other = tab === 'files' ? 'items' : 'files';
+        const { page, context, errors, answers } = await minutesPage({ ...at, saved: { tab: other }, ...(start ? { hash: `#/meetings/${CRITIQUE}/${part}` } : {}) });
+        await check(`meetings-view side panel o: ${size}, a plugin’s late minutes don’t replace the tab a /${part} link opened${start ? ' at the app’s start' : ''}`, async () => {
+          if (narrow) await measured(page);
+          if (start) assert(await page.evaluate(() => window.__workspace.state.meetings.selected) === CRITIQUE, 'started on it');
+          else {
+            await answers.hold();
+            await follow(page, CRITIQUE, part);
+            await answers.held();
+            assert((await shows(page))[0] === tab && await page.evaluate(() => window.__answered) === 0, 'opened, and not answered yet');
+            await answers.send();
+            await page.waitForFunction(() => window.__answered > 0);
+          }
+          await page.waitForFunction(() => document.querySelector('.ws-mtg-main').textContent.includes('Said by the plugin'));
+          await page.evaluate(() => window.__workspace.render());
+          await settled(page);
+          assert((await shows(page))[0] === tab && JSON.stringify(await savedPanel(page)) === JSON.stringify({ tab: other }), `${await shows(page)}`);
+          // Another meeting and back, without a part: it chooses as usual.
+          await select(page, settled, PHILIPS);
+          await answers.hold();
+          await follow(page, CRITIQUE);
+          await answers.held();
+          await answers.send();
+          await page.waitForFunction(t => document.querySelector('.ws-mtg-side-tabs [aria-selected="true"]')?.dataset.tab === t || document.querySelector('.ws-mtg-narrow-tabs [data-tab="summary"]').checkVisibility(), other);
+          assert((await shows(page))[0] === (narrow ? 'summary' : other), `${await shows(page)}`);
+          assert(errors.length === 0, errors.join(' | '));
+        });
+        await context.close().catch(() => {});
+      }
+    }
+
+    {
+      const { page, context, errors } = await panelPage(at);
+      await check(`meetings-view side panel p: ${size}, changing view both ways`, async () => {
+        if (narrow) await measured(page);
+        await page.waitForSelector('.ws-mtg-summary article');
+        await page.click('[data-action="meeting-summary-tab"][data-key="doc:short-summary"]');
+        await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] article');
+        const section = () => page.evaluate(() => [document.querySelector('.ws-dock-tab[aria-selected="true"]:not([data-tab="mtg-list"])')?.dataset.tab, location.hash.split('/').pop()].join());
+        // Compact → Default.
+        for (const [tab, opens] of [['items', narrow ? 'tasks' : 'notes'], ['transcript', narrow ? 'transcript' : 'notes'], ['files', narrow ? 'files' : 'notes'], ['summary', 'notes']]) {
+          if (narrow) await page.click(narrowTab(tab));
+          else if (tab === 'summary') await page.click('[data-action="meeting-panel-close"]');
+          else {
+            if (await page.locator(OPEN).count()) await page.click(OPEN);
+            await page.click(panelTab(tab));
+          }
+          await settled(page);
+          const saved = JSON.stringify(await savedPanel(page));
+          await toView(page, 'default');
+          assert(await section() === `mtg-${opens},${opens}`, `${tab}: ${await section()}`);
+          if (opens === 'notes') await notesAre(page, 'short-summary');
+          assert(JSON.stringify(await savedPanel(page)) === saved, `${tab}: the panel’s saved state stays`);
+          await toView(page, 'compact');
+          assert(JSON.stringify(await savedPanel(page)) === saved, `${tab}, and back`);
+          // Its section opened that tab here, or Notes the summary, on the same document.
+          if (narrow) await showsAre(page, [tab, tab === 'summary' ? 'short-summary' : null, HASH], `${tab}, and back`);
+        }
+        // Default → Compact.
+        for (const [from, tab] of [['transcript', 'transcript'], ['tasks', 'items'], ['files', 'files'], ['notes', null]]) {
+          await toView(page, 'default');
+          if (!(await section()).startsWith('mtg-notes')) await page.click('[data-action="dock-tab"][data-tab="mtg-notes"]');
+          await page.click(`[data-action="dock-tab"][data-tab="mtg-${from}"]`);
+          await settled(page);
+          await select(page, settled, 'mtg-critique');
+          await select(page, settled, PHILIPS);
+          await toView(page, 'compact');
+          const [shown, doc] = await shows(page);
+          if (tab) {
+            assert(shown === tab, `${from}: ${shown}`);
+            await page.locator(CONTENT[tab]).first().waitFor({ state: 'visible' });
+          } else assert(!narrow || shown === 'summary', `${from}: ${shown}`);
+          assert(doc === (narrow && tab ? null : 'short-summary'), `${from}: ${doc}`);
+          assert(await page.evaluate(() => !document.activeElement?.closest('.ws-mtg-side, .ws-mtg-main')), `${from}: no focus`);
+        }
+        // An edit: Notes on its document, and back in place, with the text.
+        await page.click('[data-action="meeting-edit-tab"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+        await page.keyboard.type('Mine. ');
+        if (narrow) await page.click(narrowTab('files'));
+        await toView(page, 'default');
+        assert(await section() === 'mtg-notes,notes' && (await page.locator('.ws-mtg-docpage[data-doc="short-summary"] #meeting-doc-editor').inputValue()).includes('Mine. '), await section());
+        await page.click('[data-action="dock-tab"][data-tab="mtg-files"]');
+        await settled(page);
+        await toView(page, 'compact');
+        assert((await page.locator('#meeting-doc-editor').inputValue()).includes('Mine. ') && await page.locator('#meeting-doc-editor').isVisible(), 'in place');
+        assert((await shows(page))[0] === (narrow ? 'summary' : 'files'), `${await shows(page)}`);
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  {
+    const { page, context, errors } = await tools();
+    await check('meetings-view side panel p: after another document on the left and Done, Default opens the document the summary shows', async () => {
+      await toCompare(page);
+      await page.selectOption(`select[data-action="doc-compare-pick"][data-side="left"]`, 'extra');
+      await page.waitForFunction(() => document.querySelectorAll('.ws-mtg-compare article').length === 2);
+      await page.click('.ws-mtg-strip [data-action="meeting-compare"]');
+      await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] article');
+      await toView(page, 'default');
+      await notesAre(page, 'short-summary');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const V1 = 'codemie.layout.meetings.v1';
+    const MENU = '.ws-dock[data-page="meetings"] .ws-pane:last-child .ws-dock-menu';
+    const { page, context, errors } = await panelPage({ saved: { w: 400, tab: 'files' } });
+    await check('meetings-view side panel q: Reset is offered when only the panel has changed, resets it, and Undo brings it back; from Settings › Layout too; Default has nothing of it', async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-file`);
+      const reset = `${MENU} [data-action="dock-reset"]`;
+      const offered = async () => {
+        await page.click(`${MENU} > summary`);
+        const is = !await page.locator(reset).isDisabled();
+        await page.keyboard.press('Escape');
+        await page.evaluate(sel => document.querySelector(sel).removeAttribute('open'), MENU);
+        return is;
+      };
+      const layouts = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage).filter(([k]) => k.startsWith('codemie.layout.meetings')).sort()));
+      const undo = async () => {
+        await page.click('.ws-toast:has-text("Meetings is back") button:has-text("Undo")');
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(x => x.remove()));
+        await settled(page);
+      };
+      const was = await layouts();
+      assert(near((await parts(page)).side.width, 400), JSON.stringify((await parts(page)).side));
+      assert(await offered(), 'offered');
+      await page.click(`${MENU} > summary`);
+      await page.click(reset);
+      await settled(page);
+      assert(await page.locator('.ws-toast:has-text("Meetings is back to its original layout")').count() === 1, 'Reset says it did something');
+      assert(await tabNow(page) === 'items' && near((await parts(page)).side.width, 360), `${await tabNow(page)}, ${JSON.stringify((await parts(page)).side)}`);
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === null && await layouts() === was && !await offered(), 'nothing saved is left, the layout isn’t written, and Reset isn’t offered');
+      await undo();
+      assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ w: 400, tab: 'files' }) && await tabNow(page) === 'files' && near((await parts(page)).side.width, 400), `Undo: ${JSON.stringify(await savedPanel(page))}, ${await tabNow(page)}`);
+      assert(await layouts() === was && await offered(), 'and nothing else');
+      // Settings › Layout.
+      await page.evaluate(() => window.__workspace.route('settings', 'layout'));
+      const inSettings = '.ws-settings-layout [data-action="dock-reset"][data-page="meetings"]';
+      await page.click(inSettings);
+      await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === null, 'cleared from Settings');
+      await page.evaluate(() => window.__workspace.route('meetings'));
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await undo();
+      assert(await tabNow(page) === 'files' && near((await parts(page)).side.width, 400), 'Undo on the page');
+      // An Undo clicked once Default shows restores nothing and writes neither layout.
+      await page.click(`${MENU} > summary`);
+      await page.click(reset);
+      await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+      await toView(page, 'default');
+      const layout = await layouts();
+      await undo();
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === null && await layouts() === layout, 'a late Undo');
+      // Default: what is saved of the panel neither offers Reset nor is changed by it.
+      await page.evaluate(k => localStorage.setItem(k, '{"w":444}'), KEY);
+      await toView(page, 'compact');
+      await page.click(panelTab('files'));
+      await toView(page, 'default');
+      await page.click('[data-action="dock-tab"][data-tab="mtg-notes"]');
+      await settled(page);
+      const saved = await page.evaluate(k => localStorage.getItem(k), KEY);
+      assert(JSON.parse(saved).tab === 'files' && !await offered(), 'not offered in Default');
+      await page.click('[data-action="dock-tab"][data-tab="mtg-files"]');
+      await settled(page);
+      assert(await offered(), 'offered for its own layout');
+      await page.click(`${MENU} > summary`);
+      await page.click(reset);
+      await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === saved && JSON.parse(await page.evaluate(k => localStorage.getItem(k), V1)).panes[1].active === 'mtg-notes', 'Reset there changes its layout alone');
+      await undo();
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === saved && JSON.parse(await page.evaluate(k => localStorage.getItem(k), V1)).panes[1].active === 'mtg-files', 'and so does its Undo');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const view of ['compact', 'default']) {
+    const { page, context, errors } = await open({ meetings: true, hash: '#/settings/meetings-templates', theme: 'dark', width: 1440, height: 900, settings: { view }, localPrefs: { [KEY]: '{"open":false}' } });
+    await check(`meetings-view side panel r: Settings’ "Open the meeting" opens the document it previews, in ${view === 'compact' ? 'Compact' : 'Default'}`, async () => {
+      await page.click('[data-action="meetings-settings-tpl-edit"][data-id="short-summary"]:visible');
+      const button = '[data-action="meetings-settings-open-doc"]';
+      await page.waitForSelector(button);
+      assert(await page.locator(button).getAttribute('data-doc') === 'short-summary', 'not the main document');
+      await page.click(button);
+      if (view === 'compact') {
+        await page.waitForSelector('.ws-mtg-summary[data-doc] article');
+        await showsAre(page, [null, 'short-summary', HASH], 'its summary tab');
+      } else {
+        await notesAre(page, 'short-summary');
+        assert(await hash(page) === `#/meetings/${PHILIPS}/notes`, await hash(page));
+      }
+      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === '{"open":false}', 'nothing is saved');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { open: false, tab: 'items' } });
+    await check('meetings-view side panel s: a task quote from the Tasks page shows its line with the focus, read already or still being read', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      for (const reads of ['read already', 'still being read', 'the person moved meanwhile']) {
+        await page.evaluate(() => window.__workspace.route('tasks'));
+        await page.waitForFunction(() => location.hash.startsWith('#/tasks'));
+        const slow = reads !== 'read already';
+        if (slow) {
+          await page.evaluate(([id, x]) => window.__meetingChanged(id, m => { m.data.marker = x; }), [PHILIPS, reads]);
+          await page.waitForFunction(([id, x]) => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === x), [PHILIPS, reads]);
+          await settled(page);
+          await hold(page, 'meeting_read');
+        }
+        // Its drawer is still open the next time.
+        if (!await page.locator('.ws-task-drawer').count()) await page.click('[data-task="task-endpoint"] .ws-task-title');
+        await page.click('.ws-task-drawer a[data-action="task-quote"]');
+        await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-strip');
+        await worked(page);
+        assert((await shows(page))[0] === 'transcript', `${reads}: ${await shows(page)}`);
+        if (slow) {
+          await holding(page);
+          assert(await page.locator('#meeting-line-3').count() === 0, 'not read yet');
+          if (reads.startsWith('the person')) {
+            await page.click(panelTab('files'));
+            await page.waitForSelector(`${panelTab('files')}[aria-selected="true"]`);
+          }
+          await letGo(page);
+        }
+        await settled(page);
+        if (reads.startsWith('the person')) {
+          const now = await page.evaluate(() => [window.__workspace.state.meetings.focusLine, document.activeElement?.outerHTML.slice(0, 120)]);
+          assert(await tabNow(page) === 'files' && await focusIs(page, panelTab('files')) && now[0] === null, `they stay on Files, with the focus: ${await tabNow(page)}, ${now}`);
+          await page.click(panelTab('transcript'));
+          await page.waitForSelector('#meeting-line-3');
+          assert(await page.locator('.ws-mtg-focus').count() === 0, 'and the line isn’t shown later');
+        } else {
+          await page.waitForSelector('#meeting-line-3');
+          await settled(page);
+          assert(await focusIs(page, '#meeting-line-3'), `${reads}: the focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 90))}`);
+          assert(await page.locator('#meeting-line-3.ws-mtg-focus').count() === 1 && await page.evaluate(() => {
+            const [a, b] = ['#meeting-line-3', '.ws-mtg-side [role=tabpanel]'].map(sel => document.querySelector(sel).getBoundingClientRect());
+            return a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+          }), `${reads}: highlighted and in view`);
+        }
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(x => x.remove()));
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ id: 'mtg-northwind', saved: { open: false, tab: 'items' } });
+    await check('meetings-view side panel s: a finished import shows its transcript', async () => {
+      await page.click('.ws-mtg-explain [data-action="meeting-import"]');
+      await page.setInputFiles('.ws-modal[open] input[type=file]', { name: 'call.vtt', mimeType: 'text/vtt', buffer: Buffer.from('WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<v Hannah Berg>Hello from the import.</v>\n') });
+      await page.click('.ws-modal[open] button:has-text("Import")');
+      await page.waitForSelector('.ws-toast:has-text("Imported call.vtt")');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await settled(page);
+      assert((await shows(page))[0] === 'transcript', `${await shows(page)}`);
+      await page.waitForSelector(`${SIDE} :text("Hello from the import.")`);
+      assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ open: false, tab: 'items' }), 'nothing is saved');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const [part, late] of [['files', 'lands'], ['summary', 'is dropped']]) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view side panel t: an Edit still loading ${late} after a /${part} link in its meeting`, async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await hold(page, 'meeting_read');
+      await page.evaluate(id => { window.__meetingChanged(id, m => { m.data.marker = 'again'; }); }, PHILIPS);
+      await holding(page);
+      await page.waitForFunction(id => Object.values(window.__workspace.meetingsUi.data(id).docs || {}).some(x => x.text), PHILIPS);
+      await page.evaluate(() => window.__workspace.render());
+      // The transcript's read is held; let it go, then hold the document's for Edit.
+      await letGo(page);
+      await settled(page);
+      await page.evaluate(id => {
+        const { store, meetingsUi } = window.__workspace;
+        const query = store.query;
+        let answer;
+        store.query = (op, data) => (op === 'meeting_read' && data.docId === 'short-summary' ? new Promise(done => { answer = () => done(query(op, data)); }) : query(op, data));
+        window.__answerEdit = () => answer();
+        meetingsUi.handle('meeting-edit-tab', { dataset: { id, doc: 'short-summary' }, closest: () => null });
+      }, PHILIPS);
+      await page.waitForFunction(() => typeof window.__answerEdit === 'function');
+      await follow(page, PHILIPS, part);
+      await page.evaluate(() => window.__answerEdit());
+      await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).docs?.['short-summary']?.text, PHILIPS);
+      await worked(page);
+      await settled(page);
+      assert(await page.locator('#meeting-doc-editor').count() === (late === 'lands' ? 1 : 0), `${await page.locator('#meeting-doc-editor').count()} editors`);
+      if (late === 'lands') assert(await tabNow(page) === 'files' && await focusIs(page, '#meeting-doc-editor'), 'beside Files, with the focus');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

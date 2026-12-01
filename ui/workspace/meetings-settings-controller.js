@@ -41,9 +41,9 @@ const skillName = name => {
  * dialogs and `toast(message, tone, {label, run})`; `focus(selectors)` after a render;
  * `insertText(selector, text)` types at a field's caret and returns its value; `pickRoot()` the
  * native folder picker; `transcriptsOn()` the Meetings page's Turn on; `makeNotes(id, options)`
- * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab)`; `glossaryChanged()`
- * tells the Meetings page to read the glossary again; `plugins()` the summary plugins installed
- * and on (`[{id, name}]`, for the pins the "Pin a summary" menu offers); `later`/`cancel`
+ * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab, time, {docId})`;
+ * `glossaryChanged()` tells the Meetings page to read the glossary again; `plugins()` the summary
+ * plugins installed and on (`[{id, name}]`, for the pins the "Pin a summary" menu offers); `later`/`cancel`
  * timers; `now()`; `panelFresh()` clears the side panel's saved open state and tab after a new
  * Side panel choice is saved.
  */
@@ -781,7 +781,7 @@ export function createMeetingsSettingsController({
       case 'meetings-settings-copy':
         await writeText(el.dataset.text || '');
         return toast('Path copied', 'success');
-      case 'meetings-settings-open-doc': return openMeeting(id, 'notes');
+      case 'meetings-settings-open-doc': return openMeeting(id, 'notes', null, { docId: el.dataset.doc });
       case 'meetings-settings-open-line': return openMeeting(id, 'transcript', el.dataset.t || null);
       // Rules
       case 'meetings-settings-rule-add': return addRule();

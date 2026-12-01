@@ -587,7 +587,7 @@ export function meetings(s, ctx = {}) {
   p.listHidden = !!paneOf(layout, 'mtg-list')?.collapsed;
   p.banners = ctx.banners || '';
   const mc = selected ? meetingContext(p, selected) : null;
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked });
+  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked, changed: Object.keys(p.panelSaved).length > 0 });
 }
 
 // ---------------------------------------------------------------- calendar's event card

@@ -49,7 +49,7 @@ function harness({ s = snapshot(), answers = {}, view = {}, tab = 'meetings-temp
     pickRoot: async () => answer('meetings_root_pick'),
     transcriptsOn: transcriptsOn || (async () => { calls.routes.push(['transcripts-on']); }),
     makeNotes: async (id, options) => { calls.made.push([id, options]); return answer('meeting_notes', { id, ...options }) ?? { queued: true }; },
-    openMeeting: async (id, t) => { calls.opened.push([id, t]); },
+    openMeeting: async (...args) => { calls.opened.push(args); },
     guarded: async (id, run) => { try { await run(); return true; } catch (err) { calls.toasts.push({ message: err.message, tone: 'error', code: err.code }); return false; } },
     glossaryChanged: () => { calls.glossaryChanged = (calls.glossaryChanged || 0) + 1; },
     later: fn => { calls.timers.push(fn); return calls.timers.length; },
@@ -649,6 +649,22 @@ test('Try on a meeting makes notes with the template and offers the meeting', as
   assert.match(toast.message, /Making “Short summary” for “Roadmap review”/);
   await toast.action.run();
   assert.deepEqual(calls.opened.at(-1), ['mtg-roadmap', 'notes']);
+});
+
+test('"Open the meeting" names the document the preview shows, also when it isn’t the main one', async () => {
+  const s = snapshot();
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  for (const docId of ['meeting-notes', 'short-summary']) {
+    const { ctl, calls, panel } = harness({ s, answers: { meeting_read: { text: '# Philips sync' } } });
+    await ctl.handle('meetings-settings-tpl-edit', control({ id: data.docs.find(d => d.id === docId).template }));
+    const [, id, doc] = panel().match(/data-action="meetings-settings-open-doc"[^>]*data-id="([^"]*)"[^>]*data-doc="([^"]*)"/) || [];
+    assert.deepEqual([id, doc], ['mtg-philips', docId]);
+    await ctl.handle('meetings-settings-open-doc', control({ id, doc }));
+    assert.deepEqual(calls.opened, [['mtg-philips', 'notes', null, { docId }]]);
+    // A time in the preview is a line in the transcript, as before.
+    await ctl.handle('meetings-settings-open-line', control({ id, t: '00:00:05' }));
+    assert.deepEqual(calls.opened.at(-1), ['mtg-philips', 'transcript', '00:00:05']);
+  }
 });
 
 test('the latest document made with a template is read for the editor', async () => {

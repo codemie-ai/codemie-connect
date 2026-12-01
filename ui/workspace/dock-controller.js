@@ -17,10 +17,12 @@ const pageTitle = (page, def) => def.title || `${page.charAt(0).toUpperCase()}${
  * `announce(text)` the live region; `dragging(on)` holds re-renders from a drag's start until its
  * drop is drawn; `locked()` says the layouts are locked and `nudge()` says so (with Unlock);
  * `pin(widget)` puts a widget on Today and `onToday(widget)` tells whether Today shows it.
+ * `extra(page)` is what Reset resets beside the layout, or null when the page has none now:
+ * `get()` reads it, `reset()` clears it and `restore(saved)` puts back what `get()` gave.
  */
 export function attachDock(doc, {
   defs, layouts, render, toast = () => {}, announce = () => {}, dragging = () => {}, locked = () => false,
-  nudge = () => toast('Layouts are locked', 'info'), pin = async () => {}, onToday = () => false,
+  nudge = () => toast('Layouts are locked', 'info'), pin = async () => {}, onToday = () => false, extra = () => null,
 }) {
   const fail = err => toast(err?.message || String(err), 'error');
   const dockOf = page => doc.querySelector?.(`.ws-dock[data-page="${cssEscape(page)}"]`) || null;
@@ -40,12 +42,17 @@ export function attachDock(doc, {
   const widthsSaid = (def, layout, i) => [layout.panes[i], layout.panes[i + 1]].map(p => `${titleOf(def, p)} ${p.collapsed ? 'collapsed' : `${Math.round(p.w)} pixels`}`).join(', ');
 
   /** Keeps `next` for `page` (made from `before`) and draws it; `message` shows in a toast whose
-   *  Undo brings `before` back. False when nothing changed. */
-  async function commit(page, before, next, message = '') {
-    if (same(before, next)) return false;
-    layouts.set(page, next);
+   *  Undo brings `before` back. `step` (Reset and its Undo) is done to the page's `extra`, when it
+   *  has one at that time, and Undo restores that too. False when nothing changed. */
+  async function commit(page, before, next, message = '', step = null) {
+    const more = step && extra(page);
+    const saved = more && more.get();
+    if (more) step(more);
+    const moved = !same(before, next);
+    if (!moved && !(more && !same(saved, more.get()))) return false;
+    if (moved) layouts.set(page, next);
     await render();
-    if (message) toast(message, 'info', { label: 'Undo', run: () => commit(page, layouts.get(page), before) });
+    if (message) toast(message, 'info', { label: 'Undo', run: () => commit(page, layouts.get(page), before, '', more && (x => x.restore(saved))) });
     return true;
   }
 
@@ -120,7 +127,7 @@ export function attachDock(doc, {
         return pin(data.widget);
       case 'dock-reset':
         closeMenu(el);
-        return commit(page, cur, normalizeDock(def, null), `${pageTitle(page, def)} is back to its original layout`);
+        return commit(page, cur, normalizeDock(def, null), `${pageTitle(page, def)} is back to its original layout`, x => x.reset());
       default:
         throw new Error('This action is not available. Refresh the view and try again.');
     }

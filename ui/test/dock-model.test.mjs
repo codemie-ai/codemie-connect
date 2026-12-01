@@ -1,11 +1,12 @@
 // Page sections (spec "Page sections"): the pure dock model (normalize, resize, move tabs,
-// collapse, maximize, storage) and its view.
+// collapse, maximize, storage), its view, and Reset with what a page keeps beside its layout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activateTab, dockStore, loadDock, moveTab, normalizeDock, paneOf, resizePair, saveDock, setCollapsed, swapPanes, toggleMax, visibleTabs } from '../workspace/dock-model.js';
 import { MEETINGS_DOCK } from '../workspace/view-meetings.js';
 import { MEETING_SECTIONS_DOCK, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
 import { renderDock } from '../workspace/dock-view.js';
+import { attachDock } from '../workspace/dock-controller.js';
 
 // Shaped like Meetings: a list, then a section of two tabs.
 const DEF = {
@@ -240,6 +241,104 @@ test('renderDock shows a count on a tab when the page gives one', () => {
   assert.doesNotMatch(tabOf(html, 'c'), /ws-tab-count/, 'no count for none');
   // Without the option, as Inbox and Calendar draw: no counts.
   assert.doesNotMatch(renderDock('meetings', DEF, normalizeDock(DEF, null), id => id), /ws-tab-count/);
+});
+
+test('renderDock offers Reset when the layout differs or the page says something else has changed', () => {
+  const layout = normalizeDock(DEF, null);
+  const moved = activateTab(layout, 'c');
+  const off = html => [...html.matchAll(/<button[^>]*data-action="dock-reset"[^>]*>/g)].map(m => / disabled/.test(m[0]));
+  for (const page of ['meetings', 'inbox']) {
+    assert.deepEqual(off(renderDock(page, DEF, layout, id => id)), [true, true]);
+    assert.deepEqual(off(renderDock(page, DEF, layout, id => id, { changed: false })), [true, true]);
+    assert.deepEqual(off(renderDock(page, DEF, layout, id => id, { changed: true })), [false, false]);
+    for (const changed of [undefined, false, true]) assert.deepEqual(off(renderDock(page, DEF, moved, id => id, { changed })), [false, false]);
+  }
+});
+
+/** The page sections' controller over `pages` ({page: layout}, as designed for one that isn't
+ *  there) and what `extra` keeps beside Meetings' (`kept`, null when it has none now). */
+function docking(pages = {}, start = null) {
+  const h = { pages, sets: [], draws: 0, toasts: [], steps: [], kept: start, asked: [] };
+  h.dock = attachDock({ addEventListener() {} }, {
+    defs: { meetings: DEF, inbox: DEF },
+    layouts: { get: page => pages[page] || normalizeDock(DEF, null), set: (page, layout) => { h.sets.push(page); pages[page] = layout; } },
+    render: async () => { h.draws++; },
+    toast: (message, tone, action) => h.toasts.push({ message, action }),
+    extra: page => {
+      h.asked.push(page);
+      return page !== 'meetings' || !h.kept ? null : {
+        get: () => ({ ...h.kept }),
+        reset: () => { h.steps.push('reset'); h.kept = {}; },
+        restore: saved => { h.steps.push('restore'); h.kept = saved; },
+      };
+    },
+  });
+  h.reset = page => h.dock.handle('dock-reset', { dataset: { page } });
+  return h;
+}
+
+test('Reset and its Undo change what the page keeps beside its layout too, also when only that has changed', async () => {
+  const designed = normalizeDock(DEF, null);
+  const moved = activateTab(designed, 'c');
+  for (const layout of [designed, moved]) {
+    for (const kept of [{}, { w: 500, tab: 'files' }]) {
+      const what = JSON.stringify({ moved: layout === moved, kept });
+      const h = docking({ meetings: layout }, kept);
+      const changes = layout === moved || kept.w !== undefined;
+      assert.equal(await h.reset('meetings'), changes, what);
+      assert.deepEqual([h.pages.meetings, h.kept, h.draws], [designed, {}, changes ? 1 : 0], what);
+      assert.equal(h.sets.length, layout === moved ? 1 : 0, `${what}: a layout that stays isn’t written`);
+      assert.deepEqual(h.toasts.map(x => [x.message, x.action.label]), changes ? [['Meetings is back to its original layout', 'Undo']] : [], what);
+      if (!changes) continue;
+      await h.toasts[0].action.run();
+      assert.deepEqual([h.pages.meetings, h.kept, h.draws, h.toasts.length], [layout, kept, 2, 1], `${what}: Undo`);
+      assert.equal(h.sets.length, layout === moved ? 2 : 0, `${what}: Undo`);
+      assert.deepEqual(h.steps, ['reset', 'restore'], what);
+      await h.toasts[0].action.run();
+      assert.equal(h.draws, 2, `${what}: a second Undo changes nothing`);
+    }
+  }
+  // Changed since: Undo brings back what there was before the Reset.
+  const since = docking({ meetings: moved }, { w: 500 });
+  await since.reset('meetings');
+  since.kept = { open: false };
+  await since.toasts[0].action.run();
+  assert.deepEqual([since.pages.meetings, since.kept], [moved, { w: 500 }]);
+});
+
+test('Reset leaves other pages, other changes and a view without it as before, and a late Undo there restores nothing', async () => {
+  const designed = normalizeDock(DEF, null);
+  const moved = activateTab(designed, 'c');
+  // Another page: its layout alone.
+  const other = docking({ inbox: moved, meetings: moved }, { w: 500 });
+  assert.equal(await other.reset('inbox'), true);
+  assert.deepEqual([other.pages, other.kept, other.steps, other.draws], [{ inbox: designed, meetings: moved }, { w: 500 }, [], 1]);
+  await other.toasts[0].action.run();
+  assert.deepEqual([other.pages.inbox, other.kept, other.steps], [moved, { w: 500 }, []]);
+  assert.equal(await docking({ inbox: designed }, { w: 500 }).reset('inbox'), false);
+  // Meetings where there is none beside it (Default): its layout alone, and nothing when that is as designed.
+  const none = docking({ meetings: moved });
+  assert.equal(await none.reset('meetings'), true);
+  await none.toasts[0].action.run();
+  assert.deepEqual([none.pages.meetings, none.steps], [moved, []]);
+  assert.equal(await docking({ meetings: designed }).reset('meetings'), false);
+  // Its other changes and their Undo aren't asked about it.
+  const tab = docking({}, { w: 500 });
+  await tab.dock.handle('dock-tab', { dataset: { page: 'meetings', tab: 'c' } });
+  await tab.dock.handle('dock-beside', { dataset: { page: 'meetings', pane: 'p2' } });
+  await tab.toasts.at(-1).action.run();
+  assert.deepEqual([tab.kept, tab.steps, tab.asked], [{ w: 500 }, [], []]);
+  // Undo clicked once the view has changed, or a Reset made before it changed the other way.
+  const late = docking({ meetings: designed }, { w: 500 });
+  assert.equal(await late.reset('meetings'), true);
+  late.kept = null;
+  await late.toasts[0].action.run();
+  assert.deepEqual([late.kept, late.steps], [null, ['reset']]);
+  const early = docking({ meetings: moved });
+  await early.reset('meetings');
+  early.kept = { tab: 'files' };
+  await early.toasts[0].action.run();
+  assert.deepEqual([early.kept, early.steps], [{ tab: 'files' }, []]);
 });
 
 // ---------------------------------------------------------------- Meetings: one layout per view

@@ -7,20 +7,30 @@
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
 
-/** What a link can name of a meeting (spec "Deep links and opening"). Compact's section always
- *  shows its summary; Default's sections follow. */
+/** What a link can name of a meeting (spec "Deep links and opening"): in Default a section, in
+ *  Compact a tab of the side panel (`linkPanel`) or the summary. */
 export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 
 /** Default's meeting sections, each its own page section (`mtg-notes` …). */
 export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
 
-/** What `pane` (of a link, or the one the other view showed) is in `view`: in Default the section
- *  of that name, Notes for Compact's summary; in Compact any of `PANES`. Null for anything else,
- *  which each view then opens its own way. */
+/** What `pane` (of a link, or what the other view showed) is in `view`: in Default the section of
+ *  that name, Notes for Compact's summary, and null for anything else; in Compact always the
+ *  summary, as its side panel isn't part of the link. */
 export function paneForView(pane, view) {
-  if (view === 'compact') return PANES.includes(pane) ? pane : null;
+  if (view === 'compact') return 'summary';
   return pane === 'summary' ? 'notes' : MEETING_SECTIONS.includes(pane) ? pane : null;
 }
+
+/** The tab of Compact's side panel that a link's part opens, or null: only the summary. */
+export function linkPanel(part) {
+  if (part === 'tasks') return 'items';
+  return part === 'transcript' || part === 'files' ? part : null;
+}
+
+/** The link's part that opens `tab`, what Compact's narrow section shows (`summary` or a tab of the
+ *  panel). */
+export const tabPart = tab => (tab === 'items' ? 'tasks' : tab);
 
 /** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): only then
  *  Compact shows the summary tabs and the panel's Transcript and Files, and Default its sections;
@@ -702,8 +712,9 @@ export function parseHash(hash) {
   return { route, meetingId, pane: PANES.includes(b) ? b : null };
 }
 
-/** The hash for a meeting on `pane` (`summary` by default, for an unknown one). */
+/** The hash for a meeting: in Compact always its summary, in Default on `pane` (Notes by default,
+ *  or for an unknown one). */
 export function meetingHash(id, pane, view = 'compact') {
   if (!id) return '#/meetings';
-  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane, view) || (view === 'compact' ? 'summary' : 'notes')}`;
+  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane, view) || 'notes'}`;
 }

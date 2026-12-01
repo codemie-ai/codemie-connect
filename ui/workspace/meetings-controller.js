@@ -15,7 +15,7 @@ import { addedLine } from './task-target.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  MEETING_SECTIONS, PANES, callOfMeeting, comparedDocs, editDirty, failedNotesJob, hasTranscript, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
+  MEETING_SECTIONS, callOfMeeting, comparedDocs, editDirty, failedNotesJob, hasTranscript, isHidden, laneFor, lineAt, linkPanel, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf, tabPart,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -52,10 +52,11 @@ const ONE_MEETING = {
 /**
  * `state.meetings` is the page's view state (`newMeetingsView()`); `snap()` the snapshot;
  * `store.query(op, data)` a read-only operation; `mutate(op, data)` a fenced write that
- * re-renders; `render()` a re-render; `route(name, tab)` navigation (it writes the hash); the
+ * re-renders; `render()` a re-render; `route(name, tab, path, {link})` navigation (it
+ * writes the hash and calls `moved()`, but for a `link`, whose moves `open` counts itself); the
  * dialogs and `toast(message, tone, {label, run})`; `writeText` the clipboard; `downloadText(name,
  * text)` a file in Downloads; `focus(selectors)` focus after a render; `syncHash()` writes
- * `#/meetings/<id>/<pane>` after a selection or pane change; `ensureClaudeChoice()` asks which
+ * the hash after a selection or pane change; `ensureClaudeChoice()` asks which
  * Claude writes (null when cancelled); `moveTask(id, status, {log})` the Tasks board's move;
  * `connect(capabilities)` a Microsoft sign-in for more access; `showEvent(id)` the calendar's
  * event card; `canRender(besides)` whether a read may re-render now, as no field (but the one
@@ -71,8 +72,8 @@ const ONE_MEETING = {
  * tabs in view, and `show(id)` brings tab `id` into view in the section that holds it (the caller
  * re-renders). `view()` is the view drawn, `'default'`
  * (the original sections: Notes, Transcript, Tasks and Files, `state.meetings.pane` the one the
- * hash names) or `'compact'` (one meeting section with its side panel; there `pane` is only what
- * a link named).
+ * hash names) or `'compact'` (one meeting section with its side panel; there `pane` is the part of
+ * the link the window started on until it is used, then `'summary'`).
  */
 export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
@@ -244,26 +245,36 @@ export function createMeetingsController({
   }
 
   /** The selected meeting, or the first in the list when there is none (or it is gone), with its
-   *  side panel. In Compact a pane not chosen yet (a link without one) is the summary, and so is
-   *  `tasks`: an old `/tasks` link means the action items, which get the focus (`focusColumn`)
-   *  only when `tasksLink` says this `tasks` came from an arrival (the boot hash parse or
-   *  `open()`'s own resolution). */
+   *  side panel. Compact uses the part of the link the window started on (`pane`) here, once:
+   *  a panel tab opens for the meeting the link names (one that is gone opens none), and for a
+   *  `/tasks` link (`tasksLink`) the action items get the focus in the next draw (`drawn`). A line
+   *  of a link that still waits for its transcript (`lineLink`) is dropped once the person moved. */
   function ensureSelection() {
     note();
     const s = snap();
     const all = meetingItems(s, now());
+    let tab = null;
     if (sections()) follow();
-    else if (!PANES.includes(v().pane)) v().pane = 'summary';
-    else if (v().pane === 'tasks') {
+    else {
+      tab = linkPanel(v().pane);
       v().pane = 'summary';
-      v().focusColumn = !!v().tasksLink;
+      if (lineLink && note('side') !== lineLink.at) {
+        lineLink = null;
+        v().focusLine = null;
+      }
     }
+    const tasks = v().tasksLink;
     v().tasksLink = false;
     if (!v().selected || !all.some(m => m.id === v().selected)) {
       leaveShown();
       v().selected = order()[0] || null;
+      tab = null;
     }
     followPanel();
+    if (tab) {
+      showPanel(v().selected, tab);
+      v().focusColumn = tasks;
+    }
     startAgain();
     // Side by side needs two documents: without them the list comes back.
     if (!sections() && v().compare && (record(v().selected)?.data?.docs || []).length < 2) endCompare();
@@ -305,22 +316,37 @@ export function createMeetingsController({
   }
 
   /**
-   * The view changed to `next` (app.js calls this once, before it draws the new view): the pane
-   * shown becomes the other view's of the same name (Compact's summary is Notes in Default, which
-   * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does). An open
-   * document edit of the meeting shown opens with its document: in Default's Notes, or in place
-   * in Compact's summary. The selected meeting, its filters and the edit stay, and so does the
-   * document shown unless one is being edited, with the version read (Versions' row closes);
-   * nothing is saved or drawn here. Side by side has ended by now (`leaveView`).
+   * The view changed to `next` (app.js calls this once, before it draws the new view). Default
+   * opens Notes, or the section of a narrow section's tab, and brings it into view; a wide
+   * section's panel doesn't count. Compact opens the panel tab of Default's section for this
+   * meeting, or the summary from Notes, and moves no focus. Either shows the document the other
+   * did: from a plugin's minutes or a document not made yet, Default keeps its own. An open edit
+   * of the meeting shown opens with its document: in Default's Notes, or in place in Compact,
+   * where a narrow section shows Summary. The selected meeting, its filters, the edit and the
+   * version read stay (Versions' row closes); nothing is saved or drawn here. Side by side has
+   * ended by now (`leaveView`). Before the page first opens, each view still opens its own way.
    */
   function changeView(next) {
     moved();
     const view = v();
-    const ed = view.editing?.meetingId === view.selected ? view.editing : null;
-    if (ed) showDoc(ed.meetingId, ed.docId);
-    const pane = ed ? (next === 'compact' ? 'summary' : 'notes') : paneForView(view.pane, next);
-    Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks', versionsFor: null });
-    if (next === 'default' && pane) showTab(pane);
+    const { selected: id, pane } = view;
+    const ed = view.editing?.meetingId === id ? view.editing : null;
+    view.versionsFor = null;
+    if (ed) showDoc(id, ed.docId);
+    if (next === 'default') {
+      const doc = summaryDoc(id);
+      if (doc) showDoc(id, doc.id);
+      view.pane = pane && paneForView(ed ? 'notes' : tabPart(shownPanel()?.narrowTab ?? 'summary'), next);
+      if (view.pane) showTab(view.pane);
+    } else {
+      const doc = notesDoc(id);
+      const key = doc && tabForDoc(id, doc.id);
+      if (key) view.summaryTab = { ...view.summaryTab, [id]: key };
+      const tab = linkPanel(pane);
+      if (tab) showPanel(id, tab);
+      if (ed || !tab) showMain();
+      view.pane = pane && paneForView(pane, next);
+    }
     note();
   }
 
@@ -498,6 +524,32 @@ export function createMeetingsController({
     focus(FIRST_ITEM, { scroll: true });
   }
 
+  /** What resetting the page's layout resets beside it (dock-controller.js `extra`): in Compact all
+   *  that is saved of the panel, and what the panel shows with it, as when the meeting opens. Null
+   *  in Default. */
+  function panelLayout() {
+    if (sections()) return null;
+    return {
+      get: panel.get,
+      reset: () => { panel.reset(); panelAnew(); },
+      restore: saved => { panel.reset(); panel.set(saved); panelAnew(); },
+    };
+  }
+
+  /** What is saved of the panel was reset or put back: a move there. On the page it shows that at
+   *  once, for good, as any use of it does; from another page, when the meeting opens again. */
+  function panelAnew() {
+    chose('side');
+    v().panel = null;
+    if (state.route !== 'meetings') return;
+    followPanel();
+    starting = null;
+  }
+
+  /** Whether the transcript is where a line of it can be shown: in Compact on screen, in Default
+   *  the section the hash names. */
+  const transcriptShown = () => (sections() ? v().pane === 'transcript' : !!shownPanel() && onScreen().includes('transcript'));
+
   // ---------------------------------------------------------------- Versions
 
   /** Versions' row closes, and its document shows its current version. Only Compact opens it. */
@@ -549,6 +601,24 @@ export function createMeetingsController({
     view.docView = { ...view.docView, [id]: docId };
     const key = tabForDoc(id, docId);
     if (key) view.summaryTab = { ...view.summaryTab, [id]: key };
+  }
+
+  /** The summary tab Compact last drew: `{id, key}`. */
+  let tabDrawn = null;
+
+  /** The document on the summary tab that shows for meeting `id`, or null. A tab nobody chose is
+   *  the one last drawn: the plugin's minutes it may show are gone once the page is left. */
+  function summaryDoc(id) {
+    const { tabs, more, tab } = tabsFor(id);
+    const chosen = !!tab && tab.key === v().summaryTab?.[id];
+    const last = !chosen && tabDrawn?.id === id ? [...tabs, ...more].find(t => t.key === tabDrawn.key) : null;
+    return (last || tab)?.doc || null;
+  }
+
+  /** The document Default's Notes shows for meeting `id`, or null. */
+  function notesDoc(id) {
+    const { docs = [], main } = record(id)?.data || {};
+    return docs.find(d => d.id === v().docView[id]) || docs.find(d => d.id === main) || docs[0] || null;
   }
 
   /** Summary tab `key` shown for meeting `id`, in the summary: another document's closes Versions.
@@ -612,6 +682,9 @@ export function createMeetingsController({
     return open && !v().narrow.on ? ['summary', tab] : ['summary'];
   }
 
+  /** Whether meeting `m`'s transcript is saved, so there is one to read. */
+  const savedTranscript = m => ['downloaded', 'ready', 'failed'].includes(m.state) && !!m.rec?.data?.folder;
+
   /** Reads what is on screen and isn't read yet, then re-renders once: the transcript once saved
    *  (the summary and the tasks use it too), the glossary for Transcript, the files for Files, the
    *  documents Default's Notes shows, and the summary's: the tab's document in the version shown,
@@ -622,7 +695,7 @@ export function createMeetingsController({
     const m = id && item(id);
     if (!m) return false;
     const rec = m.rec?.data || {};
-    const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
+    const saved = savedTranscript(m);
     const c = entry(id);
     const panes = onScreen();
     const jobs = [];
@@ -680,12 +753,18 @@ export function createMeetingsController({
     await render();
   }
 
-  /** The page was just drawn, with everything read so far: no choice waits any more. `adds` is the
+  /** The page was just drawn, with everything read so far: no choice waits any more, and the
+   *  action items a `/tasks` link opened get the focus. `adds` is the
    *  meeting whose "+ Add" is on screen: a refused task it shows is as any draft from now on, unless
    *  another meeting's newer one is kept, which it never replaces. */
   function drawn(adds = null) {
     held = null;
     const view = v();
+    if (!sections()) tabDrawn = { id: view.selected, key: tabsFor(view.selected).tab?.key };
+    if (view.focusColumn) {
+      view.focusColumn = false;
+      focus(FIRST_ITEM, { scroll: true });
+    }
     const sent = adds !== null && !sections() && !view.addDraft ? view.addSent[adds] : null;
     if (!sent || sent.saving) return;
     delete view.addSent[adds];
@@ -709,13 +788,21 @@ export function createMeetingsController({
     await render();
   }
 
-  /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
-   *  filter switches when it doesn't show the meeting, `pane` opens (with none, the same meeting
-   *  keeps its pane and another opens on the summary), `line` highlights a transcript line. In
-   *  Compact another meeting opens with its own side panel. In Default, as in the original: the
-   *  section it settles on is brought into view (one already there changes nothing), and with none
-   *  another meeting opens on Notes. */
-  async function open(id, pane = null, line = null) {
+  /** The line a link named, while its transcript isn't read: `{at}`, the panel's moves once the
+   *  page shows. A move since drops the line (`ensureSelection`). */
+  let lineLink = null;
+
+  /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification, a link):
+   *  the filter switches when it doesn't show the meeting, `line` highlights a transcript line and
+   *  `docId` is the document to show. In Compact another meeting opens with its own side panel;
+   *  `pane` opens a tab of the panel for this meeting alone (`linkPanel`), else a narrow section
+   *  shows Summary. An open edit of the meeting stays, which a document link says; otherwise its
+   *  document shows, in the current version.
+   *  `/tasks` moves the focus to the first action item, and a line to itself. In Default, as in
+   *  the original: `pane` opens (with none, the same meeting keeps its pane and another opens on
+   *  Notes), and the section it settles on is brought into view (one already there changes
+   *  nothing). */
+  async function open(id, pane = null, line = null, { docId = null } = {}) {
     const m = item(id);
     if (!m) {
       toast('This meeting is no longer in your calendar.', 'error');
@@ -725,35 +812,65 @@ export function createMeetingsController({
     const same = view.selected === id;
     if (!same) leave(view.selected);
     leaveCompare();
-    const named = sections() ? paneForView(pane, 'default') : null;
-    const resolvedPane = sections() ? named || (same && MEETING_SECTIONS.includes(view.pane) ? view.pane : 'notes')
-      : PANES.includes(pane) ? pane : same && PANES.includes(view.pane) ? view.pane : 'summary';
+    const compact = !sections();
+    const tab = compact ? linkPanel(pane) : null;
+    // In the meeting shown, a move of what the link changes; another meeting is one of both.
+    if (compact && same) moved(tab ? 'side' : 'main');
+    const resolvedPane = compact ? 'summary' : paneForView(pane, 'default') || (same && MEETING_SECTIONS.includes(view.pane) ? view.pane : 'notes');
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
       pane: resolvedPane,
-      // An arrival (this is the one function every "go to this meeting" route passes through):
-      // `ensureSelection` reads this to tell a genuine old `/tasks` link from an in-page action
-      // that happens to leave `pane` at `tasks`, so only the former moves focus to the action items.
-      tasksLink: !sections() && resolvedPane === 'tasks',
+      tasksLink: false,
       focusLine: Number.isInteger(line) ? line : null,
     });
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
     if (!same) view.peopleAll = null;
+    if (compact && !tab) showMain();
     followPanel();
+    if (tab) showPanel(id, tab);
+    if (docId && compact && view.editing?.meetingId === id) toast('Save or cancel your edit first.', 'info');
+    else if (docId && docOf(id, docId)) {
+      if (compact) {
+        closeVersions();
+        delete view.version[`${id}:${docId}`];
+      }
+      showDoc(id, docId);
+    }
     // A meeting opened from elsewhere shows in the list: its day (or the card) unfolds.
     const shown = model();
     const day = shown.days.find(d => d.items.some(x => x.id === id));
     if (day && view.folded[day.key]) view.folded = Object.fromEntries(Object.entries(view.folded).filter(([k]) => k !== day.key));
     if (shown.needs.some(x => x.id === id)) view.needsFolded = false;
-    if (sections()) showTab(resolvedPane);
-    await route('meetings');
-    focus([`[data-action="meeting-select"][data-id="${quoted(id)}"]`]);
+    const row = `[data-action="meeting-select"][data-id="${quoted(id)}"]`;
+    if (!compact) {
+      showTab(resolvedPane);
+      await route('meetings');
+      focus([row]);
+      return;
+    }
+    const at = tab === 'transcript' && Number.isInteger(line) ? `#meeting-line-${line}` : null;
+    const waits = at && savedTranscript(m) && data(id).transcript === undefined;
+    lineLink = null;
+    await route('meetings', undefined, null, { link: true });
+    if (tab === 'items') focus(FIRST_ITEM, { scroll: true });
+    else focus(at && !waits ? [at, row] : [row]);
+    if (!waits || sections()) return;
+    // Its transcript is read for the page too, whose draw then shows the line, unless the person
+    // moved on (or uses a field, which is never drawn over for it).
+    const there = note('side');
+    lineLink = { at: there };
+    await read(id, 'transcript', { part: 'transcript' });
+    if (note('side') !== there) return;
+    lineLink = null;
+    if (!canRender()) return;
+    await render();
+    focus(at);
   }
 
   /** A meeting opened by a link that may name no section (a task's "Open meeting", a plugin's
    *  folder link): with none, Default asks for Notes, as the original's `openMeeting` did; an
    *  explicit null, and Compact, are `open`'s own rules. */
-  const openMeeting = (id, pane, line = null) => open(id, pane === undefined && sections() ? 'notes' : pane ?? null, line);
+  const openMeeting = (id, pane, line = null, options = {}) => open(id, pane === undefined && sections() ? 'notes' : pane ?? null, line, options);
 
   /** Makes `id` the open meeting, with its own side panel in Compact (in Default the section stays,
    *  so one can be read across meetings), without the last one's transcript search, speaker, line
@@ -1402,6 +1519,7 @@ export function createMeetingsController({
     // Asked before the draw below, which can take the field away. One of the panel still in use
     // now had its time at once, and goes with it.
     const free = canRender() || panelInUse();
+    lineLink = null;
     if (id !== view.selected) closeVersions();
     leaveCompare();
     Object.assign(view, { selected: id, pane: sections() ? 'transcript' : 'summary', tq: '', speaker: '', focusLine: index });
@@ -1920,5 +2038,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the list's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, showPanel, panelUsed, slotsAnswered, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, showPanel, panelUsed, slotsAnswered, follow, arrive, leaveView, changeView, moved, panelLayout, transcriptShown, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }
