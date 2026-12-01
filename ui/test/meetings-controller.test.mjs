@@ -102,7 +102,7 @@ const form = fields => {
 };
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 
-test('open() with no pane uses Open a meeting on; the same meeting keeps its pane; a line opens Transcript', async () => {
+test('open() with no pane uses Summary; the same meeting keeps its pane; a line opens Transcript', async () => {
   const { ctl, state, calls, s } = harness({ view: { filter: 'ready', q: 'philips' } });
   await ctl.open('mtg-sprint', 'transcript');
   assert.deepEqual([state.meetings.filter, state.meetings.q, state.meetings.selected, state.meetings.pane], ['all', '', 'mtg-sprint', 'transcript']);
@@ -111,10 +111,9 @@ test('open() with no pane uses Open a meeting on; the same meeting keeps its pan
   // a transcript turns the switch on.
   await ctl.open('mtg-planning');
   assert.deepEqual([state.meetings.filter, state.meetings.showNone, state.meetings.pane], ['all', true, 'summary']);
-  s.settings.meetings = { ...s.settings.meetings, openOn: 'notes' };
   // Upcoming meetings live under Upcoming.
   await ctl.open('ev-next');
-  assert.deepEqual([state.meetings.filter, state.meetings.pane], ['upcoming', 'notes']);
+  assert.deepEqual([state.meetings.filter, state.meetings.pane], ['upcoming', 'summary']);
   // A lane that already shows the meeting stays.
   state.meetings.filter = 'ready';
   await ctl.open('mtg-philips', 'files');
@@ -124,22 +123,21 @@ test('open() with no pane uses Open a meeting on; the same meeting keeps its pan
   assert.equal(state.meetings.pane, 'files');
   await ctl.open('mtg-philips', 'transcript', 3);
   assert.deepEqual([state.meetings.pane, state.meetings.focusLine], ['transcript', 3]);
-  // An unknown pane (an old /people link) is the setting.
+  // An unknown pane (an old /people link) is Summary.
   await ctl.open('mtg-roadmap', 'people');
-  assert.equal(state.meetings.pane, 'notes');
-  // Another meeting picked from the list opens on the setting too.
+  assert.equal(state.meetings.pane, 'summary');
+  // Another meeting picked from the list opens on Summary too.
   state.meetings.pane = 'files';
-  s.settings.meetings = { ...s.settings.meetings, openOn: 'transcript' };
   await ctl.handle('meeting-select', control({ id: 'mtg-philips' }));
-  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-philips', 'transcript']);
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-philips', 'summary']);
   // A meeting that is gone says so and leaves the page as it was.
   await ctl.open('gone');
   assert.equal(state.meetings.selected, 'mtg-philips');
   assert.match(calls.toasts.at(-1).message, /no longer/);
 });
 
-test('ensureSelection() sends a link arrival at /tasks to the summary, focused on the column, with the column on; keeps the Action items pane with it off', () => {
-  const { ctl, state, s } = harness({ view: { selected: 'mtg-philips', pane: 'tasks', tasksLink: true } });
+test('ensureSelection() sends a link arrival at /tasks to the summary, focused on the column, with the column on', () => {
+  const { ctl, state } = harness({ view: { selected: 'mtg-philips', pane: 'tasks', tasksLink: true } });
   // The Tasks tab is gone (spec ruling 9): with the column on, a `/tasks` arrival (the boot hash
   // parse or open(), both of which set `tasksLink`) means the summary, focused on the column it
   // already shows beside it, not the dedicated pane it used to open.
@@ -149,12 +147,6 @@ test('ensureSelection() sends a link arrival at /tasks to the summary, focused o
   state.meetings.pane = 'tasks';
   ctl.ensureSelection();
   assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['summary', false]);
-  // With the column off, a link arrival still opens the Action items pane as before.
-  state.meetings.pane = 'tasks';
-  state.meetings.tasksLink = true;
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  ctl.ensureSelection();
-  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['tasks', false]);
 });
 
 test('ensureSelection() still corrects a stray pane left at tasks with the column on, but never steals focus for it: only a link arrival (tasksLink) may raise focusColumn', () => {
@@ -1329,16 +1321,6 @@ test('changing view from Default’s Tasks follows Compact’s /tasks rule', () 
   ctl.changeView('compact');
   ctl.ensureSelection();
   assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['summary', true], 'the summary, focused on the column');
-  // With the column off: the Action items pane.
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  state.meetings.focusColumn = false;
-  setMode('default');
-  ctl.changeView('default');
-  choose(d, ctl, 'tasks');
-  setMode('compact');
-  ctl.changeView('compact');
-  ctl.ensureSelection();
-  assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['tasks', false]);
 });
 
 test('changing view with an unsaved document edit open shows Notes with it, in both directions', async () => {

@@ -1,20 +1,17 @@
 {
   "afterTemplateDelete": {
-    "actionItems": false,
-    "openOn": "transcript",
+    "sidePanel": "transcript",
     "summaryTabs": [
       "short-summary",
       "plugin:podervianskyi"
     ]
   },
   "default": {
-    "actionItems": true,
-    "openOn": "summary",
+    "sidePanel": "items",
     "summaryTabs": []
   },
   "updated": {
-    "actionItems": false,
-    "openOn": "transcript",
+    "sidePanel": "transcript",
     "summaryTabs": [
       "short-summary",
       "custom-formal",

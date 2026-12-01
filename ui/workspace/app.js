@@ -43,6 +43,7 @@ import { meetingSections, meetingsDockOf, meetingsLegacyOf } from './view-meetin
 import { createMeetingsController } from './meetings-controller.js';
 import { activeTaskTarget, addedLine } from './task-target.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
+import { panelStore } from './meeting-panel-model.js';
 import { createVoiceController, newVoiceView } from './voice-controller.js';
 import { HASH_ROUTES, meetingHash, newMeetingsView, parseHash, previewJobCancel, previewMeetingDoc, previewMeetingSet, previewRun } from './meetings-model.js';
 import { seenToSend, openTarget, sendSeen } from './menu-bar.js';
@@ -1912,6 +1913,8 @@ const DOCK_LEGACY = {
 };
 const dockStorage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
 const docks = dockStore(dockStorage, DOCKS, DOCK_LEGACY);
+// Compact's Meetings side panel (width, open, tab); the store works from memory when storage can't be reached.
+const meetingPanel = panelStore({ ...dockStorage, removeItem: key => localStorage.removeItem(key) });
 
 /** Brings tab `tab` of `page` into view in the section that holds it, expanding that section;
  *  the caller draws the page. */
@@ -2513,6 +2516,7 @@ const meetingsUi = store && createMeetingsController({
 
 const meetingsSettingsUi = store && createMeetingsSettingsController({
   state, store, snap, mutate, render, route, openModal, confirmModal, toast,
+  panelFresh: () => { meetingPanel.fresh(); state.meetings.panel = null; },
   // The glossary saved as it is typed: no re-render under the caret (the store's update waits too).
   save: (op, data) => store.mutate(op, data),
   patch: (selector, html) => {

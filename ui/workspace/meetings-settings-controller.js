@@ -44,13 +44,14 @@ const skillName = name => {
  * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab)`; `glossaryChanged()`
  * tells the Meetings page to read the glossary again; `plugins()` the summary plugins installed
  * and on (`[{id, name}]`, for the pins the "Pin a summary" menu offers); `later`/`cancel`
- * timers; `now()`.
+ * timers; `now()`; `panelFresh()` clears the side panel's saved open state and tab after a new
+ * Side panel choice is saved.
  */
 export function createMeetingsSettingsController({
   state, store, snap, mutate, save = mutate, render, patch = () => {}, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   focus = () => {}, writeText = async () => {}, insertText = () => null, pickRoot = async () => null, transcriptsOn = async () => {},
   makeNotes = async () => {}, guarded = async (id, run) => { await run(); return true; }, openMeeting = async () => {}, glossaryChanged = () => {},
-  later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(), plugins = () => [],
+  later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(), plugins = () => [], panelFresh = () => {},
 }) {
   const v = () => {
     if (!state.meetingsSettings) state.meetingsSettings = newMeetingsSettingsView();
@@ -729,7 +730,13 @@ export function createMeetingsSettingsController({
       }
       case 'meetings-settings-root-reveal': return reveal();
       // "When you open a meeting"
-      case 'meetings-settings-open-on': return saveSetting('openOn', el.dataset.v);
+      case 'meetings-settings-side-panel': {
+        // A new choice starts the panel fresh; the same one, or a refused one, leaves it be.
+        if (el.dataset.v === meetings().sidePanel) return true;
+        const saved = await saveSetting('sidePanel', el.dataset.v);
+        if (saved) panelFresh();
+        return saved;
+      }
       case 'meetings-settings-pin': return pinTab(el.dataset.pin);
       case 'meetings-settings-unpin': return unpinTab(el.dataset.pin);
       case 'meetings-settings-pin-move': return movePin(el.dataset.pin, Number(el.dataset.d) < 0 ? -1 : 1);

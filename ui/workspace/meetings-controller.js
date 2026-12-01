@@ -206,11 +206,9 @@ export function createMeetingsController({
     }
   }
 
-  /** The pane a meeting opens on: the "Open a meeting on" setting (Summary by default). */
-  const openOn = () => {
-    const pane = snap().settings?.meetings?.openOn;
-    return PANES.includes(pane) ? pane : 'summary';
-  };
+  /** The pane a meeting opens on. The "Open a meeting on" setting is gone (`sidePanel` replaces
+   *  it); until the side panel is drawn, a meeting opens on Summary. */
+  const openOn = () => 'summary';
 
   /** The selected meeting, or the first in the list when there is none (or it is gone); a pane
    *  not chosen yet (a link without one) is the setting's. The Tasks tab is gone (spec ruling 9):
@@ -225,7 +223,7 @@ export function createMeetingsController({
     const all = meetingItems(s, now());
     if (sections()) follow();
     else if (!PANES.includes(v().pane)) v().pane = openOn();
-    else if (v().pane === 'tasks' && s.settings?.meetings?.actionItems !== false) {
+    else if (v().pane === 'tasks') {
       v().pane = 'summary';
       v().focusColumn = !!v().tasksLink;
     }

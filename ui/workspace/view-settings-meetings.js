@@ -216,7 +216,7 @@ function templateCard(s, t, { def, rules, pins = [] }) {
 
 // ---------------------------------------------------------------- "When you open a meeting"
 
-const OPEN_ON = [['summary', 'Summary'], ['transcript', 'Transcript'], ['notes', 'Notes']];
+const SIDE_PANEL = [['items', 'Action items'], ['transcript', 'Transcript'], ['closed', 'Closed']];
 
 /** A pin's label and icon (spec "Pins"): a template's own, or a plugin's name and the plugin
  *  icon. `pin` is one of `summaryTabs`'s ids, as `pinsOf` kept it (a template's id, or
@@ -241,14 +241,13 @@ function pinRow(s, pin, i, total, plugins) {
     </div></li>`;
 }
 
-/** The "When you open a meeting" card (spec "Settings › Meetings › Note templates"): the pane a
- *  meeting opens on, the action items switch, and up to four pinned summary tabs with Move
- *  up / Move down / Unpin and a menu to pin a template or a plugin's summary. `plugins`:
+/** The "When you open a meeting" card (spec "Settings › Meetings › Note templates"): where the side panel starts, and up to four pinned
+ *  summary tabs with Move up / Move down / Unpin and a menu to pin a template or a plugin's summary. `plugins`:
  *  `[{id, name}]`, the summary plugins installed and on. */
 export function meetingViewCard(s, { v, plugins = [] } = {}) {
   const m = s.settings.meetings || {};
-  const openOn = OPEN_ON.some(([val]) => val === m.openOn) ? m.openOn : 'summary';
-  const openOnControl = `<div class="ws-segmented" role="group" aria-label="Open a meeting on">${OPEN_ON.map(([val, label]) => `<button type="button" data-action="meetings-settings-open-on" data-v="${val}" aria-pressed="${val === openOn}">${e(label)}</button>`).join('')}</div>`;
+  const side = SIDE_PANEL.some(([val]) => val === m.sidePanel) ? m.sidePanel : 'items';
+  const sideControl = `<div class="ws-segmented" role="group" aria-label="Side panel starts on">${SIDE_PANEL.map(([val, label]) => `<button type="button" data-action="meetings-settings-side-panel" data-v="${val}" aria-pressed="${val === side}">${e(label)}</button>`).join('')}</div>`;
   const pins = pinsOf(s, plugins);
   const full = pins.length >= 4;
   const rows = pins.map((pin, i) => pinRow(s, pin, i, pins.length, plugins)).join('');
@@ -263,11 +262,9 @@ export function meetingViewCard(s, { v, plugins = [] } = {}) {
   // and, since a `<details>` has no native `disabled`, kept out of keyboard Tab order too
   // (`tabindex="-1"`) so Enter/Space can't reach it either.
   const addMenu = `<details class="ws-menu" data-menu="ms-pin-add"${full ? ' title="Pin up to 4 summaries."' : ''}><summary class="ws-btn ws-btn-secondary"${full ? ' aria-disabled="true" tabindex="-1" title="Pin up to 4 summaries."' : ''}><span>Pin a summary</span>${icon('chevron-down')}</summary><div class="ws-menu-panel">${menuItems(addItems)}</div></details>`;
-  const actionItemsText = m.actionItems !== false ? '' : 'Off: they move to ⋯ › Action items.';
   return card({
     title: 'When you open a meeting', iconName: 'eye',
-    body: `<p class="ws-field-hint ws-ms-view-note">${COMPACT_ONLY}</p>${row(v, 'openOn', { title: 'Open a meeting on', text: 'Which pane a meeting’s own page opens on.', control: openOnControl })}
-      ${row(v, 'actionItems', { title: 'Show action items beside the summary', text: actionItemsText, control: set('actionItems', m.actionItems !== false, 'Show action items beside the summary') })}
+    body: `<p class="ws-field-hint ws-ms-view-note">${COMPACT_ONLY}</p>${row(v, 'sidePanel', { title: 'Side panel starts on', text: 'Used until you change the panel yourself. Choosing here starts it fresh.', control: sideControl })}
       <div class="ws-ms-pins-block">
         <span class="ws-field-label">Summary tabs</span>
         <p class="ws-field-hint">The first one that has a summary opens. With none pinned, a meeting shows its own documents.</p>

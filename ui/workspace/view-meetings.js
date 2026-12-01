@@ -65,16 +65,15 @@ export function pageOf(s, ctx = {}) {
   const v = { ...newMeetingsView(), ...(ctx.state?.meetings || {}) };
   const items = ctx.items || meetingItems(s, now);
   const zone = s.settings.timeZone;
-  const settings = s.settings.meetings || {};
   return {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
-    // The meeting's pane: the one chosen, else "Open a meeting on"; whether the action items sit
+    // The meeting's pane: the one chosen, else Summary; whether the action items sit
     // beside it; the plugins installed and on, for the pinned plugin tabs (`ctx.minutesPlugins`,
     // never `ctx.plugins`, which is the plugin page/activities context); the task target's
     // label for "Add N to <label>" (step 4's provider; "Tasks" for the local board).
-    pane: PANES.includes(v.pane) ? v.pane : PANES.includes(settings.openOn) ? settings.openOn : 'summary',
-    columnOn: settings.actionItems !== false,
+    pane: PANES.includes(v.pane) ? v.pane : 'summary',
+    columnOn: true,
     plugins: Array.isArray(ctx.minutesPlugins) ? ctx.minutesPlugins : [],
     taskLabel: ctx.taskLabel || 'Tasks',
     // The list as it shows: the Needs you card and the days.

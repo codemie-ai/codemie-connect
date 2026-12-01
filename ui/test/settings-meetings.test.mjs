@@ -23,7 +23,7 @@ const control = (dataset = {}, extra = {}) => ({ dataset, closest: () => null, .
 
 /** A controller over fakes. `answers` maps an op to what it returns (a function of the data, a
  *  value, or an error to throw); `later` timers run only when the test says so. */
-function harness({ s = snapshot(), answers = {}, view = {}, tab = 'meetings-templates', transcriptsOn, plugins = [] } = {}) {
+function harness({ s = snapshot(), answers = {}, view = {}, tab = 'meetings-templates', transcriptsOn, plugins = [], panelFresh } = {}) {
   const calls = { mutate: [], save: [], query: [], render: 0, patches: [], toasts: [], modals: [], routes: [], focus: [], timers: [], copied: [], opened: [], made: [], inserted: [] };
   const state = { route: 'settings', settingsTab: tab, meetingsSettings: { ...newMeetingsSettingsView(), ...view } };
   const answer = (op, data) => {
@@ -32,7 +32,7 @@ function harness({ s = snapshot(), answers = {}, view = {}, tab = 'meetings-temp
     return typeof a === 'function' ? a(data) : a;
   };
   const ctl = createMeetingsSettingsController({
-    state,
+    state, panelFresh,
     snap: () => s,
     store: { query: async (op, data) => { calls.query.push([op, data]); return answer(op, data); } },
     mutate: async (op, data) => { calls.mutate.push([op, data]); return answer(op, data) ?? { saved: true }; },
@@ -121,21 +121,20 @@ test('folder preview uses the chosen pattern for three sample meetings', () => {
   }
 });
 
-test('the open-a-meeting card: three choices, the switch, pins in order with move and unpin', () => {
+test('the card has one Side panel choice', () => {
   const s = snapshot();
-  s.settings.meetings.openOn = 'transcript';
-  s.settings.meetings.actionItems = false;
+  s.settings.meetings.sidePanel = 'transcript';
   s.settings.meetings.summaryTabs = ['short-summary', 'meeting-notes'];
   const html = meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
   assert.match(html, /When you open a meeting/);
-  assert.match(html, /<div class="ws-segmented" role="group" aria-label="Open a meeting on">/);
-  for (const [val, pressed] of [['summary', 'false'], ['transcript', 'true'], ['notes', 'false']]) {
-    assert.match(html, new RegExp(`data-action="meetings-settings-open-on" data-v="${val}" aria-pressed="${pressed}"`), val);
+  assert.match(html, /Side panel starts on/);
+  assert.match(html, /Used until you change the panel yourself\. Choosing here starts it fresh\./);
+  assert.match(html, /Used in Compact view\./);
+  for (const [val, pressed] of [['items', 'false'], ['transcript', 'true'], ['closed', 'false']]) {
+    assert.match(html, new RegExp(`data-action="meetings-settings-side-panel" data-v="${val}" aria-pressed="${pressed}"`), val);
   }
-  // The switch: off, since actionItems is false — the spec's exact title and, off, where they went.
-  assert.match(html, /<input[^>]*data-action="meetings-settings-set"[^>]*data-key="actionItems"[^>]*>/);
-  assert.doesNotMatch(html.match(/<input[^>]*data-key="actionItems"[^>]*>/)[0], /checked/);
-  assert.match(html, /<strong>Show action items beside the summary<\/strong><p>Off: they move to ⋯ › Action items\.<\/p>/);
+  assert.match(html, />Action items<\/button><button[^>]*>Transcript<\/button><button[^>]*>Closed<\/button>/);
+  assert.doesNotMatch(html, /Open a meeting on|Show action items beside the summary|meetings-settings-open-on/);
   // The pins hint, verbatim.
   assert.match(html, /<p class="ws-field-hint">The first one that has a summary opens\. With none pinned, a meeting shows its own documents\.<\/p>/);
   // Pins, in order, each with Move up / Move down and Unpin.
@@ -146,11 +145,6 @@ test('the open-a-meeting card: three choices, the switch, pins in order with mov
   assert.doesNotMatch(html, /data-action="meetings-settings-pin-move" title="Move down" aria-label="Move down" disabled data-pin="short-summary"/, 'Move down enabled on the first');
   assert.match(html, /data-action="meetings-settings-unpin"[^>]*data-pin="short-summary"/);
   assert.match(html, /data-action="meetings-settings-unpin"[^>]*data-pin="meeting-notes"/);
-  // On: checked, and no "Off: …" line.
-  s.settings.meetings.actionItems = true;
-  const on = meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
-  assert.match(on, /<strong>Show action items beside the summary<\/strong><\/div>/, 'no text line when on');
-  assert.doesNotMatch(on, /Off: they move/);
 });
 
 test('Pin a summary lists unpinned templates and summary plugins, disabled at four', () => {
@@ -177,6 +171,23 @@ test('Pin a summary lists unpinned templates and summary plugins, disabled at fo
   assert.match(full, /<details class="ws-menu" data-menu="ms-pin-add" title="Pin up to 4 summaries\."><summary class="ws-btn ws-btn-secondary" aria-disabled="true" tabindex="-1" title="Pin up to 4 summaries\."/);
 });
 
+test('a saved change starts the panel fresh; a refused one and the same choice don’t', async () => {
+  const s = snapshot();
+  s.settings.meetings.sidePanel = 'items';
+  let fresh = 0;
+  const { ctl, calls } = harness({ s, panelFresh: () => { fresh++; } });
+  await ctl.handle('meetings-settings-side-panel', control({ v: 'closed' }));
+  assert.deepEqual(calls.mutate.at(-1), ['settings_update', { meetings: { sidePanel: 'closed' } }]);
+  assert.equal(fresh, 1);
+  const refused = harness({ s, panelFresh: () => { fresh++; }, answers: { settings_update: failure('validation', 'Choose Action items, Transcript or Closed.', 'sidePanel') } });
+  await refused.ctl.handle('meetings-settings-side-panel', control({ v: 'transcript' }));
+  assert.equal(fresh, 1);
+  s.settings.meetings.sidePanel = 'closed';
+  await ctl.handle('meetings-settings-side-panel', control({ v: 'closed' }));
+  assert.equal(calls.mutate.length, 1, 'the same choice saves nothing');
+  assert.equal(fresh, 1);
+});
+
 test('pinning sends summaryTabs with the new id last; Move up swaps; Unpin removes', async () => {
   const s = snapshot();
   s.settings.meetings.summaryTabs = ['meeting-notes'];
@@ -197,9 +208,6 @@ test('pinning sends summaryTabs with the new id last; Move up swaps; Unpin remov
   await ctl.handle('meetings-settings-unpin', control({ pin: 'meeting-notes' }));
   assert.deepEqual(calls.mutate.at(-1), ['settings_update', { meetings: { summaryTabs: ['short-summary', 'plugin:pod'] } }]);
   s.settings.meetings.summaryTabs = ['short-summary', 'plugin:pod'];
-  // Open a meeting on.
-  await ctl.handle('meetings-settings-open-on', control({ v: 'transcript' }));
-  assert.deepEqual(calls.mutate.at(-1), ['settings_update', { meetings: { openOn: 'transcript' } }]);
   // A refusal (over 4) shows under the card.
   const refused = harness({ s, answers: { settings_update: failure('validation', 'Pin up to 4 summaries.', 'summaryTabs') } });
   await refused.ctl.handle('meetings-settings-pin', control({ pin: 'meeting-notes' }));

@@ -1834,9 +1834,6 @@ test('⋯ holds Transcript, Notes and an Advanced group with Files', () => {
   assert.match(menu, /data-action="meeting-make-tab" data-id="mtg-philips" data-template="meeting-notes"/);
   assert.match(menu, /data-action="meeting-edit-tab" data-id="mtg-philips" data-doc="meeting-notes"/);
   assert.match(menu, /data-action="doc-save" data-id="mtg-philips" data-doc="meeting-notes"/);
-  // With the column off, Action items joins the panes.
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  assert.deepEqual(labels(), ['Transcript', 'Notes', 'Action items', '—', ...tail]);
 });
 
 test('a pane shows Back to summary and no primary', () => {
@@ -1965,11 +1962,8 @@ test('the meeting asks only where something waits: Review with the column off, t
   assert.match(detail('mtg-northwind'), /data-action="meeting-import"/, 'Import: the blocked card');
   assert.match(detail('mtg-vendor'), /ws-mtg-run-failed[^]*?data-action="meeting-download"/, 'Try again: the failed save banner');
   assert.doesNotMatch(outsideMenus(headOf(detail('mtg-roadmap'))), /Review/);
-  // The column on (the default): no Review; off: Review opens the Action items pane.
+  // The column is on: no Review button, with tasks to review or without.
   assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  assert.match(outsideMenus(headOf(detail('mtg-philips'))), /data-action="meeting-pane"[^>]*data-pane="tasks"[^>]*>[^]*?Review 2 tasks/);
-  // Every task reviewed: no Review button.
   for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
   assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
   // A run: one slim line under the header with its progress and Cancel.
@@ -2398,10 +2392,6 @@ test('a meeting without a transcript keeps its action items column, "+ Add" clos
   // With a transcript and the column on (the default), a person's tasks bring the column into
   // view: there is no pane to send them to any more.
   assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))).match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-items-focus">\d+ tasks?</);
-  // With the column off, the same link still opens the Action items pane: it's the only place
-  // left that shows them.
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))).match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-pane" data-pane="tasks">\d+ tasks?</);
 });
 
 test('the column: my sure task ticked, Sam’s not, Add 1 to Tasks, one In Tasks, the footer', () => {
@@ -2439,19 +2429,6 @@ test('the column’s add error and Added · Undo show only on their meeting, Und
   assert.match(column({ selected: 'mtg-philips' }, { taskLabel: 'Todoist' }), /<h4 class="ws-mtg-items-sub">In Todoist<\/h4>/, 'the board heading');
   s.records.find(r => r.id === 'task-endpoint').data.status = 'todo';
   assert.match(column({ selected: 'mtg-philips', added: { meetingId: 'mtg-philips', ids: ['task-endpoint'] } }, { taskLabel: 'Todoist' }), /Added 1 to Todoist · /);
-});
-
-test('with the column off, ⋯ has Action items and the header Review 2 tasks', () => {
-  const s = meetingsSnapshot();
-  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
-  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  assert.doesNotMatch(detail, /<aside class="ws-mtg-items"/, 'no side column');
-  assert.match(meetingMenuOf(stripOf(detail), 'mtg-philips'), /data-action="meeting-pane" data-id="mtg-philips" data-pane="tasks"[^>]*>[^]*?Action items/);
-  assert.match(outsideMenus(headOf(detail)), /data-action="meeting-pane"[^>]*data-pane="tasks"[^>]*>[^]*?Review 2 tasks/);
-  // Opening it shows the same column content, full width, as the pane.
-  const pane = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'tasks' })));
-  assert.match(pane, /<aside class="ws-mtg-items ws-mtg-items-pane" aria-label="Action items">/);
-  assert.match(pane, /Add 1 to Tasks/);
 });
 
 test('the column’s markup is the same in Default and Compact', () => {

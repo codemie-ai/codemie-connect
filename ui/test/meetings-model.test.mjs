@@ -267,7 +267,7 @@ test('resolveTemplate matches meeting-rules-cases.json', () => {
 
 test('the meeting view settings fixture: defaults, a dedupe and a delete unpin', () => {
   const fixture = contract('meeting-view-settings');
-  assert.deepEqual(fixture.default, { openOn: 'summary', actionItems: true, summaryTabs: [] });
+  assert.deepEqual(fixture.default, { sidePanel: 'items', summaryTabs: [] });
   assert.deepEqual(fixture.updated.summaryTabs, ['short-summary', 'custom-formal', 'plugin:podervianskyi']);
   assert.ok(!fixture.afterTemplateDelete.summaryTabs.includes('custom-formal'));
 });
