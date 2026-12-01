@@ -16,6 +16,7 @@
 // - `before`: the first match comes before the first match of this selector in the page;
 // - `ids`: the matches' `data-id`s start with these, in order;
 // - `css`: `[property, value]` of the first match's computed style.
+// `after` (optional) puts back what the stop changed; with `always`, also when a step failed.
 // `scroll` (optional) names the part to scroll into view before the capture.
 // `expectRefused` (optional) names the refusals the stop legitimately hits (the window gate's or
 // Rust's); any other refusal during the stop fails it, and so does an expected one that never came.
@@ -119,22 +120,22 @@ const MORE = [
   // ---------------------------------------------------------------- step 2 (reply-checks.mjs)
   {
     id: 'T35', step: [2], title: 'Teams sending off: "Copy reply"', route: '#/inbox',
-    view: 'default', theme: 'dark', width: 1440,
-    action: [settings({ capabilities: ['calendar', 'mail', 'chats', 'meetings', 'transcripts', 'mail_send'] }), { name: 'selectRow', arg: SEED_IDS.teams1to1 }],
+    view: 'compact', theme: 'dark', width: 1440,
+    action: [settings({ capabilities: ['calendar', 'mail', 'chats', 'meetings', 'transcripts', 'mail_send'] }), { name: 'openRow', arg: SEED_IDS.teams1to1 }],
     after: settings({ capabilities: ['calendar', 'mail', 'chats', 'meetings', 'transcripts', 'mail_send', 'chat_send'] }),
     checks: [
-      { name: 'primary "Copy reply"', selector: `${bar(read(SEED_IDS.teams1to1))} [data-action="reply-copy"]`, exact: 'Copy reply' },
-      { name: 'no Send', selector: `${read(SEED_IDS.teams1to1)} [data-action="reply-send"]`, absent: true },
+      { name: 'primary "Copy reply"', selector: `${bar(crow(SEED_IDS.teams1to1))} [data-action="reply-copy"]`, exact: 'Copy reply' },
+      { name: 'no Send', selector: `${crow(SEED_IDS.teams1to1)} [data-action="reply-send"]`, absent: true },
     ],
     covers: ['r2.copy-reply'],
   },
   {
     id: 'T36', step: [2], title: 'Your own Outlook message: no reply box, Done', route: '#/inbox',
-    view: 'default', theme: 'light', width: 1440, action: { name: 'selectRow', arg: 'm-thread-mine' },
+    view: 'compact', theme: 'light', width: 1440, action: { name: 'openRow', arg: 'm-thread-mine' },
     checks: [
-      { name: 'it is in the reading pane', selector: read('m-thread-mine'), count: 1 },
-      { name: 'no reply box', selector: `${read('m-thread-mine')} #reply-body`, absent: true },
-      { name: 'Done is the primary', selector: `${read('m-thread-mine')} .ws-btn-primary`, text: 'Done' },
+      { name: 'it is open under its row', selector: crow('m-thread-mine'), count: 1 },
+      { name: 'no reply box', selector: `${crow('m-thread-mine')} #reply-body`, absent: true },
+      { name: 'Done is the primary', selector: `${crow('m-thread-mine')} .ws-btn-primary`, text: 'Done' },
     ],
     covers: ['r2.own-mail'],
   },
@@ -148,16 +149,16 @@ const MORE = [
   },
   {
     id: 'T38', step: [2], title: 'The critical message’s ⋯ holds Snooze', route: '#/inbox',
-    view: 'default', theme: 'light', width: 1440, action: { name: 'openMore', arg: `reply:${SEED_IDS.critical}` },
+    view: 'compact', theme: 'light', width: 1440, action: { name: 'openMore', arg: `reply:${SEED_IDS.critical}` },
     checks: [
-      { name: 'Snooze and its four choices under ⋯', selector: `${read(SEED_IDS.critical)} details[data-menu="reply-more"] [data-action="message-snooze"]`, count: 4 },
+      { name: 'Snooze and its four choices under ⋯', selector: `${crow(SEED_IDS.critical)} details[data-menu="reply-more"] [data-action="message-snooze"]`, count: 4 },
     ],
     covers: ['r2.snooze-under-more'],
   },
   {
     id: 'T39', step: [2], title: 'Draft options… opens its popover', route: '#/inbox',
-    view: 'default', theme: 'dark', width: 1680,
-    action: [{ name: 'openMore', arg: `reply:${SEED_IDS.teams1to1}` }, click(`${read(SEED_IDS.teams1to1)} [data-action="ai-draft-options"]`), until('#draft-options'), { name: 'wait', arg: 400 }],
+    view: 'compact', theme: 'dark', width: 1680,
+    action: [{ name: 'openMore', arg: `reply:${SEED_IDS.teams1to1}` }, click(`${crow(SEED_IDS.teams1to1)} [data-action="ai-draft-options"]`), until('#draft-options'), { name: 'wait', arg: 400 }],
     after: click('#draft-options [data-action="ai-draft-cancel"]'),
     checks: [
       { name: 'the Draft with AI popover', selector: '#draft-options', text: 'Draft with AI' },
@@ -167,7 +168,7 @@ const MORE = [
   },
   {
     id: 'T40', step: [2], title: 'Settings › Microsoft 365: Allow actions', route: '#/settings/microsoft',
-    view: 'default', theme: 'light', width: 1440, scroll: '.ws-card:has([data-action="graph-permission"])',
+    view: 'compact', theme: 'light', width: 1440, scroll: '.ws-card:has([data-action="graph-permission"])',
     checks: [
       { name: 'the Allow actions copy', selector: '.ws-card:has([data-action="graph-permission"])', text: ['Allow actions', 'Nothing is sent without your click.'], order: true },
       { name: 'a switch per action', selector: 'input[data-action="graph-permission"]', min: 2 },
@@ -178,7 +179,7 @@ const MORE = [
   // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs, meetings-settings-checks.mjs)
   {
     id: 'T41', step: [3], title: 'A meeting’s "with …" and its people', route: MTG,
-    view: 'default', theme: 'light', width: 1440, action: menu(`details[data-menu="people-${SEED_IDS.readyMeeting}"]`),
+    view: 'compact', theme: 'light', width: 1440, action: menu(`details[data-menu="people-${SEED_IDS.readyMeeting}"]`),
     checks: [
       { name: 'the header’s "with …"', selector: '.ws-mtg-with', text: 'with' },
       { name: 'the people popover', selector: '.ws-mtg-people-pop .ws-mtg-people' },
@@ -187,7 +188,7 @@ const MORE = [
   },
   {
     id: 'T42', step: [3], title: 'A pinned tab with no document: "Make Formal summary"', route: MTG,
-    view: 'default', theme: 'dark', width: 1440, action: click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="tpl:formal-summary"]'),
+    view: 'compact', theme: 'dark', width: 1440, action: click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="tpl:formal-summary"]'),
     checks: [
       { name: '"No Formal summary yet."', selector: '.ws-mtg-nosummary', text: 'No Formal summary yet.' },
       { name: 'the primary "Make Formal summary"', selector: '.ws-mtg-strip [data-action="meeting-make-tab"]', text: 'Make Formal summary' },
@@ -196,7 +197,7 @@ const MORE = [
   },
   {
     id: 'T43', step: [3], title: 'Action items off: "Review 2 tasks" and ⋯ › Action items', route: MTG,
-    view: 'default', theme: 'light', width: 1440,
+    view: 'compact', theme: 'light', width: 1440,
     action: [settings({ meetings: { actionItems: false } }), menu('.ws-mtg-strip > .ws-menu')], after: settings({ meetings: { actionItems: true } }),
     checks: [
       { name: 'no column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', absent: true },
@@ -207,7 +208,7 @@ const MORE = [
   },
   {
     id: 'T44', step: [3, 4], title: 'Adding a meeting’s task to Todoist, and Undo', route: MTG,
-    view: 'default', theme: 'dark', width: 1680, action: [click('[data-action="meeting-items-add"]'), until('.ws-mtg-items-foot [data-action="meeting-items-undo"]')],
+    view: 'compact', theme: 'dark', width: 1680, action: [click('[data-action="meeting-items-add"]'), until('.ws-mtg-items-foot [data-action="meeting-items-undo"]')],
     after: click('.ws-mtg-items-foot [data-action="meeting-items-undo"]'),
     checks: [
       { name: '"Added 1 to Todoist · Undo"', selector: '.ws-mtg-items-foot', text: ['Added 1 to Todoist', 'Undo'], order: true },
@@ -216,7 +217,7 @@ const MORE = [
   },
   {
     id: 'T45', step: [3], title: 'At 1000 the action items drop below the summary', route: MTG,
-    view: 'default', theme: 'light', width: 1000,
+    view: 'compact', theme: 'light', width: 1000,
     checks: [
       { name: 'the column is below the pane', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', below: '.ws-mtg-detail' },
     ],
@@ -234,7 +235,7 @@ const MORE = [
   },
   {
     id: 'T47', step: [3], title: 'A plugin’s minutes as a pinned tab', route: MTG,
-    view: 'default', theme: 'light', width: 1440,
+    view: 'compact', theme: 'light', width: 1440,
     action: [settings({ meetings: { summaryTabs: ['plugin:digest', ...SEED_PINS] } }), { name: 'go', arg: MTG }, until('.ws-mtg-tabs [role="tab"][data-key="plugin:digest"]'),
       click('.ws-mtg-tabs [role="tab"][data-key="plugin:digest"]'), { name: 'untilText', arg: { selector: '.ws-mtg-summary', text: 'three decisions' } }],
     after: settings({ meetings: { summaryTabs: SEED_PINS } }),
@@ -246,7 +247,7 @@ const MORE = [
   },
   {
     id: 'T48', step: [3], title: 'An old link: /notes opens Notes', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
-    view: 'default', theme: 'dark', width: 1440,
+    view: 'compact', theme: 'dark', width: 1440,
     checks: [
       { name: 'the Notes pane with its document picker', selector: '.ws-mtg-doc-pick-sum', text: 'of 2' },
     ],
@@ -254,7 +255,7 @@ const MORE = [
   },
   {
     id: 'T49', step: [3], title: 'An old link: /tasks shows the summary with its column', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
-    view: 'compact', theme: 'light', width: 1440,
+    view: 'compact', theme: 'dark', width: 1440,
     checks: [
       { name: 'the summary pane', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
       { name: 'the action items column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)' },
@@ -300,8 +301,8 @@ const MORE = [
   },
   {
     id: 'T54', step: [4], title: 'Inbox ⋯ › Add a task lands in Todoist', route: '#/inbox',
-    view: 'default', theme: 'light', width: 1440,
-    action: [{ name: 'openMore', arg: `reply:${SEED_IDS.priyaMail}` }, click(`${read(SEED_IDS.priyaMail)} [data-action="commitment"]`), until('.ws-modal[open] textarea[name="text"]'),
+    view: 'compact', theme: 'light', width: 1440,
+    action: [{ name: 'openMore', arg: `reply:${SEED_IDS.priyaMail}` }, click(`${crow(SEED_IDS.priyaMail)} [data-action="commitment"]`), until('.ws-modal[open] textarea[name="text"]'),
       click('.ws-modal[open] button[type="submit"]'), until('.ws-toast')],
     checks: [
       { name: 'the toast says it is in Todoist', selector: '.ws-toast', text: 'Todoist' },
@@ -350,9 +351,9 @@ const MORE = [
   // ---------------------------------------------------------------- step 7 (ai-routes-checks.mjs R5)
   {
     id: 'T59', step: [7], title: 'The first-use chooser offers the ready profiles', route: '#/inbox',
-    view: 'default', theme: 'dark', width: 1440,
-    action: [{ name: 'mutate', arg: { op: 'ai_settings_save', data: { ...SEED_AI, defaultProfile: null } } }, { name: 'selectRow', arg: SEED_IDS.teams1to1 },
-      click(`${read(SEED_IDS.teams1to1)} [data-action="ai-draft-quick"]`), until('.ws-modal[open] [data-action="ai-choose"]'), { name: 'wait', arg: 400 }],
+    view: 'compact', theme: 'dark', width: 1440,
+    action: [{ name: 'mutate', arg: { op: 'ai_settings_save', data: { ...SEED_AI, defaultProfile: null } } }, { name: 'openRow', arg: SEED_IDS.teams1to1 },
+      click(`${crow(SEED_IDS.teams1to1)} [data-action="ai-draft-quick"]`), until('.ws-modal[open] [data-action="ai-choose"]'), { name: 'wait', arg: 400 }],
     after: [click('.ws-modal[open] [data-modal-close]'), { name: 'mutate', arg: { op: 'ai_settings_save', data: SEED_AI } }],
     checks: [
       { name: '"Choose which AI writes for you"', selector: '.ws-modal[open] .ws-modal-header h2', exact: 'Choose which AI writes for you' },
@@ -711,12 +712,13 @@ const ASK_STOPS = [
     covers: ['a9.settings-ai'],
   },
   {
-    id: 'T82', step: [9], title: 'Settings › Layout: the shortcuts and "Ask in the menu"', route: '#/settings/layout',
+    id: 'T82', step: [9], title: 'Settings › Layout: the shortcuts, "Ask in the menu" and "Quick capture"', route: '#/settings/layout',
     view: 'compact', theme: 'dark', width: 1440, scroll: '.ws-card:has(kbd.ws-kbd)',
     checks: [
       { name: '"⌘K — Ask", "⌘N — Quick capture", "⌘. — Stop an answer"', selector: '.ws-setting-row:has(kbd.ws-kbd)', text: ['Ask⌘K', 'Quick capture⌘N', 'Stop an answer⌘.'], order: true },
       { name: '"Ask in the menu", "Also turns on ⌘K and the Ask page."', selector: '.ws-setting-row:has([data-setting="askInMenu"])', text: ['Ask in the menu', 'Also turns on ⌘K and the Ask page.'], order: true },
       { name: 'it is on', selector: '[data-setting="askInMenu"]:checked', any: true, count: 1 },
+      { name: '"Quick capture", "Add a task or a note with ⌘N.", on', selector: '.ws-setting-row:has([data-setting="captureEnabled"]:checked)', text: ['Quick capture', 'Add a task or a note with ⌘N.'], order: true },
     ],
     covers: ['a9.shortcuts-switch'],
   },
@@ -731,6 +733,96 @@ const ASK_STOPS = [
       { name: 'its tooltip "Ask (⌘K)"', selector: '[data-action="ask-rail"]', attr: ['data-tip', 'Ask (⌘K)'] },
     ],
     covers: ['a9.rail'],
+  },
+];
+
+/** Default's own screens, as the original app draws them, and what is off by default
+ *  (docs/superpowers/specs/2026-11-30-default-view-parity-design.md). T86 looks at the form and
+ *  clicks nothing in it; T87 puts the seed's settings back, also when one of its steps fails. */
+const MENU_BAR_SOURCES = on => ({ replies: on, tasks: on, meetings: on, automations: on });
+const TODAY_ROW = `.ws-attention .ws-msg-row[data-action="open-message"][data-id="${SEED_IDS.priyaMail}"]`;
+const MEETING_TAB = tab => `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${tab}"]`;
+const DEFAULT_STOPS = [
+  {
+    id: 'T84', step: [3], title: 'Default Meetings: its sections, no strip and no action items column', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
+    view: 'default', theme: 'light', width: 1440,
+    checks: [
+      { name: 'the meetings list', selector: '.ws-mtg-row', min: 2 },
+      { name: 'Notes is the section shown', selector: `${MEETING_TAB('notes')}[aria-selected="true"]`, count: 1 },
+      ...['transcript', 'tasks', 'files'].map(tab => ({ name: `the ${tab} section`, selector: MEETING_TAB(tab), count: 1 })),
+      { name: 'the notes, with their document picker', selector: '.ws-mtg-detail[data-panel="notes"] .ws-mtg-doc-pick-sum', text: 'of 2' },
+      { name: 'the people as faces', selector: '.ws-mtg-head .ws-mtg-stack .ws-mtg-faces', count: 1 },
+      { name: 'no strip and no summary tabs', selector: '.ws-mtg-strip, .ws-mtg-tabs', absent: true },
+      { name: 'no "with …"', selector: '.ws-mtg-with', absent: true },
+      { name: 'no action items column', selector: '.ws-mtg-items', absent: true },
+    ],
+    covers: ['d3.meeting-sections'],
+  },
+  {
+    id: 'T85', step: [1], title: 'Default Today: Customize, ⋯, and rows that don’t open in place', route: '#/today',
+    view: 'default', theme: 'light', width: 1680,
+    // The row's click, in a second picture: the message opens in Inbox.
+    next: {
+      title: 'The row’s click opens the message in Inbox',
+      action: [click(TODAY_ROW), until(read(SEED_IDS.priyaMail))],
+      checks: [
+        { name: 'the Inbox', selector: '.ws-page-inbox', count: 1 },
+        { name: 'the message is in the reading pane', selector: read(SEED_IDS.priyaMail), count: 1 },
+        { name: 'Today is gone', selector: '.ws-today-page', absent: true },
+      ],
+    },
+    checks: [
+      { name: 'Customize', selector: '.ws-today-actions > [data-action="today-customize"]', exact: 'Customize' },
+      { name: 'the original ⋯', selector: '.ws-today-actions details[data-menu="today-layouts"] > summary', count: 1 },
+      { name: 'not Compact’s ⋯', selector: TODAY_MORE, absent: true },
+      { name: 'the greeting', selector: '.ws-today-head', text: 'Good ' },
+      { name: 'Priya’s row opens the message', selector: TODAY_ROW, count: 1 },
+      { name: 'no row opens in place', selector: '.ws-attention [data-action="attention-open"], .ws-attention .ws-msg-row[aria-expanded]', absent: true },
+      { name: 'no row is open', selector: '.ws-today-page .ws-crow-body', absent: true },
+    ],
+    covers: ['d1.today'],
+  },
+  {
+    id: 'T86', step: [2], title: 'Default Inbox: the reply form, with Save draft and Review & send', route: '#/inbox',
+    view: 'default', theme: 'dark', width: 1440, scroll: `${read(SEED_IDS.priyaMail)} [data-form="reply"]`,
+    action: { name: 'selectRow', arg: SEED_IDS.priyaMail },
+    checks: [
+      { name: 'the header: Open in Outlook, Done, Snooze, the lane', selector: `${read(SEED_IDS.priyaMail)} .ws-read-actions`, text: ['Open in Outlook', 'Done', 'Snooze'], order: true },
+      { name: 'the lane choice', selector: `${read(SEED_IDS.priyaMail)} .ws-read-actions select[data-action="message-lane"]`, count: 1 },
+      { name: 'Draft with AI', selector: `${read(SEED_IDS.priyaMail)} .ws-reply-head [data-action="ai-draft-options"]`, text: 'Draft with AI' },
+      { name: '"You review every reply before it is sent."', selector: `${read(SEED_IDS.priyaMail)} .ws-reply-actions`, text: 'You review every reply before it is sent.' },
+      { name: 'Save draft', selector: `${read(SEED_IDS.priyaMail)} .ws-reply-actions [data-action="draft-save"]`, exact: 'Save draft' },
+      { name: 'Review & send, the form’s one submit', selector: `${read(SEED_IDS.priyaMail)} [data-form="reply"][data-review] [type="submit"]`, count: 1, exact: 'Review & send' },
+      { name: 'no Send that sends on click', selector: '[data-action="reply-send"]', any: true, absent: true },
+      { name: 'none of Compact’s composer', selector: '.ws-reply-bar, #reply-change, .ws-reply-hint, .ws-reply-status', absent: true },
+      { name: 'no action_prepare', op: 'action_prepare', count: 0 },
+      { name: 'no action_confirm', op: 'action_confirm', count: 0 },
+      { name: 'no draft_save', op: 'draft_save', count: 0 },
+    ],
+    covers: ['d2.reply-form'],
+  },
+  {
+    // The seed turns these on for the other stops; off is the default. ⌘K and ⌘N do nothing then.
+    id: 'T87', step: [6, 9], title: 'Ask, quick capture and the menu-bar count off, as by default', route: '#/settings/notifications',
+    view: 'default', theme: 'dark', width: 1440, scroll: '.ws-card:has(input[data-source])',
+    action: [settings({ askInMenu: false, captureEnabled: false, menuBar: MENU_BAR_SOURCES(false) }), key('k', { meta: true }), key('n', { meta: true }), { name: 'menuBar' }],
+    after: settings({ askInMenu: true, captureEnabled: true, menuBar: MENU_BAR_SOURCES(true) }),
+    always: true,
+    checks: [
+      { name: 'no Ask field or button in the menu', selector: '.ws-ask-field, #ask-input, [data-action="ask-rail"]', absent: true },
+      { name: '⌘K opened nothing', selector: '.ws-ask-recent, .ws-ask-page', absent: true },
+      { name: '⌘N opened nothing', selector: '.ws-capture', absent: true },
+      { name: 'four switches', selector: 'input[data-source]', any: true, count: 4 },
+      { name: 'none on', selector: 'input[data-source]:checked', any: true, absent: true },
+      { name: '"Nothing is counted. The icon stays plain."', selector: '.ws-card:has(input[data-source])', text: 'Nothing is counted. The icon stays plain.' },
+      { name: 'something still needs fixing', selector: '.ws-mb-fixes .ws-mb-fix', min: 1 },
+      { name: 'no number', fact: 'computed.label', equals: '' },
+      { name: 'the count is 0', fact: 'computed.count', equals: 0 },
+      { name: 'no amber', fact: 'computed.amber', equals: false },
+      { name: 'the applied view equals the recount', fact: 'appliedEqualsComputed', equals: true },
+      { name: 'no row in the menu', fact: 'rowTexts.length', equals: 0 },
+    ],
+    covers: ['d9.defaults-off'],
   },
 ];
 
@@ -850,23 +942,23 @@ export const STOPS = [
     covers: ['r2.change-line', 'r2.autosave'],
   },
   {
-    id: 'T08', step: [2], title: 'Default Inbox: Priya’s mail selected', route: '#/inbox',
-    view: 'default', theme: 'light', width: 1440, action: { name: 'selectRow', arg: SEED_IDS.priyaMail },
+    id: 'T08', step: [2], title: 'Compact Inbox: Priya’s mail open in place', route: '#/inbox',
+    view: 'compact', theme: 'light', width: 1440, action: { name: 'openRow', arg: SEED_IDS.priyaMail },
     checks: [
-      { name: 'the mail is in the reading pane', selector: read(SEED_IDS.priyaMail), count: 1 },
-      { name: 'primary "Send to Priya…"', selector: `${bar(read(SEED_IDS.priyaMail))} [data-action="reply-send"]`, exact: 'Send to Priya…' },
-      { name: 'three controls', selector: controls(read(SEED_IDS.priyaMail)), count: 3 },
+      { name: 'the mail is open under its row', selector: crow(SEED_IDS.priyaMail), count: 1 },
+      { name: 'primary "Send to Priya…"', selector: `${bar(crow(SEED_IDS.priyaMail))} [data-action="reply-send"]`, exact: 'Send to Priya…' },
+      { name: 'three controls', selector: controls(crow(SEED_IDS.priyaMail)), count: 3 },
     ],
     covers: ['r2.mail-ellipsis', 'r2.three-controls'],
   },
   {
-    id: 'T09', step: [2], title: 'Default Inbox at 1000: the critical message', route: '#/inbox',
-    view: 'default', theme: 'dark', width: 1000, action: { name: 'selectRow', arg: SEED_IDS.critical },
+    id: 'T09', step: [2], title: 'Compact Inbox at 1000: the critical message', route: '#/inbox',
+    view: 'compact', theme: 'dark', width: 1000, action: { name: 'openRow', arg: SEED_IDS.critical },
     checks: [
-      { name: 'the message is in the reading pane', selector: read(SEED_IDS.critical), count: 1 },
-      { name: 'Acknowledge is a visible button on the bar', selector: `${bar(read(SEED_IDS.critical))} > [data-action="message-ack"]`, count: 1 },
-      { name: 'no Snooze ▾ in its place', selector: `${bar(read(SEED_IDS.critical))} > details[data-menu="reply-snooze"]`, absent: true },
-      { name: 'three controls', selector: controls(read(SEED_IDS.critical)), count: 3 },
+      { name: 'the message is open under its row', selector: crow(SEED_IDS.critical), count: 1 },
+      { name: 'Acknowledge is a visible button on the bar', selector: `${bar(crow(SEED_IDS.critical))} > [data-action="message-ack"]`, count: 1 },
+      { name: 'no Snooze ▾ in its place', selector: `${bar(crow(SEED_IDS.critical))} > details[data-menu="reply-snooze"]`, absent: true },
+      { name: 'three controls', selector: controls(crow(SEED_IDS.critical)), count: 3 },
     ],
     covers: ['r2.acknowledge', 'r2.three-controls'],
   },
@@ -893,8 +985,8 @@ export const STOPS = [
     covers: ['c1.today-menu'],
   },
   {
-    id: 'T12', step: [1, 4, 5], title: 'Default Today at 1680: widgets', route: '#/today',
-    view: 'default', theme: 'dark', width: 1680, scroll: '.ws-commitments',
+    id: 'T12', step: [1, 4, 5], title: 'Compact Today at 1680: widgets', route: '#/today',
+    view: 'compact', theme: 'dark', width: 1680, scroll: '.ws-commitments',
     checks: [
       { name: 'no layout toolbar before ⋯ opens', selector: '.ws-today-head [data-action="today-lock"], .ws-today-head [data-action="today-customize"], .ws-today-head .ws-today-layout-pill', absent: true },
       { name: '⋯ present', selector: `${TODAY_MORE} > summary`, count: 1 },
@@ -919,7 +1011,7 @@ export const STOPS = [
   // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs), step 4 (tasks-provider-checks.mjs)
   {
     id: 'T14', step: [3, 4], title: 'A ready meeting: summary first, the strip and action items', route: MTG,
-    view: 'default', theme: 'light', width: 1440,
+    view: 'compact', theme: 'light', width: 1440,
     checks: [
       { name: 'the summary pane is shown', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
       { name: 'the summary', selector: '.ws-mtg-summary .ws-md' },
@@ -934,7 +1026,7 @@ export const STOPS = [
   },
   {
     id: 'T15', step: [3], title: 'A ready meeting: the pinned summary tabs', route: MTG,
-    view: 'default', theme: 'light', width: 1440,
+    view: 'compact', theme: 'light', width: 1440,
     checks: [
       { name: 'the tablist', selector: '.ws-mtg-tabs[role="tablist"]', count: 1 },
       { name: 'Formal summary, Short summary, in that order', selector: '.ws-mtg-tabs', text: ['Formal summary', 'Short summary'], order: true },
@@ -943,7 +1035,7 @@ export const STOPS = [
   },
   {
     id: 'T16', step: [3], title: 'A ready meeting: the strip’s ⋯', route: MTG,
-    view: 'default', theme: 'light', width: 1440, action: { name: 'openMore', arg: 'meeting' },
+    view: 'compact', theme: 'light', width: 1440, action: { name: 'openMore', arg: 'meeting' },
     checks: [
       { name: '⋯ is open', selector: `${MEETING_MORE}[open]`, count: 1 },
       { name: 'Transcript', selector: `${MEETING_MORE} [data-action="meeting-pane"][data-pane="transcript"]`, count: 1 },
@@ -1164,5 +1256,6 @@ export const STOPS = [
   ...MORE,
   ...VOICE_STOPS,
   ...ASK_STOPS,
+  ...DEFAULT_STOPS,
   REMOVING_TODOIST,
 ];

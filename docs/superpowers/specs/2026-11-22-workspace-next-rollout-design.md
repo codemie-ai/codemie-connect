@@ -1,6 +1,7 @@
 # Workspace next · rollout overview
 
 **Status:** agreed in brainstorming on 2026-11-22. Each step gets its own design before it is planned.
+**Amended 2026-11-30:** Today's single ⋯, the reply rules and the Meetings layout (summary first, action items column, transcript, notes and files behind ⋯) apply only in Compact; Default draws the original screens. Ask, quick capture and the menu-bar count are off by default in both views. See 2026-11-30-default-view-parity-design.md.
 **Background:** the earlier feature and UI comparison analysis (2026-11-19) and the UI comparison done in the same session.
 
 ## Intent

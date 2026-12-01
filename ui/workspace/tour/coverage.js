@@ -1,5 +1,6 @@
 // The real-app tour's coverage matrix (design docs/superpowers/specs/2026-11-24-real-app-tour-design.md
-// § 7): every user-visible feature of rollout steps 0–9, each with the design it comes from. A
+// § 7): every user-visible feature of rollout steps 0–9, each with the design it comes from, and
+// the view it needs where it is one view's only (the d rows are Default's own screens). A
 // stop of `script.js` names the features it shows in `covers`. The report colours each row:
 // - `built`: green when a passing stop covers it, red with no stop or when all its stops failed;
 // - `browser`: amber, for what the real app can't show without sending or without the desktop;
@@ -21,6 +22,7 @@ const VOICE = 'docs/superpowers/specs/2026-11-25-reply-voice-design.md';
 const VOICE_CHECKS = 'ui/test/browser/voice-checks.mjs';
 const ASK = 'docs/superpowers/specs/2026-11-26-ask-capture-design.md';
 const ASK_CHECKS = 'ui/test/browser/ask-checks.mjs';
+const PARITY = 'docs/superpowers/specs/2026-11-30-default-view-parity-design.md';
 
 export const FEATURES = [
   // step 0: the Connect marketplace
@@ -36,69 +38,72 @@ export const FEATURES = [
   { id: 'c1.compact-inbox', step: 1, text: 'Compact Inbox: one list of one-line rows, no reading pane', spec: COMPACT, status: 'built' },
   { id: 'c1.open-in-place', step: 1, text: 'Compact Inbox rows open in place, with the thread and the reply box', spec: COMPACT, status: 'built' },
   { id: 'c1.compact-today', step: 1, text: 'Compact Today: the date and summary line, no avatar, no greeting', spec: COMPACT, status: 'built' },
-  { id: 'c1.today-menu', step: 1, text: 'Today’s toolbar lives in one ⋯ menu', spec: COMPACT, status: 'built' },
+  { id: 'c1.today-menu', step: 1, text: 'Compact: Today’s toolbar lives in one ⋯ menu', spec: COMPACT, status: 'built' },
   { id: 'c1.hide-pages', step: 1, text: 'Settings › Layout hides a page from the menu', spec: COMPACT, status: 'built' },
   { id: 'c1.hidden-route', step: 1, text: 'A hidden page still opens by its route, greyed in the menu while open', spec: COMPACT, status: 'built' },
   { id: 'c1.last-switch', step: 1, text: 'The last visible page’s switch is disabled: "Keep one page in the menu."', spec: COMPACT, status: 'built' },
+  { id: 'd1.today', step: 1, text: 'Default Today: Customize and ⋯ in the header; a "Needs your reply" row opens its message in Inbox, not in place', spec: `${PARITY} § 6`, status: 'built' },
 
   // step 2: Reply
-  { id: 'r2.named-send', step: 2, text: 'The primary names who it sends to ("Send to Jordan")', spec: REPLY, status: 'built' },
-  { id: 'r2.mail-ellipsis', step: 2, text: 'A mail reply’s primary ends with … (it asks before sending)', spec: REPLY, status: 'built' },
-  { id: 'r2.draft-link', step: 2, text: 'The empty box offers "Write a reply, or ✦ draft with AI"', spec: REPLY, status: 'built' },
-  { id: 'r2.change-line', step: 2, text: 'With text in the box, "✦ Tell AI what to change" shows', spec: REPLY, status: 'built' },
-  { id: 'r2.three-controls', step: 2, text: 'The reply bar has three controls: the primary, Snooze ▾ or Acknowledge, and ⋯', spec: REPLY, status: 'built' },
-  { id: 'r2.more-menu', step: 2, text: '⋯ holds Done, Draft options…, Summarize, Open in Teams, Move to lane and Add a task', spec: REPLY, status: 'built' },
-  { id: 'r2.acknowledge', step: 2, text: 'An unacknowledged critical message shows Acknowledge in Snooze’s place', spec: REPLY, status: 'built' },
-  { id: 'r2.autosave', step: 2, text: 'The reply autosaves: "Saved on this device"', spec: REPLY, status: 'built' },
-  { id: 'r2.copy-reply', step: 2, text: 'With sending not allowed, the primary is "Copy reply"', spec: REPLY, status: 'built' },
-  { id: 'r2.own-mail', step: 2, text: 'Your own Outlook message has no reply box; Done is the primary', spec: REPLY, status: 'built' },
-  { id: 'r2.group-label', step: 2, text: 'A group chat’s primary names the chat ("Send to Release crew")', spec: REPLY, status: 'built' },
-  { id: 'r2.snooze-under-more', step: 2, text: 'When Acknowledge takes Snooze’s place, Snooze and its choices move under ⋯', spec: REPLY, status: 'built' },
-  { id: 'r2.draft-options', step: 2, text: 'Draft options… opens the Draft with AI popover', spec: REPLY, status: 'built' },
-  { id: 'r2.allow-actions', step: 2, text: 'Settings › Microsoft 365 › Allow actions: "Nothing is sent without your click."', spec: REPLY, status: 'built' },
+  { id: 'r2.named-send', step: 2, text: 'Compact: The primary names who it sends to ("Send to Jordan")', spec: REPLY, status: 'built' },
+  { id: 'r2.mail-ellipsis', step: 2, text: 'Compact: A mail reply’s primary ends with … (it asks before sending)', spec: REPLY, status: 'built' },
+  { id: 'r2.draft-link', step: 2, text: 'Compact: The empty box offers "Write a reply, or ✦ draft with AI"', spec: REPLY, status: 'built' },
+  { id: 'r2.change-line', step: 2, text: 'Compact: With text in the box, "✦ Tell AI what to change" shows', spec: REPLY, status: 'built' },
+  { id: 'r2.three-controls', step: 2, text: 'Compact: The reply bar has three controls: the primary, Snooze ▾ or Acknowledge, and ⋯', spec: REPLY, status: 'built' },
+  { id: 'r2.more-menu', step: 2, text: 'Compact: ⋯ holds Done, Draft options…, Summarize, Open in Teams, Move to lane and Add a task', spec: REPLY, status: 'built' },
+  { id: 'r2.acknowledge', step: 2, text: 'Compact: An unacknowledged critical message shows Acknowledge in Snooze’s place', spec: REPLY, status: 'built' },
+  { id: 'r2.autosave', step: 2, text: 'Compact: The reply autosaves: "Saved on this device"', spec: REPLY, status: 'built' },
+  { id: 'r2.copy-reply', step: 2, text: 'Compact: With sending not allowed, the primary is "Copy reply"', spec: REPLY, status: 'built' },
+  { id: 'r2.own-mail', step: 2, text: 'Compact: Your own Outlook message has no reply box; Done is the primary', spec: REPLY, status: 'built' },
+  { id: 'r2.group-label', step: 2, text: 'Compact: A group chat’s primary names the chat ("Send to Release crew")', spec: REPLY, status: 'built' },
+  { id: 'r2.snooze-under-more', step: 2, text: 'Compact: When Acknowledge takes Snooze’s place, Snooze and its choices move under ⋯', spec: REPLY, status: 'built' },
+  { id: 'r2.draft-options', step: 2, text: 'Compact: Draft options… opens the Draft with AI popover', spec: REPLY, status: 'built' },
+  { id: 'r2.allow-actions', step: 2, text: 'Compact: Settings › Microsoft 365 › Allow actions: "Nothing is sent without your click."', spec: REPLY, status: 'built' },
   {
-    id: 'r2.teams-send', step: 2, text: 'A Teams reply sends on click, once, and the status says "Sent to <name>."', spec: REPLY, status: 'browser',
+    id: 'r2.teams-send', step: 2, text: 'Compact: A Teams reply sends on click, once, and the status says "Sent to <name>."', spec: REPLY, status: 'browser',
     reason: 'It is a real send; the tour sends nothing (Rust refuses action_prepare and action_confirm).',
     browserCheck: { file: 'ui/test/browser/reply-checks.mjs', check: 'reply R4', set: 'reply' },
   },
   {
-    id: 'r2.cmd-enter', step: 2, text: '⌘↩ sends only a touched reply, once, and never from inside a menu', spec: REPLY, status: 'browser',
+    id: 'r2.cmd-enter', step: 2, text: 'Compact: ⌘↩ sends only a touched reply, once, and never from inside a menu', spec: REPLY, status: 'browser',
     reason: 'It is a send from the keyboard; the tour sends nothing and types no keys.',
     browserCheck: { file: 'ui/test/browser/reply-checks.mjs', check: 'reply R7', set: 'reply' },
   },
   {
-    id: 'r2.mail-confirm', step: 2, text: 'A mail reply asks in a confirm dialog before it sends', spec: REPLY, status: 'browser',
+    id: 'r2.mail-confirm', step: 2, text: 'Compact: A mail reply asks in a confirm dialog before it sends', spec: REPLY, status: 'browser',
     reason: 'The confirm needs action_prepare, which reads Microsoft; the tour sends nothing.',
     browserCheck: { file: 'ui/test/browser/reply-checks.mjs', check: 'reply R6', set: 'reply' },
   },
+  { id: 'd2.reply-form', step: 2, text: 'Default Inbox: the reader’s actions, and the reply form with Draft with AI, Save draft and Review & send', spec: `${PARITY} § 7`, status: 'built' },
 
   // step 3: Meetings default view
-  { id: 'mv3.summary-first', step: 3, text: 'A meeting opens on its summary', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.strip', step: 3, text: 'The strip has one primary and ⋯', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.pinned-tabs', step: 3, text: 'Pinned summaries are tabs, in the pinned order', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.panes-behind-more', step: 3, text: 'Transcript, Notes and Advanced › Files sit behind ⋯', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.back-to-summary', step: 3, text: 'Another pane offers "← Back to summary"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.action-items', step: 3, text: 'The action items column beside the summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.summary-first', step: 3, text: 'Compact: A meeting opens on its summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.strip', step: 3, text: 'Compact: The strip has one primary and ⋯', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.pinned-tabs', step: 3, text: 'Compact: Pinned summaries are tabs, in the pinned order', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.panes-behind-more', step: 3, text: 'Compact: Transcript, Notes and Advanced › Files sit behind ⋯', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.back-to-summary', step: 3, text: 'Compact: Another pane offers "← Back to summary"', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.action-items', step: 3, text: 'Compact: The action items column beside the summary', spec: MEETINGS, status: 'built' },
   { id: 'mv3.list-needs-you', step: 3, text: 'The meetings list leads with Needs you', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.with-header', step: 3, text: 'The header’s "with …" opens the people popover', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.make-tab', step: 3, text: 'A pinned tab without its document: "No <name> yet." and the primary "Make <name>"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.review-tasks', step: 3, text: 'With the column off: "Review N tasks" and ⋯ › Action items', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.added-undo', step: 3, text: 'Adding a meeting’s tasks: "Added N to Todoist · Undo"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.column-below', step: 3, text: 'In a narrow window the action items drop below the summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.with-header', step: 3, text: 'Compact: The header’s "with …" opens the people popover', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.make-tab', step: 3, text: 'Compact: A pinned tab without its document: "No <name> yet." and the primary "Make <name>"', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.review-tasks', step: 3, text: 'Compact: With the column off: "Review N tasks" and ⋯ › Action items', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.added-undo', step: 3, text: 'Compact: Adding a meeting’s tasks: "Added N to Todoist · Undo"', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.column-below', step: 3, text: 'Compact: In a narrow window the action items drop below the summary', spec: MEETINGS, status: 'built' },
   { id: 'mv3.pin-menus', step: 3, text: '"Pin a summary ▾" and a template’s "Pin as a summary tab"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.plugin-minutes', step: 3, text: 'A plugin’s minutes as a pinned tab, as text', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.deep-links', step: 3, text: 'Old links (/notes, /tasks) open their panes', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.plugin-minutes', step: 3, text: 'Compact: A plugin’s minutes as a pinned tab, as text', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links (/notes, /tasks) open their panes', spec: MEETINGS, status: 'built' },
   { id: 'mv3.settings-open-on', step: 3, text: 'Settings: "When you open a meeting", the action items switch and the pinned list', spec: MEETINGS, status: 'built' },
+  { id: 'd3.meeting-sections', step: 3, text: 'Default Meetings: the Notes, Transcript, Tasks and Files sections, with no strip, summary tabs or action items column', spec: `${PARITY} § 5`, status: 'built' },
 
   // step 4: Task provider and the Todoist plugin
   { id: 'tp4.by-date', step: 4, text: 'With a provider, Tasks shows By date and List (no Board): To review, Late, Today and the Later folds', spec: TASKS, status: 'built' },
   { id: 'tp4.check-with', step: 4, text: '"Check with <name>" rows with Nudge, Snooze ▾ and ⋯', spec: TASKS, status: 'built' },
   { id: 'tp4.looks-handled', step: 4, text: 'A task that looks handled says so', spec: TASKS, status: 'built' },
   { id: 'tp4.pending-parked', step: 4, text: 'A pending task has the "Not in Todoist yet" dot; a parked one says why', spec: TASKS, status: 'built' },
-  { id: 'tp4.add-to-provider', step: 4, text: 'A meeting’s action items add to the provider ("Add 2 to Todoist")', spec: TASKS, status: 'built' },
+  { id: 'tp4.add-to-provider', step: 4, text: 'Compact: A meeting’s action items add to the provider ("Add 2 to Todoist")', spec: TASKS, status: 'built' },
   { id: 'tp4.today-widget', step: 4, text: 'Today’s Tasks widget shows the provider’s tasks, with no trash button', spec: TASKS, status: 'built' },
   { id: 'tp4.settings-radio', step: 4, text: 'Settings › Tasks: "Where your tasks live", Connect or Todoist', spec: TASKS, status: 'built' },
-  { id: 'tp4.local-board', step: 4, text: 'On Connect, Tasks keeps Board, List and By date', spec: TASKS, status: 'built' },
+  { id: 'tp4.local-board', step: 4, text: 'Compact, on Connect: Tasks shows Board, List and By date', spec: TASKS, status: 'built' },
   { id: 'tp4.accept-all', step: 4, text: 'Accept all moves every task to review onto the board', spec: TASKS, status: 'built' },
   { id: 'tp4.late-menu', step: 4, text: 'Late ⋯: Move all to Tomorrow or Monday, Pick date…, Done all', spec: TASKS, status: 'built' },
   { id: 'tp4.done-undo', step: 4, text: 'A task ticked done: "Marked 1 done · Undo"', spec: TASKS, status: 'built' },
@@ -130,8 +135,8 @@ export const FEATURES = [
   // step 6: Menu-bar count
   { id: 'mb6.settings-card', step: 6, text: 'Settings › Notifications: the Menu bar card with four switches', spec: MENU_BAR, status: 'built' },
   { id: 'mb6.fix-rows', step: 6, text: '"Needs fixing" rows with Fix', spec: MENU_BAR, status: 'built' },
-  { id: 'mb6.tray-state', step: 6, text: 'The menu bar’s count and amber, applied as recounted', spec: MENU_BAR, status: 'built' },
-  { id: 'mb6.row-texts', step: 6, text: 'The tray menu’s row texts', spec: MENU_BAR, status: 'built' },
+  { id: 'mb6.tray-state', step: 6, text: 'With sources chosen, the menu bar’s count and amber, applied as recounted', spec: MENU_BAR, status: 'built' },
+  { id: 'mb6.row-texts', step: 6, text: 'With sources chosen, the tray menu’s row texts', spec: MENU_BAR, status: 'built' },
   {
     id: 'mb6.row-click', step: 6, text: 'A tray row’s click opens its place in the window', spec: MENU_BAR, status: 'browser',
     reason: 'It is a click in the macOS menu bar; the tour builds no tray and touches no desktop.',
@@ -215,8 +220,8 @@ export const FEATURES = [
   },
 
   // step 9: Ask and quick capture
-  { id: 'a9.field', step: 9, text: 'The Ask field first in the menu, and its About chip', spec: `${ASK} § 2`, status: 'built' },
-  { id: 'a9.cmd-k', step: 9, text: '⌘K focuses the field, with Recent', spec: `${ASK} § 11`, status: 'built' },
+  { id: 'a9.field', step: 9, text: 'With Ask on, its field first in the menu, and its About chip', spec: `${ASK} § 2`, status: 'built' },
+  { id: 'a9.cmd-k', step: 9, text: 'With Ask on, ⌘K focuses the field, with Recent', spec: `${ASK} § 11`, status: 'built' },
   { id: 'a9.thread', step: 9, text: 'The Ask page: a thread’s turns, cite marks and chips, actions, the meta line and the follow-up box', spec: `${ASK} § 7`, status: 'built' },
   { id: 'a9.compact', step: 9, text: 'The Ask page in Compact: one column and History ▾', spec: `${ASK} § 12`, status: 'built' },
   { id: 'a9.add-as-task', step: 9, text: '+ Add as task fills quick capture with the action’s words and due date', spec: `${ASK} § 8`, status: 'built' },
@@ -224,9 +229,9 @@ export const FEATURES = [
   { id: 'a9.failed-stopped', step: 9, text: 'A failed turn (Try again, Check Settings › AI) and a stopped turn (Ask again)', spec: `${ASK} § 7`, status: 'built' },
   { id: 'a9.answering', step: 9, text: 'Answering with its profile, Stop shown, the field reading "Answering…"', spec: `${ASK} § 7`, status: 'built' },
   { id: 'a9.settings-ai', step: 9, text: 'Settings › AI’s Ask group and row', spec: `${ASK} § 6`, status: 'built' },
-  { id: 'a9.shortcuts-switch', step: 9, text: 'Settings › Layout: ⌘K, ⌘N and ⌘. in the shortcuts, and "Ask in the menu"', spec: `${ASK} § 11`, status: 'built' },
-  { id: 'a9.rail', step: 9, text: 'The menu as a rail: its ✦ Ask button', spec: `${ASK} § Copy`, status: 'built' },
-  { id: 'c9.cmd-n', step: 9, text: '⌘N opens quick capture', spec: `${ASK} § 9`, status: 'built' },
+  { id: 'a9.shortcuts-switch', step: 9, text: 'Settings › Layout with both on: ⌘K, ⌘N and ⌘. in the shortcuts, "Ask in the menu" and "Quick capture"', spec: `${ASK} § 11`, status: 'built' },
+  { id: 'a9.rail', step: 9, text: 'With Ask on and the menu as a rail: its ✦ Ask button', spec: `${ASK} § Copy`, status: 'built' },
+  { id: 'c9.cmd-n', step: 9, text: 'With "Quick capture" on, ⌘N opens it', spec: `${ASK} § 9`, status: 'built' },
   { id: 'c9.due', step: 9, text: 'Quick capture reads the due date and shows it', spec: `${ASK} § 9`, status: 'built' },
   { id: 'c9.source', step: 9, text: 'Quick capture’s source chip: the selected message', spec: `${ASK} § 9`, status: 'built' },
   { id: 'c9.task-undo', step: 9, text: 'Add saves the task through the provider: "Added to Todoist · Undo"', spec: `${ASK} § 9`, status: 'built' },
@@ -256,4 +261,5 @@ export const FEATURES = [
     reason: 'Both delete; the deny-list refuses deletes.',
     browserCheck: { file: ASK_CHECKS, check: 'ask Q7', set: 'ask' },
   },
+  { id: 'd9.defaults-off', step: 9, text: 'With Ask, quick capture and the menu-bar sources off, as by default: no Ask field, ⌘K and ⌘N do nothing, and the menu-bar view is plain while something needs fixing', spec: `${PARITY} § 2, § 3, § 4`, status: 'built' },
 ];

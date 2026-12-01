@@ -323,17 +323,19 @@ export function buildSeed(testDir, nowMs) {
     },
   });
 
-  // Ask (step 9): the field in the menu, Ask's route on Claude Code (set with `ai` below), and
+  // Ask and quick capture (step 9), both off by default: turned on here for their stops. Ask's
+  // route is on Claude Code (set with `ai` below), and
   // Priya's mail from "Priya N." about the Atlas budget, as the ask-capture design's mock-ups
   // and the seeded threads name it (`ask` below).
   s.settings.askInMenu = true;
+  s.settings.captureEnabled = true;
   const priya = s.records.find(r => r.id === SEED_IDS.priyaMail);
   priya.data.title = 'Atlas budget';
   // T55's Nudge Marek fills the reply box of the task's source message: Jordan's Monday sync
   // notes (an FYI), so Priya's mail keeps its own box empty for step 9's Inbox stops.
   s.records.find(r => r.kind === 'commitment' && r.id === SEED_IDS.checkWithTask).data.sourceId = 'm-fyi-1';
 
-  // Menu bar: every source counted (spec § 4 "Menu bar").
+  // Menu bar: every source counted (spec § 4 "Menu bar"); by default none is.
   s.settings.menuBar = { replies: true, tasks: true, meetings: true, automations: true };
 
   // AI: default Claude Code; Inbox triage on local-ollama with fallback Claude Code (Using

@@ -1,6 +1,7 @@
 # Ask inline and quick capture · design
 
 **Status:** written on 2026-11-26 from the rollout overview's decisions and the code. This is step 9 of `2026-11-22-workspace-next-rollout-design.md`. The run was unattended: every question the overview leaves open is ruled on below, under "Rulings", and listed for the user.
+**Amended 2026-11-30:** Ask (`askInMenu`) and quick capture's ⌘N (the new `captureEnabled`) are off by default in both views. "Ask in the menu" now also turns ⌘K, ⌘. and the Ask page on or off (this replaces ruling 26). With quick capture off, Ask's "Add as task" still opens the bar. See 2026-11-30-default-view-parity-design.md.
 **Builds on:**
 - step 4, `2026-11-23-task-provider-design.md`: the active task provider (Local or the Todoist plugin), `task_save` stamping a new task with it, the local copy as cache and outbox, the "Not in Todoist yet" dot, and absolute due dates (`YYYY-MM-DD` only: Connect resolves every date before it saves);
 - step 5, `2026-11-24-create-tasks-templates-design.md`: tasks made with a source (`sourceId`, `sourceRevision`, `quote`), as Inbox › ⋯ › Add a task makes them;

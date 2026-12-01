@@ -1,6 +1,7 @@
 # Task provider and the Todoist plugin · design
 
 **Status:** written on 2026-11-23 from the rollout overview's decisions, the user's binding decisions for this step, and the code. This is step 4 of `2026-11-22-workspace-next-rollout-design.md`. Decisions the overview and the user left open are ruled on below, under "Rulings for the user".
+**Amended 2026-11-30:** with Connect as the task provider, By date, the status line and the page's new description apply only in Compact, as does Settings › Tasks in the Workspace group; Default has the original Board and List, and Tasks last in the Meetings group. With another provider, the Tasks page is the same in both views. Default shows and adds a meeting's tasks in its Tasks section; the action items column is Compact's. See 2026-11-30-default-view-parity-design.md.
 **Builds on:**
 - step 1, `2026-11-22-compact-view-design.md`: the Compact / Default view, the `--ws-*` size tokens;
 - step 2, `2026-11-22-reply-design.md`: the one gated send path (Nudge uses it, never sends on its own);

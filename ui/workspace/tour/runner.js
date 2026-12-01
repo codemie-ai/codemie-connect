@@ -23,8 +23,8 @@ const OPENS = /open|reveal|pick|link|terminal|download/i;
 const OPENS_WINDOW = /open|reveal|pick|link|download|relaunch|restart/i;
 /** Ops the deny-list's words would catch that only change the window's own settings. */
 const SAFE_OPS = new Set(['settings_update']);
-/** `data-action`s the open words would catch that only fold or switch something in the window. */
-const IN_WINDOW = new Set(['task-row-open']);
+/** `data-action`s the open words would catch that only fold, switch or show something in the window. */
+const IN_WINDOW = new Set(['task-row-open', 'open-message']);
 /** Names refused whatever their kind, and never lifted by `allow`: a login item would point at
  *  the tour binary (Task 1); `ask_start` would run an AI answer (the tour seeds finished threads
  *  instead, and no stop asks, but the gate refuses it should the window ever try). */
@@ -56,6 +56,13 @@ export function denied(kind, name) {
   if (kind === 'window') return n !== 'workspace_request' && (SENDS.test(n) || OPENS_WINDOW.test(n));
   if (kind === 'action' && IN_WINDOW.has(n)) return false;
   return SENDS.test(n) || OPENS.test(n);
+}
+
+/** The names a click on `el` is judged by: its action and setting key, and for Default's Review &
+ *  send (a submit button with neither) the send it starts. */
+function clickNames(el) {
+  const submits = el.closest?.('form[data-form="reply"] [type="submit"]');
+  return [el.getAttribute?.('data-action'), el.getAttribute?.('data-key'), submits ? 'reply-send' : null].filter(Boolean);
 }
 
 /** Whether a stop's `allow` lifts the refusal of `name` (never a send or the login item). */
@@ -296,16 +303,18 @@ export const ACTIONS = {
   openRow: (ctx, id) => openConversation(ctx, id),
   /** Default: selects a conversation into the reading pane (on its lane first). */
   selectRow: (ctx, id) => openConversation(ctx, id),
-  /** Opens a ⋯ menu: `reply:<id>` (the open conversation's reply bar) or `meeting` (the strip). */
+  /** Compact: opens a ⋯ menu, `reply:<id>` (the open conversation's reply bar) or `meeting` (the
+   *  strip). Default has neither. */
   openMore: async (ctx, scope) => {
     const [kind, id] = String(scope).split(':');
     if (kind === 'reply') {
       await openConversation(ctx, id);
-      return openMenu(ctx, `.ws-crow-body[data-message-id="${id}"] details[data-menu="reply-more"], .ws-read[data-message-id="${id}"] details[data-menu="reply-more"]`);
+      return openMenu(ctx, `.ws-crow-body[data-message-id="${id}"] details[data-menu="reply-more"]`);
     }
     return openMenu(ctx, '.ws-mtg-strip > .ws-menu');
   },
-  /** Types `<id>:<text>` into that conversation's reply box, then waits out the autosave. */
+  /** Compact: types `<id>:<text>` into that conversation's reply box, then waits out the autosave
+   *  (Default has none). */
   typeReply: async (ctx, arg) => {
     const at = String(arg).indexOf(':');
     const [id, text] = [arg.slice(0, at), arg.slice(at + 1)];
@@ -319,6 +328,7 @@ export const ACTIONS = {
     await ctx.wait(2000);
     box.blur?.();
   },
+  /** Compact: opens Today's ⋯. */
   openTodayMore: ctx => openMenu(ctx, '.ws-today-actions details[data-menu="today-more"]'),
   hidePage: (ctx, id) => setPage(ctx, id, false),
   showPage: (ctx, id) => setPage(ctx, id, true),
@@ -335,7 +345,7 @@ export const ACTIONS = {
     await ctx.wait(400);
   },
   cancelModal: ctx => ctx.click('.ws-modal[open] .ws-modal-footer [data-modal-close]'),
-  /** A meeting's other pane back to its summary ("← Back to summary"). */
+  /** Compact: a meeting's other pane back to its summary ("← Back to summary"). */
   backToSummary: ctx => ctx.click('.ws-mtg-strip [data-action="meeting-back"]'),
   unfoldRun: async (ctx, id) => {
     await ctx.click(`.ws-run-row[data-id="${id}"]`);
@@ -365,7 +375,8 @@ export const ACTIONS = {
 };
 
 async function openConversation(ctx, id) {
-  const open = `.ws-crow-body[data-message-id="${id}"] .ws-reply-bar, .ws-read[data-message-id="${id}"] .ws-reply-bar`;
+  // Open: Compact's action line under the row, or the actions of Default's reader.
+  const open = `.ws-crow-body[data-message-id="${id}"] .ws-reply-bar, .ws-read[data-message-id="${id}"] .ws-read-actions`;
   if (ctx.doc.querySelector(open)) return;
   const rowSel = `.ws-inbox-row[data-id="${id}"]`;
   // Its lane first (reply-checks.mjs `LANE_OF`), then the others: the lane is native's call.
@@ -481,7 +492,7 @@ export async function runTour({
       },
       click: async target => {
         const el = typeof target === 'string' ? ctx.find(target) : target;
-        for (const name of [el.getAttribute?.('data-action'), el.getAttribute?.('data-key')].filter(Boolean)) {
+        for (const name of clickNames(el)) {
           if (denied('action', name) && !lifted(allow, name)) {
             refused.push({ kind: 'action', name });
             throw refusal('action', name);
@@ -518,6 +529,11 @@ export async function runTour({
         out = await fn(ctx, a.arg);
       }
       return out;
+    };
+    let afterRan = false;
+    const after = async () => {
+      afterRan = true;
+      if (s.after) await step(s.after, 'after');
     };
     try {
       const capture = s.capture !== false;
@@ -595,9 +611,17 @@ export async function runTour({
         result.next = { title: s.next.title, capture: shot };
         result.checks.push({ name: 'next: capture', pass: !shot?.blank, detail: shot?.blank ? 'the capture is blank' : '' });
       }
-      if (s.after) await step(s.after, 'after');
+      await after();
     } catch (e) {
       result.error = String(e?.message || e);
+    }
+    // A stop that must put its settings back does so after a failed step too; the first error stays.
+    if (s.always && !afterRan) {
+      try {
+        await after();
+      } catch (e) {
+        result.checks.push({ name: 'put back', pass: false, detail: String(e?.message || e) });
+      }
     }
     for (const name of s.allow || []) allow.delete(name);
     try {

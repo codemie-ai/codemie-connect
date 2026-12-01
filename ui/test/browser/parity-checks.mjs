@@ -4,7 +4,9 @@
 // are recorded at three widths in both themes, with a fixed clock and time zone, and compared
 // with ui/test/fixtures/default-parity.json, recorded from the original's own ui/ folder.
 //
-//   WORKSPACE_E2E_ONLY=parity                compares this checkout's ui/ with the baseline
+// The full run compares this checkout's ui/ with the baseline, every screen. Alone, with
+// WORKSPACE_E2E_ONLY=parity, it also takes these (the full run refuses to start with them):
+//
 //   PARITY_SCREENS=menu,today                compares those screens only
 //   PARITY_UI=<dir>                          serves another ui/ folder (the harness, the mock and
 //                                            the fixture data stay this checkout's), and
@@ -99,6 +101,13 @@ export function chooseScreens(names) {
 
 /** The allowances for at least one of `screens`, so a skipped screen never makes one "unused". */
 export const allowancesFor = (allowed, screens) => allowed.filter(a => a.screens.some(s => screens.includes(s)));
+
+/** Why this run can't start with these settings ('' when it can): the options are for the parity
+ *  set alone, so the full run never compares less than every screen. */
+export function optionsProblem(env) {
+  const option = ['PARITY_SCREENS', 'PARITY_UI', 'PARITY_WRITE'].find(name => env[name] !== undefined);
+  return option && env.WORKSPACE_E2E_ONLY !== 'parity' ? `${option} works only with WORKSPACE_E2E_ONLY=parity.` : '';
+}
 
 /** Why the baseline can't be recorded ('' when it can). `ui` and `own` are real paths. */
 export function writeProblem({ write, ui, own, screens }) {

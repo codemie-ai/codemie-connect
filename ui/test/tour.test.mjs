@@ -124,8 +124,8 @@ test('every browser feature names a check file that exists', () => {
   }
 });
 
-test('stops are T01..T83 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
-  const ids = Array.from({ length: 83 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
+test('stops are T01..T87 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
+  const ids = Array.from({ length: 87 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
   // T61 removes the Todoist plugin and leaves it removed, so it runs after every stop that needs
   // Todoist (step 9's quick capture adds to it): last, the others in id order.
   assert.deepEqual(STOPS.map(s => s.id), [...ids.filter(id => id !== 'T61'), 'T61']);
@@ -145,6 +145,59 @@ test('stops are T01..T83 in order (removing the Todoist plugin, T61, runs last),
   const t28 = STOPS.find(s => s.id === 'T28');
   assert.equal(t28.capture, false, 'the menu bar is evidenced by its computed state');
   assert.ok(t28.checks.some(c => c.fact === 'tray' && c.equals === false), 'no tray is the correct tour state');
+});
+
+test('a stop that looks for what only Compact draws uses Compact', () => {
+  const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|detail\[data-panel="summary"\])|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
+  for (const s of STOPS) {
+    const wanted = [...s.checks, ...(s.next?.checks || [])].filter(c => c.selector && !c.absent).map(c => c.selector);
+    const used = [s.action, s.next?.action, s.after].flat().filter(a => typeof a?.arg === 'string').map(a => a.arg);
+    const only = [...wanted, ...used].find(x => compactOnly.test(x));
+    if (only) assert.equal(s.view, 'compact', `${s.id} looks for ${only}`);
+    // The helpers for Compact's own controls.
+    const helpers = [s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply', 'backToSummary'].includes(a?.name));
+    if (helpers.length) assert.equal(s.view, 'compact', `${s.id} uses ${helpers[0].name}`);
+  }
+});
+
+test('T84–T87 show the original screens in Default, each with its own coverage row', () => {
+  const four = ['T84', 'T85', 'T86', 'T87'].map(id => STOPS.find(s => s.id === id));
+  const rows = four.map(s => { assert.equal(s.view, 'default', s.id); assert.equal(s.covers.length, 1, s.id); return s.covers[0]; });
+  assert.equal(new Set(rows).size, 4);
+  for (const id of rows) {
+    const row = FEATURES.find(f => f.id === id);
+    assert.equal(row.status, 'built', id);
+    assert.match(row.spec, /2026-11-30-default-view-parity-design\.md § \d/, id);
+    assert.deepEqual(STOPS.filter(s => s.covers.includes(id)).length, 1, `${id} is its stop's own`);
+  }
+});
+
+test('T86 looks at the reply form and only selects the message: nothing is clicked, typed or allowed', () => {
+  const t86 = STOPS.find(s => s.id === 'T86');
+  assert.deepEqual([t86.action].flat(), [{ name: 'selectRow', arg: SEED_IDS.priyaMail }]);
+  assert.deepEqual([t86.next, t86.after, t86.allow, t86.expectRefused], [undefined, undefined, undefined, undefined]);
+  for (const op of ['action_prepare', 'action_confirm', 'draft_save']) assert.ok(t86.checks.some(c => c.op === op && c.count === 0), op);
+});
+
+test('T87 turns Ask, quick capture and every menu-bar source off, and puts them back even if it fails', async () => {
+  const t87 = STOPS.find(s => s.id === 'T87');
+  const { buildSeed } = await import('../../scripts/tour/seed.mjs');
+  const seeded = buildSeed('/tmp/connect-tour-x/workspace', Date.now()).seed.settings;
+  const [first] = [t87.action].flat();
+  assert.deepEqual(first, { name: 'mutate', arg: { op: 'settings_update', data: { askInMenu: false, captureEnabled: false, menuBar: { replies: false, tasks: false, meetings: false, automations: false } } } });
+  const back = { askInMenu: seeded.askInMenu, captureEnabled: seeded.captureEnabled, menuBar: seeded.menuBar };
+  assert.deepEqual(t87.after, { name: 'mutate', arg: { op: 'settings_update', data: back } });
+  assert.equal(t87.always, true);
+  // Every check fails and the first wait too: the settings still go back, and the failure stands.
+  const doc = fakeDoc();
+  doc.dispatchEvent = () => { throw new Error('the shortcut step failed'); };
+  doc.defaultView.KeyboardEvent = class {};
+  const h = harness({ doc, stops: [t87] });
+  const [r] = (await h.run()).stops;
+  assert.equal(r.pass, false);
+  assert.match(r.error, /the shortcut step failed/);
+  assert.deepEqual(h.mutations.at(-1), ['settings_update', back]);
+  assert.equal(h.mutations.filter(([, d]) => d.askInMenu === true).length, 1, 'once');
 });
 
 test('SEED_IDS in script.js equal those of scripts/tour/seed.mjs', () => {
@@ -417,6 +470,31 @@ test('an after action runs once the stop is captured', async () => {
   assert.deepEqual(order, ['click', 'capture', 'click']);
 });
 
+test('a stop marked `always` runs its after action when a step fails, once, and keeps the first error', async () => {
+  const settings = data => ({ name: 'mutate', arg: { op: 'settings_update', data } });
+  const broken = { action: [settings({ askInMenu: false }), { name: 'click', arg: '.missing' }], after: settings({ askInMenu: true }) };
+  const h = harness({ doc: withRows(), stops: [stop('T02', broken), stop('T03', { ...broken, always: true }), stop('T04', { ...broken, always: true, after: { name: 'click', arg: '.gone' } }), stop('T05', { always: true, after: settings({ askInMenu: true }) })] });
+  const out = await h.run();
+  assert.deepEqual(out.stops.map(r => r.pass), [false, false, false, true]);
+  for (const r of out.stops.slice(0, 3)) assert.equal(r.error, '.missing is not on the page');
+  assert.deepEqual(checkOf(out.stops[2], 'put back'), { name: 'put back', pass: false, detail: '.gone is not on the page' });
+  assert.equal(checkOf(out.stops[1], 'put back'), undefined);
+  // T02 leaves it off, T03 puts it back, T04 can't, T05 does in its own turn.
+  assert.deepEqual(h.mutations.map(([, d]) => d.askInMenu), [false, false, true, false, true]);
+});
+
+test('Default’s Review & send, which has no action of its own, is refused as a send, also in a stop that allows it', async () => {
+  const form = node({ text: 'Review & send', attrs: { type: 'submit' } });
+  form.closest = sel => (sel === 'form[data-form="reply"] [type="submit"]' ? form : null);
+  const doc = fakeDoc({ '.ws-inbox-row': [node()], '.review': [form] });
+  const click = { name: 'click', arg: '.review' };
+  const h = harness({ doc, stops: [stop('T86', { action: click }), stop('T87', { action: click, allow: ['reply-send'] })] });
+  const out = await h.run();
+  assert.equal(form.clicked, 0);
+  assert.deepEqual(out.stops.map(r => r.pass), [false, false]);
+  assert.deepEqual(out.refused, ['T86', 'T87'].map(s => ({ stop: s, kind: 'action', name: 'reply-send' })));
+});
+
 test('the viewport is recorded at each captured stop', async () => {
   const h = harness({ doc: fakeDoc({ '.ws-inbox-row': [node()] }, { innerHeight: 869 }), stops: [stop('T03')] });
   const [result] = (await h.run()).stops;
@@ -445,7 +523,7 @@ test('a conversation native put in another lane is found there and opened', asyn
     '.ws-lane[data-lane="critical"]': [tabs.critical],
     '.ws-lane[data-lane="reply"]': [tabs.reply],
     '.ws-inbox-row[data-id="m-critical"]': () => (lane === 'reply' || lane === 'open' ? [row] : []),
-    '.ws-crow-body[data-message-id="m-critical"] .ws-reply-bar, .ws-read[data-message-id="m-critical"] .ws-reply-bar': () => (lane === 'open' ? [node()] : []),
+    '.ws-crow-body[data-message-id="m-critical"] .ws-reply-bar, .ws-read[data-message-id="m-critical"] .ws-read-actions': () => (lane === 'open' ? [node()] : []),
   });
   // Native has it on Needs reply, but the list shows Critical when the stop starts.
   lane = 'critical';
@@ -475,7 +553,7 @@ test('the deny-list refuses what opens Finder, Terminal, a browser, a picker or 
   for (const name of ['data-reveal', 'open-external', 'plugin-open-link', 'meetings-settings-root-pick', 'cm-open-terminal', 'cm-open-download', 'tasks-provider-token-link', 'terminal-toggle', 'meeting-download', 'market-pick']) {
     assert.equal(denied('action', name), true, name);
   }
-  for (const name of ['task-row-open', 'select-message', 'meeting-summary-tab', 'meeting-pane']) assert.equal(denied('action', name), false, name);
+  for (const name of ['task-row-open', 'open-message', 'select-message', 'meeting-summary-tab', 'meeting-pane']) assert.equal(denied('action', name), false, name);
   for (const name of ['data_location_reveal', 'plugins_request:open_link', 'terminal_open_link', 'open_agent_in_terminal', 'open_app_download', 'meetings_root_pick', 'data_location_pick', 'pick_project_folder', 'plugins_request:pick_folder', 'plugins_request:frame_reveal', 'app_relaunch', 'check_for_update', 'update_cli']) {
     assert.equal(denied('window', name), true, name);
   }
@@ -746,7 +824,7 @@ test('ask-cite and ask-go pass the deny-list; ask-delete and ask-clear do not', 
 
 test('step 9 stops route to the seeded Ask threads and never ask', () => {
   const ask = STOPS.filter(s => s.step.includes(9));
-  assert.deepEqual(ask.map(s => s.id), Array.from({ length: 13 }, (_, i) => `T${71 + i}`));
+  assert.deepEqual(ask.map(s => s.id), [...Array.from({ length: 13 }, (_, i) => `T${71 + i}`), 'T87']);
   for (const id of ['askDone', 'askFailed', 'askQueued']) assert.ok(ask.some(s => s.route === `#/ask/${SEED_IDS[id]}`), id);
   // No action clicks a control that asks, drafts or stops, or mutates an op that does.
   const actions = ask.flatMap(s => [s.action, s.next?.action, s.after].flat().filter(Boolean));

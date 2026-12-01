@@ -1,6 +1,7 @@
 # Reply · design
 
 **Status:** written on 2026-11-22 from the rollout overview's decisions and the code, step 2 of `2026-11-22-workspace-next-rollout-design.md`. Decisions the overview and the user left open are ruled on below under "Rulings for the user".
+**Amended 2026-11-30:** the composer, its action line, autosave, Teams sending on click, the short Outlook confirmation, Today's rows that open in place and the new permission text apply only in Compact. Default has the original reader actions and reply form, and sends a reply only from "Send reply" in Review & send. Every reply goes through one guard that also sees a view just chosen. See 2026-11-30-default-view-parity-design.md.
 **Builds on:** step 1, `2026-11-22-compact-view-design.md` (Compact Inbox rows open in place and reuse `replyForm`).
 **Reference:** the reference app's composer and reply-row action line, and the UX standard in `docs/superpowers/specs/2026-11-12-ux-simplification-design.md`.
 

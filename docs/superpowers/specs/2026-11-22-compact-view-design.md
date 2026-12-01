@@ -1,6 +1,7 @@
 # Compact view · design
 
 **Status:** draft from brainstorming on 2026-11-22, step 1 of `2026-11-22-workspace-next-rollout-design.md`.
+**Amended 2026-11-30:** Today's single ⋯ menu and "Needs your reply" rows that open in place apply only in Compact. Default has Customize and the original ⋯, its rows open the message in Inbox, and its Inbox has the original reader actions and reply form. See 2026-11-30-default-view-parity-design.md.
 
 ## Intent
 

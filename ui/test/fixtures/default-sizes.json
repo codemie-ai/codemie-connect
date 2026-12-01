@@ -1,42 +1,42 @@
 {
   "today": {
-    "count": 1331,
-    "sha256": "dc7685137e20a9dbec45241ef7be3fa7df2537598b1609c925d1269e3cd292a4"
+    "count": 1319,
+    "sha256": "d3d7411d526f24b18a88de1ac6e0ed043f3348fd20ce915b6efda3be1d7bb8f0"
   },
   "inbox": {
-    "count": 463,
-    "sha256": "edab95a9dbb4284b0c22374509a5aa2bd61a0991ecfca6c9be4b23cdfb9680d4"
+    "count": 452,
+    "sha256": "2d81fbb47a157e5acf00ea70a6710c8cf4d5794211108fcb08754884d7b36fde"
   },
   "calendar": {
-    "count": 599,
-    "sha256": "5a2218065cb2f7a2b14e5aae8255043987b3ac1dccc408945c1e513608f3df33"
+    "count": 587,
+    "sha256": "0e1aad257fdcae3e834022e8096f4eb135b514fd605dab34ce5e4463a4da8d32"
   },
   "meetings": {
-    "count": 524,
-    "sha256": "dc64d6133822feac57f688571992f63fd13ec6fc0f3a884d103b8994e81d45d5"
+    "count": 602,
+    "sha256": "49ade32b67932d2136d3070272c4e991168b92c59ad03b002b2a78ff401ad67c"
   },
   "tasks": {
-    "count": 1184,
-    "sha256": "f6f077f00eed4802d7c654cdbf7547b667ad107f048ed6cd1b48f4bce9b8dd4a"
+    "count": 1166,
+    "sha256": "e4a14b42201b07fbf2af13b5f859af60d1502385940d5b8bbacaf53d5f275f27"
   },
   "automations": {
-    "count": 313,
-    "sha256": "87e9ec4e75c4d2f9bcf2c3ff9e17db007250b2a71824c44849d4c674a837220d"
+    "count": 301,
+    "sha256": "7731f18a61bcbed9173357974defb8577a102c2aad72901601c2908c2d441c67"
   },
   "analytics": {
-    "count": 153,
-    "sha256": "9ae4fcda9b4bb270e4f151d4adc1e2ef9cfe43346cfeb5d6e127ceab91984c56"
+    "count": 141,
+    "sha256": "9eca459133b1f86e58f8c1352097f3c4fa08687a402ecac167bf2db9298da5da"
   },
   "settings-general": {
-    "count": 799,
-    "sha256": "124802cb6dae3fcb0263a6998c6e62715b9cb8d0158a3fe7eac1f05b4d7b4ee5"
+    "count": 787,
+    "sha256": "a34caa963a87362bdd3474b832187dd81262d6704368222e0d860d1118c69eb2"
   },
   "settings-appearance": {
-    "count": 316,
-    "sha256": "42da2b7df0ef457996bba06fb86a6e3d6a6b6dfe517ed7005e88d6819011886a"
+    "count": 304,
+    "sha256": "b3f50bc9688f5866e5f249cf600eff370db2bcd1a6b4ed25966e3244ba2fda0c"
   },
   "settings-layout": {
-    "count": 535,
-    "sha256": "c1babc21dc0f69a8dd8ad3ff597c8f121c9f0dea56c3781e89bee1687da66249"
+    "count": 517,
+    "sha256": "584c4ab010cb907c809ba4b296d6620ba6aa1e14c582f1d3e9721956b0b9a5e6"
   }
 }

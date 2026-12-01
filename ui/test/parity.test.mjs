@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ALLOWED } from './browser/parity-allowed.mjs';
-import { allowancesFor, baselineRecords, chooseScreens, COMMIT, compareRecords, SCREENS, THEMES, WIDTHS, writeProblem } from './browser/parity-checks.mjs';
+import { allowancesFor, baselineRecords, chooseScreens, COMMIT, compareRecords, optionsProblem, SCREENS, THEMES, WIDTHS, writeProblem } from './browser/parity-checks.mjs';
 
 const row = (text, box = [0, 0, 10, 10]) => ({ tag: 'button', role: 'button', name: text, action: 'x', text, box });
 test('a changed text, control or box fails and names its screen', () => {
@@ -76,6 +76,25 @@ test('PARITY_SCREENS takes known names and refuses any other', () => {
   assert.deepEqual(chooseScreens('menu, today'), ['menu', 'today']);
   assert.throws(() => chooseScreens('menu,todya'), /todya/);
   assert.throws(() => chooseScreens(' , '), /PARITY_SCREENS/);
+});
+
+test('the PARITY_ options work only with the parity set alone, so the full run always compares every screen', () => {
+  for (const name of ['PARITY_SCREENS', 'PARITY_UI', 'PARITY_WRITE']) {
+    assert.equal(optionsProblem({ [name]: 'menu', WORKSPACE_E2E_ONLY: 'parity' }), '', name);
+    for (const only of [undefined, 'compact']) assert.match(optionsProblem({ [name]: 'menu', WORKSPACE_E2E_ONLY: only }), new RegExp(`^${name} works only with WORKSPACE_E2E_ONLY=parity`), name);
+  }
+  assert.equal(optionsProblem({}), '');
+  assert.equal(optionsProblem({ WORKSPACE_E2E_SIZES: 'write' }), '');
+});
+
+test('the full run includes parity, and so does WORKSPACE_E2E_ONLY', () => {
+  const source = readFileSync(new URL('./browser/workspace-e2e.mjs', import.meta.url), 'utf8');
+  const alone = source.indexOf("process.env.WORKSPACE_E2E_ONLY === 'parity'");
+  const exit = source.indexOf('process.exit(failedOnly');
+  const calls = [...source.matchAll(/await parityChecks\(/g)].map(m => m.index);
+  assert.equal(calls.length, 2);
+  assert.ok(alone > 0 && alone < calls[0] && calls[0] < exit, 'the parity set alone');
+  assert.ok(calls[1] > exit, 'the full run');
 });
 
 test('the baseline is written only from ea5d251’s own ui folder, whole', () => {

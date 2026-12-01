@@ -1,6 +1,7 @@
 # Meetings view · design
 
 **Status:** written on 2026-11-23 from the rollout overview's decisions and the code. This is step 3 of `2026-11-22-workspace-next-rollout-design.md`. Decisions the overview and the user left open are ruled on below, under "Rulings for the user".
+**Amended 2026-11-30:** the one meeting section with its strip, panes, pinned tabs, plugin minutes as tabs and action items column, and the version 2 layout, apply only in Compact. Default has the original sections and its version 1 layout. The "When you open a meeting" settings and summary pins are used only in Compact. See 2026-11-30-default-view-parity-design.md.
 **Builds on:**
 - step 1, `2026-11-22-compact-view-design.md`: the Compact / Default view, `ctx.view`, the `--ws-*` size tokens;
 - step 2, `2026-11-22-reply-design.md`: one gated send path and the three-control rule;

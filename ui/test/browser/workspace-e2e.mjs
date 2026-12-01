@@ -27,15 +27,15 @@ import { menuBarChecks } from './menu-bar-checks.mjs';
 import { aiRoutesChecks } from './ai-routes-checks.mjs';
 import { voiceChecks } from './voice-checks.mjs';
 import { askChecks } from './ask-checks.mjs';
-import { parityChecks } from './parity-checks.mjs';
+import { optionsProblem, parityChecks } from './parity-checks.mjs';
 import { addDaysToKey, dayKey } from '../../workspace/format.js';
 import { NAV } from '../../workspace/shell.js';
 
 const OWN_UI = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 // parity-checks.mjs: `PARITY_UI` serves another ui/ folder, for that set alone. What is under
 // test/ (the synthetic plugins) always comes from this checkout.
+if (optionsProblem(process.env)) throw new Error(optionsProblem(process.env));
 const PARITY_UI = process.env.PARITY_UI ? realpathSync(process.env.PARITY_UI) : null;
-if (PARITY_UI && process.env.WORKSPACE_E2E_ONLY !== 'parity') throw new Error('PARITY_UI works only with WORKSPACE_E2E_ONLY=parity.');
 const UI = PARITY_UI || OWN_UI;
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
 // capture_parse's answers by text, for the mock (when-cases.json, written by `when::` tests).
@@ -1889,8 +1889,8 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 /** What the mock recorded for native operation `op` (e.g. `layout_save`), oldest first. */
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
-// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-view`, `meetings-settings`, `layout`, `compact`, `analytics`, `reply`, `tasks-dates`, `settings-tasks`, `tasks-provider`, `automations`, `menu-bar`, `ai-routes`, `voice`, `ask`) runs those checks alone (they run last otherwise).
-// `WORKSPACE_E2E_ONLY=parity` runs alone only; its PARITY_* options are in parity-checks.mjs.
+// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-view`, `meetings-settings`, `layout`, `compact`, `analytics`, `reply`, `tasks-dates`, `settings-tasks`, `tasks-provider`, `automations`, `menu-bar`, `ai-routes`, `voice`, `ask`, `parity`) runs those checks alone (they run last otherwise).
+// The PARITY_* options are in parity-checks.mjs.
 if (['plugins', 'meetings', 'meetings-view', 'meetings-settings', 'layout', 'compact', 'analytics', 'reply', 'tasks-dates', 'settings-tasks', 'tasks-provider', 'automations', 'menu-bar', 'ai-routes', 'voice', 'ask', 'parity'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'tasks-dates') await tasksDatesChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'settings-tasks') await settingsTasksChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
@@ -3857,6 +3857,10 @@ await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls
 // Compact view (spec docs/superpowers/specs/2026-11-22-compact-view-design.md): C0, Default's
 // computed sizes on ten screens match the committed baseline.
 await compactChecks({ open, check, assert, shot, settled, calls: bridgeCalls, OUT });
+
+// Default view parity (spec docs/superpowers/specs/2026-11-30-default-view-parity-design.md): every
+// screen of the original app, compared with the baseline recorded from it.
+await parityChecks({ open, check, assert, settled, OUT, ui: PARITY_UI, own: OWN_UI });
 
 // Reply (spec docs/superpowers/specs/2026-11-22-reply-design.md): R1–R12 — the three-control
 // action line in both views/themes/widths, the ✦ link and change line, Draft options, Teams

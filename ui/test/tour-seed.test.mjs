@@ -218,10 +218,11 @@ test('copying the skills folder skips symlinks, so nothing outside it comes alon
   assert.ok(!existsSync(join(to, 'reply-style', 'extra.md')), 'a linked file is skipped');
 });
 
-test('the seed holds three Ask threads, one queued ask job, askInMenu true and Ask on Claude Code', () => {
+test('the seed holds three Ask threads, one queued ask job, Ask and quick capture on and Ask on Claude Code', () => {
   // Thu 26 Nov 2026: the seed's Friday is the next day.
   const { seed } = buildSeed('/tmp/connect-tour-x/workspace', Date.parse('2026-11-26T10:00:00Z'));
   assert.equal(seed.settings.askInMenu, true);
+  assert.equal(seed.settings.captureEnabled, true);
   assert.deepEqual(seed.settings.ai.routes.ask, { profile: 'claude', model: null, fallback: null });
   const { threads, jobs } = seed.ask;
   assert.deepEqual(threads.map(t => t.id), [SEED_IDS.askDone, SEED_IDS.askFailed, SEED_IDS.askQueued]);

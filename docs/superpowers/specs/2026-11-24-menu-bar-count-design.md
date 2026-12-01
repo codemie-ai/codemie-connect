@@ -1,6 +1,7 @@
 # Menu-bar count · design
 
 **Status:** written on 2026-11-24 from the rollout overview's decisions and the code. This is step 6 of `2026-11-22-workspace-next-rollout-design.md`. Decisions the overview leaves open are ruled on below, under "Rulings".
+**Amended 2026-11-30:** no source is counted by default in either view, so the icon is the original plain one. Amber shows only while at least one source is chosen. See 2026-11-30-default-view-parity-design.md.
 **Builds on:**
 - the tray as it is today: `src-tauri/src/workspace/mod.rs::setup_tray` (a template icon, `icons/tray-template.png`, 36 × 36, tinted by AppKit; a menu with "Open CodeMie Connect" and "Quit CodeMie Connect"; no id, no title);
 - the sidebar counts in `ui/workspace/shell.js::renderShell` (Inbox: `attentionMessages`, Tasks: To review, Meetings: `meetingCounts` process + attention) and the Settings dot;
