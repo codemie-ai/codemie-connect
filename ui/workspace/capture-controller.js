@@ -95,7 +95,7 @@ export function createCaptureController({ state, snap, mutate, query, render = (
   }
 
   /** Quick capture was turned off: the bar closes and its words wait for the next open without
-   *  words. With an Add in progress they wait for its outcome instead (`settle`). An empty box
+   *  words. With an Add in progress they wait for its outcome instead (`unsaved`). An empty box
    *  leaves older kept words alone. */
   function suspend() {
     const c = cap();
