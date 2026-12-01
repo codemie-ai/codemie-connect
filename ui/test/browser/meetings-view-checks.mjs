@@ -2292,6 +2292,88 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await context.close().catch(() => {});
   }
 
+  /** A task quote, followed from the task's drawer, whose transcript native holds. */
+  let quotes = 0;
+  const slowQuote = async page => {
+    const marker = `quote ${++quotes}`;
+    await page.evaluate(() => window.__workspace.route('tasks'));
+    await page.waitForFunction(() => location.hash.startsWith('#/tasks'));
+    await page.evaluate(([id, x]) => window.__meetingChanged(id, m => { m.data.marker = x; }), [PHILIPS, marker]);
+    await page.waitForFunction(([id, x]) => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === x), [PHILIPS, marker]);
+    await settled(page);
+    await hold(page, 'meeting_read');
+    // Its drawer is still open the next time.
+    if (!await page.locator('.ws-task-drawer').count()) await page.click('[data-task="task-endpoint"] .ws-task-title');
+    await page.click('.ws-task-drawer a[data-action="task-quote"]');
+    await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-strip');
+    await holding(page);
+    await worked(page);
+    assert(await page.evaluate(id => [window.__workspace.state.meetings.focusLine, window.__workspace.meetingsUi.data(id).transcript === undefined].join(), PHILIPS) === '3,true', 'line 3, and its transcript still loading');
+  };
+  /** The held transcript comes; answers each line focused from then until the page has settled. */
+  const quoteEnds = async page => {
+    await page.evaluate(() => {
+      window.__lines = [];
+      document.addEventListener('focusin', ev => { if (ev.target.id?.startsWith('meeting-line-')) window.__lines.push(ev.target.id); });
+    });
+    await letGo(page);
+    await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+    await worked(page);
+    await settled(page);
+    return page.evaluate(() => window.__lines);
+  };
+
+  for (const size of ['wide', 'narrow']) {
+    const { page, context, errors } = await panelPage({ width: size === 'narrow' ? 1000 : 1440, saved: { open: false, tab: 'items' } });
+    await check(`meetings-view side panel u: ${size}, a notification for its meeting replaces a task quote still loading: the quote’s answer takes no focus and highlights nothing`, async () => {
+      if (size === 'narrow') await measured(page);
+      await page.waitForSelector('.ws-mtg-summary article');
+      await slowQuote(page);
+      // The notification, as native says it was clicked.
+      await page.evaluate(id => { document.activeElement.blur(); window.__emitNative('workspace:notification-open', { meetingId: id }); }, PHILIPS);
+      await page.waitForFunction(sel => document.activeElement?.matches(sel), ROW_FOCUS(PHILIPS));
+      await worked(page);
+      const seen = await quoteEnds(page);
+      assert(await focusIs(page, ROW_FOCUS(PHILIPS)), `the focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 90))}`);
+      assert(!seen.length, `what had the focus meanwhile: ${seen}`);
+      await (size === 'narrow' ? page.click(narrowTab('transcript')) : page.waitForSelector('#meeting-line-3'));
+      await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+      await settled(page);
+      assert(await page.locator('.ws-mtg-focus').count() === 0 && await page.evaluate(() => window.__workspace.state.meetings.focusLine) === null, 'no line is highlighted');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { open: false, tab: 'items' } });
+    await check('meetings-view side panel u: a task quote whose transcript came while a field was in use is dropped by a panel tab, or shows its line, once, without the focus', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      for (const then of ['a panel tab', 'nothing']) {
+        await slowQuote(page);
+        await page.click('[data-action="meeting-search-open"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meetings-search');
+        await quoteEnds(page);
+        assert(await focusIs(page, '#meetings-search') && await page.locator('#meeting-line-3').count() === 0, 'nothing is drawn over the search');
+        await page.evaluate(() => document.activeElement.blur());
+        if (then === 'a panel tab') {
+          for (const tab of ['files', 'transcript']) await pickTab(page, settled, tab);
+          await page.waitForSelector('#meeting-line-3');
+          assert(await page.locator('.ws-mtg-focus').count() === 0 && await page.evaluate(() => window.__workspace.state.meetings.focusLine) === null, 'Transcript doesn’t go to the line');
+        } else {
+          await page.evaluate(() => window.__workspace.render());
+          await page.waitForSelector('#meeting-line-3.ws-mtg-focus');
+          assert(!await focusIs(page, '#meeting-line-3'), 'it takes no focus');
+          await page.waitForSelector('.ws-mtg-focus', { state: 'detached' });
+          await page.evaluate(() => window.__workspace.render());
+          assert(await page.locator('.ws-mtg-focus').count() === 0, 'and isn’t highlighted again');
+        }
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   {
     const { page, context, errors } = await panelPage({ id: 'mtg-roadmap' });
     await check('meetings-view side panel f: at 1440 px with the list open nothing is cut off: no notes, waiting, saving, failed, Versions', async () => {

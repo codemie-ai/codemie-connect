@@ -109,13 +109,16 @@ export function createMeetingsController({
   // counts.
   const moves = { main: 0, side: 0 };
   let at = '';
-  const place = () => `${state.route}|${view()}|${v().selected}|${v().pane}`;
+  const place = (route = state.route) => `${route}|${view()}|${v().selected}|${v().pane}`;
   function note(part = null) {
     const now = place();
     if (now !== at) {
+      // The page that Compact's newest link opens isn't a move away from it.
+      const opens = lastLink?.to === now && lastLink.side === moves.side;
       at = now;
       moves.main++;
       moves.side++;
+      if (opens) lastLink.side = moves.side;
     }
     return part ? moves[part] : moves.main + moves.side;
   }
@@ -128,6 +131,22 @@ export function createMeetingsController({
     return note(part);
   }
   const click = moved;
+  /** The newest link Compact followed: `{id, to, side, line}`, its meeting, where it goes (`place`),
+   *  the panel's moves then, and the line it names until that has been shown or dropped, or null.
+   *  Null once a time, or a link in Default, came after it. */
+  let lastLink = null;
+  /** Whether nothing has replaced `link`: no newer link or time, no move of the panel, and no other
+   *  meeting, page or view, also when the person is back. */
+  const follows = link => lastLink === link && note('side') === link.side;
+  /** The line the newest link still waits to show stays the one to highlight (an older highlight's
+   *  end may have cleared it), unless something replaced the link or its transcript couldn't be
+   *  read: then nothing of it shows later. */
+  function keepLine() {
+    if (!lastLink || lastLink.line === null) return;
+    const kept = follows(lastLink) && !data(lastLink.id).transcript?.error;
+    v().focusLine = kept ? lastLink.line : null;
+    if (!kept) lastLink.line = null;
+  }
   /** What Compact shows was chosen (a version, Side by side or its documents, a tab of the panel),
    *  or its panel was typed in: a move of `part`, which `place` can't tell. In Default these aren't
    *  moves. */
@@ -247,8 +266,8 @@ export function createMeetingsController({
   /** The selected meeting, or the first in the list when there is none (or it is gone), with its
    *  side panel. Compact uses the part of the link the window started on (`pane`) here, once:
    *  a panel tab opens for the meeting the link names (one that is gone opens none), and for a
-   *  `/tasks` link (`tasksLink`) the action items get the focus in the next draw (`drawn`). A line
-   *  of a link that still waits for its transcript (`lineLink`) is dropped once the person moved. */
+   *  `/tasks` link (`tasksLink`) the action items get the focus in the next draw (`drawn`). Before
+   *  the draw, a link's line that something replaced is dropped (`keepLine`). */
   function ensureSelection() {
     note();
     const s = snap();
@@ -258,10 +277,6 @@ export function createMeetingsController({
     else {
       tab = linkPanel(v().pane);
       v().pane = 'summary';
-      if (lineLink && note('side') !== lineLink.at) {
-        lineLink = null;
-        v().focusLine = null;
-      }
     }
     const tasks = v().tasksLink;
     v().tasksLink = false;
@@ -270,6 +285,7 @@ export function createMeetingsController({
       v().selected = order()[0] || null;
       tab = null;
     }
+    keepLine();
     followPanel();
     if (tab) {
       showPanel(v().selected, tab);
@@ -761,6 +777,8 @@ export function createMeetingsController({
     held = null;
     const view = v();
     if (!sections()) tabDrawn = { id: view.selected, key: tabsFor(view.selected).tab?.key };
+    // The newest link's line is on screen now.
+    if (lastLink && transcriptShown() && data(lastLink.id).transcript?.segments?.[lastLink.line]) lastLink.line = null;
     if (view.focusColumn) {
       view.focusColumn = false;
       focus(FIRST_ITEM, { scroll: true });
@@ -788,10 +806,6 @@ export function createMeetingsController({
     await render();
   }
 
-  /** The line a link named, while its transcript isn't read: `{at}`, the panel's moves once the
-   *  page shows. A move since drops the line (`ensureSelection`). */
-  let lineLink = null;
-
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification, a link):
    *  the filter switches when it doesn't show the meeting, `line` highlights a transcript line and
    *  `docId` is the document to show. In Compact another meeting opens with its own side panel;
@@ -812,6 +826,7 @@ export function createMeetingsController({
     const same = view.selected === id;
     if (!same) leave(view.selected);
     leaveCompare();
+    lastLink = null;
     const compact = !sections();
     const tab = compact ? linkPanel(pane) : null;
     // In the meeting shown, a move of what the link changes; another meeting is one of both.
@@ -848,23 +863,24 @@ export function createMeetingsController({
       focus([row]);
       return;
     }
-    const at = tab === 'transcript' && Number.isInteger(line) ? `#meeting-line-${line}` : null;
-    const waits = at && savedTranscript(m) && data(id).transcript === undefined;
-    lineLink = null;
+    const link = { id, to: place('meetings'), side: note('side'), line: view.focusLine };
+    const [names, at] = [link.line !== null, `#meeting-line-${line}`];
+    lastLink = link;
     await route('meetings', undefined, null, { link: true });
+    // Something came after it, also while the page opened: the focus is that one's.
+    if (!follows(link)) return;
     if (tab === 'items') focus(FIRST_ITEM, { scroll: true });
-    else focus(at && !waits ? [at, row] : [row]);
-    if (!waits || sections()) return;
-    // Its transcript is read for the page too, whose draw then shows the line, unless the person
-    // moved on (or uses a field, which is never drawn over for it).
-    const there = note('side');
-    lineLink = { at: there };
-    await read(id, 'transcript', { part: 'transcript' });
-    if (note('side') !== there) return;
-    lineLink = null;
+    else focus(names && link.line === null ? [at, row] : [row]);
+    if (link.line === null || tab !== 'transcript' || !savedTranscript(m)) return;
+    // Its transcript is read for the page too. The draw that shows the line is never over a field
+    // in use: then the line waits for the next draw, which takes no focus.
+    if (data(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
+    if (!follows(link)) return;
+    const failed = !!data(id).transcript?.error;
+    keepLine();
     if (!canRender()) return;
-    await render();
-    focus(at);
+    if (failed || link.line !== null) await render();
+    if (!failed && follows(link)) focus(at);
   }
 
   /** A meeting opened by a link that may name no section (a task's "Open meeting", a plugin's
@@ -1519,7 +1535,7 @@ export function createMeetingsController({
     // Asked before the draw below, which can take the field away. One of the panel still in use
     // now had its time at once, and goes with it.
     const free = canRender() || panelInUse();
-    lineLink = null;
+    lastLink = null;
     if (id !== view.selected) closeVersions();
     leaveCompare();
     Object.assign(view, { selected: id, pane: sections() ? 'transcript' : 'summary', tq: '', speaker: '', focusLine: index });

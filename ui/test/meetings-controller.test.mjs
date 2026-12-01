@@ -67,8 +67,9 @@ function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
  *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
  *  `setMode` changes it, as app.js does before it calls `changeView`. As app.js's, `route` tells
  *  the controller that a page was opened, but not for a link it opens itself, and the Meetings
- *  page picks its meeting. */
-function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, choiceFree, panelInUse, panel, summaryInputs, onRender = () => {}, mode = 'compact' } = {}) {
+ *  page picks its meeting and is drawn. `routing(when)` can hold it `before` the page changes (a note being
+ *  saved, say) and `after` that. */
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, choiceFree, panelInUse, panel, summaryInputs, routing = null, onRender = () => {}, mode = 'compact' } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -82,7 +83,17 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTar
     store: { query: async (op, data) => { calls.query.push([op, data]); return answer(op, data); } },
     mutate: async (op, data) => { calls.mutate.push([op, data]); return answer(op, data) ?? { queued: true, jobId: 'job-1' }; },
     render: async () => { calls.render++; onRender(); },
-    route: async (name, tab, path, { link = false } = {}) => { calls.routes.push(tab ? [name, tab] : [name]); state.route = name; if (!link) ctl.moved(); if (name === 'meetings') ctl.ensureSelection(); },
+    route: async (name, tab, path, { link = false } = {}) => {
+      calls.routes.push(tab ? [name, tab] : [name]);
+      if (routing) await routing('before');
+      state.route = name;
+      if (!link) ctl.moved();
+      if (name === 'meetings') {
+        ctl.ensureSelection();
+        ctl.drawn();
+      }
+      if (routing) await routing('after');
+    },
     openModal: options => { calls.modals.push(options); return { querySelector: () => null, close() {} }; },
     confirmModal: options => { calls.modals.push(options); },
     toast: (message, tone, action) => calls.toasts.push({ message, tone, action }),
@@ -4541,6 +4552,15 @@ const MOVES = {
   'a link to the summary': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.ctl.open('mtg-philips', 'summary') },
   'a link without a part': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.act('meeting-open') },
   'a document link': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.ctl.open('mtg-philips', 'notes', null, { docId: 'extra' }) },
+  'a /notes link': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.ctl.open('mtg-philips', 'notes') },
+  'a document link an open edit stops': {
+    wide: { edit: false, time: true }, narrow: { edit: false, time: false },
+    before: async h => { h.state.meetings.editing = { meetingId: 'mtg-philips', docId: 'short-summary', name: 'Short summary', version: 3, rev: 5, draft: '# B', original: '# B', conflict: null, mine: null }; },
+    choose: async h => {
+      await h.ctl.open('mtg-philips', 'notes', null, { docId: 'extra' });
+      assert.equal(h.calls.toasts.at(-1)?.message, 'Save or cancel your edit first.');
+    },
+  },
   'a link to Files in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.ctl.open('mtg-philips', 'files') },
   'a link to another meeting’s Files': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: h => h.ctl.open('mtg-roadmap', 'files') },
   'a link from another page': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: async h => { h.state.route = 'today'; h.ctl.moved(); await h.ctl.open('mtg-philips', 'files'); } },
@@ -6532,4 +6552,387 @@ test('the transcript’s highlighted line is looked for where the transcript sho
   assert.deepEqual([d.state.meetings.pane, d.ctl.transcriptShown()], ['notes', false]);
   d.ctl.follow(['mtg-transcript']);
   assert.equal(d.ctl.transcriptShown(), true);
+});
+
+// ---- Ruling AG: a task quote's late line belongs to that link alone
+
+const QUOTE = '#meeting-line-3';
+/** A task quote (line 3 of the Philips sync) whose transcript native holds. Each draw is app.js's:
+ *  `ensureSelection`, then `drawn`. `phase` is how far it has come: its `route` held `before` or
+ *  `after` the page changes, `loading` its transcript, or `field`, once that came while a field of
+ *  the main area was in use, since left. `start(way)` begins what comes next, `finish()` lets go of
+ *  all that is held and waits for the quote, and `field(on)` is a field of the main area in use. */
+async function quoting(phase, { narrow = false, from = 'meetings', edit = false, fail = null } = {}) {
+  const transcript = later();
+  const opened = later();
+  let holds = null;
+  let used = false;
+  const h = panelled({
+    saved: { open: false, tab: 'items' },
+    canRender: () => !used,
+    answers: {
+      meeting_read: d => (d.part !== 'transcript' ? { text: '# A' } : d.meetingId === 'mtg-philips' ? transcript.promise : { segments: SEGMENTS }),
+    },
+    routing: async when => {
+      if (when !== holds) return;
+      holds = null;
+      await opened.promise;
+    },
+    onRender: () => {
+      const run = h.inDraw;
+      h.inDraw = null;
+      run?.();
+      h.draw();
+    },
+  });
+  h.draw = () => {
+    if (h.state.route !== 'meetings') return;
+    h.ctl.ensureSelection();
+    h.ctl.drawn();
+  };
+  if (edit) await h.act('meeting-edit-tab', { doc: 'short-summary' });
+  if (narrow) h.narrow();
+  h.state.route = from;
+  h.ctl.moved();
+  h.calls.focus.length = 0;
+  holds = phase;
+  h.quote = h.ctl.openMeeting('mtg-philips', 'transcript', 3);
+  await tick();
+  h.answer = () => (fail ? transcript.fail(fail) : transcript.done({ segments: SEGMENTS }));
+  h.field = on => { used = on; };
+  if (phase === 'field') {
+    h.field(true);
+    h.answer();
+    await h.quote;
+    h.field(false);
+  }
+  h.start = async way => { await Promise.race([way(h), tick().then(tick)]); };
+  h.finish = async () => {
+    opened.done();
+    await tick();
+    h.answer();
+    await h.quote;
+    await tick();
+    await tick();
+  };
+  h.page = async to => { h.state.route = to; h.ctl.moved(); h.draw(); };
+  h.reset = async step => { step(h.ctl.panelLayout()); h.draw(); };
+  return h;
+}
+
+/** What replaces the quote. `line` is the highlighted line it has itself (none by default), and
+ *  `focus` the one it focuses when its own transcript comes (`late`: only while that loads). */
+const REPLACED = {
+  'a link without a part': { way: h => h.act('meeting-open') },
+  'a /summary link': { way: h => h.ctl.open('mtg-philips', 'summary') },
+  'a /notes link': { way: h => h.ctl.openMeeting('mtg-philips', 'notes') },
+  'a document link': { way: h => h.ctl.open('mtg-philips', 'notes', null, { docId: 'extra' }) },
+  'a document link an open edit stops': {
+    edit: true,
+    way: async h => {
+      await h.ctl.open('mtg-philips', 'notes', null, { docId: 'extra' });
+      assert.equal(h.calls.toasts.at(-1)?.message, 'Save or cancel your edit first.');
+    },
+  },
+  'a /files link': { way: h => h.ctl.open('mtg-philips', 'files') },
+  'a /transcript link': { way: h => h.ctl.open('mtg-philips', 'transcript') },
+  'a /tasks link': { way: h => h.ctl.open('mtg-philips', 'tasks') },
+  'another quote of the same line': { way: h => h.ctl.openMeeting('mtg-philips', 'transcript', 3), line: 3, late: QUOTE },
+  'another quote': { way: h => h.ctl.openMeeting('mtg-philips', 'transcript', 6), line: 6, late: '#meeting-line-6' },
+  'a quote, then a link without a part': { way: async h => { const other = h.ctl.openMeeting('mtg-philips', 'transcript', 3); await tick(); await h.act('meeting-open'); return other; } },
+  'a link to another meeting': { way: h => h.ctl.open('mtg-roadmap') },
+  'a link to another meeting and one back': { way: async h => { await h.ctl.open('mtg-roadmap'); await h.ctl.open('mtg-philips'); } },
+  'a numbered time': { way: h => h.time({ line: '6' }), line: 6 },
+  'a time still waiting': { way: h => h.time({ t: '00:00:05' }), line: 0, late: '#meeting-line-0' },
+  'a time in another meeting': { way: h => h.time({ id: 'mtg-roadmap', line: '6' }), line: 6 },
+  'another meeting': { way: h => h.act('meeting-select', { id: 'mtg-roadmap' }) },
+  'another meeting and back': { way: async h => { await h.act('meeting-select', { id: 'mtg-roadmap' }); await h.act('meeting-select'); } },
+  'a filter without the meeting': { way: h => h.act('meeting-filter', { filter: 'upcoming' }) },
+  'another page': { way: h => h.page('today') },
+  'another page and back': { way: async h => { await h.page('today'); await h.page('meetings'); } },
+  'another view': { way: async h => { h.toView('default'); h.draw(); } },
+  'another view and back': { way: async h => { h.toView('default'); h.toView('compact'); h.draw(); } },
+  'another panel tab': { way: h => (h.state.meetings.narrow.on ? h.narrowTab('files') : h.tab('files')) },
+  'another tab and back': { way: async h => { for (const t of ['files', 'transcript']) await (h.state.meetings.narrow.on ? h.narrowTab(t) : h.tab(t)); } },
+  'the panel closed and opened': { way: async h => { await h.close(); await h.reopen(); } },
+  'a panel field typed in': { way: async h => { h.ctl.input(inPanel({ id: 'meeting-transcript-search' })); } },
+  'opening "+ Add"': { way: h => h.act('meeting-item-add-open') },
+  'a person’s tasks': { way: h => h.ctl.handle('meeting-tab', control({ tab: 'tasks' })) },
+  'Side by side and Done': { way: async h => { await h.side(); await h.act('meeting-compare', { v: '0' }); } },
+  Reset: { way: h => h.reset(x => x.reset()) },
+  'the Undo of a Reset': { way: h => h.reset(x => x.restore({ tab: 'files' })) },
+};
+for (const [name, { way, edit = false, line = null, late = null }] of Object.entries(REPLACED)) {
+  for (const phase of ['before', 'after', 'loading', 'field']) {
+    test(`AG: ${name} replaces a quote (${phase})`, async () => {
+      for (const narrow of [false, true]) {
+        const what = narrow ? 'narrow' : 'wide';
+        const h = await quoting(phase, { narrow, edit });
+        await h.start(way);
+        const [focused, drawn, where] = [h.calls.focus.length, h.calls.render, JSON.stringify([h.state.route, h.state.meetings.selected, h.mode()])];
+        await h.finish();
+        const lands = late && phase !== 'field' ? [late] : [];
+        assert.deepEqual(h.calls.focus.slice(focused), lands, `${what}: only what replaced it has the focus`);
+        assert.equal(h.calls.render - drawn, lands.length, `${what}: the quote draws nothing`);
+        // Navigation already under way still ends on its own page, though.
+        if (name !== 'another page' || phase !== 'before') assert.equal(JSON.stringify([h.state.route, h.state.meetings.selected, h.mode()]), where, `${what}: nobody is taken back`);
+        // Shown again later, the line it names is only the newer one's.
+        if (h.state.route !== 'meetings') await h.page('meetings');
+        h.draw();
+        assert.equal(h.state.meetings.focusLine, line, `${what}: the line`);
+        if (h.mode() === 'default') h.toView('compact');
+        if (line === null) {
+          await (narrow ? h.narrowTab('transcript') : h.tab('transcript'));
+          assert.equal(h.state.meetings.focusLine, null, `${what}: once Transcript shows`);
+        }
+      }
+    });
+  }
+}
+
+test('AG: a main-area choice in the same wide meeting lets a quote land, once; a narrow one replaces it', async () => {
+  const choices = {
+    'a summary tab': h => h.act('meeting-summary-tab', { key: 'doc:extra' }),
+    Versions: h => h.versions(),
+    nothing: async () => {},
+  };
+  for (const [name, way] of Object.entries(choices)) {
+    for (const phase of ['before', 'after', 'loading', 'field']) {
+      for (const from of phase === 'before' ? ['meetings', 'tasks'] : ['meetings']) {
+        for (const narrow of [false, true]) {
+          const what = JSON.stringify({ name, phase, from, narrow });
+          const h = await quoting(phase, { narrow, from });
+          await h.start(way);
+          const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+          await h.finish();
+          const kept = !narrow || name === 'nothing';
+          const now = h.calls.focus.slice(focused);
+          assert.equal(now.filter(x => x === QUOTE).length, kept && phase !== 'field' ? 1 : 0, `${what}: its focus, not after a field was in use`);
+          assert.equal(h.calls.render - drawn, kept && phase !== 'field' ? 1 : 0, `${what}: its draw`);
+          if (phase === 'field') h.draw();
+          assert.equal(h.state.meetings.focusLine, kept ? 3 : null, `${what}: its line`);
+          if (!kept) continue;
+          // Shown: nothing of it is left to drop the line, to draw or to focus.
+          const [after, draws] = [h.calls.focus.length, h.calls.render];
+          h.ctl.moved('side');
+          h.draw();
+          h.draw();
+          assert.deepEqual([h.state.meetings.focusLine, h.calls.focus.length, h.calls.render], [3, after, draws], `${what}: later`);
+        }
+      }
+    }
+  }
+});
+
+test('AG: a quote on its way from another page is replaced by what comes before the page opens', async () => {
+  const ways = {
+    'another page': h => h.page('today'),
+    'its own page, opened by hand': h => h.page('meetings'),
+    'another meeting': h => h.act('meeting-select', { id: 'mtg-roadmap' }),
+    'another meeting and back': async h => { await h.act('meeting-select', { id: 'mtg-roadmap' }); await h.act('meeting-select'); },
+    'a view change and back': async h => { h.toView('default'); h.toView('compact'); },
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    for (const narrow of [false, true]) {
+      const h = await quoting('before', { narrow, from: 'tasks' });
+      await h.start(way);
+      const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+      await h.finish();
+      h.draw();
+      assert.deepEqual([h.calls.focus.slice(focused), h.calls.render - drawn, h.state.meetings.focusLine], [[], 0, null], `${name}, narrow ${narrow}`);
+    }
+  }
+});
+
+test('AG: an older link that ends its route late takes no focus from a newer quote, read already or not', async () => {
+  for (const part of [undefined, 'files', 'transcript', 'tasks']) {
+    for (const read of [false, true]) {
+      const transcript = later();
+      const opened = later();
+      let holds = false;
+      const h = panelled({
+        answers: { meeting_read: d => (d.part !== 'transcript' ? { text: '' } : read ? { segments: SEGMENTS } : transcript.promise) },
+        routing: async when => {
+          if (when === 'before' && holds) { holds = false; await opened.promise; }
+        },
+        onRender: () => redraw(h),
+      });
+      if (read) await h.ctl.load();
+      holds = true;
+      const older = h.ctl.open('mtg-philips', part);
+      await tick();
+      const newer = h.ctl.openMeeting('mtg-philips', 'transcript', 3);
+      await tick();
+      const focused = h.calls.focus.length;
+      opened.done();
+      await older;
+      assert.deepEqual([h.calls.focus.length, h.state.meetings.focusLine], [focused, 3], `${part}, read ${read}: the older one ends`);
+      transcript.done({ segments: SEGMENTS });
+      await newer;
+      assert.deepEqual([h.calls.focus.at(-1), h.state.meetings.focusLine], [read ? [QUOTE, ...ROW('mtg-philips')] : QUOTE, 3], `${part}, read ${read}`);
+    }
+  }
+});
+
+test('AG: a quote read already, once replaced while its route runs, focuses nothing in what replaced it', async () => {
+  for (const way of [h => h.act('meeting-select', { id: 'mtg-roadmap' }), h => h.ctl.open('mtg-philips'), h => h.tab('files')]) {
+    for (const when of ['before', 'after']) {
+      const opened = later();
+      let holds = null;
+      const h = panelled({
+        answers: { meeting_read: () => ({ segments: SEGMENTS }) },
+        routing: async now => {
+          if (now === holds) { holds = null; await opened.promise; }
+        },
+      });
+      await h.ctl.load();
+      holds = when;
+      const older = h.ctl.openMeeting('mtg-philips', 'transcript', 3);
+      await tick();
+      await way(h);
+      const focused = h.calls.focus.length;
+      opened.done();
+      await older;
+      redraw(h);
+      assert.equal(h.calls.focus.length, focused, when);
+      // In the page's own draw it had been shown, so a panel tab leaves it.
+      if (when === 'before') assert.equal(h.state.meetings.focusLine, null);
+    }
+  }
+});
+
+test('AG: the draw that replaces a meeting that’s gone doesn’t show the quote’s line in the next one', async () => {
+  for (const phase of ['before', 'after', 'loading', 'field']) {
+    for (const narrow of [false, true]) {
+      const h = await quoting(phase, { narrow });
+      const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+      h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips');
+      h.ctl.ensureSelection();
+      assert.notEqual(h.state.meetings.selected, 'mtg-philips');
+      assert.equal(h.state.meetings.focusLine, null, `${phase}, narrow ${narrow}: in that draw`);
+      h.ctl.drawn();
+      await h.finish();
+      assert.deepEqual([h.calls.focus.length, h.calls.render, h.state.meetings.focusLine], [focused, drawn, null], phase);
+    }
+  }
+});
+
+test('AG: what replaces a quote in the draw of its own answer keeps the focus', async () => {
+  const changes = {
+    'another view': h => h.toView('default'),
+    'the meeting gone': h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); },
+    'a link': h => { h.ctl.open('mtg-philips'); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const h = await quoting('loading');
+    const focused = h.calls.focus.length;
+    h.inDraw = () => change(h);
+    await h.finish();
+    h.draw();
+    assert.equal(h.inDraw, null, `${name}: in its draw`);
+    assert.deepEqual([h.calls.focus.slice(focused).includes(QUOTE), h.state.meetings.focusLine], [false, null], name);
+  }
+});
+
+test('AG: a line counts as shown only where Transcript is on screen and has it', async () => {
+  // Wide to narrow while it loads: Summary shows, so the line still waits, and a narrow tab drops it.
+  const n = await quoting('loading');
+  n.narrow();
+  await n.finish();
+  n.draw();
+  assert.equal(n.shows()[1], 'summary');
+  await n.narrowTab('transcript');
+  assert.equal(n.state.meetings.focusLine, null);
+  // A line the transcript doesn't have is never shown: it isn't read again, and a move drops it.
+  for (const [part, line] of [['transcript', 999], ['files', 3]]) {
+    const h = panelled();
+    await h.ctl.load();
+    if (part === 'files') h.record('mtg-philips').revision = 'r-newer';
+    h.calls.query.length = 0;
+    await h.ctl.open('mtg-philips', part, line);
+    redraw(h);
+    assert.deepEqual([h.calls.query, h.calls.focus.flat().includes(`#meeting-line-${line}`) && part === 'files'], [[], false], part);
+    await h.tab('items');
+    redraw(h);
+    assert.equal(h.state.meetings.focusLine, null, part);
+  }
+});
+
+test('AG: a quote whose transcript couldn’t be read before focuses its row, and waits for nothing', async () => {
+  const h = await quoting('loading', { fail: failure('io') });
+  await h.finish();
+  h.calls.focus.length = 0;
+  const [drawn, read] = [h.calls.render, h.calls.query.length];
+  await h.ctl.openMeeting('mtg-philips', 'transcript', 3);
+  h.draw();
+  assert.deepEqual([h.calls.focus.length, [h.calls.focus[0]].flat().at(-1)], [1, ROW('mtg-philips')[0]]);
+  assert.deepEqual([h.calls.render, h.calls.query.length, h.state.meetings.focusLine], [drawn, read, null]);
+});
+
+test('AG: the end of an older highlight of the same line doesn’t take a quote’s line', async () => {
+  const h = await quoting('loading');
+  const focused = h.calls.focus.length;
+  // app.js's timer, from that line shown a moment before.
+  h.state.meetings.focusLine = null;
+  await h.finish();
+  assert.deepEqual([h.calls.focus.slice(focused), h.state.meetings.focusLine], [[QUOTE], 3]);
+  // Shown, its own highlight ends as usual.
+  h.state.meetings.focusLine = null;
+  h.draw();
+  assert.equal(h.state.meetings.focusLine, null);
+});
+
+test('AG: a draw that shows the line before the quote hears of it leaves one focus and nothing pending', async () => {
+  const h = await quoting('loading');
+  const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+  h.answer();
+  for (let i = 0; i < 50 && !h.ctl.data('mtg-philips').transcript; i++) await Promise.resolve();
+  assert.ok(h.ctl.data('mtg-philips').transcript, 'read');
+  h.draw();
+  await h.quote;
+  assert.deepEqual([h.calls.focus.slice(focused), h.calls.render - drawn], [[QUOTE], 0], 'not drawn again');
+  h.ctl.moved('side');
+  h.draw();
+  assert.equal(h.state.meetings.focusLine, 3, 'it has been shown');
+});
+
+test('AG: a transcript that can’t be read leaves no line pending, with a field in use or not, and the page shows why', async () => {
+  for (const phase of ['loading', 'field']) {
+    for (const narrow of [false, true]) {
+      const h = await quoting(phase, { narrow, fail: failure('io') });
+      const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+      await h.finish();
+      assert.ok(h.ctl.data('mtg-philips').transcript.error);
+      assert.deepEqual([h.calls.focus.length, h.calls.render - drawn], [focused, phase === 'field' ? 0 : 1], phase);
+      assert.equal(h.state.meetings.focusLine, null, `${phase}: at once`);
+      // Read again later, it isn't highlighted.
+      h.record('mtg-philips').revision = 'r-newer';
+      h.draw();
+      assert.equal(h.state.meetings.focusLine, null, phase);
+    }
+  }
+});
+
+test('AG: an older quote’s line leaves with Compact, and never clears a line Default opens', async () => {
+  for (const phase of ['loading', 'field']) {
+    for (const narrow of [false, true]) {
+      // Narrow, Compact's Transcript is Default's, which would show the line.
+      const h = await quoting(phase, { narrow });
+      h.toView('default');
+      h.draw();
+      assert.deepEqual([h.state.meetings.pane, h.state.meetings.focusLine], [narrow ? 'transcript' : 'notes', null], phase);
+      for (const way of [x => x.ctl.open('mtg-philips', 'transcript', 6), x => x.time({ line: '6' })]) {
+        const d = await quoting(phase, { narrow });
+        d.setMode('default');
+        d.ctl.changeView('default');
+        await way(d);
+        await d.finish();
+        d.draw();
+        assert.equal(d.state.meetings.focusLine, 6, `${phase}: Default’s own`);
+        d.toView('compact');
+        d.draw();
+        assert.equal(d.state.meetings.focusLine, 6, `${phase}: and back`);
+      }
+    }
+  }
 });
