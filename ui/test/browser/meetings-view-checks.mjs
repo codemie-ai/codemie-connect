@@ -2375,6 +2375,60 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
   }
 
   {
+    // Low enough that Transcript has to scroll for the line.
+    const { page, context, errors } = await panelPage({ saved: { open: false, tab: 'items' }, height: 460 });
+    await check('meetings-view side panel v: a task quote whose Meeting section is collapsed shows its line when that opens, but not once the page was left', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await page.evaluate(() => {
+        window.__scrolled = [];
+        const scroll = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function into(...args) {
+          if (this.id.startsWith('meeting-line-')) window.__scrolled.push(this.id);
+          return scroll.apply(this, args);
+        };
+      });
+      const MEETING = '.ws-dock[data-page="meetings"] > .ws-pane:last-child';
+      for (const left of [false, true]) {
+        const what = left ? 'left and back' : 'not left';
+        await page.click(`${MEETING} [data-action="dock-collapse"]:visible`);
+        await page.waitForSelector(`${MEETING}.ws-pane-collapsed`);
+        await page.click('.ws-nav button[data-route=tasks]');
+        await page.waitForFunction(() => location.hash.startsWith('#/tasks'));
+        // Its transcript is read afresh, with the section collapsed.
+        await page.evaluate(([id, x]) => window.__meetingChanged(id, rec => { rec.data.marker = x; }), [PHILIPS, what]);
+        await page.waitForFunction(([id, x]) => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === x), [PHILIPS, what]);
+        await settled(page);
+        if (!await page.locator('.ws-task-drawer').count()) await page.click('[data-task="task-endpoint"] .ws-task-title');
+        await page.click('.ws-task-drawer a[data-action="task-quote"]');
+        await page.waitForSelector(`${MEETING}.ws-pane-collapsed`);
+        await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+        await settled(page);
+        assert(await page.locator('.ws-mtg-line').count() === 0 && await page.evaluate(() => window.__scrolled.length) === 0, `${what}: the line isn't on the page`);
+        if (left) {
+          await page.click('.ws-nav button[data-route=today]');
+          await page.waitForFunction(() => location.hash === '#/today');
+          await page.click('.ws-nav button[data-route=meetings]');
+        }
+        await page.click(`${MEETING} button[data-action="dock-expand"][data-tab="mtg-meeting"]`);
+        await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+        await settled(page);
+        const now = await page.evaluate(() => [
+          document.querySelectorAll('.ws-mtg-focus').length, window.__scrolled.length > 0,
+          document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop > 0, document.activeElement?.id === 'meeting-line-3', window.__workspace.state.meetings.focusLine,
+        ]);
+        assert(JSON.stringify(now) === JSON.stringify(left ? [0, false, false, false, null] : [1, true, true, false, 3]), `${what}: highlighted, scrolled to, scrolled, focused and the line kept: ${JSON.stringify(now)}`);
+        if (left) continue;
+        await page.waitForSelector('.ws-mtg-focus', { state: 'detached' });
+        await page.evaluate(() => { window.__scrolled.length = 0; return window.__workspace.render(); });
+        assert(await page.locator('.ws-mtg-focus').count() === 0 && await page.evaluate(() => window.__scrolled.length) === 0, 'shown once');
+        await page.evaluate(() => { document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop = 0; });
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
     const { page, context, errors } = await panelPage({ id: 'mtg-roadmap' });
     await check('meetings-view side panel f: at 1440 px with the list open nothing is cut off: no notes, waiting, saving, failed, Versions', async () => {
       for (const id of ['mtg-roadmap', 'mtg-sprint', 'mtg-release', 'mtg-critique', 'mtg-northwind', 'mtg-planning']) {

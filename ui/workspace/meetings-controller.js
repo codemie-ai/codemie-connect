@@ -777,8 +777,8 @@ export function createMeetingsController({
     held = null;
     const view = v();
     if (!sections()) tabDrawn = { id: view.selected, key: tabsFor(view.selected).tab?.key };
-    // The newest link's line is on screen now.
-    if (lastLink && transcriptShown() && data(lastLink.id).transcript?.segments?.[lastLink.line]) lastLink.line = null;
+    // The newest link's line was drawn now: a section collapsed or behind another tab isn't.
+    if (lastLink && transcriptShown() && dock.visible().includes('mtg-meeting') && data(lastLink.id).transcript?.segments?.[lastLink.line]) lastLink.line = null;
     if (view.focusColumn) {
       view.focusColumn = false;
       focus(FIRST_ITEM, { scroll: true });

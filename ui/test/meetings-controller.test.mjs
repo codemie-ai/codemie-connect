@@ -6561,8 +6561,9 @@ const QUOTE = '#meeting-line-3';
  *  `ensureSelection`, then `drawn`. `phase` is how far it has come: its `route` held `before` or
  *  `after` the page changes, `loading` its transcript, or `field`, once that came while a field of
  *  the main area was in use, since left. `start(way)` begins what comes next, `finish()` lets go of
- *  all that is held and waits for the quote, and `field(on)` is a field of the main area in use. */
-async function quoting(phase, { narrow = false, from = 'meetings', edit = false, fail = null } = {}) {
+ *  all that is held and waits for the quote, and `field(on)` is a field of the main area in use.
+ *  With `read` its transcript has come before the link; `layout` changes the page's sections then. */
+async function quoting(phase, { narrow = false, from = 'meetings', edit = false, fail = null, read = false, layout = null } = {}) {
   const transcript = later();
   const opened = later();
   let holds = null;
@@ -6592,6 +6593,11 @@ async function quoting(phase, { narrow = false, from = 'meetings', edit = false,
   };
   if (edit) await h.act('meeting-edit-tab', { doc: 'short-summary' });
   if (narrow) h.narrow();
+  if (read) {
+    transcript.done({ segments: SEGMENTS });
+    await h.ctl.load();
+  }
+  if (layout) h.byHand(layout);
   h.state.route = from;
   h.ctl.moved();
   h.calls.focus.length = 0;
@@ -6934,5 +6940,124 @@ test('AG: an older quote’s line leaves with Compact, and never clears a line D
         assert.equal(d.state.meetings.focusLine, 6, `${phase}: and back`);
       }
     }
+  }
+});
+
+// ---- Ruling AG: a line isn't shown while the page doesn't draw its Meeting section
+
+/** Ways the page leaves out the Meeting section, and the way each brings it back. */
+const HIDDEN = {
+  collapsed: [(l, def) => setCollapsed(l, def, 'mtg-meeting', true).layout, (l, def) => setCollapsed(l, def, 'mtg-meeting', false).layout],
+  'behind another tab': [
+    (l, def) => activateTab(moveTab(l, def, 'mtg-list', { type: 'merge', pane: paneOf(l, 'mtg-meeting').id }).layout, 'mtg-list'),
+    l => activateTab(l, 'mtg-meeting'),
+  ],
+  'beside a maximized section': [l => toggleMax(l, 'mtg-list'), l => toggleMax(l, 'mtg-list')],
+};
+/** A task quote whose transcript has come while the Meeting section is `hidden`, since `when`:
+ *  before the link (its transcript read already, or not), or while it loads. */
+async function hiddenQuote(hidden, when, narrow) {
+  const [hide, show] = HIDDEN[hidden];
+  const h = await quoting('loading', { narrow, from: 'tasks', read: when === 'read already', layout: when === 'while it loads' ? null : hide });
+  if (when === 'while it loads') {
+    h.byHand(hide);
+    h.draw();
+  }
+  await h.finish();
+  /** What the real page draws in its layout: whether the line is there, and highlighted. */
+  h.line = () => {
+    const html = meetings(h.s, { state: h.state, now: NOW, banners: '', reads: h.ctl.data, panelSaved: h.saved(), dock: { layouts: { meetings: h.docks.get('meetings') }, locked: false } });
+    const [tag] = html.match(/<div class="[^"]*" id="meeting-line-3"[^>]*>/) || [];
+    return tag ? (/ws-mtg-focus/.test(tag) ? 'highlighted' : 'drawn') : 'not drawn';
+  };
+  h.open = () => {
+    if (!visibleTabs(h.docks.get('meetings')).includes('mtg-meeting')) h.byHand(show);
+    h.draw();
+  };
+  h.hide = hide;
+  h.draw();
+  assert.ok(h.ctl.data('mtg-philips').transcript?.segments, 'its transcript has come');
+  assert.deepEqual([visibleTabs(h.docks.get('meetings')), h.line()], [['mtg-list'], 'not drawn']);
+  return h;
+}
+/** What replaces the quote while its section is hidden. Reset opens the section too. */
+const WHILE_HIDDEN = {
+  'another page and back': async h => { await h.page('today'); await h.page('meetings'); },
+  'another view and back': async h => {
+    h.toView('default');
+    h.draw();
+    assert.equal(h.state.meetings.focusLine, null, 'in Default');
+    h.toView('compact');
+  },
+  Reset: async h => {
+    h.byHand(() => normalizeDock(MEETINGS_DOCK, null));
+    await h.reset(x => x.reset());
+  },
+  'the Undo of a Reset': h => h.reset(x => x.restore({ tab: 'transcript' })),
+  'another meeting and back': async h => { for (const id of ['mtg-roadmap', 'mtg-philips']) await h.act('meeting-select', { id }); },
+};
+const SINCE = ['before the link', 'read already', 'while it loads'];
+
+for (const hidden of Object.keys(HIDDEN)) {
+  for (const [name, replace] of Object.entries(WHILE_HIDDEN)) {
+    test(`AG: with the Meeting section ${hidden}, ${name} drops the quote’s line`, async () => {
+      for (const when of SINCE) {
+        for (const narrow of [false, true]) {
+          const what = `${when}, narrow ${narrow}`;
+          const h = await hiddenQuote(hidden, when, narrow);
+          await replace(h);
+          const focused = h.calls.focus.length;
+          h.open();
+          assert.equal(h.state.meetings.focusLine, null, `${what}: once it opens`);
+          if (narrow) await h.narrowTab('transcript');
+          else {
+            if (h.shows()[0] === 'closed') await h.reopen();
+            await h.tab('transcript');
+          }
+          assert.deepEqual([h.line(), h.state.meetings.focusLine], ['drawn', null], `${what}: in Transcript`);
+          assert.equal(h.calls.focus.slice(focused).flat().includes(QUOTE), false, `${what}: no focus`);
+        }
+      }
+    });
+  }
+
+  test(`AG: with the Meeting section ${hidden}, opening it without leaving shows the quote’s line, once and without the focus`, async () => {
+    for (const when of SINCE) {
+      for (const narrow of [false, true]) {
+        const what = `${when}, narrow ${narrow}`;
+        const h = await hiddenQuote(hidden, when, narrow);
+        // However often the page is drawn meanwhile.
+        h.draw();
+        h.draw();
+        const [focused, drawn] = [h.calls.focus.length, h.calls.render];
+        h.open();
+        assert.deepEqual([h.state.meetings.focusLine, h.line()], [3, 'highlighted'], what);
+        assert.deepEqual([h.calls.focus.length, h.calls.render], [focused, drawn], `${what}: nothing else`);
+        // Shown: what comes now doesn't drop it, and once its highlight ends it doesn't come back.
+        h.ctl.moved('side');
+        h.draw();
+        assert.equal(h.state.meetings.focusLine, 3, `${what}: shown`);
+        h.state.meetings.focusLine = null;
+        h.byHand(h.hide);
+        h.draw();
+        h.open();
+        assert.deepEqual([h.state.meetings.focusLine, h.line()], [null, 'drawn'], `${what}: later`);
+      }
+    }
+  });
+}
+
+test('AG: hidden again after its line was shown, the section still counts it as shown', async () => {
+  for (const [hide, show] of Object.values(HIDDEN)) {
+    const h = await quoting('loading');
+    await h.finish();
+    assert.equal(h.state.meetings.focusLine, 3);
+    h.byHand(hide);
+    h.draw();
+    h.ctl.moved('side');
+    h.draw();
+    h.byHand(show);
+    h.draw();
+    assert.equal(h.state.meetings.focusLine, 3);
   }
 });
