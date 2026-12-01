@@ -140,6 +140,18 @@ export function defaultTicks(tasks, me) {
   return (tasks || []).filter(t => taskStatus(t) === 'review' && isMine(t, me) && dataOf(t).confidence !== 'low').map(t => t.id);
 }
 
+/** Whether the summary folds the notes' own action items section: the meeting has a task found in
+ *  the notes (a transcript `line` or a `quote`) from the active provider. By-hand tasks have
+ *  neither and dismissed ones don't count, so the section can't hide the only copy of an item. */
+export function foldsItems(mc) {
+  const provider = mc?.provider || 'local';
+  return (mc?.tasks || []).some(t => {
+    const d = dataOf(t);
+    return (d.provider || 'local') === provider && taskStatus(t) !== 'dismissed'
+      && (Number.isInteger(d.line) || (typeof d.quote === 'string' && d.quote.trim() !== ''));
+  });
+}
+
 /** The action items column's two lists (spec "The action items column"): `toAdd`, the meeting's
  *  To review tasks in transcript order; `inTasks`, To do / In progress / Waiting by board order,
  *  then Done. */

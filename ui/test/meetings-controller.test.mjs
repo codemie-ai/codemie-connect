@@ -2545,3 +2545,20 @@ test('B1: an old read that ends first waits for the newer one, or starts it when
     assert.deepEqual([n.own().length, n.has(), n.calls.render - before], [2, sized(pane, 3), 1], pane);
   }
 });
+
+test('an opened fold stays open for that document', async () => {
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips', pane: 'summary' } });
+  const fold = n => ctl.handle('meeting-fold-items', control({ id: 'mtg-philips', doc: 'meeting-notes', fold: String(n) }));
+  const draws = () => calls.render;
+  const before = draws();
+  await fold(0);
+  assert.deepEqual(state.meetings.foldOpen, { 'mtg-philips:meeting-notes': [0] });
+  assert.equal(draws(), before + 1, 'draws once');
+  await fold(1);
+  assert.deepEqual(state.meetings.foldOpen['mtg-philips:meeting-notes'], [0, 1]);
+  await fold(0);
+  assert.deepEqual(state.meetings.foldOpen['mtg-philips:meeting-notes'], [1]);
+  await ctl.handle('meeting-fold-items', control({ id: 'mtg-philips', doc: 'short-summary', fold: '0' }));
+  assert.deepEqual(state.meetings.foldOpen, { 'mtg-philips:meeting-notes': [1], 'mtg-philips:short-summary': [0] });
+  assert.deepEqual(calls.mutate, [], 'view state only');
+});

@@ -8,9 +8,9 @@ import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
+import { activeProvider, columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
 import { hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templatesOf } from './meetings-model.js';
-import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
+import { defaultTicks, foldsItems, itemsOf, ownerLine } from './meeting-view-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -53,6 +53,8 @@ export function meetingContext(p, m) {
   const pendingTpl = r.pendingNotes?.templateId ? templatesOf(p.s).find(t => t.id === r.pendingNotes.templateId) || null : null;
   return {
     m, d, r, docs, tasks, data,
+    // The active task provider: only its tasks count as found in the notes (`foldsItems`).
+    provider: activeProvider(p.s),
     // Why the last save from Teams failed, and why the last notes run did: each has its own way on.
     saveError: errors.save, notesError: errors.notes,
     // The template of the notes asked for while the save failed: made after the transcript.
@@ -210,7 +212,7 @@ const DOC_TEXT = { folder_missing: 'The meeting folder is gone, so this document
 /** The text of a document (or an earlier version) as read: `{text}`, `{error}` or undefined. */
 const docRead = (mc, docId, version) => mc.data.docs?.[version ? `${docId}@${version}` : docId];
 
-function docBody(p, mc, doc, version, compact) {
+function docBody(p, mc, doc, version, compact, fold = null) {
   const read = docRead(mc, doc.id, version);
   if (!read) return `<div class="ws-md${compact ? ' ws-md-compact' : ''}">${skeleton(7)}</div>`;
   if (read.error) {
@@ -218,7 +220,7 @@ function docBody(p, mc, doc, version, compact) {
     return `<div class="ws-mtg-doc-error">${emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'The meeting folder is gone' : 'This document couldn’t be read', text: DOC_TEXT[read.error.code] || read.error.message || '', actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) })}</div>`;
   }
   // The page already shows the title, the date and the people: only the tags, no repeated title.
-  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title })}</article>`;
+  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title, fold })}</article>`;
 }
 
 function docEditor(p, mc, doc, ed) {
@@ -330,6 +332,15 @@ export function noSummaryCard(p, mc, tab) {
   return `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><h3>No ${e(tab?.label || mc.tpl.template.name)} yet.</h3><p class="ws-muted">${e(line)}</p><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-make-notes" data-id="${e(m.id)}">More options…</button></div></div>`;
 }
 
+/** How the notes fold their action items section: only while Connect has a task found in the
+ *  notes (`foldsItems`), else the section shows in full. A fold is open per meeting and document
+ *  (`v.foldOpen`); its button's attributes are escaped here. */
+function foldOf(p, mc, doc) {
+  if (!foldsItems(mc)) return null;
+  const open = p.v?.foldOpen?.[docKey(mc.m.id, doc.id)] || [];
+  return { heading: 'action items', open, attrs: i => `data-action="meeting-fold-items" data-id="${e(mc.m.id)}" data-doc="${e(doc.id)}" data-fold="${i}"` };
+}
+
 /** The summary pane (spec "The summary pane"): the failure banners, then the shown tab's document
  *  as a page with who made it under it; a plugin's minutes as escaped Markdown; or, before the
  *  document, the skeleton while a run makes it, else "No <name> yet.". */
@@ -343,7 +354,7 @@ export function summaryPane(p, mc, tab, { retry = true } = {}) {
   let body;
   if (tab?.doc) {
     const { foot } = docParts(p, mc, tab.doc, { compare: true, side: 'summary' });
-    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${docBody(p, mc, tab.doc, null, false)}${foot}</div>`;
+    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${docBody(p, mc, tab.doc, null, false, foldOf(p, mc, tab.doc))}${foot}</div>`;
   } else if (tab?.kind === 'plugin') {
     body = tab.text ? `<div class="ws-mtg-docpage ws-mtg-summary"><article class="ws-md">${renderMarkdown(tab.text)}</article></div>`
       : `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><p class="ws-muted">No ${e(tab.label)} summary for this meeting yet.</p></div></div>`;

@@ -1109,6 +1109,13 @@ export function createMeetingsController({
       }
       case 'meeting-fold-all': view.folded = Object.fromEntries(model().days.map(d => [d.key, true])); return render();
       case 'meeting-unfold-all': view.folded = {}; return render();
+      case 'meeting-fold-items': {
+        const key = `${id}:${docId}`;
+        const at = Number(el.dataset.fold);
+        const open = view.foldOpen?.[key] || [];
+        view.foldOpen = { ...view.foldOpen, [key]: open.includes(at) ? open.filter(n => n !== at) : [...open, at] };
+        return render();
+      }
       case 'meeting-needs-fold': view.needsFolded = !view.needsFolded; return render();
       case 'meeting-hide': return hide(id);
       case 'meeting-hide-series': return hide(id, { series: true });

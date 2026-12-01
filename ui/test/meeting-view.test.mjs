@@ -7,11 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
-import { callOfMeeting, meetingItems, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
-import { meetingContext } from '../workspace/view-meeting-tabs.js';
+import { callOfMeeting, meetingItems, newMeetingsView, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
+import { meetingContext, summaryPane } from '../workspace/view-meeting-tabs.js';
 import { meOf } from '../workspace/tasks-model.js';
 import {
-  defaultTicks, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs, withLine,
+  defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs, withLine,
 } from '../workspace/meeting-view-model.js';
 import { activeTaskTarget, addedLine, localTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
 
@@ -211,4 +211,38 @@ test('the active task target follows taskProvider.active, and the add toasts nam
   assert.deepEqual(withdrawn, [['x']]);
   s.taskProvider = { active: 'local', name: 'Connect' };
   assert.equal(target.label, 'Tasks', 'back to Local');
+});
+
+test('the summary folds only with a task found in the notes', () => {
+  const s = snapshot();
+  const withTasks = tasks => ({ ...mcOf(s, 'mtg-philips'), tasks: tasks.map(data => ({ id: 't', kind: 'commitment', data })) });
+  assert.equal(foldsItems({ ...mcOf(s, 'mtg-philips'), tasks: [] }), false, 'no tasks');
+  assert.equal(foldsItems(withTasks([{ text: 'By hand', status: 'todo' }])), false, 'a hand-added task has neither line nor quote');
+  assert.equal(foldsItems(withTasks([{ text: 'x', status: 'dismissed', line: 3, quote: 'Say it' }])), false, 'a dismissed task');
+  assert.equal(foldsItems(withTasks([{ text: 'x', status: 'todo', line: 3, quote: 'Say it', provider: 'plugin:todoist' }])), false, 'another provider');
+  assert.equal(foldsItems(withTasks([{ text: 'x', status: 'todo', line: 0 }])), true, 'line 0 counts');
+  assert.equal(foldsItems(withTasks([{ text: 'x', status: 'review', quote: 'Say it' }])), true, 'a quote counts');
+  assert.equal(foldsItems(withTasks([{ text: 'x', status: 'todo', quote: '  ' }])), false, 'a blank quote does not');
+  // The active provider decides which tasks count.
+  const plugin = structuredClone(s);
+  plugin.taskProvider = { active: 'plugin:todoist' };
+  const mc = { ...mcOf(plugin, 'mtg-philips'), tasks: [{ id: 't', kind: 'commitment', data: { text: 'x', status: 'todo', line: 1, provider: 'plugin:todoist' } }] };
+  assert.equal(foldsItems(mc), true, 'a task of the active plugin provider');
+});
+
+test('the summary pane folds the current version only, and only with such a task', () => {
+  const s = snapshot();
+  const notes = '## Action items\n- Send the deck\n## Decisions\n- Go';
+  const pane = (tasks, foldOpen = {}) => {
+    const base = mcOf(s, 'mtg-philips');
+    const mc = { ...base, tasks, data: { ...base.data, docs: { 'meeting-notes': { text: notes } } } };
+    const tab = summaryTabs(s, mc).tabs[0];
+    return summaryPane({ s, v: { ...newMeetingsView(), foldOpen }, now: NOW, zone: 'UTC' }, mc, tab);
+  };
+  const found = [{ id: 't', kind: 'commitment', data: { text: 'x', status: 'todo', line: 2 } }];
+  const html = pane(found);
+  assert.match(html, /<button[^>]*aria-expanded="false"[^>]*data-action="meeting-fold-items"[^>]*data-id="mtg-philips"[^>]*data-doc="meeting-notes"[^>]*data-fold="0"[^>]*>Action items in these notes · 1</);
+  assert.match(pane(found, { 'mtg-philips:meeting-notes': [0] }), /aria-expanded="true"/);
+  assert.doesNotMatch(pane([]), /aria-expanded|ws-md-fold/);
+  assert.match(pane([]), /<h3>Action items<\/h3>/);
 });

@@ -106,8 +106,9 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // The summary tab chosen per meeting this session (meeting id → tab key), the action items
   // ticked per meeting (meeting id → task ids) and which row is open, and the last "Add N to
   // Tasks" ({meetingId, ids}), its error and whether the add-a-task form is open; the summary tab
-  // whose Copy reads "Copied" for a moment ("<meeting id>:<tab key>").
-  summaryTab: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
+  // whose Copy reads "Copied" for a moment ("<meeting id>:<tab key>"); the notes' folded action
+  // items sections that are open ("<meeting id>:<document id>" → section numbers).
+  summaryTab: {}, foldOpen: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
 });
 
 const dataOf = x => (x && typeof x === 'object' && 'data' in x ? x.data : x) || null;
