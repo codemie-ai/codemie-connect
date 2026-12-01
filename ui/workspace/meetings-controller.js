@@ -278,9 +278,9 @@ export function createMeetingsController({
   function changeView(next) {
     moved();
     const view = v();
-    const ed = view.editing;
+    const ed = view.editing?.meetingId === view.selected ? view.editing : null;
     if (ed) showDoc(ed.meetingId, ed.docId);
-    const pane = ed && ed.meetingId === view.selected ? (next === 'compact' ? 'summary' : 'notes') : paneForView(view.pane, next);
+    const pane = ed ? (next === 'compact' ? 'summary' : 'notes') : paneForView(view.pane, next);
     Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
     if (next === 'default' && pane) showTab(pane);
     note();
@@ -318,8 +318,9 @@ export function createMeetingsController({
   }
 
   /** Document `docId` is the one meeting `id` shows: its summary tab, and in Notes. One that is
-   *  gone has no tab, so the tab stays. */
+   *  gone changes neither. */
   function showDoc(id, docId) {
+    if (!docOf(id, docId)) return;
     const view = v();
     view.docView = { ...view.docView, [id]: docId };
     const key = tabForDoc(id, docId);
@@ -839,14 +840,14 @@ export function createMeetingsController({
   let edits = 0;
 
   /** Asks before the open edit's unsaved text goes. `run` does it, with the dialog still open (so
-   *  an error shows there); `closed(done)` follows once the dialog is gone, `done` when `run`
-   *  worked: nothing on the page can take focus before that. */
-  function askDiscard(run, closed) {
+   *  an error shows there); Compact's `closed(done)` follows once the dialog is gone, `done` when
+   *  `run` worked: nothing on the page can take focus before that. */
+  function askDiscard(run, closed = null) {
     let done = false;
     return confirmModal({
       title: 'Discard your changes?', text: 'Your edit to these notes isn’t saved.', confirm: 'Discard', variant: 'danger', initialFocus: 'cancel',
       onConfirm: async () => { await run(); done = true; },
-      onClose: () => closed(done),
+      ...(closed ? { onClose: () => closed(done) } : {}),
     });
   }
 
@@ -905,13 +906,13 @@ export function createMeetingsController({
   }
 
   /** Edit `ed` ends. In Compact its document is the summary tab its meeting shows, and when the
-   *  person is still `here`, the summary shows. Answers whether focus goes to Edit then
+   *  person is still `here()`, the summary shows. Answers whether focus goes to Edit then
    *  (`focusEdit`, once drawn). */
-  function endEdit(ed, here = true) {
+  function endEdit(ed, here = () => true) {
     v().editing = null;
     if (sections()) return false;
     showDoc(ed.meetingId, ed.docId);
-    if (!here || v().selected !== ed.meetingId) return false;
+    if (!here() || v().selected !== ed.meetingId) return false;
     v().pane = 'summary';
     syncHash();
     return true;
@@ -923,9 +924,19 @@ export function createMeetingsController({
     return focus('.ws-mtg-strip [data-action="meeting-edit-tab"]');
   }
 
-  /** Closes edit `ed` without saving it, while it is still the open one. Answers as `endEdit`. */
+  /** Whether Cancel asks before it closes edit `ed`: in Compact when text would be lost. Default
+   *  asks as it always did: when the draft differs from the document's text, while that is read. */
+  function asksToCancel(ed) {
+    if (!sections()) return editDirty(ed);
+    const text = ed ? data(ed.meetingId).docs?.[ed.docId]?.text : null;
+    return text !== undefined && text !== null && ed.draft !== text;
+  }
+
+  /** Closes edit `ed` without saving it: in Compact while it is still the open one; Default closes
+   *  the one open, as it always did. Answers as `endEdit`. */
   async function cancelEdit(ed) {
-    const back = !!ed && v().editing === ed && endEdit(ed);
+    const open = v().editing;
+    const back = !!open && (sections() || open === ed) && endEdit(open);
     await render();
     if (back) focusEdit(ed);
     return back;
@@ -958,7 +969,7 @@ export function createMeetingsController({
       }
       if (saved) {
         if (mine()) {
-          if (ed.draft === sent.text) back = endEdit(ed, note() === at);
+          if (ed.draft === sent.text) back = endEdit(ed, () => note() === at);
           else Object.assign(ed, { version: sent.version, rev: sent.rev + 1, original: sent.text });
         }
       } else if (mine()) {
@@ -1414,9 +1425,9 @@ export function createMeetingsController({
       case 'doc-edit': return startEdit(id, docId);
       case 'doc-edit-cancel': {
         const ed = view.editing;
-        if (!editDirty(ed)) return cancelEdit(ed);
+        if (!asksToCancel(ed)) return cancelEdit(ed);
         let back = false;
-        return askDiscard(async () => { back = await cancelEdit(ed); }, () => { if (back) focusEdit(ed); });
+        return askDiscard(async () => { back = await cancelEdit(ed); }, sections() ? null : () => { if (back) focusEdit(ed); });
       }
       case 'doc-edit-save': return saveEdit(id, docId);
       case 'doc-edit-rebase': {
@@ -1428,7 +1439,8 @@ export function createMeetingsController({
       }
       case 'doc-edit-copy': {
         const ed = view.editing;
-        await writeText(ed?.draft || ed?.mine || '');
+        // Compact copies the editor's text; Default "Your earlier edit" first, as it always did.
+        await writeText((sections() ? ed?.mine || ed?.draft : ed?.draft || ed?.mine) || '');
         return toast('Your edit is copied', 'success');
       }
       default: return undefined;

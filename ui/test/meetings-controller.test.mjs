@@ -1352,12 +1352,12 @@ test('changing view with an unsaved document edit open shows it: in Default’s 
   ctl.changeView('compact');
   ctl.ensureSelection();
   assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['summary', false]);
-  // An edit of another meeting than the one shown is not open: the section stays. Its document
-  // is still the one Notes shows for its meeting, so it is there when the person goes back.
+  // An edit of another meeting than the one shown is not open: the section stays, and so does
+  // the document each meeting shows.
   Object.assign(state.meetings, { selected: 'mtg-sprint', pane: 'transcript', docView: { 'mtg-philips': 'short-summary' } });
   setMode('default');
   ctl.changeView('default');
-  assert.deepEqual([state.meetings.pane, state.meetings.docView['mtg-philips']], ['transcript', 'meeting-notes']);
+  assert.deepEqual([state.meetings.pane, state.meetings.docView['mtg-philips']], ['transcript', 'short-summary']);
   assert.equal(JSON.stringify(state.meetings.editing), editing);
 });
 
@@ -1959,6 +1959,7 @@ test('I3: a late conflict changes its own edit while it is open, and no other', 
   const first = o.save();
   await tick();
   await o.edit('mtg-philips', 'short-summary', '# B');
+  assert.deepEqual([draftOf(o), o.calls.modals], [['mtg-philips', 'short-summary', '# B'], []], 'Default replaces the edit without asking');
   o.type('# B, not saved');
   const other = o.state.meetings.editing;
   const reads = o.reads.length;
@@ -2759,7 +2760,8 @@ test('a discard that can’t go on keeps the text: the read fails, the dialog cl
   for (const [name, move] of Object.entries(moves)) {
     const h = await asked();
     await move(h);
-    await discard(h);
+    // Never waits for a read: one that starts anyway fails the check below, not the clock.
+    await Promise.race([discard(h), tick()]);
     kept(h, `another ${name}`);
     assert.equal(h.reads.length, h.n, `another ${name}: nothing is read`);
   }
@@ -3038,4 +3040,120 @@ test('an edit in place stays through a newer snapshot, another meeting and back,
   h.save();
   await tick();
   assert.deepEqual([h.saves[0].data.text, h.saves[0].data.baseVersion, h.saves[0].data.baseRev], ['# B, mine', 1, 1]);
+});
+
+// ---------------------------------------------------------------- Default: edits as they were
+
+/** A Default edit of the Philips notes, opened on "# A". */
+async function defaultEdit() {
+  const h = inPlace('default');
+  await h.start('mtg-philips', 'meeting-notes', '# A');
+  h.calls.focus.length = 0;
+  h.draws = h.calls.render;
+  return h;
+}
+/** Closed with one draw, without a question or a focus move. */
+const closedQuietly = h => assert.deepEqual([h.state.meetings.editing, h.calls.modals, h.calls.render - h.draws, h.calls.focus], [null, [], 1, []]);
+
+test('Default: Cancel closes without asking when the document’s text isn’t cached', async () => {
+  const h = await defaultEdit();
+  h.type('# A, mine');
+  h.record('mtg-philips').revision = 'r-newer';
+  assert.equal(h.ctl.data('mtg-philips').docs?.['meeting-notes'], undefined);
+  await h.cancel();
+  closedQuietly(h);
+});
+
+test('Default: Cancel closes without asking when only "Your earlier edit" would go', async () => {
+  const h = await defaultEdit();
+  h.type('# A, mine');
+  const saving = h.save();
+  await tick();
+  h.saves[0].fail(failure('conflict'));
+  await tick();
+  h.reads.at(-1).done({ text: '# Newer' });
+  await saving;
+  await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  assert.deepEqual([h.state.meetings.editing.draft, h.state.meetings.editing.mine], ['# Newer', '# A, mine']);
+  h.calls.focus.length = 0;
+  h.draws = h.calls.render;
+  await h.cancel();
+  closedQuietly(h);
+});
+
+test('Default: Cancel asks about an unchanged draft when the cached text differs from it', async () => {
+  const h = await defaultEdit();
+  h.record('mtg-philips').revision = 'r-newer';
+  const from = h.reads.length;
+  const loading = h.ctl.load();
+  await tick();
+  for (const r of h.reads.slice(from)) r.done(r.data.part === 'transcript' ? { segments: [] } : { text: '# A, theirs' });
+  await loading;
+  const ed = h.state.meetings.editing;
+  assert.deepEqual([ed.draft, ed.original, h.ctl.data('mtg-philips').docs['meeting-notes'].text], ['# A', '# A', '# A, theirs']);
+  await h.cancel();
+  assert.deepEqual([h.calls.modals.map(m => m.title), h.state.meetings.editing], [['Discard your changes?'], ed]);
+});
+
+test('Compact: Cancel closes an unchanged draft without asking, and asks about a changed one, whatever text is cached', async () => {
+  for (const cached of ['# A, theirs', undefined]) {
+    for (const changed of [false, true]) {
+      const h = inPlace();
+      await h.start('mtg-philips', 'meeting-notes', '# A');
+      h.record('mtg-philips').revision = 'r-newer';
+      if (cached) {
+        const from = h.reads.length;
+        const loading = h.ctl.load();
+        await tick();
+        for (const r of h.reads.slice(from)) r.done(r.data.part === 'transcript' ? { segments: [] } : { text: cached });
+        await loading;
+      }
+      assert.equal(h.ctl.data('mtg-philips').docs?.['meeting-notes']?.text, cached);
+      if (changed) h.type('# A, mine');
+      await h.cancel();
+      assert.deepEqual([h.calls.modals.length, !!h.state.meetings.editing], changed ? [1, true] : [0, false], `${cached} ${changed}`);
+    }
+  }
+});
+
+test('Default: Cancel’s question is the same dialog, and Discard closes whatever edit is open and moves no focus', async () => {
+  const h = await defaultEdit();
+  // Edit on another document, then Cancel with changes; its editor opens behind the dialog.
+  const opening = h.click('mtg-philips', 'short-summary');
+  await tick();
+  h.type('# A, mine');
+  await h.cancel();
+  const { onConfirm, ...dialog } = h.calls.modals[0];
+  assert.deepEqual(dialog, { title: 'Discard your changes?', text: 'Your edit to these notes isn’t saved.', confirm: 'Discard', variant: 'danger', initialFocus: 'cancel' });
+  h.reads.at(-1).done({ text: '# B' });
+  await opening;
+  assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B']);
+  h.calls.focus.length = 0;
+  h.draws = h.calls.render;
+  assert.equal(await onConfirm(), undefined);
+  assert.deepEqual([h.state.meetings.editing, h.calls.render - h.draws, h.calls.focus], [null, 1, []]);
+});
+
+test('Default: Copy my edit copies "Your earlier edit" when there is one; Compact copies the editor’s text', async () => {
+  for (const [mode, text] of [['default', '# Earlier'], ['compact', '# A, mine']]) {
+    const h = inPlace(mode);
+    await h.start('mtg-philips', 'meeting-notes', '# A');
+    h.type('# A, mine');
+    h.state.meetings.editing.mine = '# Earlier';
+    await h.ctl.handle('doc-edit-copy', control());
+    assert.deepEqual(h.calls.copied, [text], mode);
+  }
+});
+
+test('changing to Default while a deleted document is edited keeps the document Notes shows', async () => {
+  const h = inPlace('default');
+  await h.start('mtg-philips', 'meeting-notes', '# A');
+  h.type('# A, mine');
+  const { data } = h.record('mtg-philips');
+  data.docs = [...data.docs.filter(d => d.id !== 'meeting-notes'), { ...data.docs[0], id: 'extra', name: 'Extra', file: 'extra.md' }];
+  h.state.meetings.docView['mtg-philips'] = 'extra';
+  h.toView('compact');
+  assert.equal(h.state.meetings.pane, 'summary');
+  h.toView('default');
+  assert.deepEqual([h.state.meetings.pane, h.state.meetings.docView['mtg-philips'], draftOf(h)], ['notes', 'extra', ['mtg-philips', 'meeting-notes', '# A, mine']]);
 });
