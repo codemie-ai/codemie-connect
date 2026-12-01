@@ -1,13 +1,15 @@
-// The meeting section's pure rules (spec "The strip", "Summary tabs", "The action items column"):
-// which tabs the strip shows for a meeting (its pinned templates and plugins, else its own
-// documents), which one is shown, the strip's one primary action, the header's "with …" line, an
-// action item's owner line, which To review items tick themselves, and the To review / In Tasks
-// split for the action items column. Pure: takes the snapshot (`s`), one meeting's context (`mc`,
-// `meetingContext` in view-meeting-tabs.js), the page's plugin call slots (`slots`) and the
-// plugins installed and on (`plugins`, `[{id, name}]`).
+// The meeting section's pure rules (spec "The strip", "Summary tabs", "The action items column",
+// and 2026-12-01-compact-meetings-side-panel-design.md): which tabs the strip shows for a meeting
+// (its pinned templates and plugins, else its own documents), which one is shown, the strip's one
+// primary action, what the side panel and the narrow tabs show, an action item's owner line,
+// which To review items tick themselves, and the To review / In Tasks split for the action items.
+// Pure: takes the snapshot (`s`), one meeting's context (`mc`, `meetingContext` in
+// view-meeting-tabs.js), the page's plugin call slots (`slots`) and the plugins installed and on
+// (`plugins`, `[{id, name}]`).
 import { dateFromKey, formatDate } from './format.js';
 import { isMine, ownerOf, taskOrder, taskStatus } from './tasks-model.js';
-import { hasTranscript, templatesOf } from './meetings-model.js';
+import { callOfMeeting, hasTranscript, templatesOf } from './meetings-model.js';
+import { panelDefaults, panelTabs, startTab } from './meeting-panel-model.js';
 
 const dataOf = t => (t && typeof t === 'object' && 'data' in t ? t.data : t) || {};
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,22 +28,6 @@ export function shortName(name) {
   const parts = raw.split(/\s+/).filter(Boolean);
   if (parts.length < 2) return raw;
   return `${parts[0]} ${parts.at(-1).charAt(0).toUpperCase()}.`;
-}
-
-/** The header's "with …" line (spec "Header"): up to three other people by short name, else a
- *  count. `people` are names (strings) or `{name, me}` objects (`peopleOf`'s shape); `me` is the
- *  current user's name, for a plain list that still carries it. */
-export function withLine(people, me) {
-  const meName = (typeof me === 'string' ? me : me?.name || '').trim();
-  const names = (people || [])
-    .map(p => (typeof p === 'string' ? { name: p } : p || {}))
-    .filter(p => !p.me && String(p.name || '').trim() && String(p.name || '').trim() !== meName)
-    .map(p => shortName(p.name));
-  if (names.length === 0) return '';
-  if (names.length === 1) return `with ${names[0]}`;
-  if (names.length === 2) return `with ${names[0]} and ${names[1]}`;
-  if (names.length === 3) return `with ${names[0]}, ${names[1]} and ${names[2]}`;
-  return `with ${names.length} people`;
 }
 
 /** The pins that still apply (spec "Pins"): `settings.meetings.summaryTabs`, in order, minus a
@@ -105,11 +91,9 @@ export function shownTab(tabs, more, chosenKey) {
   return all.find(t => t.doc || t.text) || all[0] || null;
 }
 
-/** The strip's one primary action for the tab shown (spec "The primary in the summary"); none in
- *  a pane other than the summary. */
-export function stripPrimary(mc, tab, { pane = 'summary', runningTemplateId = null, failedTemplateId = null } = {}) {
+/** The strip's one primary action for the tab shown (spec "The primary in the summary"). */
+export function stripPrimary(mc, tab, { runningTemplateId = null, failedTemplateId = null } = {}) {
   const none = { kind: 'none', label: '' };
-  if (pane && pane !== 'summary') return none;
   if (!tab) return none;
   if (tab.doc) return { kind: 'copy', label: 'Copy' };
   if (tab.kind === 'plugin') return tab.text ? { kind: 'copy', label: 'Copy' } : none;
@@ -118,6 +102,49 @@ export function stripPrimary(mc, tab, { pane = 'summary', runningTemplateId = nu
   if (failedTemplateId && failedTemplateId === tab.templateId) return { kind: 'retry', label: 'Try again' };
   return hasTranscript(mc.m) ? { kind: 'make', label: `Make ${tab.label}` } : none;
 }
+
+// ---------------------------------------------------------------- the side panel
+
+/** What plugins' call slots say for meeting `m` (the ones for its folder only). */
+export function slotsOf(p, m) {
+  const call = callOfMeeting(m);
+  return call ? p.callSlots.filter(x => x.call === call.name) : [];
+}
+
+/** What decides the meeting's tabs and whether a pick is saved (meeting-panel-model.js): `has`, a
+ *  transcript; `made`, a document, or plugin minutes that have a summary tab. */
+export function panelFacts(p, mc) {
+  const { tabs, more } = summaryTabs(p.s, mc, { slots: slotsOf(p, mc.m), plugins: p.plugins });
+  return { has: hasTranscript(mc.m), made: [...tabs, ...more].some(t => t.doc || t.text) };
+}
+
+const setting = p => p.s.settings.meetings?.sidePanel;
+
+/** The panel as the meeting opens (`v.panel`): not opened for it alone, and on the narrow tab that
+ *  stays (`v.narrow.tab`) when that is a panel tab it has, so wide and narrow share one body. */
+export function openingPanel(p, mc) {
+  const facts = panelFacts(p, mc);
+  const { tab } = p.v.narrow;
+  return { id: mc.m.id, tab: panelTabs(facts.has).includes(tab) ? tab : startTab(p.panelSaved, setting(p), facts), show: false };
+}
+
+/** What Compact shows of the meeting: the panel's `tabs`, the one it is on, and whether it is
+ *  `open`, as saved or for this meeting only (`v.panel`); and the narrow tab, `summary` or one of
+ *  `tabs`. Before a transcript a narrow section has no tabs, and counts as on `summary`. */
+export function panelView(p, mc) {
+  const { v } = p;
+  const has = hasTranscript(mc.m);
+  const tabs = panelTabs(has);
+  const panel = v.panel?.id === mc.m.id ? v.panel : openingPanel(p, mc);
+  return {
+    open: panel.show || panelDefaults(p.panelSaved, setting(p)).open,
+    tab: tabs.includes(panel.tab) ? panel.tab : 'items',
+    tabs,
+    narrowTab: has ? v.narrow.now ?? v.narrow.tab : 'summary',
+  };
+}
+
+// ---------------------------------------------------------------- the action items
 
 /** An action item's owner line (spec "To add"): "you · <date>" or "you · no date" for mine
  *  ("Fri 20 Nov", `formatDate` weekday short, day, month short); a named, unconfirmed owner reads
@@ -134,7 +161,7 @@ export function ownerLine(t, me, zone, now) {
   return `${shortName(owner.name)} · not sure of the owner`;
 }
 
-/** The To review tasks that tick themselves when the column first shows a meeting: mine, with an
+/** The To review tasks that tick themselves when the list first shows a meeting: mine, with an
  *  owner Connect is sure of (not `confidence === 'low'`). */
 export function defaultTicks(tasks, me) {
   return (tasks || []).filter(t => taskStatus(t) === 'review' && isMine(t, me) && dataOf(t).confidence !== 'low').map(t => t.id);
@@ -152,7 +179,7 @@ export function foldsItems(mc) {
   });
 }
 
-/** The action items column's two lists (spec "The action items column"): `toAdd`, the meeting's
+/** The action items' two lists (spec "The action items column"): `toAdd`, the meeting's
  *  To review tasks in transcript order; `inTasks`, To do / In progress / Waiting by board order,
  *  then Done. */
 export function itemsOf(mc) {

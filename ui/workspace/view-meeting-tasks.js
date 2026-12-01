@@ -1,5 +1,5 @@
 // The Tasks section of a meeting in Default: the meeting's tasks in the original rows, over
-// Connect's own board or a task provider. Pure, like the panes in view-meeting-tabs.js that it
+// Connect's own board or a task provider. Pure, like the parts in view-meeting-tabs.js that it
 // shares its quote, owner options and add form with.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';

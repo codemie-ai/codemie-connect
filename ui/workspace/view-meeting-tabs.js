@@ -1,8 +1,9 @@
-// The meeting's panes on the Meetings page (the summary; Transcript, Notes, Files and Action items
-// behind ⋯), the people popover, the explainers for meetings without a transcript, the template
-// chip and the Make notes form the dialog and the Notes pane share. Pure: each takes the page (`p`, see view-meetings.js) and one
-// meeting's context (`meetingContext`) and returns HTML; every meeting- or transcript-sourced
-// string is escaped, notes Markdown goes through markdown.js.
+// The parts of a meeting on the Meetings page: Compact's summary and editor, its side panel's
+// Action items, the Transcript and Files both views show, and Default's Notes; the faces and
+// people popover, the explainers for meetings without a transcript, the template chip and the
+// Make notes form the dialog and Notes share. Pure: each takes the page (`p`, see
+// view-meetings.js) and one meeting's context (`meetingContext`) and returns HTML; every meeting-
+// or transcript-sourced string is escaped, notes Markdown goes through markdown.js.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
@@ -154,9 +155,9 @@ export function explainer(p, mc) {
 
 // ---------------------------------------------------------------- make notes form
 
-/** The Make notes form (dialog and Notes pane): the template (the meeting's choice first; with
+/** The Make notes form (dialog and Default's Notes): the template (the meeting's choice first; with
  *  documents already, the first template without one is picked), what to focus on, tasks,
- *  remembering the choice, and where the result goes. On the Notes pane (`kept`, the view
+ *  remembering the choice, and where the result goes. In Notes (`kept`, the view
  *  state's `makeForm[meetingId]`) it shows what was chosen and typed, and its fields carry
  *  `data-make` so each change is kept there: a background render never resets it. */
 export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
@@ -537,7 +538,8 @@ function folderGone(mc, error) {
   return card({ body: emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'This meeting’s folder is gone' : 'The meeting folder couldn’t be read', text, actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) }) });
 }
 
-export function transcriptTab(p, mc) {
+/** The transcript; `focusable`: focus can go to a line (Compact's times). */
+export function transcriptTab(p, mc, { focusable = false } = {}) {
   const { m } = mc;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
   if (!mc.segments) return transcriptMissing(p, mc);
@@ -565,7 +567,7 @@ export function transcriptTab(p, mc) {
     const named = !!seg.address;
     const tasks = tasksAt.get(i) || [];
     const at = base + Number(seg.start || 0) * 1000;
-    return `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}">
+    return `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}"${focusable ? ' tabindex="-1"' : ''}>
       <span class="ws-mtg-line-time" title="${e(`${durationLabel(Math.floor(Number(seg.start || 0) / 60))} into the meeting`)}">${e(formatTime(at, p.zone))}</span>
       <span class="ws-mtg-line-face">${same ? '' : named ? avatar({ name: seg.name, size: 28, seed: String(seg.address).toLowerCase() }) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}</span>
       <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(seg.name)}${!named ? ` <button type="button" class="ws-mtg-name-it" data-action="meeting-name-speaker" data-voice="${e(seg.voice)}">Who is this?</button>` : ''}</strong>`}<p>${highlight(seg.text, pairs, q)}</p>
@@ -593,7 +595,7 @@ export function transcriptTab(p, mc) {
   </div>`;
 }
 
-// ---------------------------------------------------------------- action items column
+// ---------------------------------------------------------------- action items
 
 /** The owner select's options: nobody, the meeting's people, then everyone else. */
 export function ownerOptions(p, t) {
@@ -625,9 +627,9 @@ export function itemQuote(p, mc, t) {
   return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(mc.m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
 }
 
-/** The action items column's ticks for a meeting (spec "Ticks"): `v.ticked[id]` pruned to tasks
- *  still in To review, or `defaultTicks` the first time it is drawn (`v.ticked[id]` undefined).
- *  Both the column (the checkboxes and the count) and the controller (what "Add N to Tasks"
+/** The action items' ticks for a meeting (spec "Ticks"): `v.ticked[id]` pruned to tasks still in
+ *  To review, or `defaultTicks` the first time they are drawn (`v.ticked[id]` undefined). Both the
+ *  list (the checkboxes and the count) and the controller (what "Add N to Tasks"
  *  sends) read it, so a render and an add see the same set. */
 export function ticksOf(v, mc, me) {
   const { toAdd } = itemsOf(mc);
@@ -636,7 +638,7 @@ export function ticksOf(v, mc, me) {
   return (stored === undefined ? defaultTicks(toAdd, me) : stored).filter(id => ids.has(id));
 }
 
-/** The tasks the column's last add (`v.added`, for this meeting) can still put back: those still
+/** The tasks the last add (`v.added`, for this meeting) can still put back: those still
  *  in To do, where the add put them. One finished, moved or deleted since is left alone. Both the
  *  footer ("Added N · Undo") and the controller's Undo read it. */
 export function undoableOf(v, mc) {
@@ -672,27 +674,28 @@ function boardRow(p, t) {
   </div>`;
 }
 
-/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet. */
-export function addTaskForm(p, mc) {
+/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet; `draft`
+ *  (`{text, owner}`) is what was typed in it so far. */
+export function addTaskForm(p, mc, draft = null) {
   const people = mc.people.filter(x => x.address && !x.me);
   const mine = meOf(p.s).address || 'You';
-  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`;
+  const owner = draft ? draft.owner : mine;
+  const pick = (value, label) => option(value, label, value === owner);
+  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off"${draft ? attr('value', draft.text) : ''}>${selectBox('name="owner" aria-label="Owner of the new task"', `${pick(mine, 'Me')}${people.map(x => pick(x.address, x.name)).join('')}${pick('', 'Nobody yet')}`)}${button('Add', { type: 'submit' })}</form>`;
 }
 
-/** The action items column (spec "The action items column"): the meeting's To review tasks to
- *  add, "Add N to Tasks" with Undo, and the tasks already in Tasks. Beside every pane (`pane`
- *  false, the default), or the Action items pane with the column off (`pane` true) — the same
- *  content, drawn full width. "Add N to …", "Added N to …", "N in … ›" and the "In …" heading
- *  name `p.taskLabel` (the page's `ctx.taskLabel`: the task target's own `label`, "Tasks" for
- *  the local board). */
-export function actionItems(p, mc, { pane = false } = {}) {
+/** The action items (spec "The action items column"), in the side panel: "+ Add", the meeting's
+ *  To review tasks to add, "Add N to Tasks" with Undo, and the tasks already in Tasks. "Add N to
+ *  …", "Added N to …", "N in … ›" and the "In …" heading name `p.taskLabel` (the page's
+ *  `ctx.taskLabel`: the task target's own `label`, "Tasks" for the local board). */
+export function actionItems(p, mc) {
   const { m } = mc;
   const v = p.v;
   const me = meOf(p.s);
   const { toAdd, inTasks } = itemsOf(mc);
   const ticked = new Set(ticksOf(v, mc, me));
   const label = p.taskLabel || 'Tasks';
-  const addForm = v.addOpen ? addTaskForm(p, mc) : '';
+  const addForm = v.addOpen ? addTaskForm(p, mc, v.addDraft?.id === m.id ? v.addDraft : null) : '';
   const toAddHtml = toAdd.length ? `<div class="ws-mtg-item-list">${toAdd.map(t => toAddRow(p, mc, t, { open: v.itemOpen, ticked, me })).join('')}</div>` : '';
   const n = ticked.size;
   const addBtn = n >= 1 ? button(`Add ${n} to ${label}`, { action: 'meeting-items-add', variant: 'primary', attrs: { 'data-id': m.id }, className: 'ws-mtg-items-add' }) : '';
@@ -704,14 +707,14 @@ export function actionItems(p, mc, { pane = false } = {}) {
     : inTasks.length
       ? `<p class="ws-mtg-items-foot" role="status">${button(`${inTasks.length} in ${label} ›`, { action: 'meeting-board', variant: 'ghost', attrs: { 'data-id': m.id } })}</p>`
       : `<p class="ws-mtg-items-foot" role="status">None in this meeting yet.</p>`;
-  return `<aside class="ws-mtg-items${pane ? ' ws-mtg-items-pane' : ''}" aria-label="Action items">
-    <header class="ws-mtg-items-head"><h3>Action items</h3>${button('+ Add', { action: 'meeting-item-add-open', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}</header>
+  return `<div class="ws-mtg-items">
+    <header class="ws-mtg-items-head">${button('+ Add', { action: 'meeting-item-add-open', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}</header>
     ${addForm}
     ${toAddHtml}
     ${addBtn}${error}
     ${inTasksHtml}
     ${footer}
-  </aside>`;
+  </div>`;
 }
 
 // ---------------------------------------------------------------- files
@@ -758,16 +761,17 @@ export function filesTab(p, mc) {
 
 // ---------------------------------------------------------------- people
 
-/** Where a person's tasks link leads in Compact. With the column on, there is no pane to send this
- *  to (the Tasks pane is gone): the column already shows beside whatever pane is open, so the link
- *  brings it into view instead. With the column off, the Action items pane is still the only place
- *  the tasks show. */
-const itemsLink = p => (p.columnOn !== false ? 'data-action="meeting-items-focus"' : 'data-action="meeting-pane" data-pane="tasks"');
+/** The people in the header: up to four faces and "N people"; the popover lists who they are. */
+export function peopleStack(p, mc) {
+  if (!mc.people.length) return '';
+  const faces = mc.people.slice(0, 4).map(x => avatar({ name: x.name, size: 22, seed: String(x.address || x.name).toLowerCase() })).join('');
+  const label = plural(mc.people.length, 'person', 'people');
+  return `<details class="ws-menu ws-mtg-stack" data-menu="people-${e(mc.m.id)}"><summary class="ws-mtg-stack-sum" aria-label="${e(label)}" title="Who was invited"><span class="ws-mtg-faces">${faces}</span><span>${e(label)}</span></summary><div class="ws-menu-panel ws-mtg-people-pop">${peopleList(p, mc)}</div></details>`;
+}
 
 /** Who was invited, as the meeting's people popover lists them: who each one is (organizer, you,
- *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12.
- *  `tasksLink` is the attributes of a person's tasks link. */
-export function peopleList(p, mc, tasksLink = itemsLink(p)) {
+ *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12. */
+function peopleList(p, mc) {
   const segs = mc.segments || [];
   const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
   const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);
@@ -781,7 +785,7 @@ export function peopleList(p, mc, tasksLink = itemsLink(p)) {
     const note = [x.organizer ? 'organizer' : '', x.me ? 'you' : '', x.company].filter(Boolean).join(' · ');
     const tasks = mc.tasks.filter(t => String(t.data.owner || '').toLowerCase() === address || (x.me && isMine(t, me))).length;
     const taskBtn = !tasks ? '' : !hasTranscript(mc.m) ? `<small>${plural(tasks, 'task')}</small>`
-      : `<button type="button" class="ws-link ws-mtg-linkbtn" ${tasksLink}>${plural(tasks, 'task')}</button>`;
+      : `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-tab" data-tab="tasks">${plural(tasks, 'task')}</button>`;
     return `<div class="ws-mtg-person${chars === 0 ? ' ws-mtg-quiet' : ''}" title="${e(x.address || x.name)}">
       ${avatar({ name: x.name, size: 24, seed: address || x.name })}
       <span class="ws-mtg-person-copy"><strong>${e(x.name)}</strong>${note ? `<small>${e(note)}</small>` : ''}</span>

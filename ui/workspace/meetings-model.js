@@ -7,24 +7,24 @@
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
 
-/** The meeting section's panes (spec "Deep links and opening"): the summary (the strip's tabs),
- *  then the ones behind ⋯. */
+/** What a link can name of a meeting (spec "Deep links and opening"). Compact's section always
+ *  shows its summary; Default's sections follow. */
 export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 
 /** Default's meeting sections, each its own page section (`mtg-notes` …). */
 export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
 
 /** What `pane` (of a link, or the one the other view showed) is in `view`: in Default the section
- *  of that name, Notes for Compact's summary; in Compact any of its panes. Null for anything else,
+ *  of that name, Notes for Compact's summary; in Compact any of `PANES`. Null for anything else,
  *  which each view then opens its own way. */
 export function paneForView(pane, view) {
   if (view === 'compact') return PANES.includes(pane) ? pane : null;
   return pane === 'summary' ? 'notes' : MEETING_SECTIONS.includes(pane) ? pane : null;
 }
 
-/** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): the strip
- *  shows the summary tabs and ⋯ the panes only then; before it, the explainer card says why and
- *  what to do. Who was there is the header's popover. */
+/** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): only then
+ *  Compact shows the summary tabs and the panel's Transcript and Files, and Default its sections;
+ *  before it, the explainer card says why and what to do. Who was there is the header's popover. */
 export function hasTranscript(m) {
   if (!m) return false;
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
@@ -111,6 +111,11 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // whose Copy reads "Copied" for a moment ("<meeting id>:<tab key>"); the notes' folded action
   // items sections that are open ("<meeting id>:<document id>" → section numbers).
   summaryTab: {}, foldOpen: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
+  // Compact: the task typed in that form and not added yet ({id: meeting id, text, owner}); the
+  // side panel of the meeting shown ({id, tab, show}: `show` opens it for this meeting only); and
+  // the section's narrow tab, `summary` or a panel tab, while it is narrow (`on`): `now`, for this
+  // meeting only, else `tab`, which stays for the next one.
+  addDraft: null, panel: null, narrow: { on: false, tab: 'summary', now: null },
 });
 
 /** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't
@@ -678,8 +683,8 @@ export const HASH_ROUTES = ['today', 'calendar', 'meetings', 'tasks', 'inbox', '
 
 /** `#/route/tab`, and `#/meetings/<encoded id>/<pane>` for a meeting: `{route, meetingId, pane}`;
  *  an unknown route is Today, an empty hash `route: null`. `pane` is null when the hash has none,
- *  or one unknown to `PANES` (an old `/people` link included): the "Open a meeting on" setting
- *  decides then. */
+ *  or one unknown to `PANES` (an old `/people` link included): each view opens its own way
+ *  then. */
 export function parseHash(hash) {
   const raw = String(hash ?? '').replace(/^#\/?/, '');
   if (!raw) return { route: null, meetingId: null, pane: null };

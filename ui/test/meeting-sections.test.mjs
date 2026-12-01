@@ -299,3 +299,15 @@ test('Notes is drawn exactly as before Compact edited in place: editing, its con
   assert.deepEqual(Object.keys(before), Object.keys(EDIT_STATES));
   for (const name of Object.keys(EDIT_STATES)) assert.equal(notesIn(name), before[name], name);
 });
+
+test('a transcript line takes no focus of its own, as before Compact’s do', () => {
+  const html = draw(snapshot(), 'mtg-philips', { pane: 'transcript' });
+  assert.match(html, /id="meeting-line-3" data-line="3">/);
+});
+
+test('the header is drawn exactly as before Compact shared its faces and people popover', () => {
+  // What the code at 798c67d draws, with a person's tasks link and without a transcript.
+  const before = JSON.parse(readFileSync(new URL('./fixtures/default-meeting-header.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(before), ['mtg-philips', 'mtg-northwind']);
+  for (const id of Object.keys(before)) assert.equal(headOf(draw(snapshot(), id)), before[id], id);
+});

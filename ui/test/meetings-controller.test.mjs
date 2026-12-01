@@ -1,14 +1,17 @@
 // The Meetings controller with its store, dialogs and navigation faked: opening a meeting from
 // anywhere, the Make notes dialog, Side by side, editing a document against its version, and the
-// page's sections (the list's section and the meeting's: its header, strip and panes).
+// page's sections (the list's section and the meeting's: its header, strip, main area and panel).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
-import { editDirty, listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
+import { callOfMeeting, editDirty, listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { legacyMeetingsLayout, meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
 import { activateTab, dockStore, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, toggleMax, visibleTabs } from '../workspace/dock-model.js';
 import { MEETING_SECTIONS_DOCK, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
+import { meetingContext } from '../workspace/view-meeting-tabs.js';
+import { panelView } from '../workspace/meeting-view-model.js';
+import { panelStore } from '../workspace/meeting-panel-model.js';
 import { WIDGETS } from '../workspace/view-today.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { activeTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
@@ -63,7 +66,7 @@ function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
  *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
  *  `setMode` changes it, as app.js does before it calls `changeView`. */
-function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, choiceFree, mode = 'compact' } = {}) {
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, choiceFree, panel, summaryInputs, mode = 'compact' } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -92,10 +95,14 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTar
     ...(canRender ? { canRender } : {}),
     ...(choiceFree ? { choiceFree } : {}),
     ...(taskTarget ? { taskTarget } : {}),
+    ...(panel ? { panel } : {}),
+    ...(summaryInputs ? { summaryInputs } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
   return { ctl, state, calls, s, record, setMode: next => { mode = next; } };
 }
+/** The tab that Compact's panel was opened on for the meeting shown alone; in Default, its pane. */
+const opened = ({ state: { meetings: v }, mode }) => (mode?.() === 'default' ? v.pane : v.panel?.show && v.panel.id === v.selected ? v.panel.tab : null);
 const control = (dataset = {}, extra = {}) => ({ dataset, closest: () => null, ...extra });
 const taskRecord = (s, id) => s.records.find(r => r.kind === 'commitment' && r.id === id);
 const form = fields => {
@@ -169,14 +176,6 @@ test("open() tags an arrival at /tasks as tasksLink, so the next render's redire
   assert.deepEqual([state.meetings.pane, state.meetings.focusColumn], ['summary', true]);
 });
 
-test('meeting-items-focus (the people popover\'s task-count link, column on) focuses the column directly, never touching the pane', async () => {
-  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips', pane: 'notes' } });
-  await ctl.handle('meeting-items-focus', control({ id: 'mtg-philips' }));
-  assert.equal(state.meetings.pane, 'notes', 'the pane never moved');
-  assert.equal(calls.focus.at(-1), '.ws-mtg-items [data-action="meeting-item-add-open"]');
-  assert.deepEqual(calls.focusOpts, { scroll: true });
-});
-
 test('make notes dialog preselects a template without a document when the meeting has some', async () => {
   const s = snapshot();
   const client = meetingContract().rules.noteTemplates.find(t => t.id === 'client');
@@ -227,7 +226,7 @@ test('one header, above the strip, in the meeting section', () => {
   const [list, meeting] = layout.panes;
   const html = page(s, { selected: 'mtg-philips' }, layout);
   assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, 'one header');
-  assert.match(sectionOf(html, meeting.id), /<div class="ws-pane-body"[^>]*><section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="summary"><div class="ws-mtg-meeting"[^>]*>\s*<header class="ws-mtg-head">[^]*?<h2>Philips CodeMie conversations syncup<\/h2>[^]*?<div class="ws-mtg-strip">[^]*?<div class="ws-mtg-body"><div class="ws-mtg-pane[^"]*" role="tabpanel"/);
+  assert.match(sectionOf(html, meeting.id), /<div class="ws-pane-body"[^>]*><section class="ws-mtg-meeting-section" data-meeting="mtg-philips"><div class="ws-mtg-meeting"[^>]*>\s*<header class="ws-mtg-head">[^]*?<h2>Philips CodeMie conversations syncup<\/h2>[^]*?<div class="ws-mtg-strip">[^]*?<div class="ws-mtg-body"[^>]*><div class="ws-mtg-narrow-tabs"[^]*?<div class="ws-mtg-main[^"]*" role="tabpanel"/);
   assert.doesNotMatch(sectionOf(html, list.id), /ws-mtg-head|ws-mtg-strip/);
   assert.doesNotMatch(html, /class="ws-tab-count"/, 'no tab counts');
   // The list collapsed: the header stays in the meeting section.
@@ -238,12 +237,12 @@ test('one header, above the strip, in the meeting section', () => {
   assert.match(sectionOf(banner, meeting.id), /<section class="ws-mtg-meeting-section"[^>]*><div class="ws-banner">Offline<\/div><div class="ws-mtg-meeting"/);
 });
 
-test('before a transcript the meeting section explains why, with the tasks; the strip holds only ⋯', () => {
+test('before a transcript the meeting section explains why, with the tasks in the panel; the strip holds only ⋯', () => {
   const s = snapshot();
   const layout = normalizeDock(MEETINGS_DOCK, null);
   const html = page(s, { selected: 'mtg-northwind', pane: 'notes' }, layout);
   const section = sectionOf(html, layout.panes[1].id);
-  assert.match(section, /class="ws-mtg-panel-alone"[^]*doesn’t share this transcript[^]*aria-label="Action items"/);
+  assert.match(section, /<div class="ws-mtg-main[^]*doesn’t share this transcript[^]*<aside class="ws-mtg-side"[^]*aria-label="Action items"/);
   const strip = section.match(/<div class="ws-mtg-strip">[^]*?(?=<div class="ws-mtg-body")/)?.[0] || '';
   assert.match(strip, /data-menu="meeting-mtg-northwind"/);
   assert.doesNotMatch(strip, /role="tablist"|meeting-back|meeting-copy-tab|meeting-make-tab/);
@@ -281,7 +280,7 @@ test('compare mode collapses the list and gives it back afterwards', async () =>
   await ctl.handle('meeting-compare', control({ v: '1' }));
   await ctl.handle('meeting-list-toggle', control());
   assert.deepEqual([state.meetings.compare, listCollapsed()], [false, false]);
-  // Picking one document ends it too, and the list comes back.
+  // In Default's Notes picking one document ends it too, and the list comes back.
   await ctl.handle('meeting-compare', control({ v: '1' }));
   await ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
   assert.deepEqual([state.meetings.compare, listCollapsed()], [false, false]);
@@ -294,7 +293,7 @@ test('compare mode collapses the list and gives it back afterwards', async () =>
   assert.deepEqual(calls.toasts.concat(h.calls.toasts), []);
 });
 
-test('load reads what the pane shows: the summary’s document, the transcript with its glossary, the files', async () => {
+test('load reads what shows: the summary’s document, the transcript with its glossary, the files', async () => {
   const answers = { meeting_read: data => (data.part === 'transcript' ? { segments: [] } : data.part === 'files' ? { files: [] } : { text: '# Notes' }), meeting_text: { text: '' } };
   const { ctl, calls, state } = harness({ answers, view: { selected: 'mtg-philips', pane: 'summary' } });
   const reads = () => calls.query.filter(([op]) => op === 'meeting_read').map(([, x]) => (x.docId ? `${x.part}:${x.docId}` : x.part));
@@ -306,36 +305,30 @@ test('load reads what the pane shows: the summary’s document, the transcript w
   state.meetings.summaryTab = { 'mtg-philips': 'doc:short-summary' };
   await ctl.load();
   assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'doc:short-summary', 'transcript']);
-  // The Transcript pane: the glossary; the Files pane: the files.
-  state.meetings.pane = 'transcript';
+  // The panel's Transcript: the glossary; its Files: the files. An old pane changes nothing.
+  state.meetings.pane = 'files';
+  await ctl.load();
+  assert.ok(!reads().includes('files') && !calls.query.some(([op]) => op === 'meeting_text'));
+  ctl.ensureSelection();
+  await ctl.handle('meeting-panel-tab', control({ tab: 'transcript' }));
   await ctl.load();
   assert.ok(calls.query.some(([op]) => op === 'meeting_text'), 'the glossary, for the transcript');
-  state.meetings.pane = 'files';
+  await ctl.handle('meeting-panel-tab', control({ tab: 'files' }));
   await ctl.load();
   assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'doc:short-summary', 'files', 'transcript']);
 });
 
-test('panes: ⋯ opens one, Back and Esc return to the summary, a summary tab shows its document', async () => {
+test('the strip: a summary tab shows its document, ←/→ move along the tabs, Copy, Make and Edit act on it', async () => {
   const answers = { meeting_read: data => ({ text: `# ${data.docId}` }) };
   const timers = [];
   const { ctl, state, calls } = harness({ answers, view: { selected: 'mtg-philips', pane: 'summary' }, timer: (fn, ms) => timers.push([fn, ms]) });
-  await ctl.handle('meeting-pane', control({ id: 'mtg-philips', pane: 'transcript' }));
-  assert.equal(state.meetings.pane, 'transcript');
-  // Esc in a field, or with a menu open, stays; otherwise it goes back to the summary.
-  const target = hit => ({ closest: sel => (hit && sel.includes(hit) ? {} : null) });
-  assert.equal(await ctl.key({ key: 'Escape', target: target('input') }), false);
-  assert.equal(await ctl.key({ key: 'Escape', target: target('details[open]') }), false);
-  assert.equal(state.meetings.pane, 'transcript');
-  assert.equal(await ctl.key({ key: 'Escape', target: target(null) }), true);
-  assert.equal(state.meetings.pane, 'summary');
-  assert.equal(await ctl.key({ key: 'Escape', target: target(null) }), false, 'nothing to go back from');
-  await ctl.handle('meeting-pane', control({ id: 'mtg-philips', pane: 'files' }));
-  await ctl.handle('meeting-back', control({ id: 'mtg-philips' }));
-  assert.equal(state.meetings.pane, 'summary');
-  // A summary tab: chosen for this meeting, and the summary shows.
+  // Esc has nothing to go back from in a wide section, with the panel on any tab.
+  await ctl.handle('meeting-panel-tab', control({ tab: 'files' }));
+  assert.equal(await ctl.key({ key: 'Escape', target: { closest: () => null } }), false);
+  // A summary tab: chosen for this meeting; the panel stays as it was.
   state.meetings.pane = 'notes';
   await ctl.handle('meeting-summary-tab', control({ id: 'mtg-philips', key: 'doc:short-summary' }));
-  assert.deepEqual([state.meetings.summaryTab['mtg-philips'], state.meetings.pane], ['doc:short-summary', 'summary']);
+  assert.deepEqual([state.meetings.summaryTab['mtg-philips'], state.meetings.pane, state.meetings.panel.tab], ['doc:short-summary', 'summary', 'files']);
   // ←/→ on the tabs move between them.
   const tabs = { closest: sel => (sel.includes('ws-mtg-tabs') ? {} : null) };
   assert.equal(await ctl.key({ key: 'ArrowRight', target: tabs }), true);
@@ -1038,19 +1031,16 @@ function fiveTabs(s) {
   return s;
 }
 
-test('Esc back from a pane focuses the shown summary tab, or More ▾ when the shown tab sits under it (ruling 18)', async () => {
-  const { ctl, state, calls } = harness({ s: fiveTabs(snapshot()), view: { selected: 'mtg-philips', pane: 'transcript' } });
-  const outside = { closest: () => null };
-  assert.equal(await ctl.key({ key: 'Escape', target: outside }), true);
-  assert.equal(state.meetings.pane, 'summary');
-  assert.equal(calls.focus.at(-1), '.ws-mtg-tabs [aria-selected="true"]');
-  state.meetings.summaryTab = { 'mtg-philips': 'doc:extra-3' };
-  state.meetings.pane = 'files';
-  await ctl.key({ key: 'Escape', target: outside });
-  assert.equal(calls.focus.at(-1), '.ws-mtg-tabs .ws-mtg-more');
-  state.meetings.pane = 'files';
-  await ctl.handle('meeting-back', control({ id: 'mtg-philips' }));
-  assert.equal(calls.focus.at(-1), '.ws-mtg-tabs .ws-mtg-more', 'Back does the same');
+test('a summary tab chosen focuses its tab, or More ▾ when it sits under it, also from a narrow panel tab (ruling 18)', async () => {
+  const { ctl, state, calls } = harness({ s: fiveTabs(snapshot()), view: { selected: 'mtg-philips' } });
+  ctl.ensureSelection();
+  ctl.resized(700);
+  await ctl.handle('meeting-narrow-tab', control({ tab: 'files' }));
+  await ctl.handle('meeting-summary-tab', control({ id: 'mtg-philips', key: 'doc:extra-1' }));
+  assert.deepEqual([state.meetings.narrow.tab, calls.focus.at(-1)], ['summary', '.ws-mtg-tabs [aria-selected="true"]']);
+  await ctl.handle('meeting-narrow-tab', control({ tab: 'files' }));
+  await ctl.handle('meeting-summary-tab', control({ id: 'mtg-philips', key: 'doc:extra-3' }));
+  assert.deepEqual([state.meetings.narrow.tab, calls.focus.at(-1)], ['summary', '.ws-mtg-tabs .ws-mtg-more']);
 });
 
 test('←/→ onto a More tab focuses More ▾ (visible), and ←/→ from More ▾ goes on', async () => {
@@ -1072,14 +1062,14 @@ test('←/→ onto a More tab focuses More ▾ (visible), and ←/→ from More 
 test('while a More tab is shown, the first visible tab stays the tablist’s Tab stop', () => {
   const s = fiveTabs(snapshot());
   const html = page(s, { selected: 'mtg-philips', pane: 'summary', summaryTab: { 'mtg-philips': 'doc:extra-3' } }, normalizeDock(MEETINGS_DOCK, null));
-  const tabs = [...html.matchAll(/<button type="button" class="ws-mtg-tab" role="tab"[^>]*>/g)].map(m => m[0]);
+  const tabs = [...html.matchAll(/<button type="button" class="ws-mtg-tab" role="tab" data-action="meeting-summary-tab"[^>]*>/g)].map(m => m[0]);
   assert.equal(tabs.length, 4);
   assert.match(tabs[0], /tabindex="0"/, 'reachable with Tab');
   for (const t of tabs.slice(1)) assert.match(t, /tabindex="-1"/);
   assert.match(html, /<summary class="ws-mtg-tab ws-mtg-more ws-mtg-more-on"/);
   // With a visible tab shown, that tab is the stop, as before.
   const plain = page(s, { selected: 'mtg-philips', pane: 'summary', summaryTab: { 'mtg-philips': 'doc:extra-1' } }, normalizeDock(MEETINGS_DOCK, null));
-  const stops = [...plain.matchAll(/<button type="button" class="ws-mtg-tab" role="tab"[^>]*tabindex="0"[^>]*>/g)].map(m => m[0]);
+  const stops = [...plain.matchAll(/<button type="button" class="ws-mtg-tab" role="tab" data-action="meeting-summary-tab"[^>]*tabindex="0"[^>]*>/g)].map(m => m[0]);
   assert.equal(stops.length, 1);
   assert.match(stops[0], /data-key="doc:extra-1"/);
 });
@@ -1213,14 +1203,14 @@ test('Default: Review and the people popover show the Tasks section; a transcrip
   assert.deepEqual([state.meetings.selected, state.meetings.pane, d.shows.at(-1)], ['mtg-sprint', 'notes', 'mtg-notes']);
   await ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
   assert.deepEqual([state.meetings.selected, state.meetings.pane, state.meetings.focusLine, d.shows.at(-1)], ['mtg-philips', 'transcript', 2, 'mtg-transcript']);
-  // Compact draws no `meeting-tab`, and a transcript line there brings nothing into view.
+  // In Compact they, and a transcript line, open the panel's tab and bring no section into view.
   const c = fakeDock();
   const shows = [];
   const h = harness({ dock: { ...c.dock, visible: () => ['mtg-list', 'mtg-meeting'], show: id => shows.push(id) }, view: { selected: 'mtg-philips', pane: 'summary' } });
   await h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
-  assert.equal(h.state.meetings.pane, 'summary');
+  assert.deepEqual([h.state.meetings.pane, opened(h)], ['summary', 'items']);
   await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
-  assert.equal(h.state.meetings.pane, 'transcript');
+  assert.deepEqual([h.state.meetings.pane, opened(h)], ['summary', 'transcript']);
   assert.deepEqual(shows, []);
 });
 
@@ -1734,7 +1724,7 @@ async function lateLine(mode, link = { id: 'mtg-philips', t: '00:00:05' }) {
   await tick();
   h.finish = async (i = 0) => { reads[i].done({ segments: FOLDERS['mtg-philips'].segments }); await (i ? h.second : clicked); await tick(); };
   h.reads = reads;
-  h.where = () => [h.state.route, h.state.meetings.selected, h.state.meetings.pane, h.state.meetings.focusLine, h.state.meetings.tq, h.state.meetings.speaker];
+  h.where = () => [h.state.route, h.state.meetings.selected, opened(h), h.state.meetings.focusLine, h.state.meetings.tq, h.state.meetings.speaker];
   return h;
 }
 
@@ -1752,9 +1742,9 @@ test('I2: a late transcript line moves nobody who chose another meeting, section
   const moves = {
     'another meeting': async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-sprint' })); },
     'another meeting, from elsewhere': async h => { await h.ctl.open('mtg-critique'); },
-    'another section or pane': async h => {
+    'another section or panel tab': async h => {
       if (h.mode() === 'default') h.byHand(l => activateTab(l, 'mtg-files'));
-      else await h.ctl.handle('meeting-pane', control({ pane: 'files' }));
+      else await h.ctl.handle('meeting-panel-tab', control({ tab: 'files' }));
     },
     'another page': async h => { h.state.route = 'today'; h.ctl.moved(); },
     'another page and back': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.moved(); h.ctl.ensureSelection(); },
@@ -1782,7 +1772,7 @@ test('I2: a late transcript line moves nobody who chose another meeting, section
     h.second = h.ctl.handle('meeting-goto-line', control({ id: 'mtg-critique', t: '00:00:01' }));
     await tick();
     await h.finish(0);
-    assert.deepEqual(h.where().slice(1, 3), ['mtg-roadmap', 'notes'], `${mode}: the older click does nothing`);
+    assert.deepEqual(h.where().slice(1, 3), ['mtg-roadmap', mode === 'default' ? 'notes' : null], `${mode}: the older click does nothing`);
     await h.finish(1);
     assert.deepEqual(h.where().slice(1, 3), ['mtg-critique', 'transcript'], `${mode}: the newest click opens its line`);
   }
@@ -2024,7 +2014,7 @@ test('I3: a document that loads late opens no edit over another one, after a mov
     // The person moved on: another meeting, another section, another view.
     const moves = {
       meeting: async x => { await x.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); },
-      section: async x => { if (mode === 'default') x.byHand(l => activateTab(l, 'mtg-files')); else await x.ctl.handle('meeting-pane', control({ pane: 'files' })); },
+      'section or summary tab': async x => { if (mode === 'default') x.byHand(l => activateTab(l, 'mtg-files')); else await x.ctl.handle('meeting-summary-tab', control({ id: 'mtg-philips', key: 'doc:short-summary' })); },
       view: async x => { x.toView(mode === 'default' ? 'compact' : 'default'); },
       page: async x => { x.state.route = 'today'; x.ctl.moved(); },
     };
@@ -2159,7 +2149,7 @@ test('I2: a numbered line clicked while a time link’s transcript is read wins,
     const older = h.line('00:00:05');
     await tick();
     await h.line(7);
-    assert.deepEqual([h.state.meetings.pane, h.state.meetings.focusLine], ['transcript', 7], mode);
+    assert.deepEqual([opened(h), h.state.meetings.focusLine], ['transcript', 7], mode);
     h.of('transcript')[0].done({ segments: SEGMENTS });
     await older;
     assert.equal(h.state.meetings.focusLine, 7, `${mode}: the older time link doesn’t take the line back`);
@@ -2176,7 +2166,7 @@ test('N2 (R39): two clicks on a time link, or on two links of one meeting, share
     const draws = same.calls.render;
     same.of('transcript')[0].done({ segments: SEGMENTS });
     await Promise.all([a, b]);
-    assert.deepEqual([same.state.meetings.pane, same.state.meetings.focusLine], ['transcript', 3], `${mode}: the line of 00:01`);
+    assert.deepEqual([opened(same), same.state.meetings.focusLine], ['transcript', 3], `${mode}: the line of 00:01`);
     assert.equal(same.calls.render - draws, 1, `${mode}: drawn once`);
     // Two different links: the newer one's line.
     const two = slowReads(mode);
@@ -2401,17 +2391,18 @@ test('I3 (R40): an edit cancelled or replaced while the newer text is read gets 
 
 // ---------------------------------------------------------------- fix round 3 (B1)
 
-/** A Compact page on the Philips sync showing `pane`, every `meeting_read` held. `load()` reads
- *  the pane's part; `bump()` changes the record's revision, `reload()` is the Reload action. */
-function reading(pane, view = {}) {
+/** A Compact page on the Philips sync with the document (`notes`), or with its panel on
+ *  `transcript` or `files`, every `meeting_read` held. `load()` reads that part; `bump()` changes
+ *  the record's revision, `reload()` is the Reload action. In Default, its Notes. */
+function reading(pane, mode = 'compact') {
   // The glossary can't be read here, so a draw is only ever for the part itself.
-  const h = slowReads('compact', { pane, ...view }, { meeting_text: new Error('no glossary') });
+  const h = slowReads(mode, { pane: 'notes', ...(pane === 'notes' ? {} : { panel: { id: 'mtg-philips', tab: pane, show: true } }) }, { meeting_text: new Error('no glossary') });
   let n = 0;
   h.bump = () => { h.record('mtg-philips').revision = `r-newer-${++n}`; };
   h.reload = () => h.ctl.handle('meeting-reload', control({ id: 'mtg-philips' }));
   h.part = pane === 'transcript' ? 'transcript' : pane === 'files' ? 'files' : 'doc';
-  /** The reads of this pane's own part, oldest first (Notes also reads the transcript). */
-  h.own = () => h.reads.filter(r => r.data.part === h.part && !r.data.version);
+  /** The reads of that part, oldest first (the transcript and the document are always read). */
+  h.own = () => h.of(h.part).filter(r => !r.data.version);
   h.answer = (r, text) => r.done(r.data.part === 'transcript' ? { segments: SEGMENTS.slice(0, text) } : r.data.part === 'files' ? { files: Array.from({ length: text }, (_, i) => ({ name: `f${i}` })) } : { text: `# ${text}` });
   h.refuse = r => r.fail(failure('folder_missing', 'The meeting folder is gone.'));
   h.others = () => { for (const r of h.reads) if (!h.own().includes(r)) h.answer(r, 1); };
@@ -2487,6 +2478,7 @@ test('B1: a document’s cached error is still read again when asked for directl
   const first = t.ctl.load();
   await tick();
   t.refuse(t.own()[0]);
+  t.others();
   await first;
   await t.ctl.load();
   assert.equal(t.own().length, 1);
@@ -2494,10 +2486,12 @@ test('B1: a document’s cached error is still read again when asked for directl
   await tick();
   assert.equal(t.own().length, 2);
   t.answer(t.own()[1], 2);
+  t.others();
   await again;
   assert.equal(t.has(), 2);
   // The current entry has the earlier version's text only: the old read still needs the current one.
-  const v = reading('notes');
+  // (Default's Notes reads both.)
+  const v = reading('notes', 'default');
   const stale = v.ctl.load();
   await tick();
   v.bump();
@@ -2913,17 +2907,20 @@ test('a late save takes nobody back and takes no focus from a field', async () =
     return h;
   };
   const moves = {
-    meeting: async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); return 'summary'; },
-    pane: async h => { await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' })); return 'transcript'; },
-    page: async h => { h.state.route = 'today'; h.ctl.moved(); return 'summary'; },
+    meeting: h => h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })),
+    time: h => h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' })),
+    'panel tab': h => h.ctl.handle('meeting-panel-tab', control({ tab: 'files' })),
+    'panel closed': h => h.ctl.handle('meeting-panel-close', control()),
+    page: async h => { h.state.route = 'today'; h.ctl.moved(); },
   };
   for (const [name, move] of Object.entries(moves)) {
     const h = await saving();
-    const pane = await move(h);
+    await move(h);
+    const panel = JSON.stringify([h.state.meetings.panel, h.state.meetings.selected]);
     h.calls.focus.length = 0;
     h.stored1(0);
     await h.late;
-    assert.deepEqual([h.state.meetings.editing, h.state.meetings.pane, h.calls.focus], [null, pane, []], name);
+    assert.deepEqual([h.state.meetings.editing, JSON.stringify([h.state.meetings.panel, h.state.meetings.selected]), h.calls.focus], [null, panel, []], name);
     assert.equal(h.state.meetings.summaryTab['mtg-philips'], 'doc:short-summary', `${name}: its document is there to come back to`);
   }
   // In the same place, typing in another field (or with a dialog open).
@@ -2983,7 +2980,8 @@ test('the edit survives its document being deleted', async () => {
 test('a late document answer starts no edit after the person moved on', async () => {
   const moves = {
     meeting: h => h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })),
-    pane: h => h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' })),
+    'narrow tab': h => { h.ctl.resized(700); return h.ctl.handle('meeting-narrow-tab', control({ tab: 'files' })); },
+    'time, narrow': h => { h.ctl.resized(700); return h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' })); },
     page: async h => { h.state.route = 'today'; h.ctl.moved(); },
     'page and back': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.moved(); },
     view: async h => h.toView('default'),
@@ -3031,13 +3029,17 @@ test('an edit in place stays through a newer snapshot, another meeting and back,
   h.ctl.moved();
   await h.ctl.open('mtg-philips');
   assert.deepEqual([h.state.meetings.editing === ed, JSON.stringify(ed), h.state.meetings.pane], [true, before, 'summary']);
-  // A time opens the transcript; Back, or Esc, shows the edit again with the editor focused.
-  for (const back of [() => h.ctl.handle('meeting-back', control({ id: 'mtg-philips' })), () => h.ctl.key({ key: 'Escape', target: { closest: () => null } })]) {
+  // A time opens the transcript beside it; in a narrow section Summary, or Esc, shows it again.
+  await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' }));
+  assert.deepEqual([opened(h), JSON.stringify(ed)], ['transcript', before]);
+  h.ctl.resized(700);
+  for (const back of [() => h.ctl.handle('meeting-narrow-tab', control({ tab: 'summary' })), () => h.ctl.key({ key: 'Escape', target: { closest: () => null } })]) {
     await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '3' }));
-    assert.equal(h.state.meetings.pane, 'transcript');
+    assert.equal(h.state.meetings.narrow.now, 'transcript');
     await back();
-    assert.deepEqual([h.state.meetings.pane, h.calls.focus.at(-1), JSON.stringify(ed)], ['summary', EDITOR, before]);
+    assert.deepEqual([h.state.meetings.narrow, h.state.meetings.editing === ed, JSON.stringify(ed)], [{ on: true, tab: 'summary', now: null }, true, before]);
   }
+  h.ctl.resized(900);
   // Save is still on what the person opened, so native refuses rather than lose the newer text.
   h.save();
   await tick();
@@ -3467,7 +3469,6 @@ test('opening another meeting or document, or starting an edit, closes Versions'
     'the meeting gone': h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); h.ctl.ensureSelection(); },
     'another document': h => h.act('meeting-summary-tab', { key: 'doc:extra' }),
     'another document, with the keys': h => h.ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('ws-mtg-tabs') ? {} : null) } }),
-    'another document, in Notes': h => h.act('doc-view', { doc: 'extra' }),
     'another document’s Versions': async h => { await h.versions('meeting-notes'); assert.equal(h.state.meetings.versionsFor, 'mtg-philips:meeting-notes'); h.state.meetings.versionsFor = null; },
     'an edit': h => h.act('meeting-edit-tab', { doc: 'short-summary' }),
   };
@@ -3479,12 +3480,12 @@ test('opening another meeting or document, or starting an edit, closes Versions'
     await way(h);
     assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version], [null, {}], name);
   }
-  // Not what stays on the document: its own tab, its transcript, its own Notes, Side by side.
+  // Not what stays on the document: its own tab, its transcript, the panel, Side by side.
   const stays = {
     'its own tab': h => h.act('meeting-summary-tab', { key: 'doc:short-summary' }),
     'a time': h => h.act('meeting-goto-line', { line: '1' }),
     'the same meeting': async h => { await h.act('meeting-select'); await h.ctl.open('mtg-philips'); },
-    'its Notes': async h => { await h.act('meeting-pane', { pane: 'notes' }); await h.act('doc-view', { doc: 'short-summary' }); await h.act('meeting-back'); },
+    'the panel and the narrow tabs': async h => { await h.act('meeting-panel-tab', { tab: 'files' }); await h.act('meeting-panel-close'); h.ctl.resized(700); await h.act('meeting-narrow-tab', { tab: 'items' }); },
     'Side by side': async h => { await h.side(); await h.pick('left', 'extra'); await h.act('meeting-compare', { v: '0' }); },
     'another page': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.ensureSelection(); },
   };
@@ -3555,13 +3556,11 @@ test('Side by side starts with the document shown, in the summary, and goes back
   await h.act('meeting-compare', { v: '0' });
   assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, tab(), h.list().collapsed], [false, 'summary', 'doc:short-summary', false]);
   assert.deepEqual(h.calls.mutate, [], 'view state only');
-  // Default, and the Notes screen, keep the document and the focus.
-  for (const [mode, pane] of [['default', 'notes'], ['compact', 'notes']]) {
-    const d = toolbox({ mode, view: { pane, docView: { 'mtg-philips': 'meeting-notes' } } });
-    await d.act('meeting-compare', { doc: 'short-summary', v: '1' });
-    await d.act('meeting-compare', { v: '0' });
-    assert.deepEqual([d.state.meetings.docView['mtg-philips'], d.calls.focus], ['meeting-notes', []], mode);
-  }
+  // Default keeps the document and the focus.
+  const d = toolbox({ mode: 'default', view: { docView: { 'mtg-philips': 'meeting-notes' } } });
+  await d.act('meeting-compare', { doc: 'short-summary', v: '1' });
+  await d.act('meeting-compare', { v: '0' });
+  assert.deepEqual([d.state.meetings.docView['mtg-philips'], d.calls.focus], ['meeting-notes', []]);
   // A view change during a draw that starts or ends it moves no focus.
   for (const on of ['1', '0']) {
     const c = toolbox();
@@ -3573,27 +3572,26 @@ test('Side by side starts with the document shown, in the summary, and goes back
   }
 });
 
-/** Every way Compact's Side by side ends: where it leaves the person, and what has focus. */
+/** Every way Compact's Side by side ends: the pane a link names and the panel tab it opens for the
+ *  meeting alone, and what has focus. */
 const ENDS = {
   Done: { run: h => h.act('meeting-compare', { v: '0' }), pane: 'summary', focus: MENU },
   Esc: { run: async h => assert.equal(await h.esc(), true), pane: 'summary', focus: MENU },
-  'a time': { run: h => h.ctl.handle('meeting-goto-line', control({ t: '00:00:05' })), pane: 'transcript' },
-  'a task quote': { run: h => h.act('meeting-goto-line', { line: '3' }), pane: 'transcript' },
-  'a time in another meeting': { run: h => h.act('meeting-goto-line', { id: 'mtg-roadmap', line: '3' }), pane: 'transcript', meeting: 'mtg-roadmap' },
+  'a time': { run: h => h.ctl.handle('meeting-goto-line', control({ t: '00:00:05' })), pane: 'summary', tab: 'transcript' },
+  'a task quote': { run: h => h.act('meeting-goto-line', { line: '3' }), pane: 'summary', tab: 'transcript', focus: '#meeting-line-3' },
+  'a time in another meeting': { run: h => h.act('meeting-goto-line', { id: 'mtg-roadmap', line: '3' }), pane: 'summary', tab: 'transcript', meeting: 'mtg-roadmap' },
   'a link to Transcript': { run: h => h.ctl.open('mtg-philips', 'transcript'), pane: 'transcript' },
   'a link to Files': { run: h => h.ctl.open('mtg-philips', 'files'), pane: 'files' },
   'a link to Action items': { run: async h => { await h.ctl.open('mtg-philips', 'tasks'); h.ctl.ensureSelection(); }, pane: 'summary' },
-  'the people popover’s task link': { run: h => h.ctl.handle('meeting-items-focus', control()), pane: 'summary', focus: '.ws-mtg-items [data-action="meeting-item-add-open"]' },
+  'the people popover’s task link': { run: h => h.ctl.handle('meeting-tab', control({ tab: 'tasks' })), pane: 'summary', tab: 'items' },
   'a link to a document': { run: h => h.ctl.open('mtg-philips', 'notes'), pane: 'notes' },
-  'a document chosen': { run: h => h.act('doc-view', { doc: 'extra' }), pane: 'summary' },
   'a summary tab': { run: h => h.act('meeting-summary-tab', { key: 'doc:extra' }), pane: 'summary' },
-  'a pane': { run: h => h.act('meeting-pane', { pane: 'files' }), pane: 'files' },
   'a link without a part': { run: h => h.ctl.open('mtg-philips'), pane: 'summary' },
   'another meeting': { run: h => h.act('meeting-select', { id: 'mtg-roadmap' }), pane: 'summary', meeting: 'mtg-roadmap' },
 };
 
 test('Side by side ends with Done, Esc, a time or a link to a panel tab or document', async () => {
-  for (const [name, { run, pane, focus, meeting = 'mtg-philips' }] of Object.entries(ENDS)) {
+  for (const [name, { run, pane, tab = null, focus, meeting = 'mtg-philips' }] of Object.entries(ENDS)) {
     for (const was of [false, true]) {
       const h = toolbox();
       if (was) h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
@@ -3604,7 +3602,7 @@ test('Side by side ends with Done, Esc, a time or a link to a panel tab or docum
       const steps = h.calls.render + h.calls.routes.length;
       await run(h);
       assert.ok(h.calls.render + h.calls.routes.length > steps, `${name}: the page is drawn`);
-      assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, h.state.meetings.selected], [false, pane, meeting], `${name}, list ${was ? 'folded' : 'open'}`);
+      assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, opened(h), h.state.meetings.selected], [false, pane, tab, meeting], `${name}, list ${was ? 'folded' : 'open'}`);
       assert.deepEqual(h.docks.get('meetings'), before, `${name}: the list ${was ? 'stays folded' : 'is open again'}`);
       if (focus) assert.deepEqual(h.calls.focus, [focus], name);
     }
@@ -3615,13 +3613,6 @@ test('Side by side ends with Done, Esc, a time or a link to a panel tab or docum
     await h.side();
     gone(h);
     h.ctl.ensureSelection();
-    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false]);
-  }
-  // Back to summary and Esc from the Notes screen's own Side by side: never in the summary after.
-  for (const back of [h => h.act('meeting-back'), h => h.esc()]) {
-    const h = toolbox({ view: { pane: 'notes' } });
-    await h.act('meeting-compare', { v: '1' });
-    await back(h);
     assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false]);
   }
 });
@@ -3643,7 +3634,7 @@ test('Esc in a field, menu or dialog doesn’t end Side by side, nor does a key 
 });
 
 test('Default keeps Side by side through times, links and other meetings, as it always did', async () => {
-  for (const name of ['a time', 'a task quote', 'a link to Transcript', 'a link to a document', 'a pane', 'another meeting', 'a link without a part']) {
+  for (const name of ['a time', 'a task quote', 'a link to Transcript', 'a link to a document', 'the people popover’s task link', 'another meeting', 'a link without a part']) {
     const h = toolbox({ mode: 'default' });
     await h.act('meeting-compare', { v: '1' });
     await ENDS[name].run(h);
@@ -3696,8 +3687,10 @@ test('load reads what is shown', async () => {
   Object.assign(h.state.meetings, { compare: true, version: {} });
   await h.ctl.load();
   assert.deepEqual(h.read(), ['mtg-philips:short-summary@now']);
-  // A transcript on screen: no document at all, whatever was chosen.
-  const t = toolbox({ view: { pane: 'transcript', compare: true, version: { [SHORT_KEY]: 1 } } });
+  // A narrow section's panel tab on screen: no document at all, whatever was chosen.
+  const t = toolbox({ view: { version: { [SHORT_KEY]: 1 } } });
+  t.ctl.resized(700);
+  await t.act('meeting-narrow-tab', { tab: 'transcript' });
   await t.ctl.load();
   assert.deepEqual(t.read(), []);
 });
@@ -3791,7 +3784,7 @@ test('a held draw doesn’t happen once the person moved on, nor after another d
     const h = await choosing('version');
     h.on.field = 'text';
     if (when === 'while it is held') await h.readEnds();
-    await h.act('meeting-goto-line', { line: '3' });
+    await h.act('meeting-summary-tab', { key: 'doc:extra' });
     const draws = h.drawn();
     h.on.field = null;
     if (when !== 'while it is held') await h.readEnds();
@@ -3860,14 +3853,14 @@ test('without app.js’s answer (choiceFree) a held choice is never drawn, and D
   }
 });
 
-test('the page is drawn with the layout ensureSelection leaves, in app.js’s order', async () => {
+test('the page is drawn with the layout and the panel ensureSelection leaves, in app.js’s order', async () => {
   // app.js's own lines: its context takes the layouts first, then this part of `render` runs.
   const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
   const from = app.indexOf('  // The hash names the meeting shown, also when the list picked it');
   const to = app.indexOf("  if (state.route === 'automations') automationsUi.follow();", from);
   const taken = app.indexOf('dock: { layouts: Object.fromEntries(Object.keys(DOCKS).map(page => [page, docks.get(page)])), locked },');
   assert.ok(taken > 0 && taken < from && from < to && app.indexOf('meetingSections : meetings)(s, { ...ctx,') > to, 'the order in render()');
-  const step = new Function('state', 'meetingsUi', 'docks', 'ctx', app.slice(from, to));
+  const step = new Function('state', 'meetingsUi', 'docks', 'ctx', 'meetingPanel', app.slice(from, to));
   const gone = {
     'the meeting': h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); },
     'all documents but one': h => { h.record('mtg-philips').data.docs.length = 1; },
@@ -3879,7 +3872,7 @@ test('the page is drawn with the layout ensureSelection leaves, in app.js’s or
       await h.side();
       change(h);
       const ctx = { dock: { layouts: { meetings: h.docks.get('meetings'), inbox: 'inbox' }, locked: false } };
-      step(h.state, h.ctl, h.docks, ctx);
+      step(h.state, h.ctl, h.docks, ctx, { get: () => ({}) });
       assert.equal(h.state.meetings.compare, false, name);
       assert.equal(paneOf(ctx.dock.layouts.meetings, 'mtg-list').collapsed, was, `${name}: the list is drawn ${was ? 'folded' : 'open'}`);
       assert.deepEqual([ctx.dock.layouts.meetings === h.docks.get('meetings'), ctx.dock.layouts.inbox], [true, 'inbox'], name);
@@ -3891,54 +3884,21 @@ test('the page is drawn with the layout ensureSelection leaves, in app.js’s or
   d.s.records = d.s.records.filter(r => r.id !== 'mtg-philips');
   const layout = d.docks.get('meetings');
   const ctx = { dock: { layouts: { meetings: layout } } };
-  step(d.state, d.ctl, d.docks, ctx);
+  step(d.state, d.ctl, d.docks, ctx, { get: () => ({}) });
   assert.equal(ctx.dock.layouts.meetings, layout);
   step({ ...d.state, route: 'today' }, null, null, ctx);
+  // The panel's saved state is taken after it, never from before, and the meeting it picked has
+  // its own panel in this same draw.
+  const h = panelled({ saved: { tab: 'files' } });
+  await h.time();
+  h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips');
+  const saved = { w: 300 };
+  const drawn = { dock: { layouts: {} }, panelSaved: 'before' };
+  const ensureSelection = () => { saved.w = 444; return h.ctl.ensureSelection(); };
+  step(h.state, { ensureSelection }, h.docks, drawn, { get: () => ({ ...saved }) });
+  assert.deepEqual(drawn.panelSaved, { w: 444 });
+  assert.deepEqual([h.state.meetings.panel?.id, h.state.meetings.panel?.show], [h.state.meetings.selected, false]);
 });
-
-/** Every new way of choosing what is shown: what is set up first, and the choice itself. */
-const CHOICES = {
-  'opening Versions': [null, h => h.versions()],
-  'closing Versions': [h => h.versions(), h => h.act('meeting-versions-close')],
-  'choosing a version': [h => h.versions(), h => h.version(1)],
-  'the current version in the select': [h => h.versions(), h => h.version('')],
-  'Back to the current one': [h => h.version(1), h => h.act('doc-version-current', { doc: 'short-summary' })],
-  'Use this version': [h => h.version(1), h => h.act('doc-use-version', { doc: 'short-summary', version: '1' })],
-  'starting Side by side': [null, h => h.side()],
-  Done: [h => h.side(), h => h.act('meeting-compare', { v: '0' })],
-  'Esc in Side by side': [h => h.side(), h => h.esc()],
-  'showing the list in Side by side': [h => h.side(), h => h.act('meeting-list-toggle')],
-  'a document on the left': [h => h.side(), h => h.pick('left', 'extra')],
-  'a document on the right': [h => h.side(), h => h.pick('right', 'extra')],
-  'a link to the summary in Side by side': [h => h.side(), h => h.ctl.open('mtg-philips', 'summary')],
-  'the people popover’s task link in Side by side': [h => h.side(), h => h.ctl.handle('meeting-items-focus', control())],
-  'a document in Notes': [h => { h.state.meetings.pane = 'notes'; h.ctl.ensureSelection(); }, h => h.act('doc-view', { doc: 'extra' })],
-};
-for (const [name, [before, choose]] of Object.entries(CHOICES)) {
-  test(`${name} drops a late Edit answer and a late time`, async () => {
-    for (const late of ['edit', 'time']) {
-      const reads = [];
-      const h = toolbox({ answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
-      // Not waited for further: what a choice reads is never answered here.
-      await Promise.race([before?.(h), tick()]);
-      const from = reads.length;
-      const asked = late === 'edit' ? h.act('meeting-edit-tab', { doc: 'meeting-notes' }) : h.act('meeting-goto-line', { t: '00:00:05' });
-      await tick();
-      const read = reads.slice(from).find(r => (late === 'edit' ? r.data.docId === 'meeting-notes' : r.data.part === 'transcript')) || reads.find(r => late === 'time' && r.data.part === 'transcript');
-      assert.ok(read, `${late}: its read is under way`);
-      await Promise.race([choose(h), tick()]);
-      const { editing: ed, pane, summaryTab, compare, versionsFor, version } = h.state.meetings;
-      const shown = JSON.stringify([ed, pane, summaryTab, compare, versionsFor, version]);
-      const draws = h.calls.render;
-      h.calls.focus.length = 0;
-      read.done(late === 'edit' ? { text: '# A' } : { segments: FOLDERS['mtg-philips'].segments });
-      await asked;
-      const now = h.state.meetings;
-      assert.equal(JSON.stringify([now.editing, now.pane, now.summaryTab, now.compare, now.versionsFor, now.version]), shown, late);
-      assert.deepEqual([h.calls.render, h.calls.focus], [draws, []], `${late}: nothing is drawn and no focus is taken`);
-    }
-  });
-}
 
 test('Default: a version, Side by side or its documents aren’t moves, as before: a late Edit still opens', async () => {
   const choices = {
@@ -3994,4 +3954,691 @@ test('an unsaved edit survives every document tool, in its own meeting and in an
       assert.deepEqual([h.state.meetings.editing === ed, JSON.stringify(ed)], [true, before], `${id}: ${gone} deleted`);
     }
   }
+});
+
+// ---------------------------------------------------------------- the side panel
+
+const SIDE_TAB = '.ws-mtg-side-tabs [role="tab"][aria-selected="true"]';
+const NARROW_TAB = '.ws-mtg-narrow-tabs [role="tab"][aria-selected="true"]';
+const PANEL_OPEN = '.ws-mtg-panel-open';
+/** Compact's Philips sync (with documents) over a panel store that starts with `saved`, and the
+ *  Side panel setting `sidePanel`. The Design critique has a transcript but no notes, and the
+ *  Sprint review no transcript yet. `saves` are the patches saved since. */
+function panelled({ saved = {}, sidePanel, slots = [], plugins = [], ...rest } = {}) {
+  const panel = panelStore({ getItem: () => JSON.stringify(saved), setItem: () => {}, removeItem: () => {} });
+  const saves = [];
+  const { set } = panel;
+  panel.set = patch => { saves.push(patch); set(patch); };
+  const h = toolbox({ panel, summaryInputs: () => ({ slots, plugins }), ...rest });
+  if (sidePanel) {
+    h.s.settings.meetings.sidePanel = sidePanel;
+    h.state.meetings.panel = null;
+    h.ctl.ensureSelection();
+  }
+  /** What the page shows, as the view draws it: the panel (`'closed'`, or its tab), then the
+   *  narrow tab. */
+  const view = () => {
+    const m = meetingItems(h.s, NOW).find(x => x.id === h.state.meetings.selected);
+    const p = { s: h.s, v: h.state.meetings, panelSaved: panel.get(), callSlots: slots, plugins };
+    return panelView(p, meetingContext({ ...p, reads: () => ({}) }, m));
+  };
+  h.shows = () => [view().open ? view().tab : 'closed', view().narrowTab];
+  h.tabs = () => view().tabs;
+  h.go = async id => { await h.act('meeting-select', { id }); h.ctl.ensureSelection(); };
+  h.tab = tab => h.ctl.handle('meeting-panel-tab', control({ tab }));
+  h.narrowTab = tab => h.ctl.handle('meeting-narrow-tab', control({ tab }));
+  h.close = () => h.ctl.handle('meeting-panel-close', control());
+  h.reopen = () => h.ctl.handle('meeting-panel-open', control());
+  h.time = (dataset = { line: '3' }) => h.act('meeting-goto-line', dataset);
+  h.narrow = () => h.ctl.resized(700);
+  /** As app.js's `panelFresh`, once another choice of the setting is saved. */
+  h.fresh = () => { panel.fresh(); h.state.meetings.panel = null; };
+  h.saves = saves;
+  h.saved = () => panel.get();
+  return h;
+}
+
+test('a picked tab carries to the next meeting, and one picked before notes doesn’t', async () => {
+  const h = panelled();
+  assert.deepEqual([h.shows()[0], h.saved()], ['items', {}]);
+  await h.tab('files');
+  assert.deepEqual([h.shows()[0], h.saves], ['files', [{ tab: 'files' }]]);
+  await h.go('mtg-roadmap');
+  assert.equal(h.shows()[0], 'files', 'the next meeting with notes');
+  // A transcript, no notes: Transcript. What is picked there is for this meeting only.
+  await h.go('mtg-critique');
+  assert.deepEqual([h.shows()[0], h.saves.length], ['transcript', 1]);
+  await h.tab('items');
+  assert.deepEqual([h.shows()[0], h.saves.length], ['items', 1]);
+  // Nor is it there after another meeting.
+  await h.go('mtg-roadmap');
+  assert.equal(h.shows()[0], 'files');
+  await h.go('mtg-critique');
+  assert.equal(h.shows()[0], 'transcript');
+  // Before a transcript: Action items, the only one, whatever is saved; picking it saves nothing.
+  await h.go('mtg-sprint');
+  assert.deepEqual([h.shows()[0], h.tabs()], ['items', ['items']]);
+  await h.tab('items');
+  await h.tab('files');
+  assert.deepEqual([h.shows()[0], h.saves.length], ['items', 1]);
+  // A tab picked again by hand is saved again; one that doesn't exist is nothing.
+  await h.go('mtg-philips');
+  await h.tab('files');
+  await h.tab('nope');
+  assert.deepEqual([h.shows()[0], h.saves], ['files', [{ tab: 'files' }, { tab: 'files' }]]);
+});
+
+test('another meeting has its own panel at once, before the page is drawn', async () => {
+  const ways = { 'the list': h => h.act('meeting-select', { id: 'mtg-critique' }), 'a link': h => h.ctl.open('mtg-critique') };
+  for (const [name, way] of Object.entries(ways)) {
+    const h = panelled({ saved: { tab: 'files' } });
+    await h.time();
+    await way(h);
+    assert.deepEqual(h.state.meetings.panel, { id: 'mtg-critique', tab: 'transcript', show: false }, name);
+  }
+});
+
+test('Default: a time clicked after Edit drops its answer, and Edit clicked after a time drops that', async () => {
+  for (const first of ['edit', 'time']) {
+    const reads = [];
+    const h = toolbox({ mode: 'default', answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+    const edit = () => h.act('doc-edit', { doc: 'meeting-notes' });
+    const time = () => h.act('meeting-goto-line', { t: '00:00:05' });
+    const older = (first === 'edit' ? edit : time)();
+    await tick();
+    const newer = (first === 'edit' ? time : edit)();
+    await tick();
+    // The older answer comes first: only the newer click may do anything.
+    reads[0].done(first === 'edit' ? { text: '# A' } : { segments: FOLDERS['mtg-philips'].segments });
+    await older;
+    assert.deepEqual([h.state.meetings.editing, h.state.meetings.focusLine], [null, null], first);
+    reads[1].done(first === 'edit' ? { segments: FOLDERS['mtg-philips'].segments } : { text: '# A' });
+    await newer;
+    assert.ok(first === 'edit' ? Number.isInteger(h.state.meetings.focusLine) : h.state.meetings.editing, first);
+  }
+});
+
+test('with nothing saved the setting picks the tab and whether the panel is open; a closed panel stays closed in every meeting', async () => {
+  for (const [sidePanel, notes, critique, sprint] of [['items', 'items', 'transcript', 'items'], ['transcript', 'transcript', 'transcript', 'items'], ['closed', 'closed', 'closed', 'closed']]) {
+    const h = panelled({ sidePanel });
+    for (const [id, tab] of [['mtg-philips', notes], ['mtg-critique', critique], ['mtg-sprint', sprint]]) {
+      await h.go(id);
+      assert.equal(h.shows()[0], tab, `${sidePanel}, ${id}`);
+    }
+    assert.deepEqual(h.saves, [], 'opening a meeting saves nothing');
+  }
+  // Closed is Action items once it is opened. What is saved wins over the setting, by field.
+  const closed = panelled({ sidePanel: 'closed' });
+  await closed.reopen();
+  assert.equal(closed.shows()[0], 'items');
+  assert.equal(panelled({ sidePanel: 'closed', saved: { tab: 'files' } }).shows()[0], 'closed');
+  assert.equal(panelled({ sidePanel: 'closed', saved: { open: true } }).shows()[0], 'items');
+  assert.equal(panelled({ sidePanel: 'transcript', saved: { open: true, tab: 'files' } }).shows()[0], 'files');
+});
+
+test('plugin minutes count as notes, but only this meeting’s and only in a tab that shows', async () => {
+  const { name: call } = callOfMeeting(meetingItems(snapshot(), NOW).find(m => m.id === 'mtg-critique'));
+  const slot = { plugin: 'pod', pluginName: 'Pod', call, header: [], menu: [], minutes: ['Said'], lines: ['Said'] };
+  const at = async (slots, pinned = true) => {
+    const h = panelled({ slots, plugins: [{ id: 'pod', name: 'Pod' }], saved: { tab: 'files' } });
+    if (pinned) h.s.settings.meetings.summaryTabs = ['plugin:pod'];
+    await h.go('mtg-critique');
+    const first = h.shows()[0];
+    await h.tab('items');
+    return [first, h.saves];
+  };
+  assert.deepEqual(await at([slot]), ['files', [{ tab: 'items' }]]);
+  assert.deepEqual(await at([{ ...slot, call: 'another' }]), ['transcript', []], 'another meeting’s');
+  assert.deepEqual(await at([{ ...slot, minutes: [] }]), ['transcript', []], 'no minutes');
+  assert.deepEqual(await at([slot], false), ['transcript', []], 'not a tab');
+});
+
+test('what arrives while the meeting is open doesn’t change the tab', async () => {
+  // Notes.
+  const h = panelled({ saved: { tab: 'files' } });
+  await h.go('mtg-critique');
+  h.record('mtg-critique').data.docs = structuredClone(h.record('mtg-philips').data.docs);
+  h.ctl.ensureSelection();
+  assert.equal(h.shows()[0], 'transcript');
+  await h.tab('items');
+  assert.deepEqual(h.saves, [{ tab: 'items' }], 'picked after the notes came');
+  // The first transcript, with its notes or not, wide and narrow.
+  for (const docs of [false, true]) {
+    for (const narrow of [false, true]) {
+      const t = panelled({ saved: { tab: 'files' } });
+      if (narrow) {
+        t.narrow();
+        await t.narrowTab('files');
+      }
+      await t.go('mtg-sprint');
+      assert.deepEqual([t.shows(), t.tabs()], [['items', 'summary'], ['items']]);
+      const { data } = t.record('mtg-sprint');
+      Object.assign(data, { state: docs ? 'ready' : 'downloaded', docs: docs ? structuredClone(t.record('mtg-philips').data.docs) : [] });
+      t.ctl.ensureSelection();
+      assert.deepEqual([t.shows(), t.tabs()], [['items', 'summary'], ['items', 'transcript', 'files']], `${docs}, ${narrow}`);
+    }
+  }
+});
+
+test('showPanel opens for this meeting only', async () => {
+  const h = panelled({ saved: { open: false } });
+  h.ctl.showPanel('mtg-philips', 'transcript');
+  h.ctl.ensureSelection();
+  assert.deepEqual([h.shows()[0], h.saves], ['transcript', []]);
+  await h.go('mtg-roadmap');
+  assert.equal(h.shows()[0], 'closed');
+  await h.go('mtg-philips');
+  assert.equal(h.shows()[0], 'closed', 'also back in that meeting');
+  // Picking a tab saves the tab alone, × that it is closed, Side panel that it is open.
+  h.ctl.showPanel('mtg-philips', 'transcript');
+  await h.tab('files');
+  assert.deepEqual([h.shows()[0], h.saves], ['files', [{ tab: 'files' }]]);
+  await h.close();
+  assert.deepEqual([h.shows()[0], h.saves.at(-1)], ['closed', { open: false }]);
+  await h.reopen();
+  assert.deepEqual([h.shows()[0], h.saves.at(-1), h.saves.length], ['files', { open: true }, 3]);
+  await h.go('mtg-roadmap');
+  assert.equal(h.shows()[0], 'files');
+  // Over an open panel, × still closes it for good, and the tab shown is back in the next meeting.
+  h.ctl.showPanel('mtg-roadmap', 'transcript');
+  assert.equal(h.shows()[0], 'transcript');
+  await h.close();
+  assert.equal(h.shows()[0], 'closed');
+  await h.reopen();
+  await h.go('mtg-philips');
+  assert.equal(h.shows()[0], 'files');
+  // A tab the meeting doesn't have opens nothing, now or once the transcript comes.
+  const t = panelled({ saved: { open: false } });
+  await t.go('mtg-sprint');
+  t.ctl.showPanel('mtg-sprint', 'transcript');
+  assert.equal(t.shows()[0], 'closed');
+  t.record('mtg-sprint').data.state = 'downloaded';
+  t.ctl.ensureSelection();
+  assert.equal(t.shows()[0], 'closed');
+  t.ctl.showPanel('mtg-sprint', 'items');
+  assert.equal(t.shows()[0], 'items');
+  // Before a transcript a narrow section's one column stays on Summary when the transcript comes.
+  const n = panelled();
+  n.narrow();
+  await n.go('mtg-sprint');
+  n.ctl.showPanel('mtg-sprint', 'items');
+  n.record('mtg-sprint').data.state = 'downloaded';
+  n.ctl.ensureSelection();
+  assert.equal(n.shows()[1], 'summary');
+});
+
+test('a time or a task quote shows Transcript for its meeting only, with its line and focus on it', async () => {
+  const h = panelled({ saved: { open: false, tab: 'files' } });
+  await h.time();
+  assert.deepEqual([h.shows()[0], h.state.meetings.focusLine, h.state.meetings.pane, h.saves, h.calls.focus.at(-1)], ['transcript', 3, 'summary', [], '#meeting-line-3']);
+  h.ctl.ensureSelection();
+  assert.equal(h.shows()[0], 'transcript', 'a redraw keeps it');
+  // One in another meeting, then back.
+  await h.time({ id: 'mtg-roadmap', line: '1' });
+  h.ctl.ensureSelection();
+  assert.deepEqual([h.state.meetings.selected, h.shows()[0]], ['mtg-roadmap', 'transcript']);
+  await h.go('mtg-philips');
+  assert.deepEqual([h.shows()[0], h.saves], ['closed', []]);
+  // With nothing found, the transcript alone, and no focus.
+  h.calls.focus.length = 0;
+  await h.time({ t: 'nope' });
+  assert.deepEqual([h.shows()[0], h.state.meetings.focusLine, h.calls.focus], ['transcript', null, []]);
+  // An edit stays open beside it.
+  await h.act('meeting-edit-tab', { doc: 'short-summary' });
+  h.ctl.input({ id: 'meeting-doc-editor', value: '# Mine' });
+  await h.close();
+  await h.time();
+  assert.deepEqual([draftOf(h), h.shows()[0]], [['mtg-philips', 'short-summary', '# Mine'], 'transcript']);
+});
+
+test('starting the side panel fresh takes the setting at once, also over a tab opened for one meeting', async () => {
+  const h = panelled({ saved: { open: false, tab: 'files', w: 500 } });
+  await h.time();
+  h.s.settings.meetings.sidePanel = 'items';
+  h.fresh();
+  h.ctl.ensureSelection();
+  assert.deepEqual([h.shows(), h.saved()], [['items', 'summary'], { w: 500 }]);
+  h.narrow();
+  await h.time();
+  assert.deepEqual(h.shows(), ['transcript', 'transcript']);
+  h.fresh();
+  h.ctl.ensureSelection();
+  assert.deepEqual(h.shows(), ['items', 'summary']);
+});
+
+test('narrow tabs', async () => {
+  const h = panelled({ saved: { open: false } });
+  assert.equal(h.ctl.resized(760), false, '760 px is wide');
+  assert.deepEqual([h.narrow(), h.shows()], [true, ['closed', 'summary']]);
+  assert.equal(h.ctl.resized(650), false);
+  const draws = h.calls.render;
+  // A tab picked stays for the next meeting; a panel tab is saved by the same rules, Summary never.
+  await h.narrowTab('files');
+  assert.deepEqual([h.shows()[1], h.saves, h.calls.render - draws, h.calls.focus.at(-1)], ['files', [{ tab: 'files' }], 1, NARROW_TAB]);
+  assert.equal(h.ctl.resized(640), false, 'still narrow: the tab stays');
+  assert.equal(h.shows()[1], 'files');
+  await h.go('mtg-roadmap');
+  assert.deepEqual([h.shows()[1], h.state.meetings.panel?.tab], ['files', 'files']);
+  await h.narrowTab('summary');
+  assert.deepEqual([h.shows()[1], h.saves.length], ['summary', 1]);
+  await h.go('mtg-philips');
+  assert.equal(h.shows()[1], 'summary');
+  await h.narrowTab('transcript');
+  assert.deepEqual(h.saves, [{ tab: 'files' }, { tab: 'transcript' }]);
+  await h.narrowTab('nope');
+  assert.deepEqual([h.shows()[1], h.saves.length], ['transcript', 2]);
+  // Before notes it is kept for this session, not saved. Without a transcript, Summary shows.
+  await h.go('mtg-critique');
+  await h.narrowTab('items');
+  assert.deepEqual([h.shows()[1], h.saves.length], ['items', 2]);
+  await h.go('mtg-sprint');
+  assert.equal(h.shows()[1], 'summary');
+  await h.narrowTab('items');
+  assert.deepEqual([h.shows()[1], h.saves.length], ['summary', 2]);
+  await h.go('mtg-roadmap');
+  assert.deepEqual([h.shows()[1], h.state.meetings.panel?.tab], ['items', 'items'], 'it stays');
+  // A redraw changes nothing.
+  h.ctl.ensureSelection();
+  assert.equal(h.shows()[1], 'items');
+  // Wide: the saved state, closed. Narrow again: Summary. Neither draws.
+  const drawn = h.calls.render;
+  assert.deepEqual([h.ctl.resized(900), h.shows()], [true, ['closed', 'summary']]);
+  assert.equal(h.ctl.resized(901), false);
+  assert.deepEqual([h.narrow(), h.shows()[1], h.calls.render], [true, 'summary', drawn]);
+});
+
+test('in a narrow section a time is for its meeting only, and a summary tab, Edit and Esc show Summary', async () => {
+  const h = panelled({ saved: { open: false, tab: 'files' } });
+  h.narrow();
+  for (const before of ['items', 'summary']) {
+    await h.narrowTab(before);
+    h.saves.length = 0;
+    await h.time();
+    assert.deepEqual([h.shows()[1], h.saves], ['transcript', []], before);
+    await h.go('mtg-roadmap');
+    assert.equal(h.shows()[1], before, 'the tab from before the time');
+    await h.go('mtg-philips');
+    assert.equal(h.shows()[1], before);
+  }
+  // A time in another meeting: the same.
+  await h.narrowTab('items');
+  await h.time({ id: 'mtg-roadmap', line: '1' });
+  assert.deepEqual([h.state.meetings.selected, h.shows()[1]], ['mtg-roadmap', 'transcript']);
+  await h.go('mtg-philips');
+  assert.equal(h.shows()[1], 'items');
+  // A tab picked after a time takes its place.
+  await h.time();
+  await h.narrowTab('files');
+  assert.equal(h.shows()[1], 'files');
+  // Back to Summary, also after a time: what is in the main area now is what was asked for.
+  const ways = {
+    'a summary tab': x => x.act('meeting-summary-tab', { key: 'doc:extra' }),
+    Edit: x => x.act('meeting-edit-tab', { doc: 'extra' }),
+    Versions: x => x.versions(),
+    Esc: async x => assert.equal(await x.esc(), true),
+    Summary: x => x.narrowTab('summary'),
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    for (const from of [x => x.narrowTab('files'), x => x.time()]) {
+      const x = panelled();
+      x.narrow();
+      await from(x);
+      x.saves.length = 0;
+      await way(x);
+      assert.deepEqual([x.shows()[1], x.saves], ['summary', []], name);
+      await x.go('mtg-roadmap');
+      assert.equal(x.shows()[1], 'summary', `${name}, the next meeting`);
+    }
+  }
+  // Save and Cancel, from any tab.
+  for (const end of ['doc-edit-save', 'doc-edit-cancel']) {
+    const x = panelled();
+    x.narrow();
+    await x.act('meeting-edit-tab', { doc: 'extra' });
+    await x.narrowTab('transcript');
+    assert.equal(x.shows()[1], 'transcript');
+    await x.act(end, { doc: 'extra' });
+    assert.deepEqual([x.state.meetings.editing, x.shows()[1], x.calls.focus.at(-1)], [null, 'summary', EDIT], end);
+  }
+});
+
+test('Esc shows Summary in a narrow section only, and not from a field, menu or dialog', async () => {
+  const h = panelled();
+  h.narrow();
+  await h.narrowTab('files');
+  h.calls.focus.length = 0;
+  for (const hit of ['input', 'textarea', 'select', 'dialog', 'details[open]', '[contenteditable]']) assert.equal(await h.esc(hit), false, hit);
+  assert.equal(await h.ctl.key({ key: 'Escape', shiftKey: true, target: { closest: () => null } }), false);
+  await h.ctl.contextMenu('mtg-philips', 1, 1);
+  assert.equal(await h.esc(), true, 'the row’s menu closes first');
+  assert.deepEqual([h.shows()[1], h.calls.focus], ['files', []]);
+  assert.equal(await h.esc(), true);
+  assert.deepEqual([h.shows()[1], h.calls.focus], ['summary', [NARROW_TAB]]);
+  assert.equal(await h.esc(), false, 'nothing to go back from');
+  // Wide, the panel stays.
+  const w = panelled();
+  await w.tab('files');
+  const draws = w.calls.render;
+  assert.deepEqual([await w.esc(), w.shows()[0], w.calls.render], [false, 'files', draws]);
+  // Before a transcript there is nothing to go back from, whatever tab was picked before.
+  const t = panelled();
+  t.narrow();
+  await t.narrowTab('files');
+  await t.go('mtg-sprint');
+  assert.equal(await t.esc(), false);
+});
+
+test('load reads the panel only when it shows', async () => {
+  /** The parts read for the meeting shown, afresh. */
+  const parts = async (h, id = h.state.meetings.selected) => {
+    h.record(id).revision = `r-${Math.random()}`;
+    h.ctl.forgetGlossary();
+    h.calls.query.length = 0;
+    await h.ctl.load();
+    return h.calls.query.map(([op, d]) => (op === 'meeting_text' ? 'glossary' : d.part === 'doc' ? d.docId : d.part)).sort().join();
+  };
+  const wide = panelled({ saved: { open: false, tab: 'files' } });
+  assert.equal(await parts(wide), 'short-summary,transcript', 'closed: the document, and the transcript the summary uses');
+  await wide.reopen();
+  assert.equal(await parts(wide), 'files,short-summary,transcript');
+  await wide.tab('items');
+  assert.equal(await parts(wide), 'short-summary,transcript');
+  await wide.tab('transcript');
+  assert.equal(await parts(wide), 'glossary,short-summary,transcript');
+  await wide.close();
+  assert.equal(await parts(wide), 'short-summary,transcript');
+  await wide.time();
+  assert.equal(await parts(wide), 'glossary,short-summary,transcript', 'opened for this meeting');
+  // Side by side hides it.
+  await wide.tab('files');
+  await wide.side();
+  assert.equal(await parts(wide), 'meeting-notes,short-summary,transcript');
+  await wide.act('meeting-compare', { v: '0' });
+  assert.equal(await parts(wide), 'files,short-summary,transcript');
+  // Narrow: what its one tab shows, with the saved panel open or closed.
+  for (const open of [true, false]) {
+    const h = panelled({ saved: { open, tab: 'files' } });
+    h.narrow();
+    assert.equal(await parts(h), 'short-summary,transcript', 'Summary');
+    for (const [tab, read] of [['items', 'transcript'], ['transcript', 'glossary,transcript'], ['files', 'files,transcript']]) {
+      await h.narrowTab(tab);
+      assert.equal(await parts(h), read, `${tab}, ${open}`);
+    }
+    await h.side();
+    assert.equal(await parts(h), 'meeting-notes,short-summary,transcript', 'Side by side from Files');
+  }
+  // Before a transcript: nothing, whatever was picked.
+  const t = panelled({ saved: { tab: 'files' } });
+  t.record('mtg-sprint').data.folder = '/m/sprint';
+  await t.go('mtg-sprint');
+  assert.equal(await parts(t, 'mtg-sprint'), '');
+});
+
+test('focus', async () => {
+  const h = panelled();
+  const focused = () => h.calls.focus.splice(0);
+  focused();
+  await h.close();
+  assert.deepEqual(focused(), [PANEL_OPEN]);
+  await h.reopen();
+  assert.deepEqual(focused(), [SIDE_TAB]);
+  await h.tab('files');
+  assert.deepEqual(focused(), [SIDE_TAB]);
+  // A person's tasks in the people popover: Action items, for this meeting only.
+  const FIRST = ['.ws-mtg-items .ws-mtg-item-open, .ws-mtg-items .ws-mtg-item-title', '.ws-mtg-items [data-action="meeting-item-add-open"]'];
+  const people = () => h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  await h.close();
+  h.saves.length = 0;
+  focused();
+  await people();
+  assert.deepEqual([h.shows()[0], h.saves, focused(), h.calls.focusOpts], ['items', [], [FIRST], { scroll: true }]);
+  await h.go('mtg-roadmap');
+  assert.deepEqual([h.shows()[0], focused()], ['closed', []], 'a meeting opening moves no focus');
+  h.narrow();
+  await h.go('mtg-philips');
+  await people();
+  assert.deepEqual(h.shows(), ['items', 'items']);
+  await h.go('mtg-roadmap');
+  assert.equal(h.shows()[1], 'summary');
+  assert.equal(h.state.meetings.pane, 'summary');
+});
+
+test('←/→ move along the panel’s tabs and the narrow ones, as a pick does', async () => {
+  const on = (list, tab) => ({ closest: sel => (sel.includes(list) ? { dataset: { tab } } : null) });
+  const h = panelled();
+  const side = (key, tab, more = {}) => h.ctl.key({ key, target: on('ws-mtg-side-tabs', tab), ...more });
+  assert.equal(await side('ArrowRight', 'items'), true);
+  assert.deepEqual([h.shows()[0], h.saves, h.calls.focus.at(-1)], ['transcript', [{ tab: 'transcript' }], SIDE_TAB]);
+  assert.equal(await side('ArrowLeft', 'items'), true);
+  assert.equal(h.shows()[0], 'files', 'around the end');
+  assert.equal(await side('ArrowRight', 'files', { metaKey: true }), false);
+  assert.equal(h.state.meetings.summaryTab['mtg-philips'], 'doc:short-summary', 'the summary tabs stay');
+  h.narrow();
+  const narrow = (key, tab) => h.ctl.key({ key, target: on('ws-mtg-narrow-tabs', tab) });
+  assert.equal(await narrow('ArrowRight', 'summary'), true);
+  assert.deepEqual([h.shows()[1], h.calls.focus.at(-1)], ['items', NARROW_TAB]);
+  await narrow('ArrowLeft', 'items');
+  await narrow('ArrowLeft', 'summary');
+  assert.equal(h.shows()[1], 'files');
+  // One tab only: nothing to move to.
+  await h.go('mtg-sprint');
+  assert.equal(await side('ArrowRight', 'items'), false);
+});
+
+test('Side by side hides the panel without changing it, and Done brings it back as it was', async () => {
+  const states = {
+    'open on a saved tab': [{ open: true, tab: 'files' }, null],
+    closed: [{ open: false }, null],
+    'opened by a time': [{ open: false, tab: 'files' }, h => h.time()],
+    'a narrow tab': [{}, async h => { h.narrow(); await h.narrowTab('files'); }],
+  };
+  for (const [name, [saved, before]] of Object.entries(states)) {
+    for (const was of [false, true]) {
+      const h = panelled({ saved });
+      if (was) h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+      await before?.(h);
+      h.saves.length = 0;
+      const held = () => JSON.stringify([h.state.meetings.panel, h.state.meetings.narrow, h.saved(), h.shows(), h.list().collapsed]);
+      const was0 = held();
+      await h.side();
+      h.ctl.ensureSelection();
+      await h.act('meeting-compare', { v: '0' });
+      h.ctl.ensureSelection();
+      assert.equal(held(), was0, `${name}, list ${was ? 'folded' : 'open'}`);
+      assert.deepEqual(h.saves, [], name);
+    }
+  }
+});
+
+/** Whether a late Edit answer (its document read) and a late time (its transcript read) still do
+ *  what was asked after `choose`, in a wide section and in a narrow one: the moves each choice is.
+ *  Both areas share one column when narrow, so every choice there is a move of both. */
+const MOVES = {
+  // Wide: the panel's own choices aren't the main area's, and the reverse.
+  'a panel tab': { wide: { edit: true, time: false }, choose: h => h.tab('files') },
+  'closing the panel': { wide: { edit: true, time: false }, choose: h => h.close() },
+  'reopening the panel': { wide: { edit: true, time: false }, before: h => h.close(), choose: h => h.reopen() },
+  'a panel tab with the keys': { wide: { edit: true, time: false }, choose: h => h.ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('ws-mtg-side-tabs') ? { dataset: { tab: 'items' } } : null) } }) },
+  'a person’s tasks': { wide: { edit: true, time: false }, narrow: { edit: false, time: false }, choose: h => h.ctl.handle('meeting-tab', control({ tab: 'tasks' })) },
+  'a numbered line': { wide: { edit: true, time: false }, narrow: { edit: false, time: false }, choose: h => h.time({ line: '3' }) },
+  'a summary tab': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.act('meeting-summary-tab', { key: 'doc:extra' }) },
+  'opening Versions': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.versions() },
+  'closing Versions': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, before: h => h.versions(), choose: h => h.act('meeting-versions-close') },
+  'choosing a version': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, before: h => h.versions(), choose: h => h.version(1) },
+  'the current version in the select': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, before: h => h.versions(), choose: h => h.version('') },
+  'Back to the current one': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, before: h => h.version(1), choose: h => h.act('doc-version-current', { doc: 'short-summary' }) },
+  'Use this version': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, before: h => h.version(1), choose: h => h.act('doc-use-version', { doc: 'short-summary', version: '1' }) },
+  'another Edit': { wide: { edit: false, time: true }, narrow: { edit: false, time: false }, choose: h => h.act('meeting-edit-tab', { doc: 'extra' }) },
+  // Side by side takes both areas' place, and its end brings both back.
+  'starting Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: h => h.side() },
+  Done: { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.act('meeting-compare', { v: '0' }) },
+  'Esc in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.esc() },
+  'showing the list in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.act('meeting-list-toggle') },
+  'a document on the left': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.pick('left', 'extra') },
+  'a document on the right': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.pick('right', 'extra') },
+  'a summary tab in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.act('meeting-summary-tab', { key: 'doc:extra' }) },
+  'a person’s tasks in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.ctl.handle('meeting-tab', control({ tab: 'tasks' })) },
+  'a link to the summary in Side by side': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, before: h => h.side(), choose: h => h.ctl.open('mtg-philips', 'summary') },
+  'another meeting': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: h => h.go('mtg-roadmap') },
+  'another meeting and back': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: async h => { await h.go('mtg-roadmap'); await h.go('mtg-philips'); } },
+  'another page and back': { wide: { edit: false, time: false }, narrow: { edit: false, time: false }, choose: async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.moved(); } },
+  // Narrow only.
+  'a narrow tab': { narrow: { edit: false, time: false }, choose: h => h.narrowTab('files') },
+  'the narrow Summary tab': { narrow: { edit: false, time: false }, choose: h => h.narrowTab('summary') },
+  'Esc to Summary': { narrow: { edit: false, time: false }, before: h => h.narrowTab('files'), choose: h => h.esc() },
+  // Not a choice of what shows: both answers are still wanted.
+  'nothing chosen': { wide: { edit: true, time: true }, narrow: { edit: true, time: true }, choose: async () => {} },
+  'another width': { wide: { edit: true, time: true }, narrow: { edit: true, time: true }, choose: async h => { h.ctl.resized(900); h.ctl.resized(700); h.ctl.resized(900); } },
+  'a redraw': { wide: { edit: true, time: true }, narrow: { edit: true, time: true }, choose: async h => { h.ctl.ensureSelection(); } },
+  '"+ Add"': { wide: { edit: true, time: true }, narrow: { edit: true, time: true }, choose: h => h.act('meeting-item-add-open') },
+};
+for (const [name, { before, choose, ...sizes }] of Object.entries(MOVES)) {
+  for (const [size, kept] of Object.entries(sizes)) {
+    for (const [late, lands] of Object.entries(kept)) {
+      test(`${name}, ${size}: a late ${late === 'edit' ? 'Edit answer' : 'time'} ${lands ? 'still lands' : 'is dropped'}`, async () => {
+        const reads = [];
+        const h = panelled({ answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+        if (size === 'narrow') h.narrow();
+        // Not waited for further: what a choice reads is never answered here.
+        await Promise.race([before?.(h), tick()]);
+        const from = reads.length;
+        const asked = late === 'edit' ? h.act('meeting-edit-tab', { doc: 'meeting-notes' }) : h.time({ t: '00:00:05' });
+        await tick();
+        const mine = r => (late === 'edit' ? r.data.docId === 'meeting-notes' && !r.data.version : r.data.part === 'transcript');
+        const read = reads.slice(from).find(mine) || reads.find(mine);
+        assert.ok(read, 'its read is under way');
+        await Promise.race([choose(h), tick()]);
+        const held = () => JSON.stringify([h.state.meetings, h.shows(), h.saved()]);
+        const [was, saves, draws] = [held(), h.saves.length, h.calls.render];
+        h.calls.focus.length = 0;
+        read.done(late === 'edit' ? { text: '# A' } : { segments: FOLDERS['mtg-philips'].segments });
+        await Promise.race([asked, tick().then(tick)]);
+        if (!lands) {
+          assert.equal(held(), was, 'nothing changes');
+          assert.deepEqual([h.calls.render, h.calls.focus], [draws, []], 'nothing is drawn and no focus is taken');
+        } else if (late === 'edit') {
+          assert.deepEqual([draftOf(h), h.shows()[1], h.calls.focus], [['mtg-philips', 'meeting-notes', '# A'], 'summary', [EDITOR]]);
+        } else {
+          assert.deepEqual([h.shows(), Number.isInteger(h.state.meetings.focusLine)], [['transcript', size === 'narrow' && name !== 'another width' ? 'transcript' : 'summary'], true]);
+        }
+        assert.equal(h.saves.length, saves, 'a late answer saves nothing');
+      });
+    }
+  }
+}
+
+test('a late time for another meeting is dropped by any choice, as it would take the person away from both areas', async () => {
+  for (const [name, choose] of Object.entries({ 'a panel tab': h => h.tab('files'), 'a summary tab': h => h.act('meeting-summary-tab', { key: 'doc:extra' }), nothing: async () => {} })) {
+    const reads = [];
+    const h = panelled({ answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+    const asked = h.time({ id: 'mtg-roadmap', t: '00:00:05' });
+    await tick();
+    await choose(h);
+    reads.find(r => r.data.part === 'transcript' && r.data.meetingId === 'mtg-roadmap').done({ segments: FOLDERS['mtg-philips'].segments });
+    await asked;
+    assert.equal(h.state.meetings.selected, name === 'nothing' ? 'mtg-roadmap' : 'mtg-philips', name);
+  }
+});
+
+test('a late Edit, time or save takes no focus from a field in use', async () => {
+  for (const late of ['edit', 'time', 'save']) {
+    for (const typing of [false, true]) {
+      const pending = [];
+      const wait = data => { const r = later(); pending.push({ ...r, data }); return r.promise; };
+      const on = { field: false };
+      const h = panelled({ answers: { meeting_read: wait, meeting_doc: wait }, canRender: () => !on.field });
+      if (late === 'save') {
+        const opening = h.act('meeting-edit-tab', { doc: 'extra' });
+        await tick();
+        pending.splice(0).forEach(r => r.done({ text: '# A' }));
+        await opening;
+      }
+      const asked = late === 'edit' ? h.act('meeting-edit-tab', { doc: 'meeting-notes' }) : late === 'time' ? h.time({ t: '00:00:05' }) : h.act('doc-edit-save', { doc: 'extra' });
+      await tick();
+      on.field = typing;
+      h.calls.focus.length = 0;
+      pending.splice(0).forEach(r => r.done(r.data.part === 'transcript' ? { segments: FOLDERS['mtg-philips'].segments } : { text: '# A' }));
+      await asked;
+      assert.equal(h.calls.focus.length, typing ? 0 : 1, `${late}, ${typing}`);
+      if (late === 'edit') assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A'], 'it opens all the same');
+      if (late === 'time') assert.equal(h.shows()[0], 'transcript', 'it shows all the same');
+    }
+  }
+  // After a save, a panel tab picked meanwhile keeps the focus.
+  const saves = [];
+  const h = panelled({ answers: { meeting_doc: () => { const r = later(); saves.push(r); return r.promise; } } });
+  await h.act('meeting-edit-tab', { doc: 'extra' });
+  const saving = h.act('doc-edit-save', { doc: 'extra' });
+  await tick();
+  await h.tab('files');
+  h.calls.focus.length = 0;
+  saves[0].done({});
+  await saving;
+  assert.deepEqual([h.state.meetings.editing, h.calls.focus, h.shows()[0]], [null, [], 'files']);
+});
+
+test('a version still being read is drawn after a panel tab is picked', async () => {
+  const on = { field: VERSION_SELECT };
+  const reads = [];
+  const h = panelled({
+    answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } },
+    canRender: () => !on.field, choiceFree: sel => !on.field || on.field === sel,
+  });
+  const chosen = h.version(1);
+  await tick();
+  await h.tab('transcript');
+  on.field = '#meeting-transcript-search';
+  const draws = h.calls.render;
+  reads.splice(0).forEach(r => r.done(r.data.part === 'doc' ? { text: '# Read' } : { segments: [] }));
+  await Promise.race([chosen, tick().then(tick)]);
+  assert.equal(h.calls.render, draws, 'not over the search');
+  on.field = null;
+  await h.ctl.drawHeld();
+  assert.equal(h.calls.render, draws + 1, 'once it is left');
+});
+
+test('an unsaved "+ Add" task survives the panel’s tabs, ×, Side panel, the narrow tabs, Side by side and a failed save', async () => {
+  const draft = (h, text = 'Call Sam', owner = 'sam@invented.example') => {
+    const fields = { form: { dataset: { form: 'meeting-task', id: h.state.meetings.selected }, elements: { text: { value: text }, owner: { value: owner } } } };
+    return h.ctl.input({ name: 'text', ...fields });
+  };
+  const DRAFT = { id: 'mtg-philips', text: 'Call Sam', owner: 'sam@invented.example' };
+  const h = panelled();
+  await h.act('meeting-item-add-open');
+  assert.equal(draft(h), true);
+  const ways = {
+    'a tab and back': async () => { await h.tab('transcript'); await h.tab('items'); },
+    '× and Side panel': async () => { await h.close(); await h.reopen(); },
+    'a time': async () => { await h.time(); await h.tab('items'); },
+    'Side by side': async () => { await h.side(); await h.act('meeting-compare', { v: '0' }); },
+    'narrow and its tabs': async () => { h.narrow(); await h.narrowTab('items'); await h.narrowTab('summary'); await h.esc(); h.ctl.resized(900); },
+    'an edit': async () => { await h.act('meeting-edit-tab', { doc: 'extra' }); await h.act('doc-edit-cancel', { doc: 'extra' }); },
+    'a redraw': async () => { h.ctl.ensureSelection(); await h.ctl.load(); },
+    '"+ Add" closed and opened': async () => { await h.act('meeting-item-add-open'); await h.act('meeting-item-add-open'); },
+    Default: async () => { h.toView('default'); h.toView('compact'); },
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    await way();
+    assert.deepEqual([h.state.meetings.addDraft, h.state.meetings.addOpen], [DRAFT, true], name);
+  }
+  // Added: gone before the page is drawn with the new task. Refused: back, unless more was typed.
+  const add = x => x.ctl.submit({ dataset: { id: 'mtg-philips', form: 'meeting-task' } }, form({ text: 'Call Sam', owner: '' }));
+  const seen = [];
+  const a = panelled({ answers: { task_save: () => { seen.push(a.state.meetings.addDraft); return { ok: true }; } } });
+  draft(a);
+  await add(a);
+  assert.deepEqual([seen, a.state.meetings.addDraft], [[null], null]);
+  for (const typed of [false, true]) {
+    const r = panelled({ answers: { task_save: () => { if (typed) draft(r, 'More'); throw failure('offline'); } } });
+    draft(r);
+    const draws = r.calls.render;
+    await assert.rejects(add(r), /offline/);
+    assert.equal(r.state.meetings.addDraft?.text, typed ? 'More' : 'Call Sam');
+    assert.equal(r.calls.render, draws + (typed ? 0 : 1), 'drawn with it again');
+  }
+  // It belongs to its meeting: leaving drops it, as it always did; Default keeps none.
+  await h.go('mtg-roadmap');
+  assert.equal(h.state.meetings.addDraft, null);
+  const d = toolbox({ mode: 'default' });
+  assert.deepEqual([draft(d), d.state.meetings.addDraft], [false, null]);
 });

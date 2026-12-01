@@ -1,18 +1,20 @@
 // The meeting section's pure rules (spec "The strip", "Summary tabs", "The action items column"):
 // which summary tabs a meeting shows (its pins, else its own documents, with the fallbacks for a
 // deleted template, an off plugin or no document at all), the shown tab, the strip's one primary
-// action, the header's "with …" line, an action item's owner line and default ticks, the To
-// review / In Tasks split, and the local task target. Checked against the fixture meetings
+// action, an action item's owner line and default ticks, the To review / In Tasks split, and the
+// local task target; and Compact's meeting section as drawn: editing in place, the document tools
+// and the side panel. Checked against the fixture meetings
 // (`withMeetings`) through `meetingContext`, as the real page builds it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
+import { readFileSync } from 'node:fs';
+import { buildSnapshot, meetingFolders, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { callOfMeeting, comparedDocs, meetingItems, newMeetingsView, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
 import { editorPane, meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
 import { meetings } from '../workspace/view-meetings.js';
 import { meOf, newTasksView } from '../workspace/tasks-model.js';
 import {
-  defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs, withLine,
+  defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs,
 } from '../workspace/meeting-view-model.js';
 import { activeTaskTarget, addedLine, localTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
 
@@ -92,7 +94,6 @@ test('the primary follows the tab', () => {
   assert.deepEqual(stripPrimary(roadmap, tplTab), { kind: 'make', label: 'Make Meeting notes' });
   assert.deepEqual(stripPrimary(roadmap, tplTab, { runningTemplateId: 'meeting-notes' }), { kind: 'writing', label: 'Writing Meeting notes…' });
   assert.deepEqual(stripPrimary(roadmap, tplTab, { failedTemplateId: 'meeting-notes' }), { kind: 'retry', label: 'Try again' });
-  assert.deepEqual(stripPrimary(roadmap, tplTab, { pane: 'transcript' }), { kind: 'none', label: '' });
 
   // mtg-sprint is still waiting for Teams: no transcript yet, so no "Make" either.
   const sprint = mcOf(s, 'mtg-sprint');
@@ -122,15 +123,9 @@ test('a pinned plugin with minutes is a tab with its text and Copy; without minu
   assert.deepEqual(stripPrimary(mc, empty), { kind: 'none', label: '' });
 });
 
-test('with-line names up to three people, else counts them', () => {
+test('a short name is the first name and the last initial', () => {
   assert.equal(shortName('Vermeer, Jeroen'), 'Jeroen V.');
   assert.equal(shortName('Anouk de Vries'), 'Anouk V.');
-  assert.equal(withLine(['Jeroen Vermeer']), 'with Jeroen V.');
-  assert.equal(withLine(['Jeroen Vermeer', 'Anouk de Vries']), 'with Jeroen V. and Anouk V.');
-  assert.equal(withLine(['Jeroen Vermeer', 'Anouk de Vries', 'Priya Natarajan']), 'with Jeroen V., Anouk V. and Priya N.');
-  assert.equal(withLine(['Jeroen Vermeer', 'Anouk de Vries', 'Priya Natarajan', 'Sam Okafor']), 'with 4 people');
-  assert.equal(withLine(['Taylor Morgan', 'Jeroen Vermeer'], 'Taylor Morgan'), 'with Jeroen V.');
-  assert.equal(withLine([], 'Taylor Morgan'), '');
 });
 
 test('owner lines and default ticks', () => {
@@ -310,7 +305,7 @@ test('while editing, the strip says so with Cancel and Save, and the editor repl
     assert.equal(html.match(/<textarea/g).length, 1);
     assert.doesNotMatch(html, /<article|The notes|The summary|ws-mtg-docfoot|Short <summary>|# Mine <b>/);
     assert.doesNotMatch(html, GONE);
-    assert.match(html, /<aside class="ws-mtg-items|class="ws-mtg-items/, 'the action items stay beside it');
+    assert.match(html, /<aside class="ws-mtg-side"[^]*class="ws-mtg-items"/, 'the action items stay beside it');
   }
   // Another meeting’s edit changes nothing here.
   const other = sectionOf(s, { editing: editOf({ meetingId: 'mtg-roadmap' }) });
@@ -338,7 +333,8 @@ test('a conflict, "Your earlier edit" and a deleted document each still draw the
   // Deleted by something else: also the last one, and with the whole meeting record.
   for (const what of ['docs', 'all docs', 'record']) {
     for (const pane of what === 'record' ? ['summary', 'transcript', 'notes'] : ['summary']) {
-      const html = sectionOf(withoutDoc(what), { pane, editing: editOf() });
+      // Still on the tab it was on, though there are no notes left.
+      const html = sectionOf(withoutDoc(what), { pane, editing: editOf(), ...onPanel('items') });
       assert.match(html, EDITOR, `${what}, ${pane}`);
       assert.match(html, GONE, what);
       assert.match(buttonOf(html, 'doc-edit-copy'), /Copy my edit/, what);
@@ -373,12 +369,13 @@ test('Edit shows for a document’s current version, and Edit and Copy name the 
     assert.match(menu, new RegExp(`data-action="doc-save" data-id="mtg-philips" data-doc="${id}"`), 'its ⋯');
     assert.doesNotMatch(menu, /Edit “|meeting-edit-tab|"doc-edit"/);
   }
-  for (const pane of ['transcript', 'files', 'notes']) assert.equal(buttonOf(stripOf(sectionOf(s, { pane })), 'meeting-edit-tab'), '', `${pane}: no document shows in the summary's place`);
-  // Not for an earlier version, in the strip or the Notes pane; one that wasn't kept is the current one.
+  // Whichever panel or narrow tab shows, they are for the summary's document.
+  for (const view of [onPanel('files'), { ...onPanel('transcript'), ...narrowOn('transcript') }]) assert.match(buttonOf(stripOf(tab('doc:short-summary', view)), 'meeting-edit-tab'), /title="Edit “Short summary”"/);
+  // Not for an earlier version; one that wasn't kept is the current one.
   const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
   rec.data.docs = rec.data.docs.map(d => (d.id === 'meeting-notes' ? { ...d, version: 2, versions: [{ version: 1, at: 1 }] } : d));
   const version = n => ({ version: { 'mtg-philips:meeting-notes': n } });
-  for (const pane of ['summary', 'notes']) assert.equal(/data-action="(meeting-edit-tab|doc-edit)"/.test(tab('doc:meeting-notes', { pane, ...version(1) })), false, pane);
+  assert.doesNotMatch(tab('doc:meeting-notes', version(1)), /data-action="(meeting-edit-tab|doc-edit)"/);
   assert.ok(buttonOf(tab('doc:meeting-notes', version(7)), 'meeting-edit-tab'));
   assert.ok(buttonOf(tab('doc:short-summary', version(1)), 'meeting-edit-tab'), 'another document’s version');
   // Not for a plugin's minutes, whose Copy names the tab, nor for a document not made yet.
@@ -446,9 +443,12 @@ test('§ 5 Save a copy, Make again and Delete: in ⋯, for the document shown', 
   assert.match(itemOf(more, 'doc-save'), /data-doc="doc-3"/);
   assert.match(itemOf(more, 'doc-delete'), /data-doc="doc-3"[^]*Delete “Extra &lt;3&gt;”…/);
   assert.equal(itemOf(more, 'meeting-make-tab'), '');
-  // On the Notes screen, both are for the document it shows.
-  const notes = sectionOf(withDocs(4), { ...SHORT, pane: 'notes', docView: { 'mtg-philips': 'doc-0' } });
-  for (const action of ['doc-save', 'doc-delete']) assert.match(itemOf(notes, action), /data-doc="doc-0"/, action);
+  // Whatever Default's Notes, a link's old pane or the panel shows: the summary's document.
+  for (const view of [{ pane: 'notes' }, { pane: 'transcript', ...onPanel('files') }, { ...onPanel('items'), ...narrowOn('items') }]) {
+    const other = sectionOf(withDocs(4), { ...SHORT, docView: { 'mtg-philips': 'doc-0' }, ...view });
+    for (const action of ['doc-save', 'doc-delete', 'meeting-compare', 'meeting-versions']) assert.match(itemOf(other, action), /data-doc="short-summary"/, action);
+    assert.match(itemOf(other, 'meeting-make-tab'), /data-template="short-summary"/);
+  }
 });
 
 test('§ 5 Make it the main notes and Edit the template: in ⋯, for the document shown', () => {
@@ -587,4 +587,238 @@ test('a plugin’s minutes and a document not made yet have no document tools', 
   assert.match(menuOf(unmade), /Make notes with…/);
   assert.doesNotMatch(menuOf(unmade), TOOLS);
   assert.doesNotMatch(unmade, /meeting-edit-tab|ws-mtg-version/);
+});
+
+// ---------------------------------------------------------------- the side panel
+
+/** Compact's section for `selected`; `panelSaved` is what the panel has saved. */
+const withPanel = (view = {}, { s = snapshot(), panelSaved = {}, ...ctx } = {}) => sectionOf(s, view, { panelSaved, ...ctx });
+const bodyOf = html => html.match(/<div class="ws-mtg-body[^>]*>/)?.[0] || '';
+const sideOf = html => html.match(/<aside class="ws-mtg-side"[^]*?<\/aside>/)?.[0] || '';
+/** A tablist, by its label, with the role=tab buttons in it. */
+const tablist = (html, label) => html.match(new RegExp(`<div [^>]*role="tablist" aria-label="${label}"[^>]*>[^]*?</div>`))?.[0] || '';
+const tabsIn = list => [...list.matchAll(/<button [^>]*role="tab"[^>]*>[^]*?<\/button>/g)].map(x => x[0]);
+const attrOf = (tag, name) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1];
+const narrowOn = (tab = 'summary', now = null) => ({ narrow: { on: true, tab, now } });
+const onPanel = (tab, show = false, id = 'mtg-philips') => ({ panel: { id, tab, show } });
+/** The Philips sync with `n` of its tasks to review. */
+function toReview(n) {
+  const s = snapshot();
+  const tasks = s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips');
+  tasks.forEach((t, i) => { t.data.status = i < n ? 'review' : 'todo'; });
+  return s;
+}
+
+test('§ 1 the header has Default’s faces and people popover, not "with …" or Review', () => {
+  const head = withPanel().match(/<header class="ws-mtg-head"[^]*?<\/header>/)?.[0] || '';
+  assert.match(head, /<summary class="ws-mtg-stack-sum" aria-label="6 people" title="Who was invited"><span class="ws-mtg-faces">[^]*?<\/span><span>6 people<\/span><\/summary>/);
+  assert.match(head, /class="ws-menu-panel ws-mtg-people-pop">[^]*Jeroen de Vries/);
+  const before = JSON.parse(readFileSync(new URL('./fixtures/default-meeting-header.json', import.meta.url), 'utf8'));
+  const stack = html => html.match(/<details class="ws-menu ws-mtg-stack"[^]*?<\/details>/)?.[0] || '';
+  assert.ok(stack(head));
+  // Default's own drawing of the popover, with the transcript read: the same one here.
+  const FOLDERS = meetingFolders(NOW);
+  const same = withPanel({}, { reads: id => ({ transcript: { segments: FOLDERS[id].segments }, docs: {} }) });
+  assert.equal(stack(same), stack(before['mtg-philips']));
+  for (const panelSaved of [{}, { open: false }]) {
+    for (const view of [{}, { pane: 'tasks' }]) assert.doesNotMatch(withPanel(view, { panelSaved }), /ws-mtg-with|>with |Review \d+ task|Back to summary|"meeting-pane"|meeting-back|ws-mtg-pane-name/);
+  }
+});
+
+test('§ 1 ⋯ has none of the four panes, and the other items stay', () => {
+  for (const [selected, panelSaved] of [['mtg-philips', {}], ['mtg-philips', { open: false }], ['mtg-critique', {}]]) {
+    const menu = menuOf(withPanel({ selected }, { panelSaved }), selected);
+    assert.ok(menu);
+    for (const name of ['Transcript', 'Notes', 'Action items', 'Files']) assert.doesNotMatch(menu, new RegExp(`<span>${name}</span>`), name);
+    assert.match(menu, /Advanced[^]*Show folder in|Advanced[^]*Copy folder path/);
+  }
+});
+
+test('§ 10 the panel’s tabs and the narrow ones: two tablists, one Tab stop each, linked to what they show', () => {
+  const names = { items: 'Action items', transcript: 'Transcript', files: 'Files' };
+  for (const tab of Object.keys(names)) {
+    for (const narrow of ['summary', tab]) {
+      const html = withPanel({ ...onPanel(tab), ...narrowOn(narrow) });
+      const wide = tabsIn(tablist(html, 'Side panel'));
+      const one = tabsIn(tablist(html, 'Meeting'));
+      assert.deepEqual(wide.map(t => [attrOf(t, 'data-action'), attrOf(t, 'data-tab')]), Object.keys(names).map(k => ['meeting-panel-tab', k]));
+      assert.deepEqual(one.map(t => [attrOf(t, 'data-action'), attrOf(t, 'data-tab')]), ['summary', ...Object.keys(names)].map(k => ['meeting-narrow-tab', k]));
+      for (const [list, shown] of [[wide, tab], [one, narrow]]) {
+        assert.deepEqual(list.filter(t => attrOf(t, 'aria-selected') === 'true').map(t => attrOf(t, 'data-tab')), [shown]);
+        assert.deepEqual(list.filter(t => attrOf(t, 'tabindex') === '0').map(t => attrOf(t, 'data-tab')), [shown], 'one Tab stop');
+        assert.ok(list.every(t => ['0', '-1'].includes(attrOf(t, 'tabindex'))));
+      }
+      // Each controls the tab panel it shows, named by its own label for both tablists.
+      const panels = [...html.matchAll(/<(?:div|section) [^>]*role="tabpanel"[^>]*>/g)].map(x => x[0]);
+      assert.equal(panels.length, 2);
+      const [main, side] = panels.map(x => attrOf(x, 'id'));
+      assert.ok(main && side && main !== side);
+      for (const id of [main, side]) assert.equal(html.split(`id="${id}"`).length, 2, 'one element has it');
+      assert.ok([...wide, ...one.slice(1)].every(t => attrOf(t, 'aria-controls') === side));
+      assert.ok([one[0], ...tabsIn(tablist(html, 'Summaries'))].every(t => attrOf(t, 'aria-controls') === main));
+      assert.deepEqual(panels.map(x => attrOf(x, 'aria-label')), ['Meeting notes', names[tab]]);
+      assert.ok(panels.every(x => !x.includes('aria-labelledby')));
+      assert.match(sideOf(html), /^<aside class="ws-mtg-side" aria-label="Side panel">/);
+      assert.equal(attrOf(bodyOf(html), 'data-narrow'), narrow === 'summary' ? 'summary' : 'side');
+    }
+  }
+  // Closed, narrow Summary: no panel is drawn, and no tab says it controls one.
+  const closed = withPanel(narrowOn(), { panelSaved: { open: false } });
+  const ids = [...closed.matchAll(/ id="([^"]*)"/g)].map(x => x[1]);
+  for (const [, id] of closed.matchAll(/aria-controls="([^"]*)"/g)) assert.ok(ids.includes(id), id);
+  assert.equal(tabsIn(tablist(closed, 'Meeting')).length, 4);
+  assert.equal(sideOf(closed) + tablist(closed, 'Side panel'), '');
+  // Closed, but narrow shows a panel tab: drawn, and the narrow tabs control it.
+  const narrow = withPanel({ ...onPanel('files'), ...narrowOn('files') }, { panelSaved: { open: false } });
+  assert.deepEqual([attrOf(bodyOf(narrow), 'data-panel'), attrOf(bodyOf(narrow), 'data-narrow')], ['closed', 'side']);
+  assert.match(sideOf(narrow), /role="tabpanel"[^>]*aria-label="Files"/);
+  assert.ok(tabsIn(tablist(narrow, 'Meeting')).every(t => attrOf(t, 'aria-controls')));
+  // A time's own tab (`now`) wins over the one picked.
+  assert.equal(attrOf(tabsIn(tablist(withPanel({ ...onPanel('transcript', true), ...narrowOn('files', 'transcript') }), 'Meeting')).find(t => attrOf(t, 'aria-selected') === 'true') || '', 'data-tab'), 'transcript');
+});
+
+test('§ 10 the number to review is in the Action items tab and "Side panel", whichever tab is open, and 0 isn’t', () => {
+  for (const tab of ['items', 'transcript', 'files']) {
+    const html = withPanel(onPanel(tab), { s: toReview(2) });
+    const item = list => tabsIn(tablist(html, list)).find(t => attrOf(t, 'data-tab') === 'items') || '';
+    for (const list of ['Side panel', 'Meeting']) {
+      assert.equal(attrOf(item(list), 'aria-label'), 'Action items, 2 to review', `${tab}, ${list}`);
+      assert.match(item(list), /Action items<span [^>]*>2<\/span><\/button>$/);
+      for (const other of tabsIn(tablist(html, list)).filter(t => attrOf(t, 'data-tab') !== 'items')) assert.doesNotMatch(other, /review|<span/, 'the other tabs have none');
+    }
+  }
+  const open = s => buttonOf(stripOf(withPanel({}, { s, panelSaved: { open: false } })), 'meeting-panel-open');
+  assert.equal(attrOf(open(toReview(2)), 'aria-label'), 'Show the side panel, 2 to review');
+  assert.match(open(toReview(2)), /<span>Side panel<\/span><span [^>]*>2<\/span><\/button>$/);
+  assert.match(open(toReview(2)), /class="[^"]*\bws-mtg-panel-open\b/);
+  const none = withPanel({}, { s: toReview(0) });
+  for (const list of ['Side panel', 'Meeting']) {
+    const item = tabsIn(tablist(none, list)).find(t => attrOf(t, 'data-tab') === 'items') || '';
+    assert.equal(attrOf(item, 'aria-label') ?? 'Action items', 'Action items');
+    assert.match(item, />Action items<\/button>$/);
+  }
+  assert.equal(attrOf(open(toReview(0)), 'aria-label'), 'Show the side panel');
+  assert.match(open(toReview(0)), /<span>Side panel<\/span><\/button>$/);
+  // Open, the strip has no "Side panel" and the panel has ×.
+  assert.equal(buttonOf(stripOf(none), 'meeting-panel-open'), '');
+  assert.equal(attrOf(buttonOf(sideOf(none), 'meeting-panel-close'), 'aria-label'), 'Close the side panel');
+});
+
+test('§ 10 the divider is a focusable separator, and the panel’s width is always a checked number', () => {
+  const grip = html => html.match(/<div class="ws-mtg-grip"[^>]*>/)?.[0] || '';
+  for (const [w, shown] of [[undefined, 360], [300, 300], [600, 600], [444.5, 444.5], [299, 360], [601, 360], [NaN, 360], [Infinity, 360], ['500', 360], ['1px;position:fixed', 360], [null, 360]]) {
+    const html = withPanel({}, { panelSaved: w === undefined ? {} : { w } });
+    assert.equal(attrOf(bodyOf(html), 'style'), `--ws-mtg-panel-w:${shown}px`, String(w));
+    assert.equal(attrOf(grip(html), 'aria-valuenow'), String(Math.round(shown)));
+  }
+  const tag = grip(withPanel());
+  for (const [k, v] of Object.entries({ role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': 'Resize the side panel', 'aria-valuemin': '300', 'aria-valuemax': '600' })) assert.equal(attrOf(tag, k), v, k);
+  assert.equal(grip(withPanel({}, { panelSaved: { open: false } })), '', 'none while closed');
+});
+
+test('§ 1 the panel has one "Action items" label, with "+ Add" at its top, and shows today’s list, transcript and files', () => {
+  const s = toReview(2);
+  const items = sideOf(withPanel(onPanel('items'), { s }));
+  assert.equal((items.match(/aria-label="Action items"/g) || []).length, 1);
+  assert.doesNotMatch(items, /<h\d[^>]*>Action items<|<aside[^]*<aside/, 'no second heading');
+  assert.match(items, /role="tabpanel"[^>]*><div class="ws-mtg-items">\s*<header class="ws-mtg-items-head"><button [^>]*data-action="meeting-item-add-open"/);
+  assert.equal((items.match(/class="ws-mtg-item" data-task=/g) || []).length, 2, 'the tasks that let the notes’ own section fold');
+  assert.match(items, /In Tasks[^]*ws-mtg-item-board/);
+  const FOLDERS = meetingFolders(NOW);
+  const reads = id => ({ transcript: { segments: FOLDERS[id].segments }, files: { files: FOLDERS[id].files }, docs: {} });
+  const transcript = sideOf(withPanel(onPanel('transcript'), { reads }));
+  for (const part of [/id="meeting-transcript-search"/, /data-action="meeting-speaker-filter"/, /Who is this\?/, /data-action="meeting-speaker"/, /<div class="ws-mtg-line[^>]* id="meeting-line-3"[^>]* tabindex="-1"/]) assert.match(transcript, part);
+  assert.doesNotMatch(transcript, /class="ws-mtg-items/);
+  const files = sideOf(withPanel(onPanel('files'), { reads }));
+  assert.match(files, /transcript\.vtt[^]*data-action="meeting-file-preview"/);
+  // The main area stays the summary, whatever an old pane says.
+  for (const pane of ['transcript', 'notes', 'files', 'tasks']) {
+    const html = withPanel({ pane }, {});
+    assert.match(html, /<div class="ws-mtg-main[^>]* aria-label="Meeting notes"[^>]*>[^]*The notes/, pane);
+    assert.match(sideOf(html), /aria-label="Action items"/, pane);
+  }
+});
+
+test('§ 1 there is no panel without a meeting or in Side by side; while editing it stays, and so does "Side panel"', () => {
+  const PANEL = /ws-mtg-side|ws-mtg-grip|ws-mtg-narrow-tabs|meeting-panel-|meeting-narrow-tab/;
+  const s = snapshot();
+  s.records = s.records.filter(r => !['meeting', 'event'].includes(r.kind));
+  assert.doesNotMatch(withPanel({ selected: null }, { s }), PANEL);
+  for (const panelSaved of [{}, { open: false }]) {
+    for (const view of [{}, { ...onPanel('files'), ...narrowOn('files') }]) {
+      const compared = withPanel({ compare: true, ...view }, { panelSaved });
+      assert.match(compared, /ws-mtg-compare"/);
+      assert.doesNotMatch(compared, PANEL);
+      assert.equal(attrOf(bodyOf(compared), 'data-panel'), 'closed');
+    }
+  }
+  for (const tab of ['items', 'transcript', 'files']) {
+    const html = withPanel({ editing: editOf(), ...onPanel(tab) });
+    assert.match(html, EDITOR);
+    assert.equal(tabsIn(tablist(html, 'Side panel')).find(t => attrOf(t, 'aria-selected') === 'true')?.match(/data-tab="(\w+)"/)[1], tab);
+    assert.match(html, /ws-mtg-grip/);
+    assert.equal(buttonOf(stripOf(html), 'meeting-panel-open'), '');
+  }
+  const closed = withPanel({ editing: editOf() }, { panelSaved: { open: false } });
+  assert.match(closed, EDITOR);
+  assert.equal(sideOf(closed), '', 'starting an edit doesn’t open it');
+  assert.match(stripOf(closed), /ws-mtg-editing[^]*doc-edit-cancel[^]*doc-edit-save[^]*meeting-panel-open/);
+  // Opened for this meeting only: open here, closed in another.
+  assert.equal(attrOf(bodyOf(withPanel(onPanel('transcript', true), { panelSaved: { open: false } })), 'data-panel'), 'open');
+  assert.equal(attrOf(bodyOf(withPanel(onPanel('transcript', true, 'mtg-roadmap'), { panelSaved: { open: false } })), 'data-panel'), 'closed');
+});
+
+test('§ 1 and § 3 before a transcript: the explainer, only Action items, no narrow tabs, and both in one column when narrow', () => {
+  for (const id of ['mtg-northwind', 'ev-next', 'mtg-sprint']) {
+    for (const [view, panelSaved] of [[{}, {}], [{}, { open: false }], [{ ...onPanel('files', false, id), ...narrowOn('files') }, { tab: 'files' }]]) {
+      const html = withPanel({ selected: id, ...view }, { panelSaved });
+      assert.match(html, /<div class="ws-mtg-main[^>]*>[^]*ws-mtg-explain[^]*<aside class="ws-mtg-side"/, id);
+      // Drawn also when closed, for the narrow column; the styles hide it when wide.
+      assert.match(sideOf(html), /<div class="ws-mtg-items">/, id);
+      assert.equal(attrOf(bodyOf(html), 'data-panel'), panelSaved.open === false ? 'closed' : 'open');
+      assert.equal(attrOf(bodyOf(html), 'data-narrow'), 'summary');
+      assert.match(bodyOf(html), / data-alone /);
+      assert.deepEqual(tabsIn(tablist(html, 'Side panel')).map(t => attrOf(t, 'data-tab')), ['items']);
+      assert.equal(tablist(html, 'Meeting') + tablist(html, 'Summaries'), '', id);
+      assert.equal(!!buttonOf(stripOf(html), 'meeting-panel-open'), panelSaved.open === false);
+      // The one column has no tabs, so it keeps its own heading (hidden when wide).
+      assert.match(sideOf(html), /<\/div><h3 class="ws-mtg-side-title">Action items<\/h3><div [^>]*role="tabpanel"/);
+    }
+  }
+  assert.doesNotMatch(bodyOf(withPanel()), /alone/);
+});
+
+test('while the transcript is being saved, or couldn’t be, its tab says so as today, and the summary stays', () => {
+  const s = snapshot();
+  const draw = () => withPanel({ selected: 'mtg-release', ...onPanel('transcript', false, 'mtg-release') }, { s });
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-release');
+  delete data.saveError;
+  assert.match(sideOf(draw()), /Saving the transcript from Teams[^]*It shows here in a moment/);
+  data.saveError = { code: 'offline', message: 'No connection.' };
+  assert.match(sideOf(draw()), /Couldn’t get the transcript from Teams[^]*No connection\.[^]*data-action="meeting-download"/);
+  assert.match(draw(), /<div class="ws-mtg-main[^]*No Meeting notes yet\.[^]*<aside/);
+  data.saveError = { code: 'cancelled' };
+  assert.match(sideOf(draw()), /Saving the transcript stopped/);
+  // A transcript that can't be read leaves the summary as it is.
+  const gone = withPanel(onPanel('transcript'), { reads: () => ({ transcript: { error: { code: 'folder_missing' } }, docs: { 'meeting-notes': { text: '## The notes' } } }) });
+  assert.match(sideOf(gone), /This meeting’s folder is gone/);
+  assert.match(gone, /The notes<\/h[^]*<aside/);
+});
+
+test('an unsaved "+ Add" task is drawn as typed, in its meeting only and escaped', () => {
+  const draft = { id: 'mtg-philips', text: 'Call "Sam" <b>', owner: 'anouk.bakker@philips.example' };
+  const s = snapshot();
+  const people = mcOf(s, 'mtg-philips').people;
+  const other = people.find(p => p.address && !p.me);
+  const form = html => html.match(/<form class="ws-mtg-add-task"[^]*?<\/form>/)?.[0] || '';
+  const html = form(withPanel({ addOpen: true, addDraft: { ...draft, owner: other.address } }));
+  assert.match(html, /name="text"[^>]* value="Call &quot;Sam&quot; &lt;b&gt;"/);
+  assert.match(html, new RegExp(`<option value="${other.address}" selected>`));
+  assert.equal(html.match(/ selected>/g).length, 1);
+  assert.match(form(withPanel({ addOpen: true, addDraft: { ...draft, owner: '' } })), /<option value="" selected>Nobody yet/);
+  const empty = form(withPanel({ addOpen: true }));
+  assert.ok(empty);
+  assert.equal(form(withPanel({ addOpen: true, addDraft: { ...draft, id: 'mtg-roadmap' } })), empty, 'another meeting’s');
+  assert.doesNotMatch(empty, /value="Call/);
+  assert.equal(form(withPanel({ addDraft: draft })), '', 'closed');
 });
