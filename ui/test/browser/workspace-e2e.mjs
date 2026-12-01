@@ -897,6 +897,15 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     touch(m);
     update();
   };
+  // A sync changes meeting `id`'s record and folder (`change(record, folder)`), or, with no
+  // `change`, takes the meeting and its event away: the window reads the new snapshot.
+  window.__meetingChanged = (id, change = null) => {
+    if (change) {
+      change(meetingRec(id), folders[id]);
+      touch(meetingRec(id));
+    } else s.records = s.records.filter(r => r.id !== id);
+    update();
+  };
   const readable = id => {
     const m = meetingRec(id);
     if (!m || !m.data.folder) fail('not_found', 'This meeting has no transcript yet.');

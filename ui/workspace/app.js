@@ -600,7 +600,11 @@ async function render() {
   if (state.route === 'today') followTodayRow(s);
   // The hash names the meeting shown, also when the list picked it, and its pane
   // (`#/meetings/<id>/<pane>`), or the tab chosen last, one in view (`#/automations/<tab>`).
-  if (state.route === 'meetings') meetingsUi.ensureSelection();
+  if (state.route === 'meetings') {
+    meetingsUi.ensureSelection();
+    // Ending Side by side may have given the list back in the stored layout: draw that one.
+    ctx.dock.layouts.meetings = docks.get('meetings');
+  }
   if (state.route === 'automations') automationsUi.follow();
   if (['meetings', 'automations'].includes(state.route) && location.hash !== routeHash()) history.replaceState(null, '', routeHash());
   if (['inbox', 'today', 'automations', 'ask'].includes(state.route)) readClaude();
@@ -675,6 +679,7 @@ async function render() {
   if (state.route === 'today') drawPageWidgets(s);
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
+    meetingsUi.drawn();
     showFocusLine();
     if (state.meetings.focusColumn) {
       state.meetings.focusColumn = false;
@@ -1698,6 +1703,24 @@ function flushHeldRender() {
   render().catch(fail);
 }
 
+/** A task typed in the meeting's "+ Add" (its text, or another owner), which a draw would lose. */
+const taskTyped = () => [...root.querySelectorAll('.ws-mtg-add-task')].some(form => {
+  const { text, owner } = form.elements;
+  return text.value !== '' || !owner.selectedOptions[0]?.defaultSelected;
+});
+
+/** Whether the Meetings page may be drawn now for a choice made in the select `select` finds: no
+ *  dialog, task drag or press, no field with the focus but that select, and no task typed.
+ *  (`render` itself holds a draw while a section is dragged.) */
+const choiceFree = select => ready && !modalOpen() && !taskDrag && !pressing
+  && (!editing() || document.activeElement.matches(select)) && !taskTyped();
+
+/** What ended may have held back the draw of a choice on the Meetings page, which is drawn now.
+ *  It isn't `heldRender`: that one draws over what is typed, and not when a field is left. */
+function drawHeldChoice() {
+  meetingsUi?.drawHeld().catch(fail);
+}
+
 function dismissDraftError(jobId) {
   state.draftDismissed = [...state.draftDismissed.filter(id => id !== jobId), jobId].slice(-50);
   setLocalPref('codemie.draft.dismissed', JSON.stringify(state.draftDismissed));
@@ -2507,6 +2530,7 @@ const meetingsUi = store && createMeetingsController({
     return eventDialog(getRecord('event', id));
   },
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
+  choiceFree,
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   dock: dockFor('meetings'),
   view: viewOnScreen,
@@ -3662,6 +3686,9 @@ document.addEventListener('focusout', ev => {
   if (ev.target?.id === 'reply-body') flushReplySave(ev.target);
 });
 
+// A field was left, and what has the focus next is known: a choice may have waited for that.
+document.addEventListener('focusout', () => setTimeout(drawHeldChoice, 0));
+
 // Compact: a hidden window saves the reply typed in it at once.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushReplySave();
@@ -3718,6 +3745,7 @@ const released = () => {
     }
     askFocusHeld = null;
     if (heldRender && !taskDrag) flushHeldRender();
+    drawHeldChoice();
     return undefined;
   }, 0);
 };
@@ -4272,6 +4300,7 @@ async function boot() {
   onModalClose(() => {
     if (modalOpen()) return;
     if (!editing()) render().catch(fail);
+    drawHeldChoice();
     flushNotification();
   });
   let captureWasOn = captureOn(snap());

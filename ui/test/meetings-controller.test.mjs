@@ -3,6 +3,7 @@
 // page's sections (the list's section and the meeting's: its header, strip and panes).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { editDirty, listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { legacyMeetingsLayout, meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
@@ -62,7 +63,7 @@ function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
  *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
  *  `setMode` changes it, as app.js does before it calls `changeView`. */
-function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, mode = 'compact' } = {}) {
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, canRender, choiceFree, mode = 'compact' } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -89,6 +90,7 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTar
     ...(dock ? { dock } : {}),
     ...(timer ? { timer } : {}),
     ...(canRender ? { canRender } : {}),
+    ...(choiceFree ? { choiceFree } : {}),
     ...(taskTarget ? { taskTarget } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
@@ -3700,42 +3702,198 @@ test('load reads what is shown', async () => {
   assert.deepEqual(t.read(), []);
 });
 
-test('what a select of Compact’s chooses is drawn once it is read, though the select keeps the focus', async () => {
-  const choices = {
-    version: [null, h => h.version(1), 'short-summary@1'],
-    left: [h => h.side(), h => h.pick('left', 'extra'), 'extra'],
-    right: [h => h.side(), h => h.pick('right', 'extra'), 'extra'],
+/** Compact's document selects, as app.js finds the one that made a choice. */
+const VERSION_SELECT = 'select[data-action="doc-version"][data-id="mtg-philips"][data-doc="short-summary"]';
+const PICKER = side => `select[data-action="doc-compare-pick"][data-id="mtg-philips"][data-side="${side}"]`;
+/** What a select chooses: what is set up first, the choice, its select, and what it reads. */
+const CHOSEN = {
+  version: [null, h => h.version(1), VERSION_SELECT, 'short-summary@1'],
+  left: [h => h.side(), h => h.pick('left', 'extra'), PICKER('left'), 'extra'],
+  right: [h => h.side(), h => h.pick('right', 'extra'), PICKER('right'), 'extra'],
+};
+/** `toolbox()` with choice `name` made in its select, which has the focus (`on.field`), and its
+ *  read held: `readEnds()` answers it. `on` is what app.js would tell `canRender` and
+ *  `choiceFree`: the field with focus, an open dialog, a task typed in "+ Add". */
+async function choosing(name, { mode = 'compact', ...rest } = {}) {
+  const [before, choose, select, key] = CHOSEN[name];
+  const on = { field: select, dialog: false, typed: false };
+  const reads = [];
+  const asked = [];
+  const h = toolbox({
+    mode, answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } },
+    canRender: () => !on.field && !on.dialog,
+    choiceFree: sel => { asked.push(sel); return !on.dialog && !on.typed && (!on.field || on.field === sel); },
+    ...rest,
+  });
+  await before?.(h);
+  const draws = h.calls.render;
+  const chosen = choose(h);
+  await tick();
+  assert.equal(h.calls.render, draws + 1, 'the choice shows at once');
+  h.readEnds = async () => {
+    for (const r of reads.splice(0)) r.done(r.data.part === 'doc' ? { text: '# Read' } : { segments: [] });
+    await Promise.race([chosen, tick()]);
+    await tick();
+    if (mode === 'compact') assert.equal(h.ctl.data('mtg-philips').docs?.[key]?.text, '# Read', 'it is read');
   };
-  for (const mode of ['compact', 'default']) {
-    for (const [name, [before, choose, key]] of Object.entries(choices)) {
-      for (const moves of [false, true]) {
-        const reads = [];
-        const h = toolbox({ mode, canRender: () => false, answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
-        await before?.(h);
-        const draws = h.calls.render;
-        const choosing = choose(h);
-        await tick();
-        assert.equal(h.calls.render, draws + 1, `${mode}, ${name}: the choice shows at once`);
-        if (mode === 'default') assert.deepEqual(reads, [], `${name}: Default leaves the read to the page, as it always did`);
-        if (moves) await h.act('meeting-goto-line', { line: '3' });
-        const shown = h.calls.render;
-        for (const r of reads) r.done(r.data.part === 'doc' ? { text: '# Read' } : { segments: [] });
-        await choosing;
-        if (mode === 'compact') assert.equal(h.ctl.data('mtg-philips').docs?.[key]?.text, '# Read', name);
-        assert.equal(h.calls.render, shown + (mode === 'compact' && !moves ? 1 : 0), `${mode}, ${name}${moves ? ', moved on' : ''}`);
-      }
+  /** A field, dialog or press just ended: app.js asks for the draw it held back. */
+  h.ended = async () => { await h.ctl.drawHeld?.(); await h.ctl.drawHeld?.(); };
+  h.drawn = () => h.calls.render - draws - 1;
+  return Object.assign(h, { on, reads, asked, select });
+}
+
+for (const name of Object.keys(CHOSEN)) {
+  test(`what a select chose (${name}) is drawn once it is read while that select has the focus, and no other`, async () => {
+    const h = await choosing(name);
+    await h.readEnds();
+    assert.deepEqual([h.drawn(), h.asked], [1, [h.select]]);
+    await h.ended();
+    assert.equal(h.drawn(), 1, 'nothing was held');
+    // Another document's version select, or the picker of the other side.
+    const other = await choosing(name);
+    other.on.field = name === 'version' ? VERSION_SELECT.replace('short-summary', 'extra') : PICKER(name === 'left' ? 'right' : 'left');
+    await other.readEnds();
+    assert.equal(other.drawn(), 0);
+  });
+}
+
+test('what a select chose waits while another field has the focus or a task is typed in "+ Add", then is drawn once', async () => {
+  const h = await choosing('version');
+  h.on.field = 'text';
+  h.on.typed = true;
+  await h.readEnds();
+  assert.equal(h.drawn(), 0, 'in the field');
+  // Focus left it with the text still there, also to the select that chose.
+  for (const field of [null, h.select]) {
+    h.on.field = field;
+    await h.ended();
+    assert.equal(h.drawn(), 0, 'its text is there');
+  }
+  h.on.typed = false;
+  await h.ended();
+  assert.equal(h.drawn(), 1, 'done: once');
+});
+
+test('what a select chose waits while a dialog is open, then is drawn once', async () => {
+  const h = await choosing('version');
+  h.on.dialog = true;
+  await h.readEnds();
+  await h.ended();
+  assert.equal(h.drawn(), 0, 'under the dialog');
+  // The dialog gives the focus back to the select, which holds back the page's own draw.
+  h.on.dialog = false;
+  await h.ended();
+  assert.equal(h.drawn(), 1);
+});
+
+test('a held draw doesn’t happen once the person moved on, nor after another draw showed it', async () => {
+  for (const when of ['before the read ends', 'while it is held']) {
+    const h = await choosing('version');
+    h.on.field = 'text';
+    if (when === 'while it is held') await h.readEnds();
+    await h.act('meeting-goto-line', { line: '3' });
+    const draws = h.drawn();
+    h.on.field = null;
+    if (when !== 'while it is held') await h.readEnds();
+    h.on.field = null;
+    const after = h.drawn();
+    await h.ended();
+    assert.equal(h.drawn(), after, when);
+    if (when === 'while it is held') assert.equal(after, draws);
+  }
+  const back = await choosing('version');
+  back.on.field = 'text';
+  await back.readEnds();
+  for (const route of ['today', 'meetings']) { back.state.route = route; back.ctl.moved(); }
+  back.on.field = null;
+  await back.ended();
+  assert.equal(back.drawn(), 0, 'away and back');
+  const shown = await choosing('version');
+  shown.on.field = 'text';
+  await shown.readEnds();
+  shown.ctl.drawn?.();
+  shown.on.field = null;
+  await shown.ended();
+  assert.equal(shown.drawn(), 0, 'another draw showed it');
+  // The same one still shows when nothing of that happened.
+  const kept = await choosing('version');
+  kept.on.field = 'text';
+  await kept.readEnds();
+  kept.on.field = null;
+  await kept.ended();
+  assert.equal(kept.drawn(), 1);
+});
+
+test('a version chosen again while its first read runs is drawn too, and a free page draws a choice itself', async () => {
+  const h = await choosing('version');
+  const again = [h.version(2), h.version(1)];
+  await tick();
+  const draws = h.calls.render;
+  await h.readEnds();
+  await Promise.race([Promise.all(again), tick()]);
+  assert.equal(h.calls.render, draws + 1);
+  const free = await choosing('version');
+  free.on.field = null;
+  await free.readEnds();
+  assert.deepEqual([free.drawn(), free.asked], [1, []], 'the page’s own draw');
+  const read = toolbox({ canRender: () => false, choiceFree: () => true });
+  await read.version(1);
+  await read.version('');
+  const before = read.calls.render;
+  await read.version(1);
+  assert.equal(read.calls.render, before + 1, 'read already: drawn once');
+});
+
+test('without app.js’s answer (choiceFree) a held choice is never drawn, and Default never asks', async () => {
+  const h = toolbox({ canRender: () => false });
+  const draws = h.calls.render;
+  await h.version(1);
+  await h.ctl.drawHeld?.();
+  assert.equal(h.calls.render, draws + 1);
+  for (const name of Object.keys(CHOSEN)) {
+    const d = await choosing(name, { mode: 'default' });
+    assert.deepEqual(d.reads, [], `${name}: Default leaves the read to the page, as it always did`);
+    await d.readEnds();
+    d.on.field = null;
+    await d.ended();
+    assert.deepEqual([d.drawn(), d.asked], [0, []], name);
+  }
+});
+
+test('the page is drawn with the layout ensureSelection leaves, in app.js’s order', async () => {
+  // app.js's own lines: its context takes the layouts first, then this part of `render` runs.
+  const app = readFileSync(new URL('../workspace/app.js', import.meta.url), 'utf8');
+  const from = app.indexOf('  // The hash names the meeting shown, also when the list picked it');
+  const to = app.indexOf("  if (state.route === 'automations') automationsUi.follow();", from);
+  const taken = app.indexOf('dock: { layouts: Object.fromEntries(Object.keys(DOCKS).map(page => [page, docks.get(page)])), locked },');
+  assert.ok(taken > 0 && taken < from && from < to && app.indexOf('meetingSections : meetings)(s, { ...ctx,') > to, 'the order in render()');
+  const step = new Function('state', 'meetingsUi', 'docks', 'ctx', app.slice(from, to));
+  const gone = {
+    'the meeting': h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); },
+    'all documents but one': h => { h.record('mtg-philips').data.docs.length = 1; },
+  };
+  for (const [name, change] of Object.entries(gone)) {
+    for (const was of [false, true]) {
+      const h = toolbox();
+      if (was) h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+      await h.side();
+      change(h);
+      const ctx = { dock: { layouts: { meetings: h.docks.get('meetings'), inbox: 'inbox' }, locked: false } };
+      step(h.state, h.ctl, h.docks, ctx);
+      assert.equal(h.state.meetings.compare, false, name);
+      assert.equal(paneOf(ctx.dock.layouts.meetings, 'mtg-list').collapsed, was, `${name}: the list is drawn ${was ? 'folded' : 'open'}`);
+      assert.deepEqual([ctx.dock.layouts.meetings === h.docks.get('meetings'), ctx.dock.layouts.inbox], [true, 'inbox'], name);
     }
   }
-  // Read already: drawn once. With nothing typed in, the page's own draw is enough.
-  const h = toolbox({ canRender: () => false });
-  await h.version(1);
-  const draws = h.calls.render;
-  await h.version('');
-  await h.version(1);
-  assert.equal(h.calls.render, draws + 3, 'the current one is read, version 1 is there');
-  const free = toolbox();
-  await free.version(1);
-  assert.equal(free.calls.render, 2);
+  // Default's layout is the same object before and after, and another page's isn't read.
+  const d = toolbox({ mode: 'default' });
+  await d.act('meeting-compare', { v: '1' });
+  d.s.records = d.s.records.filter(r => r.id !== 'mtg-philips');
+  const layout = d.docks.get('meetings');
+  const ctx = { dock: { layouts: { meetings: layout } } };
+  step(d.state, d.ctl, d.docks, ctx);
+  assert.equal(ctx.dock.layouts.meetings, layout);
+  step({ ...d.state, route: 'today' }, null, null, ctx);
 });
 
 /** Every new way of choosing what is shown: what is set up first, and the choice itself. */

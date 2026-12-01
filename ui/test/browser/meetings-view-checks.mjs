@@ -469,4 +469,257 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     });
     await context.close().catch(() => {});
   }
+
+  // ------------------------------------------------- redraws around Side by side and Versions
+  // Reads are held and let go by the checks (`__holdNext`, `__release`), never by a delay.
+  const PHILIPS = 'mtg-philips';
+  const VERSION = `.ws-mtg-versions select[data-action="doc-version"][data-id="${PHILIPS}"][data-doc="short-summary"]`;
+  const ADD = '.ws-mtg-add-task';
+  /** Compact on the Philips sync's Short summary, which has a version 1 whose text isn't read yet,
+   *  and a third document; `window.__draws` counts the page's draws from then on. */
+  const tools = async () => {
+    const o = await open({ meetings: true, hash: `#/meetings/${PHILIPS}/summary`, theme: 'dark', width: 1440, height: 900 });
+    const { page } = o;
+    await page.waitForSelector('.ws-mtg-summary .ws-md');
+    await page.evaluate(id => window.__meetingChanged(id, (m, f) => {
+      m.data.docs = m.data.docs.map(d => (d.id === 'short-summary' ? { ...d, version: 2, versions: [{ version: 1, at: d.updatedAt }] } : d));
+      m.data.docs.push({ ...m.data.docs[0], id: 'extra', name: 'Extra', template: 'extra', file: 'notes.extra.md' });
+      Object.assign(f.docs, { 'short-summary@1': 'The first version.', extra: 'The extra document.' });
+    }), PHILIPS);
+    await page.waitForSelector('[data-action="meeting-summary-tab"][data-key="doc:extra"]');
+    await page.click('[data-action="meeting-summary-tab"][data-key="doc:short-summary"]');
+    await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] article');
+    await settled(page);
+    await page.evaluate(() => {
+      window.__draws = 0;
+      new MutationObserver(list => {
+        // A draw fills `#workspace-page` once (the page around it is put in place before that).
+        for (const x of list) if (x.target.id === 'workspace-page' && x.addedNodes.length) window.__draws++;
+      }).observe(document.getElementById('workspace-app'), { childList: true, subtree: true });
+    });
+    return o;
+  };
+  const fromMenu = async (page, action) => {
+    await page.click(`${meetingMenu} > summary`);
+    await page.click(`${meetingMenu} [data-action="${action}"]`);
+  };
+  const toCompare = async page => {
+    await fromMenu(page, 'meeting-compare');
+    await page.waitForSelector('.ws-mtg-comparing');
+    await page.waitForFunction(() => document.querySelectorAll('.ws-mtg-compare article').length === 2);
+    await settled(page);
+  };
+  const draws = page => page.evaluate(() => window.__draws);
+  /** The page's own work for what just happened is done (its promises and zero-delay timers). */
+  const worked = page => page.evaluate(() => new Promise(done => { requestAnimationFrame(() => setTimeout(() => setTimeout(done, 0), 0)); }));
+  /** Chooses `value` in the select, focused as a person's is, while its read is held. */
+  const chooseSlowly = async (page, select, value) => {
+    await page.evaluate(() => { window.__release = undefined; window.__holdNext = 'meeting_read'; });
+    await page.focus(select);
+    await page.selectOption(select, value);
+    await page.waitForFunction(() => typeof window.__release === 'function');
+    await page.waitForSelector('.ws-mtg-detail .ws-mtg-skeleton');
+    assert(await page.evaluate(sel => document.activeElement?.matches(sel), select), 'the select still has the focus');
+  };
+  /** The held read of document `key` ends, and the page has done what it does then. */
+  const readEnds = async (page, key) => {
+    await page.evaluate(() => window.__release());
+    await page.waitForFunction(([id, k]) => window.__workspace.meetingsUi.data(id).docs?.[k]?.text, [PHILIPS, key]);
+    await worked(page);
+  };
+  const versionSlowly = async page => {
+    await fromMenu(page, 'meeting-versions');
+    await page.waitForSelector(VERSION);
+    await settled(page);
+    await chooseSlowly(page, VERSION, '1');
+  };
+  const placeholders = page => page.locator('.ws-mtg-detail .ws-mtg-skeleton').count();
+  const reading = page => page.locator('.ws-mtg-detail').innerText();
+  const listShown = page => page.locator('.ws-mtg-list').isVisible();
+  const listStored = page => page.evaluate(() => JSON.parse(localStorage.getItem('codemie.layout.meetings.v2')).panes.find(x => x.tabs.includes('mtg-list')).collapsed);
+
+  for (const gone of ['the meeting', 'all documents but one']) {
+    for (const folded of [false, true]) {
+      const { page, context, errors } = await tools();
+      await check(`meetings-view Task 4: Side by side ended by a snapshot without ${gone}, the list ${folded ? 'folded before: still folded, and its rail opens it' : 'open before: open again'}`, async () => {
+        // The meeting that shows next is read already: nothing draws the page again after the snapshot.
+        const next = await page.locator('.ws-mtg-row').first().getAttribute('data-id');
+        assert(next !== PHILIPS, 'another meeting comes first');
+        await page.click(row(next));
+        await settled(page);
+        await page.click(row(PHILIPS));
+        await page.waitForSelector('.ws-mtg-summary article');
+        await settled(page);
+        if (folded) {
+          await page.click('[data-action="meeting-list-toggle"]');
+          await page.waitForSelector('.ws-mtg-list', { state: 'hidden' });
+        }
+        await toCompare(page);
+        assert(!(await listShown(page)) && await listStored(page), 'the list is folded in Side by side');
+        await page.evaluate(([id, what]) => {
+          // What the changed meeting reads again is held, so the snapshot's own draw is checked.
+          if (what !== 'the meeting') window.__holdNext = 'meeting_read';
+          window.__meetingChanged(id, what === 'the meeting' ? null : m => { m.data.docs = m.data.docs.filter(d => d.id === 'short-summary'); m.data.main = 'short-summary'; });
+        }, [PHILIPS, gone]);
+        await page.waitForSelector('.ws-mtg-comparing', { state: 'detached' });
+        await worked(page);
+        assert(await listStored(page) === folded, `the stored list is ${folded ? 'folded' : 'open'}`);
+        assert(await listShown(page) === !folded, `the list is drawn ${folded ? 'folded' : 'open'}, as it is stored`);
+        if (folded) {
+          await page.locator('[data-action="dock-expand"]').first().click();
+          await page.waitForSelector('.ws-mtg-list', { state: 'visible' });
+          assert(await listStored(page) === false, 'the rail opens it');
+        }
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  {
+    const { page, context, errors } = await tools();
+    await check('meetings-view Task 4: a version and a Side by side document read slowly replace their placeholder, and the select keeps the focus', async () => {
+      await versionSlowly(page);
+      let before = await draws(page);
+      await readEnds(page, 'short-summary@1');
+      assert(/The first version\./.test(await reading(page)) && await placeholders(page) === 0, 'the version’s text shows');
+      assert(await draws(page) === before + 1, 'drawn once');
+      assert(await page.evaluate(sel => document.activeElement?.matches(sel), VERSION), 'focus stays on the version select');
+      await page.click('[data-action="meeting-versions-close"]');
+      await page.waitForSelector(VERSION, { state: 'detached' });
+      await toCompare(page);
+      const right = `select[data-action="doc-compare-pick"][data-id="${PHILIPS}"][data-side="right"]`;
+      await chooseSlowly(page, right, 'extra');
+      before = await draws(page);
+      await readEnds(page, 'extra');
+      assert(/The extra document\./.test(await reading(page)) && await placeholders(page) === 0, 'the document’s text shows');
+      assert(await draws(page) === before + 1, 'drawn once');
+      assert(await page.evaluate(sel => document.activeElement?.matches(sel), right), 'focus stays on the picker');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const end of ['added', 'cleared and left', 'cleared and left with the pointer']) {
+    const { page, context, errors } = await tools();
+    await check(`meetings-view Task 4: a task typed while a version is read stays as it is, and the version shows once the task is ${end}`, async () => {
+      await versionSlowly(page);
+      await page.click('[data-action="meeting-item-add-open"]');
+      await page.waitForSelector(`${ADD} [name=text]`);
+      const owner = await page.locator(`${ADD} [name=owner] option`).nth(1).getAttribute('value');
+      await page.selectOption(`${ADD} [name=owner]`, owner);
+      await page.fill(`${ADD} [name=text]`, 'Call Sam about the pilot');
+      await page.evaluate(sel => {
+        const field = document.querySelector(`${sel} [name=text]`);
+        field.focus();
+        field.setSelectionRange(5, 8);
+        window.__field = field;
+      }, ADD);
+      const typed = () => page.evaluate(sel => {
+        const form = document.querySelector(sel);
+        const { text, owner: who } = form.elements;
+        return JSON.stringify([text.value, who.value, text === window.__field, document.activeElement === text, text.selectionStart, text.selectionEnd]);
+      }, ADD);
+      const before = await draws(page);
+      await readEnds(page, 'short-summary@1');
+      assert(await typed() === JSON.stringify(['Call Sam about the pilot', owner, true, true, 5, 8]), `the text, owner, focus and cursor are unchanged: ${await typed()}`);
+      // Left with the text in it, by the keyboard and the pointer: it stays.
+      await page.focus('[data-action="meeting-versions-close"]');
+      await worked(page);
+      await page.focus(VERSION);
+      await worked(page);
+      await page.click('.ws-mtg-head h2');
+      await worked(page);
+      assert(await typed() === JSON.stringify(['Call Sam about the pilot', owner, true, false, 5, 8]), `unchanged after focus left it: ${await typed()}`);
+      assert(await draws(page) === before, 'nothing was drawn meanwhile');
+      if (end === 'added') await page.click(`${ADD} [type=submit]`);
+      else {
+        await page.selectOption(`${ADD} [name=owner]`, { index: 0 });
+        await page.fill(`${ADD} [name=text]`, '');
+        if (end === 'cleared and left') await page.focus('[data-action="meeting-versions-close"]');
+        else {
+          // Not between the press and its release: that would replace what is under the pointer.
+          await page.hover('.ws-mtg-head h2');
+          await page.mouse.down();
+          await worked(page);
+          assert(await draws(page) === before, 'nothing is drawn while the button is down');
+          await page.mouse.up();
+        }
+      }
+      // At once, not at some later draw (the page also draws itself each minute).
+      if (end === 'added') await page.waitForFunction(() => !document.querySelector('.ws-mtg-add-task [name=text]')?.value);
+      await worked(page);
+      assert(/The first version\./.test(await reading(page)) && await placeholders(page) === 0, 'the version’s text shows');
+      if (end === 'added') assert((await lastCall(page, 'task_save'))?.text === 'Call Sam about the pilot' && (await lastCall(page, 'task_save')).owner === owner, 'the task was added as typed');
+      else assert(await draws(page) === before + 1, 'drawn once');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await tools();
+    await check('meetings-view Task 4: an empty "+ Add" with the focus isn’t redrawn when a version is read, and the version shows once it is left', async () => {
+      await versionSlowly(page);
+      await page.click('[data-action="meeting-item-add-open"]');
+      await page.waitForFunction(sel => document.activeElement?.matches(sel), `${ADD} [name=text]`);
+      await page.evaluate(() => { window.__field = document.activeElement; });
+      const before = await draws(page);
+      await readEnds(page, 'short-summary@1');
+      assert(await draws(page) === before && await page.evaluate(() => document.activeElement === window.__field), 'the same field still has the focus');
+      await page.focus('[data-action="meeting-versions-close"]');
+      await worked(page);
+      assert(/The first version\./.test(await reading(page)) && await placeholders(page) === 0, 'the version’s text shows');
+      assert(await draws(page) === before + 1, 'drawn once');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await tools();
+    await check('meetings-view Task 4: a divider dragged while a version is read isn’t redrawn, and the version shows once it ends where it began', async () => {
+      await versionSlowly(page);
+      const box = await page.locator('.ws-split').first().boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + 200);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 30, box.y + 200, { steps: 3 });
+      const before = await draws(page);
+      await readEnds(page, 'short-summary@1');
+      assert(await draws(page) === before && await placeholders(page) > 0, 'nothing is drawn during the drag');
+      await page.mouse.move(box.x + box.width / 2, box.y + 200, { steps: 3 });
+      await page.mouse.up();
+      await worked(page);
+      assert(/The first version\./.test(await reading(page)) && await placeholders(page) === 0, 'the version’s text shows');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const from of ['⋯', 'the select', 'the select, with nothing focused in it']) {
+    const { page, context, errors } = await tools();
+    await check(`meetings-view Task 4: a dialog opened from ${from} while a version is read has nothing drawn under it, and the version shows after it closes`, async () => {
+      await versionSlowly(page);
+      if (from === '⋯') await fromMenu(page, 'meeting-make-notes');
+      else await page.evaluate(id => { window.__workspace.meetingsUi.makeNotesDialog(id); }, PHILIPS);
+      await page.waitForSelector('.ws-modal[open]');
+      const before = await draws(page);
+      await readEnds(page, 'short-summary@1');
+      assert(await draws(page) === before && await placeholders(page) > 0, 'nothing is drawn under the dialog');
+      if (from.endsWith('in it')) {
+        // Then no field is left as the dialog closes: only its closing says it is over.
+        await page.evaluate(() => document.activeElement.blur());
+        await worked(page);
+        assert(await draws(page) === before && await page.locator('.ws-modal[open]').count() === 1, 'still nothing under it');
+      }
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await worked(page);
+      assert(/The first version\./.test(await reading(page)) && await placeholders(page) === 0, 'the version’s text shows');
+      assert(await draws(page) === before + 1, 'drawn once');
+      if (from !== '⋯') assert(await page.evaluate(sel => document.activeElement?.matches(sel), VERSION), 'focus is back on the select');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

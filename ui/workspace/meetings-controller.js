@@ -51,7 +51,9 @@ const ONE_MEETING = {
  * `#/meetings/<id>/<pane>` after a selection or pane change; `ensureClaudeChoice()` asks which
  * Claude writes (null when cancelled); `moveTask(id, status, {log})` the Tasks board's move;
  * `connect(capabilities)` a Microsoft sign-in for more access; `showEvent(id)` the calendar's
- * event card; `canRender()` whether a read may re-render now; `summaryInputs()` the plugins'
+ * event card; `canRender()` whether a read may re-render now; `choiceFree(select)` whether the
+ * page may be drawn now for a choice made in the select `select` finds (that select may keep the
+ * focus; nothing else may be in use: see `drawHeld`); `summaryInputs()` the plugins'
  * call slots and the plugins installed and on, for the summary tabs; `timer(fn, ms)` a delay.
  * `dock` is the page's sections: `layout()`, `collapse(id, on)` (a section, or the one holding
  * tab `id`; it re-renders), `fold(id, on)` the same change stored without a draw, `visible()` the
@@ -63,7 +65,7 @@ const ONE_MEETING = {
 export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
-  ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
+  ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true, choiceFree = () => false,
   summaryInputs = () => ({ slots: [], plugins: [] }), timer = (fn, ms) => setTimeout(fn, ms),
   dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
   view = () => viewOf(snap().settings),
@@ -428,7 +430,8 @@ export function createMeetingsController({
   /** Reads what the open meeting's pane (in Default, each section in view) shows that isn't read
    *  yet, then re-renders once: the transcript once saved, the glossary for the Transcript pane,
    *  the files for Files, the documents the Notes pane shows, and the summary's: the tab's document
-   *  in the version shown, or the two in Side by side. Answers whether it read anything. */
+   *  in the version shown, or the two in Side by side. Answers whether it waited for a read that
+   *  it didn't draw. */
   async function load() {
     if (state.route !== 'meetings') return false;
     const id = v().selected;
@@ -462,19 +465,40 @@ export function createMeetingsController({
     }
     if (!jobs.length) return false;
     const results = await Promise.all(jobs);
-    if (results.some(Boolean) && state.route === 'meetings' && canRender()) await render();
+    if (results.some(Boolean) && state.route === 'meetings' && canRender()) {
+      await render();
+      return false;
+    }
     return true;
   }
 
-  /** Draws what a select chose (a version, a document in Side by side). The select keeps the
-   *  focus, and `load` draws nothing while a field has it (`canRender`), so in Compact what was
-   *  read is drawn here, unless the person moved on. */
-  async function drawChosen() {
+  /** The draw a choice still waits for, once what it chose is read: its select, and the count of
+   *  moves then. */
+  let held = null;
+
+  /** Draws what Compact's select `select` (a selector) chose: a version, or a document in Side by
+   *  side. The select keeps the focus, and `load` draws nothing while any field has it
+   *  (`canRender`), so what was read is drawn here, or held while the page is in use. */
+  async function drawChosen(select) {
     const at = note();
     const loading = sections() ? false : load();
     await render();
-    if (await loading && note() === at && !canRender()) await render();
+    if (!await loading) return;
+    if (note() === at) held = { select, at };
+    await drawHeld();
   }
+
+  /** Draws what a choice read, if it is still waiting, once the page is free (`choiceFree`). app.js
+   *  calls it when a field, a dialog or a press ends. Dropped once the person moved on. */
+  async function drawHeld() {
+    if (held && note() !== held.at) held = null;
+    if (!held || !choiceFree(held.select)) return;
+    held = null;
+    await render();
+  }
+
+  /** The page was just drawn, with everything read so far: no choice waits any more. */
+  const drawn = () => { held = null; };
 
   /** The text of a document as shown (an earlier version while one is read), read if needed. */
   async function docText(id, docId, version = null) {
@@ -1516,12 +1540,12 @@ export function createMeetingsController({
         chose();
         if (el.dataset.side === 'left') view.docView[id] = el.value; else view.compareWith[id] = el.value;
         if (view.docView[id] === view.compareWith[id]) view.compareWith[id] = (record(id)?.data?.docs || []).find(d => d.id !== view.docView[id])?.id;
-        return drawChosen();
+        return drawChosen(`select[data-action="doc-compare-pick"][data-id="${quoted(id)}"][data-side="${quoted(el.dataset.side || '')}"]`);
       case 'doc-version': {
         chose();
         const key = `${id}:${docId}`;
         if (el.value) view.version[key] = Number(el.value); else delete view.version[key];
-        return drawChosen();
+        return drawChosen(`select[data-action="doc-version"][data-id="${quoted(id)}"][data-doc="${quoted(docId)}"]`);
       }
       case 'doc-version-current':
         chose();
@@ -1640,5 +1664,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the column's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }
