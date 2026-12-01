@@ -99,9 +99,9 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // The document editor ({meetingId, docId, name, version, rev, draft, original, conflict, mine};
   // `original` is the text it was opened with or last saved, and `sent` the text of its save while
   // that runs), the document shown per meeting, the second one in Side by side, an earlier version
-  // being read, the transcript's search and speaker filter, and the meeting whose whole guest list
-  // is shown.
-  editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
+  // being read, the document whose Versions row is open in Compact ("<meeting id>:<document id>"),
+  // the transcript's search and speaker filter, and the meeting whose whole guest list is shown.
+  editing: null, docView: {}, compareWith: {}, version: {}, versionsFor: null, tq: '', speaker: '', peopleAll: null,
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -118,6 +118,15 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
  *  a save runs it may store `sent` or fail, so only a draft equal to both texts is safe. */
 export const editDirty = ed => !!ed && (!!ed.conflict || !!ed.mine || ed.draft !== ed.original
   || (typeof ed.sent === 'string' && ed.draft !== ed.sent));
+
+/** The two documents of `docs` that Side by side shows for meeting `id` (`main` its main one): the
+ *  one chosen (`docView`), else the main one, and beside it the second one (`compareWith`), else
+ *  the first other one. Empty with fewer than two documents. */
+export function comparedDocs(docs, main, view, id) {
+  const left = docs.find(d => d.id === view.docView?.[id]) || docs.find(d => d.id === main) || docs[0];
+  const right = docs.find(d => d.id === view.compareWith?.[id] && d.id !== left.id) || docs.find(d => d.id !== left.id);
+  return right ? [left, right] : [];
+}
 
 const dataOf = x => (x && typeof x === 'object' && 'data' in x ? x.data : x) || null;
 const timeOf = v => {

@@ -3320,3 +3320,520 @@ test('changing to Default while a deleted document is edited keeps the document 
   h.toView('default');
   assert.deepEqual([h.state.meetings.pane, h.state.meetings.docView['mtg-philips'], draftOf(h)], ['notes', 'extra', ['mtg-philips', 'meeting-notes', '# A, mine']]);
 });
+
+// ---------------------------------------------------------------- Compact: Versions, Side by side and the other document tools
+
+const MENU = '.ws-mtg-strip > .ws-menu > summary';
+const DONE = '.ws-mtg-strip [data-action="meeting-compare"]';
+const SHORT_KEY = 'mtg-philips:short-summary';
+/** Compact's summary of the Philips sync on its Short summary, which has versions 1, 2 and 3 (3 the
+ *  current one); reads are answered at once, each with its own name (`at(doc, version)`). */
+function toolbox({ mode = 'compact', view = {}, answers = {}, ...rest } = {}) {
+  const s = snapshot();
+  for (const id of ['mtg-philips', 'mtg-roadmap']) {
+    const { data } = s.records.find(r => r.kind === 'meeting' && r.id === id);
+    data.docs = structuredClone(s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips').data.docs).slice(0, 2)
+      .map(d => (d.id === 'short-summary' ? { ...d, version: 3, rev: 5, versions: [{ version: 1, at: 1 }, { version: 2, at: 2 }] } : d));
+    data.docs.push({ ...data.docs[0], id: 'extra', name: 'Extra', template: 'extra-tpl', file: 'notes.extra.md' });
+    data.main = 'meeting-notes';
+  }
+  const h = twoViews({
+    mode, s,
+    answers: { meeting_read: d => (d.part === 'doc' ? { text: `${d.docId}@${d.version || 'now'}` } : d.part === 'files' ? { files: [] } : { segments: FOLDERS['mtg-philips'].segments }), meeting_text: { text: '' }, ...answers },
+    view: { selected: 'mtg-philips', pane: mode === 'compact' ? 'summary' : 'notes', summaryTab: { 'mtg-philips': 'doc:short-summary' }, ...view }, ...rest,
+  });
+  h.ctl.ensureSelection();
+  h.act = (action, dataset = {}, extra = {}) => h.ctl.handle(action, control({ id: 'mtg-philips', ...dataset }, extra));
+  h.versions = (doc = 'short-summary') => h.act('meeting-versions', { doc });
+  h.version = (n, doc = 'short-summary') => h.act('doc-version', { doc }, { value: String(n) });
+  h.side = (doc = 'short-summary') => h.act('meeting-compare', { doc, v: '1' });
+  h.pick = (side, value) => h.act('doc-compare-pick', { side }, { value });
+  h.esc = (hit = null) => h.ctl.key({ key: 'Escape', preventDefault: () => {}, target: { closest: sel => (hit && sel.split(', ').includes(hit) ? {} : null) } });
+  /** The documents read so far, then none. */
+  h.read = () => h.calls.query.splice(0).filter(([op, d]) => op === 'meeting_read' && d.part === 'doc').map(([, d]) => `${d.meetingId}:${d.docId}@${d.version || 'now'}`).sort();
+  return h;
+}
+
+test('Copy and Save a copy use the version shown', async () => {
+  const h = toolbox();
+  const took = async () => {
+    Object.assign(h.calls, { copied: [], saved: [] });
+    await h.act('meeting-copy-tab', { key: 'doc:short-summary' });
+    await h.act('doc-save', { doc: 'short-summary' });
+    return [...h.calls.copied, ...h.calls.saved.flat()];
+  };
+  const folder = h.record('mtg-philips').data.folder.split('/').pop();
+  const { file } = h.record('mtg-philips').data.docs.find(d => d.id === 'short-summary');
+  const current = ['short-summary@now', `${folder}-${file}`, 'short-summary@now'];
+  const at = n => [`short-summary@${n}`, `${folder}-v${n}-${file}`, `short-summary@${n}`];
+  assert.deepEqual(await took(), current);
+  await h.versions();
+  assert.equal(h.state.meetings.versionsFor, SHORT_KEY);
+  assert.equal(h.calls.focus.at(-1), MENU, 'not the select, which would hold back redraws while it has focus');
+  assert.deepEqual(await took(), current, 'Versions open on the current one');
+  await h.version(1);
+  assert.deepEqual(await took(), at(1));
+  await h.version(2);
+  assert.deepEqual(await took(), at(2));
+  // Another document's Copy and Save a copy aren't about this version, nor is another version its.
+  await h.act('doc-copy', { doc: 'meeting-notes' });
+  assert.equal(h.calls.copied.at(-1), 'meeting-notes@now');
+  // "Back to the current one" leaves the row open; Close closes it, on the current one.
+  await h.act('doc-version-current', { doc: 'short-summary' });
+  assert.deepEqual([h.state.meetings.versionsFor, await took()], [SHORT_KEY, current]);
+  await h.version(1);
+  h.calls.focus.length = 0;
+  const draws = h.calls.render;
+  await h.act('meeting-versions-close');
+  assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version, h.calls.focus, h.calls.render], [null, {}, [MENU], draws + 1]);
+  assert.deepEqual(await took(), current);
+  // A version that wasn't kept isn't shown, so it isn't taken either.
+  h.state.meetings.version = { [SHORT_KEY]: 7 };
+  assert.deepEqual(await took(), current);
+  assert.deepEqual(h.calls.mutate, [], 'view state only');
+});
+
+test('a late Copy or Save a copy takes the version that was shown at the click', async () => {
+  const reads = [];
+  const h = toolbox({ answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+  h.state.meetings.version = { [SHORT_KEY]: 1 };
+  const taken = [h.act('meeting-copy-tab', { key: 'doc:short-summary' }), h.act('doc-save', { doc: 'short-summary' })];
+  await tick();
+  await Promise.race([h.version(2), tick()]);
+  for (const r of reads) r.done({ text: `${r.data.docId}@${r.data.version || 'now'}` });
+  await Promise.all(taken);
+  assert.deepEqual([h.calls.copied, h.calls.saved.map(x => x[1])], [['short-summary@1'], ['short-summary@1']]);
+  assert.match(h.calls.saved[0][0], /-v1-/);
+});
+
+test('in Side by side each column’s Copy and Save a copy take the current version it shows, in Compact', async () => {
+  for (const mode of ['compact', 'default']) {
+    const h = toolbox({ mode, view: { docView: { 'mtg-philips': 'short-summary' }, version: { [SHORT_KEY]: 1 } } });
+    await h.act('meeting-compare', { doc: 'short-summary', v: '1' });
+    const version = mode === 'compact' ? 'now' : '1';
+    await h.act('doc-copy', { doc: 'short-summary' });
+    await h.act('doc-save', { doc: 'short-summary' });
+    await h.act('doc-copy', { doc: 'extra' });
+    assert.deepEqual([h.calls.copied, h.calls.saved[0][1]], [[`short-summary@${version}`, 'extra@now'], `short-summary@${version}`], `${mode} (Default takes the version chosen, as it always did)`);
+    assert.equal(/-v1-/.test(h.calls.saved[0][0]), mode === 'default');
+  }
+});
+
+test('the other tools act on the document they are shown for, also under More ▾', async () => {
+  const h = toolbox({ view: { summaryTab: { 'mtg-philips': 'doc:extra' }, docView: { 'mtg-philips': 'meeting-notes' } } });
+  const last = () => h.calls.mutate.at(-1);
+  await h.act('doc-main', { doc: 'extra' });
+  assert.deepEqual(last(), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'extra', action: 'main' }]);
+  await h.act('meeting-make-tab', { template: 'extra-tpl' });
+  assert.deepEqual([last()[0], last()[1].templateId], ['meeting_notes', 'extra-tpl']);
+  await h.version(1);
+  await h.act('doc-use-version', { doc: 'short-summary', version: '1' });
+  assert.deepEqual(last(), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'short-summary', action: 'version', version: 1, baseVersion: 3, baseRev: 5 }]);
+  assert.deepEqual(h.state.meetings.version, {}, 'then it is the current one');
+  // Deleting the document whose Versions are open closes them.
+  await h.act('meeting-versions', { doc: 'short-summary' });
+  await h.version(2);
+  await h.act('doc-delete', { doc: 'extra' });
+  await h.calls.modals.at(-1).onConfirm();
+  assert.deepEqual([last()[1].docId, h.state.meetings.versionsFor], ['extra', SHORT_KEY], 'another document’s Versions stay');
+  await h.act('doc-delete', { doc: 'short-summary' });
+  await h.calls.modals.at(-1).onConfirm();
+  assert.deepEqual([last()[1].docId, h.state.meetings.versionsFor, h.state.meetings.version], ['short-summary', null, {}]);
+});
+
+test('a late "Use this version" doesn’t take the person back from another version, in Compact', async () => {
+  for (const mode of ['compact', 'default']) {
+    const saved = later();
+    const h = toolbox({ mode, answers: { meeting_doc: () => saved.promise } });
+    await h.version(1);
+    const using = h.act('doc-use-version', { doc: 'short-summary', version: '1' });
+    await tick();
+    await h.version(2);
+    saved.done({ saved: true });
+    await using;
+    assert.deepEqual(h.state.meetings.version, mode === 'compact' ? { [SHORT_KEY]: 2 } : {}, `${mode} (Default goes to the current one, as it always did)`);
+  }
+});
+
+test('opening another meeting or document, or starting an edit, closes Versions', async () => {
+  const ways = {
+    'another meeting in the list': h => h.act('meeting-select', { id: 'mtg-roadmap' }),
+    'another meeting from elsewhere': h => h.ctl.open('mtg-roadmap'),
+    'a time in another meeting': h => h.act('meeting-goto-line', { id: 'mtg-roadmap', line: '1' }),
+    'the meeting hidden': h => h.act('meeting-hide'),
+    'a filter without the meeting': h => h.act('meeting-filter', { filter: 'upcoming' }),
+    'the meeting gone': h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); h.ctl.ensureSelection(); },
+    'another document': h => h.act('meeting-summary-tab', { key: 'doc:extra' }),
+    'another document, with the keys': h => h.ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('ws-mtg-tabs') ? {} : null) } }),
+    'another document, in Notes': h => h.act('doc-view', { doc: 'extra' }),
+    'another document’s Versions': async h => { await h.versions('meeting-notes'); assert.equal(h.state.meetings.versionsFor, 'mtg-philips:meeting-notes'); h.state.meetings.versionsFor = null; },
+    'an edit': h => h.act('meeting-edit-tab', { doc: 'short-summary' }),
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    const h = toolbox();
+    await h.versions();
+    await h.version(1);
+    assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version], [SHORT_KEY, { [SHORT_KEY]: 1 }], name);
+    await way(h);
+    assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version], [null, {}], name);
+  }
+  // Not what stays on the document: its own tab, its transcript, its own Notes, Side by side.
+  const stays = {
+    'its own tab': h => h.act('meeting-summary-tab', { key: 'doc:short-summary' }),
+    'a time': h => h.act('meeting-goto-line', { line: '1' }),
+    'the same meeting': async h => { await h.act('meeting-select'); await h.ctl.open('mtg-philips'); },
+    'its Notes': async h => { await h.act('meeting-pane', { pane: 'notes' }); await h.act('doc-view', { doc: 'short-summary' }); await h.act('meeting-back'); },
+    'Side by side': async h => { await h.side(); await h.pick('left', 'extra'); await h.act('meeting-compare', { v: '0' }); },
+    'another page': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.ensureSelection(); },
+  };
+  for (const [name, way] of Object.entries(stays)) {
+    const h = toolbox();
+    await h.versions();
+    await h.version(1);
+    await way(h);
+    assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version, h.state.meetings.summaryTab['mtg-philips']], [SHORT_KEY, { [SHORT_KEY]: 1 }, 'doc:short-summary'], name);
+  }
+});
+
+test('changing view keeps the version read, closes Versions’ row, and keeps Default’s own choices', async () => {
+  const h = toolbox({ view: { docView: { 'mtg-philips': 'short-summary' } } });
+  await h.versions();
+  await h.version(1);
+  h.toView('default');
+  assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version], [null, { [SHORT_KEY]: 1 }]);
+  // In Default a version stays chosen through another document and meeting.
+  await h.act('doc-view', { doc: 'extra' });
+  await h.act('meeting-select', { id: 'mtg-roadmap' });
+  await h.act('meeting-select');
+  assert.deepEqual(h.state.meetings.version, { [SHORT_KEY]: 1 });
+  h.toView('compact');
+  assert.deepEqual(h.state.meetings.version, { [SHORT_KEY]: 1 });
+});
+
+test('after an edit ends its document shows the current version, the one that was edited', async () => {
+  for (const end of ['cancel', 'save']) {
+    // An edit from Default whose document's earlier version was chosen while its text was read.
+    const h = inPlace('default');
+    Object.assign(h.record('mtg-philips').data.docs[0], { version: 2, versions: [{ version: 1, at: 1 }] });
+    const opening = h.click('mtg-philips', 'meeting-notes');
+    await tick();
+    await h.ctl.handle('doc-version', control({ id: 'mtg-philips', doc: 'meeting-notes' }, { value: '1' }));
+    h.reads.at(-1).done({ text: '# A' });
+    await opening;
+    h.toView('compact');
+    assert.deepEqual([draftOf(h), h.state.meetings.version], [['mtg-philips', 'meeting-notes', '# A'], { 'mtg-philips:meeting-notes': 1 }]);
+    const ending = h[end]();
+    await tick();
+    if (end === 'save') h.stored1(0);
+    await ending;
+    assert.deepEqual([h.state.meetings.editing, h.state.meetings.version], [null, {}], end);
+  }
+  // An edit that ends late leaves the Versions open in another meeting as they are.
+  const h = inPlace();
+  for (const id of ['mtg-philips', 'mtg-roadmap']) Object.assign(h.record(id).data.docs[1], { version: 2, versions: [{ version: 1, at: 1 }] });
+  await h.start('mtg-philips', 'short-summary', '# B');
+  const saving = h.save();
+  await tick();
+  await h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' }));
+  await h.ctl.handle('meeting-versions', control({ id: 'mtg-roadmap', doc: 'short-summary' }));
+  await Promise.race([h.ctl.handle('doc-version', control({ id: 'mtg-roadmap', doc: 'short-summary' }, { value: '1' })), tick()]);
+  h.stored1(0);
+  await saving;
+  assert.deepEqual([h.state.meetings.versionsFor, h.state.meetings.version], ['mtg-roadmap:short-summary', { 'mtg-roadmap:short-summary': 1 }]);
+});
+
+test('Side by side starts with the document shown, in the summary, and goes back to it', async () => {
+  const h = toolbox({ view: { docView: { 'mtg-philips': 'meeting-notes' } } });
+  const tab = () => h.state.meetings.summaryTab['mtg-philips'];
+  await h.side();
+  assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, h.state.meetings.docView['mtg-philips'], h.list().collapsed, h.calls.focus.at(-1)], [true, 'summary', 'short-summary', true, DONE]);
+  await h.pick('left', 'extra');
+  await h.pick('right', 'meeting-notes');
+  assert.deepEqual([h.state.meetings.docView['mtg-philips'], h.state.meetings.compareWith['mtg-philips']], ['extra', 'meeting-notes']);
+  await h.act('meeting-compare', { v: '0' });
+  assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, tab(), h.list().collapsed], [false, 'summary', 'doc:short-summary', false]);
+  assert.deepEqual(h.calls.mutate, [], 'view state only');
+  // Default, and the Notes screen, keep the document and the focus.
+  for (const [mode, pane] of [['default', 'notes'], ['compact', 'notes']]) {
+    const d = toolbox({ mode, view: { pane, docView: { 'mtg-philips': 'meeting-notes' } } });
+    await d.act('meeting-compare', { doc: 'short-summary', v: '1' });
+    await d.act('meeting-compare', { v: '0' });
+    assert.deepEqual([d.state.meetings.docView['mtg-philips'], d.calls.focus], ['meeting-notes', []], mode);
+  }
+  // A view change during a draw that starts or ends it moves no focus.
+  for (const on of ['1', '0']) {
+    const c = toolbox();
+    if (on === '0') await c.side();
+    c.calls.focus.length = 0;
+    c.duringDraw = () => c.toView('default');
+    await c.act('meeting-compare', { doc: 'short-summary', v: on });
+    assert.deepEqual([c.mode(), c.state.meetings.compare, c.calls.focus], ['default', false, []]);
+  }
+});
+
+/** Every way Compact's Side by side ends: where it leaves the person, and what has focus. */
+const ENDS = {
+  Done: { run: h => h.act('meeting-compare', { v: '0' }), pane: 'summary', focus: MENU },
+  Esc: { run: async h => assert.equal(await h.esc(), true), pane: 'summary', focus: MENU },
+  'a time': { run: h => h.ctl.handle('meeting-goto-line', control({ t: '00:00:05' })), pane: 'transcript' },
+  'a task quote': { run: h => h.act('meeting-goto-line', { line: '3' }), pane: 'transcript' },
+  'a time in another meeting': { run: h => h.act('meeting-goto-line', { id: 'mtg-roadmap', line: '3' }), pane: 'transcript', meeting: 'mtg-roadmap' },
+  'a link to Transcript': { run: h => h.ctl.open('mtg-philips', 'transcript'), pane: 'transcript' },
+  'a link to Files': { run: h => h.ctl.open('mtg-philips', 'files'), pane: 'files' },
+  'a link to Action items': { run: async h => { await h.ctl.open('mtg-philips', 'tasks'); h.ctl.ensureSelection(); }, pane: 'summary' },
+  'the people popover’s task link': { run: h => h.ctl.handle('meeting-items-focus', control()), pane: 'summary', focus: '.ws-mtg-items [data-action="meeting-item-add-open"]' },
+  'a link to a document': { run: h => h.ctl.open('mtg-philips', 'notes'), pane: 'notes' },
+  'a document chosen': { run: h => h.act('doc-view', { doc: 'extra' }), pane: 'summary' },
+  'a summary tab': { run: h => h.act('meeting-summary-tab', { key: 'doc:extra' }), pane: 'summary' },
+  'a pane': { run: h => h.act('meeting-pane', { pane: 'files' }), pane: 'files' },
+  'a link without a part': { run: h => h.ctl.open('mtg-philips'), pane: 'summary' },
+  'another meeting': { run: h => h.act('meeting-select', { id: 'mtg-roadmap' }), pane: 'summary', meeting: 'mtg-roadmap' },
+};
+
+test('Side by side ends with Done, Esc, a time or a link to a panel tab or document', async () => {
+  for (const [name, { run, pane, focus, meeting = 'mtg-philips' }] of Object.entries(ENDS)) {
+    for (const was of [false, true]) {
+      const h = toolbox();
+      if (was) h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+      const before = h.docks.get('meetings');
+      await h.side();
+      assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [true, true], name);
+      h.calls.focus.length = 0;
+      const steps = h.calls.render + h.calls.routes.length;
+      await run(h);
+      assert.ok(h.calls.render + h.calls.routes.length > steps, `${name}: the page is drawn`);
+      assert.deepEqual([h.state.meetings.compare, h.state.meetings.pane, h.state.meetings.selected], [false, pane, meeting], `${name}, list ${was ? 'folded' : 'open'}`);
+      assert.deepEqual(h.docks.get('meetings'), before, `${name}: the list ${was ? 'stays folded' : 'is open again'}`);
+      if (focus) assert.deepEqual(h.calls.focus, [focus], name);
+    }
+  }
+  // Its document gone, or the meeting: the list is back too.
+  for (const gone of [h => { h.record('mtg-philips').data.docs.length = 1; }, h => { h.s.records = h.s.records.filter(r => r.id !== 'mtg-philips'); }]) {
+    const h = toolbox();
+    await h.side();
+    gone(h);
+    h.ctl.ensureSelection();
+    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false]);
+  }
+  // Back to summary and Esc from the Notes screen's own Side by side: never in the summary after.
+  for (const back of [h => h.act('meeting-back'), h => h.esc()]) {
+    const h = toolbox({ view: { pane: 'notes' } });
+    await h.act('meeting-compare', { v: '1' });
+    await back(h);
+    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false]);
+  }
+});
+
+test('Esc in a field, menu or dialog doesn’t end Side by side, nor does a key held with it', async () => {
+  const h = toolbox();
+  await h.side();
+  h.calls.focus.length = 0;
+  for (const hit of ['input', 'textarea', 'select', 'dialog', 'details[open]', '[contenteditable]']) assert.equal(await h.esc(hit), false, hit);
+  assert.equal(await h.ctl.key({ key: 'Escape', shiftKey: true, target: { closest: () => null } }), false);
+  // The row's own menu closes first.
+  await h.ctl.contextMenu('mtg-philips', 1, 1);
+  assert.equal(await h.esc(), true);
+  assert.deepEqual([h.state.meetings.rowMenu, h.state.meetings.compare, h.list().collapsed, h.calls.focus], [null, true, true, []]);
+  // Esc isn't Compact's in Default.
+  const d = toolbox({ mode: 'default' });
+  await d.side();
+  assert.deepEqual([await d.esc(), d.state.meetings.compare], [false, true]);
+});
+
+test('Default keeps Side by side through times, links and other meetings, as it always did', async () => {
+  for (const name of ['a time', 'a task quote', 'a link to Transcript', 'a link to a document', 'a pane', 'another meeting', 'a link without a part']) {
+    const h = toolbox({ mode: 'default' });
+    await h.act('meeting-compare', { v: '1' });
+    await ENDS[name].run(h);
+    h.ctl.ensureSelection();
+    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [true, true], name);
+  }
+  const one = toolbox({ mode: 'default' });
+  await one.act('meeting-compare', { v: '1' });
+  one.record('mtg-philips').data.docs.length = 1;
+  one.ctl.ensureSelection();
+  assert.equal(one.state.meetings.compare, true);
+});
+
+test('load reads what is shown', async () => {
+  const h = toolbox({ view: { docView: { 'mtg-philips': 'meeting-notes' }, compareWith: { 'mtg-philips': 'extra' } } });
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:short-summary@now'], 'the document shown');
+  // Versions open: nothing more until one is chosen.
+  await h.versions();
+  await h.ctl.load();
+  assert.deepEqual(h.read(), []);
+  const fresh = () => { h.record('mtg-philips').revision = `r-${Math.random()}`; };
+  fresh();
+  await h.version(1);
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:short-summary@1'], 'the earlier version, not the current one');
+  fresh();
+  h.state.meetings.version = { [SHORT_KEY]: 7 };
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:short-summary@now'], 'one that wasn’t kept is the current one');
+  // Side by side: its two documents, the current versions.
+  await h.version(1);
+  fresh();
+  h.read();
+  await h.side();
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:extra@now', 'mtg-philips:short-summary@now']);
+  fresh();
+  await h.pick('left', 'meeting-notes');
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:extra@now', 'mtg-philips:meeting-notes@now']);
+  // Done: what shows then.
+  fresh();
+  await h.act('meeting-compare', { v: '0' });
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:short-summary@1']);
+  // One document only: that one.
+  fresh();
+  h.record('mtg-philips').data.docs = h.record('mtg-philips').data.docs.filter(d => d.id === 'short-summary');
+  Object.assign(h.state.meetings, { compare: true, version: {} });
+  await h.ctl.load();
+  assert.deepEqual(h.read(), ['mtg-philips:short-summary@now']);
+  // A transcript on screen: no document at all, whatever was chosen.
+  const t = toolbox({ view: { pane: 'transcript', compare: true, version: { [SHORT_KEY]: 1 } } });
+  await t.ctl.load();
+  assert.deepEqual(t.read(), []);
+});
+
+test('what a select of Compact’s chooses is drawn once it is read, though the select keeps the focus', async () => {
+  const choices = {
+    version: [null, h => h.version(1), 'short-summary@1'],
+    left: [h => h.side(), h => h.pick('left', 'extra'), 'extra'],
+    right: [h => h.side(), h => h.pick('right', 'extra'), 'extra'],
+  };
+  for (const mode of ['compact', 'default']) {
+    for (const [name, [before, choose, key]] of Object.entries(choices)) {
+      for (const moves of [false, true]) {
+        const reads = [];
+        const h = toolbox({ mode, canRender: () => false, answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+        await before?.(h);
+        const draws = h.calls.render;
+        const choosing = choose(h);
+        await tick();
+        assert.equal(h.calls.render, draws + 1, `${mode}, ${name}: the choice shows at once`);
+        if (mode === 'default') assert.deepEqual(reads, [], `${name}: Default leaves the read to the page, as it always did`);
+        if (moves) await h.act('meeting-goto-line', { line: '3' });
+        const shown = h.calls.render;
+        for (const r of reads) r.done(r.data.part === 'doc' ? { text: '# Read' } : { segments: [] });
+        await choosing;
+        if (mode === 'compact') assert.equal(h.ctl.data('mtg-philips').docs?.[key]?.text, '# Read', name);
+        assert.equal(h.calls.render, shown + (mode === 'compact' && !moves ? 1 : 0), `${mode}, ${name}${moves ? ', moved on' : ''}`);
+      }
+    }
+  }
+  // Read already: drawn once. With nothing typed in, the page's own draw is enough.
+  const h = toolbox({ canRender: () => false });
+  await h.version(1);
+  const draws = h.calls.render;
+  await h.version('');
+  await h.version(1);
+  assert.equal(h.calls.render, draws + 3, 'the current one is read, version 1 is there');
+  const free = toolbox();
+  await free.version(1);
+  assert.equal(free.calls.render, 2);
+});
+
+/** Every new way of choosing what is shown: what is set up first, and the choice itself. */
+const CHOICES = {
+  'opening Versions': [null, h => h.versions()],
+  'closing Versions': [h => h.versions(), h => h.act('meeting-versions-close')],
+  'choosing a version': [h => h.versions(), h => h.version(1)],
+  'the current version in the select': [h => h.versions(), h => h.version('')],
+  'Back to the current one': [h => h.version(1), h => h.act('doc-version-current', { doc: 'short-summary' })],
+  'Use this version': [h => h.version(1), h => h.act('doc-use-version', { doc: 'short-summary', version: '1' })],
+  'starting Side by side': [null, h => h.side()],
+  Done: [h => h.side(), h => h.act('meeting-compare', { v: '0' })],
+  'Esc in Side by side': [h => h.side(), h => h.esc()],
+  'showing the list in Side by side': [h => h.side(), h => h.act('meeting-list-toggle')],
+  'a document on the left': [h => h.side(), h => h.pick('left', 'extra')],
+  'a document on the right': [h => h.side(), h => h.pick('right', 'extra')],
+  'a link to the summary in Side by side': [h => h.side(), h => h.ctl.open('mtg-philips', 'summary')],
+  'the people popover’s task link in Side by side': [h => h.side(), h => h.ctl.handle('meeting-items-focus', control())],
+  'a document in Notes': [h => { h.state.meetings.pane = 'notes'; h.ctl.ensureSelection(); }, h => h.act('doc-view', { doc: 'extra' })],
+};
+for (const [name, [before, choose]] of Object.entries(CHOICES)) {
+  test(`${name} drops a late Edit answer and a late time`, async () => {
+    for (const late of ['edit', 'time']) {
+      const reads = [];
+      const h = toolbox({ answers: { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; } } });
+      // Not waited for further: what a choice reads is never answered here.
+      await Promise.race([before?.(h), tick()]);
+      const from = reads.length;
+      const asked = late === 'edit' ? h.act('meeting-edit-tab', { doc: 'meeting-notes' }) : h.act('meeting-goto-line', { t: '00:00:05' });
+      await tick();
+      const read = reads.slice(from).find(r => (late === 'edit' ? r.data.docId === 'meeting-notes' : r.data.part === 'transcript')) || reads.find(r => late === 'time' && r.data.part === 'transcript');
+      assert.ok(read, `${late}: its read is under way`);
+      await Promise.race([choose(h), tick()]);
+      const { editing: ed, pane, summaryTab, compare, versionsFor, version } = h.state.meetings;
+      const shown = JSON.stringify([ed, pane, summaryTab, compare, versionsFor, version]);
+      const draws = h.calls.render;
+      h.calls.focus.length = 0;
+      read.done(late === 'edit' ? { text: '# A' } : { segments: FOLDERS['mtg-philips'].segments });
+      await asked;
+      const now = h.state.meetings;
+      assert.equal(JSON.stringify([now.editing, now.pane, now.summaryTab, now.compare, now.versionsFor, now.version]), shown, late);
+      assert.deepEqual([h.calls.render, h.calls.focus], [draws, []], `${late}: nothing is drawn and no focus is taken`);
+    }
+  });
+}
+
+test('Default: a version, Side by side or its documents aren’t moves, as before: a late Edit still opens', async () => {
+  const choices = {
+    'choosing a version': h => h.version(1),
+    'starting Side by side': h => h.side(),
+    'a document on the left': h => h.pick('left', 'extra'),
+    'Back to the current one': h => h.act('doc-version-current', { doc: 'short-summary' }),
+    'a document chosen': h => h.act('doc-view', { doc: 'extra' }),
+    'showing the list in Side by side': async h => { await h.side(); await h.act('meeting-list-toggle'); },
+    'Use this version': h => h.act('doc-use-version', { doc: 'short-summary', version: '1' }),
+  };
+  for (const [name, choose] of Object.entries(choices)) {
+    const reads = [];
+    const h = toolbox({ mode: 'default', answers: { meeting_read: () => { const r = later(); reads.push(r); return r.promise; } } });
+    const opening = h.act('doc-edit', { doc: 'meeting-notes' });
+    await tick();
+    await choose(h);
+    reads[0].done({ text: '# A' });
+    await opening;
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A'], name);
+  }
+});
+
+test('an unsaved edit survives every document tool, in its own meeting and in another', async () => {
+  for (const id of ['mtg-philips', 'mtg-roadmap']) {
+    const h = toolbox();
+    await h.act('meeting-edit-tab', { doc: 'meeting-notes' });
+    h.ctl.input({ id: 'meeting-doc-editor', value: '# Mine' });
+    const ed = h.state.meetings.editing;
+    const before = JSON.stringify(ed);
+    const act = (action, dataset, extra) => h.ctl.handle(action, control({ id, ...dataset }, extra));
+    if (id !== 'mtg-philips') await act('meeting-select', {});
+    const doc = 'short-summary';
+    for (const [action, dataset, extra] of [
+      ['meeting-summary-tab', { key: `doc:${doc}` }],
+      ['meeting-versions', { doc }], ['doc-version', { doc }, { value: '1' }], ['doc-copy', { doc }], ['doc-save', { doc }], ['meeting-copy-tab', { key: `doc:${doc}` }],
+      ['doc-version-current', { doc }], ['doc-version', { doc }, { value: '1' }], ['doc-use-version', { doc, version: '1' }], ['meeting-versions-close', {}],
+      ['meeting-compare', { doc, v: '1' }], ['doc-compare-pick', { side: 'left' }, { value: 'extra' }], ['doc-compare-pick', { side: 'right' }, { value: 'meeting-notes' }], ['meeting-compare', { v: '0' }],
+      ['meeting-compare', { doc, v: '1' }], ['meeting-list-toggle', {}],
+      ['doc-main', { doc }], ['doc-again', { template: doc }], ['meeting-make-tab', { template: doc }], ['doc-view', { doc }],
+    ]) {
+      await act(action, dataset, extra);
+      assert.equal(h.state.meetings.editing, ed, `${id}, ${action}`);
+      assert.equal(JSON.stringify(ed), before, `${id}, ${action}`);
+    }
+    await act('meeting-compare', { doc, v: '1' });
+    await h.esc();
+    for (const gone of [doc, 'meeting-notes']) {
+      await act('doc-delete', { doc: gone });
+      await h.calls.modals.at(-1).onConfirm();
+      h.record(id).data.docs = h.record(id).data.docs.filter(d => d.id !== gone);
+      h.ctl.ensureSelection();
+      assert.deepEqual([h.state.meetings.editing === ed, JSON.stringify(ed)], [true, before], `${id}: ${gone} deleted`);
+    }
+  }
+});

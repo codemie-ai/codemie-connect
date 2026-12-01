@@ -2544,7 +2544,7 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-back{flex-shrink:0;padding:4px 8px;margin-left:-8px;border:0;border-radius:var(--ws-r-control);background:none;color:var(--ws-accent);font-size:var(--ws-fs-body-sm);font-weight:500;line-height:var(--ws-lh-body);white-space:nowrap}
 .ws-mtg-back:hover{background:var(--ws-raised)}
 .ws-mtg-pane-name{min-width:0;font-size:var(--ws-fs-secondary);color:var(--ws-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ws-mtg-editing{min-width:0;font-size:var(--ws-fs-body-sm);font-weight:600;line-height:var(--ws-lh-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-mtg-editing,.ws-mtg-comparing{min-width:0;font-size:var(--ws-fs-body-sm);font-weight:600;line-height:var(--ws-lh-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-mtg-strip>.ws-btn{flex-shrink:0}
 /* The meeting's ⋯ is long: it scrolls rather than run past the section, which clips it
    (app.js sets its max-height from the room below the strip). */
@@ -2717,6 +2717,8 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-version-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 22px 0;padding:6px 8px 6px 12px;border-radius:8px;background:var(--ws-amber-bg);color:var(--ws-text-2);font-size:var(--ws-fs-secondary)}
 .ws-mtg-version-bar>.ws-icon{color:var(--ws-amber);width:14px;height:14px}
 .ws-mtg-version-bar>span{flex:1;min-width:200px}
+.ws-mtg-versions{display:flex;align-items:center;gap:8px;margin:0 0 14px}
+.ws-mtg-summary>.ws-mtg-version-bar{max-width:720px;margin:0 0 14px;box-sizing:border-box}
 .ws-mtg-doc-error{padding:12px}
 .ws-mtg-editor{display:block;min-height:480px;margin:12px;width:calc(100% - 24px);box-sizing:border-box;font-family:var(--font-mono);font-size:var(--ws-fs-body-sm);line-height:20px}
 .ws-mtg-conflict{margin:12px 12px 0;align-items:flex-start;flex-wrap:wrap}

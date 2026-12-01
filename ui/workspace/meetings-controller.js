@@ -15,11 +15,11 @@ import { addedLine } from './task-target.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  MEETING_SECTIONS, PANES, editDirty, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
+  MEETING_SECTIONS, PANES, comparedDocs, editDirty, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
-import { meetingContext, plural, ticksOf, undoableOf } from './view-meeting-tabs.js';
+import { earlierVersion, meetingContext, plural, ticksOf, undoableOf } from './view-meeting-tabs.js';
 import { shownTab, summaryTabs } from './meeting-view-model.js';
 import { viewOf } from './view-mode.js';
 
@@ -27,6 +27,9 @@ const IMPORT_MAX = 5 * 1024 * 1024;
 const GLOSSARY_FOR_MS = 60_000;
 /** How long Copy reads "Copied". */
 const COPIED_MS = 1500;
+/** The strip's ⋯, and Done in Side by side. */
+const MENU = '.ws-mtg-strip > .ws-menu > summary';
+const DONE = '.ws-mtg-strip [data-action="meeting-compare"]';
 /** A friendly error that keeps the code the next step depends on. */
 const problemOf = (code, message) => Object.assign(new Error(message), { code });
 /** Problems of one meeting, which a batch goes on past, and how a summary says them. Any other
@@ -94,6 +97,9 @@ export function createMeetingsController({
   }
   const moved = () => { note(); return ++moves; };
   const click = moved;
+  /** What Compact shows was chosen (a version, Side by side or its documents): a move there, which
+   *  `place` can't tell. In Default these aren't moves. */
+  const chose = () => { if (!sections()) moved(); };
   /** `fn` as a way into the controller: what it changes is noted when it starts and when it ends. */
   const way = fn => async (...args) => {
     note();
@@ -228,7 +234,12 @@ export function createMeetingsController({
       v().focusColumn = !!v().tasksLink;
     }
     v().tasksLink = false;
-    if (!v().selected || !all.some(m => m.id === v().selected)) v().selected = order()[0] || null;
+    if (!v().selected || !all.some(m => m.id === v().selected)) {
+      leaveShown();
+      v().selected = order()[0] || null;
+    }
+    // Side by side needs two documents: without them the list comes back.
+    if (!sections() && v().compare && (record(v().selected)?.data?.docs || []).length < 2) endCompare();
     note();
     return v().selected;
   }
@@ -272,8 +283,8 @@ export function createMeetingsController({
    * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does). An open
    * document edit of the meeting shown opens with its document: in Default's Notes, or in place
    * in Compact's summary. The selected meeting, its filters and the edit stay, and so does the
-   * document shown unless one is being edited; nothing is saved or drawn here. Side by side has
-   * ended by now (`leaveView`).
+   * document shown unless one is being edited, with the version read (Versions' row closes);
+   * nothing is saved or drawn here. Side by side has ended by now (`leaveView`).
    */
   function changeView(next) {
     moved();
@@ -281,7 +292,7 @@ export function createMeetingsController({
     const ed = view.editing?.meetingId === view.selected ? view.editing : null;
     if (ed) showDoc(ed.meetingId, ed.docId);
     const pane = ed ? (next === 'compact' ? 'summary' : 'notes') : paneForView(view.pane, next);
-    Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
+    Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks', versionsFor: null });
     if (next === 'default' && pane) showTab(pane);
     note();
   }
@@ -293,10 +304,48 @@ export function createMeetingsController({
    * stored without a draw. Each view has its own list, so nothing of it is carried over.
    */
   function leaveView() {
+    endCompare();
+  }
+
+  /** Ends Side by side, with the list as it was before, stored without a draw. */
+  function endCompare() {
     const view = v();
     if (!view.compare) return;
     view.compare = false;
     if (view.listBefore === false && listSection()?.collapsed) dock.fold('mtg-list', false);
+  }
+
+  /** In Compact a link, a time or another tab, pane or meeting ends Side by side first, as a move
+   *  (the caller draws). Default keeps it on. */
+  function leaveCompare() {
+    if (sections() || !v().compare) return;
+    moved();
+    endCompare();
+  }
+
+  // ---------------------------------------------------------------- Versions
+
+  /** Versions' row closes, and its document shows its current version. Only Compact opens it. */
+  function closeVersions() {
+    const view = v();
+    if (view.versionsFor) delete view.version[view.versionsFor];
+    view.versionsFor = null;
+  }
+
+  /** Another meeting is about to show: Versions closes, and Compact's Side by side ends. */
+  function leaveShown() {
+    closeVersions();
+    leaveCompare();
+  }
+
+  /** The version of a document that Copy and Save a copy take: the earlier one shown, or null for
+   *  the current one, as in each column of Compact's Side by side. Default takes the version
+   *  chosen, as it always did. */
+  function versionShown(id, docId) {
+    const chosen = Number(v().version[`${id}:${docId}`]) || null;
+    if (sections()) return chosen;
+    const doc = docOf(id, docId);
+    return !v().compare && doc && earlierVersion({ v: v() }, { id }, doc) ? chosen : null;
   }
 
   // ---------------------------------------------------------------- the summary tabs
@@ -327,12 +376,15 @@ export function createMeetingsController({
     if (key) view.summaryTab = { ...view.summaryTab, [id]: key };
   }
 
-  /** Summary tab `key` shown for meeting `id`, in the summary. Choosing a tab is a move: a late
-   *  answer (a document to edit) doesn't take the person back from it. */
+  /** Summary tab `key` shown for meeting `id`, in the summary: another document's closes Versions.
+   *  Choosing a tab is a move: a late answer (a document to edit) doesn't take the person back
+   *  from it. */
   async function showSummaryTab(id, key) {
     moved();
+    leaveCompare();
     const view = v();
     view.summaryTab = { ...view.summaryTab, [id]: key };
+    if (view.versionsFor !== `${id}:${tabsFor(id).tab?.doc?.id}`) closeVersions();
     view.pane = 'summary';
     await rerender();
     focusShownTab(id);
@@ -347,13 +399,13 @@ export function createMeetingsController({
     return focus('.ws-mtg-tabs [aria-selected="true"]');
   }
 
-  /** Copies the shown tab's text (its document's Markdown, or a plugin's minutes), then the
-   *  button reads "Copied" for a moment. */
+  /** Copies the shown tab's text (its document's Markdown in the version shown, or a plugin's
+   *  minutes), then the button reads "Copied" for a moment. */
   async function copyTab(id, key) {
     const { tabs, more } = tabsFor(id);
     const tab = [...tabs, ...more].find(t => t.key === key);
     if (!tab) return;
-    const text = tab.doc ? await docText(id, tab.doc.id) : tab.text;
+    const text = tab.doc ? await docText(id, tab.doc.id, versionShown(id, tab.doc.id)) : tab.text;
     if (!text) return;
     await writeText(text);
     const mark = `${id}:${key}`;
@@ -375,12 +427,13 @@ export function createMeetingsController({
 
   /** Reads what the open meeting's pane (in Default, each section in view) shows that isn't read
    *  yet, then re-renders once: the transcript once saved, the glossary for the Transcript pane,
-   *  the files for Files, the documents the Notes pane shows, and the summary tab's document. */
+   *  the files for Files, the documents the Notes pane shows, and the summary's: the tab's document
+   *  in the version shown, or the two in Side by side. Answers whether it read anything. */
   async function load() {
-    if (state.route !== 'meetings') return;
+    if (state.route !== 'meetings') return false;
     const id = v().selected;
     const m = id && item(id);
-    if (!m) return;
+    if (!m) return false;
     const rec = m.rec?.data || {};
     const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
     const c = entry(id);
@@ -391,21 +444,36 @@ export function createMeetingsController({
     if (panes.includes('transcript')) jobs.push(loadGlossary());
     if (panes.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
     if (panes.includes('summary') && saved) {
+      const compared = v().compare ? comparedDocs(rec.docs || [], rec.main, v(), id) : [];
       const doc = tabsFor(id).tab?.doc;
-      if (doc && c.docs[doc.id] === undefined) jobs.push(read(id, `doc:${doc.id}`, { part: 'doc', docId: doc.id }));
+      for (const { id: docId } of compared.length ? compared : doc ? [doc] : []) {
+        const version = compared.length ? null : versionShown(id, docId);
+        const key = docKey(docId, version);
+        if (c.docs[key] === undefined) jobs.push(read(id, `doc:${key}`, { part: 'doc', docId, ...(version ? { version } : {}) }));
+      }
     }
     if (panes.includes('notes') && saved) {
       const docs = rec.docs || [];
       const view = docs.find(d => d.id === v().docView[id]) || docs.find(d => d.id === rec.main) || docs[0];
-      const shown = view ? [view] : [];
-      if (v().compare && docs.length > 1) shown.push(docs.find(d => d.id === v().compareWith[id] && d.id !== view.id) || docs.find(d => d.id !== view.id));
+      const shown = v().compare && docs.length > 1 ? comparedDocs(docs, rec.main, v(), id) : view ? [view] : [];
       for (const doc of shown) if (doc && c.docs[doc.id] === undefined) jobs.push(read(id, `doc:${doc.id}`, { part: 'doc', docId: doc.id }));
       const version = view && Number(v().version[`${id}:${view.id}`]);
       if (version && c.docs[docKey(view.id, version)] === undefined) jobs.push(read(id, `doc:${docKey(view.id, version)}`, { part: 'doc', docId: view.id, version }));
     }
-    if (!jobs.length) return;
+    if (!jobs.length) return false;
     const results = await Promise.all(jobs);
     if (results.some(Boolean) && state.route === 'meetings' && canRender()) await render();
+    return true;
+  }
+
+  /** Draws what a select chose (a version, a document in Side by side). The select keeps the
+   *  focus, and `load` draws nothing while a field has it (`canRender`), so in Compact what was
+   *  read is drawn here, unless the person moved on. */
+  async function drawChosen() {
+    const at = note();
+    const loading = sections() ? false : load();
+    await render();
+    if (await loading && note() === at && !canRender()) await render();
   }
 
   /** The text of a document as shown (an earlier version while one is read), read if needed. */
@@ -439,6 +507,7 @@ export function createMeetingsController({
     const view = v();
     const same = view.selected === id;
     if (!same) leave(view.selected);
+    leaveCompare();
     const named = sections() ? paneForView(pane, 'default') : null;
     const resolvedPane = sections() ? named || (same && MEETING_SECTIONS.includes(view.pane) ? view.pane : 'notes')
       : PANES.includes(pane) ? pane : same && PANES.includes(view.pane) ? view.pane : openOn();
@@ -498,8 +567,23 @@ export function createMeetingsController({
     } else if (view.listBefore === false && list?.collapsed) await collapseList(false);
   }
 
+  /** The person starts or ends Side by side. Over Compact's summary it starts with document
+   *  `docId`, the one shown, on the left and focus on Done; ended, focus is on ⋯ and the summary
+   *  tab is as it was. A view change during its draw moves no focus. */
+  async function sideBySide(on, id, docId = null) {
+    const view = v();
+    chose();
+    const summary = !sections() && view.pane === 'summary';
+    if (summary && on && docId) view.docView = { ...view.docView, [id]: docId };
+    const at = note();
+    await setCompare(on);
+    await render();
+    if (summary && note() === at) focus(on ? DONE : MENU);
+  }
+
   /** ↑/↓ on the list moves the selection (not while typing, in a dialog or in the meeting); ←/→
-   *  move between the summary tabs; Esc in a pane goes back to the summary. */
+   *  move between the summary tabs; Esc ends Side by side, and in a pane goes back to the
+   *  summary. */
   async function key(ev) {
     if (ev.key === 'Escape' && v().rowMenu) {
       v().rowMenu = null;
@@ -509,8 +593,13 @@ export function createMeetingsController({
     // Default has no summary to go back to, and no summary tabs.
     if (!sections() && ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
       // Not while typing, in a dialog or in an open menu (which Escape closes first).
-      if (!PANES.includes(v().pane) || v().pane === 'summary' || ev.target?.closest?.('input, textarea, select, dialog, details[open], [contenteditable]')) return false;
+      const { compare } = v();
+      if ((!compare && (!PANES.includes(v().pane) || v().pane === 'summary')) || ev.target?.closest?.('input, textarea, select, dialog, details[open], [contenteditable]')) return false;
       ev.preventDefault?.();
+      if (compare) {
+        await sideBySide(false, v().selected);
+        return true;
+      }
       v().pane = 'summary';
       await rerender();
       focusShownTab(v().selected);
@@ -900,10 +989,11 @@ export function createMeetingsController({
   }
 
   /** The open edit on screen, with the focus in it: in Compact in the summary, on its document's
-   *  tab, and not in Side by side. */
+   *  tab, and not in Side by side nor with Versions open. */
   async function showEditor() {
     if (!sections()) {
       const { meetingId, docId } = v().editing;
+      closeVersions();
       showDoc(meetingId, docId);
       v().pane = 'summary';
       syncHash();
@@ -913,12 +1003,13 @@ export function createMeetingsController({
     return focus('#meeting-doc-editor');
   }
 
-  /** Edit `ed` ends. In Compact its document is the summary tab its meeting shows, and when the
-   *  person is still `here()`, the summary shows. Answers whether focus goes to Edit then
-   *  (`focusEdit`, once drawn). */
+  /** Edit `ed` ends. In Compact its document, in its current version (the one edited), is the
+   *  summary tab its meeting shows, and when the person is still `here()`, the summary shows.
+   *  Answers whether focus goes to Edit then (`focusEdit`, once drawn). */
   function endEdit(ed, here = () => true) {
     v().editing = null;
     if (sections()) return false;
+    delete v().version[`${ed.meetingId}:${ed.docId}`];
     showDoc(ed.meetingId, ed.docId);
     if (!here() || v().selected !== ed.meetingId) return false;
     v().pane = 'summary';
@@ -1016,6 +1107,7 @@ export function createMeetingsController({
         const deleting = guarded(id, () => mutate('meeting_doc', { meetingId: id, docId, action: 'delete', ...base }));
         const view = v();
         if (view.docView[id] === docId) delete view.docView[id];
+        if (view.versionsFor === `${id}:${docId}`) closeVersions();
         if ((record(id)?.data?.docs || []).length < 2) await setCompare(false);
         deleting.then(deleted => { if (deleted) toast(`“${doc.name}” moved to notes-history`, 'success'); });
       },
@@ -1059,6 +1151,8 @@ export function createMeetingsController({
       const at = lineAt(segments, ref);
       index = at >= 0 ? at : null;
     }
+    if (id !== view.selected) closeVersions();
+    leaveCompare();
     Object.assign(view, { selected: id, pane: 'transcript', tq: '', speaker: '', focusLine: index });
     if (sections()) showTab('transcript');
     await rerender();
@@ -1252,15 +1346,22 @@ export function createMeetingsController({
       case 'meeting-tasks-accept': return acceptAll(id);
       // A pane behind ⋯ (or Review, with the column off), and back to the summary.
       case 'meeting-pane':
+        leaveCompare();
         view.pane = PANES.includes(el.dataset.pane) ? el.dataset.pane : 'summary';
         await rerender();
         return focus('.ws-mtg-strip [data-action="meeting-back"]');
       // A person's tasks in the people popover, with the column on: it already shows beside
       // whatever pane is open (the popover itself just closed, the same way any step in a menu
-      // does, above), so bring it into view rather than change the pane.
+      // does, above), so bring it into view rather than change the pane. Side by side has none
+      // beside it, so that ends first.
       case 'meeting-items-focus':
+        if (view.compare) {
+          leaveCompare();
+          await rerender();
+        }
         return focus('.ws-mtg-items [data-action="meeting-item-add-open"]', { scroll: true });
       case 'meeting-back':
+        leaveCompare();
         view.pane = 'summary';
         await rerender();
         return focusShownTab(id);
@@ -1271,13 +1372,31 @@ export function createMeetingsController({
       case 'meeting-list-toggle': {
         const hide = !listSection()?.collapsed;
         // Showing the list ends Side by side.
-        if (!hide) view.compare = false;
+        if (!hide && view.compare) {
+          chose();
+          view.compare = false;
+        }
         return collapseList(hide);
       }
       case 'meeting-people-all': view.peopleAll = id; return render();
       // "Who is this?" on a transcript line: that voice in the speaker list above the lines.
       case 'meeting-name-speaker': return focus(`select[data-action="meeting-speaker"][data-voice="${quoted(el.dataset.voice || '')}"]`, { scroll: true });
-      case 'meeting-compare': await setCompare(el.dataset.v === '1'); return render();
+      case 'meeting-compare': return sideBySide(el.dataset.v === '1', id, docId);
+      // Compact's Versions: its row opens over the summary. Focus stays on ⋯, just before its select
+      // (one with focus holds back redraws).
+      case 'meeting-versions': {
+        chose();
+        const key = `${id}:${docId}`;
+        if (view.versionsFor !== key) closeVersions();
+        view.versionsFor = key;
+        await render();
+        return focus(MENU);
+      }
+      case 'meeting-versions-close':
+        chose();
+        closeVersions();
+        await render();
+        return focus(MENU);
       case 'meeting-open': return open(id);
       case 'meeting-make-notes': return makeNotesDialog(id);
       case 'meeting-make-all': return makeAll();
@@ -1388,25 +1507,35 @@ export function createMeetingsController({
       case 'meeting-transcripts-on': return transcriptsOn();
       // Documents
       case 'doc-view':
+        chose();
+        if (view.versionsFor !== `${id}:${docId}`) closeVersions();
         view.docView[id] = docId;
         await setCompare(false);
         return render();
       case 'doc-compare-pick':
+        chose();
         if (el.dataset.side === 'left') view.docView[id] = el.value; else view.compareWith[id] = el.value;
         if (view.docView[id] === view.compareWith[id]) view.compareWith[id] = (record(id)?.data?.docs || []).find(d => d.id !== view.docView[id])?.id;
-        return render();
+        return drawChosen();
       case 'doc-version': {
+        chose();
         const key = `${id}:${docId}`;
         if (el.value) view.version[key] = Number(el.value); else delete view.version[key];
-        return render();
+        return drawChosen();
       }
-      case 'doc-version-current': delete view.version[`${id}:${docId}`]; return render();
+      case 'doc-version-current':
+        chose();
+        delete view.version[`${id}:${docId}`];
+        return render();
       case 'doc-use-version': {
+        chose();
+        const key = `${id}:${docId}`;
         const version = Number(el.dataset.version);
         const doc = docOf(id, docId);
         // Over the version shown now only: native refuses when the document changed since.
         await mutate('meeting_doc', { meetingId: id, docId, action: 'version', version, baseVersion: doc?.version, baseRev: doc?.rev });
-        delete view.version[`${id}:${docId}`];
+        // Compact keeps another version chosen meanwhile.
+        if (sections() || view.version[key] === version) delete view.version[key];
         return toast(`Version ${version} is the current one again. The one it replaced is kept.`, 'success');
       }
       case 'doc-main': {
@@ -1421,11 +1550,11 @@ export function createMeetingsController({
       }
       case 'doc-delete': return deleteDoc(id, docId);
       case 'doc-copy':
-        await writeText(await docText(id, docId, Number(view.version[`${id}:${docId}`]) || null));
+        await writeText(await docText(id, docId, versionShown(id, docId)));
         return toast('Copied as Markdown', 'success');
       case 'doc-save': {
         const doc = docOf(id, docId);
-        const version = Number(view.version[`${id}:${docId}`]) || null;
+        const version = versionShown(id, docId);
         const folder = String(record(id)?.data?.folder || '').split(/[\\/]/).filter(Boolean).pop() || 'meeting';
         downloadText(`${folder}-${version ? `v${version}-` : ''}${doc?.file || `${docId}.md`}`, await docText(id, docId, version));
         return toast('Saved a copy to your Downloads', 'success');
@@ -1479,9 +1608,10 @@ export function createMeetingsController({
   /** The person left a meeting: its unsent Make notes form starts afresh next time, and the
    *  action items column's "+ Add", open row, last add (its Undo) and add error go — none is kept
    *  per meeting (`v.addOpen`, `v.itemOpen`, `v.added` and `v.addError` are single, page-wide
-   *  values, not maps). `meeting: false` (notes just queued, still on the meeting) keeps the
-   *  last add and its error. */
+   *  values, not maps). Versions closes, and Compact's Side by side ends. `meeting: false` (notes
+   *  just queued, still on the meeting) keeps those two, the last add and its error. */
   function leave(id, { meeting = true } = {}) {
+    if (meeting) leaveShown();
     if (id && v().makeForm) delete v().makeForm[id];
     Object.assign(v(), { addOpen: false, itemOpen: null }, meeting ? { added: null, addError: null } : {});
   }

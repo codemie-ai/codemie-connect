@@ -1825,7 +1825,7 @@ test('meeting: the title once, a with-line, a strip with summary tabs, Copy and 
 test('⋯ holds Transcript, Notes and an Advanced group with Files', () => {
   const s = meetingsSnapshot();
   const labels = () => menuLabels(meetingMenuOf(stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })))), 'mtg-philips'));
-  const tail = ['Make “Meeting notes” again (new version)', 'Save a copy (.md)', 'Make notes with…', '—',
+  const tail = ['Make “Meeting notes” again (new version)', 'Save a copy (.md)', 'Edit the template', 'Side by side', 'Make notes with…', '—',
     'Hide from the list', 'Show in calendar', '—', '#Advanced', 'Files', 'Show folder in Finder', 'Copy folder path', 'Download again from Teams', '—', 'Delete “Meeting notes”…'];
   assert.deepEqual(labels(), ['Transcript', 'Notes', '—', ...tail]);
   const menu = meetingMenuOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))), 'mtg-philips');

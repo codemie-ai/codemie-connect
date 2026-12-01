@@ -9,7 +9,7 @@ import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { activeProvider, columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
-import { hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templatesOf } from './meetings-model.js';
+import { comparedDocs, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templatesOf } from './meetings-model.js';
 import { defaultTicks, foldsItems, itemsOf, ownerLine } from './meeting-view-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -255,8 +255,9 @@ export function editorPane(p, mc) {
 
 /** What a document shows, computed once: its template, the version select, its tools (Cancel
  *  and Save while edited; Copy, Save a copy, Edit and ⋯ otherwise; Copy and Save a copy in Side by
- *  side), the grey line saying who made it, the earlier-version bar and the body. */
-function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
+ *  side), the grey line saying who made it, the earlier-version bar and the body, whose current
+ *  version may `fold` its action items (`foldOf`). */
+function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = {}) {
   const { m, r } = mc;
   const t = templatesOf(p.s).find(x => x.id === doc.template) || { name: doc.name, kind: 'builtin', color: '#5677C8' };
   const open = editOf(p, m);
@@ -287,7 +288,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   ].filter(Boolean).map(e).join(' · ');
   const foot = `<p class="ws-mtg-docfoot">${facts}${!isMain && !earlier ? ` · <button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-main" data-id="${e(m.id)}" data-doc="${e(doc.id)}">make it the main notes</button>` : ''}${made.wishes ? ` · You asked: “${e(made.wishes)}”` : ''}</p>`;
   const earlierBar = earlier ? `<div class="ws-mtg-version-bar">${icon('history')}<span>You’re reading version ${e(viewing)}, from ${e(agoLabel(earlier.at, p.zone, p.now))}. The current one is version ${e(doc.version)}.</span>${button('Back to the current one', { action: 'doc-version-current', variant: 'ghost', size: 'sm', attrs: ids })}${button('Use this version', { action: 'doc-use-version', size: 'sm', attrs: { ...ids, 'data-version': viewing } })}</div>` : '';
-  const body = ed ? docEditor(ed, doc.name) : docBody(p, mc, doc, earlier ? viewing : null, compare);
+  const body = ed ? docEditor(ed, doc.name) : docBody(p, mc, doc, earlier ? viewing : null, compare, earlier || compare ? null : fold);
   return { t, ed, vSelect, tools, foot, earlierBar, body };
 }
 
@@ -297,6 +298,12 @@ function docCard(p, mc, doc, side) {
   const picker = selectBox(`data-action="doc-compare-pick" data-id="${e(mc.m.id)}" data-side="${side}" aria-label="Document on the ${side}"`, mc.docs.map(d => option(d.id, `${d.name}${d.id === mc.r.main ? ' (main)' : ''}`, d.id === doc.id)).join(''), 'ws-mtg-doc-pick');
   return `<section class="ws-mtg-doc ws-mtg-doc-compare" data-doc="${e(doc.id)}"><header class="ws-mtg-doc-bar">${picker}<span class="ws-spacer"></span>${x.tools}</header>${x.body}</section>`;
 }
+
+/** The two columns of Side by side (`comparedDocs`), which show current versions. */
+const compareColumns = (p, mc) => `<div class="ws-mtg-compare">${comparedDocs(mc.docs, mc.r.main, p.v, mc.m.id).map((doc, i) => docCard(p, mc, doc, i ? 'right' : 'left')).join('')}</div>`;
+
+/** Compact's Side by side in the summary's place: the failure banners, then the two columns. */
+export const comparePane = (p, mc) => `${failedBanners(mc)}${compareColumns(p, mc)}`;
 
 /** The one toolbar over the notes: the document picker (each document, Side by side), New
  *  summary, the version select, the Side by side toggle, then the document's own tools. */
@@ -343,10 +350,7 @@ export function notesTab(p, mc) {
   const compare = !!p.v.compare && docs.length > 1;
   const x = docParts(p, mc, view);
   const toolbar = docToolbar(p, mc, view, compare, x);
-  if (compare) {
-    const right = docs.find(d => d.id === p.v.compareWith?.[m.id] && d.id !== view.id) || docs.find(d => d.id !== view.id);
-    return `${failedBanner}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
-  }
+  if (compare) return `${failedBanner}${toolbar}${compareColumns(p, mc)}`;
   // A run making another document is said once, by the line under the header.
   return `${failedBanner}${toolbar}
     <div class="ws-mtg-docpage" data-doc="${e(view.id)}">${x.earlierBar}${x.body}${x.ed ? '' : x.foot}</div>`;
@@ -374,16 +378,18 @@ function foldOf(p, mc, doc) {
 }
 
 /** The summary pane (spec "The summary pane"): the failure banners, then the shown tab's document
- *  as a page with who made it under it; a plugin's minutes as escaped Markdown; or, before the
- *  document, the skeleton while a run makes it, else "No <name> yet.". */
+ *  as a page, the version chosen, with who made it under it and, above it, the Versions row while
+ *  that is open (`versionsFor`) and an earlier version's bar; a plugin's minutes as escaped
+ *  Markdown; or, before the document, the skeleton while a run makes it, else "No <name> yet.". */
 export function summaryPane(p, mc, tab, { retry = true } = {}) {
   const { run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
   let body;
   if (tab?.doc) {
-    const { foot } = docParts(p, mc, tab.doc, { compare: true, side: 'summary' });
-    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${docBody(p, mc, tab.doc, null, false, foldOf(p, mc, tab.doc))}${foot}</div>`;
+    const { vSelect, earlierBar, body: text, foot } = docParts(p, mc, tab.doc, { side: 'summary', fold: foldOf(p, mc, tab.doc) });
+    const versions = vSelect && p.v.versionsFor === docKey(mc.m.id, tab.doc.id) ? `<div class="ws-mtg-versions">${vSelect}${button('Close', { action: 'meeting-versions-close', variant: 'ghost', size: 'sm', attrs: { 'data-id': mc.m.id } })}</div>` : '';
+    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${versions}${earlierBar}${text}${foot}</div>`;
   } else if (tab?.kind === 'plugin') {
     body = tab.text ? `<div class="ws-mtg-docpage ws-mtg-summary"><article class="ws-md">${renderMarkdown(tab.text)}</article></div>`
       : `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><p class="ws-muted">No ${e(tab.label)} summary for this meeting yet.</p></div></div>`;
