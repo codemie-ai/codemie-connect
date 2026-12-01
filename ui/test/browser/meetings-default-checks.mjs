@@ -1005,6 +1005,34 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     await context.close().catch(() => {});
   }
 
+  // The same with another section in view in both views: each change brings the edit into view.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('views: an unsaved document edit behind another section is brought into view by Default → Compact and by Compact → Default', async () => {
+      const mine = '# Meeting notes\n\nMy own words, not saved yet.';
+      await page.click('.ws-mtg-doctools [data-action="doc-edit"]');
+      await page.waitForSelector('#meeting-doc-editor');
+      await page.fill('#meeting-doc-editor', mine);
+      await page.click('[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-transcript"]');
+      await settled(page);
+      assert(await shownSection(page) === 'transcript' && !await page.locator('#meeting-doc-editor').isVisible(), `Notes is still in view beside ${await shownSection(page)}`);
+      await setView(page, 'compact');
+      assert(await shownPane(page) === 'notes', `Compact shows ${await shownPane(page)}, not Notes with the edit`);
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes pane has the edit');
+      await page.click('.ws-mtg-strip [data-action="meeting-back"]');
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
+      await settled(page);
+      assert(!await page.locator('#meeting-doc-editor').isVisible(), 'the edit is still in view in Compact’s summary');
+      await setView(page, 'default');
+      assert(await shownSection(page) === 'notes', `Default shows ${await shownSection(page)}, not Notes with the edit`);
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Default’s Notes has the edit');
+      assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
+      assert((await calls(page, 'meeting_doc')).filter(x => x.action === 'edit').length === 0, 'nothing was saved on the way');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   // A view change ends Side by side in the view it leaves (fix round 2, R38), in both directions.
   {
     const lists = {

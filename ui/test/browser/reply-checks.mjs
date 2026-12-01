@@ -1400,6 +1400,17 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       if (how === 'submit') {
         assert(JSON.stringify(gone[0].slice(3)) === '[3,8]' && await page.evaluate(() => document.activeElement?.id === 'reply-body'), `focus and selection: ${JSON.stringify(gone)}`);
       }
+      // It stays gone when the page draws again. Every draw replaces the line Restore is on.
+      await page.locator('#reply-body').blur();
+      await settled(page);
+      const drawn = await page.evaluate(async () => {
+        const line = document.querySelector('.ws-reply-head');
+        await window.__workspace.render();
+        return !line.isConnected && !!document.querySelector('.ws-reply-head');
+      });
+      assert(drawn, 'the page didn’t draw again');
+      assert(await page.locator('.ws-draft-restore').count() === 0, 'Restore came back on the next draw');
+      assert(await page.inputValue('#reply-body') === draft, 'the next draw changed the text');
     });
     await context.close().catch(() => {});
   }
