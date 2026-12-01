@@ -123,7 +123,6 @@ The release workflow builds, signs and notarizes the DMG and publishes it with a
 It needs these secrets in the `release` environment: `APPLE_CERTIFICATE` and
 `APPLE_CERTIFICATE_PASSWORD` for signing, and an App Store Connect Team API key for notarization:
 `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the `.p8` file, base64-encoded).
-The local `sign-dmg.sh` still notarizes with an Apple ID and app-specific password.
 
 ### Windows installer (manual)
 
