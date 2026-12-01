@@ -1825,14 +1825,13 @@ test('meeting: the title once, a with-line, a strip with summary tabs, Copy and 
 test('⋯ holds Transcript, Notes and an Advanced group with Files', () => {
   const s = meetingsSnapshot();
   const labels = () => menuLabels(meetingMenuOf(stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })))), 'mtg-philips'));
-  const tail = ['Make “Meeting notes” again (new version)', 'Edit “Meeting notes”…', 'Save a copy (.md)', 'Make notes with…', '—',
+  const tail = ['Make “Meeting notes” again (new version)', 'Save a copy (.md)', 'Make notes with…', '—',
     'Hide from the list', 'Show in calendar', '—', '#Advanced', 'Files', 'Show folder in Finder', 'Copy folder path', 'Download again from Teams', '—', 'Delete “Meeting notes”…'];
   assert.deepEqual(labels(), ['Transcript', 'Notes', '—', ...tail]);
   const menu = meetingMenuOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))), 'mtg-philips');
   assert.match(menu, /data-action="meeting-pane" data-id="mtg-philips" data-pane="transcript"/);
   assert.match(menu, /data-action="meeting-pane" data-id="mtg-philips" data-pane="files"/);
   assert.match(menu, /data-action="meeting-make-tab" data-id="mtg-philips" data-template="meeting-notes"/);
-  assert.match(menu, /data-action="meeting-edit-tab" data-id="mtg-philips" data-doc="meeting-notes"/);
   assert.match(menu, /data-action="doc-save" data-id="mtg-philips" data-doc="meeting-notes"/);
 });
 
@@ -1889,7 +1888,7 @@ test('⋯ offers Make again only for a document whose template exists, with that
   const menu = view => meetingMenuOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', ...view }))), 'mtg-philips');
   const old = menu({ summaryTab: { 'mtg-philips': 'doc:old-notes' } });
   assert.doesNotMatch(old, /data-action="meeting-make-tab"|again \(new version\)/);
-  assert.match(old, /data-action="meeting-edit-tab" data-id="mtg-philips" data-doc="old-notes"/);
+  assert.match(old, /data-action="doc-save" data-id="mtg-philips" data-doc="old-notes"/);
   assert.match(menu({}), /data-action="meeting-make-tab" data-id="mtg-philips" data-template="meeting-notes"[^>]*>[^]*?Make “Meeting notes” again \(new version\)/);
 });
 

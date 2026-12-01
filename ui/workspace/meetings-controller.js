@@ -15,7 +15,7 @@ import { addedLine } from './task-target.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  MEETING_SECTIONS, PANES, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
+  MEETING_SECTIONS, PANES, editDirty, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, paneForView, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -269,16 +269,18 @@ export function createMeetingsController({
   /**
    * The view changed to `next` (app.js calls this once, before it draws the new view): the pane
    * shown becomes the other view's of the same name (Compact's summary is Notes in Default, which
-   * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does), and an
-   * unsaved document edit of the open meeting opens Notes with it. The selected meeting, its
-   * filters, the document shown and the edit stay; nothing is saved or drawn here. Side by side
-   * has ended by now (`leaveView`).
+   * is brought into view; Default's Tasks arrives in Compact as a `/tasks` link does). An open
+   * document edit of the meeting shown opens with its document: in Default's Notes, or in place
+   * in Compact's summary. The selected meeting, its filters and the edit stay, and so does the
+   * document shown unless one is being edited; nothing is saved or drawn here. Side by side has
+   * ended by now (`leaveView`).
    */
   function changeView(next) {
     moved();
     const view = v();
-    const editing = !!view.editing && view.editing.meetingId === view.selected;
-    const pane = editing ? 'notes' : paneForView(view.pane, next);
+    const ed = view.editing;
+    if (ed) showDoc(ed.meetingId, ed.docId);
+    const pane = ed && ed.meetingId === view.selected ? (next === 'compact' ? 'summary' : 'notes') : paneForView(view.pane, next);
     Object.assign(view, { pane, tasksLink: next === 'compact' && pane === 'tasks' });
     if (next === 'default' && pane) showTab(pane);
     note();
@@ -309,6 +311,21 @@ export function createMeetingsController({
     return { tabs, more, tab: shownTab(tabs, more, v().summaryTab?.[id]) };
   }
 
+  /** The key of meeting `id`'s summary tab with document `docId`, also under More ▾, or null. */
+  function tabForDoc(id, docId) {
+    const { tabs, more } = tabsFor(id);
+    return [...tabs, ...more].find(t => t.doc?.id === docId)?.key ?? null;
+  }
+
+  /** Document `docId` is the one meeting `id` shows: its summary tab, and in Notes. One that is
+   *  gone has no tab, so the tab stays. */
+  function showDoc(id, docId) {
+    const view = v();
+    view.docView = { ...view.docView, [id]: docId };
+    const key = tabForDoc(id, docId);
+    if (key) view.summaryTab = { ...view.summaryTab, [id]: key };
+  }
+
   /** Summary tab `key` shown for meeting `id`, in the summary. */
   async function showSummaryTab(id, key) {
     const view = v();
@@ -319,8 +336,9 @@ export function createMeetingsController({
   }
 
   /** Focus on the summary tab shown for `id`: its button, or More ▾ when it sits under that menu
-   *  (its item is hidden in the closed menu, so focus would be lost). */
+   *  (its item is hidden in the closed menu, so focus would be lost); or the editor in its place. */
   function focusShownTab(id) {
+    if (v().editing?.meetingId === id) return focus('#meeting-doc-editor');
     const { more, tab } = tabsFor(id);
     if (tab && more.some(t => t.key === tab.key)) return focus('.ws-mtg-tabs .ws-mtg-more');
     return focus('.ws-mtg-tabs [aria-selected="true"]');
@@ -820,37 +838,116 @@ export function createMeetingsController({
   /** Edits started so far: a document that loads late opens no edit once another has started. */
   let edits = 0;
 
+  /** Asks before the open edit's unsaved text goes. `run` does it, with the dialog still open (so
+   *  an error shows there); `closed(done)` follows once the dialog is gone, `done` when `run`
+   *  worked: nothing on the page can take focus before that. */
+  function askDiscard(run, closed) {
+    let done = false;
+    return confirmModal({
+      title: 'Discard your changes?', text: 'Your edit to these notes isn’t saved.', confirm: 'Discard', variant: 'danger', initialFocus: 'cancel',
+      onConfirm: async () => { await run(); done = true; },
+      onClose: () => closed(done),
+    });
+  }
+
   /** Opens the editor on a document once its text is read. The answer is dropped when the person
    *  moved on meanwhile (as for a transcript line), clicked Edit again, or another edit started,
-   *  even one closed since. An edit open at the click is replaced, as Edit always did. */
-  function startEdit(id, docId) {
+   *  even one closed since. In Default an edit open at the click is replaced, as Edit always did.
+   *  In Compact the editor is in the summary's place: Edit on the document already being edited
+   *  shows it, and unsaved text of another edit is asked about first, at the click and again when
+   *  the text is there. `agreed` is what the person chose to discard (`{ed, draft}`): that edit
+   *  stays until the new one opens, and text typed in it meanwhile is asked about too. */
+  function startEdit(id, docId, agreed = null) {
     const doc = docOf(id, docId);
     if (!doc) throw new Error('This document is no longer there.');
     const clicked = click();
     const started = edits;
+    const open = v().editing;
+    if (!sections() && open?.meetingId === id && open.docId === docId) return showEditor();
+    const asks = () => {
+      const ed = v().editing;
+      return !sections() && editDirty(ed) && !(agreed?.ed === ed && agreed.draft === ed.draft);
+    };
+    const ask = () => {
+      const ed = v().editing;
+      const unsaved = { ed, draft: ed.draft };
+      return askDiscard(async () => {
+        // Moved on behind the dialog: nothing to open, so nothing is discarded.
+        if (note() === clicked) await startEdit(id, docId, unsaved);
+      }, done => {
+        // Closed without a new edit: an answer still on its way opens none.
+        if (!done) click();
+        else if (v().editing && v().editing !== ed) focus('#meeting-doc-editor');
+      });
+    };
+    if (asks()) return ask();
     return docText(id, docId).then(text => {
       if (note() !== clicked || edits !== started) return undefined;
+      if (asks()) return ask();
       edits++;
-      v().editing = { meetingId: id, docId, version: doc.version, rev: doc.rev, draft: text, conflict: null, mine: null };
-      return render().then(() => focus('#meeting-doc-editor'));
+      v().editing = { meetingId: id, docId, name: doc.name, version: doc.version, rev: doc.rev, draft: text, original: text, conflict: null, mine: null };
+      return showEditor();
     });
+  }
+
+  /** The open edit on screen, with the focus in it: in Compact in the summary, on its document's
+   *  tab, and not in Side by side. */
+  async function showEditor() {
+    if (!sections()) {
+      const { meetingId, docId } = v().editing;
+      showDoc(meetingId, docId);
+      v().pane = 'summary';
+      syncHash();
+      await setCompare(false);
+    }
+    await render();
+    return focus('#meeting-doc-editor');
+  }
+
+  /** Edit `ed` ends. In Compact its document is the summary tab its meeting shows, and when the
+   *  person is still `here`, the summary shows. Answers whether focus goes to Edit then
+   *  (`focusEdit`, once drawn). */
+  function endEdit(ed, here = true) {
+    v().editing = null;
+    if (sections()) return false;
+    showDoc(ed.meetingId, ed.docId);
+    if (!here || v().selected !== ed.meetingId) return false;
+    v().pane = 'summary';
+    syncHash();
+    return true;
+  }
+
+  /** Focus on the strip's Edit after `ed` ended, or on the summary tab when its document is gone. */
+  function focusEdit(ed) {
+    if (!docOf(ed.meetingId, ed.docId)) return focusShownTab(ed.meetingId);
+    return focus('.ws-mtg-strip [data-action="meeting-edit-tab"]');
+  }
+
+  /** Closes edit `ed` without saving it, while it is still the open one. Answers as `endEdit`. */
+  async function cancelEdit(ed) {
+    const back = !!ed && v().editing === ed && endEdit(ed);
+    await render();
+    if (back) focusEdit(ed);
+    return back;
   }
 
   /** Saves the open edit. Its answer changes that edit only, and only while it is still the open
    *  one on the base (version and rev) this Save sent: unchanged since Save it closes; typed in
    *  since, it stays open on what this save stored (native keeps the version and adds one to the
-   *  rev it was sent), so the next Save follows the person's own. A refusal shows the newer text
-   *  beside the person's. Until all of that is on the edit a Save sends nothing (`saving`): its
-   *  base would be the old one. */
+   *  rev it was sent), so the next Save follows the person's own, and only what differs from the
+   *  text sent is unsaved. A refusal shows the newer text beside the person's. Until all of that
+   *  is on the edit a Save sends nothing (`saving`): its base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
     if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
     const doc = docOf(id, docId);
     const sent = { text: ed.draft, version: ed.version, rev: ed.rev };
+    const at = note();
     /** Still the open edit, on the base this Save sent (not started from a newer text since). */
     const mine = () => v().editing === ed && ed.version === sent.version && ed.rev === sent.rev;
     let saved = false;
     let draw = false;
+    let back = false;
     ed.saving = true;
     try {
       try {
@@ -861,8 +958,8 @@ export function createMeetingsController({
       }
       if (saved) {
         if (mine()) {
-          if (ed.draft === sent.text) v().editing = null;
-          else Object.assign(ed, { version: sent.version, rev: sent.rev + 1 });
+          if (ed.draft === sent.text) back = endEdit(ed, note() === at);
+          else Object.assign(ed, { version: sent.version, rev: sent.rev + 1, original: sent.text });
         }
       } else if (mine()) {
         // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
@@ -878,6 +975,8 @@ export function createMeetingsController({
       ed.saving = false;
     }
     if (saved || draw) await render();
+    // Not from a field the person went on to type in, nor behind a dialog.
+    if (back && canRender()) focusEdit(ed);
     if (saved) toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
   }
 
@@ -1144,15 +1243,10 @@ export function createMeetingsController({
         view.pane = 'summary';
         await rerender();
         return focusShownTab(id);
-      // The strip: a summary tab, its primary (Copy, Make <name>, Try again), and ⋯'s Make again and Edit.
+      // The strip: a summary tab, its primary (Copy, Make <name>, Try again), and ⋯'s Make again.
       case 'meeting-summary-tab': return showSummaryTab(id, el.dataset.key);
       case 'meeting-copy-tab': return copyTab(id, el.dataset.key);
       case 'meeting-make-tab': return guarded(id, () => makeNotes(id, { templateId: el.dataset.template, findTasks: true }));
-      case 'meeting-edit-tab':
-        Object.assign(view, { pane: 'notes', docView: { ...view.docView, [id]: docId } });
-        await setCompare(false);
-        syncHash();
-        return startEdit(id, docId);
       case 'meeting-list-toggle': {
         const hide = !listSection()?.collapsed;
         // Showing the list ends Side by side.
@@ -1315,27 +1409,26 @@ export function createMeetingsController({
         downloadText(`${folder}-${version ? `v${version}-` : ''}${doc?.file || `${docId}.md`}`, await docText(id, docId, version));
         return toast('Saved a copy to your Downloads', 'success');
       }
+      // Edit: Compact's, in the strip, and the Notes toolbar's.
+      case 'meeting-edit-tab':
       case 'doc-edit': return startEdit(id, docId);
       case 'doc-edit-cancel': {
         const ed = view.editing;
-        const original = ed ? data(ed.meetingId).docs?.[ed.docId]?.text : null;
-        if (ed && original !== undefined && original !== null && ed.draft !== original) {
-          return confirmModal({ title: 'Discard your changes?', text: 'Your edit to these notes isn’t saved.', confirm: 'Discard', variant: 'danger', initialFocus: 'cancel', onConfirm: async () => { view.editing = null; await render(); } });
-        }
-        view.editing = null;
-        return render();
+        if (!editDirty(ed)) return cancelEdit(ed);
+        let back = false;
+        return askDiscard(async () => { back = await cancelEdit(ed); }, () => { if (back) focusEdit(ed); });
       }
       case 'doc-edit-save': return saveEdit(id, docId);
       case 'doc-edit-rebase': {
         const ed = view.editing;
         if (!ed?.conflict) return undefined;
-        Object.assign(ed, { mine: ed.draft, draft: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, conflict: null });
+        Object.assign(ed, { mine: ed.draft, draft: ed.conflict.text, original: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, conflict: null });
         await render();
         return focus('#meeting-doc-editor');
       }
       case 'doc-edit-copy': {
         const ed = view.editing;
-        await writeText(ed?.mine || ed?.draft || '');
+        await writeText(ed?.draft || ed?.mine || '');
         return toast('Your edit is copied', 'success');
       }
       default: return undefined;

@@ -3,15 +3,15 @@
 // a filter menu and ⋯; the Needs you card; days that fold; rows with no controls inside, colour only
 // for what needs the person; hidden meetings and the row's right-click menu) and the meeting. The
 // meeting's section holds its header (the title once, when and "with …", a slim progress line
-// during a run), the strip (the summary tabs or "← Back to summary", one primary action and ⋯) and
-// the pane shown: the summary, or Transcript, Notes, Files and Action items from
-// view-meeting-tabs.js behind ⋯; before there is a transcript it shows the explainer alone. Also
-// the transcript badge and the "Transcript & notes" section the calendar uses, Today's "From
-// your meetings" card, and the Make notes and Import dialogs' bodies. Pure: takes the snapshot
-// and the page's view state (`ctx.state.meetings`), its sections (`ctx.dock`), plus what the
-// controller read of meeting folders (`ctx.reads(id)`) and the parsed glossary (`ctx.glossary`),
-// and what plugins' call slots say for the meeting shown (`ctx.callSlots`, text only), and returns
-// HTML.
+// during a run), the strip (the summary tabs or "← Back to summary", one primary action, Edit and
+// ⋯; while a document is edited in the summary's place, Cancel and Save) and the pane shown: the
+// summary, or Transcript, Notes, Files and Action items from view-meeting-tabs.js behind ⋯;
+// before there is a transcript it shows the explainer alone. Also the transcript badge and the
+// "Transcript & notes" section the calendar uses, Today's "From your meetings" card, and the
+// Make notes and Import dialogs' bodies. Pure: takes the snapshot and the page's view state
+// (`ctx.state.meetings`), its sections (`ctx.dock`), plus what the controller read of meeting
+// folders (`ctx.reads(id)`) and the parsed glossary (`ctx.glossary`), and what plugins' call
+// slots say for the meeting shown (`ctx.callSlots`, text only), and returns HTML.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { button, card, emptyState, select, toggle } from './ui.js';
@@ -24,7 +24,7 @@ import {
 } from './meetings-model.js';
 import { shownTab, stripPrimary, summaryTabs, withLine } from './meeting-view-model.js';
 import {
-  actionItems, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, summaryPane, tplChip, tplColor, transcriptTab,
+  actionItems, dotsSummary, earlierVersion, editButtons, editOf, editorPane, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, summaryPane, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
 
@@ -396,7 +396,6 @@ function meetingMenu(p, mc, tab, slots = []) {
     ],
     [
       again ? [`Make “${tab.label}” again (new version)`, 'meeting-make-tab', { ...id, 'data-template': tab.templateId }, 'refresh'] : null,
-      doc ? [`Edit “${tab.label}”…`, 'meeting-edit-tab', { ...id, 'data-doc': doc.id }, 'edit'] : null,
       doc ? ['Save a copy (.md)', 'doc-save', { ...id, 'data-doc': doc.id }, 'download'] : null,
       ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? ['Make notes with…', 'meeting-make-notes', id, 'sparkles'] : null,
     ],
@@ -455,12 +454,15 @@ function primaryOf(p, mc, tab) {
   return stripPrimary(mc, tab, { pane: p.pane, runningTemplateId: run?.templateId || null, failedTemplateId: failed });
 }
 
+/** What Copy and Edit act on, for their tooltips: the document, or a plugin's minutes. */
+const shownName = tab => tab.doc?.name || tab.label;
+
 /** The primary drawn: Copy, Make <name>, Try again (the failed run again, with its options), or
  *  the words "Writing <name>…" in its place. */
 function primary(p, mc, tab, it) {
   const { m } = mc;
   const attrs = { 'data-id': m.id, 'data-key': tab?.key };
-  if (it.kind === 'copy') return button(p.v.copied === `${m.id}:${tab.key}` ? 'Copied' : 'Copy', { action: 'meeting-copy-tab', iconName: 'copy', size: 'sm', attrs });
+  if (it.kind === 'copy') return button(p.v.copied === `${m.id}:${tab.key}` ? 'Copied' : 'Copy', { action: 'meeting-copy-tab', iconName: 'copy', size: 'sm', title: `Copy “${shownName(tab)}”`, attrs });
   if (it.kind === 'retry') return button(it.label, { action: 'meeting-retry', variant: 'primary', iconName: 'refresh', size: 'sm', attrs: { 'data-id': m.id } });
   if (it.kind === 'make') return button(it.label, { action: 'meeting-make-tab', variant: 'primary', iconName: 'sparkles', size: 'sm', attrs: { ...attrs, 'data-template': tab.templateId } });
   if (it.kind === 'writing') return `<span class="ws-mtg-writing">${e(it.label)}</span>`;
@@ -468,10 +470,12 @@ function primary(p, mc, tab, it) {
 }
 
 /** The strip under the header (spec "The strip"): in the summary, the summary tabs (four, the rest
- *  under More ▾); in another pane, "← Back to summary" and the pane's name; then the primary and
- *  ⋯. Before a transcript, ⋯ alone. */
-function strip(p, mc, { tabs, more, tab, it }, slots) {
+ *  under More ▾); in another pane, "← Back to summary" and the pane's name; then the primary,
+ *  Edit (for a document's current version) and ⋯. Before a transcript, ⋯ alone. While `ed` is
+ *  edited in the summary's place: its name, Cancel and Save. */
+function strip(p, mc, { tabs, more, tab, it, ed }, slots) {
   const { m } = mc;
+  if (ed) return `<div class="ws-mtg-strip"><span class="ws-mtg-editing">Editing ${e(ed.name)}</span><span class="ws-spacer"></span>${editButtons({ 'data-id': m.id, 'data-doc': ed.docId })}</div>`;
   const has = hasTranscript(m);
   // One Tab stop in the tablist: the shown tab, or the first visible one while the shown tab
   // sits under More ▾ (which is focusable itself).
@@ -481,16 +485,19 @@ function strip(p, mc, { tabs, more, tab, it }, slots) {
   const left = !has ? ''
     : p.pane === 'summary' ? `<div class="ws-mtg-tabs" role="tablist" aria-label="Summaries">${tabs.map(tabButton).join('')}${moreMenu}</div>`
       : `<button type="button" class="ws-mtg-back" data-action="meeting-back" data-id="${e(m.id)}">← Back to summary</button><span class="ws-mtg-pane-name">${e(PANE_NAMES[p.pane])}</span>`;
-  return `<div class="ws-mtg-strip">${left}<span class="ws-spacer"></span>${primary(p, mc, tab, it)}${meetingMenu(p, mc, tab, slots)}</div>`;
+  const doc = has && p.pane === 'summary' ? tab?.doc : null;
+  const edit = doc && !earlierVersion(p, m, doc) ? button('Edit', { action: 'meeting-edit-tab', iconName: 'edit', size: 'sm', title: `Edit “${shownName(tab)}”`, attrs: { 'data-id': m.id, 'data-doc': doc.id } }) : '';
+  return `<div class="ws-mtg-strip">${left}<span class="ws-spacer"></span>${primary(p, mc, tab, it)}${edit}${meetingMenu(p, mc, tab, slots)}</div>`;
 }
 
 const PANE_BODIES = { transcript: transcriptTab, notes: notesTab, files: filesTab };
 
-/** The pane's body: the summary tab shown, or the pane behind ⋯ (the Action items pane is the
- *  column's own content, full width); before a transcript, why there is none, with the column
+/** The pane's body: the editor while `ed` is edited in the summary's place, the summary tab
+ *  shown, or the pane behind ⋯ (the Action items pane is the column's own content, full width); before a transcript, why there is none, with the column
  *  (`actionItems`, `pane: true`) regardless of whether it also sits beside the pane — there is no
  *  pane to sit beside yet. */
-function paneBody(p, mc, pane, tab, it) {
+function paneBody(p, mc, pane, { tab, it, ed }) {
+  if (ed) return editorPane(p, mc);
   if (!hasTranscript(mc.m)) return `<div class="ws-mtg-panel-alone">${explainer(p, mc)}${actionItems(p, mc, { pane: true })}</div>`;
   if (pane === 'tasks') return actionItems(p, mc, { pane: true });
   // The strip's Try again is the failed run's: the banner then says why without its own.
@@ -507,10 +514,13 @@ function meetingSection(p, m, mc) {
   const { tabs, more } = summaryTabs(p.s, mc, { slots, plugins: p.plugins });
   const tab = shownTab(tabs, more, p.v.summaryTab?.[m.id]);
   const it = primaryOf(p, mc, tab);
-  const summary = p.pane === 'summary' && hasTranscript(m);
-  const labelled = summary && tab ? ` aria-label="${e(tab.label)}"` : ` aria-label="${e(PANE_NAMES[p.pane] || 'Summary')}"`;
-  const column = p.columnOn !== false && hasTranscript(m) && p.pane !== 'tasks' ? actionItems(p, mc) : '';
-  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}" data-pane="${e(p.pane)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it }, slots)}<div class="ws-mtg-body"><div class="ws-mtg-pane ws-mtg-detail" role="tabpanel" id="${e(paneId(m))}"${labelled} data-meeting="${e(m.id)}" data-panel="${e(p.pane)}">${paneBody(p, mc, p.pane, tab, it)}</div>${column}</div></section>`;
+  const has = hasTranscript(m);
+  // Edited where the summary is, or the explainer when the meeting's record went meanwhile.
+  const ed = p.pane === 'summary' || !has ? editOf(p, m) : null;
+  const summary = p.pane === 'summary' && has;
+  const labelled = ed ? ` aria-label="${e(ed.name)}"` : summary && tab ? ` aria-label="${e(tab.label)}"` : ` aria-label="${e(PANE_NAMES[p.pane] || 'Summary')}"`;
+  const column = p.columnOn !== false && (ed || (has && p.pane !== 'tasks')) ? actionItems(p, mc) : '';
+  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}" data-pane="${e(p.pane)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it, ed }, slots)}<div class="ws-mtg-body"><div class="ws-mtg-pane ws-mtg-detail" role="tabpanel" id="${e(paneId(m))}"${labelled} data-meeting="${e(m.id)}" data-panel="${e(p.pane)}">${paneBody(p, mc, p.pane, { tab, it, ed })}</div>${column}</div></section>`;
 }
 
 /** What the meeting's part of the page says while there is no meeting to show. */

@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { callOfMeeting, meetingItems, newMeetingsView, rulesOf, tasksByMeeting } from '../workspace/meetings-model.js';
-import { meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
-import { meOf } from '../workspace/tasks-model.js';
+import { editorPane, meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
+import { meetings } from '../workspace/view-meetings.js';
+import { meOf, newTasksView } from '../workspace/tasks-model.js';
 import {
   defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs, withLine,
 } from '../workspace/meeting-view-model.js';
@@ -268,4 +269,127 @@ test('only the summary’s current version folds: not an earlier version, Side b
   const minutes = summaryPane(page({}), mc, plugin);
   assert.doesNotMatch(minutes, FOLDED, 'plugin minutes');
   assert.match(minutes, /<h3>Action items<\/h3>/);
+});
+
+// ---------------------------------------------------------------- editing in place
+
+/** Compact's meeting section for the Philips sync, with `view` and whatever `ctx` adds. */
+function sectionOf(s, view = {}, ctx = {}) {
+  const html = meetings(s, {
+    state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', ...view }, tasks: newTasksView() }, now: NOW, banners: '',
+    reads: () => ({ docs: { 'meeting-notes': { text: '## The notes' }, 'short-summary': { text: '## The summary' } } }), ...ctx,
+  });
+  return html.match(/<section class="ws-mtg-meeting-section"[^]*$/)?.[0] || '';
+}
+const stripOf = html => html.match(/<div class="ws-mtg-strip"[^]*?(?=<div class="ws-mtg-body")/)?.[0] || '';
+/** The button of `action` as drawn ('' when there is none). */
+const buttonOf = (html, action) => html.match(new RegExp(`<button [^>]*data-action="${action}"[^]*?</button>`))?.[0] || '';
+const editOf = (more = {}) => ({ meetingId: 'mtg-philips', docId: 'short-summary', name: 'Short <summary>', version: 1, rev: 1, draft: '# Mine <b>&', original: '# Old', conflict: null, mine: null, ...more });
+const EDITOR = /<textarea id="meeting-doc-editor"[^>]*aria-label="Edit Short &lt;summary&gt; \(Markdown\)"[^>]*># Mine &lt;b&gt;&amp;<\/textarea>/;
+const GONE = /This document is no longer there\./;
+/** Without the Short summary (`docs`), or with nothing left of the meeting but its event (`record`). */
+function withoutDoc(what) {
+  const s = snapshot();
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  if (what === 'record') s.records = s.records.filter(r => r !== rec);
+  else rec.data.docs = what === 'all docs' ? [] : rec.data.docs.filter(d => d.id !== 'short-summary');
+  return s;
+}
+
+test('while editing, the strip says so with Cancel and Save, and the editor replaces the summary', () => {
+  const s = snapshot();
+  // Whatever tab, version or Side by side the view state still names.
+  for (const view of [{}, { summaryTab: { 'mtg-philips': 'doc:meeting-notes' } }, { summaryTab: { 'mtg-philips': 'doc:short-summary' }, compare: true, version: { 'mtg-philips:short-summary': 1 } }]) {
+    const html = sectionOf(s, { ...view, editing: editOf() });
+    const strip = stripOf(html);
+    assert.match(strip, /<span class="ws-mtg-editing"[^>]*>Editing Short &lt;summary&gt;<\/span>/);
+    assert.match(buttonOf(strip, 'doc-edit-cancel'), /data-id="mtg-philips" data-doc="short-summary"[^]*<span>Cancel<\/span>/);
+    assert.match(buttonOf(strip, 'doc-edit-save'), /ws-btn-primary[^]*data-id="mtg-philips" data-doc="short-summary"[^]*<span>Save<\/span>/);
+    assert.doesNotMatch(strip, /role="tab|<details|meeting-copy-tab|meeting-edit-tab|More for this meeting/);
+    assert.match(html, EDITOR);
+    assert.equal(html.match(/<textarea/g).length, 1);
+    assert.doesNotMatch(html, /<article|The notes|The summary|ws-mtg-docfoot|Short <summary>|# Mine <b>/);
+    assert.doesNotMatch(html, GONE);
+    assert.match(html, /<aside class="ws-mtg-items|class="ws-mtg-items/, 'the action items stay beside it');
+  }
+  // Another meeting’s edit changes nothing here.
+  const other = sectionOf(s, { editing: editOf({ meetingId: 'mtg-roadmap' }) });
+  assert.match(stripOf(other), /role="tablist"/);
+  assert.match(other, /The notes/);
+  assert.doesNotMatch(other, /ws-mtg-editing|<textarea id="meeting-doc-editor"/);
+});
+
+test('a failed notes run still says so above the editor, with its way on', () => {
+  const s = snapshot();
+  s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips').data.notesError = { code: 'timeout', message: 'Claude took too long.' };
+  const html = sectionOf(s, { editing: editOf() });
+  assert.match(html, /Claude took too long\.[^]*data-action="meeting-retry"[^]*<textarea id="meeting-doc-editor"/);
+});
+
+test('a conflict, "Your earlier edit" and a deleted document each still draw the editor', () => {
+  const conflict = sectionOf(snapshot(), { editing: editOf({ conflict: { text: '# Theirs <i>', version: 2, rev: 2 } }) });
+  assert.match(conflict, EDITOR);
+  assert.match(conflict, /These notes changed while you were editing[^]*# Theirs &lt;i&gt;/);
+  assert.match(buttonOf(conflict, 'doc-edit-rebase'), /data-id="mtg-philips" data-doc="short-summary"/);
+  assert.match(buttonOf(conflict, 'doc-edit-copy'), /Copy my edit/);
+  const mine = sectionOf(snapshot(), { editing: editOf({ mine: '# Earlier <i>' }) });
+  assert.match(mine, EDITOR);
+  assert.match(mine, /Your earlier edit[^]*# Earlier &lt;i&gt;/);
+  // Deleted by something else: also the last one, and with the whole meeting record.
+  for (const what of ['docs', 'all docs', 'record']) {
+    for (const pane of what === 'record' ? ['summary', 'transcript', 'notes'] : ['summary']) {
+      const html = sectionOf(withoutDoc(what), { pane, editing: editOf() });
+      assert.match(html, EDITOR, `${what}, ${pane}`);
+      assert.match(html, GONE, what);
+      assert.match(buttonOf(html, 'doc-edit-copy'), /Copy my edit/, what);
+      assert.match(stripOf(html), /Editing Short &lt;summary&gt;/, what);
+      assert.ok(buttonOf(stripOf(html), 'doc-edit-save') && buttonOf(stripOf(html), 'doc-edit-cancel'), what);
+      assert.match(html, /class="ws-mtg-items/, `${what}: the action items stay beside it`);
+    }
+    // Its own pane too, with the newer text of a conflict, or "Your earlier edit", still there.
+    const s = withoutDoc(what);
+    const both = sectionOf(s, { editing: editOf({ conflict: { text: '# Theirs', version: 2, rev: 2 } }) });
+    for (const part of [EDITOR, GONE, /# Theirs/]) assert.match(both, part, what);
+    assert.equal(both.match(/data-action="doc-edit-copy"/g).length, 1, 'one Copy my edit');
+    const earlier = sectionOf(s, { editing: editOf({ mine: '# Earlier' }) });
+    for (const part of [EDITOR, GONE, /Your earlier edit[^]*# Earlier/]) assert.match(earlier, part, what);
+  }
+  // `editorPane` needs nothing of the record.
+  const m = meetingItems(withoutDoc('record'), NOW).find(x => x.id === 'mtg-philips');
+  const p = { s: withoutDoc('record'), v: { ...newMeetingsView(), editing: editOf() }, now: NOW, zone: 'UTC' };
+  assert.match(editorPane(p, meetingContext(p, m)), EDITOR);
+});
+
+test('Edit shows for a document’s current version, and Edit and Copy name the document', () => {
+  const s = snapshot();
+  const tab = (key, view = {}, ctx = {}) => sectionOf(s, { summaryTab: { 'mtg-philips': key }, ...view }, ctx);
+  for (const [key, id, name] of [['doc:meeting-notes', 'meeting-notes', 'Meeting notes'], ['doc:short-summary', 'short-summary', 'Short summary']]) {
+    const html = tab(key);
+    assert.match(buttonOf(stripOf(html), 'meeting-edit-tab'), new RegExp(`title="Edit “${name}”" data-id="mtg-philips" data-doc="${id}"[^]*<span>Edit</span>`));
+    assert.match(buttonOf(stripOf(html), 'meeting-copy-tab'), new RegExp(`title="Copy “${name}”"`));
+    // Beside Copy, not in ⋯.
+    assert.equal(html.match(/data-action="meeting-edit-tab"/g).length, 1);
+    const menu = html.match(/<details class="ws-menu[^"]*" data-menu="meeting-mtg-philips"[^]*?<\/details>/)?.[0] || '';
+    assert.match(menu, new RegExp(`data-action="doc-save" data-id="mtg-philips" data-doc="${id}"`), 'its ⋯');
+    assert.doesNotMatch(menu, /Edit “|meeting-edit-tab|"doc-edit"/);
+  }
+  for (const pane of ['transcript', 'files', 'notes']) assert.equal(buttonOf(stripOf(sectionOf(s, { pane })), 'meeting-edit-tab'), '', `${pane}: no document shows in the summary's place`);
+  // Not for an earlier version, in the strip or the Notes pane; one that wasn't kept is the current one.
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  rec.data.docs = rec.data.docs.map(d => (d.id === 'meeting-notes' ? { ...d, version: 2, versions: [{ version: 1, at: 1 }] } : d));
+  const version = n => ({ version: { 'mtg-philips:meeting-notes': n } });
+  for (const pane of ['summary', 'notes']) assert.equal(/data-action="(meeting-edit-tab|doc-edit)"/.test(tab('doc:meeting-notes', { pane, ...version(1) })), false, pane);
+  assert.ok(buttonOf(tab('doc:meeting-notes', version(7)), 'meeting-edit-tab'));
+  assert.ok(buttonOf(tab('doc:short-summary', version(1)), 'meeting-edit-tab'), 'another document’s version');
+  // Not for a plugin's minutes, whose Copy names the tab, nor for a document not made yet.
+  s.settings.meetings = { ...s.settings.meetings, summaryTabs: ['plugin:pod'] };
+  const m = meetingItems(s, NOW).find(x => x.id === 'mtg-philips');
+  const slot = { plugin: 'pod', pluginName: 'Pod', call: callOfMeeting(m).name, header: [], menu: [], minutes: ['## Said'], lines: ['Said'] };
+  const minutes = tab('plugin:pod', {}, { callSlots: [slot], minutesPlugins: [{ id: 'pod', name: 'Pod <1>' }] });
+  assert.match(buttonOf(stripOf(minutes), 'meeting-copy-tab'), /title="Copy “Pod &lt;1&gt;”"/);
+  assert.doesNotMatch(minutes, /meeting-edit-tab|"doc-edit"/);
+  s.settings.meetings = { ...s.settings.meetings, summaryTabs: ['short-summary'] };
+  const unmade = sectionOf(s, { selected: 'mtg-roadmap' });
+  assert.match(unmade, /No Short summary yet\./);
+  assert.doesNotMatch(unmade, /meeting-edit-tab|"doc-edit"/);
 });

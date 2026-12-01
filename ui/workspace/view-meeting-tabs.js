@@ -223,10 +223,34 @@ function docBody(p, mc, doc, version, compact, fold = null) {
   return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title, fold })}</article>`;
 }
 
-function docEditor(p, mc, doc, ed) {
-  const conflict = ed.conflict ? `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>These notes changed while you were editing</strong><p>Version ${e(ed.conflict.version)} was saved meanwhile, so your edit wasn’t saved over it. Read the newer text, then start again from it — your edit stays below to copy from.</p><details class="ws-mtg-newer"><summary>The newer text</summary><pre class="ws-mtg-pre">${e(ed.conflict.text)}</pre></details></div><div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}${button('Start from the newer text', { action: 'doc-edit-rebase', variant: 'primary', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-doc': doc.id } })}</div></div>` : '';
+/** The document editor for edit `ed` of the document called `name`: a conflict's newer text, or
+ *  "Your earlier edit", above it. Needs nothing of the document's record. */
+function docEditor(ed, name) {
+  const conflict = ed.conflict ? `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>These notes changed while you were editing</strong><p>Version ${e(ed.conflict.version)} was saved meanwhile, so your edit wasn’t saved over it. Read the newer text, then start again from it — your edit stays below to copy from.</p><details class="ws-mtg-newer"><summary>The newer text</summary><pre class="ws-mtg-pre">${e(ed.conflict.text)}</pre></details></div><div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}${button('Start from the newer text', { action: 'doc-edit-rebase', variant: 'primary', size: 'sm', attrs: { 'data-id': ed.meetingId, 'data-doc': ed.docId } })}</div></div>` : '';
   const mine = !ed.conflict && ed.mine ? `<details class="ws-mtg-newer ws-mtg-mine"><summary>Your earlier edit</summary><pre class="ws-mtg-pre">${e(ed.mine)}</pre></details>` : '';
-  return `${conflict}${mine}<textarea id="meeting-doc-editor" class="ws-textarea ws-mtg-editor" spellcheck="true" aria-label="Edit ${e(doc.name)} (Markdown)">${e(ed.draft)}</textarea>`;
+  return `${conflict}${mine}<textarea id="meeting-doc-editor" class="ws-textarea ws-mtg-editor" spellcheck="true" aria-label="Edit ${e(name)} (Markdown)">${e(ed.draft)}</textarea>`;
+}
+
+/** Cancel and Save for the edit of one document (`ids`: its `data-id` and `data-doc`). */
+export const editButtons = ids => `${button('Cancel', { action: 'doc-edit-cancel', variant: 'ghost', size: 'sm', attrs: ids })}${button('Save', { action: 'doc-edit-save', variant: 'primary', size: 'sm', iconName: 'check', attrs: ids })}`;
+
+/** The open edit when it is of one of meeting `m`'s documents, else null. */
+export const editOf = (p, m) => (p.v.editing?.meetingId === m.id ? p.v.editing : null);
+
+/** The earlier version of `doc` being read (`v.version`), or null: the current one. */
+export function earlierVersion(p, m, doc) {
+  const version = Number(p.v.version?.[docKey(m.id, doc.id)]);
+  return (doc.versions || []).find(v => Number(v.version) === version) || null;
+}
+
+/** Compact's editor in the summary's place, while `editOf` has an edit: the failure banners, then
+ *  the editor. It comes from the edit alone: when the document or the meeting's record is gone,
+ *  the text stays, and the bar above it says so and copies it. */
+export function editorPane(p, mc) {
+  const ed = editOf(p, mc.m);
+  const gone = mc.docs.some(d => d.id === ed.docId) ? ''
+    : `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>This document is no longer there.</strong></div>${ed.conflict ? '' : `<div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}</div>`}</div>`;
+  return `${failedBanners(mc)}<div class="ws-mtg-docpage" data-doc="${e(ed.docId)}">${gone}${docEditor(ed, ed.name)}</div>`;
 }
 
 /** What a document shows, computed once: its template, the version select, its tools (Cancel
@@ -235,9 +259,10 @@ function docEditor(p, mc, doc, ed) {
 function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   const { m, r } = mc;
   const t = templatesOf(p.s).find(x => x.id === doc.template) || { name: doc.name, kind: 'builtin', color: '#5677C8' };
-  const ed = p.v.editing && p.v.editing.meetingId === m.id && p.v.editing.docId === doc.id && !compare ? p.v.editing : null;
-  const viewing = !compare && !ed ? Number(p.v.version?.[docKey(m.id, doc.id)]) || null : null;
-  const earlier = viewing && (doc.versions || []).find(v => Number(v.version) === viewing);
+  const open = editOf(p, m);
+  const ed = open?.docId === doc.id && !compare ? open : null;
+  const earlier = !compare && !ed ? earlierVersion(p, m, doc) : null;
+  const viewing = earlier ? Number(earlier.version) : null;
   const versions = [{ version: doc.version, at: doc.updatedAt, edited: doc.edited, current: true }, ...[...(doc.versions || [])].reverse().map(v => ({ ...v, current: false }))];
   const ids = { 'data-id': m.id, 'data-doc': doc.id };
   const isMain = doc.id === r.main;
@@ -251,7 +276,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   ]);
   const read = docRead(mc, doc.id, earlier ? viewing : null);
   const tools = ed
-    ? `${button('Cancel', { action: 'doc-edit-cancel', variant: 'ghost', size: 'sm', attrs: ids })}${button('Save', { action: 'doc-edit-save', variant: 'primary', size: 'sm', iconName: 'check', attrs: ids })}`
+    ? editButtons(ids)
     : `${button('', { action: 'doc-copy', iconName: 'copy', variant: 'ghost', size: 'sm', title: 'Copy as Markdown', attrs: ids, disabled: !read?.text })}${button('', { action: 'doc-save', iconName: 'download', variant: 'ghost', size: 'sm', title: 'Save a copy (.md)', attrs: ids, disabled: !read?.text })}${compare || earlier ? '' : button('Edit', { action: 'doc-edit', iconName: 'edit', variant: 'ghost', size: 'sm', attrs: ids, disabled: !read?.text })}${compare ? '' : more}`;
   const made = earlier || doc;
   const kind = t.kind === 'skill' ? 'Skill' : t.kind === 'custom' ? 'Your template' : 'Built-in template';
@@ -262,7 +287,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   ].filter(Boolean).map(e).join(' · ');
   const foot = `<p class="ws-mtg-docfoot">${facts}${!isMain && !earlier ? ` · <button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-main" data-id="${e(m.id)}" data-doc="${e(doc.id)}">make it the main notes</button>` : ''}${made.wishes ? ` · You asked: “${e(made.wishes)}”` : ''}</p>`;
   const earlierBar = earlier ? `<div class="ws-mtg-version-bar">${icon('history')}<span>You’re reading version ${e(viewing)}, from ${e(agoLabel(earlier.at, p.zone, p.now))}. The current one is version ${e(doc.version)}.</span>${button('Back to the current one', { action: 'doc-version-current', variant: 'ghost', size: 'sm', attrs: ids })}${button('Use this version', { action: 'doc-use-version', size: 'sm', attrs: { ...ids, 'data-version': viewing } })}</div>` : '';
-  const body = ed ? docEditor(p, mc, doc, ed) : docBody(p, mc, doc, earlier ? viewing : null, compare);
+  const body = ed ? docEditor(ed, doc.name) : docBody(p, mc, doc, earlier ? viewing : null, compare);
   return { t, ed, vSelect, tools, foot, earlierBar, body };
 }
 
@@ -290,15 +315,22 @@ function docToolbar(p, mc, view, compare, x) {
   return `<div class="ws-mtg-doctools">${picker}${another}<span class="ws-spacer"></span>${compare ? '' : x.vSelect}${side}${compare ? '' : x.tools}</div>`;
 }
 
+/** Each step's failure has its own banner and its own way on: a save's (also a Download again on
+ *  saved notes) and a notes run's (`retry`: false when the strip's primary is its Try again). */
+function failedBanners(mc, { retry = true } = {}) {
+  const { m, run } = mc;
+  const notesRun = run?.kind === 'meeting_notes';
+  const saving = run?.kind === 'transcript_download';
+  return `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc, { retry }) : ''}`;
+}
+
 export function notesTab(p, mc) {
   const { m, docs, run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
   if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
   if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
-  // Each step's failure has its own banner and its own way on: a save's (also a Download again
-  // on saved notes) and a notes run's.
-  const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc) : ''}`;
+  const failedBanner = failedBanners(mc);
   if (!docs.length) {
     const intro = m.state === 'available' ? 'Connect gets the transcript from Teams first, then writes the notes.' : mc.segments ? `${plural(mc.segments.length, 'line')} from ${plural(new Set(mc.segments.map(x => x.address || x.voice)).size, 'speaker')}, already in the meeting folder.` : 'The transcript is in the meeting folder.';
     return `${failedBanner}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
@@ -345,12 +377,9 @@ function foldOf(p, mc, doc) {
  *  as a page with who made it under it; a plugin's minutes as escaped Markdown; or, before the
  *  document, the skeleton while a run makes it, else "No <name> yet.". */
 export function summaryPane(p, mc, tab, { retry = true } = {}) {
-  const { m, run } = mc;
+  const { run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
-  // As in the Notes pane: a save's failure and a notes run's, each with its own way on (`retry`:
-  // false when the strip's primary is that Try again).
-  const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc, { retry }) : ''}`;
   let body;
   if (tab?.doc) {
     const { foot } = docParts(p, mc, tab.doc, { compare: true, side: 'summary' });
@@ -363,7 +392,7 @@ export function summaryPane(p, mc, tab, { retry = true } = {}) {
   } else {
     body = noSummaryCard(p, mc, tab);
   }
-  return `${failedBanner}${body}`;
+  return `${failedBanners(mc, { retry })}${body}`;
 }
 
 /** Why a found or awaited transcript waits (`mc.paused`, see meetingItems), in the words each

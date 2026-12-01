@@ -2544,6 +2544,7 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-back{flex-shrink:0;padding:4px 8px;margin-left:-8px;border:0;border-radius:var(--ws-r-control);background:none;color:var(--ws-accent);font-size:var(--ws-fs-body-sm);font-weight:500;line-height:var(--ws-lh-body);white-space:nowrap}
 .ws-mtg-back:hover{background:var(--ws-raised)}
 .ws-mtg-pane-name{min-width:0;font-size:var(--ws-fs-secondary);color:var(--ws-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-mtg-editing{min-width:0;font-size:var(--ws-fs-body-sm);font-weight:600;line-height:var(--ws-lh-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-mtg-strip>.ws-btn{flex-shrink:0}
 /* The meeting's ⋯ is long: it scrolls rather than run past the section, which clips it
    (app.js sets its max-height from the room below the strip). */

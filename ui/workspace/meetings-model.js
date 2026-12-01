@@ -96,9 +96,10 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
-  // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
-  // shown per meeting, the second one in Side by side, an earlier version being read, the
-  // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
+  // The document editor ({meetingId, docId, name, version, rev, draft, original, conflict, mine};
+  // `original` is the text it was opened with or last saved), the document shown per meeting, the
+  // second one in Side by side, an earlier version being read, the transcript's search and
+  // speaker filter, and the meeting whose whole guest list is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
@@ -110,6 +111,10 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // items sections that are open ("<meeting id>:<document id>" → section numbers).
   summaryTab: {}, foldOpen: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
 });
+
+/** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't
+ *  saved, or was refused (`conflict`), or "Your earlier edit" (`mine`) is kept only there. */
+export const editDirty = ed => !!ed && (!!ed.conflict || !!ed.mine || ed.draft !== ed.original);
 
 const dataOf = x => (x && typeof x === 'object' && 'data' in x ? x.data : x) || null;
 const timeOf = v => {
