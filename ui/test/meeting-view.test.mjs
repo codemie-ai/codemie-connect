@@ -821,4 +821,16 @@ test('an unsaved "+ Add" task is drawn as typed, in its meeting only and escaped
   assert.equal(form(withPanel({ addOpen: true, addDraft: { ...draft, id: 'mtg-roadmap' } })), empty, 'another meeting’s');
   assert.doesNotMatch(empty, /value="Call/);
   assert.equal(form(withPanel({ addDraft: draft })), '', 'closed');
+  assert.doesNotMatch(html, /aria-busy|readonly/);
+});
+
+test('"+ Add" is drawn locked, with the same text and nothing new to read, while its task is saved, in its meeting only', () => {
+  const draft = { id: 'mtg-philips', text: 'Call Sam', owner: '' };
+  const form = html => html.match(/<form class="ws-mtg-add-task"[^]*?<\/form>/)?.[0] || '';
+  const open = form(withPanel({ addOpen: true, addDraft: draft }));
+  const locked = form(withPanel({ addOpen: true, addDraft: { ...draft, saving: true } }));
+  assert.match(locked, /^<form [^>]* aria-busy="true"/);
+  assert.match(locked, /<input [^>]*name="text"[^>]* readonly/);
+  assert.equal(locked.replace(' aria-busy="true"', '').replace(' readonly', ''), open, 'not disabled, so what has the focus keeps it');
+  assert.doesNotMatch(form(withPanel({ addOpen: true, addDraft: { ...draft, id: 'mtg-roadmap', saving: true } })), /aria-busy|readonly|Call Sam/);
 });

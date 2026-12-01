@@ -675,13 +675,15 @@ function boardRow(p, t) {
 }
 
 /** The form that adds a task to this meeting, owned by me, someone invited or nobody yet; `draft`
- *  (`{text, owner}`) is what was typed in it so far. */
+ *  (`{text, owner, saving}`) is what was typed in it so far. While that is `saving` the form is
+ *  locked: its text is read-only, so it keeps the focus, and the controller takes no other change
+ *  or submit (app.js keeps its owner and Add from doing anything). */
 export function addTaskForm(p, mc, draft = null) {
   const people = mc.people.filter(x => x.address && !x.me);
   const mine = meOf(p.s).address || 'You';
   const owner = draft ? draft.owner : mine;
   const pick = (value, label) => option(value, label, value === owner);
-  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off"${draft ? attr('value', draft.text) : ''}>${selectBox('name="owner" aria-label="Owner of the new task"', `${pick(mine, 'Me')}${people.map(x => pick(x.address, x.name)).join('')}${pick('', 'Nobody yet')}`)}${button('Add', { type: 'submit' })}</form>`;
+  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}"${draft?.saving ? ' aria-busy="true"' : ''}>${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off"${draft ? attr('value', draft.text) : ''}${draft?.saving ? ' readonly' : ''}>${selectBox('name="owner" aria-label="Owner of the new task"', `${pick(mine, 'Me')}${people.map(x => pick(x.address, x.name)).join('')}${pick('', 'Nobody yet')}`)}${button('Add', { type: 'submit' })}</form>`;
 }
 
 /** The action items (spec "The action items column"), in the side panel: "+ Add", the meeting's

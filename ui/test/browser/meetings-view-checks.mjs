@@ -1148,6 +1148,490 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await context.close().catch(() => {});
   }
 
+  // ------------------------------------------------- the panel: what is typed, late times, plugin minutes
+  const FIELD = `${ADD} [name=text]`;
+  const OWNER = `${ADD} [name=owner]`;
+  const openAdd = async page => {
+    await page.click('[data-action="meeting-item-add-open"]');
+    await page.waitForFunction(sel => document.activeElement?.matches(sel), FIELD);
+  };
+  /** "+ Add" as the page has it: the text, the owner, whether it is locked, and whether its text
+   *  has the focus, with the cursor. Nothing in it is ever disabled. */
+  const addNow = page => page.evaluate(sel => {
+    const form = document.querySelector(sel);
+    if (!form) return null;
+    const { text, owner } = form.elements;
+    const locked = form.getAttribute('aria-busy') === 'true' && text.readOnly;
+    return JSON.stringify([text.value, owner.value, locked, document.activeElement === text ? [text.selectionStart, text.selectionEnd] : null, [...form.elements].some(x => x.disabled)]);
+  }, ADD);
+  const addIs = async (page, want, what) => {
+    const now = await addNow(page);
+    assert(now === JSON.stringify(want), `${what}: ${now}, not ${JSON.stringify(want)}`);
+  };
+  const toView = async (page, view) => {
+    // A field with the focus would hold back the draw that changes the view.
+    await page.click('.ws-mtg-head h2');
+    await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
+    await page.waitForSelector('.ws-mtg-meeting-section', { state: view === 'compact' ? 'attached' : 'detached' });
+    await settled(page);
+  };
+  /** Native holds the next `op` (`letGo` lets it go; `refuse` first makes it refuse it). */
+  const hold = (page, op) => page.evaluate(x => { window.__release = undefined; window.__holdNext = x; }, op);
+  const holding = page => page.waitForFunction(() => typeof window.__release === 'function');
+  const letGo = page => page.evaluate(() => window.__release());
+  const refuse = (page, op) => page.evaluate(x => { window.__failNext = { op: x, code: 'io', message: 'Connect couldn’t save that.' }; }, op);
+  const refusedToast = '.ws-toast:has-text("Connect couldn’t save that.")';
+
+  for (const refused of [false, true]) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view side panel g: a task typed in Compact’s "+ Add" survives one ${refused ? 'refused' : 'added'} in Default, and coming back`, async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await openAdd(page);
+      const owner = await page.locator(`${OWNER} option`).nth(1).getAttribute('value');
+      await page.selectOption(OWNER, owner);
+      await page.fill(FIELD, 'Compact’s own task');
+      await toView(page, 'default');
+      await page.click('[data-action="dock-tab"][data-tab="mtg-tasks"]');
+      await page.waitForSelector(FIELD);
+      assert(await page.locator(FIELD).inputValue() === '', 'Default has its own form');
+      if (refused) await refuse(page, 'task_save');
+      await page.fill(FIELD, 'Default’s task');
+      await page.press(FIELD, 'Enter');
+      if (refused) await page.waitForSelector(refusedToast);
+      else await page.waitForFunction(sel => document.querySelector(sel)?.value === '', FIELD);
+      await settled(page);
+      assert((await calls(page, 'task_save')).map(x => x.text).join() === (refused ? '' : 'Default’s task'), 'what was saved');
+      await toView(page, 'compact');
+      await page.waitForSelector(FIELD);
+      const now = JSON.parse(await addNow(page));
+      assert(now[0] === 'Compact’s own task' && now[1] === owner && now[2] === false, JSON.stringify(now));
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const refused of [true, false]) {
+    for (const by of ['Enter', 'Add']) {
+      const { page, context, errors } = await panelPage();
+      await check(`meetings-view side panel h: "+ Add" sent with ${by} keeps its text, owner and focus, locked, until its save ends; ${refused ? 'refused, all of it can be edited' : 'added, it is empty and ready'}`, async () => {
+        await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+        await openAdd(page);
+        const owners = await page.locator(`${OWNER} option`).evaluateAll(list => list.map(x => x.value));
+        await page.selectOption(OWNER, owners[1]);
+        await page.fill(FIELD, 'Call Sam');
+        await page.evaluate(sel => { const x = document.querySelector(sel); x.focus(); x.setSelectionRange(2, 5); window.__field = x; }, FIELD);
+        await hold(page, 'task_save');
+        if (refused) await refuse(page, 'task_save');
+        if (by === 'Enter') await page.keyboard.press('Enter');
+        else await page.click(`${ADD} [type=submit]`);
+        await holding(page);
+        const cursor = by === 'Enter' ? [2, 5] : null;
+        const was = ['Call Sam', owners[1], true, cursor, false];
+        await addIs(page, was, 'while it is saved');
+        if (by === 'Enter') assert(await page.evaluate(() => document.activeElement === window.__field), 'the same field, with the focus');
+        // Nothing does anything: not before the next draw, nor after one.
+        for (const when of ['before a draw', 'after a draw']) {
+          await page.evaluate(sel => document.querySelector(sel).focus(), FIELD);
+          await page.evaluate(sel => document.querySelector(sel).setSelectionRange(2, 5), FIELD);
+          const still = ['Call Sam', owners[1], true, [2, 5], false];
+          await page.keyboard.type(' and Anouk');
+          await page.keyboard.press('Backspace');
+          await addIs(page, still, `${when}: typing`);
+          await page.keyboard.press('Enter');
+          await worked(page);
+          await addIs(page, still, `${when}: Enter`);
+          const add = await page.locator(`${ADD} [type=submit]`).boundingBox();
+          await page.mouse.click(add.x + add.width / 2, add.y + add.height / 2);
+          const select = await page.locator(OWNER).boundingBox();
+          await page.mouse.click(select.x + select.width / 2, select.y + select.height / 2);
+          await worked(page);
+          await addIs(page, still, `${when}: a click on Add and on the owner`);
+          await page.focus(OWNER);
+          // Stopped, not only put back: a key can also open the owner's menu.
+          await page.evaluate(() => { window.__keys = []; document.addEventListener('keydown', ev => window.__keys.push(ev.defaultPrevented)); });
+          for (const key of ['ArrowDown', 'ArrowUp', 'End', 'n']) await page.keyboard.press(key);
+          await worked(page);
+          assert(await page.evaluate(() => window.__keys.length >= 4 && window.__keys.every(Boolean)), `${when}: the owner's keys are stopped`);
+          await addIs(page, ['Call Sam', owners[1], true, null, false], `${when}: the owner with the keys`);
+          assert(await focusIs(page, OWNER), 'the owner keeps the focus');
+          // As a menu that was open already would choose.
+          await page.evaluate(sel => { const x = document.querySelector(sel); x.selectedIndex = 0; x.dispatchEvent(new Event('input', { bubbles: true })); x.dispatchEvent(new Event('change', { bubbles: true })); }, OWNER);
+          await addIs(page, ['Call Sam', owners[1], true, null, false], `${when}: another owner chosen`);
+          await page.keyboard.press('Tab');
+          assert(await focusIs(page, `${ADD} [type=submit]`), 'Tab still works');
+          await page.keyboard.press('Enter');
+          await page.keyboard.press('Space');
+          await worked(page);
+          if (when === 'before a draw') {
+            await page.focus(FIELD);
+            await page.evaluate(() => window.__workspace.render());
+            assert(await focusIs(page, FIELD), 'a draw keeps the focus');
+          }
+        }
+        assert(!(await page.locator(SIDE).innerText()).match(/saving|adding…/i), 'no words for it');
+        // Closed and opened again, the form and then the panel: the same.
+        await page.click('[data-action="meeting-item-add-open"]');
+        await page.waitForSelector(ADD, { state: 'detached' });
+        await page.click('[data-action="meeting-item-add-open"]');
+        await page.waitForSelector(ADD);
+        assert(JSON.parse(await addNow(page)).slice(0, 3).join() === `Call Sam,${owners[1]},true`, 'opened again');
+        await page.click('[data-action="meeting-panel-close"]');
+        await page.click(OPEN);
+        await page.waitForSelector(ADD);
+        assert(JSON.parse(await addNow(page)).slice(0, 3).join() === `Call Sam,${owners[1]},true`, 'the panel opened again');
+        await page.focus(FIELD);
+        await page.evaluate(sel => document.querySelector(sel).setSelectionRange(8, 8), FIELD);
+        await letGo(page);
+        if (refused) {
+          await page.waitForSelector(refusedToast);
+          await worked(page);
+          await addIs(page, ['Call Sam', owners[1], false, [8, 8], false], 'refused');
+          await page.keyboard.type(' today');
+          await page.selectOption(OWNER, owners[2]);
+          await addIs(page, ['Call Sam today', owners[2], false, [14, 14], false], 'it can be edited');
+          await page.press(FIELD, 'Enter');
+          await page.waitForFunction(sel => document.querySelector(sel)?.value === '', FIELD);
+          const sent = await calls(page, 'task_save');
+          assert(sent.length === 1 && sent[0].text === 'Call Sam today' && sent[0].owner === owners[2], JSON.stringify(sent));
+        } else {
+          await page.waitForFunction(sel => document.querySelector(sel)?.value === '', FIELD);
+          await worked(page);
+          await addIs(page, ['', owners[0], false, [0, 0], false], 'added');
+          await page.keyboard.type('Next');
+          await settled(page);
+          await addIs(page, ['Next', owners[0], false, [4, 4], false], 'ready for the next one');
+          const sent = await calls(page, 'task_save');
+          assert(sent.length === 1 && sent[0].text === 'Call Sam' && sent[0].owner === owners[1], JSON.stringify(sent));
+          assert(await page.locator(`${SIDE} .ws-mtg-item-title:text-is("Call Sam")`).count() === 1, 'added once');
+        }
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  for (const refused of [true, false]) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view side panel h: "+ Add" closed while its task is ${refused ? 'refused has the task' : 'added is empty'} once opened again, also from Default`, async () => {
+      for (const away of ['"+ Add"', 'the panel', 'Default']) {
+        if (!await page.locator(ADD).count()) await openAdd(page);
+        await page.fill(FIELD, `Task for ${away}`);
+        await hold(page, 'task_save');
+        if (refused) await refuse(page, 'task_save');
+        await page.press(FIELD, 'Enter');
+        await holding(page);
+        await page.click('.ws-mtg-head h2');
+        // Only the window's copy of the view changes, until the next snapshot: a real change of it
+        // would wait for this save to end.
+        const view = v => page.evaluate(x => { window.__workspace.store.get().snapshot.settings.view = x; return window.__workspace.render(); }, v);
+        if (away === 'Default') await view('default');
+        else await page.click(away === 'the panel' ? '[data-action="meeting-panel-close"]' : '[data-action="meeting-item-add-open"]');
+        await letGo(page);
+        if (refused) await page.waitForSelector(refusedToast);
+        else await page.waitForFunction(text => window.__workspace.store.get().snapshot.records.some(r => r.kind === 'commitment' && r.data.text === text), `Task for ${away}`);
+        await settled(page);
+        if (away === 'Default') await view('compact');
+        else if (away === 'the panel') await page.click(OPEN);
+        else await openAdd(page);
+        await page.waitForSelector(ADD);
+        const now = JSON.parse(await addNow(page));
+        assert(now[0] === (refused ? `Task for ${away}` : '') && now[2] === false, `${away}: ${JSON.stringify(now)}`);
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(x => x.remove()));
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  /** Clicks a time in the summary while the transcript is read again, and native holds that read.
+   *  `before` is done first; the read is let go with `transcriptEnds`. */
+  const timeWhileReading = async (page, before = async () => {}) => {
+    await page.waitForSelector('.ws-mtg-summary [data-action="meeting-goto-line"]');
+    await settled(page);
+    await before();
+    await hold(page, 'meeting_read');
+    // The meeting changed: what was read of it is read again, the transcript first.
+    await page.evaluate(id => window.__meetingChanged(id, m => { m.data.marker = 'again'; }), PHILIPS);
+    await page.waitForFunction(id => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === 'again'), PHILIPS);
+    // Not drawn while a field is in use: the summary is still there. Drawn, it is being read too,
+    // and shows with the next draw (the minute's, say), before the transcript.
+    if (!await page.evaluate(() => document.activeElement?.matches('input'))) {
+      await holding(page);
+      await page.waitForFunction(id => Object.values(window.__workspace.meetingsUi.data(id).docs || {}).some(x => x.text), PHILIPS);
+      await page.evaluate(() => window.__workspace.render());
+    }
+    await page.waitForSelector('.ws-mtg-summary [data-action="meeting-goto-line"]');
+    await worked(page);
+    await page.locator('.ws-mtg-summary [data-action="meeting-goto-line"]:visible').last().click();
+    await holding(page);
+    assert(await page.evaluate(id => window.__workspace.meetingsUi.data(id).transcript === undefined, PHILIPS), 'the transcript is being read');
+  };
+  const transcriptEnds = async page => {
+    await letGo(page);
+    await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+    await worked(page);
+  };
+  /** The field in use in the panel, as it is: the same element, its text and cursor, and the tab. */
+  const inUse = page => page.evaluate(() => {
+    const x = document.activeElement;
+    const where = x?.closest('.ws-mtg-side');
+    const at = x?.type === 'text' || x?.type === 'search' ? [x.selectionStart, x.selectionEnd] : null;
+    return JSON.stringify([!!where, x === window.__field, x?.value, at, document.querySelector('.ws-mtg-side-tabs [aria-selected="true"]')?.dataset.tab, window.__workspace.state.meetings.focusLine]);
+  });
+  /** A time clicked once the transcript is read happens at once, on its line. */
+  const timeLands = async page => {
+    // What was read while a field was in use is drawn once that is left.
+    await page.click('.ws-mtg-head h2');
+    await settled(page);
+    await page.evaluate(() => window.__workspace.render());
+    await page.locator('.ws-mtg-summary [data-action="meeting-goto-line"]:visible').last().click();
+    await page.waitForSelector(`${SIDE} .ws-mtg-line.ws-mtg-focus`);
+    assert(await focusIs(page, '.ws-mtg-line.ws-mtg-focus'), 'a time clicked now lands, with the focus on its line');
+  };
+
+  for (const add of ['opened and typed in after the time', 'open before it, and only clicked into']) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view side panel i: a late time leaves "+ Add" alone, ${add}`, async () => {
+      const typed = add.startsWith('opened') ? 'Call S' : '';
+      await timeWhileReading(page, typed ? undefined : () => openAdd(page));
+      if (typed) {
+        await openAdd(page);
+        await page.keyboard.type(typed);
+        await page.keyboard.press('ArrowLeft');
+      } else await page.click(FIELD);
+      await page.evaluate(() => { window.__field = document.activeElement; });
+      const was = await inUse(page);
+      const at = Math.max(0, typed.length - 1);
+      assert(was === JSON.stringify([true, true, typed, [at, at], 'items', null]), was);
+      await transcriptEnds(page);
+      assert(await inUse(page) === was, `${await inUse(page)} after ${was}`);
+      await page.keyboard.type('/x');
+      assert(await page.locator(FIELD).inputValue() === `${typed.slice(0, at)}/x${typed.slice(at)}`, 'the next keys go into the field');
+      await settled(page);
+      assert(await focusIs(page, FIELD) && await page.locator('#meetings-search').count() === 0, 'and the list’s search isn’t opened');
+      await timeLands(page);
+      await page.click(panelTab('items'));
+      assert(await page.locator(FIELD).inputValue() === `${typed.slice(0, at)}/x${typed.slice(at)}`, 'the task typed is kept');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage();
+    await check('meetings-view side panel i: a late time leaves a row’s date alone, not committed yet', async () => {
+      const DATE = `${SIDE} .ws-mtg-item-detail input[type=date]`;
+      await timeWhileReading(page, async () => {
+        await page.click(`${SIDE} .ws-mtg-item-open`);
+        await page.waitForSelector(DATE);
+      });
+      const task = await page.locator(DATE).getAttribute('data-id');
+      await page.evaluate(sel => { const x = document.querySelector(sel); x.value = ''; x.focus(); window.__field = x; }, DATE);
+      // Its first part only (the day or the month): the field has no date yet, and tells nobody.
+      await page.keyboard.type('12');
+      const was = await inUse(page);
+      assert(was === JSON.stringify([true, true, '', null, 'items', null]), was);
+      await transcriptEnds(page);
+      assert(await inUse(page) === was, `${await inUse(page)} after ${was}`);
+      await page.keyboard.type('122026');
+      assert(await page.evaluate(() => window.__field.value) === '2026-12-12', `the rest of the date goes on where it was: ${await page.evaluate(() => window.__field.value)}`);
+      assert((await calls(page, 'task_save')).length === 0, 'nothing saved yet');
+      await page.click('.ws-mtg-head h2');
+      await page.waitForFunction(() => window.__bridgeCalls.some(([op]) => op === 'task_save'));
+      const saved = await lastCall(page, 'task_save');
+      assert(saved.id === task && saved.due === '2026-12-12', JSON.stringify(saved));
+      await settled(page);
+      await timeLands(page);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { tab: 'transcript' } });
+    await check('meetings-view side panel i: a late time leaves the transcript search alone', async () => {
+      const SEARCH = '#meeting-transcript-search';
+      await timeWhileReading(page, async () => {
+        await page.fill(SEARCH, 'pilot');
+        await page.waitForSelector(`${SIDE} .ws-mtg-hit`);
+        await settled(page);
+      });
+      await page.evaluate(sel => { const x = document.querySelector(sel); x.focus(); x.setSelectionRange(1, 3); window.__field = x; }, SEARCH);
+      const was = await inUse(page);
+      assert(was === JSON.stringify([true, true, 'pilot', [1, 3], 'transcript', null]), was);
+      await transcriptEnds(page);
+      assert(await inUse(page) === was, `${await inUse(page)} after ${was}`);
+      await page.keyboard.type('X');
+      await page.waitForFunction(() => /No lines match/.test(document.querySelector('.ws-mtg-side').textContent));
+      await settled(page);
+      assert(await page.locator(SEARCH).inputValue() === 'pXot' && await focusIs(page, SEARCH), 'the next key goes into the search');
+      await timeLands(page);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage();
+    await check('meetings-view side panel i: the list search’s late draw takes no focus after a panel field in use that it takes away', async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await page.click('[data-action="meeting-search-open"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meetings-search');
+      await openAdd(page);
+      // The meeting goes, which isn't drawn while its field is in use.
+      await page.evaluate(id => window.__meetingChanged(id), PHILIPS);
+      await page.waitForFunction(id => !window.__workspace.store.get().snapshot.records.some(r => r.id === id), PHILIPS);
+      assert(await focusIs(page, FIELD), 'the field is still in use');
+      await page.evaluate(() => { const x = document.getElementById('meetings-search'); x.value = 'e'; x.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForSelector(FIELD, { state: 'detached' });
+      await settled(page);
+      assert(!await focusIs(page, '#meetings-search'), 'what is typed next doesn’t go into the search');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage();
+    await check('meetings-view side panel i: a late save that closes the editor in use moves the focus to Edit, but not from "+ Add"', async () => {
+      await openAdd(page);
+      for (const [field, focus] of [['#meeting-doc-editor', '.ws-mtg-strip [data-action="meeting-edit-tab"]'], [FIELD, FIELD]]) {
+        await page.click('[data-action="meeting-edit-tab"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+        await page.keyboard.type('More. ');
+        await hold(page, 'meeting_doc');
+        await page.click('[data-action="doc-edit-save"]');
+        await holding(page);
+        await page.focus(field);
+        await letGo(page);
+        await page.waitForSelector('.ws-mtg-editing', { state: 'detached' });
+        await settled(page);
+        assert(await focusIs(page, focus), `${field}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 90))}`);
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  /** Compact on the Philips sync with the synthetic `hello` plugin on and pinned, through the real
+   *  host (host.js), sandboxed frame, shim and messages. Only its client half is this check's: it
+   *  gives `call.minutes` (`__said`, for every meeting). `answers.hold()` keeps the frame's
+   *  `slots` messages from being sent, and `answers.send()` sends them. `window.__tabs` lists the
+   *  panel's tab at each draw. */
+  const minutesPage = async () => {
+    const o = await panelPage({ saved: { tab: 'files' }, settings: { meetings: { summaryTabs: ['plugin:hello'] } } });
+    const { page } = o;
+    await page.addInitScript(() => {
+      if (window.top === window) return;
+      const send = MessagePort.prototype.postMessage;
+      window.__held = [];
+      MessagePort.prototype.postMessage = function post(m, ...rest) {
+        if (window.__hold && m?.type === 'slots') window.__held.push(() => send.call(this, m, ...rest));
+        else send.call(this, m, ...rest);
+      };
+    });
+    await page.route(/\/plugin-frames\/hello\/client\.js/, async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: `export function apply(ctx) {
+        globalThis.__said = 'Said by the plugin';
+        globalThis.__draw = () => ctx.render();
+        ctx.slots.add('call.minutes', { id: 'm', render: () => globalThis.__said && '<p>' + globalThis.__said + '</p>' });
+      }` });
+    });
+    await page.evaluate(async () => {
+      const ask = (op, data) => window.__TAURI__.core.invoke('plugins_request', { op, data });
+      const { name: market } = await ask('market_add', { source: '/Users/qa/Plugins/acme-market' });
+      const { sheet, sheetHash } = await ask('inspect', { market, id: 'hello' });
+      await ask('install', { market, id: 'hello', sheetHash, agreed: sheet.map(x => x.key) });
+      window.__emitNative('plugins:reloaded');
+    });
+    await page.waitForSelector('iframe[data-plugin-frame="hello"][data-plugin-ready]', { state: 'attached' });
+    await page.waitForSelector('.ws-mtg-tabs [role="tab"]:has-text("Hello")');
+    await settled(page);
+    const frame = page.frames().find(f => f.url().includes('/plugin-frames/hello/'));
+    assert(await page.locator('iframe[data-plugin-frame="hello"]').getAttribute('sandbox') === 'allow-scripts', 'the frame is sandboxed');
+    await page.evaluate(() => {
+      window.__tabs = [];
+      new MutationObserver(list => {
+        for (const x of list) if (x.target.id === 'workspace-page' && x.addedNodes.length) window.__tabs.push(document.querySelector('.ws-mtg-side-tabs [aria-selected="true"]')?.dataset.tab);
+      }).observe(document.getElementById('workspace-app'), { childList: true, subtree: true });
+    });
+    const answers = {
+      hold: () => frame.evaluate(() => { window.__hold = true; }),
+      held: () => frame.waitForFunction(() => window.__held.length > 0),
+      send: () => frame.evaluate(() => { window.__hold = false; window.__held.splice(0).forEach(send => send()); }),
+      say: text => frame.evaluate(x => { window.__said = x; window.__draw(); }, text),
+    };
+    return { ...o, answers };
+  };
+  const tabNow = page => page.locator('.ws-mtg-side-tabs [aria-selected="true"]').getAttribute('data-tab');
+  const said = (page, text) => page.waitForSelector(`.ws-mtg-summary :text("${text}")`);
+
+  {
+    const { page, context, errors, answers } = await minutesPage();
+    await check('meetings-view side panel j: a meeting with only a plugin’s minutes opens on the saved tab once its frame answers, each time, and later answers leave the tab', async () => {
+      for (const visit of [1, 2]) {
+        await answers.hold();
+        await page.evaluate(() => { window.__tabs.length = 0; });
+        await select(page, settled, 'mtg-critique');
+        await answers.held();
+        assert(await tabNow(page) === 'transcript' && !(await reading(page)).includes('Said by the plugin'), `visit ${visit}: not answered yet`);
+        await answers.send();
+        await said(page, 'Said by the plugin');
+        assert(await tabNow(page) === 'files', `visit ${visit}: ${await tabNow(page)}, not the saved tab, with the minutes`);
+        await page.waitForSelector(`${SIDE} .ws-mtg-file`);
+        await settled(page);
+        const tabs = (await page.evaluate(() => window.__tabs)).filter((x, i, all) => x !== all[i - 1]);
+        assert(tabs.at(-1) === 'files' && tabs.filter(x => x === 'files').length <= 2 && tabs.slice(-2).join() === 'transcript,files', `visit ${visit}: the tabs drawn: ${tabs}`);
+        assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ tab: 'files' }), 'nothing is saved');
+        // Once only.
+        await page.evaluate(() => { window.__workspace.state.meetings.panel = { ...window.__workspace.state.meetings.panel, tab: 'items' }; return window.__workspace.render(); });
+        await answers.say('Said once more');
+        await said(page, 'Said once more');
+        assert(await tabNow(page) === 'items', 'its next answer leaves the tab');
+        await answers.say('Said by the plugin');
+        await said(page, 'Said by the plugin');
+        await select(page, settled, PHILIPS);
+      }
+      // It answered with nothing: what it says later leaves the tab.
+      await answers.say('');
+      await select(page, settled, 'mtg-critique');
+      await answers.say('Written since');
+      await said(page, 'Written since');
+      assert(await tabNow(page) === 'transcript', 'settled by an answer with nothing');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors, answers } = await minutesPage();
+    await check('meetings-view side panel j: a tab picked before the plugin answers stays, and so does the search being used', async () => {
+      await answers.hold();
+      await select(page, settled, 'mtg-critique');
+      await answers.held();
+      await pickTab(page, settled, 'items');
+      await answers.send();
+      await said(page, 'Said by the plugin');
+      await settled(page);
+      assert(await tabNow(page) === 'items' && JSON.stringify(await savedPanel(page)) === JSON.stringify({ tab: 'files' }), `${await tabNow(page)}: the tab picked stays, and isn’t saved`);
+      await select(page, settled, PHILIPS);
+      await answers.hold();
+      await select(page, settled, 'mtg-critique');
+      await answers.held();
+      await page.click('#meeting-transcript-search');
+      await answers.send();
+      // The page isn't drawn for it while the search is used, but other draws (the minute's) go on.
+      await page.waitForFunction(async () => { await window.__workspace.render(); return document.querySelector('.ws-mtg-main').textContent.includes('Said by the plugin'); });
+      assert(await tabNow(page) === 'transcript' && await focusIs(page, '#meeting-transcript-search'), 'the search stays, with the focus');
+      await page.click('.ws-mtg-head h2');
+      await page.evaluate(() => window.__workspace.render());
+      assert(await tabNow(page) === 'transcript', 'also once it is left');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   {
     const { page, context, errors } = await panelPage({ id: 'mtg-roadmap' });
     await check('meetings-view side panel f: at 1440 px with the list open nothing is cut off: no notes, waiting, saving, failed, Versions', async () => {

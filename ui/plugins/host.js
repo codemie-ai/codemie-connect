@@ -86,13 +86,15 @@ export function openableUrl(raw) {
 /**
  * The host. `invoke` is Connect's own invoke; `frameUrl(id, path)` the frame's address
  * (`pluginUrl`); `about()` → {name, version, engine}; `theme()` → 'light' | 'dark'; `whereNow()`
- * → where the window is when no plugin is shown. `on*` are the window's reactions.
+ * → where the window is when no plugin is shown. `on*` are the window's reactions;
+ * `onAnswer(id, call)` is a frame with `call.minutes` answering for meeting `call` the first time
+ * since `setCall` (or since it loaded), with its slots taken and before `onSlots`.
  */
 export function createPluginHost({
   invoke, frameUrl, doc = document, win = window, about = () => ({ name: 'CodeMie Connect', version: '', engine: '1.0' }),
   theme = () => 'light', whereNow = () => ({ view: 'today', section: '', route: '' }),
   onChange = () => {}, onGo = () => {}, onNotice = () => {}, onCopy = () => {}, onOpen = () => {}, now = () => Date.now(),
-  confirmSkill = async () => false, onSlots = () => {}, onCall = () => {},
+  confirmSkill = async () => false, onSlots = () => {}, onAnswer = () => {}, onCall = () => {},
 }) {
   /** plugin id → {id, name, version, client, key, el, port, contrib, calls, nextId, height, error, errors, ready, shown, paletteAt} */
   const frames = new Map();
@@ -134,7 +136,7 @@ export function createPluginHost({
     const rec = {
       id: p.id, name: String(p.name || p.id), version: String(p.version || ''), client: String(p.client), key: keyOf(p),
       el: null, port: null, contrib: EMPTY, calls: new Map(), nextId: 1, height: 0, error: '', errors: [], ready: false, shown: false,
-      paletteAt: 0, generation: 0, slots: null, sheet: false, minutesSlot: false,
+      paletteAt: 0, generation: 0, slots: null, answered: false, sheet: false, minutesSlot: false,
       storage: Promise.resolve(invoke('plugins_request', { op: 'client_storage', data: { id: p.id } }))
         .then(r => (r && r.items && typeof r.items === 'object' ? r.items : {}), () => ({})),
       // Its own phrases that name Echo, which its frame says in Connect's words.
@@ -170,6 +172,7 @@ export function createPluginHost({
     rec.el?.removeAttribute?.('data-plugin-ready');
     rec.error = '';
     rec.slots = null;
+    rec.answered = false;
     rec.sheet = false;
     rec.minutesSlot = false;
     const storage = await rec.storage;
@@ -327,6 +330,12 @@ export function createPluginHost({
         const had = JSON.stringify(rec.slots);
         rec.slots = m.call && (m.header.length || m.menu.length || m.minutes.length || m.lines.length)
           ? { call: m.call, header: m.header, menu: m.menu, minutes: m.minutes, lines: m.lines } : null;
+        // Its first answer for that meeting, also one with nothing (`slots` is null before and after
+        // it). A frame draws its slots before its client half has run too: that is no answer.
+        if (call && rec.minutesSlot && !rec.answered) {
+          rec.answered = true;
+          onAnswer(rec.id, call.name);
+        }
         if (JSON.stringify(rec.slots) !== had) onSlots();
         return;
       }
@@ -481,6 +490,7 @@ export function createPluginHost({
     callJson = json;
     for (const rec of frames.values()) {
       rec.slots = null;
+      rec.answered = false;
       send(rec, { kind: 'event', type: 'call', call, where: whereFor(rec.shown ? target : null) });
     }
   }

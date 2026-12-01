@@ -2546,7 +2546,8 @@ const meetingsUi = store && createMeetingsController({
     await route('calendar');
     return eventDialog(getRecord('event', id));
   },
-  canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
+  canRender: (besides = null) => ready && !modalOpen() && !taskDrag && (!editing() || (besides !== null && document.activeElement.matches(besides))),
+  panelInUse: () => editing() && !!document.activeElement.closest('.ws-mtg-side'),
   choiceFree,
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   dock: dockFor('meetings'),
@@ -3527,7 +3528,8 @@ document.addEventListener('submit', async ev => {
   // Send is a plain button handled by the click handler and ⌘↩. Default's own form submits with
   // its Review & send, told by its mark and not by the view, which may have changed since.
   if (form.dataset.form === 'reply' && !form.hasAttribute('data-review')) return;
-  const buttons = [...form.querySelectorAll('button[type=submit]')];
+  // Compact's "+ Add" is locked by its controller instead, so that its button keeps the focus.
+  const buttons = form.matches('.ws-mtg-add-task') && viewOnScreen() === 'compact' ? [] : [...form.querySelectorAll('button[type=submit]')];
   buttons.forEach(b => { b.disabled = true; });
   try {
     await submitForm(form);
@@ -3538,6 +3540,15 @@ document.addEventListener('submit', async ev => {
     if (form.dataset.form === 'reply') syncReplyBox(document.getElementById('reply-body'));
   }
 });
+
+// Compact's "+ Add" while its task is saved (its text is read-only): its owner and Add do nothing,
+// and a press on them leaves the focus where it is. Tab still moves it, and shortcuts work.
+for (const type of ['mousedown', 'keydown']) {
+  document.addEventListener(type, ev => {
+    if (type === 'keydown' && (ev.key === 'Tab' || ev.metaKey || ev.ctrlKey)) return;
+    if (ev.target.closest?.('.ws-mtg-add-task[aria-busy=true] :is(select, button)')) ev.preventDefault();
+  }, true);
+}
 
 document.addEventListener('input', ev => {
   if (codemie.input(ev.target)) return;
@@ -3596,10 +3607,11 @@ document.addEventListener('input', ev => {
     clearTimeout(meetingSearchTimer);
     const pos = ev.target.selectionStart;
     meetingSearchTimer = setTimeout(async () => {
+      // In Compact the editor and "+ Add" can be beside the search: gone to since, they keep the
+      // focus. Asked before the draw, which can take that field away (a held update's, say).
+      const away = compactView() && editing() && document.activeElement.id !== which;
       await render();
-      // In Compact the editor and "+ Add" can be beside the search: typed in since, they keep the
-      // focus.
-      if (compactView() && editing() && document.activeElement.id !== which) return;
+      if (away) return;
       const input = document.getElementById(which);
       input?.focus();
       input?.setSelectionRange(pos, pos);
@@ -4298,6 +4310,7 @@ async function boot() {
     onOpen: confirmPluginLink,
     confirmSkill: confirmPluginSkill,
     onSlots: () => { if (state.route === 'meetings') pluginsChanged(); },
+    onAnswer: (id, name) => meetingsUi.slotsAnswered(id, name),
     onCall: folder => openMeetingFolder(folder),
   }).mount(document.body);
   // Connect's terminal: Claude Code sessions (a plugin's "Ask the vault", a coding agent) in a
