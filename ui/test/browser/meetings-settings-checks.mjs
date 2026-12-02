@@ -199,7 +199,8 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         const skillId = await page.locator('.ws-ms-tpl-card:has-text("Interview review")').getAttribute('data-template');
         const recapId = await page.locator('.ws-ms-tpl-card:has-text("Client recap")').getAttribute('data-template');
         // "When you open a meeting": pin Short summary, then Meeting notes, from a template's ⋯;
-        // Move up puts Meeting notes first; Open a meeting on → Transcript.
+        // Move up puts Meeting notes first; Side panel starts on → Transcript (spec
+        // 2026-12-01-compact-meetings-side-panel § 7, which replaced "Open a meeting on").
         await page.click('.ws-ms-tpl-card[data-template="short-summary"] .ws-menu > summary');
         await page.click('.ws-ms-tpl-card[data-template="short-summary"] [data-action="meetings-settings-pin"]');
         await waitCall(page, 'settings_update', "d => JSON.stringify(d.meetings?.summaryTabs) === JSON.stringify(['short-summary'])");
@@ -211,9 +212,12 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.click('.ws-ms-pins li[data-pin="meeting-notes"] [data-action="meetings-settings-pin-move"][data-d="-1"]');
         await waitCall(page, 'settings_update', "d => JSON.stringify(d.meetings?.summaryTabs) === JSON.stringify(['meeting-notes','short-summary'])");
         await page.waitForFunction(() => [...document.querySelectorAll('.ws-ms-pins li')].map(li => li.dataset.pin).join() === 'meeting-notes,short-summary');
-        await page.click('[data-action="meetings-settings-open-on"][data-v="transcript"]');
-        await waitCall(page, 'settings_update', "d => d.meetings?.openOn === 'transcript'");
-        await page.waitForSelector('[data-action="meetings-settings-open-on"][data-v="transcript"][aria-pressed="true"]');
+        assert(await page.locator('[data-action="meetings-settings-open-on"], [data-action="meetings-settings-action-items"]').count() === 0, 'neither old choice');
+        assert(/Side panel starts on[\s\S]*Used until you change the panel yourself\. Choosing here starts it fresh\./.test(await page.locator('.ws-card:has([data-action="meetings-settings-side-panel"])').innerText()), 'the choice and its hint');
+        assert(JSON.stringify(await page.locator('[data-action="meetings-settings-side-panel"]').allInnerTexts()) === JSON.stringify(['Action items', 'Transcript', 'Closed']), 'Action items | Transcript | Closed');
+        await page.click('[data-action="meetings-settings-side-panel"][data-v="transcript"]');
+        await waitCall(page, 'settings_update', "d => d.meetings?.sidePanel === 'transcript'");
+        await page.waitForSelector('[data-action="meetings-settings-side-panel"][data-v="transcript"][aria-pressed="true"]');
         await noOverflow(page, 'the open-a-meeting card');
         await shot(page, `${tag}-settings-meetings-open`);
         // Pin the other two templates to reach four: "Pin a summary" disables, for a mouse

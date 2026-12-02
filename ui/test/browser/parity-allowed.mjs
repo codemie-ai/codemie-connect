@@ -153,9 +153,11 @@ export const ALLOWED = [
     reason: NEW_SETTINGS,
     screens: ['settings-meetings-templates'],
     drop: added(
-      named('When you open a meeting', 'Open a meeting on', 'Open a meeting on Which pane a meeting’s own page opens on.', 'Show action items beside the summary', 'Pin a summary'),
+      // "Side panel starts on: Action items | Transcript | Closed", which replaced "Open a meeting
+      // on" and "Show action items beside the summary" (2026-12-01-compact-meetings-side-panel § 7).
+      named('When you open a meeting', 'Side panel starts on', 'Side panel starts on Used until you change the panel yourself. Choosing here starts it fresh.', 'Pin a summary'),
       says('When you open a meeting', 'Summary tabs', 'The first one that has a summary opens. With none pinned, a meeting shows its own documents.'),
-      does('meetings-settings-open-on'),
+      does('meetings-settings-side-panel'),
       row => row.action === 'meetings-settings-pin' && row.name !== PIN_ITEM,
       // The card's line saying which view uses it.
       row => row.tag === 'p' && !row.name && row.text === 'Used in Compact view.',

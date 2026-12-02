@@ -2468,6 +2468,152 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await t.context.close().catch(() => {});
   }
 
+  // ------------------------------------------------- Task 8: every state, both themes, three widths
+  // Spec "Done when" 6 and § 10: ready, no notes, waiting, saving, failed (the notes, and a save
+  // from Teams), editing with a conflict, Versions, Side by side, the panel closed and narrow, in
+  // both themes at 1000, 1440 and 1680 px with the list open. In each: the page doesn't scroll
+  // sideways, no visible control of the meeting section is cut off (cutOff), and no visible text
+  // on the Meetings page is under 10.5 px. Each is saved as `meetings-states-<theme>-<width>-<state>`.
+  /** Visible text on the Meetings page drawn smaller than 10.5 px. A face's initials are left
+   *  out: a hidden-from-readers picture, 9 px as in Default and the original app (the header's
+   *  "N people" names them), which Compact's header shares (spec § 1); and the transcript's
+   *  speaker shares ("34%"), 10 px in both views since the original app (§ 10 keeps today's
+   *  sizes). Any other text under 10.5 px fails. */
+  const smallText = page => page.evaluate(() => {
+    const out = new Set();
+    const walker = document.createTreeWalker(document.querySelector('.ws-dock[data-page="meetings"]'), NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!n.textContent.trim() || el.closest('.ws-avatar[aria-hidden="true"], .ws-mtg-spk small') || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const size = Number.parseFloat(getComputedStyle(el).fontSize);
+      if (size < 10.5) out.add(`${el.tagName.toLowerCase()}.${String(el.className).trim().replace(/\s+/g, '.')} "${n.textContent.trim().slice(0, 30)}" ${size}px`);
+    }
+    return [...out];
+  });
+  /** What every state must keep, then its screenshot. */
+  const fitsState = async (page, tag, state) => {
+    const page_ = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+    assert(page_[0] <= page_[1], `${tag} ${state}: the page scrolls sideways (${page_[0]} > ${page_[1]})`);
+    const cut = await cutOff(page);
+    assert(cut.length === 0, `${tag} ${state}: cut off: ${cut.join(' | ')}`);
+    const small = await smallText(page);
+    assert(small.length === 0, `${tag} ${state}: text under 10.5 px: ${small.join(' | ')}`);
+    await shot(page, `meetings-states-${tag}-${state}`);
+  };
+  /** The section's width. */
+  const sectionWidth = page => page.evaluate(() => document.querySelector('.ws-mtg-meeting-section').getBoundingClientRect().width);
+  /** The window knows the section is narrow (or wide). */
+  const knows = (page, narrow) => page.waitForFunction(n => window.__workspace.state.meetings.narrow.on === n && (document.querySelector('.ws-mtg-meeting-section').getBoundingClientRect().width < 760) === n, narrow, { timeout: 4000 });
+  for (const theme of ['dark', 'light']) {
+    for (const width of [1000, 1440, 1680]) {
+      const tag = `${theme}-${width}`;
+      const { page, context, errors } = await open({ meetings: true, hash: `#/meetings/${PHILIPS}/summary`, theme, width, height: width === 1680 ? 960 : 900, now: FIXED_NOW });
+      await check(`meetings-view Task 8: ${tag}, list open: ready, the panel closed, Versions, Side by side, editing with a conflict, no notes, waiting, saving, failed and narrow fit, with no text under 10.5 px`, async () => {
+        await page.waitForSelector('.ws-mtg-summary .ws-md');
+        // A second version of Short summary, for Versions.
+        await page.evaluate(id => window.__meetingChanged(id, (m, f) => {
+          m.data.docs = m.data.docs.map(d => (d.id === 'short-summary' ? { ...d, version: 2, versions: [{ version: 1, at: d.updatedAt }] } : d));
+          Object.assign(f.docs, { 'short-summary@1': 'The first version.' });
+        }), PHILIPS);
+        await settled(page);
+        assert(await page.locator('.ws-mtg-list').isVisible(), 'the list is open');
+        const narrow = await sectionWidth(page) < 760;
+        assert(narrow === (width === 1000), `${tag}: the section is ${await sectionWidth(page)} px`);
+        await knows(page, narrow);
+        // Ready: the summary, with the panel beside it (wide) or Summary (narrow).
+        await page.waitForSelector(narrow ? `${narrowTab('summary')}[aria-selected="true"]` : `${SIDE} .ws-mtg-item`);
+        await fitsState(page, tag, 'ready');
+        // The panel closed: the main area takes the width (a narrow section has no ×).
+        if (!narrow) {
+          await page.click('[data-action="meeting-panel-close"]');
+          await page.waitForSelector(OPEN);
+          await settled(page);
+          await fitsState(page, tag, 'closed');
+          await page.click(OPEN);
+          await page.waitForSelector(SIDE);
+          await settled(page);
+        }
+        // Versions: Short summary's version 1, with its bar.
+        await page.click('[data-action="meeting-summary-tab"][data-key="doc:short-summary"]');
+        await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] .ws-md');
+        await fromMenu(page, 'meeting-versions');
+        await page.waitForSelector(VERSION);
+        await page.selectOption(VERSION, '1');
+        await page.waitForSelector('.ws-mtg-version-bar');
+        await settled(page);
+        await fitsState(page, tag, 'versions');
+        await page.click('[data-action="meeting-versions-close"]');
+        await page.waitForSelector('.ws-mtg-version-bar', { state: 'detached' });
+        // Side by side, over the full width.
+        await toCompare(page);
+        await fitsState(page, tag, 'side-by-side');
+        await page.click('.ws-mtg-strip [data-action="meeting-compare"][data-v="0"]');
+        await page.waitForSelector('.ws-mtg-compare', { state: 'detached' });
+        await page.waitForSelector('.ws-mtg-list');
+        await settled(page);
+        // Editing, with a conflict: another window saved the document meanwhile.
+        await page.click('.ws-mtg-strip [data-action="meeting-edit-tab"][data-doc="short-summary"]');
+        await page.waitForSelector('.ws-mtg-main #meeting-doc-editor');
+        await page.fill('#meeting-doc-editor', '# Short summary\n\nMy own words.');
+        await page.evaluate(id => window.__docChanged(id, 'short-summary'), PHILIPS);
+        await page.click('.ws-mtg-strip [data-action="doc-edit-save"]');
+        await page.waitForSelector('.ws-mtg-conflict');
+        await settled(page);
+        await fitsState(page, tag, 'editing-conflict');
+        await page.click('[data-action="doc-edit-cancel"]');
+        await page.waitForSelector('.ws-modal[open]:has-text("Discard your changes?")');
+        await page.click('.ws-modal[open] button:has-text("Discard")');
+        await page.waitForSelector('#meeting-doc-editor', { state: 'detached' });
+        await settled(page);
+        // The other meetings' states.
+        for (const [id, state, ready] of [
+          ['mtg-roadmap', 'no-notes', '.ws-mtg-nosummary'],
+          ['mtg-sprint', 'waiting', '.ws-mtg-explain'],
+          ['mtg-critique', 'failed', '.ws-mtg-run-failed'],
+          ['mtg-vendor', 'save-failed', '.ws-mtg-run-failed [data-action="meeting-download"]'],
+        ]) {
+          await select(page, settled, id, { showNone: id === 'mtg-sprint' });
+          await page.locator(ready).first().waitFor({ state: 'visible' });
+          await fitsState(page, tag, state);
+        }
+        // Saving: the failed save tried again, and stopped once seen.
+        await page.evaluate(() => { window.__downloadPlan = { outcome: 'ok', ms: 30000 }; });
+        await page.click('.ws-mtg-run-failed [data-action="meeting-download"]');
+        await page.waitForSelector('.ws-mtg-runline [data-action="meeting-cancel"]');
+        await settled(page);
+        await fitsState(page, tag, 'saving');
+        await page.click('.ws-mtg-runline [data-action="meeting-cancel"]');
+        await page.waitForSelector('.ws-mtg-run-failed:has-text("Saving the transcript stopped")');
+        await page.evaluate(() => { window.__downloadPlan = null; });
+        // Narrow: at 1000 px the section already is; wider windows give the list more room (the
+        // divider dragged) until it is. Each tab of the one row shows alone.
+        await select(page, settled, PHILIPS);
+        if (!narrow) {
+          const split = await page.locator('.ws-dock[data-page="meetings"] > .ws-split[data-split="0"]').boundingBox();
+          const by = Math.ceil(await sectionWidth(page) - 700);
+          await page.mouse.move(split.x + split.width / 2, split.y + 300);
+          await page.mouse.down();
+          await page.mouse.move(split.x + split.width / 2 + by, split.y + 300, { steps: 12 });
+          await page.mouse.up();
+          await knows(page, true);
+          assert(await page.locator('.ws-mtg-list').isVisible(), 'the list stays open');
+          await settled(page);
+        }
+        for (const tab of ['summary', 'items', 'transcript', 'files']) {
+          await page.click(narrowTab(tab));
+          await page.waitForSelector(`${narrowTab(tab)}[aria-selected="true"]`);
+          await page.locator(tab === 'summary' ? '.ws-mtg-main' : `${SIDE} .ws-mtg-detail[data-panel="${tab}"]`).waitFor({ state: 'visible' });
+          await settled(page);
+          await fitsState(page, tag, `narrow-${tab}`);
+        }
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
   // ------------------------------------------------- Task 7: what a draw must not take away
   /** Whether `fn` (run in the page with `arg`) says so within two seconds. */
   const within = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 2000 }).then(() => true, () => false);

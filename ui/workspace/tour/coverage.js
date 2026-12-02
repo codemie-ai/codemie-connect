@@ -23,6 +23,7 @@ const VOICE_CHECKS = 'ui/test/browser/voice-checks.mjs';
 const ASK = 'docs/superpowers/specs/2026-11-26-ask-capture-design.md';
 const ASK_CHECKS = 'ui/test/browser/ask-checks.mjs';
 const PARITY = 'docs/superpowers/specs/2026-11-30-default-view-parity-design.md';
+const SIDE_PANEL = 'docs/superpowers/specs/2026-12-01-compact-meetings-side-panel-design.md';
 
 export const FEATURES = [
   // step 0: the Connect marketplace
@@ -80,19 +81,20 @@ export const FEATURES = [
   { id: 'mv3.summary-first', step: 3, text: 'Compact: A meeting opens on its summary', spec: MEETINGS, status: 'built' },
   { id: 'mv3.strip', step: 3, text: 'Compact: The strip has one primary and ⋯', spec: MEETINGS, status: 'built' },
   { id: 'mv3.pinned-tabs', step: 3, text: 'Compact: Pinned summaries are tabs, in the pinned order', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.panes-behind-more', step: 3, text: 'Compact: Transcript, Notes and Advanced › Files sit behind ⋯', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.back-to-summary', step: 3, text: 'Compact: Another pane offers "← Back to summary"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.action-items', step: 3, text: 'Compact: The action items column beside the summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.doc-tools', step: 3, text: 'Compact: ⋯ holds the document tools (Edit the template, Side by side, Make notes with…) and no panes', spec: `${SIDE_PANEL} § 5`, status: 'built' },
+  { id: 'mv3.transcript-beside', step: 3, text: 'Compact: Transcript in the side panel, beside the summary', spec: `${SIDE_PANEL} § 1`, status: 'built' },
+  { id: 'mv3.edit-in-place', step: 3, text: 'Compact: Edit puts the editor where the summary is; the side panel stays', spec: `${SIDE_PANEL} § 4`, status: 'built' },
+  { id: 'mv3.action-items', step: 3, text: 'Compact: Action items in the side panel, beside the summary', spec: `${SIDE_PANEL} § 1`, status: 'built' },
   { id: 'mv3.list-needs-you', step: 3, text: 'The meetings list leads with Needs you', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.with-header', step: 3, text: 'Compact: The header’s "with …" opens the people popover', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.people-header', step: 3, text: 'Compact: The header’s faces and "N people" open the people popover', spec: `${SIDE_PANEL} § 1`, status: 'built' },
   { id: 'mv3.make-tab', step: 3, text: 'Compact: A pinned tab without its document: "No <name> yet." and the primary "Make <name>"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.review-tasks', step: 3, text: 'Compact: With the column off: "Review N tasks" and ⋯ › Action items', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.panel-closed', step: 3, text: 'Compact: The side panel closed: the summary takes the width and "Side panel" says how many to review', spec: `${SIDE_PANEL} § 2`, status: 'built' },
   { id: 'mv3.added-undo', step: 3, text: 'Compact: Adding a meeting’s tasks: "Added N to Todoist · Undo"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.column-below', step: 3, text: 'Compact: In a narrow window the action items drop below the summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.narrow-tabs', step: 3, text: 'Compact: A narrow meeting section has one row of tabs, Summary · Action items · Transcript · Files', spec: `${SIDE_PANEL} § 3`, status: 'built' },
   { id: 'mv3.pin-menus', step: 3, text: '"Pin a summary ▾" and a template’s "Pin as a summary tab"', spec: MEETINGS, status: 'built' },
   { id: 'mv3.plugin-minutes', step: 3, text: 'Compact: A plugin’s minutes as a pinned tab, as text', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links (/notes, /tasks) open their panes', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.settings-open-on', step: 3, text: 'Settings: "When you open a meeting", the action items switch and the pinned list', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links: /notes is the summary, /tasks opens Action items beside it', spec: `${SIDE_PANEL} § 8`, status: 'built' },
+  { id: 'mv3.settings-side-panel', step: 3, text: 'Settings: "When you open a meeting", "Side panel starts on" and the pinned list', spec: `${SIDE_PANEL} § 7`, status: 'built' },
   { id: 'd3.meeting-sections', step: 3, text: 'Default Meetings: the Notes, Transcript, Tasks and Files sections, with no strip, summary tabs or action items column', spec: `${PARITY} § 5`, status: 'built' },
 
   // step 4: Task provider and the Todoist plugin

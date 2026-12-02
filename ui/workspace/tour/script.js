@@ -56,6 +56,8 @@ const bar = sel => `${sel} .ws-reply-bar`;
 const controls = sel => `${sel} .ws-reply-bar > button, ${sel} .ws-reply-bar > details`;
 const TODAY_MORE = '.ws-today-actions details[data-menu="today-more"]';
 const MEETING_MORE = '.ws-mtg-strip > .ws-menu';
+/** Compact's side panel (design 2026-12-01-compact-meetings-side-panel). */
+const SIDE_PANEL = 'aside.ws-mtg-side';
 const TASK = id => `.ws-tdate-row[data-task="${id}"]`;
 
 /** The seed's AI settings (scripts/tour/seed.mjs; a test pins the two equal): the chooser stop
@@ -181,13 +183,14 @@ const MORE = [
 
   // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs, meetings-settings-checks.mjs)
   {
-    id: 'T41', step: [3], title: 'A meeting’s "with …" and its people', route: MTG,
+    id: 'T41', step: [3], title: 'A meeting’s people: faces and "N people"', route: MTG,
     view: 'compact', theme: 'light', width: 1440, action: menu(`details[data-menu="people-${SEED_IDS.readyMeeting}"]`),
     checks: [
-      { name: 'the header’s "with …"', selector: '.ws-mtg-with', text: 'with' },
+      { name: 'the header’s faces and "N people"', selector: '.ws-mtg-head .ws-mtg-stack-sum', text: 'people' },
+      { name: 'no "with …"', selector: '.ws-mtg-with', absent: true },
       { name: 'the people popover', selector: '.ws-mtg-people-pop .ws-mtg-people' },
     ],
-    covers: ['mv3.with-header'],
+    covers: ['mv3.people-header'],
   },
   {
     id: 'T42', step: [3], title: 'A pinned tab with no document: "Make Formal summary"', route: MTG,
@@ -199,15 +202,15 @@ const MORE = [
     covers: ['mv3.make-tab'],
   },
   {
-    id: 'T43', step: [3], title: 'Action items off: "Review 2 tasks" and ⋯ › Action items', route: MTG,
+    id: 'T43', step: [3], title: 'The side panel closed: the summary takes the width, and "Side panel" says how many to review', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
-    action: [settings({ meetings: { actionItems: false } }), menu('.ws-mtg-strip > .ws-menu')], after: settings({ meetings: { actionItems: true } }),
+    action: [click('[data-action="meeting-panel-close"]'), until('.ws-mtg-panel-open')], after: click('.ws-mtg-panel-open'), always: true,
     checks: [
-      { name: 'no column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', absent: true },
-      { name: '"Review N tasks"', selector: '.ws-btn[data-action="meeting-pane"][data-pane="tasks"]', text: ['Review', 'task'], order: true },
-      { name: '⋯ › Action items', selector: '.ws-mtg-strip > .ws-menu [data-action="meeting-pane"][data-pane="tasks"]', text: 'Action items' },
+      { name: 'no side panel', selector: SIDE_PANEL, absent: true },
+      { name: 'the summary', selector: '.ws-mtg-main .ws-mtg-summary .ws-md' },
+      { name: '"Side panel" with the number to review', selector: '.ws-mtg-strip .ws-mtg-panel-open[aria-label$="to review"]', text: 'Side panel' },
     ],
-    covers: ['mv3.review-tasks'],
+    covers: ['mv3.panel-closed'],
   },
   {
     id: 'T44', step: [3, 4], title: 'Adding a meeting’s task to Todoist, and Undo', route: MTG,
@@ -219,12 +222,15 @@ const MORE = [
     covers: ['mv3.added-undo'],
   },
   {
-    id: 'T45', step: [3], title: 'At 1000 the action items drop below the summary', route: MTG,
+    id: 'T45', step: [3], title: 'At 1000 the narrow section: one row of tabs, Summary first', route: MTG,
     view: 'compact', theme: 'light', width: 1000,
     checks: [
-      { name: 'the column is below the pane', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', below: '.ws-mtg-detail' },
+      { name: 'Summary · Action items · Transcript · Files', selector: '.ws-mtg-narrow-tabs[role="tablist"][aria-label="Meeting"]', text: ['Summary', 'Action items', 'Transcript', 'Files'], order: true },
+      { name: 'Summary is shown', selector: '.ws-mtg-narrow-tabs [role="tab"][data-tab="summary"][aria-selected="true"]', count: 1 },
+      { name: 'the summary', selector: '.ws-mtg-main .ws-mtg-summary .ws-md' },
+      { name: 'no side panel beside it', selector: SIDE_PANEL, absent: true },
     ],
-    covers: ['mv3.column-below'],
+    covers: ['mv3.narrow-tabs'],
   },
   {
     id: 'T46', step: [3], title: 'Pin a summary ▾ and a template’s "Pin as a summary tab"', route: '#/settings/meetings-templates',
@@ -249,19 +255,21 @@ const MORE = [
     covers: ['mv3.plugin-minutes'],
   },
   {
-    id: 'T48', step: [3], title: 'An old link: /notes opens Notes', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
+    id: 'T48', step: [3], title: 'An old link: /notes is the summary', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'the Notes pane with its document picker', selector: '.ws-mtg-doc-pick-sum', text: 'of 2' },
+      { name: 'the summary', selector: '.ws-mtg-main[data-panel="summary"] .ws-mtg-summary .ws-md' },
+      { name: 'its documents as summary tabs', selector: '.ws-mtg-tabs[role="tablist"]', count: 1 },
+      { name: 'no Notes screen', selector: '.ws-mtg-doc-pick-sum, .ws-mtg-strip [data-action="meeting-back"]', absent: true },
     ],
     covers: ['mv3.deep-links'],
   },
   {
-    id: 'T49', step: [3], title: 'An old link: /tasks shows the summary with its column', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
+    id: 'T49', step: [3], title: 'An old link: /tasks shows the summary with Action items beside it', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'the summary pane', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
-      { name: 'the action items column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)' },
+      { name: 'the summary', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
+      { name: 'Action items in the side panel', selector: `${SIDE_PANEL} .ws-mtg-detail[data-panel="items"] .ws-mtg-items` },
     ],
     covers: ['mv3.deep-links'],
   },
@@ -1051,14 +1059,17 @@ export const STOPS = [
 
   // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs), step 4 (tasks-provider-checks.mjs)
   {
-    id: 'T14', step: [3, 4], title: 'A ready meeting: summary first, the strip and action items', route: MTG,
+    id: 'T14', step: [3, 4], title: 'A ready meeting: the summary, the strip, and Action items in the side panel', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
     checks: [
-      { name: 'the summary pane is shown', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
+      { name: 'the summary in the main area', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
       { name: 'the summary', selector: '.ws-mtg-summary .ws-md' },
       { name: 'the strip has exactly one primary', selector: '.ws-mtg-strip [data-action="meeting-copy-tab"]', count: 1 },
-      { name: 'the strip has ⋯', selector: `${MEETING_MORE} > summary`, count: 1 },
-      { name: 'the action items column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)' },
+      { name: 'the strip has Edit and ⋯', selector: '.ws-mtg-strip', text: ['Edit'] },
+      { name: '⋯', selector: `${MEETING_MORE} > summary`, count: 1 },
+      { name: 'the side panel beside the summary', selector: `${SIDE_PANEL}[aria-label="Side panel"]`, count: 1 },
+      { name: 'its tabs: Action items (with the number to review), Transcript, Files', selector: '.ws-mtg-side-list[role="tablist"]', text: ['Action items', 'Transcript', 'Files'], order: true },
+      { name: 'the action items in it', selector: `${SIDE_PANEL} .ws-mtg-items` },
       // The seed ticks only the task that is the user's and sure (meetings-view-checks.mjs V4):
       // "Add 1 to Todoist"; the provider's name in the button is the feature.
       { name: '"Add … to Todoist"', selector: '[data-action="meeting-items-add"]', text: ['Add', 'to Todoist'], order: true },
@@ -1075,24 +1086,38 @@ export const STOPS = [
     covers: ['mv3.pinned-tabs'],
   },
   {
-    id: 'T16', step: [3], title: 'A ready meeting: the strip’s ⋯', route: MTG,
+    id: 'T16', step: [3], title: 'A ready meeting: the strip’s ⋯ holds the document tools, and no panes', route: MTG,
     view: 'compact', theme: 'light', width: 1440, action: { name: 'openMore', arg: 'meeting' },
     checks: [
       { name: '⋯ is open', selector: `${MEETING_MORE}[open]`, count: 1 },
-      { name: 'Transcript', selector: `${MEETING_MORE} [data-action="meeting-pane"][data-pane="transcript"]`, count: 1 },
-      { name: 'Notes', selector: `${MEETING_MORE} [data-action="meeting-pane"][data-pane="notes"]`, count: 1 },
-      { name: 'Advanced › Files', selector: `${MEETING_MORE} .ws-menu-panel`, text: ['Advanced', 'Files'], order: true },
+      { name: 'Edit the template, Side by side, Make notes with…', selector: `${MEETING_MORE} .ws-menu-panel`, text: ['Edit the template', 'Side by side', 'Make notes with…'], order: true },
+      { name: 'Side by side', selector: `${MEETING_MORE} [data-action="meeting-compare"][data-v="1"]`, count: 1 },
+      { name: 'no Transcript, Notes, Action items or Files', selector: `${MEETING_MORE} [data-action="meeting-pane"]`, absent: true },
     ],
-    covers: ['mv3.panes-behind-more'],
+    covers: ['mv3.doc-tools'],
   },
   {
-    id: 'T17', step: [3], title: 'A meeting’s transcript in Compact at 1000', route: `#/meetings/${SEED_IDS.readyMeeting}/transcript`,
-    view: 'compact', theme: 'dark', width: 1000, after: { name: 'backToSummary' },
+    id: 'T17', step: [3], title: 'Transcript beside the summary, then an edit in place', route: `#/meetings/${SEED_IDS.readyMeeting}/transcript`,
+    view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: '"← Back to summary"', selector: '.ws-mtg-strip [data-action="meeting-back"]', text: '← Back to summary' },
-      { name: 'the transcript', selector: '.ws-mtg-transcript' },
+      { name: 'the summary stays', selector: '.ws-mtg-main .ws-mtg-summary .ws-md' },
+      { name: 'Transcript is the side panel’s tab', selector: '.ws-mtg-side-list [role="tab"][data-tab="transcript"][aria-selected="true"]', count: 1 },
+      { name: 'the transcript beside it', selector: `${SIDE_PANEL} .ws-mtg-transcript` },
+      { name: 'no "← Back to summary"', selector: '.ws-mtg-strip [data-action="meeting-back"]', absent: true },
     ],
-    covers: ['mv3.back-to-summary'],
+    // Edit puts the editor where the summary was; the panel and its Transcript stay.
+    next: {
+      title: 'Edit: the document is edited in place, beside the transcript',
+      action: [click('.ws-mtg-strip [data-action="meeting-edit-tab"]'), until('.ws-mtg-main #meeting-doc-editor')],
+      checks: [
+        { name: 'the editor in the main area', selector: '.ws-mtg-main #meeting-doc-editor', count: 1 },
+        { name: '"Editing …", Cancel and Save in the strip', selector: '.ws-mtg-strip', text: ['Editing', 'Cancel', 'Save'], order: true },
+        { name: 'the transcript stays beside it', selector: `${SIDE_PANEL} .ws-mtg-transcript` },
+      ],
+    },
+    // Nothing was typed, so Cancel ends the edit without asking.
+    after: click('.ws-mtg-strip [data-action="doc-edit-cancel"]'), always: true,
+    covers: ['mv3.transcript-beside', 'mv3.edit-in-place'],
   },
   {
     id: 'T18', step: [3], title: 'The meetings list in Compact at 1000', route: '#/meetings',
@@ -1105,17 +1130,18 @@ export const STOPS = [
     covers: ['mv3.list-needs-you'],
   },
   {
-    id: 'T19', step: [3, 5], title: 'Settings › Note templates: opening a meeting and the templates', route: '#/settings/meetings-templates',
-    view: 'default', theme: 'light', width: 1440, scroll: '.ws-card:has([data-action="meetings-settings-open-on"])',
+    id: 'T19', step: [3, 5], title: 'Settings › Note templates: where the side panel starts, and the templates', route: '#/settings/meetings-templates',
+    view: 'default', theme: 'light', width: 1440, scroll: '.ws-card:has([data-action="meetings-settings-side-panel"])',
     checks: [
       { name: '"When you open a meeting"', selector: '#workspace-main', text: 'When you open a meeting' },
-      { name: 'Summary, Transcript, Notes', selector: '[data-action="meetings-settings-open-on"]', count: 3 },
-      { name: 'Summary is chosen', selector: '[data-action="meetings-settings-open-on"][data-v="summary"][aria-pressed="true"]', count: 1 },
-      { name: 'the action items switch', selector: '#workspace-main', text: 'Show action items beside the summary' },
+      { name: '"Side panel starts on" and its hint', selector: '.ws-card:has([data-action="meetings-settings-side-panel"])', text: ['Side panel starts on', 'Used until you change the panel yourself. Choosing here starts it fresh.'], order: true },
+      { name: 'Action items, Transcript, Closed', selector: '[data-action="meetings-settings-side-panel"]', count: 3 },
+      { name: 'Action items is chosen', selector: '[data-action="meetings-settings-side-panel"][data-v="items"][aria-pressed="true"]', count: 1 },
+      { name: 'no "Open a meeting on" or action items switch', selector: '[data-action="meetings-settings-open-on"]', absent: true },
       { name: 'the pinned list', selector: '.ws-ms-pins', text: ['Formal summary', 'Short summary'], order: true },
       { name: 'a Formal summary template card', selector: '.ws-ms-tpl-card[data-template="formal-summary"]', count: 1 },
     ],
-    covers: ['mv3.settings-open-on', 'ct5.formal-template'],
+    covers: ['mv3.settings-side-panel', 'ct5.formal-template'],
   },
 
   // ---------------------------------------------------------------- step 4 (tasks-provider-checks.mjs, tasks-dates-checks.mjs, settings-tasks-checks.mjs)

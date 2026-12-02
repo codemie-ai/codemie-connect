@@ -351,8 +351,6 @@ export const ACTIONS = {
     await ctx.wait(400);
   },
   cancelModal: ctx => ctx.click('.ws-modal[open] .ws-modal-footer [data-modal-close]'),
-  /** Compact: a meeting's other pane back to its summary ("← Back to summary"). */
-  backToSummary: ctx => ctx.click('.ws-mtg-strip [data-action="meeting-back"]'),
   unfoldRun: async (ctx, id) => {
     await ctx.click(`.ws-run-row[data-id="${id}"]`);
     await ctx.until(() => ctx.doc.querySelector(`#run-${id}`));

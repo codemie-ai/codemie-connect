@@ -32,7 +32,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     assert(overflow <= 0, `${what} overflows by ${overflow}px`);
   };
   /** The meeting's header and strip fit the section they sit in: the title row's actions, the
-   *  strip's tabs, primary and ⋯, and the line with when and "with …" end inside it. */
+   *  strip's tabs, primary and ⋯, and the line with when and the people end inside it. */
   const headerFits = async (page, what) => {
     const fit = await page.evaluate(() => {
       const top = document.querySelector('.ws-dock[data-page="meetings"] .ws-mtg-meeting-section');
@@ -72,25 +72,36 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
   };
   /** The meeting's ⋯ menu, at the end of the strip. */
   const meetingMenu = '.ws-mtg-strip > .ws-menu';
-  /** Shows the meeting's `pane`: the summary through "← Back to summary", any other through ⋯
-   *  (Files sits under ⋯ › Advanced); the hash ends with it. */
-  const openPane = async (page, pane) => {
-    if (pane === 'summary') {
-      if (await page.locator('.ws-mtg-strip [data-action="meeting-back"]').count()) await page.click('.ws-mtg-strip [data-action="meeting-back"]');
-    } else if (!(await hash(page)).endsWith(`/${pane}`)) {
-      await page.click(`${meetingMenu} > summary`);
-      await page.click(`${meetingMenu} [data-action="meeting-pane"][data-pane="${pane}"]`);
+  /** The side panel's content for `tab` (items, transcript or files). */
+  const panelOf = tab => `.ws-mtg-side .ws-mtg-detail[data-panel="${tab}"]`;
+  /** Shows the side panel's `tab` (spec 2026-12-01-compact-meetings-side-panel § 1–3): in a
+   *  narrow section through its one row of tabs, else through the panel's own tabs, "Side panel"
+   *  first when it is closed. The summary stays beside it when the section is wide. */
+  const showTab = async (page, tab) => {
+    const narrow = page.locator(`.ws-mtg-narrow-tabs [role="tab"][data-tab="${tab}"]`);
+    if (await narrow.isVisible()) await narrow.click();
+    else {
+      if (await page.locator('.ws-mtg-panel-open').isVisible()) await page.click('.ws-mtg-panel-open');
+      await page.click(`.ws-mtg-side-tabs [role="tab"][data-tab="${tab}"]`);
     }
-    await page.waitForFunction(p => location.hash.endsWith(`/${p}`), pane);
+    await page.locator(panelOf(tab)).waitFor({ state: 'visible' });
     await settled(page);
   };
-  /** Picks a meeting from the list, then `pane` (a meeting picked opens on the summary). */
-  const select = async (page, id, filter = 'all', pane = 'summary') => {
+  /** The summary in view: a narrow section's Summary tab; a wide one always shows it. */
+  const toSummary = async page => {
+    const narrow = page.locator('.ws-mtg-narrow-tabs [role="tab"][data-tab="summary"]');
+    if (await narrow.isVisible()) await narrow.click();
+    await page.locator('.ws-mtg-main').waitFor({ state: 'visible' });
+    await settled(page);
+  };
+  /** Picks a meeting from the list, then the panel's `tab`, if one is named (a meeting picked
+   *  shows its summary). */
+  const select = async (page, id, filter = 'all', tab = null) => {
     await setFilter(page, filter);
     await page.click(row(id));
     await page.waitForFunction(i => location.hash.startsWith(`#/meetings/${encodeURIComponent(i)}/`), id);
     await settled(page);
-    if (pane) await openPane(page, pane);
+    if (tab) await showTab(page, tab);
   };
   const toMeetings = async page => {
     await page.click('.ws-nav button[data-route=meetings]');
@@ -120,7 +131,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await fn();
       });
 
-      await step(`${tag}: meetings list and the Philips sync: the summary, two documents in Notes, side by side, make main`, async () => {
+      await step(`${tag}: meetings list and the Philips sync: the summary and its two documents, side by side, make main, an edit in place, Files in the panel`, async () => {
         await page.waitForSelector('.ws-dock[data-page="meetings"]');
         assert(await page.locator('.ws-nav button[data-route=meetings][aria-current=page]').count() === 1, 'Meetings is current');
         assert((await page.locator('.ws-nav button[data-route=meetings] .ws-count').innerText()) === '5', 'five meetings wait in the sidebar');
@@ -141,27 +152,28 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         assert(await page.locator('.ws-mtg-tabs[role="tablist"] [role="tab"]').count() === 2, 'two summary tabs');
         assert(/Meeting notes/.test(await page.locator('.ws-mtg-tabs [role="tab"][aria-selected="true"]').innerText()), 'the main document shown');
         assert(await page.locator('.ws-mtg-strip [data-action="meeting-copy-tab"]').count() === 1, 'Copy, the primary');
-        assert(await page.locator('[data-tab="mtg-notes"], [data-tab="mtg-transcript"], .ws-mtg-faces').count() === 0, 'no section per tab, no faces');
+        // The header shows Default's faces and "N people", not "with …"; no Default sections.
+        assert(await page.locator('[data-tab="mtg-notes"], [data-tab="mtg-transcript"], .ws-mtg-with').count() === 0, 'no section per tab, no "with …"');
+        assert(await page.locator('.ws-mtg-head .ws-mtg-stack .ws-mtg-faces').count() === 1, 'the people as faces');
         await page.click('.ws-mtg-strip [data-action="meeting-copy-tab"]');
         await page.waitForSelector('.ws-mtg-strip [data-action="meeting-copy-tab"]:has-text("Copied")');
         assert(/TL;DR/.test(await page.evaluate(() => window.__copied)), 'the document’s Markdown copied');
         await headerFits(page, 'summary');
         await noOverflow(page, 'meeting summary');
         await shot(page, `${tag}-meetings-summary`);
-        // Notes, behind ⋯: the document picker with both documents.
-        await openPane(page, 'notes');
-        await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
-        assert(/← Back to summary/.test(await page.locator('.ws-mtg-strip').innerText()), 'Back to summary in the strip');
-        assert(/Meeting notes[\s\S]*1 of 2/.test(await page.locator('.ws-mtg-doc-pick-sum').innerText()), 'the picker: Meeting notes, 1 of 2');
+        // The document itself, in the summary (there is no Notes screen): its tags, who made it
+        // under it, no chips, properties table or People tab, and ⋯ lists no panes.
+        await page.waitForSelector('.ws-mtg-main .ws-mtg-docpage.ws-mtg-summary .ws-md h3');
+        assert(await page.locator('.ws-mtg-strip [data-action="meeting-back"], .ws-mtg-doc-pick-sum').count() === 0, 'no "← Back to summary", no document picker');
         assert(await page.locator('.ws-mtg-pchip, .ws-md-front, [data-tab="people"], [data-tab="mtg-people"]').count() === 0, 'no chips, properties table or People tab');
-        assert(await page.locator('.ws-mtg-docpage .ws-md-tags .ws-md-tag').count() === 3, 'the tags');
-        assert(/You asked/.test(await page.locator('.ws-mtg-docfoot').innerText()), 'who made it, under the notes');
+        assert(await page.locator('.ws-mtg-summary .ws-md-tags .ws-md-tag').count() === 3, 'the tags');
+        assert(/You asked/.test(await page.locator('.ws-mtg-summary .ws-mtg-docfoot').innerText()), 'who made it, under the notes');
+        assert(await page.locator(`${meetingMenu} [data-action="meeting-pane"]`).count() === 0, '⋯ lists no panes');
         assert(await page.evaluate(() => window.__xss) === undefined, 'notes are escaped');
         await noOverflow(page, 'meeting notes');
         await shot(page, `${tag}-meetings-notes`);
-        // People: "with …"; the popover says who they are and who never spoke.
-        assert(/^with /.test(await page.locator('.ws-mtg-with').innerText()), 'the with-line');
-        await page.click('.ws-mtg-with');
+        // People: the faces open the popover, which says who they are and who never spoke.
+        await page.click('.ws-mtg-head .ws-mtg-stack > summary');
         await page.waitForSelector('.ws-mtg-people-pop .ws-mtg-person');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person').count() === 6, 'six people');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person.ws-mtg-quiet').count() === 1, 'one person never spoke');
@@ -169,29 +181,33 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await noOverflow(page, 'people');
         await shot(page, `${tag}-meetings-people`);
         await page.keyboard.press('Escape');
-        // Side by side collapses the list's section; the toggle again brings it back.
-        await page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
+        // Side by side, from ⋯, collapses the list's section; Done brings it back.
+        await page.click(`${meetingMenu} > summary`);
+        await page.click(`${meetingMenu} [data-action="meeting-compare"][data-v="1"]`);
         await page.waitForSelector('.ws-mtg-compare .ws-mtg-doc:nth-child(2) .ws-md');
         assert(await page.locator('[data-action="meeting-list-toggle"][aria-pressed="false"]').count() === 1, 'the list is collapsed');
         assert(!(await page.locator('.ws-mtg-list').isVisible()), 'the list is out of sight');
         await noOverflow(page, 'side by side');
         await shot(page, `${tag}-meetings-side-by-side`);
-        await page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="0"]');
+        await page.click('.ws-mtg-strip [data-action="meeting-compare"][data-v="0"]');
         await page.waitForSelector('.ws-mtg-list');
-        // Short summary becomes the main notes.
-        await page.click('.ws-mtg-doc-picker > summary');
-        await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="short-summary"]');
-        await page.click('.ws-mtg-docfoot [data-action="doc-main"]');
-        await page.waitForFunction(() => /Short summary \(main\)/.test(document.querySelector('.ws-mtg-doc-picker .ws-menu-panel')?.textContent || ''));
+        // Short summary, from its tab, becomes the main notes through ⋯.
+        await page.click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="doc:short-summary"]');
+        await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] .ws-md');
+        await page.click(`${meetingMenu} > summary`);
+        await page.click(`${meetingMenu} [data-action="doc-main"][data-doc="short-summary"]`);
+        await page.waitForFunction(() => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips')?.data.main === 'short-summary');
         const main = await lastCall(page, 'meeting_doc');
         assert(main.action === 'main' && main.docId === 'short-summary', JSON.stringify(main));
-        // Edit it; meanwhile another window saves a change: the newer text shows, nothing is
-        // overwritten, and the edit goes in once it starts from the newer text.
-        await page.click('.ws-mtg-doctools [data-action="doc-edit"]');
-        await page.waitForSelector('#meeting-doc-editor');
+        await settled(page);
+        // Edit it in place; meanwhile another window saves a change: the newer text shows,
+        // nothing is overwritten, and the edit goes in once it starts from the newer text.
+        await page.click('.ws-mtg-strip [data-action="meeting-edit-tab"][data-doc="short-summary"]');
+        await page.waitForSelector('.ws-mtg-main #meeting-doc-editor');
+        assert(/Editing Short summary/.test(await page.locator('.ws-mtg-strip').innerText()), 'the strip says what is edited');
         await page.fill('#meeting-doc-editor', '# Short summary\n\nMy own words.');
         await page.evaluate(() => window.__docChanged('mtg-philips', 'short-summary'));
-        await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+        await page.click('.ws-mtg-strip [data-action="doc-edit-save"]');
         await page.waitForSelector('.ws-mtg-conflict');
         assert(await page.inputValue('#meeting-doc-editor') === '# Short summary\n\nMy own words.', 'the edit stays');
         await noOverflow(page, 'edit conflict');
@@ -199,23 +215,28 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await page.click('.ws-mtg-conflict [data-action="doc-edit-rebase"]');
         assert(/Added in another window/.test(await page.inputValue('#meeting-doc-editor')), 'the newer text to edit');
         await page.fill('#meeting-doc-editor', `${await page.inputValue('#meeting-doc-editor')}\n\nMy own words.`);
-        await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+        await page.click('.ws-mtg-strip [data-action="doc-edit-save"]');
         await page.waitForSelector('#meeting-doc-editor', { state: 'detached' });
         const edits = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
         assert(edits.length === 2 && edits[1].baseRev === edits[0].baseRev + 1 && edits[1].baseVersion === edits[0].baseVersion, JSON.stringify(edits.map(x => [x.baseVersion, x.baseRev])));
-        await page.waitForSelector('.ws-mtg-docpage .ws-md:has-text("My own words.")');
-        // Files, under ⋯ › Advanced.
+        await page.waitForSelector('.ws-mtg-summary[data-doc="short-summary"] .ws-md:has-text("My own words.")');
+        // Files, a tab of the side panel (⋯ no longer lists it); the link stays the summary's.
         await page.click(`${meetingMenu} > summary`);
-        assert(await page.evaluate(sel => { const items = [...document.querySelectorAll(`${sel} .ws-menu-panel > *`)]; const at = items.findIndex(x => x.textContent.trim() === 'Advanced'); return at > 0 && items.slice(at).some(x => x.dataset.pane === 'files'); }, meetingMenu), 'Files under Advanced');
-        await page.click(`${meetingMenu} [data-action="meeting-pane"][data-pane="files"]`);
-        await page.waitForSelector('.ws-mtg-file:has-text("notes.md") >> text=Short summary — the main notes');
-        assert(/#\/meetings\/mtg-philips\/files$/.test(await hash(page)), 'the pane is in the hash');
+        assert(await page.locator(`${meetingMenu} [data-pane="files"]`).count() === 0, 'Files isn’t in ⋯');
+        await page.keyboard.press('Escape');
+        await showTab(page, 'files');
+        await page.waitForSelector(`${panelOf('files')} .ws-mtg-file:has-text("notes.md") >> text=Short summary — the main notes`);
+        assert(/#\/meetings\/mtg-philips\/summary$/.test(await hash(page)), `the link stays the summary’s: ${await hash(page)}`);
         await noOverflow(page, 'files');
         await shot(page, `${tag}-meetings-files`);
         await page.click('.ws-mtg-file:has-text("segments.json") [data-action="meeting-file-preview"]');
         await page.waitForSelector(`${dialog} .ws-mtg-pre`);
         await noOverflow(page, 'file preview');
         await page.keyboard.press('Escape');
+        // Back to the panel's first tab and the summary, as the checks after this one start.
+        await page.waitForSelector(dialog, { state: 'detached' });
+        await showTab(page, 'items');
+        await toSummary(page);
       });
 
       await step(`${tag}: calendar badge → event card → Make notes → one progress line → Ready`, async () => {
@@ -294,7 +315,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await toMeetings(page);
         await select(page, 'mtg-northwind', 'needs');
         await page.waitForSelector('.ws-mtg-explain:has-text("doesn’t share this transcript")');
-        assert(await page.locator('.ws-mtg-panel-alone .ws-mtg-explain').count() === 1, 'the explainer stands in for the summary before there is a transcript');
+        assert(await page.locator('.ws-mtg-body[data-alone] > .ws-mtg-main .ws-mtg-explain').count() === 1, 'the explainer stands in for the summary before there is a transcript');
         assert(await page.locator('.ws-mtg-tabs, .ws-mtg-strip [data-action="meeting-copy-tab"], .ws-mtg-strip [data-action="meeting-make-tab"]').count() === 0, 'no tabs and no primary: the strip holds ⋯ alone');
         await page.click('[data-action="meeting-copy-ask"]');
         assert(/^Hi Hannah, could you send me the transcript of “Northwind partnership call”/.test(await page.evaluate(() => window.__copied)), 'the message to the organizer');
@@ -308,8 +329,10 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await noOverflow(page, 'import dialog');
         await dialogShot(page, `${tag}-meetings-import`);
         await page.click(submit);
-        await page.waitForSelector('.ws-mtg-speakers-banner');
-        assert(await hash(page) === '#/meetings/mtg-northwind/transcript', await hash(page));
+        // The transcript shows in the side panel's Transcript tab, for this meeting; the link
+        // stays the summary's.
+        await page.waitForSelector(`${panelOf('transcript')} .ws-mtg-speakers-banner`);
+        assert(await hash(page) === '#/meetings/mtg-northwind/summary', await hash(page));
         assert((await lastCall(page, 'meeting_import')).fileName === 'northwind-partnership.vtt', 'imported');
         assert(await page.evaluate(() => window.__xss) === undefined, 'the transcript is escaped');
         await noOverflow(page, 'speakers');
@@ -321,6 +344,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         const named = await lastCall(page, 'meeting_speakers');
         assert(named.voice === 'Speaker 2' && named.address === 'jordan.lee@example.test', JSON.stringify(named));
         assert(/Jordan Lee/.test(await page.locator('.ws-mtg-lines').innerText()), 'the line has its name');
+        await toSummary(page);
       });
 
       await step(`${tag}: Filter › Meetings without a transcript shows them, and hides them again`, async () => {
@@ -354,7 +378,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 350 }; });
         await page.click('.ws-mtg-explain [data-action="meeting-check"]');
         // Saved and notes made: the explainer gives way to the summary, which shows them.
-        await page.waitForSelector('.ws-mtg-panel-alone', { state: 'detached', timeout: 12000 });
+        await page.waitForSelector('.ws-mtg-body[data-alone]', { state: 'detached', timeout: 12000 });
         await page.waitForSelector('.ws-mtg-summary .ws-md h3', { timeout: 12000 });
         assert(/automatically/.test(await page.locator('.ws-mtg-docfoot').innerText()), 'made by itself');
         assert(/Meeting notes/.test(await page.locator(row('mtg-sprint')).innerText()), 'notes ready, nothing else clicked');
@@ -403,33 +427,38 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         assert(await page.locator('.ws-mtg-docpage .ws-md').count() === 1, 'the notes stay');
       });
 
-      await step(`${tag}: the Notes pane’s Make notes form keeps a template and wishes through a refresh`, async () => {
-        const make = 'form[data-form="meeting-notes"][data-id="mtg-vendor"]';
-        await select(page, 'mtg-vendor', 'all', 'notes');
-        await page.waitForSelector(make);
+      await step(`${tag}: ⋯ › Make notes with… keeps a template and wishes through a refresh`, async () => {
+        // The Notes screen's Make notes form is now ⋯ › "Make notes with…" (spec 2026-12-01 § 5).
+        const make = `${dialog}.ws-mtg-make-modal`;
+        await select(page, 'mtg-vendor', 'all');
+        await page.click(`${meetingMenu} > summary`);
+        await page.click(`${meetingMenu} [data-action="meeting-make-notes"][data-id="mtg-vendor"]`);
+        await page.waitForSelector(`${make} input[name="template"]`);
         await page.click(`${make} label.ws-tpl-option:has(input[value="short-summary"])`);
         await page.fill(`${make} textarea[name="wishes"]`, 'Only the decisions, please');
         await page.click(`${make} label.ws-check:has(input[name="findTasks"])`);
         // Focus leaves the fields, then the store refreshes and the page renders again.
-        await page.click(`${make} .ws-card-title`);
-        const before = await page.$(make);
+        await page.evaluate(() => document.activeElement?.blur());
         await page.evaluate(() => window.__refresh());
-        await page.waitForFunction(old => { const now = document.querySelector('form[data-form="meeting-notes"][data-id="mtg-vendor"]'); return now && now !== old; }, before);
+        await settled(page);
+        await page.evaluate(() => window.__workspace.render());
+        await settled(page);
+        assert(await page.locator(make).count() === 1, 'the dialog stays open');
         assert(await page.isChecked(`${make} input[value="short-summary"]`), 'the template is kept');
         assert(await page.inputValue(`${make} textarea[name="wishes"]`) === 'Only the decisions, please', 'the wishes are kept');
         assert(!await page.isChecked(`${make} input[name="findTasks"]`), 'Find tasks is kept');
-        await noOverflow(page, 'the Make notes form');
+        await noOverflow(page, 'the Make notes dialog');
         const sends = (await calls(page, 'meeting_notes')).length;
         await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 200 }; });
-        await page.click(`${make} button[type=submit]`);
+        await page.click(`${make} .ws-modal-footer button[type=submit]`);
         await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > n, sends);
         const sent = await lastCall(page, 'meeting_notes');
         assert(sent.meetingId === 'mtg-vendor' && sent.templateId === 'short-summary' && sent.wishes === 'Only the decisions, please' && sent.findTasks === false, JSON.stringify(sent));
         await page.waitForSelector(`${row('mtg-vendor')}:has-text("Short summary")`, { timeout: 8000 });
       });
 
-      await step(`${tag}: Add N to Tasks in the action items column reads what changed, not the whole workspace`, async () => {
-        await select(page, 'mtg-philips', 'all');
+      await step(`${tag}: Add N to Tasks in the side panel’s Action items reads what changed, not the whole workspace`, async () => {
+        await select(page, 'mtg-philips', 'all', 'items');
         const add = '.ws-dock[data-page="meetings"] [data-action="meeting-items-add"]';
         await page.waitForSelector(add);
         await page.evaluate(() => { window.__readCalls = []; window.__recordReads = true; });
@@ -441,6 +470,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         // Undo puts it back to review, ticked, for the checks after this one.
         await page.click('.ws-mtg-items-foot [data-action="meeting-items-undo"]');
         await page.waitForSelector('[data-task="task-endpoint"] [data-action="meeting-item-tick"]:checked');
+        await toSummary(page);
       });
 
       await step(`${tag}: Make notes for all goes on past a meeting whose folder is gone`, async () => {
@@ -485,21 +515,31 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await shot(page, `${tag}-meetings-failed`);
       });
 
-      await step(`${tag}: the action items column — Add N to Tasks, Undo, task quote → transcript line highlighted`, async () => {
+      await step(`${tag}: the side panel’s Action items — Add N to Tasks, Undo, task quote → transcript line highlighted`, async () => {
         await select(page, 'mtg-philips', 'all');
-        // With the column off, Review in the header and ⋯ › Action items open the Action items pane.
-        assert(await page.locator('.ws-mtg-head .ws-actions [data-action="meeting-pane"][data-pane="tasks"]').count() === 0, 'no Review while the column is on');
-        await page.evaluate(() => window.__workspace.store.mutate('settings_update', { meetings: { actionItems: false } }));
-        await page.waitForSelector('.ws-mtg-head .ws-actions [data-action="meeting-pane"][data-pane="tasks"]:has-text("Review 2 tasks")');
-        await page.click('.ws-mtg-head .ws-actions [data-action="meeting-pane"][data-pane="tasks"]');
-        await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/tasks');
-        await page.waitForSelector('.ws-mtg-item');
-        assert(/Action items/.test(await page.locator('.ws-mtg-strip .ws-mtg-pane-name').innerText()), 'the Action items pane');
-        assert(await page.locator('.ws-mtg-item[data-task]').count() === 2, 'both To review tasks are to add');
+        // With the side panel closed (×), "Side panel" in the strip says how many there are to
+        // review and opens Action items; a narrow section has no "Side panel", and its Action
+        // items tab says the number instead.
+        const narrow = await page.locator('.ws-mtg-narrow-tabs').isVisible();
+        if (narrow) {
+          const items = '.ws-mtg-narrow-tabs [role="tab"][data-tab="items"][aria-label="Action items, 2 to review"]';
+          await page.waitForSelector(items);
+          assert(await page.locator('.ws-mtg-panel-open').isVisible() === false, 'no "Side panel" in a narrow section');
+          await page.click(items);
+        } else {
+          await page.click('.ws-mtg-side [data-action="meeting-panel-close"]');
+          await page.waitForSelector('.ws-mtg-side', { state: 'detached' });
+          const open = '.ws-mtg-strip .ws-mtg-panel-open[aria-label="Show the side panel, 2 to review"]';
+          assert(/Side panel\s*2/.test(await page.locator(open).innerText()), 'the number to review');
+          await page.click(open);
+        }
+        await page.locator(`${panelOf('items')} .ws-mtg-item`).first().waitFor({ state: 'visible' });
+        assert(await page.locator('[role="tab"][data-tab="items"][aria-selected="true"]:visible').count() === 1, 'the Action items tab');
+        assert(await page.locator(`${panelOf('items')} .ws-mtg-item[data-task]`).count() === 2, 'both To review tasks are to add');
         assert(await page.locator('[data-task="task-endpoint"] [data-action="meeting-item-tick"]:checked').count() === 1, 'my sure task ticks itself');
-        await page.evaluate(() => window.__workspace.store.mutate('settings_update', { meetings: { actionItems: true } }));
-        await page.waitForSelector('.ws-mtg-head .ws-actions [data-action="meeting-pane"][data-pane="tasks"]', { state: 'detached' });
-        await noOverflow(page, 'action items pane');
+        assert(await page.locator('.ws-mtg-panel-open').isVisible() === false, 'no "Side panel" while the panel is open');
+        await showTab(page, 'items');
+        await noOverflow(page, 'action items');
         await shot(page, `${tag}-meetings-tasks`);
         // Add N to Tasks (today's Accept, no click per task): tick Sam's too, add both, then Undo
         // puts them back ticked.
@@ -512,7 +552,8 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await page.click('[data-task="task-pilot-list"] [data-action="meeting-item-open"]');
         await page.click('[data-task="task-pilot-list"] .ws-mtg-quote');
         await page.waitForSelector('#meeting-line-8.ws-mtg-focus');
-        assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
+        assert(await page.locator(panelOf('transcript')).isVisible(), 'the line is in the side panel’s Transcript');
+        assert(await hash(page) === '#/meetings/mtg-philips/summary', await hash(page));
         const inView = await page.evaluate(() => { const r = document.getElementById('meeting-line-8').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
         assert(inView, 'the line is in view');
         assert(await page.locator('mark.ws-mtg-fix').count() >= 1, 'glossary spellings are underlined');
@@ -523,13 +564,14 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         await page.click('[data-task="task-endpoint"] .ws-task-title');
         await page.click('.ws-task-drawer a[data-action="task-quote"]');
         await page.waitForSelector('#meeting-line-3.ws-mtg-focus');
-        // And a time in the notes.
-        await openPane(page, 'notes');
-        await page.click('.ws-mtg-doc-picker > summary');
-        await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="meeting-notes"]');
-        await page.waitForSelector('.ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
-        await page.click('.ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
+        // And a time in the notes, shown in the summary.
+        await toSummary(page);
+        await page.click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="doc:meeting-notes"]');
+        await page.waitForSelector('.ws-mtg-summary[data-doc="meeting-notes"] .ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
+        await page.click('.ws-mtg-summary .ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
         await page.waitForSelector('#meeting-line-5.ws-mtg-focus');
+        await showTab(page, 'items');
+        await toSummary(page);
       });
 
       await step(`${tag}: ↑/↓ move through the list`, async () => {
@@ -611,19 +653,22 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
           await select(page, 'mtg-philips', 'all', 'transcript');
           const who = '.ws-mtg-name-it[data-voice="@1"]';
           await page.waitForSelector(who);
-          await page.evaluate(() => { const d = document.querySelector('.ws-mtg-detail'); d.scrollTop = d.scrollHeight; });
+          // The transcript scrolls in the side panel, beside the summary or in its narrow tab.
+          await page.evaluate(sel => { const d = document.querySelector(sel); d.scrollTop = d.scrollHeight; }, panelOf('transcript'));
           await page.click(who);
           const target = 'select[data-action="meeting-speaker"][data-voice="@1"]';
           await page.waitForFunction(sel => document.activeElement === document.querySelector(sel), target);
-          const inView = await page.evaluate(sel => {
+          const inView = await page.evaluate(([sel, pane]) => {
             const r = document.querySelector(sel).getBoundingClientRect();
-            const d = document.querySelector('.ws-mtg-detail').getBoundingClientRect();
+            const d = document.querySelector(pane).getBoundingClientRect();
             return r.top >= d.top && r.bottom <= d.bottom;
-          }, target);
+          }, [target, panelOf('transcript')]);
           assert(inView, 'the speaker list is in view');
         } finally {
           await page.setViewportSize(size);
         }
+        await showTab(page, 'items');
+        await toSummary(page);
       });
 
       await step(`${tag}: Hide every “<series>” → N hidden meetings · Show → Show again`, async () => {
@@ -667,8 +712,8 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
 
   // Page sections (spec "Page sections"), once, at 1000 px: a version 1 layout (Notes beside
   // Transcript, the list narrowed to 300 px and folded) read once into two sections, the hash's
-  // pane, the strip's ⋯ inside the section, and a row of sections wider than the window keeping
-  // its scroll.
+  // part opening its side panel tab (spec 2026-12-01-compact-meetings-side-panel § 8), the strip's
+  // ⋯ inside the section, and a row of sections wider than the window keeping its scroll.
   const v1 = JSON.stringify({
     panes: [
       { id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 300, collapsed: true },
@@ -678,17 +723,18 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     max: null,
   });
   const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 760, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.layout.meetings.v1': v1 } });
-  await check('meetings sections: v1 layout read once, two sections, the hash’s pane, the header menu inside the section, the row’s scroll', async () => {
+  await check('meetings sections: v1 layout read once, two sections, the hash’s panel tab, the header menu inside the section, the row’s scroll', async () => {
     const dock = '.ws-dock[data-page="meetings"]';
     await page.waitForSelector(dock);
     // Two sections, whatever v1 held; its list was folded: a rail.
     assert(await page.locator(`${dock} > .ws-pane`).count() === 2, 'two sections');
     assert(await page.locator('.ws-mtg-list').count() === 0, 'the list is collapsed');
     assert(await page.locator('[data-action="meeting-list-toggle"][aria-pressed="false"]').count() === 1, 'the toggle says so');
-    // The hash's pane is the one shown, with Back to summary.
-    await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-    assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
-    assert(await page.locator('.ws-mtg-strip [data-action="meeting-back"]').count() === 1, 'Back to summary');
+    // The hash's part opens the side panel's Transcript for this meeting, and the link becomes
+    // the summary's; there is no "← Back to summary".
+    await page.locator(`${panelOf('transcript')} #meeting-line-3`).waitFor({ state: 'visible' });
+    await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
+    assert(await page.locator('.ws-mtg-strip [data-action="meeting-back"]').count() === 0, 'no Back to summary');
     // The toggle opens the list at v1's width; that is kept under v2, and v1 is never written.
     await page.click('[data-action="meeting-list-toggle"]');
     await page.waitForSelector('.ws-mtg-list');
@@ -697,11 +743,13 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     assert(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === v1, 'v1 untouched');
     await page.reload();
     await page.waitForSelector(`${dock} .ws-mtg-list`);
-    // Esc in the pane goes back to the summary.
-    await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"]');
-    await page.locator('.ws-mtg-detail').click({ position: { x: 4, y: 4 } });
+    // With the list open the section is narrow: Esc in its Transcript tab goes back to Summary.
+    assert(await page.locator('.ws-mtg-narrow-tabs').isVisible(), 'a narrow section at 1000 px with the list open');
+    await showTab(page, 'transcript');
+    await page.locator(panelOf('transcript')).click({ position: { x: 4, y: 4 } });
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
+    await page.waitForSelector('.ws-mtg-narrow-tabs [role="tab"][data-tab="summary"][aria-selected="true"]');
+    assert(await hash(page) === '#/meetings/mtg-philips/summary', await hash(page));
     await page.waitForSelector('.ws-mtg-tabs [role="tab"][aria-selected="true"]');
     // The meeting's ⋯ opens in the strip, each item on top and inside the section (the panel
     // scrolls when the section is shorter than it).
@@ -734,10 +782,11 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     assert(left > 0, `the row scrolls sideways: ${left}`);
     await page.evaluate(() => window.__workspace.render());
     assert(await page.evaluate(sel => document.querySelector(sel).scrollLeft, dock) === left, 'a render keeps the row’s scroll');
-    await page.locator('.ws-mtg-strip > .ws-menu > summary').dispatchEvent('click');
-    await page.locator('.ws-mtg-strip > .ws-menu [data-action="meeting-pane"][data-pane="notes"]').dispatchEvent('click');
-    await page.waitForSelector('.ws-mtg-detail[data-panel="notes"]');
-    assert(await page.evaluate(sel => document.querySelector(sel).scrollLeft, dock) === left, 'a pane chosen keeps the row’s scroll');
+    await page.locator('.ws-mtg-narrow-tabs [role="tab"][data-tab="files"]').dispatchEvent('click');
+    await page.waitForSelector('.ws-mtg-narrow-tabs [role="tab"][data-tab="files"][aria-selected="true"]');
+    await page.waitForSelector(`${panelOf('files')} .ws-mtg-file`);
+    assert(await page.evaluate(sel => document.querySelector(sel).scrollLeft, dock) === left, 'a tab chosen keeps the row’s scroll');
+    await page.locator('.ws-mtg-narrow-tabs [role="tab"][data-tab="summary"]').dispatchEvent('click');
     await page.setViewportSize({ width: 1000, height: 760 });
     // A meeting waiting for notes: its header and strip stay inside the section too.
     await select(page, 'mtg-roadmap');
