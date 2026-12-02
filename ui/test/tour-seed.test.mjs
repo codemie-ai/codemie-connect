@@ -114,9 +114,9 @@ test('the CLI refuses a non-empty folder', () => {
   assert.equal(result.status, 1);
 });
 
-test('the seed installs hello, the Todoist stand-in, Digest and Knowledge, their sheets agreed to, and a task due in 20 days', () => {
+test('the seed installs hello, the Todoist stand-in, Digest, Knowledge and People templates, their sheets agreed to, and a task due in 20 days', () => {
   const { seed } = buildSeed('/tmp/connect-tour-x/workspace', NOW);
-  assert.deepEqual(seed.plugins.map(p => p.id), ['hello', 'todoist', 'digest', 'knowledge']);
+  assert.deepEqual(seed.plugins.map(p => p.id), ['hello', 'todoist', 'digest', 'knowledge', 'people-templates']);
   const [hello, todoist, digest] = seed.plugins;
   assert.deepEqual(todoist.agreed, ['network', 'provides_tasks'], 'Todoist provides tasks');
   const manifest = JSON.parse(todoist.files['echo-plugin.json']);
@@ -130,6 +130,19 @@ test('the seed installs hello, the Todoist stand-in, Digest and Knowledge, their
   const later = seed.records.find(r => r.id === 'commit-2');
   assert.equal(later.data.provider, 'plugin:todoist');
   assert.equal(later.data.due, new Date(NOW + 20 * 86_400_000).toISOString().slice(0, 10));
+});
+
+test('the seed installs People templates with its two template files, no code and nothing agreed to', () => {
+  const { seed } = buildSeed('/tmp/connect-tour-x/workspace', NOW);
+  const people = seed.plugins.find(p => p.id === 'people-templates');
+  assert.deepEqual(Object.keys(people.files).sort(), ['echo-plugin.json', 'templates/feedback-notes.json', 'templates/one-on-one-prep.json']);
+  const manifest = JSON.parse(people.files['echo-plugin.json']);
+  assert.deepEqual(manifest.templates, ['templates/one-on-one-prep.json', 'templates/feedback-notes.json']);
+  assert.equal(manifest.main, undefined, 'no host half');
+  assert.equal(manifest.client, undefined, 'no client half');
+  assert.equal(manifest.uses, undefined, 'asks for nothing');
+  assert.deepEqual(people.agreed, []);
+  for (const file of manifest.templates) assert.ok(JSON.parse(people.files[file]).type, file);
 });
 
 test('a critical rule makes the seeded critical message Critical in native terms too', () => {

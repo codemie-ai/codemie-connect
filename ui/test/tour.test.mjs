@@ -124,8 +124,8 @@ test('every browser feature names a check file that exists', () => {
   }
 });
 
-test('stops are T01..T87 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
-  const ids = Array.from({ length: 87 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
+test('stops are T01..T90 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
+  const ids = Array.from({ length: 90 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
   // T61 removes the Todoist plugin and leaves it removed, so it runs after every stop that needs
   // Todoist (step 9's quick capture adds to it): last, the others in id order.
   assert.deepEqual(STOPS.map(s => s.id), [...ids.filter(id => id !== 'T61'), 'T61']);
@@ -169,6 +169,80 @@ test('T84–T87 show the original screens in Default, each with its own coverage
     assert.equal(row.status, 'built', id);
     assert.match(row.spec, /2026-11-30-default-view-parity-design\.md § \d/, id);
     assert.deepEqual(STOPS.filter(s => s.covers.includes(id)).length, 1, `${id} is its stop's own`);
+  }
+});
+
+// ---------------------------------------------------------------- plugin templates (T88–T90)
+
+const PEOPLE = 'people-templates';
+const TEMPLATE_STOPS = ['T88', 'T89', 'T90'];
+const PLUGIN_TEMPLATES_SPEC = /2026-12-01-plugin-templates-design\.md § \d/;
+
+test('T88–T90 show the seeded People templates plugin’s templates, each stop with its own coverage row', async () => {
+  const three = TEMPLATE_STOPS.map(id => STOPS.find(s => s.id === id));
+  assert.ok(three.every(Boolean), 'all three stops exist');
+  const rows = three.map(s => { assert.equal(s.covers.length, 1, s.id); return s.covers[0]; });
+  assert.equal(new Set(rows).size, 3);
+  for (const id of rows) {
+    const row = FEATURES.find(f => f.id === id);
+    assert.equal(row.status, 'built', id);
+    assert.match(row.spec, PLUGIN_TEMPLATES_SPEC, id);
+    assert.equal(STOPS.filter(s => s.covers.includes(id)).length, 1, `${id} is its stop's own`);
+  }
+  const [gallery, notes, page] = three;
+  assert.equal(gallery.route, '#/automations/templates');
+  assert.equal(notes.route, '#/settings/meetings-templates');
+  assert.equal(page.route, `#/settings/plugins/${PEOPLE}`);
+  // Default and Compact both get these screens.
+  assert.deepEqual([...new Set(three.map(s => s.view))].sort(), ['compact', 'default']);
+  // The exact copy (plugin-templates global constraints).
+  const said = s => JSON.stringify(s.checks);
+  assert.ok(said(gallery).includes('From People templates'), 'From <plugin>');
+  assert.ok(said(notes).includes('From plugins'), 'From plugins');
+  assert.ok(said(page).includes('This plugin has no code and asks for no permissions.'), 'the no-code sentence');
+  // The plugin the stops look at is the one the seed installs, with these two templates.
+  const { buildSeed } = await import('../../scripts/tour/seed.mjs');
+  const people = buildSeed('/tmp/connect-tour-x/workspace', Date.now()).seed.plugins.find(p => p.id === PEOPLE);
+  const files = Object.entries(people.files).filter(([name]) => name.startsWith('templates/')).map(([, text]) => JSON.parse(text));
+  assert.deepEqual(files.map(t => `${t.type}:plugin.${PEOPLE}.${t.id}`).sort(), [
+    `automation:plugin.${PEOPLE}.one-on-one-prep`, `note:plugin.${PEOPLE}.feedback-notes`,
+  ]);
+  for (const t of files) assert.ok(JSON.stringify(three).includes(`plugin.${PEOPLE}.${t.id}`) || JSON.stringify(three).includes(t.name), t.id);
+});
+
+test('T88–T90 run no AI and change no plugins: they only go to routes, wait and look', () => {
+  for (const id of TEMPLATE_STOPS) {
+    const s = STOPS.find(x => x.id === id);
+    assert.equal(s.allow, undefined, `${id} allows nothing`);
+    const steps = [s.before, s.action, s.next?.action, s.after].flat().filter(Boolean);
+    assert.ok(steps.every(a => ['go', 'expect', 'until'].includes(a.name)), `${id}: ${steps.map(a => a.name)}`);
+  }
+});
+
+test('T88–T90 each start from where their checks fail: another route, and their checks’ subject not shown', () => {
+  for (const id of TEMPLATE_STOPS) {
+    const s = STOPS.find(x => x.id === id);
+    const [go, ...rest] = s.before;
+    assert.equal(go.name, 'go', id);
+    assert.notEqual(go.arg, s.route, `${id} starts on another route`);
+    const absent = rest.filter(a => a.name === 'expect' && a.arg.absent).map(a => a.arg.selector);
+    assert.ok(absent.length > 0, `${id} checks that what it looks at isn't shown yet`);
+    // Each of those is something the stop's own checks then need shown.
+    const wanted = s.checks.filter(c => c.selector && !c.absent).map(c => c.selector);
+    for (const sel of absent) assert.ok(wanted.some(w => w === sel || w.startsWith(sel)), `${id}: ${sel} is one of its checks`);
+  }
+});
+
+test('T88–T90 fail in their before when what they check is already on screen', async () => {
+  for (const id of TEMPLATE_STOPS) {
+    const s = STOPS.find(x => x.id === id);
+    const absent = s.before.filter(a => a.name === 'expect' && a.arg.absent).map(a => a.arg.selector);
+    // A document that shows everything the before expects absent, whatever the route.
+    const nodes = Object.fromEntries(s.before.filter(a => a.name === 'expect').map(a => [a.arg.selector, [node({ text: 'x' })]]));
+    const h = harness({ doc: fakeDoc(nodes), stops: [s] });
+    const [r] = (await h.run()).stops;
+    assert.equal(r.pass, false, id);
+    assert.ok(absent.some(sel => (r.error || '').includes('shown')), `${id}: ${r.error}`);
   }
 });
 

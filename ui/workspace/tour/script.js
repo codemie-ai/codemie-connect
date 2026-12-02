@@ -875,6 +875,83 @@ const DEFAULT_STOPS = [
   },
 ];
 
+/** Templates from plugins (docs/superpowers/specs/2026-12-01-plugin-templates-design.md): the
+ *  seed's People templates plugin (`scripts/tour/plugins/people-templates`) has templates and no
+ *  code, and Connect reads them at startup. Each stop starts on another route, where what it
+ *  checks isn't shown, so its own route must show it. They only go and look: no AI runs and no
+ *  plugin changes (plugins-checks.mjs, automations-checks.mjs A10 and meetings-settings-checks.mjs
+ *  turn plugins on and off and save from a template on the mock). */
+const PEOPLE = 'people-templates';
+const PREP = `plugin.${PEOPLE}.one-on-one-prep`;
+const FEEDBACK = `plugin.${PEOPLE}.feedback-notes`;
+const PREP_CARD = `.ws-auto-template:has([data-id="${PREP}"])`;
+const FEEDBACK_CARD = `.ws-ms-tpl-card[data-template="${FEEDBACK}"]`;
+const PEOPLE_PAGE = `.ws-plugin-detail[data-plugin-id="${PEOPLE}"]`;
+const NO_CODE = 'This plugin has no code and asks for no permissions.';
+const BUILT_IN_AUTOMATIONS = ['morning-brief', 'inbox-triage', 'commitments', 'budget-reply', 'formal-summary', 'draft-replies', 'end-of-day', 'weekly-reflection'];
+const TEMPLATE_STOPS = [
+  {
+    id: 'T88', step: [5], title: 'Automations › Templates: a plugin’s template after the built-in ones, "From People templates"', route: '#/automations/templates',
+    view: 'default', theme: 'light', width: 1440, scroll: PREP_CARD,
+    before: [
+      { name: 'go', arg: '#/automations/automations' },
+      expect({ name: 'the plugin’s template isn’t shown', selector: PREP_CARD, absent: true }),
+    ],
+    checks: [
+      { name: 'the 8 built-in templates, then the plugin’s', selector: '.ws-auto-template [data-action="automation-template"]', ids: [...BUILT_IN_AUTOMATIONS, PREP] },
+      { name: 'its card', selector: PREP_CARD, count: 1 },
+      { name: '"From People templates"', selector: `${PREP_CARD} .ws-auto-template-from`, exact: 'From People templates' },
+      { name: 'its name', selector: `${PREP_CARD} h2`, exact: 'One-on-one prep' },
+      { name: 'when it runs', selector: `${PREP_CARD} .ws-auto-trigger`, exact: 'Mondays at 08:30' },
+      { name: 'what it delivers', selector: PREP_CARD, text: 'Delivers to Today.' },
+      { name: 'Use template', selector: `${PREP_CARD} [data-action="automation-template"][data-id="${PREP}"]`, exact: 'Use template' },
+      { name: 'nothing saved', op: 'automation_save', count: 0 },
+    ],
+    covers: ['pt5.automation-gallery'],
+  },
+  {
+    id: 'T89', step: [3], title: 'Settings › Note templates: a plugin’s note template under "From plugins"', route: '#/settings/meetings-templates',
+    view: 'compact', theme: 'dark', width: 1440, scroll: FEEDBACK_CARD,
+    before: [
+      { name: 'go', arg: '#/automations/templates' },
+      expect({ name: 'the plugin’s note template isn’t shown', selector: FEEDBACK_CARD, absent: true }),
+    ],
+    checks: [
+      { name: 'Built-in first, "From plugins" after', selector: '.ws-ms-group-title', text: ['Built-in', 'From plugins'], order: true },
+      { name: 'its card', selector: FEEDBACK_CARD, count: 1, text: 'Feedback notes' },
+      { name: 'badged "From People templates"', selector: `${FEEDBACK_CARD} .ws-ms-tpl-badges`, text: 'From People templates' },
+      { name: 'View, not Edit', selector: `${FEEDBACK_CARD} .ws-ms-tpl-open[data-action="meetings-settings-tpl-view"]`, exact: 'View' },
+      { name: 'Edit a copy in its menu', selector: `${FEEDBACK_CARD} [data-action="meetings-settings-tpl-dup"]`, any: true, exact: 'Edit a copy' },
+      { name: 'no Edit, Reset or Delete', selector: `${FEEDBACK_CARD} [data-action="meetings-settings-tpl-edit"], ${FEEDBACK_CARD} [data-action="meetings-settings-tpl-reset"], ${FEEDBACK_CARD} [data-action="meetings-settings-tpl-delete"]`, any: true, absent: true },
+      { name: 'nothing saved', op: 'template_save', count: 0 },
+    ],
+    covers: ['pt3.note-templates'],
+  },
+  {
+    id: 'T90', step: [0], title: 'A templates-only plugin’s page: its Templates, the links, and no code', route: `#/settings/plugins/${PEOPLE}`,
+    view: 'default', theme: 'dark', width: 1000,
+    before: [
+      { name: 'go', arg: '#/settings/plugins/hello' },
+      expect({ name: 'another plugin’s page', selector: '.ws-plugin-detail[data-plugin-id="hello"]', count: 1 }),
+      expect({ name: 'with no Templates', selector: '.ws-plugin-templates', absent: true }),
+      expect({ name: 'and no "no code" sentence', selector: '#workspace-main', notText: [NO_CODE] }),
+    ],
+    checks: [
+      { name: 'its page', selector: PEOPLE_PAGE, count: 1 },
+      { name: 'one Templates section', selector: '.ws-plugin-templates', count: 1 },
+      { name: 'titled Templates', selector: `${PEOPLE_PAGE} .ws-plugin-templates h4`, exact: 'Templates' },
+      { name: 'both templates, with their types', selector: `${PEOPLE_PAGE} .ws-plugin-tpl`, count: 2, text: ['One-on-one prep', 'Automation', 'Feedback notes', 'Note template'], order: true },
+      { name: 'what the automation reads and delivers', selector: `${PEOPLE_PAGE} .ws-plugin-tpl`, text: ['Mondays at 08:30', 'Delivers to Today.'], order: true },
+      { name: 'Read, closed', selector: `${PEOPLE_PAGE} .ws-plugin-tpl-read:not([open]) > summary`, count: 2 },
+      { name: 'no file it can’t use', selector: '.ws-plugin-tpl-problem', absent: true },
+      { name: 'a link to Automations › Templates', selector: `${PEOPLE_PAGE} .ws-plugin-templates [data-action="automations-tab"][data-tab="templates"]`, count: 1 },
+      { name: 'a link to Note templates', selector: `${PEOPLE_PAGE} .ws-plugin-templates [data-action="settings-tab"][data-tab="meetings-templates"]`, count: 1 },
+      { name: `"${NO_CODE}"`, selector: '#workspace-main', text: NO_CODE },
+    ],
+    covers: ['pt0.plugin-page'],
+  },
+];
+
 /** Step 4, last: removing the Todoist plugin (settings-tasks-checks.mjs). It leaves Todoist
  *  removed, so it runs after every other stop, step 9's quick capture into Todoist included. */
 const REMOVING_TODOIST = {
@@ -1326,5 +1403,6 @@ export const STOPS = [
   ...VOICE_STOPS,
   ...ASK_STOPS,
   ...DEFAULT_STOPS,
+  ...TEMPLATE_STOPS,
   REMOVING_TODOIST,
 ];

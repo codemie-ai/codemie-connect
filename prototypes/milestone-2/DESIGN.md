@@ -253,6 +253,7 @@ env: remove CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_ENTRYPOINT; for the 
 ### 7.1 Packages and marketplaces
 
 - **Manifest:** `echo-plugin.json` with every field Echo defines (`id`, `name`, `version`, `echo`, `summary`, `uses`, `settings`, `main`, `client`, `widgets`, `skills`, `agent`, `icon`). Connect reports Echo API compatibility **0.9.11**. A plugin whose range excludes it is refused, with the reason.
+- **Templates:** an optional `templates` list of JSON files, each one automation template or one note template (fields in PLUGIN-ENGINE.md §3). Connect reads them from the installed version as data, never runs them, and offers them in Automations › Templates and Note templates while the plugin is on (spec `docs/superpowers/specs/2026-12-01-plugin-templates-design.md`). A plugin may have templates and no code: its pages then say "This plugin has no code and asks for no permissions."
 - **Capability support:** each `uses` key has a Connect status: `supported`, `partial` (with the limit stated), or `unsupported`. The permission sheet lists every line with its status.
   - A plugin that needs `knowledge` shows "Needs Connect's Knowledge engine (coming later)" and cannot be installed.
   - Other unsupported lines allow installation, with a warning.

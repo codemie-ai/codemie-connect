@@ -454,6 +454,176 @@ mod tests {
         );
     }
 
+    /// Updates plugin `id` to 1.1.0 with these template files, as the window's Update does.
+    fn update(core: &Core, id: &str, files: &[(&str, Value)]) {
+        testing::publish(core, id, "1.1.0", files);
+        assert!(matches!(
+            plugin_install::update(&testing::paths(core), id, None).unwrap(),
+            plugin_install::Outcome::Installed(_)
+        ));
+        core.refresh_plugin_templates();
+    }
+
+    fn removed(core: &Core, id: &str) {
+        plugin_install::remove(&testing::paths(core), id, false).unwrap();
+        core.refresh_plugin_templates();
+    }
+
+    fn record_data(core: &Core, kind: &str, id: &str) -> Value {
+        core.repo()
+            .unwrap()
+            .record(kind, id, None, Some("personal"))
+            .unwrap()
+            .data
+    }
+
+    /// Success criterion 3: a mail or Teams automation template saves, as the editor sends it,
+    /// only once a sender is added, and the automation stays as saved after its plugin is
+    /// updated, turned off and removed.
+    #[tokio::test]
+    async fn an_automation_from_a_plugin_template_needs_a_sender_and_stays_as_saved() {
+        let (_dir, core) = core();
+        let mail = json!({"type": "automation", "id": "hr", "name": "HR replies",
+            "automation": {"trigger": {"kind": "event", "event": "mail_from", "keywords": ["leave"]},
+                "read": {"triggerConversation": true}, "prompt": "Answer by the rules.",
+                "deliver": {"today": true, "draftReply": true}}});
+        let teams = json!({"type": "automation", "id": "questions", "name": "Team questions",
+            "automation": {"trigger": {"kind": "event", "event": "chat_from"},
+                "read": {"triggerConversation": true}, "prompt": "List the questions.",
+                "deliver": {"today": true}}});
+        install(
+            &core,
+            "people",
+            &[
+                ("templates/hr.json", mail.clone()),
+                ("templates/q.json", teams.clone()),
+            ],
+        );
+        let s = snapshot(&core).await;
+        let mut saved = Vec::new();
+        for t in s["automationTemplates"].as_array().unwrap() {
+            let a = &t["automation"];
+            assert_eq!(a["trigger"]["senders"], json!([]), "{t}");
+            // What the editor sends from Use template, before the user adds a sender.
+            let id = format!(
+                "auto-{}",
+                t["id"].as_str().unwrap().rsplit('.').next().unwrap()
+            );
+            let mut body = json!({"id": id, "name": a["name"], "enabled": true, "template": t["id"],
+                "trigger": a["trigger"], "read": a["read"], "prompt": a["prompt"],
+                "deliver": a["deliver"], "catchUp": a["catchUp"], "ai": {}, "capUsd": null});
+            let err = core
+                .request(mutation(&core, Operation::AutomationSave, body.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (err.code.as_str(), err.message.as_str()),
+                (
+                    "validation",
+                    "Add at least one sender or domain for this trigger."
+                ),
+                "{id}"
+            );
+            // Teams messages carry names, mail carries addresses.
+            let sender = if a["trigger"]["event"] == "chat_from" {
+                "Ann Lee"
+            } else {
+                "example.com"
+            };
+            body["trigger"]["senders"] = json!([sender]);
+            core.request(mutation(&core, Operation::AutomationSave, body))
+                .await
+                .unwrap();
+            let data = record_data(&core, "automation", &id);
+            assert_eq!(data["template"], t["id"], "{id}");
+            saved.push((id, data));
+        }
+        assert_eq!(saved.len(), 2);
+        let same = |when: &str| {
+            for (id, data) in &saved {
+                assert_eq!(&record_data(&core, "automation", id), data, "{id} {when}");
+            }
+        };
+
+        let mut mail2 = mail;
+        mail2["automation"]["prompt"] = json!("Answer by the new rules.");
+        let mut teams2 = teams;
+        teams2["automation"]["prompt"] = json!("List the new questions.");
+        update(
+            &core,
+            "people",
+            &[("templates/hr.json", mail2), ("templates/q.json", teams2)],
+        );
+        assert_eq!(
+            snapshot(&core).await["automationTemplates"][0]["automation"]["prompt"],
+            "Answer by the new rules."
+        );
+        same("after the update");
+        turn(&core, "people", false);
+        same("with the plugin off");
+        turn(&core, "people", true);
+        removed(&core, "people");
+        assert_eq!(snapshot(&core).await["automationTemplates"], json!([]));
+        same("after the plugin is removed");
+    }
+
+    /// Success criterion 5: Edit a copy (the window's `template_save` of a new custom template
+    /// with the plugin template's text) makes a copy that stays as it was when the plugin is
+    /// updated and removed.
+    #[tokio::test]
+    async fn a_copy_of_a_plugin_note_template_stays_as_it_was() {
+        let (_dir, core) = core();
+        install(&core, "people", &[("templates/f.json", feedback())]);
+        let original = core
+            .note_templates(&records(&core))
+            .into_iter()
+            .find(|t| t.id == "plugin.people.feedback")
+            .unwrap();
+        let answer = core
+            .request(mutation(
+                &core,
+                Operation::TemplateSave,
+                json!({"kind": "custom", "name": "Feedback (copy)", "prompt": original.prompt,
+                    "sections": original.sections}),
+            ))
+            .await
+            .unwrap();
+        let copy_id = answer["id"].as_str().unwrap().to_string();
+        assert!(!copy_id.starts_with("plugin."), "{copy_id}");
+        let copy = record_data(&core, templates::KIND, &copy_id);
+        let listed = |core: &Core| {
+            core.note_templates(&records(core))
+                .into_iter()
+                .find(|t| t.id == copy_id)
+                .map(|t| (t.kind, t.name, t.prompt))
+        };
+        let before = listed(&core);
+        assert_eq!(
+            before,
+            Some((
+                "custom".to_string(),
+                "Feedback (copy)".to_string(),
+                original.prompt.clone()
+            ))
+        );
+
+        let mut v2 = feedback();
+        v2["note"]["prompt"] = json!("Feedback v2 from {{transcript}}");
+        update(&core, "people", &[("templates/f.json", v2)]);
+        assert_eq!(
+            plugin_notes(&core),
+            ["plugin.people.feedback"],
+            "the original took the update"
+        );
+        assert_eq!(record_data(&core, templates::KIND, &copy_id), copy);
+        assert_eq!(listed(&core), before);
+
+        removed(&core, "people");
+        assert!(plugin_notes(&core).is_empty());
+        assert_eq!(record_data(&core, templates::KIND, &copy_id), copy);
+        assert_eq!(listed(&core), before);
+    }
+
     /// `plugin-templates.json`: a plugin's note template and its automation templates of each
     /// kind (mail with a reply draft, Teams, critical, schedule, meeting summary), as a real
     /// snapshot carries them. The window's tests and the browser mock read it.

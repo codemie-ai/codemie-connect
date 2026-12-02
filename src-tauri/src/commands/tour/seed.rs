@@ -81,8 +81,8 @@ pub struct VoiceSeed {
     pub skills_folder: Option<String>,
 }
 
-/// One seeded plugin: its id and version, its files by name (flat, text) and the `uses` keys
-/// its permission sheet is agreed to.
+/// One seeded plugin: its id and version, its files by name (text; a plain name, or
+/// `templates/<name>`) and the `uses` keys its permission sheet is agreed to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSeed {
@@ -443,8 +443,8 @@ fn check_ask(ask: &AskSeed) -> Result<()> {
 }
 
 /// A seeded plugin's id is a valid plugin id, its version one plain folder name, and each of its
-/// files one plain name in that folder: nothing it names lands outside
-/// `<test dir>/plugins/installed/<id>/<version>/`.
+/// files one plain name in that folder or in its `templates/` folder: nothing it names lands
+/// outside `<test dir>/plugins/installed/<id>/<version>/`.
 fn check_plugins(plugins: &[PluginSeed]) -> Result<()> {
     let plain = |name: &str| {
         !name.is_empty()
@@ -454,6 +454,7 @@ fn check_plugins(plugins: &[PluginSeed]) -> Result<()> {
                 [Component::Normal(_)]
             )
     };
+    let file = |name: &str| plain(name) || name.strip_prefix("templates/").is_some_and(plain);
     for (i, p) in plugins.iter().enumerate() {
         let version_ok = plain(&p.version)
             && p.version
@@ -465,7 +466,7 @@ fn check_plugins(plugins: &[PluginSeed]) -> Result<()> {
                 format!("plugins[{i}]"),
             ));
         }
-        if p.files.keys().any(|name| !plain(name)) {
+        if p.files.keys().any(|name| !file(name)) {
             return Err(refused(
                 "A seeded plugin's files must sit in its own folder.",
                 format!("plugins[{i}].files"),
@@ -522,7 +523,11 @@ fn install_plugins(test_dir: &Path, plugins: &[PluginSeed]) -> Result<()> {
         let dir = paths.installed().join(&p.id).join(&p.version);
         std::fs::create_dir_all(&dir).map_err(io)?;
         for (name, text) in &p.files {
-            std::fs::write(dir.join(name), text).map_err(io)?;
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(io)?;
+            }
+            std::fs::write(path, text).map_err(io)?;
         }
         let hash = crate::plugins::tree::tree_hash(&dir).map_err(|e| {
             WorkspaceError::new(
@@ -971,8 +976,85 @@ mod tests {
     }
 
     #[test]
+    fn import_installs_a_seeded_plugin_with_its_templates_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seed = seed_with(vec![]);
+        let mut p = hello(&[
+            (
+                "echo-plugin.json",
+                r#"{"id":"hello","version":"1.0.0","templates":["templates/prep.json"]}"#,
+            ),
+            ("templates/prep.json", r#"{"type":"note"}"#),
+        ]);
+        p.agreed = vec![];
+        seed.plugins = vec![p];
+        write_seed(dir.path(), &seed);
+        import(dir.path()).unwrap();
+
+        let paths = crate::plugins::registry::PluginPaths::new(dir.path(), dir.path());
+        let installed = paths.installed().join("hello").join("1.0.0");
+        assert_eq!(
+            std::fs::read_to_string(installed.join("templates").join("prep.json")).unwrap(),
+            r#"{"type":"note"}"#
+        );
+        let reg = crate::plugins::registry::Registry::load(&paths).unwrap();
+        assert_eq!(
+            reg.installed["hello"].hash,
+            crate::plugins::tree::tree_hash(&installed).unwrap()
+        );
+    }
+
+    /// The tour's People templates plugin (`scripts/tour/plugins/people-templates`), seeded as
+    /// `seed.mjs` seeds it: Connect offers both templates and finds no problem in either.
+    #[test]
+    fn the_tour_people_templates_plugin_offers_both_templates() {
+        let src =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/tour/plugins/people-templates");
+        let read = |name: &str| std::fs::read_to_string(src.join(name)).unwrap();
+        let mut files = std::collections::BTreeMap::new();
+        for name in [
+            "echo-plugin.json",
+            "templates/one-on-one-prep.json",
+            "templates/feedback-notes.json",
+        ] {
+            files.insert(name.to_string(), read(name));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut seed = seed_with(vec![]);
+        seed.plugins = vec![PluginSeed {
+            id: "people-templates".into(),
+            version: "1.0.0".into(),
+            files,
+            agreed: vec![],
+        }];
+        write_seed(dir.path(), &seed);
+        import(dir.path()).unwrap();
+
+        let paths = crate::plugins::registry::PluginPaths::new(dir.path(), dir.path());
+        let installed = paths.installed().join("people-templates").join("1.0.0");
+        let manifest = crate::plugins::manifest::parse_manifest(&installed).unwrap();
+        let checked = crate::plugins::templates::check(&installed, &manifest);
+        assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+        let active = crate::plugins::templates::active(&paths).unwrap();
+        let automations: Vec<&str> = active.automations.iter().map(|t| t.id.as_str()).collect();
+        let notes: Vec<&str> = active.notes.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(automations, ["plugin.people-templates.one-on-one-prep"]);
+        assert_eq!(notes, ["plugin.people-templates.feedback-notes"]);
+    }
+
+    #[test]
     fn import_refuses_a_plugin_file_outside_its_folder() {
-        for name in ["../x.js", "sub/x.js", "/tmp/x.js", "", ".."] {
+        for name in [
+            "../x.js",
+            "sub/x.js",
+            "/tmp/x.js",
+            "",
+            "..",
+            "templates/../x.js",
+            "templates/",
+            "templates/a/b.json",
+            "templates\\x.json",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let mut seed = seed_with(vec![]);
             seed.plugins = vec![hello(&[(name, "x")])];

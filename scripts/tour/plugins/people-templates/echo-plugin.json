@@ -1,0 +1,7 @@
+{
+  "id": "people-templates",
+  "name": "People templates",
+  "version": "1.0.0",
+  "summary": "Templates for managers: a weekly one-on-one prep automation and feedback notes for meetings",
+  "templates": ["templates/one-on-one-prep.json", "templates/feedback-notes.json"]
+}

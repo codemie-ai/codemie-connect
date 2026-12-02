@@ -7,7 +7,7 @@
 //
 // Usage: node scripts/tour/seed.mjs <testDir>
 //   Refuses (exit 1) if <testDir> exists and already holds anything; creates it otherwise.
-import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -54,10 +54,20 @@ function voiceCopy() {
   };
 }
 
+/** The files of a plugin folder by name: those at its top, and those in its `templates/`
+ *  folder as `templates/<name>` (the only folder the seed carries). */
+function pluginFiles(dir) {
+  const names = readdirSync(dir, { withFileTypes: true }).filter(d => d.isFile()).map(d => d.name);
+  if (existsSync(new URL('templates/', dir))) {
+    names.push(...readdirSync(new URL('templates/', dir), { withFileTypes: true }).filter(d => d.isFile()).map(d => `templates/${d.name}`));
+  }
+  return Object.fromEntries(names.sort().map(name => [name, readFileSync(new URL(name, dir), 'utf8')]));
+}
+
 /** A plugin folder as a seeded install: its files, and its permission sheet agreed to (each
  *  `uses` key, and `provides_<role>` for each role it provides). */
 function seededPlugin(dir) {
-  const files = Object.fromEntries(readdirSync(dir).sort().map(name => [name, readFileSync(new URL(name, dir), 'utf8')]));
+  const files = pluginFiles(dir);
   const manifest = JSON.parse(files['echo-plugin.json']);
   const agreed = [...Object.keys(manifest.uses || {}), ...(manifest.provides || []).map(role => `provides_${role}`)].sort();
   return { id: manifest.id, version: manifest.version, files, agreed };
@@ -72,13 +82,17 @@ function seededPlugin(dir) {
  *  - `digest` (`scripts/tour/plugins/digest`), which agreed to Claude: Settings › AI's plugin row;
  *  - the tour's offline Knowledge stand-in (`scripts/tour/plugins/knowledge`): the reply-context
  *    provider Settings › Your voice chooses; it registers nothing (the seed's `voice` is the
- *    quiet Core's provider). */
+ *    quiet Core's provider);
+ *  - `people-templates` (`scripts/tour/plugins/people-templates`): templates and no code, one
+ *    automation template and one note template, which Connect reads at startup (plugin-templates
+ *    design § 3) for Automations › Templates, Note templates and its own page. */
 function seededPlugins() {
   return [
     new URL('../../ui/test/fixtures/plugins/hello/', import.meta.url),
     new URL('./plugins/todoist/', import.meta.url),
     new URL('./plugins/digest/', import.meta.url),
     new URL('./plugins/knowledge/', import.meta.url),
+    new URL('./plugins/people-templates/', import.meta.url),
   ].map(seededPlugin);
 }
 

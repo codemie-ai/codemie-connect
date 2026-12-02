@@ -530,10 +530,10 @@ mod tests {
     #[test]
     fn parse_refuses_a_stop_or_step_with_nothing_to_run() {
         for (value, named) in [
-            ("T84", "T84"),
+            ("T91", "T91"),
             ("T99", "T99"),
             ("T00", "T00"),
-            ("T05,T84", "T84"),
+            ("T05,T91", "T91"),
         ] {
             let env = TourEnv {
                 tour: Some(value.into()),
@@ -579,12 +579,14 @@ mod tests {
     #[test]
     fn script_stops_are_read_from_script_js() {
         let stops = script_stops();
-        assert_eq!(stops.len(), 83);
+        assert_eq!(stops.len(), 90);
         assert_eq!(stops[0], ("T32".to_string(), vec![0]));
         assert!(stops.contains(&("T12".to_string(), vec![1, 4, 5])));
         assert!(stops.contains(&("T61".to_string(), vec![4])));
         assert!(stops.contains(&("T70".to_string(), vec![8])));
         assert!(stops.contains(&("T83".to_string(), vec![9])));
+        assert!(stops.contains(&("T88".to_string(), vec![5])));
+        assert!(stops.contains(&("T90".to_string(), vec![0])));
         for step in 0..=9 {
             assert!(stops.iter().any(|(_, s)| s.contains(&step)), "step {step}");
         }

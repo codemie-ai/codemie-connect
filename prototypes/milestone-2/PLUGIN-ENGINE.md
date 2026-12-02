@@ -54,10 +54,18 @@ A plugin is a folder of plain files (no links), at most 400 files and 20 MB, wit
 | `settings` | no | `{key, label, type, default?, help?}`, type `string`, `bool`, `folder` or `secret` |
 | `widgets` | no | widgets for the host's home page (§4.3) |
 | `skills`, `agent` | no | material for the host's own Claude sessions; Echo only for now (§6) |
+| `templates` | no, **Connect** | paths of template files in the package, such as `["templates/hr-replies.json"]`; read as data, never run (below) |
 
 Echo's manifest reader ignores fields it does not know, so plugins can carry `engine` and `requires` before Echo
 reads them.
 
+
+**Templates (Connect).** Each listed file is one JSON object, at most 20 files and 256 KB each. Connect reads only
+these fields and ignores the rest: `type` (`"automation"` or `"note"`), `id` (a plugin id's rules, unique in the
+plugin; a note template's may not be a built-in's), `name` (1–80 characters), `description` (up to 300), and either
+`automation` (`trigger`, `read`, `prompt`, `deliver`, `catchUp`, as Connect saves an automation; senders are left
+for the user) or `note` (`prompt`, and optional `sections`, `extractTasks`, `color`, `icon`). A file Connect can't use
+is shown with its reason and hides only itself. Templates add no permission and no line to the sheet.
 **Marketplace.** A marketplace is a folder or git repository with `echo-marketplace.json` at its root:
 `{name, featured, plugins: [{id, source, categories}]}`. It is added as a local folder, a git address, or
 `owner/repo[@ref]`. Installing shows the permission sheet. An update whose sheet differs asks again: a new `uses`

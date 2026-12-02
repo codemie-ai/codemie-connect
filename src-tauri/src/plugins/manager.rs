@@ -1844,6 +1844,104 @@ mod tests {
         );
     }
 
+    /// The code-only plugin `hello` is loaded and answers as before.
+    async fn hello_as_before(s: &Setup, what: &str) {
+        assert!(s.manager.loaded().contains(&"hello".to_string()), "{what}");
+        assert_eq!(
+            s.manager.call("hello", "ping", Value::Null).await,
+            Ok(json!("pong v1")),
+            "{what}"
+        );
+    }
+
+    /// Success criterion 1, the other two test plugins: one with code and templates, and one
+    /// with code only beside it. Installed, on, updated, turned off and on, and removed: the code
+    /// runs and the templates are offered together, each update brings its new code and its new
+    /// template text, and the code-only plugin answers as before at every step.
+    #[tokio::test]
+    async fn code_with_templates_and_code_only_install_update_turn_off_and_go() {
+        use crate::plugins::install;
+        use crate::workspace::plugin_templates::testing::feedback;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let with_templates = |version: &str, main: &str, prompt: &str| {
+            s.install("both", version, json!({"echo": ">=0.9.9"}), main, true);
+            let mut note = feedback();
+            note["note"]["prompt"] = json!(prompt);
+            crate::plugins::testkit::write_templates(
+                &s.manager.paths.installed().join("both").join(version),
+                &[("templates/f.json", note)],
+            );
+            s.core.refresh_plugin_templates();
+        };
+        s.install("hello", "1.0.0", json!({"echo": ">=0.9.9"}), PING, true);
+        with_templates("1.0.0", PING, "Feedback v1 from {{transcript}}");
+        s.manager.reload().await;
+        let prompts = || -> Vec<String> {
+            s.core
+                .plugin_templates()
+                .notes
+                .iter()
+                .map(|t| format!("{} {}", t.id, t.prompt))
+                .collect()
+        };
+        assert_eq!(s.manager.loaded(), ["both", "hello"]);
+        assert_eq!(
+            s.manager.call("both", "ping", Value::Null).await,
+            Ok(json!("pong v1"))
+        );
+        assert_eq!(
+            prompts(),
+            ["plugin.both.feedback Feedback v1 from {{transcript}}"]
+        );
+        hello_as_before(&s, "installed").await;
+
+        // Updated: new code and new template text.
+        with_templates(
+            "1.1.0",
+            &PING.replace("pong v1", "pong v2"),
+            "Feedback v2 from {{transcript}}",
+        );
+        s.manager.reload().await;
+        assert_eq!(
+            s.manager.call("both", "ping", Value::Null).await,
+            Ok(json!("pong v2"))
+        );
+        assert_eq!(
+            prompts(),
+            ["plugin.both.feedback Feedback v2 from {{transcript}}"]
+        );
+        hello_as_before(&s, "updated").await;
+
+        // Off: neither its code nor its templates.
+        install::set_enabled(&s.manager.paths, "both", false).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["hello"]);
+        assert!(prompts().is_empty());
+        hello_as_before(&s, "off").await;
+
+        install::set_enabled(&s.manager.paths, "both", true).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["both", "hello"]);
+        assert_eq!(
+            prompts(),
+            ["plugin.both.feedback Feedback v2 from {{transcript}}"]
+        );
+
+        install::remove(&s.manager.paths, "both", false).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["hello"]);
+        assert!(prompts().is_empty());
+        assert!(
+            s.manager.problems().is_empty(),
+            "{:?}",
+            s.manager.problems()
+        );
+        hello_as_before(&s, "after the other is removed").await;
+    }
+
     /// A plugin with code and no templates loads as it always did, and offers no template.
     #[tokio::test]
     async fn a_code_only_plugin_is_as_before() {
