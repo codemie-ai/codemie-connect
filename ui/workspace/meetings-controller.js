@@ -1722,7 +1722,8 @@ export function createMeetingsController({
    *  that meeting (`v.addSent`), wherever the person goes, and is locked, at once and in each draw,
    *  until this save ends: added, it is empty; refused, it is as it was, and once it has been shown
    *  it is as any draft (`drawn`). The draw that unlocks it takes no press away (`renderFree`).
-   *  Default's form has nothing of this. */
+   *  Default's form has nothing of this: it keeps only the task typed in it (`v.addDraft`), until
+   *  that task, unchanged since, is added. */
   async function addTask(id, form, f) {
     const text = String(f.get('text') || '').trim();
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
@@ -1753,6 +1754,8 @@ export function createMeetingsController({
     }
     // In Compact not from something else they use by now, nor after they moved.
     const free = sections() || (note() === here && focusFree(place));
+    const typed = v().addDraft;
+    if (sections() && typed?.id === id && typed.text === String(f.get('text')) && typed.owner === String(f.get('owner') ?? '')) v().addDraft = null;
     await ended(true);
     if (free) focus(`${place} [name=text]`);
     return null;
@@ -2063,17 +2066,17 @@ export function createMeetingsController({
     }
   }
 
-  /** Fields typed into: the document editor keeps its draft in the view state, Compact's "+ Add"
-   *  the task typed in it (while one is saved, what was sent is put back), and the Make notes form
-   *  in Notes (`data-make`) what was chosen and typed, so a render keeps them. In Compact a change
-   *  in a field of the side panel is a move there. */
+  /** Fields typed into: the document editor keeps its draft in the view state, "+ Add" the task
+   *  typed in it (in Compact, while one is saved, what was sent is put back), and the Make notes
+   *  form in Notes (`data-make`) what was chosen and typed, so a render keeps them. In Compact a
+   *  change in a field of the side panel is a move there. */
   function input(el) {
     if (el?.id === 'meeting-doc-editor' && v().editing) {
       v().editing.draft = el.value;
       return true;
     }
-    const form = !sections() && el?.form?.dataset?.form === 'meeting-task' ? el.form : null;
-    const sent = form && v().addSent[form.dataset.id];
+    const form = el?.form?.dataset?.form === 'meeting-task' ? el.form : null;
+    const sent = form && !sections() && v().addSent[form.dataset.id];
     if (sent?.saving) {
       form.elements.text.value = sent.text;
       form.elements.owner.value = sent.owner;
@@ -2082,7 +2085,7 @@ export function createMeetingsController({
     // As `panelInUse`'s fields: a checkbox isn't one.
     if (el?.type !== 'checkbox' && el?.closest?.('.ws-mtg-side')) chose('side');
     if (form) {
-      delete v().addSent[form.dataset.id];
+      if (!sections()) delete v().addSent[form.dataset.id];
       v().addDraft = { id: form.dataset.id, text: form.elements.text.value, owner: form.elements.owner.value };
       return true;
     }

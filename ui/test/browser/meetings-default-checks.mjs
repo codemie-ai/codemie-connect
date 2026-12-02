@@ -396,6 +396,27 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         await page.waitForSelector(`${row('mtg-vendor')}:has-text("Short summary")`, { timeout: 8000 });
       });
 
+      await step(`${tag}: the Tasks section’s + Add keeps a typed task through a refresh`, async () => {
+        const add = '.ws-dock[data-page="meetings"] form[data-form="meeting-task"][data-id="mtg-philips"]';
+        await select(page, 'mtg-philips', 'all', 'tasks');
+        await page.waitForSelector(add);
+        await page.fill(`${add} input[name="text"]`, 'Send the pilot plan to Sam');
+        await page.selectOption(`${add} select[name="owner"]`, '');
+        // Focus leaves the field, then the store refreshes and the page renders again.
+        await page.click('.ws-mtg-tasks-head h3');
+        const before = await page.$(add);
+        await page.evaluate(() => window.__refresh());
+        await page.waitForFunction(old => { const now = document.querySelector('.ws-dock[data-page="meetings"] form[data-form="meeting-task"][data-id="mtg-philips"]'); return now && now !== old; }, before);
+        assert(await page.inputValue(`${add} input[name="text"]`) === 'Send the pilot plan to Sam', `the task is kept: “${await page.inputValue(`${add} input[name="text"]`)}”`);
+        assert(await page.inputValue(`${add} select[name="owner"]`) === '', 'the owner is kept');
+        // Cleared by the person, it stays empty.
+        await page.fill(`${add} input[name="text"]`, '');
+        await page.click('.ws-mtg-tasks-head h3');
+        await page.evaluate(() => window.__refresh());
+        await settled(page);
+        assert(await page.inputValue(`${add} input[name="text"]`) === '', 'cleared');
+      });
+
       await step(`${tag}: Accept on the meeting's Tasks tab reads what changed, not the whole workspace`, async () => {
         await select(page, 'mtg-philips', 'all', 'tasks');
         const accept = '.ws-dock[data-page="meetings"] [data-action="task-accept"]';

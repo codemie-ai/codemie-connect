@@ -8,7 +8,7 @@ import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, editDirty, listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { legacyMeetingsLayout, meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
 import { activateTab, dockStore, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, toggleMax, visibleTabs } from '../workspace/dock-model.js';
-import { MEETING_SECTIONS_DOCK, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
+import { MEETING_SECTIONS_DOCK, meetingSections, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
 import { meetingContext } from '../workspace/view-meeting-tabs.js';
 import { panelView, shownTab, summaryTabs } from '../workspace/meeting-view-model.js';
 import { panelStore } from '../workspace/meeting-panel-model.js';
@@ -4889,11 +4889,11 @@ test('an unsaved "+ Add" task survives the panel’s tabs, ×, Side panel, the n
     await way();
     assert.deepEqual([h.state.meetings.addDraft, h.state.meetings.addOpen], [DRAFT, true], name);
   }
-  // It belongs to its meeting: leaving drops it, as it always did; Default keeps none.
+  // It belongs to its meeting: leaving drops it, as it always did. Default keeps it the same way.
   await h.go('mtg-roadmap');
   assert.equal(h.state.meetings.addDraft, null);
   const d = toolbox({ mode: 'default' });
-  assert.deepEqual([draft(d), d.state.meetings.addDraft], [false, null]);
+  assert.deepEqual([draft(d), d.state.meetings.addDraft], [true, { ...DRAFT, id: d.state.meetings.selected }]);
 });
 
 const SAM = 'jeroen.devries@philips.test';
@@ -5004,6 +5004,53 @@ test('C1: a task added in Default, or in another meeting, leaves Compact’s uns
     await done;
     assert.equal(h.state.meetings.addDraft, kept, 'after it');
   }
+});
+
+test('C: Default’s "+ Add" keeps a typed task through background draws until it is added, cleared by the person, or its meeting is left', async () => {
+  /** Default's Tasks section as drawn now, in view: the "+ Add" form's text and owner. */
+  const drawn = h => {
+    const html = meetingSections(h.s, { state: { ...h.state, meetings: { ...h.state.meetings, pane: 'tasks' } }, now: NOW, banners: '', reads: () => ({}) });
+    const [f] = html.match(/<form class="ws-mtg-add-task" data-form="meeting-task" data-id="mtg-philips"[^]*?<\/form>/) || [];
+    return f ? [f.match(/name="text"[^>]* value="([^"]*)"/)?.[1] ?? '', f.match(/<option value="([^"]*)" selected>/)?.[1]] : null;
+  };
+  /** What the person does in the form, as the page's input events. */
+  const field = (h, name, value) => { h.form.elements[name].value = value; return h.ctl.input({ name, type: name === 'owner' ? 'select-one' : 'text', form: h.form, dataset: {}, closest: () => null }); };
+  for (const refused of [false, true]) {
+    const h = adding({ mode: 'default' });
+    assert.deepEqual(drawn(h), ['', ME]);
+    h.form = addForm('', ME, 'mtg-philips');
+    field(h, 'text', 'Call Sam');
+    field(h, 'owner', SAM);
+    // Focus has left the field; a background update draws the page again.
+    assert.deepEqual(drawn(h), ['Call Sam', SAM], 'kept through a draw');
+    const done = h.add();
+    await tick();
+    assert.deepEqual([h.saves.length, h.form.attrs, h.form.elements.text.readOnly], [1, {}, false], 'Default locks nothing');
+    assert.deepEqual(drawn(h), ['Call Sam', SAM], 'kept while it is saved');
+    h.answers(0, refused && failure('offline'));
+    assert.equal(await done, refused ? 'offline' : 'added');
+    assert.deepEqual(drawn(h), refused ? ['Call Sam', SAM] : ['', ME], refused ? 'refused: kept' : 'added: empty');
+  }
+  // Text typed while the save runs stays after it is added.
+  const t = adding({ mode: 'default' });
+  t.form = addForm('', ME, 'mtg-philips');
+  field(t, 'text', 'Call Sam');
+  const done = t.add();
+  await tick();
+  field(t, 'text', 'Call Sam, then Jo');
+  t.answers(0);
+  await done;
+  assert.deepEqual(drawn(t), ['Call Sam, then Jo', ME]);
+  // Cleared by the person: empty. Another meeting: its draft goes, as in Compact.
+  field(t, 'text', '');
+  assert.deepEqual(drawn(t), ['', ME]);
+  field(t, 'text', 'Ask Jo');
+  await t.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' }));
+  await t.ctl.handle('meeting-select', control({ id: 'mtg-philips' }));
+  assert.deepEqual([drawn(t), t.state.meetings.addDraft], [['', ME], null]);
+  // Compact's sent tasks are never drawn in Default's form.
+  t.state.meetings.addSent = { 'mtg-philips': { text: 'Sent in Compact', owner: '', saving: true } };
+  assert.deepEqual(drawn(t), ['', ME]);
 });
 
 test('Default: an add is as before: two can run at once, the form is never locked and nothing is kept or drawn for it', async () => {
