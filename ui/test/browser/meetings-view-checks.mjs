@@ -2474,17 +2474,17 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
   // both themes at 1000, 1440 and 1680 px with the list open. In each: the page doesn't scroll
   // sideways, no visible control of the meeting section is cut off (cutOff), and no visible text
   // on the Meetings page is under 10.5 px. Each is saved as `meetings-states-<theme>-<width>-<state>`.
-  /** Visible text on the Meetings page drawn smaller than 10.5 px. A face's initials are left
-   *  out: a hidden-from-readers picture, 9 px as in Default and the original app (the header's
-   *  "N people" names them), which Compact's header shares (spec § 1); and the transcript's
-   *  speaker shares ("34%"), 10 px in both views since the original app (§ 10 keeps today's
-   *  sizes). Any other text under 10.5 px fails. */
+  /** Visible text on the Meetings page drawn smaller than 10.5 px. Left out, as in Default and
+   *  the original app (§ 10 keeps today's sizes; Rulings AH and AJ): the header faces' initials
+   *  (9 px, hidden from readers; "N people" names them), and in the transcript's speaker chips
+   *  each speaker's face (6.84 px) and share ("34%", 10 px). Any other text under 10.5 px fails,
+   *  other faces too. */
   const smallText = page => page.evaluate(() => {
     const out = new Set();
     const walker = document.createTreeWalker(document.querySelector('.ws-dock[data-page="meetings"]'), NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const el = n.parentElement;
-      if (!n.textContent.trim() || el.closest('.ws-avatar[aria-hidden="true"], .ws-mtg-spk small') || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      if (!n.textContent.trim() || el.closest('.ws-mtg-faces .ws-avatar, .ws-mtg-spk .ws-avatar, .ws-mtg-spk small') || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) continue;
       const size = Number.parseFloat(getComputedStyle(el).fontSize);
