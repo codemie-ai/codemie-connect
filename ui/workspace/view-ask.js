@@ -215,6 +215,15 @@ function rowMark(snap, id, seen) {
   return '';
 }
 
+/** The closed "Chats ▾" menu's one mark: the spinner when a chat other than the open one is
+ *  answering, else the dot when any chat's newest answer ended unseen; '' otherwise. */
+function summaryMark(snap, current, seen) {
+  const threads = snap?.ask?.threads || [];
+  if (threads.some(t => t.id !== current && runningFor(snap, t.id))) return rowMark(snap, threads.find(t => t.id !== current && runningFor(snap, t.id)).id, seen);
+  const id = threads.find(t => unseen(snap, t.id, seen))?.id;
+  return id ? rowMark(snap, id, seen) : '';
+}
+
 /** The chats as links grouped by day, the open one `aria-current="page"`, each with its state
  *  (`rowMark`) and ⋯ › Delete, and Clear history. '' with no threads. */
 function historyBody(snap, current, now, seen = null) {
@@ -302,7 +311,7 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
   }
   const followUp = !!(current && thread?.turns);
   const menu = !wide && history
-    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span></summary><div class="ws-menu-panel">${historyBody(snap, current, now, seen)}</div></details>`
+    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span>${summaryMark(snap, current, seen)}</summary><div class="ws-menu-panel"><nav aria-label="Chats">${historyBody(snap, current, now, seen)}</nav></div></details>`
     : '';
   const head = `<div class="ws-ask-pane-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><h2 class="ws-ask-pane-title">Ask</h2><span class="ws-spacer"></span>${menu}${!wide && current ? newChatButton : ''}</div>`;
   const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp)}${privacyLine(snap)}</div></div>`;

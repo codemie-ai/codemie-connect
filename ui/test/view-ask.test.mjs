@@ -375,3 +375,20 @@ test('action labels are escaped', () => {
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /Open Event &lt;img/);
 });
+
+test('the narrow Chats menu panel is a nav named "Chats"', () => {
+  const narrow = askPage(state(), snapshot(), thread(), { wide: false, now: NOW });
+  assert.match(narrow, /<div class="ws-menu-panel"><nav aria-label="Chats"><h3 class="ws-ask-hgroup">/);
+});
+
+test('the closed Chats summary draws one mark: the spinner for another chat answering, else the dot for an unseen answer, else none', () => {
+  const summary = html => /<summary class="ws-btn ws-btn-secondary" aria-label="Chats">.*?<\/summary>/s.exec(html)?.[0] || '';
+  const s = snapshot('twoRunning');
+  const spin = summary(askPage(state({ threadId: 'ask-3a9e', seen: {} }), s, thread(), { wide: false, now: NOW }));
+  assert.match(spin, /<span class="ws-spinner ws-ask-hmark" aria-hidden="true"><\/span><span class="ws-sr">Answering<\/span>/);
+  assert.doesNotMatch(spin, /New answer/);
+  const dot = summary(askPage(state({ threadId: null, seen: {} }), snapshot(), null, { wide: false, now: NOW }));
+  assert.match(dot, /<span class="ws-ask-hdot ws-ask-hmark" aria-hidden="true"><\/span><span class="ws-sr">New answer<\/span>/);
+  const none = summary(askPage(state({ threadId: null, seen: { 'ask-7f2c': 2, 'ask-3a9e': 1, 'ask-51bd': 1 } }), snapshot(), null, { wide: false, now: NOW }));
+  assert.doesNotMatch(none, /ws-ask-hmark/);
+});

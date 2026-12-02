@@ -228,7 +228,7 @@ export const FEATURES = [
   { id: 'a9.add-as-task', step: 9, text: '+ Add as task fills quick capture with the action’s words and due date', spec: `${ASK} § 8`, status: 'built' },
   { id: 'a9.open-cite', step: 9, text: 'A cite chip opens its record, with "← Back to Ask"', spec: `${ASK} § 8`, status: 'built' },
   { id: 'a9.failed-stopped', step: 9, text: 'A failed turn (Try again, Check Settings › AI) and a stopped turn (Ask again)', spec: `${ASK} § 7`, status: 'built' },
-  { id: 'a9.answering', step: 9, text: 'Answering with its profile, Stop shown, the field reading "Answering…"', spec: `${ASK} § 7`, status: 'built' },
+  { id: 'a9.answering', step: 9, text: 'Answering with its profile, Stop shown, the field reading "Ask…"', spec: `${ASK} § 7`, status: 'built' },
   { id: 'a9.settings-ai', step: 9, text: 'Settings › AI’s Ask group and row', spec: `${ASK} § 6`, status: 'built' },
   { id: 'a9.shortcuts-switch', step: 9, text: 'Settings › Layout with both on: ⌘K, ⌘N and ⌘. in the shortcuts, "Ask in the menu" and "Quick capture"', spec: `${ASK} § 11`, status: 'built' },
   { id: 'a9.rail', step: 9, text: 'With Ask on and the menu as a rail: its ✦ Ask button', spec: `${ASK} § Copy`, status: 'built' },
