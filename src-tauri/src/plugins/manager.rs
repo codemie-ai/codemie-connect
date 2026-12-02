@@ -1725,4 +1725,139 @@ mod tests {
         s.manager.reload().await;
         assert_eq!(s.core.voice_reloads.load(Ordering::SeqCst), 2);
     }
+
+    /// The plugin note template ids the core offers now.
+    fn template_notes(core: &Core) -> Vec<String> {
+        core.plugin_templates()
+            .notes
+            .iter()
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    /// The plugin automation template ids the core offers now.
+    fn template_automations(core: &Core) -> Vec<String> {
+        core.plugin_templates()
+            .automations
+            .iter()
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    /// A plugin with templates and no code, as the window installs it (plugin-templates design
+    /// §1): it installs with an empty sheet, loads, updates, turns off and on, and goes.
+    #[tokio::test]
+    async fn a_templates_only_plugin_installs_loads_updates_and_goes() {
+        use crate::plugins::install;
+        use crate::workspace::plugin_templates::testing::{self, feedback, publish};
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        testing::install(&s.core, "people", &[("templates/f.json", feedback())]);
+        let reg = Registry::load(&s.manager.paths).unwrap();
+        let p = &reg.installed["people"];
+        assert!(p.enabled && p.agreed.is_empty(), "{p:?}");
+        let on = |what: &str| {
+            assert_eq!(s.manager.loaded(), ["people"], "{what}");
+            assert!(
+                s.manager.problems().is_empty(),
+                "{what}: {:?}",
+                s.manager.problems()
+            );
+            assert_eq!(
+                template_notes(&s.core),
+                ["plugin.people.feedback"],
+                "{what}"
+            );
+        };
+        s.manager.reload().await;
+        on("installed");
+
+        let mut v2 = feedback();
+        v2["note"]["prompt"] = json!("Feedback v2 from {{transcript}}");
+        publish(&s.core, "people", "1.1.0", &[("templates/f.json", v2)]);
+        assert!(matches!(
+            install::update(&s.manager.paths, "people", None).unwrap(),
+            install::Outcome::Installed(_)
+        ));
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        on("updated");
+        assert_eq!(
+            s.core.plugin_templates().notes[0].prompt,
+            "Feedback v2 from {{transcript}}"
+        );
+
+        install::set_enabled(&s.manager.paths, "people", false).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert!(s.manager.loaded().is_empty());
+        assert!(template_notes(&s.core).is_empty());
+
+        install::set_enabled(&s.manager.paths, "people", true).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        on("on again");
+
+        install::remove(&s.manager.paths, "people", false).unwrap();
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert!(s.manager.loaded().is_empty());
+        assert!(s.manager.problems().is_empty());
+        assert!(template_notes(&s.core).is_empty());
+    }
+
+    /// Code that doesn't load keeps its plugin's templates, and a template that is wrong keeps
+    /// nothing from loading (plugin-templates design §6).
+    #[tokio::test]
+    async fn code_and_templates_fail_separately() {
+        use crate::workspace::plugin_templates::testing::feedback;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let at = |id: &str| s.manager.paths.installed().join(id).join("1.0.0");
+        s.install(
+            "broken",
+            "1.0.0",
+            json!({"echo": ">=0.9.9"}),
+            "throw new Error('broken on purpose')",
+            true,
+        );
+        crate::plugins::testkit::write_templates(
+            &at("broken"),
+            &[("templates/f.json", feedback())],
+        );
+        s.install("good", "1.0.0", json!({"echo": ">=0.9.9"}), PING, true);
+        crate::plugins::testkit::write_templates(
+            &at("good"),
+            &[("templates/bad.json", json!({"type": "note", "id": "bad"}))],
+        );
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert!(
+            s.manager.problems()["broken"].contains("broken on purpose"),
+            "{:?}",
+            s.manager.problems()
+        );
+        assert_eq!(template_notes(&s.core), ["plugin.broken.feedback"]);
+        assert_eq!(s.manager.loaded(), ["good"]);
+        assert!(!s.manager.problems().contains_key("good"));
+        assert_eq!(
+            s.manager.call("good", "ping", Value::Null).await,
+            Ok(json!("pong v1"))
+        );
+    }
+
+    /// A plugin with code and no templates loads as it always did, and offers no template.
+    #[tokio::test]
+    async fn a_code_only_plugin_is_as_before() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("hello", "1.0.0", json!({"echo": ">=0.9.9"}), PING, true);
+        s.core.refresh_plugin_templates();
+        s.manager.reload().await;
+        assert_eq!(s.manager.loaded(), ["hello"]);
+        assert!(s.manager.problems().is_empty());
+        assert_eq!(
+            s.manager.call("hello", "ping", Value::Null).await,
+            Ok(json!("pong v1"))
+        );
+        assert!(template_notes(&s.core).is_empty());
+        assert!(template_automations(&s.core).is_empty());
+    }
 }

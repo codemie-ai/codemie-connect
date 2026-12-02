@@ -107,6 +107,9 @@ pub struct Core {
     /// What `workspace:analytics` carried; tests have no window to hear it.
     #[cfg(test)]
     analytics_events: Mutex<Vec<Value>>,
+    /// How often `workspace:changed` was emitted; tests have no window to hear it.
+    #[cfg(test)]
+    pub(crate) changed_events: AtomicUsize,
     /// The session-log lines of failed CLI calls; tests keep them here, not in the user's log.
     #[cfg(test)]
     analytics_log: Mutex<Vec<String>>,
@@ -153,6 +156,10 @@ pub struct Core {
     plugin_templates: std::sync::RwLock<Arc<crate::plugins::templates::Active>>,
     /// Held by one refresh of `plugin_templates` at a time, while it reads and swaps the list.
     template_refresh: Mutex<()>,
+    /// Run once by the next refresh of `plugin_templates`, after it read the files and before it
+    /// swaps the list in; tests hold a refresh there.
+    #[cfg(test)]
+    pub(crate) after_template_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The user's home folder, where the default meetings root lives. Tests use a folder inside
     /// their temp data folder, so they never write into the real home.
     home: Option<PathBuf>,
@@ -280,7 +287,7 @@ impl Core {
         // Written once, the first time Core opens with this step: nothing made before it is new
         // (menu-bar count design §2).
         menu_bar::ensure_since(&mut repository, now())?;
-        Ok(Arc::new(Self {
+        let core = Arc::new(Self {
             repository: Mutex::new(repository),
             paths: paths.clone(),
             owner_lock,
@@ -301,6 +308,8 @@ impl Core {
             analytics_supported: AtomicBool::new(false),
             #[cfg(test)]
             analytics_events: Default::default(),
+            #[cfg(test)]
+            changed_events: AtomicUsize::new(0),
             #[cfg(test)]
             analytics_log: Default::default(),
             graph_children: Default::default(),
@@ -323,9 +332,15 @@ impl Core {
             meeting_writes: Default::default(),
             plugin_templates: Default::default(),
             template_refresh: Default::default(),
+            #[cfg(test)]
+            after_template_read: Default::default(),
             home,
             menu_bar: menu_bar::Refresher::new(now),
-        }))
+        });
+        // Before anything can use a template: the app's and the tour's background work, and the
+        // first snapshot (plugin-templates design §3).
+        core.refresh_plugin_templates();
+        Ok(core)
     }
     /// A quiet `Core` for the tour (design § 2): Claude, Microsoft reads and the analytics CLI
     /// are the test fakes, and `profiles` (the seed's fixed three, `commands::tour::quiet`)
@@ -519,6 +534,10 @@ impl Core {
         // only have changed once it settles.
         if event == "workspace:changed" || event == "plugins:reloaded" {
             self.menu_bar.wake();
+        }
+        #[cfg(test)]
+        if event == "workspace:changed" {
+            self.changed_events.fetch_add(1, Ordering::SeqCst);
         }
         if let Some(app) = &self.app {
             let _ = app.emit(event, json!({"changed":true}));

@@ -1580,4 +1580,65 @@ mod tests {
         }
         assert!(keeper_data.is_dir());
     }
+
+    /// Templates add nothing to the permission sheet (plugin-templates design §4): the sheet and
+    /// its hash are the same with and without them, an update that only adds templates installs
+    /// without asking, and a template problem blocks no install, update or turning on.
+    #[test]
+    fn templates_never_change_consent() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[hello("1.0.0")]);
+        let (keys_before, hash_before) = shown(&env, "hello");
+        let note = json!({"type": "note", "id": "feedback", "name": "Feedback",
+            "note": {"prompt": "Feedback from {{transcript}}"}});
+        testkit::write_templates(&src(&env, "hello"), &[("templates/f.json", note.clone())]);
+        let (keys_with, hash_with) = shown(&env, "hello");
+        assert_eq!((keys_with, hash_with.clone()), (keys_before, hash_before));
+
+        // Installed with templates, a broken one among them: the sheet the user saw installs it.
+        testkit::write_templates(
+            &src(&env, "hello"),
+            &[("templates/bad.json", json!({"type": "nope"}))],
+        );
+        assert_eq!(shown(&env, "hello").1, hash_with);
+        assert!(matches!(
+            install_shown(&env, "hello").unwrap(),
+            Outcome::Installed(_)
+        ));
+        let p = installed(&env, "hello").unwrap();
+        assert!(p.enabled);
+        assert_eq!(p.agreed, ["network"]);
+
+        // An update that only adds templates (a broken one too) installs without asking.
+        testkit::write_plugin(&src(&env, "hello"), hello("1.1.0"));
+        testkit::write_templates(
+            &src(&env, "hello"),
+            &[
+                ("templates/f.json", note.clone()),
+                (
+                    "templates/s.json",
+                    json!({"type": "note", "id": "standup", "name": "Standup",
+                    "note": {"prompt": "Standup from {{transcript}}"}}),
+                ),
+                ("templates/bad.json", json!({"type": "nope"})),
+            ],
+        );
+        assert!(matches!(
+            update(&env.paths, "hello", None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        let p = installed(&env, "hello").unwrap();
+        assert_eq!(
+            (p.version.as_str(), p.agreed.clone()),
+            ("1.1.0", vec!["network".to_string()])
+        );
+
+        // Off and on again asks for nothing.
+        set_enabled(&env.paths, "hello", false).unwrap();
+        assert!(matches!(
+            enable(&env.paths, "hello", true, None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        assert!(installed(&env, "hello").unwrap().enabled);
+    }
 }

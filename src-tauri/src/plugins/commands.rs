@@ -34,7 +34,8 @@
 //! `agreed` is every key of the sheet the user was shown and `sheetHash` that sheet's hash (from
 //! `inspect` or `needs_consent`): a sheet that changed since is refused as `changed`.
 //!
-//! A request that changes what is installed or turned on reloads the plugins (`PluginManager`).
+//! A request that changes what is installed or turned on reads the plugins' templates again before
+//! it answers (`changed`), then reloads the plugins (`PluginManager`).
 //! `plugin_call(id, command, args)` runs a loaded plugin's command.
 //!
 //! Requests are counted while they run, so a data-folder move waits for them (`Core::quiesce`);
@@ -139,8 +140,8 @@ pub async fn plugins_request(
     let answer = blocking(move || {
         let _running = running;
         let data = data.unwrap_or(Value::Null);
-        if op == "remove" {
-            remove_then_forget(&core, &paths, &CliGit::default(), data)
+        if changes {
+            changed(&core, &paths, &CliGit::default(), &op, data)
         } else {
             dispatch(&paths, &CliGit::default(), &op, data)
         }
@@ -583,6 +584,27 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
             ),
         )),
     }
+}
+
+/// A request that changes what is installed or turned on: `install`, `update`, `set_enabled`,
+/// `remove` or `registry_reset`. After it succeeded, the plugins' templates are read again and
+/// the window is told, before it hears the answer (plugin-templates design §3); a refused one
+/// changes neither.
+pub fn changed(
+    core: &crate::workspace::Core,
+    paths: &PluginPaths,
+    git: &dyn Git,
+    op: &str,
+    data: Value,
+) -> Result<Value> {
+    let answer = if op == "remove" {
+        remove_then_forget(core, paths, git, data)?
+    } else {
+        dispatch(paths, git, op, data)?
+    };
+    core.refresh_plugin_templates();
+    core.emit("workspace:changed");
+    Ok(answer)
 }
 
 /// The window's `remove`: removes the plugin and, when it is the chosen voice provider or Connect's
@@ -1642,5 +1664,155 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// A note template file with this id, name and prompt.
+    fn note(id: &str, name: &str, prompt: &str) -> Value {
+        json!({"type": "note", "id": id, "name": name, "note": {"prompt": prompt}})
+    }
+
+    /// A test `Core` with no window, and its plugin folders.
+    fn core_and_paths() -> (tempfile::TempDir, Arc<crate::workspace::Core>, PluginPaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::workspace::test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            vec![],
+        );
+        let paths = crate::workspace::plugin_templates::testing::paths(&core);
+        (dir, core, paths)
+    }
+
+    fn changed_events(core: &crate::workspace::Core) -> usize {
+        core.changed_events
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The ids and prompts of the plugin note templates the core has now.
+    fn notes_now(core: &crate::workspace::Core) -> Vec<(String, String)> {
+        core.plugin_templates()
+            .notes
+            .iter()
+            .map(|t| (t.id.clone(), t.prompt.clone()))
+            .collect()
+    }
+
+    /// Every change the window asks for refreshes the templates before it answers, without a
+    /// plugin manager, and tells the window once (plugin-templates design §3).
+    #[test]
+    fn templates_are_there_when_the_answer_comes() {
+        use crate::workspace::plugin_templates::testing::publish;
+        let (_dir, core, paths) = core_and_paths();
+        let first = [
+            (
+                "templates/f.json",
+                note("feedback", "Feedback", "Feedback v1"),
+            ),
+            (
+                "templates/s.json",
+                note("standup", "Standup", "Standup notes"),
+            ),
+        ];
+        let root = publish(&core, "people", "1.0.0", &first);
+        market::add(&paths, &testkit::NoGit, root.to_str().unwrap()).unwrap();
+        let run = |op: &str, data: Value| changed(&core, &paths, &testkit::NoGit, op, data);
+        let install = |events: usize| {
+            let shown = dispatch(
+                &paths,
+                &testkit::NoGit,
+                "inspect",
+                json!({"market": "people", "id": "people"}),
+            )
+            .unwrap();
+            assert_eq!(shown["sheet"], json!([]));
+            let answer = run(
+                "install",
+                json!({"market": "people", "id": "people", "agreed": [], "sheetHash": shown["sheetHash"]}),
+            )
+            .unwrap();
+            assert_eq!(answer["status"], "installed");
+            assert_eq!(changed_events(&core), events);
+        };
+        let feedback = |prompt: &str| ("plugin.people.feedback".to_string(), prompt.to_string());
+        let standup = (
+            "plugin.people.standup".to_string(),
+            "Standup notes".to_string(),
+        );
+
+        install(1);
+        assert_eq!(notes_now(&core), [feedback("Feedback v1"), standup.clone()]);
+
+        // An update changes one template's prompt and drops the other.
+        publish(
+            &core,
+            "people",
+            "1.1.0",
+            &[(
+                "templates/f.json",
+                note("feedback", "Feedback", "Feedback v2"),
+            )],
+        );
+        let answer = run("update", json!({"id": "people"})).unwrap();
+        assert_eq!(answer["status"], "installed");
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        assert_eq!(changed_events(&core), 2);
+
+        let off = run("set_enabled", json!({"id": "people", "enabled": false})).unwrap();
+        assert_eq!(off["enabled"], false);
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 3);
+
+        let on = run("set_enabled", json!({"id": "people", "enabled": true})).unwrap();
+        assert_eq!(on["enabled"], true);
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        assert_eq!(changed_events(&core), 4);
+
+        let gone = run("remove", json!({"id": "people", "deleteData": false})).unwrap();
+        assert_eq!(gone, json!({"removed": "people", "deletedData": false}));
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 5);
+
+        // Installed again, then the list of plugins breaks: the templates stay until it is
+        // reset, and a reset takes plugins back turned off, so none are left.
+        install(6);
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        std::fs::write(paths.registry(), "{ broken").unwrap();
+        core.refresh_plugin_templates();
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        let reset = run("registry_reset", Value::Null).unwrap();
+        assert_eq!(reset["adopted"], json!(["people"]));
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 7);
+    }
+
+    /// A change that is refused leaves the templates as they were and tells the window nothing.
+    #[test]
+    fn a_refused_change_refreshes_nothing() {
+        let (_dir, core, paths) = core_and_paths();
+        crate::workspace::plugin_templates::testing::install_feedback(&core);
+        let before = core.plugin_templates();
+        assert_eq!(before.notes.len(), 1);
+        // A newer version, installed with an agreement to a sheet it doesn't have.
+        crate::workspace::plugin_templates::testing::publish(&core, "people", "1.1.0", &[]);
+        let e = changed(
+            &core,
+            &paths,
+            &testkit::NoGit,
+            "install",
+            json!({"market": "people", "id": "people", "agreed": [], "sheetHash": "0"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "changed");
+        let e = changed(
+            &core,
+            &paths,
+            &testkit::NoGit,
+            "remove",
+            json!({"id": "nobody", "deleteData": false}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(Arc::ptr_eq(&before, &core.plugin_templates()));
+        assert_eq!(changed_events(&core), 0);
     }
 }
