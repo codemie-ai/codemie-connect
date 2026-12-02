@@ -220,9 +220,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         case 'autoNotes': one(k, v, ['off', 'rules', 'all'], 'Choose when notes are made automatically.'); break;
         case 'waitMin': int(k, v, 0, 240, 'Wait between 0 and 240 minutes after the meeting.'); break;
         case 'doneDays': int(k, v, 1, 365, 'Archive done tasks after 1 to 365 days.'); break;
-        case 'skipShort': case 'keepVtt': case 'keepVersions': case 'review': case 'onlyAttendees': case 'weMe': case 'askSpeakers': case 'remind': case 'dueOnlySaid':
+        case 'skipShort': case 'keepVtt': case 'keepVersions': case 'review': case 'onlyAttendees': case 'weMe': case 'askSpeakers': case 'remind': case 'dueOnlySaid': case 'knowledgeCompileTopics':
           if (typeof v !== 'boolean') refuse(k, 'Turn this setting on or off.');
           next[k] = v;
+          break;
+        case 'defaultKnowledgeVault':
+          if (v === null || v === '') next[k] = null;
+          else if (typeof v === 'string' && v.trim().length <= 100) next[k] = v.trim();
+          else refuse(k, 'Choose a default Knowledge vault.');
+          break;
+        case 'knowledgeTranscriptMode':
+          if (v === null || v === '') next[k] = null;
+          else one(k, v, ['raw_link', 'inline', 'none'], 'Choose how transcripts are saved to Knowledge.');
           break;
         case 'glossarySource': one(k, v, ['connect', 'file'], 'Choose where the glossary and tags live.'); break;
         case 'glossaryFile': next[k] = path(k, v, 'Choose the glossary file by its full path.'); break;
@@ -919,6 +928,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (has('template')) rule.template = String(d.template ?? '').trim();
       if ((!stored || has('template')) && !s.noteTemplates.some(t => t.id === rule.template)) refuse('template', 'Choose a note template.');
       if (has('autoNotes')) rule.autoNotes = !!d.autoNotes;
+      if (has('knowledgeVault')) rule.knowledgeVault = d.knowledgeVault ? String(d.knowledgeVault).trim() : null;
+      if (has('knowledgeTranscriptMode')) rule.knowledgeTranscriptMode = d.knowledgeTranscriptMode ? String(d.knowledgeTranscriptMode).trim() : null;
+      if (has('knowledgeCompileTopics')) rule.knowledgeCompileTopics = d.knowledgeCompileTopics === null ? null : !!d.knowledgeCompileTopics;
       if (has('on')) rule.on = !!d.on;
       if (has('order')) rule.order = Number(d.order);
       s.records = s.records.filter(r => !(r.kind === 'meeting_rule' && r.id === id)).concat({ id, kind: 'meeting_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: rule });
@@ -1020,12 +1032,38 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   const pl = {
     markets: clone(pluginInit.markets), installed: [], storage: {}, addresses: {}, signedIn: {},
     calls: [], loadErrors: {}, opened: [],
+    obsidian: {
+      defaultVaultId: 'my-ai-twin',
+      vaults: [
+        { id: 'my-ai-twin', name: 'My AI Twin', root: '/Users/qa/Knowledge/my-ai-twin', available: true, schema: 'twin@2', pagesDir: 'knowledge', healthScore: 96, isDefault: true, minutesMode: 'auto', transcriptMode: 'raw_link', compileTopics: false },
+        { id: 'client-engagements', name: 'Client Engagements', root: '/Users/qa/Knowledge/client-engagements', available: true, schema: 'twin@2', pagesDir: 'knowledge', healthScore: 91, isDefault: false, minutesMode: 'ask', transcriptMode: 'raw_link', compileTopics: false },
+      ],
+      savedByCall: {},
+      queuedByCall: {},
+    },
   };
   window.__pluginCalls = pl.calls;
   // Links the user agreed to open (`open_link`): recorded, never opened in a browser.
   window.__pluginOpened = pl.opened;
   // Why a plugin's host half didn't load, as the manager would say (`installed` answers it).
   window.__setPluginLoadError = (id, text) => { pl.loadErrors[id] = text; };
+  const obsidianView = () => {
+    const p = pl.installed.find(x => x.id === 'obsidian');
+    return {
+      id: 'obsidian', name: 'Knowledge', version: '1.3.0', summary: 'Markdown Knowledge vaults and AI Twin', market: p.market, source: p.source, commit: null,
+      hash: '13001300', enabled: p.enabled, agreed: p.agreed, installedAt: '2026-11-17T09:30:00Z', update: null, problem: null,
+      client: 'client.js', widgets: [], signin: [], addresses: [],
+      ...(pl.loadErrors.obsidian && p.enabled ? { loadError: pl.loadErrors.obsidian } : {}),
+    };
+  };
+  window.__enableObsidianMock = () => {
+    if (!pl.installed.some(x => x.id === 'obsidian')) {
+      pl.installed.push({ id: 'obsidian', market: 'onetest', source: '/Users/qa/Plugins/echo-plugins', enabled: true, agreed: ['folders', 'echo'] });
+    } else {
+      pl.installed.find(x => x.id === 'obsidian').enabled = true;
+    }
+    emit('plugins:reloaded');
+  };
   const helloView = () => {
     const m = pluginInit.hello.manifest;
     const p = pl.installed.find(x => x.id === 'hello');
@@ -1072,8 +1110,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       pl.installed.push({ id: 'hello', market: d.market, source: marketOf(d.market).source, enabled: true, agreed: [...d.agreed].sort() });
       return { status: 'installed', plugin: helloView() };
     },
-    installed: () => (pl.installed.length ? [helloView()] : []),
-    set_enabled: d => { pl.installed.find(x => x.id === d.id).enabled = d.enabled; return helloView(); },
+    installed: () => pl.installed.map(x => (x.id === 'obsidian' ? obsidianView() : helloView())),
+    set_enabled: d => { pl.installed.find(x => x.id === d.id).enabled = d.enabled; return d.id === 'obsidian' ? obsidianView() : helloView(); },
     update: () => fail('up_to_date', '“hello” is up to date (1.0.0).'),
     remove: d => { pl.installed = pl.installed.filter(x => x.id !== d.id); return { removed: d.id, deletedData: !!d.deleteData }; },
     signin: d => { pl.signedIn[d.id] = true; return clone(pluginInit.signin.signin); },
@@ -1113,6 +1151,47 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
           pl.calls.push(clone(args));
           const p = pl.installed.find(x => x.id === args.id);
           if (!p || !p.enabled) throw { code: 'not_found', message: `“${args.id}” isn't on in Connect` };
+          if (args.id === 'obsidian') {
+            const a = args.args || {};
+            const cidOf = x => String((typeof x === 'object' && x ? (x.name || x.id) : x) || a.callRef?.name || a.callRef?.id || '').replace(/^call:/, '');
+            if (args.command === 'vaults_summary') {
+              return clone({ defaultVaultId: pl.obsidian.defaultVaultId, vaults: pl.obsidian.vaults });
+            }
+            if (args.command === 'call_knowledge') {
+              const cid = cidOf(a.call);
+              return clone({
+                defaultVaultId: pl.obsidian.defaultVaultId,
+                vaults: pl.obsidian.vaults,
+                saved: pl.obsidian.savedByCall[cid] || [],
+                queued: pl.obsidian.queuedByCall[cid] || null,
+              });
+            }
+            if (args.command === 'queue_call') {
+              const cid = cidOf(a.call);
+              pl.obsidian.queuedByCall[cid] = a.mode === 'skip' ? { mode: 'skip', vaultId: null } : { mode: 'arm', vaultId: a.vaultId || pl.obsidian.defaultVaultId };
+              return clone({ ok: true, queued: pl.obsidian.queuedByCall[cid] });
+            }
+            if (args.command === 'set_default_vault') {
+              pl.obsidian.defaultVaultId = a.vaultId || null;
+              return clone({ ok: true, defaultVaultId: pl.obsidian.defaultVaultId });
+            }
+            if (args.command === 'save_minutes') {
+              const cid = cidOf(a.call);
+              const vid = (a.vaults && a.vaults[0]) || pl.obsidian.defaultVaultId || 'my-ai-twin';
+              const vObj = pl.obsidian.vaults.find(v => v.id === vid) || pl.obsidian.vaults[0];
+              const slug = cid.replace(/^\d{4}-\d{2}-\d{2}_\d{6}-/, '2026-11-18-') || '2026-11-18-meeting';
+              const entry = {
+                vault: vObj.id,
+                vaultName: vObj.name,
+                state: 'saved',
+                path: `knowledge/notes/${slug}.md`,
+                raw: a.transcriptMode === 'none' ? null : `raw_inbox/teams/${slug}.md`,
+              };
+              const list = pl.obsidian.savedByCall[cid] || [];
+              pl.obsidian.savedByCall[cid] = [...list.filter(x => x.vault !== vObj.id), entry];
+              return clone({ state: 'saved', path: entry.path, raw: entry.raw, saved: [entry] });
+            }
+          }
           if (args.command === 'greet') return { text: `Hello, ${args.args?.name || 'you'}`, from: 'CodeMie Connect' };
           throw { code: 'not_found', message: `${args.id} has no command “${args.command}”` };
         }
