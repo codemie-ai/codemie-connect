@@ -3,7 +3,10 @@
 //! mean the app they run in. The frame changes only text that is the plugin's own: each phrase
 //! here is a run of text around an "Echo" in the package's scripts, bounded where code would
 //! begin, so a user's notes that mention Echo (shown by the same plugin) are left as written.
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::UNIX_EPOCH;
 
 /// Scripts read, and how much of each.
 const MAX_FILES: usize = 64;
@@ -11,30 +14,77 @@ const MAX_FILE_BYTES: u64 = 4 << 20;
 /// Phrases kept, and how long each may be.
 const MAX_PHRASES: usize = 3000;
 const MAX_PHRASE: usize = 400;
+const CACHE_CAP: usize = 64;
 
-/// Each distinct phrase around an "Echo" in the `.js` / `.mjs` files of a plugin's package.
+type FileStamp = (PathBuf, u64, u128);
+type PhraseCache = Mutex<HashMap<PathBuf, (Vec<FileStamp>, Vec<String>)>>;
+
+fn cache() -> &'static PhraseCache {
+    static CACHE: OnceLock<PhraseCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The host-only entry script named by `echo-plugin.json` (`manifest.main`), when it is distinct
+/// from `manifest.client` so scanning UI phrases skips the backend QuickJS bundle.
+fn host_only_main(dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read(dir.join(super::manifest::MANIFEST_FILE)).ok()?;
+    let m: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let main = m["main"].as_str()?.trim_start_matches("./");
+    if main.is_empty() {
+        return None;
+    }
+    let client = m["client"].as_str().map(|c| c.trim_start_matches("./"));
+    (client != Some(main)).then(|| dir.join(main))
+}
+
+fn mtime_nanos(meta: &std::fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
+}
+
+/// Each distinct phrase around an "Echo" in the UI `.js` / `.mjs` files of a plugin's package.
 pub fn echo_phrases(dir: &Path) -> Vec<String> {
+    let skip = host_only_main(dir);
     let mut files = Vec::new();
-    collect(dir, 0, &mut files);
-    files.sort();
+    collect(dir, 0, skip.as_deref(), &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.truncate(MAX_FILES);
+
+    {
+        let guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((stamp, cached)) = guard.get(dir) {
+            if *stamp == files {
+                return cached.clone();
+            }
+        }
+    }
+
     let mut out: Vec<String> = Vec::new();
-    for f in files.into_iter().take(MAX_FILES) {
-        let Ok(text) = std::fs::read_to_string(&f) else {
+    'files: for (f, _, _) in &files {
+        let Ok(text) = std::fs::read_to_string(f) else {
             continue;
         };
         for p in phrases_in(&text) {
             if out.len() >= MAX_PHRASES {
-                return out;
+                break 'files;
             }
             if !out.contains(&p) {
                 out.push(p);
             }
         }
     }
+
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() >= CACHE_CAP && !guard.contains_key(dir) {
+        guard.clear();
+    }
+    guard.insert(dir.to_path_buf(), (files, out.clone()));
     out
 }
 
-fn collect(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+fn collect(dir: &Path, depth: usize, skip: Option<&Path>, out: &mut Vec<FileStamp>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -43,16 +93,20 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
         if name.starts_with('.') || name == "node_modules" {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+        let path = e.path();
+        if skip.is_some_and(|s| s == path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         if meta.is_dir() && depth < 4 {
-            collect(&e.path(), depth + 1, out);
+            collect(&path, depth + 1, skip, out);
         } else if meta.is_file()
             && meta.len() <= MAX_FILE_BYTES
             && (name.ends_with(".js") || name.ends_with(".mjs"))
         {
-            out.push(e.path());
+            out.push((path, meta.len(), mtime_nanos(&meta)));
         }
     }
 }
@@ -166,6 +220,50 @@ const e = el.dataset.echo || 'Echo'
         assert_eq!(
             echo_phrases(dir.path()),
             ["Ask Echo first", "Echo keeps it"]
+        );
+    }
+
+    #[test]
+    fn manifest_main_script_is_skipped_and_ui_phrases_remain_fresh_on_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("echo-plugin.json"),
+            r#"{"id":"obsidian","name":"Knowledge","version":"1.3.0","main":"main.js","client":"client.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("main.js"),
+            "export function apply(ctx) { ctx.log('Echo host-only diagnostic') }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("client.js"),
+            "export const label = 'Open in Echo'",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("view.js"),
+            "export const hint = `Ask in Echo's panel`",
+        )
+        .unwrap();
+        assert_eq!(
+            echo_phrases(dir.path()),
+            ["Open in Echo", "Ask in Echo's panel"]
+        );
+        // Repeat call hits the in-memory cache and returns identical phrases.
+        assert_eq!(
+            echo_phrases(dir.path()),
+            ["Open in Echo", "Ask in Echo's panel"]
+        );
+        // Changing a UI script invalidates the fingerprint and picks up the new phrase.
+        std::fs::write(
+            dir.path().join("view.js"),
+            "export const hint = `Saved by Echo automatically`",
+        )
+        .unwrap();
+        assert_eq!(
+            echo_phrases(dir.path()),
+            ["Open in Echo", "Saved by Echo automatically"]
         );
     }
 }

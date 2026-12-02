@@ -140,7 +140,7 @@ fn revision(text: &str) -> String {
 impl Core {
     /// The meetings the active workspace shows that have a saved folder, newest first.
     fn plugin_call_list(&self) -> Result<Vec<Call>> {
-        let records = self.repo()?.snapshot()?.records;
+        let records = self.plugin_visible_records(&["meeting", "event"])?;
         let event_of = |id: &str| records.iter().find(|r| r.kind == "event" && r.id == id);
         let mut calls: Vec<Call> = records
             .iter()
@@ -409,7 +409,7 @@ impl Core {
     }
 
     fn call_of_meeting(&self, id: &str) -> Option<Call> {
-        let records = self.repo().ok()?.snapshot().ok()?.records;
+        let records = self.plugin_visible_records(&["meeting"]).ok()?;
         let folder = records
             .iter()
             .find(|r| r.kind == "meeting" && r.id == id)?

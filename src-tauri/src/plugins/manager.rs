@@ -61,7 +61,8 @@ pub struct PluginManager {
     problems: Mutex<BTreeMap<String, String>>,
     /// When each provider (`(plugin, target)`) was last asked.
     asked: Mutex<HashMap<(String, String), Instant>>,
-    profiles_at: Mutex<Option<Instant>>,
+    profiles_at: Arc<Mutex<Option<Instant>>>,
+    profiles_refreshing: Arc<std::sync::atomic::AtomicBool>,
     /// One reload at a time.
     reloading: tokio::sync::Mutex<()>,
     /// Reloads asked for that haven't finished, counted from the moment they are asked for (before
@@ -84,7 +85,8 @@ impl PluginManager {
             loaded: Mutex::default(),
             problems: Mutex::default(),
             asked: Mutex::default(),
-            profiles_at: Mutex::default(),
+            profiles_at: Arc::new(Mutex::default()),
+            profiles_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reloading: tokio::sync::Mutex::new(()),
             reloads: tokio::sync::watch::Sender::new(0),
         })
@@ -131,7 +133,7 @@ impl PluginManager {
     /// Brings the loaded plugins in line with the registry.
     pub async fn reload(&self) {
         let _one = self.reloading.lock().await;
-        self.refresh_profiles(true).await;
+        self.refresh_profiles_nonblocking().await;
         let reg = match Registry::load(&self.paths) {
             Ok(reg) => reg,
             Err(e) => {
@@ -309,10 +311,45 @@ impl PluginManager {
     async fn refresh_profiles(&self, now: bool) {
         let due = now || lock(&self.profiles_at).is_none_or(|at| at.elapsed() >= PROFILES_REFRESH);
         if due {
-            *lock(&self.profiles_at) = Some(Instant::now());
-            self.services
-                .set_profiles(self.core.plugin_profiles().await);
+            self.refresh_profiles_nonblocking().await;
         }
+    }
+
+    /// Seeds `ctx.profiles()` synchronously from settings on cold start, then runs native CLI
+    /// capability detection in the background so plugin startup never waits on `claude` processes.
+    async fn refresh_profiles_nonblocking(&self) {
+        use std::sync::atomic::Ordering;
+        if lock(&self.profiles_at).is_none() {
+            self.services.set_profiles(self.core.plugin_profiles_seed());
+        }
+        if self
+            .profiles_refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct Reset(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let guard = Reset(self.profiles_refreshing.clone());
+        let core = self.core.clone();
+        let services = self.services.clone();
+        let profiles_at = self.profiles_at.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tauri::async_runtime::spawn(async move {
+            let _guard = guard;
+            let detected = core.plugin_profiles().await;
+            *lock(&profiles_at) = Some(Instant::now());
+            services.set_profiles(detected);
+            let _ = tx.send(());
+        });
+        // Cached or test-pinned profiles finish within microseconds; a cold `claude` CLI probe
+        // (~175 ms across three subprocesses) continues in the background without blocking load.
+        let _ = tokio::time::timeout(Duration::from_millis(5), rx).await;
     }
 
     /// The providers to ask now: never asked, said `changed()` (10 s apart at most), or past
@@ -935,5 +972,77 @@ mod tests {
             widget(&s.core, "gh:ci").unwrap().data["data"]["state"],
             "bad"
         );
+    }
+
+    #[tokio::test]
+    async fn reload_seeds_default_profile_without_blocking_on_slow_cli_probe_and_blames_echo_0_10_7_surfaces(
+    ) {
+        use crate::plugins::services::claude::tests::claude_profile;
+        use crate::workspace::plugin_data::tests::seed;
+        use crate::workspace::test_core_slow;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core_slow(
+            dir.path(),
+            Arc::new(FakeRunner::new(vec![])),
+            vec![claude_profile()],
+            Duration::from_millis(600),
+        );
+        seed(&core);
+        let outside = Outside {
+            picker: Arc::new(Picked::default()),
+            signin: Arc::new(FakeGh::default()),
+            http: http::Client::new(),
+        };
+        let manager = PluginManager::new(core.clone(), outside, Limits::default());
+        let s = Setup {
+            _dir: dir,
+            core,
+            manager,
+        };
+        s.install(
+            "hello",
+            "1.0.0",
+            json!({}),
+            "export function apply(ctx) { ctx.command('profiles', () => ctx.profiles()) }",
+            true,
+        );
+        s.install(
+            "echo107",
+            "1.0.0",
+            json!({}),
+            "export function apply(ctx) { ctx.expose('offer', () => 1) }",
+            true,
+        );
+
+        let started = Instant::now();
+        s.manager.reload().await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "reload blocked on slow CLI profile probe for {elapsed:?}"
+        );
+        assert_eq!(s.manager.loaded(), ["hello"]);
+        let seeded = s
+            .manager
+            .call("hello", "profiles", Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(seeded["default"], "claude");
+        assert!(
+            s.manager.problems()["echo107"]
+                .starts_with("unsupported: CodeMie Connect doesn't have ctx.expose"),
+            "{:?}",
+            s.manager.problems()
+        );
+
+        // Once the background probe finishes, the full probed profile list is in place.
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        let refreshed = s
+            .manager
+            .call("hello", "profiles", Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(refreshed["profiles"][0]["id"], "claude");
     }
 }

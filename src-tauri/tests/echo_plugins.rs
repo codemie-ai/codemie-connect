@@ -1636,9 +1636,25 @@ async fn my_vault_reads_in_connect() {
     );
     let t = std::time::Instant::now();
     let tree = c.call("obsidian", "tree", json!({"id": id})).await;
-    timed("tree", t);
+    timed("tree (cold)", t);
     let pages = tree["pages"].as_array().map_or(0, Vec::len);
     println!("tree: {pages} pages");
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    let t = std::time::Instant::now();
+    let warm_tree = c.call("obsidian", "tree", json!({"id": id})).await;
+    timed("tree (warm >2.1s)", t);
+    assert_eq!(warm_tree["pages"].as_array().map_or(0, Vec::len), pages);
+    let t = std::time::Instant::now();
+    let home = c.call("obsidian", "home", json!({"id": id})).await;
+    timed("home", t);
+    println!("home: pages={}", home["vault"]["pages"]);
+    let t = std::time::Instant::now();
+    let queue = c.call("obsidian", "ingest_queue", json!({"id": id})).await;
+    timed("ingest_queue", t);
+    println!(
+        "ingest_queue: {} sources",
+        queue["sources"].as_array().map_or(0, Vec::len)
+    );
     if let Some(first) = tree["pages"].as_array().and_then(|p| p.first()) {
         let t = std::time::Instant::now();
         let page = c
@@ -1702,6 +1718,16 @@ async fn my_vault_reads_in_connect() {
     println!(
         "find: {} hits",
         found["hits"].as_array().map_or(0, Vec::len)
+    );
+    let t = std::time::Instant::now();
+    let searched = c
+        .call("obsidian", "search", json!({"vault": id, "q": "the"}))
+        .await;
+    timed("search", t);
+    println!(
+        "search: {} notes (total={})",
+        searched["notes"].as_array().map_or(0, Vec::len),
+        searched["total"]
     );
     for _ in 0..3 {
         let t = std::time::Instant::now();
