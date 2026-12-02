@@ -583,6 +583,12 @@ export function shownCall(s, ctx = {}) {
   return callOfMeeting(selectedOf(pageOf(s, ctx)));
 }
 
+/** Whether the saved panel differs from its default, the Side panel `setting`'s, field by field. */
+const panelDiffers = (saved, setting) => {
+  const [now, was] = [panelDefaults(saved, setting), panelDefaults({}, setting)];
+  return Object.keys(was).some(k => now[k] !== was[k]);
+};
+
 /** The Meetings page in its two sections as `ctx.dock` (`{layouts, locked}`) has them, or as
  *  designed, and the side panel as `ctx.panelSaved` and the view state have it. */
 export function meetings(s, ctx = {}) {
@@ -593,7 +599,7 @@ export function meetings(s, ctx = {}) {
   p.listHidden = !!paneOf(layout, 'mtg-list')?.collapsed;
   p.banners = ctx.banners || '';
   const mc = selected ? meetingContext(p, selected) : null;
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked, changed: Object.keys(p.panelSaved).length > 0 });
+  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked, changed: panelDiffers(p.panelSaved, p.s.settings.meetings?.sidePanel) });
 }
 
 // ---------------------------------------------------------------- calendar's event card

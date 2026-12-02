@@ -840,22 +840,34 @@ test('"+ Add" is drawn locked, with the same text and nothing new to read, while
   assert.equal(form(withPanel({ addOpen: true, addSent: { 'mtg-philips': { ...sent['mtg-philips'], saving: false } } })), open);
 });
 
-test('the page’s Reset is offered when its layout or anything saved of the panel has changed; in Default only for its layout', () => {
-  const s = snapshot();
+test('the page’s Reset is offered when its layout or the saved panel differs from its default (the setting’s); in Default only for its layout', () => {
   const views = [[meetings, MEETINGS_DOCK], [meetingSections, MEETING_SECTIONS_DOCK]];
-  for (const [draw, def] of views) {
-    const layout = normalizeDock(def, null);
-    const offered = (panelSaved, at = layout, view = {}) => {
-      const html = draw(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', ...view }, tasks: newTasksView() }, now: NOW, banners: '', panelSaved, dock: { layouts: { meetings: at }, locked: false } });
-      const items = [...html.matchAll(/<button[^>]*data-action="dock-reset"[^>]*>/g)].map(m => !/ disabled/.test(m[0]));
-      assert.ok(items.length && items.every(x => x === items[0]));
-      return items[0];
-    };
-    const compact = draw === meetings;
-    assert.deepEqual([{}, undefined].map(x => offered(x)), [false, false]);
-    for (const saved of [{ w: 400 }, { open: false }, { open: true }, { tab: 'items' }]) assert.equal(offered(saved), compact, JSON.stringify(saved));
-    assert.equal(offered({}, layout, { panel: { id: 'mtg-philips', tab: 'files', show: true } }), false, 'a tab opened for one meeting isn’t saved');
-    for (const saved of [{}, { w: 400 }]) assert.equal(offered(saved, setCollapsed(layout, def, 'mtg-list', true).layout), true);
+  // By the Side panel setting: what is saved that looks as the default does, and what differs.
+  const cases = {
+    unset: [[{ open: true }, { tab: 'items' }, { w: 360 }, { w: 360, open: true, tab: 'items' }], [{ w: 400 }, { open: false }, { tab: 'transcript' }, { tab: 'files' }]],
+    items: [[{ open: true }, { tab: 'items' }, { w: 360 }], [{ w: 400 }, { open: false }, { tab: 'transcript' }]],
+    transcript: [[{ open: true }, { tab: 'transcript' }], [{ tab: 'items' }, { open: false }, { w: 300 }]],
+    closed: [[{ open: false }, { tab: 'items' }], [{ open: true }, { tab: 'transcript' }, { w: 600 }]],
+  };
+  for (const [setting, [same, differs]] of Object.entries(cases)) {
+    const s = snapshot();
+    if (setting !== 'unset') s.settings.meetings = { ...s.settings.meetings, sidePanel: setting };
+    for (const [draw, def] of views) {
+      const layout = normalizeDock(def, null);
+      const offered = (panelSaved, at = layout, view = {}) => {
+        const html = draw(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', ...view }, tasks: newTasksView() }, now: NOW, banners: '', panelSaved, dock: { layouts: { meetings: at }, locked: false } });
+        const items = [...html.matchAll(/<button[^>]*data-action="dock-reset"[^>]*>/g)].map(m => !/ disabled/.test(m[0]));
+        assert.ok(items.length && items.every(x => x === items[0]));
+        return items[0];
+      };
+      const compact = draw === meetings;
+      const what = saved => `${setting} ${compact ? 'Compact' : 'Default'} ${JSON.stringify(saved)}`;
+      assert.deepEqual([{}, undefined].map(x => offered(x)), [false, false]);
+      for (const saved of same) assert.equal(offered(saved), false, what(saved));
+      for (const saved of differs) assert.equal(offered(saved), compact, what(saved));
+      assert.equal(offered({}, layout, { panel: { id: 'mtg-philips', tab: 'files', show: true } }), false, 'a tab opened for one meeting isn’t saved');
+      for (const saved of [{}, { w: 400 }, same[0]]) assert.equal(offered(saved, setCollapsed(layout, def, 'mtg-list', true).layout), true);
+    }
   }
 });
 

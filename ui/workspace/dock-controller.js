@@ -42,17 +42,17 @@ export function attachDock(doc, {
   const widthsSaid = (def, layout, i) => [layout.panes[i], layout.panes[i + 1]].map(p => `${titleOf(def, p)} ${p.collapsed ? 'collapsed' : `${Math.round(p.w)} pixels`}`).join(', ');
 
   /** Keeps `next` for `page` (made from `before`) and draws it; `message` shows in a toast whose
-   *  Undo brings `before` back. `step` (Reset and its Undo) is done to the page's `extra`, when it
-   *  has one at that time, and Undo restores that too. False when nothing changed. */
-  async function commit(page, before, next, message = '', step = null) {
-    const more = step && extra(page);
+   *  Undo brings `before` back. `step` (Reset and its Undo) is done to `more`, the page's `extra`
+   *  when it has one at that time, and Undo restores that same one, whatever the page has by then.
+   *  False when nothing changed. */
+  async function commit(page, before, next, message = '', step = null, more = step && extra(page)) {
     const saved = more && more.get();
     if (more) step(more);
     const moved = !same(before, next);
     if (!moved && !(more && !same(saved, more.get()))) return false;
     if (moved) layouts.set(page, next);
     await render();
-    if (message) toast(message, 'info', { label: 'Undo', run: () => commit(page, layouts.get(page), before, '', more && (x => x.restore(saved))) });
+    if (message) toast(message, 'info', { label: 'Undo', run: () => commit(page, layouts.get(page), before, '', more && (x => x.restore(saved)), more) });
     return true;
   }
 

@@ -1128,7 +1128,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await page.keyboard.press('Escape');
       // Compact shows the summary, with Transcript open in its side panel (spec 2026-12-01 § 8).
       await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-side .ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-      assert((await hash(page)).startsWith('#/meetings/mtg-philips/'), await hash(page));
+      assert((await hash(page)) === '#/meetings/mtg-philips/summary', await hash(page));
       // A divider held while the view goes back to Default: the drag ends in Compact's layout.
       const split = await page.locator('.ws-dock[data-page="meetings"] > .ws-split[data-split="0"]').boundingBox();
       await page.mouse.move(split.x + split.width / 2, split.y + 200);

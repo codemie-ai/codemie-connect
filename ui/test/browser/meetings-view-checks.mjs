@@ -1966,7 +1966,8 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     }
 
     {
-      const { page, context, errors } = await panelPage({ ...at, saved: { tab: 'items' } });
+      // A width saved too, so the panel differs from its default and Reset is offered.
+      const { page, context, errors } = await panelPage({ ...at, saved: { tab: 'items', w: 400 } });
       await check(`meetings-view side panel n: ${size}, a link keeps the task typed in "+ Add", a view change and Reset too`, async () => {
         if (narrow) {
           await measured(page);
@@ -2156,14 +2157,14 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await page.waitForSelector(`${SIDE} .ws-mtg-item`);
       await undo();
       assert(await tabNow(page) === 'files' && near((await parts(page)).side.width, 400), 'Undo on the page');
-      // An Undo clicked once Default shows restores nothing and writes neither layout.
+      // An Undo clicked once Default shows brings back the panel Reset removed, and writes neither layout.
       await page.click(`${MENU} > summary`);
       await page.click(reset);
       await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
       await toView(page, 'default');
       const layout = await layouts();
       await undo();
-      assert(await page.evaluate(k => localStorage.getItem(k), KEY) === null && await layouts() === layout, 'a late Undo');
+      assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ w: 400, tab: 'files' }) && await layouts() === layout, `a late Undo: ${JSON.stringify(await savedPanel(page))}`);
       // Default: what is saved of the panel neither offers Reset nor is changed by it.
       await page.evaluate(k => localStorage.setItem(k, '{"w":444}'), KEY);
       await toView(page, 'compact');

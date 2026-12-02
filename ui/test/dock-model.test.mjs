@@ -306,7 +306,7 @@ test('Reset and its Undo change what the page keeps beside its layout too, also 
   assert.deepEqual([since.pages.meetings, since.kept], [moved, { w: 500 }]);
 });
 
-test('Reset leaves other pages, other changes and a view without it as before, and a late Undo there restores nothing', async () => {
+test('Reset leaves other pages, other changes and a view without it as before, and its Undo restores what it removed, whatever the view is by then', async () => {
   const designed = normalizeDock(DEF, null);
   const moved = activateTab(designed, 'c');
   // Another page: its layout alone.
@@ -328,12 +328,13 @@ test('Reset leaves other pages, other changes and a view without it as before, a
   await tab.dock.handle('dock-beside', { dataset: { page: 'meetings', pane: 'p2' } });
   await tab.toasts.at(-1).action.run();
   assert.deepEqual([tab.kept, tab.steps, tab.asked], [{ w: 500 }, [], []]);
-  // Undo clicked once the view has changed, or a Reset made before it changed the other way.
+  // Undo clicked once the view has changed: what Reset removed comes back all the same, through
+  // what it had at the Reset, unasked again; a Reset made before it changed the other way.
   const late = docking({ meetings: designed }, { w: 500 });
   assert.equal(await late.reset('meetings'), true);
   late.kept = null;
   await late.toasts[0].action.run();
-  assert.deepEqual([late.kept, late.steps], [null, ['reset']]);
+  assert.deepEqual([late.kept, late.steps, late.asked], [{ w: 500 }, ['reset', 'restore'], ['meetings']]);
   const early = docking({ meetings: moved });
   await early.reset('meetings');
   early.kept = { tab: 'files' };
