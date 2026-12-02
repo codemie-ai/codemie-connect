@@ -85,7 +85,8 @@ test('answering: role="status" "Answering with Claude Code · 9 s" from the job\
   assert.match(html, /<p class="ws-ask-status" data-ask-run="turn-2" data-ask-since="1795000401" data-ask-profile="Claude Code">/);
   assert.match(html, /<span data-ask-tick aria-hidden="true">Answering with Claude Code · 9 s<\/span>/);
   assert.doesNotMatch(html, /role="status"/);
-  assert.match(html, /<button type="button" class="ws-btn ws-btn-secondary ws-ask-stop" data-action="ask-stop" data-job="job-9" aria-keyshortcuts="Meta\+Period">Stop/);
+  // Stop lives in the box (see the box test), not in the turn.
+  assert.doesNotMatch(html, /ask-stop/);
   assert.equal(answeringLine('Claude Code', 9), 'Answering with Claude Code · 9 s');
   // A queued turn shows the same, from its own time when no job is known.
   const queued = turnBlock({ ...turn, state: 'queued', jobId: 'job-x' }, opts(snapshot('idle')));
@@ -125,7 +126,7 @@ test('the follow-up box: "Ask a follow-up…"; disabled with its reason while a 
   const idle = askPage(state(), snapshot(), thread(), { now: NOW, profiles: PROFILES });
   assert.match(idle, /<input id="ask-follow-up"[^>]*placeholder="Ask a follow-up…"/);
   assert.doesNotMatch(idle, /<input id="ask-follow-up"[^>]*disabled/);
-  assert.match(idle, /data-action="ask-follow-up">Ask</);
+  assert.match(idle, /<button type="button" class="[^"]*" data-action="ask-follow-up" aria-label="Ask"/);
   const busy = askPage(state(), snapshot('running'), thread(), { now: NOW, profiles: PROFILES });
   assert.match(busy, /<input id="ask-follow-up"[^>]*disabled[^>]*aria-describedby="ask-box-why"/);
   assert.match(busy, /<p class="ws-ask-why" id="ask-box-why">Connect is still answering\. Stop it or wait\.<\/p>/);
@@ -145,22 +146,82 @@ test('history groups Today, Yesterday, This week, Earlier; the current is aria-c
   const groups = historyGroups(threads, Date.UTC(2026, 10, 26, 9), 'UTC');
   assert.deepEqual(groups.map(([g, list]) => [g, list.map(t => t.id)]), [['Today', ['e', 'd']], ['Yesterday', ['c']], ['This week', ['b']], ['Earlier', ['a']]]);
   const html = historyList(snapshot(), 'ask-7f2c', { now: NOW });
-  assert.match(html, /<nav class="ws-ask-history" aria-label="History">/);
+  assert.match(html, /<nav class="ws-ask-chats ws-pane" aria-label="Chats">/);
   assert.match(html, /<a class="ws-ask-hrow" href="#\/ask\/ask-7f2c" data-action="ask-history" data-ask-thread="ask-7f2c" aria-current="page"[^>]*>What did I promise Priya this week\?<\/a>/);
   assert.doesNotMatch(html, /data-ask-thread="ask-3a9e" aria-current/);
   assert.match(html, /<button type="button" class="ws-menu-item" data-action="ask-delete" data-ask-thread="ask-7f2c" aria-label="Delete “What did I promise Priya…”">/);
   assert.match(html, /data-action="ask-clear"[^>]*>Clear history</);
 });
 
-test('wide Default draws the history column; Compact and narrow Default draw "History ▾" and "New ask"', () => {
-  const wide = askPage(state(), snapshot(), thread(), { wide: true, now: NOW });
-  assert.match(wide, /class="ws-ask-cols"/);
-  assert.match(wide, /<nav class="ws-ask-history"/);
-  assert.doesNotMatch(wide, /History <span aria-hidden="true">▾/);
+test('wide draws the Chats pane with "+" (aria-label "New chat", data-action "ask-new") in both views', () => {
+  const s = snapshot();
+  const compact = { ...s, settings: { ...s.settings, view: 'compact' } };
+  for (const snap of [s, compact]) {
+    const wide = askPage(state(), snap, thread(), { wide: true, now: NOW });
+    assert.match(wide, /<nav class="ws-ask-chats ws-pane"/);
+    assert.match(wide, /<div class="ws-ask-pane-head"><h2 class="ws-ask-pane-title">Chats<\/h2><button type="button"[^>]*data-action="ask-new" aria-label="New chat"/);
+    assert.match(wide, /<div class="ws-ask-pane ws-pane">/);
+    assert.doesNotMatch(wide, /ws-ask-hmenu/);
+  }
+});
+
+test('narrow folds the chats into a "Chats" menu in the Ask pane\'s head, with the same links and ⋯ deletes, and "+" beside it', () => {
   const narrow = askPage(state(), snapshot(), thread(), { wide: false, now: NOW });
-  assert.doesNotMatch(narrow, /class="ws-ask-cols"/);
-  assert.match(narrow, /<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary"[^>]*>History <span aria-hidden="true">▾<\/span>/);
-  assert.match(narrow, /data-action="ask-new"[^>]*>New ask</);
+  assert.doesNotMatch(narrow, /<nav class="ws-ask-chats/);
+  const head = /<div class="ws-ask-pane-head">.*?<\/div><div class="ws-ask-scroll">/s.exec(narrow)?.[0] || '';
+  assert.match(head, /<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾<\/span>/);
+  assert.match(head, /data-action="ask-history"/);
+  assert.match(head, /data-action="ask-delete" data-ask-thread="ask-7f2c"/);
+  assert.match(head, /data-action="ask-new"[^>]*aria-label="New chat"/);
+  const wide = askPage(state(), snapshot(), thread(), { wide: true, now: NOW });
+  const links = html => [...html.matchAll(/data-action="ask-history" data-ask-thread="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(links(head), links(wide));
+});
+
+test('the question is a .ws-ask-q bubble and the answer sits in .ws-ask-a with a .ws-ask-mark', () => {
+  const html = turnBlock(turnOf(thread(), 'turn-1'), opts(snapshot()));
+  assert.match(html, /<h2 class="ws-ask-q"/);
+  assert.match(html, /<div class="ws-ask-a"><span class="ws-ask-mark" aria-hidden="true">[^<]*<\/span><div class="ws-ask-a-body">/);
+  assert.ok(html.indexOf('ws-ask-q') < html.indexOf('ws-ask-a"'));
+  assert.ok(html.indexOf('ws-ask-a"') < html.indexOf('ws-ask-answer'));
+});
+
+test('the sources are chips in .ws-ask-sources, and the meta line sits in .ws-ask-acts as .ws-ask-meta', () => {
+  const html = turnBlock(turnOf(thread(), 'turn-1'), opts(snapshot()));
+  assert.match(html, /<ul class="ws-ask-cites ws-ask-sources"><li>/);
+  const acts = /<div class="ws-ask-acts">.*<\/div><\/div><\/article>/s.exec(html)?.[0] || '';
+  assert.match(acts, /<details class="ws-ask-meta">/);
+  assert.match(acts, /ws-ask-actions/);
+  assert.ok(html.indexOf('ws-ask-sources') < html.indexOf('ws-ask-acts'));
+});
+
+test('while answering, Stop is inside the box form, and the input is disabled with its reason', () => {
+  const html = askPage(state(), snapshot('running'), thread(), { now: NOW, profiles: PROFILES });
+  const form = /<form class="ws-ask-page-box".*?<\/form>/s.exec(html)?.[0] || '';
+  assert.match(form, /data-action="ask-stop"[^>]*aria-keyshortcuts="Meta\+Period">Stop/);
+  assert.match(form, /<input id="ask-follow-up"[^>]*disabled[^>]*aria-describedby="ask-box-why"/);
+  assert.doesNotMatch(form, /data-action="ask-follow-up"/);
+  assert.match(html, /<p class="ws-ask-why" id="ask-box-why">/);
+  assert.equal([...html.matchAll(/data-action="ask-stop"/g)].length, 1);
+});
+
+test('when idle the box shows the send button named "Ask" and no Stop', () => {
+  const html = askPage(state(), snapshot(), thread(), { now: NOW, profiles: PROFILES });
+  const form = /<form class="ws-ask-page-box".*?<\/form>/s.exec(html)?.[0] || '';
+  assert.match(form, /data-action="ask-follow-up" aria-label="Ask"/);
+  assert.doesNotMatch(html, /data-action="ask-stop"/);
+});
+
+test('the privacy line is p.ws-ask-fine after the box', () => {
+  const html = askPage(state(), snapshot(), thread(), { now: NOW });
+  assert.ok(html.indexOf('</form>') < html.indexOf('class="ws-ask-fine"'));
+  assert.match(html, /<div class="ws-ask-dock"><form[\s\S]*<p class="ws-ask-fine">[\s\S]*<\/p><\/div>/);
+});
+
+test('Back is a button in the Ask pane\'s head, still named "Back to <page>"', () => {
+  const html = askPage(state(), snapshot(), thread(), { wide: true, now: NOW });
+  const head = /<div class="ws-ask-pane ws-pane"><div class="ws-ask-pane-head">.*?<\/div>/s.exec(html)?.[0] || '';
+  assert.match(head, /<button type="button" class="ws-ask-back" data-action="ask-back">← Back to Inbox<\/button>/);
 });
 
 test('the empty page shows the line and three examples that fill the box', () => {
@@ -170,7 +231,7 @@ test('the empty page shows the line and three examples that fill the box', () =>
   assert.deepEqual(examples, ['What’s due this week?', 'What did I agree in my last meeting?', 'Who’s waiting on me?']);
   assert.equal(emptyPage().includes('Ask about your mail'), true);
   assert.match(html, /<input id="ask-follow-up"[^>]*aria-label="Ask Connect"/);
-  assert.doesNotMatch(html, /ws-ask-history/);
+  assert.doesNotMatch(html, /ws-ask-chats/);
 });
 
 test('Back names the page Ask was opened from', () => {
@@ -191,9 +252,9 @@ test('each turn is an article labelled by its question; the page region is label
 
 test('the privacy line is verbatim with the provider name, and without facts when the voice is off', () => {
   const on = withVoice(snapshot(), 'ready');
-  assert.match(askPage(state(), on, thread(), { now: NOW }), /<p class="ws-ask-privacy">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, meeting notes, and facts from Knowledge when your voice is on\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
+  assert.match(askPage(state(), on, thread(), { now: NOW }), /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, meeting notes, and facts from Knowledge when your voice is on\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
   const off = askPage(state(), withVoice(snapshot(), 'off'), thread(), { now: NOW });
-  assert.match(off, /<p class="ws-ask-privacy">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, and meeting notes\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
+  assert.match(off, /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, and meeting notes\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
 });
 
 test('answer, question, label and searched text are escaped; markdown links are not followed', () => {

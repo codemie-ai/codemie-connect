@@ -133,7 +133,7 @@ function answerBlock(turn, snap) {
     }
     return `<li><span class="ws-ask-cite${gone ? ' ws-ask-cite-gone' : ''}" id="${e(citeId(turn, c))}" tabindex="-1">${e(citeText(c, turn, snap))}${gone ? ' · No longer in Connect' : ''}</span></li>`;
   }).join('');
-  return `<div class="ws-ask-answer ws-md">${renderMarkdown(turn.answer || '', { mode: 'ask', cite: mark })}</div>${chips ? `<ul class="ws-ask-cites">${chips}</ul>` : ''}${actionsRow(turn, snap)}`;
+  return `<div class="ws-ask-answer ws-md">${renderMarkdown(turn.answer || '', { mode: 'ask', cite: mark })}</div>${chips ? `<ul class="ws-ask-cites ws-ask-sources">${chips}</ul>` : ''}`;
 }
 
 /** The answer's actions (at most 3, each only a proposal): one button per action that can still
@@ -156,10 +156,8 @@ function runningBlock(turn, { snap, now, profiles, ai }) {
   const profile = profileLabel(id, profiles);
   const secs = Math.max(0, Math.floor(now / 1000 - since));
   const line = answeringLine(profile, secs);
-  const jobId = turn.jobId || running?.jobId || '';
   return `<div class="ws-ask-running">
       <p class="ws-ask-status" data-ask-run="${e(turn.id)}" data-ask-since="${since}" data-ask-profile="${e(profile)}"><span class="ws-ask-spin" aria-hidden="true"></span><span data-ask-tick aria-hidden="true">${e(line)}</span></p>
-      <button type="button" class="ws-btn ws-btn-secondary ws-ask-stop" data-action="ask-stop" data-job="${e(jobId)}" aria-keyshortcuts="Meta+Period">Stop <kbd aria-hidden="true">⌘.</kbd></button>
     </div>`;
 }
 
@@ -177,7 +175,7 @@ export function turnBlock(turn, { running = false, m365, snap = null, now = Date
   } else if (turn.state === 'done') {
     const left = m365 === false || String(turn.searched || '').includes(NOT_CONNECTED);
     body = `${left ? '<p class="ws-inline-note ws-ask-note">Microsoft 365 isn’t connected, so this answer leaves out your mail, Teams and calendar.</p>' : ''}${answerBlock(turn, snap)}${fallbackLine(turn, profiles)}
-      <details class="ws-ask-meta"><summary>${e(metaLine(turn, { profiles }))} <span aria-hidden="true">▾</span></summary><p class="ws-ask-searched">${e(turn.searched || '')}</p></details>`;
+      <div class="ws-ask-acts">${actionsRow(turn, snap)}<details class="ws-ask-meta"><summary>${e(metaLine(turn, { profiles }))} <span aria-hidden="true">▾</span></summary><p class="ws-ask-searched">${e(turn.searched || '')}</p></details></div>`;
   } else if (turn.state === 'failed') {
     const code = turn.error?.code || 'failed';
     body = `<p class="ws-ask-failed"><span aria-hidden="true">✕</span> Couldn’t answer: ${e(turn.error?.message || 'Something went wrong.')}</p>${fallbackLine(turn, profiles)}
@@ -185,7 +183,7 @@ export function turnBlock(turn, { running = false, m365, snap = null, now = Date
   } else {
     body = `<div class="ws-ask-acts"><p class="ws-ask-stopped">Stopped.</p><button type="button" class="ws-btn ws-btn-secondary ws-btn-sm" data-action="ask-again" data-ask-turn="${e(turn.id)}">Ask again</button></div>`;
   }
-  return `<article class="ws-ask-turn ws-ask-turn-${e(turn.state)}" data-ask-turn="${e(turn.id)}" aria-labelledby="ask-q-${e(turn.id)}">${head}${body}</article>`;
+  return `<article class="ws-ask-turn ws-ask-turn-${e(turn.state)}" data-ask-turn="${e(turn.id)}" aria-labelledby="ask-q-${e(turn.id)}">${head}<div class="ws-ask-a"><span class="ws-ask-mark" aria-hidden="true">✦</span><div class="ws-ask-a-body">${body}</div></div></article>`;
 }
 
 /** Threads newest first in the groups "Today", "Yesterday", "This week" (the five days before
@@ -208,9 +206,9 @@ const shortTitle = title => {
   return chars.length <= 24 ? chars.join('') : `${chars.slice(0, 24).join('').trimEnd()}…`;
 };
 
-/** History: links grouped by day, the open one `aria-current="page"`, each with ⋯ › Delete, and
- *  Clear history. '' with no threads. */
-export function historyList(snap, current, { now = Date.now() } = {}) {
+/** The chats as links grouped by day, the open one `aria-current="page"`, each with ⋯ › Delete,
+ *  and Clear history. '' with no threads. */
+function historyBody(snap, current, now) {
   const threads = snap?.ask?.threads || [];
   if (!threads.length) return '';
   const groups = historyGroups(threads, now, snap?.settings?.timeZone || 'UTC').map(([name, list]) => `<h3 class="ws-ask-hgroup">${e(name)}</h3>
@@ -221,8 +219,16 @@ export function historyList(snap, current, { now = Date.now() } = {}) {
             <button type="button" class="ws-menu-item" data-action="ask-delete" data-ask-thread="${e(t.id)}" aria-label="Delete “${e(short)}”">${icon('trash')}<span>Delete</span></button>
           </div></details></li>`;
       }).join('')}</ul>`).join('');
-  return `<nav class="ws-ask-history" aria-label="History"><h2 class="ws-ask-htitle">History</h2>${groups}
-      <button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-ask-clear" data-action="ask-clear">Clear history</button></nav>`;
+  return `${groups}<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-ask-clear" data-action="ask-clear">Clear history</button>`;
+}
+
+const newChatButton = '<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-action="ask-new" aria-label="New chat" title="New chat">' + icon('plus') + '</button>';
+
+/** The Chats pane: its head ("Chats" and "+"), then the history. '' with no threads. */
+export function historyList(snap, current, { now = Date.now() } = {}) {
+  const body = historyBody(snap, current, now);
+  if (!body) return '';
+  return `<nav class="ws-ask-chats ws-pane" aria-label="Chats"><div class="ws-ask-pane-head"><h2 class="ws-ask-pane-title">Chats</h2>${newChatButton}</div>${body}</nav>`;
 }
 
 /** The page with no thread and no history: what Ask is for, and three examples for the box. */
@@ -237,12 +243,16 @@ function backLabel(from) {
 }
 
 function box(state, snap, followUp) {
-  const busy = !!snap?.ask?.running;
+  const running = snap?.ask?.running;
+  const busy = !!running;
   const label = followUp ? 'Ask a follow-up' : 'Ask Connect';
   const error = state?.ask?.pageError ? `<p class="ws-ask-error" role="alert">${e(state.ask.pageError)}</p>` : '';
+  const action = busy
+    ? `<button type="button" class="ws-btn ws-btn-secondary ws-ask-stop" data-action="ask-stop" data-job="${e(running.jobId || '')}" aria-keyshortcuts="Meta+Period">Stop <kbd aria-hidden="true">⌘.</kbd></button>`
+    : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask">${icon('arrow')}</button>`;
   return `<form class="ws-ask-page-box" role="search" aria-label="${label}" novalidate>
       <input id="ask-follow-up" class="ws-input" type="text" value="${e(state?.ask?.pageText || '')}" placeholder="${followUp ? 'Ask a follow-up…' : 'Ask…'}" maxlength="2000" autocomplete="off" aria-label="${label}"${busy ? ' disabled aria-describedby="ask-box-why"' : ''}>
-      <button type="button" class="ws-btn ws-btn-primary" data-action="ask-follow-up"${busy ? ' disabled' : ''}>Ask</button>
+      ${action}
     </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}`;
 }
 
@@ -251,13 +261,14 @@ function privacyLine(snap) {
   const reads = provider
     ? `your tasks, calendar, mail and Teams previews, meeting notes, and facts from ${provider} when your voice is on`
     : 'your tasks, calendar, mail and Teams previews, and meeting notes';
-  return `<p class="ws-ask-privacy">${e(`Answers use what Connect has on this Mac: ${reads}. Only what fits each question goes to the AI profile Ask uses (Settings › AI). Ask never sends or changes anything; you choose each action.`)}</p>`;
+  return `<p class="ws-ask-fine">${e(`Answers use what Connect has on this Mac: ${reads}. Only what fits each question goes to the AI profile Ask uses (Settings › AI). Ask never sends or changes anything; you choose each action.`)}</p>`;
 }
 
 /**
  * The page. `thread` is the `ask_read` answer for `state.ask.threadId` (null while it loads, or
- * `{missing: true}` when it is gone). `wide`: a Default window whose main area is 1,100 px or
- * wider draws the history as a column; otherwise "History ▾" and "New ask" sit in the header.
+ * `{missing: true}` when it is gone). `wide`: a main area 1,100 px or wider, in either view, draws
+ * the Chats pane beside the Ask pane; otherwise the chats fold into a "Chats" menu in the Ask
+ * pane's head, with "+" beside it.
  */
 export function askPage(state, snap, thread, { wide = false, now = Date.now(), profiles = [], ai = null } = {}) {
   const ask = state?.ask || {};
@@ -265,21 +276,21 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
   const threads = snap?.ask?.threads || [];
   const history = historyList(snap, current, { now });
   const running = snap?.ask?.running;
-  let main;
+  let col;
   if (current && thread?.missing) {
-    main = `<p class="ws-ask-gone">${GONE_THREAD}</p>${box(state, snap, false)}`;
+    col = `<p class="ws-ask-gone">${GONE_THREAD}</p>`;
   } else if (current && thread?.turns) {
-    const turns = thread.turns.map(t => turnBlock(t, { running: running?.turnId === t.id && running?.threadId === thread.id, snap, now, profiles, ai })).join('');
-    main = `<div class="ws-ask-thread">${turns}</div>${box(state, snap, true)}`;
+    col = `<div class="ws-ask-thread">${thread.turns.map(t => turnBlock(t, { running: running?.turnId === t.id && running?.threadId === thread.id, snap, now, profiles, ai })).join('')}</div>`;
   } else if (current) {
-    main = '<div class="ws-ask-loading" aria-busy="true"></div>';
+    col = '<div class="ws-ask-loading" aria-busy="true"></div>';
   } else {
-    main = `${threads.length ? '' : emptyPage()}${box(state, snap, false)}`;
+    col = threads.length ? '' : emptyPage();
   }
+  const followUp = !!(current && thread?.turns);
   const menu = !wide && history
-    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="History">History <span aria-hidden="true">▾</span></summary><div class="ws-menu-panel">${history}</div></details>`
+    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span></summary><div class="ws-menu-panel">${historyBody(snap, current, now)}</div></details>`
     : '';
-  const head = `<div class="ws-ask-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><span class="ws-spacer"></span>${menu}${!wide && current ? '<button type="button" class="ws-btn ws-btn-secondary" data-action="ask-new">New ask</button>' : ''}</div>`;
-  const body = wide && history ? `<div class="ws-ask-cols">${history}<div class="ws-ask-main">${main}</div></div>` : `<div class="ws-ask-main">${main}</div>`;
-  return `<section class="ws-ask-page" aria-label="Ask"><h1 class="ws-sr">Ask</h1>${head}${body}${privacyLine(snap)}</section>`;
+  const head = `<div class="ws-ask-pane-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><h2 class="ws-ask-pane-title">Ask</h2><span class="ws-spacer"></span>${menu}${!wide && current ? newChatButton : ''}</div>`;
+  const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp)}${privacyLine(snap)}</div></div>`;
+  return `<section class="ws-ask-page" aria-label="Ask"><h1 class="ws-sr">Ask</h1>${wide ? history : ''}${pane}</section>`;
 }

@@ -615,7 +615,7 @@ async function render() {
           : state.route === 'tasks' ? tasksPage(s, ctx)
           : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
           : state.route === 'plugin' ? pluginPageHtml()
-          : state.route === 'ask' ? askPage(state, s, askUi?.thread(), { wide: (state.ask.wide = askWide(s)), now: Date.now(), profiles: state.ai.profiles, ai: state.ai })
+          : state.route === 'ask' ? askPage(state, s, askUi?.thread(), { wide: (state.ask.wide = askWide()), now: Date.now(), profiles: state.ai.profiles, ai: state.ai })
             : settings(s, ctx);
   const next = keepReply && ['inbox', 'today'].includes(state.route) ? document.createElement('div') : null;
   if (next) {
@@ -2260,13 +2260,13 @@ document.addEventListener('input', ev => {
   else if (ev.target.id === 'ask-follow-up') askUi?.pageInput(ev.target.value);
 }, true);
 
-/** Whether the Ask page draws its history as a column: Default, a main area 1,100 px or wider. */
-function askWide(s) {
+/** Whether the Ask page draws the Chats pane beside the chat: a main area 1,100 px or wider, in either view. */
+function askWide() {
   const main = document.getElementById('workspace-main');
-  return viewOf(s.settings) === 'default' && (main?.clientWidth || 0) >= 1100;
+  return (main?.clientWidth || 0) >= 1100;
 }
 window.addEventListener('resize', () => {
-  if (ready && state.route === 'ask' && askWide(snap()) !== state.ask.wide && !modalOpen()) render().catch(fail);
+  if (ready && state.route === 'ask' && askWide() !== state.ask.wide && !modalOpen()) render().catch(fail);
 });
 // The answering line's seconds tick on screen every second. What a screen reader hears is one
 // status node outside the page (a redraw never recreates it), changed only when an answer starts,
