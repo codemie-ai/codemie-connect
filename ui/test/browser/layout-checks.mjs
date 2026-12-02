@@ -957,6 +957,8 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await check(`layout E11 (${theme} ${view}): the Ask page's turns, states, history and Back`, async () => {
         await page.click('.ws-inbox-row[data-id="m-reply-1"]');
         await page.waitForSelector('.ws-inbox-row.ws-selected[data-id="m-reply-1"]');
+        // A clicked row keeps the keyboard focus through the redraw (not left on the page body).
+        assert(await page.evaluate(() => document.activeElement?.matches('.ws-inbox-row[data-id="m-reply-1"]')), `focus after the click: ${await page.evaluate(() => document.activeElement?.tagName)}`);
         // Priya's cite points at her seeded mail, so its mark and chip are live.
         await page.evaluate(thread => {
           const t = structuredClone(thread);
