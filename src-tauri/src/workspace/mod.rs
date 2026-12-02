@@ -7,7 +7,7 @@ pub(crate) mod analytics;
 // `ask_start`, `ask_read` and `ask_delete` wire in the store's reads, writes and deletes (later
 // tasks); this task wires the snapshot's `ask` and the start-up prune.
 pub mod ask;
-mod automations;
+pub(crate) mod automations;
 mod changes;
 mod credentials;
 #[cfg(target_os = "macos")]

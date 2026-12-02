@@ -6,7 +6,8 @@
 //! remove plugins from them; `commands` is Settings' `plugins_request` and the window's `plugin_call`.
 //! `host` runs each plugin's host half (`main.js`) in its own sandboxed QuickJS runtime;
 //! `services` is Connect's side of its `ctx`, and `manager` loads the enabled plugins and keeps them
-//! in line with the registry.
+//! in line with the registry. `templates` reads and checks the template files a manifest lists,
+//! as data: it never runs plugin code.
 pub mod caller;
 pub mod capabilities;
 pub mod commands;
@@ -21,6 +22,9 @@ pub mod phrases;
 pub mod protocol;
 pub mod registry;
 pub mod services;
+// Nothing reads the checked list yet: Core keeps it from the next change on.
+#[allow(dead_code)]
+pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tree;

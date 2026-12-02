@@ -75,6 +75,43 @@ pub fn write_plugin(dir: &Path, manifest: Value) {
     .unwrap();
 }
 
+/// Writes a plugin with no code: its manifest without `main` or `client`, and no other file.
+pub fn write_plain(dir: &Path, mut manifest: Value) {
+    if let Some(m) = manifest.as_object_mut() {
+        m.remove("main");
+        m.remove("client");
+    }
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Writes these template files (path inside the plugin, JSON) and adds their paths to the
+/// plugin's manifest `templates`.
+pub fn write_templates(dir: &Path, files: &[(&str, Value)]) {
+    let text = std::fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap();
+    let mut manifest: Value = serde_json::from_str(&text).unwrap();
+    let mut listed = manifest["templates"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for (rel, template) in files {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec_pretty(template).unwrap()).unwrap();
+        listed.push(json!(rel));
+    }
+    manifest["templates"] = Value::Array(listed);
+    std::fs::write(
+        dir.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
 /// Writes `<root>/echo-marketplace.json` listing `(id, source)`; the first one is featured.
 pub fn write_catalog(root: &Path, name: &str, entries: &[(&str, &str)]) {
     std::fs::create_dir_all(root).unwrap();

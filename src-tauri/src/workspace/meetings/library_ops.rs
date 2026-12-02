@@ -6,15 +6,11 @@ use super::folder;
 use super::glossary::{self, Text, TEXT_MAX};
 use super::notes_ops::{local_rule, local_template};
 use super::rules::{self, Rule, FIELDS, VALUE_MAX};
-use super::templates::{self, built_in, Template, DEFAULT_ID};
+use super::templates::{self, built_in, Template, BLURB_MAX, DEFAULT_ID, NAME_MAX, PROMPT_MAX};
 use crate::workspace::{models::*, Core};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const NAME_MAX: usize = 80;
-const BLURB_MAX: usize = 300;
-const PROMPT_MAX: usize = 50_000;
-const SECTIONS_MAX: usize = 20;
 const PATH_MAX: usize = 1024;
 /// A skill's `SKILL.md` is read for its name and description up to this size.
 const SKILL_HEAD: u64 = 16 * 1024;
@@ -193,45 +189,20 @@ impl Core {
             t.prompt = prompt;
         }
         if let Some(v) = d.get("sections") {
-            let message = "Choose the template’s sections.";
-            let list = v.as_array().ok_or_else(|| invalid("sections", message))?;
-            let mut sections: Vec<String> = Vec::new();
-            for s in list {
-                let s = s
-                    .as_str()
-                    .filter(|s| {
-                        (1..=40).contains(&s.len())
-                            && s.starts_with(|c: char| c.is_ascii_alphabetic())
-                            && s.chars().all(|c| c.is_ascii_alphanumeric())
-                    })
-                    .ok_or_else(|| invalid("sections", message))?;
-                if !sections.iter().any(|x| x == s) {
-                    sections.push(s.into());
-                }
-            }
-            if sections.len() > SECTIONS_MAX {
-                return Err(invalid("sections", message));
-            }
-            t.sections = sections;
+            t.sections = templates::sections_from(v)
+                .ok_or_else(|| invalid("sections", "Choose the template’s sections."))?;
         }
         if let Some(on) = bool_field(d, "extractTasks", "Choose whether runs find tasks.")? {
             t.extract_tasks = on;
         }
         if let Some(color) = text_field(d, "color", 7, "Choose a colour.")? {
-            let ok = color.len() == 7
-                && color.starts_with('#')
-                && color[1..].chars().all(|c| c.is_ascii_hexdigit());
-            if !ok {
+            if !templates::valid_color(&color) {
                 return Err(invalid("color", "Choose a colour."));
             }
             t.color = color;
         }
         if let Some(icon) = text_field(d, "icon", 30, "Choose an icon.")? {
-            if icon.is_empty()
-                || !icon
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            {
+            if !templates::valid_icon(&icon) {
                 return Err(invalid("icon", "Choose an icon."));
             }
             t.icon = icon;

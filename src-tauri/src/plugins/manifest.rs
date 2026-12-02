@@ -7,7 +7,7 @@
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// The manifest's file name inside a plugin folder.
 pub const MANIFEST_FILE: &str = "echo-plugin.json";
@@ -129,6 +129,9 @@ pub struct Manifest {
     pub skills: Vec<String>,
     pub agent: Option<AgentDef>,
     pub icon: Option<String>,
+    /// The template files it lists, as written: `plugins::templates::check` reads and checks
+    /// them, so a bad list never stops the plugin.
+    pub templates: Option<Value>,
 }
 
 /// The file as written; every field Echo defines, checked afterwards.
@@ -164,6 +167,8 @@ struct Raw {
     agent: Option<AgentDef>,
     #[serde(default)]
     icon: Option<String>,
+    #[serde(default)]
+    templates: Option<Value>,
 }
 
 /// A range as manifests write it: `>=1.1`, or a bare `1.1` meaning the same; anything else is a
@@ -201,9 +206,10 @@ enum Entry {
     Folder,
 }
 
-/// A path the manifest names (`main`, `client`, `icon`, a skill): relative, inside the plugin
-/// folder (no `..`, no symlink out) and an existing file or folder as asked.
-fn inside_plugin(dir: &Path, rel: &str, want: Entry) -> Result<(), ManifestError> {
+/// A path the manifest names (`main`, `client`, `icon`, a skill, a template): relative, inside
+/// the plugin folder (no `..`, no symlink out) and an existing file or folder as asked. Its real
+/// path.
+fn inside_plugin(dir: &Path, rel: &str, want: Entry) -> Result<PathBuf, ManifestError> {
     let missing = || ManifestError::MissingFile(rel.to_string());
     let p = Path::new(rel.trim_start_matches("./").trim_end_matches('/'));
     if rel.is_empty()
@@ -220,10 +226,15 @@ fn inside_plugin(dir: &Path, rel: &str, want: Entry) -> Result<(), ManifestError
         Entry::Folder => found.is_dir(),
     };
     if found.starts_with(&root) && right_kind {
-        Ok(())
+        Ok(found)
     } else {
         Err(missing())
     }
+}
+
+/// The real path of a template file the manifest lists, when it is a file inside the plugin.
+pub fn template_file(dir: &Path, rel: &str) -> Result<PathBuf, ManifestError> {
+    inside_plugin(dir, rel, Entry::File)
 }
 
 /// The most skills a plugin may ship (Echo's `MAX_SKILLS`).
@@ -302,6 +313,7 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
         skills: raw.skills,
         agent: raw.agent,
         icon: raw.icon,
+        templates: raw.templates,
     })
 }
 
@@ -633,6 +645,45 @@ mod tests {
         let mut j = base();
         j["provides"] = json!(["tasks"]);
         assert!(check_compat(&parse_manifest(package(j).path()).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn templates_are_kept_as_written_and_their_files_stay_inside() {
+        // Whatever `templates` holds, the manifest parses: the template reader judges it.
+        for list in [json!(["t/a.json"]), json!("x"), json!([1]), json!({"a": 1})] {
+            let mut j = base();
+            j["templates"] = list.clone();
+            let m = parse_manifest(package(j).path()).unwrap();
+            assert_eq!(m.templates, Some(list));
+        }
+        let mut j = base();
+        j["templates"] = Value::Null;
+        assert_eq!(parse_manifest(package(j).path()).unwrap().templates, None);
+        assert_eq!(
+            parse_manifest(package(base()).path()).unwrap().templates,
+            None
+        );
+
+        let d = package(base());
+        std::fs::create_dir_all(d.path().join("t")).unwrap();
+        std::fs::write(d.path().join("t/a.json"), "{}").unwrap();
+        let real = std::fs::canonicalize(d.path().join("t/a.json")).unwrap();
+        assert_eq!(template_file(d.path(), "t/a.json").unwrap(), real);
+        assert_eq!(template_file(d.path(), "./t/a.json").unwrap(), real);
+        for bad in [
+            "t",
+            "t/gone.json",
+            "../a.json",
+            "/etc/hosts",
+            "t/../../a.json",
+            "",
+        ] {
+            assert_eq!(
+                template_file(d.path(), bad).unwrap_err(),
+                ManifestError::MissingFile(bad.into()),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
