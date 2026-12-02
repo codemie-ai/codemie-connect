@@ -445,7 +445,9 @@ pub(crate) fn walk_files(
     o: &WalkOpts,
     mut visit: impl FnMut(&str, &Path, &std::fs::Metadata) -> bool,
 ) {
-    if !std::fs::symlink_metadata(start).is_ok_and(|m| m.file_type().is_dir()) {
+    if !std::fs::symlink_metadata(base).is_ok_and(|m| m.file_type().is_dir())
+        || !std::fs::symlink_metadata(start).is_ok_and(|m| m.file_type().is_dir())
+    {
         return;
     }
     let (Ok(base), Ok(start)) = (dunce::canonicalize(base), dunce::canonicalize(start)) else {
@@ -486,7 +488,12 @@ pub(crate) fn walk_files(
             if !t.is_file() || !o.takes(&path) {
                 continue;
             }
-            let Ok(meta) = e.metadata() else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
             let rel = path.strip_prefix(&base).unwrap_or(&path);
             if !visit(&rel.to_string_lossy().replace('\\', "/"), &path, &meta) {
                 return;

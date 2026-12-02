@@ -132,11 +132,32 @@ export function createMeetingsController({
   const callRefOf = m => callOfMeeting(m) || (m ? { id: `meeting:${m.id}`, name: `meeting:${m.id}`, title: String(m.title || ''), started_at: Number.isFinite(m.start) ? new Date(m.start).toISOString().replace(/\.\d{3}Z$/, 'Z') : null, notes: false } : null);
   const callIdOf = m => callOfMeeting(m)?.name || `meeting:${m?.id || ''}`;
 
+  function pagePathOf(vaultId, notePath, meetingId = null) {
+    const raw = String(notePath || '').replace(/^\/+/, '');
+    if (!raw) return '';
+    const candidates = [
+      meetingId ? kn.byMeeting[meetingId]?.vaults?.find?.(x => x.id === vaultId) : null,
+      kn.vaults.find(x => x.id === vaultId),
+      ...Object.values(kn.byMeeting).map(entry => entry?.vaults?.find?.(x => x.id === vaultId)),
+    ].filter(Boolean);
+    const v = candidates.find(x => x.pagesDir !== undefined || x.paths?.pages !== undefined) || candidates[0] || null;
+    const rawPagesDir = v?.pagesDir !== undefined ? v.pagesDir : v?.paths?.pages;
+    if (rawPagesDir !== undefined && rawPagesDir !== null) {
+      const cleanDir = String(rawPagesDir).replace(/^\/+|\/+$/g, '');
+      if (!cleanDir || cleanDir === '.') return raw;
+      const prefix = `${cleanDir}/`;
+      return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+    }
+    if ((!v || v.schema === 'twin@2' || v.schema === 'twin@1') && raw.startsWith('knowledge/')) {
+      return raw.slice('knowledge/'.length);
+    }
+    return raw;
+  }
+
   async function loadKnowledge(m, { force = false } = {}) {
     let changed = false;
     if (kn.pendingSummary) {
       if (await kn.pendingSummary) changed = true;
-      if (!force) kn.pendingSummary = null;
     }
     if (force || now() - kn.at >= KN_SUMMARY_MS) {
       const summaryTask = (async () => {
@@ -944,8 +965,8 @@ export function createMeetingsController({
       // Knowledge (`obsidian`)
       case 'meeting-kn-open': {
         const vaultId = el.dataset.vault || '';
-        const notePath = el.dataset.path || '';
-        const rest = vaultId ? `${encodeURIComponent(vaultId)}/pages${notePath ? `/${encodeURIComponent(notePath)}` : ''}` : '';
+        const pagePath = pagePathOf(vaultId, el.dataset.path || '', id);
+        const rest = vaultId ? `${encodeURIComponent(vaultId)}/pages${pagePath ? `/${encodeURIComponent(pagePath)}` : ''}` : '';
         return openPlugin('knowledge', rest);
       }
       case 'meeting-kn-save': {
@@ -965,13 +986,21 @@ export function createMeetingsController({
             compileTopics,
           });
           await loadKnowledge(m, { force: true });
-          const notePath = res?.path || kn.byMeeting[id]?.saved?.at(-1)?.path || '';
+          const notePath = res?.path || res?.saved?.[0]?.path || kn.byMeeting[id]?.saved?.at(-1)?.path || '';
+          const pagePath = pagePathOf(vaultId, notePath, id);
           const vName = vaultNameOf(vaultId);
+          const kept = res?.state === 'kept' || res?.saved?.[0]?.state === 'kept';
           await render();
-          return toast(replace ? `Re-synced notes & transcript to ${vName}` : `Saved to ${vName}`, 'success', {
-            label: 'Open',
-            run: () => openPlugin('knowledge', `${encodeURIComponent(vaultId)}/pages${notePath ? `/${encodeURIComponent(notePath)}` : ''}`),
-          });
+          return toast(
+            kept
+              ? `Kept your edits in ${vName} — use Re-sync to replace`
+              : (replace ? `Re-synced notes & transcript to ${vName}` : `Saved to ${vName}`),
+            kept ? 'info' : 'success',
+            {
+              label: 'Open',
+              run: () => openPlugin('knowledge', `${encodeURIComponent(vaultId)}/pages${pagePath ? `/${encodeURIComponent(pagePath)}` : ''}`),
+            },
+          );
         } catch (err) {
           return toast(err?.message || 'Couldn’t save to Knowledge.', 'error');
         }

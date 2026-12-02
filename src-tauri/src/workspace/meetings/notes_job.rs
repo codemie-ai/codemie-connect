@@ -763,8 +763,12 @@ impl Core {
                     let _ = self
                         .call_plugin(
                             "obsidian",
-                            "queue_call",
-                            json!({"call": folder, "mode": "skip"}),
+                            "save_minutes",
+                            json!({
+                                "call": folder,
+                                "vaults": [],
+                                "setChoice": true,
+                            }),
                         )
                         .await;
                 }
@@ -783,7 +787,8 @@ impl Core {
                         "call": folder,
                         "vaults": [vault_id],
                         "anyway": true,
-                        "replace": had_main,
+                        "replace": false,
+                        "setChoice": true,
                     });
                     if let Some(tm) = transcript_mode {
                         args["transcriptMode"] = json!(tm);
@@ -793,12 +798,19 @@ impl Core {
                     }
                     match self.call_plugin("obsidian", "save_minutes", args).await {
                         Some(Ok(res)) => {
-                            let path = res["path"].as_str().unwrap_or("saved");
+                            let kept = res["state"].as_str() == Some("kept")
+                                || res["saved"][0]["state"].as_str() == Some("kept");
+                            let path = res["path"]
+                                .as_str()
+                                .or_else(|| res["saved"][0]["path"].as_str())
+                                .unwrap_or("saved");
+                            let line = if kept {
+                                format!("Knowledge: kept hand-edited note in {vault_id} ({path})")
+                            } else {
+                                format!("Knowledge: saved to {vault_id} ({path})")
+                            };
                             let _w = self.meeting_lock();
-                            append_run_log(
-                                &dir,
-                                &[format!("Knowledge: saved to {vault_id} ({path})")],
-                            );
+                            append_run_log(&dir, &[line]);
                         }
                         Some(Err(err)) if !err.starts_with("not_found:") => {
                             log::warn!("meetings: Knowledge sync to {vault_id} failed: {err}");

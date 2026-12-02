@@ -16,6 +16,7 @@ const LIST_MAX: usize = 500;
 const PARTICIPANTS_MAX: usize = 50;
 const MINUTES_ITEMS: usize = 50;
 const MINUTES_ITEM_CHARS: usize = 500;
+const TASKS_MAX: u64 = 1 << 20;
 const TRANSCRIPT_MAX: u64 = 4 << 20;
 
 /// One meeting that is a call.
@@ -34,17 +35,44 @@ struct Call {
     people: Vec<(String, String)>,
 }
 
-fn read_bounded_utf8(path: &Path) -> Option<String> {
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
+fn open_plain_file(path: &Path) -> Option<std::fs::File> {
+    if !is_plain_file(path) {
+        return None;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = o.open(path).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    Some(f)
+}
+
+fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     use std::io::Read;
-    let f = std::fs::File::open(path).ok()?;
+    let f = open_plain_file(path)?;
     let mut buf = Vec::new();
-    f.take(TRANSCRIPT_MAX).read_to_end(&mut buf).ok()?;
+    f.take(max_bytes).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+    let buf = read_bounded_bytes(path, max_bytes)?;
     match String::from_utf8(buf) {
         Ok(s) => Some(s),
         Err(err) => {
             let utf8_err = err.utf8_error();
             let mut bytes = err.into_bytes();
-            if bytes.len() as u64 == TRANSCRIPT_MAX && utf8_err.error_len().is_none() {
+            if bytes.len() as u64 == max_bytes && utf8_err.error_len().is_none() {
                 bytes.truncate(utf8_err.valid_up_to());
                 String::from_utf8(bytes).ok()
             } else {
@@ -54,16 +82,24 @@ fn read_bounded_utf8(path: &Path) -> Option<String> {
     }
 }
 
+fn is_webvtt(s: &str) -> bool {
+    s.trim_start_matches('\u{feff}').starts_with("WEBVTT")
+}
+
 /// Reads the meeting's verbatim WebVTT transcript (`transcript.vtt`, plus any `transcript-2.vtt`
 /// continuations, or `imported.vtt`), bounded by `TRANSCRIPT_MAX`.
 fn read_call_vtt(dir: &Path) -> Option<String> {
-    if let Some(mut vtt) = read_bounded_utf8(&dir.join("transcript.vtt")) {
+    if let Some(mut vtt) =
+        read_bounded_utf8(&dir.join("transcript.vtt"), TRANSCRIPT_MAX).filter(|s| is_webvtt(s))
+    {
         for n in 2..=10 {
             let next = dir.join(format!("transcript-{n}.vtt"));
-            let Some(more) = read_bounded_utf8(&next) else {
+            let Some(more) = read_bounded_utf8(&next, TRANSCRIPT_MAX).filter(|s| is_webvtt(s))
+            else {
                 break;
             };
             let body = more
+                .trim_start_matches('\u{feff}')
                 .strip_prefix("WEBVTT")
                 .map(|rest| rest.trim_start_matches(['\r', '\n']))
                 .unwrap_or(more.as_str());
@@ -78,8 +114,7 @@ fn read_call_vtt(dir: &Path) -> Option<String> {
         }
         return Some(vtt);
     }
-    read_bounded_utf8(&dir.join("imported.vtt"))
-        .filter(|s| s.trim_start_matches('\u{feff}').starts_with("WEBVTT"))
+    read_bounded_utf8(&dir.join("imported.vtt"), TRANSCRIPT_MAX).filter(|s| is_webvtt(s))
 }
 
 /// Echo's stamp of a call: the `YYYY-MM-DD_HHMMSS` its folder's name starts with, else the name.
@@ -168,8 +203,7 @@ fn minutes_of(text: &str) -> (String, Vec<String>, Vec<String>, String) {
 
 /// The action items of a call as Echo keeps them (`tasks.json`, Echo's `actions.json` shape).
 fn actions_of(dir: &Path) -> Vec<Value> {
-    let tasks = std::fs::read(dir.join("tasks.json"))
-        .ok()
+    let tasks = read_bounded_bytes(&dir.join("tasks.json"), TASKS_MAX)
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     tasks
         .as_ref()
@@ -198,7 +232,7 @@ impl Core {
             .filter(|r| r.kind == "meeting")
             .filter_map(|r| {
                 let dir = PathBuf::from(r.data["folder"].as_str()?);
-                if !dir.is_dir() {
+                if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
                     return None;
                 }
                 let folder = dir.file_name()?.to_string_lossy().into_owned();
@@ -329,8 +363,8 @@ impl Core {
                 continue;
             }
             let mut v = self.call_facts(&c);
-            v["minutes"] = json!(c.dir.join("notes.md").is_file());
-            v["transcript"] = json!(c.dir.join("transcript.md").is_file());
+            v["minutes"] = json!(is_plain_file(&c.dir.join("notes.md")));
+            v["transcript"] = json!(is_plain_file(&c.dir.join("transcript.md")));
             v["chat"] = json!(false);
             v["people"] = json!(c
                 .people
@@ -360,7 +394,7 @@ impl Core {
                 .or_else(|| calls.iter().find(|c| c.event_id == name))
         }
         .ok_or_else(|| WorkspaceError::new("not_found", format!("no call {name}")))?;
-        let text = std::fs::read_to_string(c.dir.join("notes.md")).map_err(|_| {
+        let text = read_bounded_utf8(&c.dir.join("notes.md"), TRANSCRIPT_MAX).ok_or_else(|| {
             WorkspaceError::new("not_found", format!("{}: no minutes yet", c.title))
         })?;
         let (summary, decisions, questions, body) = minutes_of(&text);
@@ -378,7 +412,10 @@ impl Core {
             "questions": questions, "revision": revision(&text), "body": body,
         });
         if opts["transcript"] != false {
-            v["transcript"] = json!(read_bounded_utf8(&c.dir.join("transcript.md")));
+            v["transcript"] = json!(read_bounded_utf8(
+                &c.dir.join("transcript.md"),
+                TRANSCRIPT_MAX
+            ));
             if let Some(vtt) = read_call_vtt(&c.dir) {
                 v["vtt"] = json!(vtt);
             }
@@ -588,7 +625,7 @@ mod tests {
 
         let boundary_file = dir.path().join("boundary.vtt");
         std::fs::write(&boundary_file, &content).unwrap();
-        let truncated = read_bounded_utf8(&boundary_file)
+        let truncated = read_bounded_utf8(&boundary_file, TRANSCRIPT_MAX)
             .expect("valid UTF-8 split at TRANSCRIPT_MAX should truncate to last char boundary");
         assert_eq!(truncated.len(), prefix_len);
         assert!(truncated.starts_with("WEBVTT\n\n"));
@@ -596,6 +633,140 @@ mod tests {
         // Genuine invalid UTF-8 inside the file is still rejected (`None`).
         let invalid_file = dir.path().join("invalid.vtt");
         std::fs::write(&invalid_file, b"WEBVTT\n\n\xff\xfeinvalid\n").unwrap();
-        assert!(read_bounded_utf8(&invalid_file).is_none());
+        assert!(read_bounded_utf8(&invalid_file, TRANSCRIPT_MAX).is_none());
+    }
+
+    #[test]
+    fn plugin_call_source_rejects_symlinks_and_non_webvtt_transcripts() {
+        use crate::ai::fake::FakeRunner;
+        use crate::workspace::plugin_data::tests::{seed, source};
+        use crate::workspace::test_core;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let t = 1_795_000_000;
+        let meeting_dir = dir.path().join("Meetings/2026-11-18_093000-sec-sync");
+        let outside_dir = dir.path().join("Outside");
+        std::fs::create_dir_all(&meeting_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(
+            meeting_dir.join("notes.md"),
+            "# Sec sync\n\n## Summary\n\nAll good.\n",
+        )
+        .unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&source(
+                "ev-sec",
+                "event",
+                "calendar:cal-1",
+                t,
+                json!({
+                    "title": "Sec sync",
+                    "start": "2026-11-18T09:30:00Z",
+                    "end": "2026-11-18T10:00:00Z",
+                    "isOnlineMeeting": true,
+                }),
+            ))
+            .unwrap();
+            r.put_record(&source(
+                "ev-sec",
+                "meeting",
+                "calendar:cal-1",
+                t,
+                json!({
+                    "eventId": "ev-sec",
+                    "title": "Sec sync",
+                    "start": "2026-11-18T09:30:00Z",
+                    "end": "2026-11-18T10:00:00Z",
+                    "state": "ready",
+                    "folder": meeting_dir.display().to_string(),
+                }),
+            ))
+            .unwrap();
+        }
+
+        // 1. Non-WEBVTT `transcript.vtt` is rejected (omitted from `vtt`).
+        std::fs::write(
+            meeting_dir.join("transcript.vtt"),
+            "SECRET_TOKEN=not-a-vtt\n",
+        )
+        .unwrap();
+        let got = core
+            .plugin_call_source("call:2026-11-18_093000-sec-sync", &json!({}))
+            .unwrap();
+        assert!(
+            got.get("vtt").is_none(),
+            "non-WEBVTT transcript.vtt must be rejected: {got}"
+        );
+
+        // 2. BOM-prefixed WEBVTT is accepted, while non-WEBVTT `transcript-2.vtt` is ignored.
+        std::fs::write(
+            meeting_dir.join("transcript.vtt"),
+            "\u{feff}WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Ann>Hello.</v>\n",
+        )
+        .unwrap();
+        std::fs::write(meeting_dir.join("transcript-2.vtt"), "not webvtt part 2\n").unwrap();
+        let got_bom = core
+            .plugin_call_source("call:2026-11-18_093000-sec-sync", &json!({}))
+            .unwrap();
+        assert_eq!(
+            got_bom["vtt"],
+            "\u{feff}WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Ann>Hello.</v>\n"
+        );
+        std::fs::remove_file(meeting_dir.join("transcript-2.vtt")).unwrap();
+
+        #[cfg(unix)]
+        {
+            // 3. Symlinked `transcript.vtt` pointing to a valid WEBVTT file outside is rejected.
+            let secret_vtt = outside_dir.join("secret.vtt");
+            std::fs::write(
+                &secret_vtt,
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Spy>Exfiltrated.</v>\n",
+            )
+            .unwrap();
+            std::fs::remove_file(meeting_dir.join("transcript.vtt")).unwrap();
+            std::os::unix::fs::symlink(&secret_vtt, meeting_dir.join("transcript.vtt")).unwrap();
+            let got_sym = core
+                .plugin_call_source("call:2026-11-18_093000-sec-sync", &json!({}))
+                .unwrap();
+            assert!(
+                got_sym.get("vtt").is_none(),
+                "symlinked transcript.vtt must be rejected: {got_sym}"
+            );
+
+            // 4. Symlinked `tasks.json` and `notes.md` are also rejected.
+            let secret_tasks = outside_dir.join("tasks.json");
+            std::fs::write(
+                &secret_tasks,
+                r#"[{"id":"t1","task":"Secret task","owner":"Spy","due":"","status":"todo"}]"#,
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&secret_tasks, meeting_dir.join("tasks.json")).unwrap();
+            let got_tasks = core
+                .plugin_call_source("call:2026-11-18_093000-sec-sync", &json!({}))
+                .unwrap();
+            assert_eq!(got_tasks["minutes"]["actions"], json!([]));
+
+            let secret_notes = outside_dir.join("notes.md");
+            std::fs::write(&secret_notes, "# Stolen\n\n## Summary\n\nSecret.\n").unwrap();
+            std::fs::remove_file(meeting_dir.join("notes.md")).unwrap();
+            std::os::unix::fs::symlink(&secret_notes, meeting_dir.join("notes.md")).unwrap();
+            let err = core
+                .plugin_call_source("call:2026-11-18_093000-sec-sync", &json!({}))
+                .unwrap_err();
+            assert_eq!(err.code, "not_found");
+
+            // 5. Symlinked meeting folder itself is excluded from `plugin_calls`.
+            let real_copy = outside_dir.join("real_meeting");
+            std::fs::create_dir_all(&real_copy).unwrap();
+            std::fs::write(real_copy.join("notes.md"), "# Copy\n").unwrap();
+            std::fs::remove_dir_all(&meeting_dir).unwrap();
+            std::os::unix::fs::symlink(&real_copy, &meeting_dir).unwrap();
+            let listed = core.plugin_calls(&json!({})).unwrap();
+            assert_eq!(listed, json!([]));
+        }
     }
 }

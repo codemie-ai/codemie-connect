@@ -260,9 +260,13 @@ test('Meeting header renders Saved, Will sync, Add to Knowledge, and Send to Kno
   assert.deepEqual(saveCall[1].vaults, ['ai-twin-knowledge']);
   assert.equal(saveCall[1].replace, true);
   assert.equal(saveCall[1].transcriptMode, 'raw_link');
+  assert.equal(calls.toasts.at(-1).message, 'Re-synced notes & transcript to ai-twin-knowledge');
+  assert.equal(calls.toasts.at(-1).tone, 'success');
+  await calls.toasts.at(-1).action.run();
+  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'ai-twin-knowledge/pages/notes%2F2026-11-18-philips-sync.md']);
 
   await ctl.handle('meeting-kn-open', control({ id: 'mtg-philips', vault: 'ai-twin-knowledge', path: 'knowledge/notes/2026-11-18-philips-sync.md' }));
-  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'ai-twin-knowledge/pages/knowledge%2Fnotes%2F2026-11-18-philips-sync.md']);
+  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'ai-twin-knowledge/pages/notes%2F2026-11-18-philips-sync.md']);
 
   await ctl.handle('meeting-kn-queue', control({ id: 'mtg-roadmap', vault: 'client-engagements' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_set', { meetingId: 'mtg-roadmap', knowledgeVault: 'client-engagements' }]);
@@ -271,6 +275,63 @@ test('Meeting header renders Saved, Will sync, Add to Knowledge, and Send to Kno
   await ctl.handle('meeting-kn-skip', control({ id: 'mtg-roadmap' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_set', { meetingId: 'mtg-roadmap', knowledgeVault: 'off' }]);
   assert.ok(calls.plugin.some(([cmd, args]) => cmd === 'queue_call' && args.mode === 'skip'));
+});
+
+test('Knowledge deep-link normalization honors explicit pagesDir and save_minutes kept state shows non-destructive toast', async () => {
+  const s = snapshot();
+  const customVaults = [
+    ...VAULTS,
+    {
+      id: 'custom-kb',
+      name: 'Custom KB',
+      root: '/Users/taylor/Knowledge/custom-kb',
+      available: true,
+      schema: 'twin@2',
+      pagesDir: 'docs/kb',
+    },
+    {
+      id: 'root-kb',
+      name: 'Root KB',
+      root: '/Users/taylor/Knowledge/root-kb',
+      available: true,
+      schema: 'custom',
+      pagesDir: '',
+    },
+  ];
+  let saveAnswer = {
+    saved: [{ vault: 'ai-twin-knowledge', state: 'kept', path: 'knowledge/notes/2026-11-18-philips-sync.md' }],
+  };
+  const { ctl, calls } = meetingsHarness({
+    s,
+    view: { selected: 'mtg-philips', tab: 'notes' },
+    pluginAnswers: {
+      vaults_summary: { defaultVaultId: 'ai-twin-knowledge', vaults: customVaults },
+      call_knowledge: { vaults: customVaults, defaultVaultId: 'ai-twin-knowledge', saved: [], queued: null },
+      save_minutes: () => saveAnswer,
+    },
+  });
+  await ctl.load();
+
+  // Explicit pagesDir ('docs/kb') strips 'docs/kb/' prefix
+  await ctl.handle('meeting-kn-open', control({ id: 'mtg-philips', vault: 'custom-kb', path: 'docs/kb/notes/2026-11-18-philips-sync.md' }));
+  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'custom-kb/pages/notes%2F2026-11-18-philips-sync.md']);
+
+  // Explicit empty pagesDir ('') preserves vault-root paths even if under a 'knowledge/' folder
+  await ctl.handle('meeting-kn-open', control({ id: 'mtg-philips', vault: 'root-kb', path: 'knowledge/notes/2026-11-18-philips-sync.md' }));
+  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'root-kb/pages/knowledge%2Fnotes%2F2026-11-18-philips-sync.md']);
+
+  // Kept state in `res.saved[0].state` surfaces info toast instead of claiming Saved
+  await ctl.handle('meeting-kn-save', control({ id: 'mtg-philips', vault: 'ai-twin-knowledge' }));
+  assert.equal(calls.toasts.at(-1).message, 'Kept your edits in ai-twin-knowledge — use Re-sync to replace');
+  assert.equal(calls.toasts.at(-1).tone, 'info');
+  await calls.toasts.at(-1).action.run();
+  assert.deepEqual(calls.openedPlugin.at(-1), ['knowledge', 'ai-twin-knowledge/pages/notes%2F2026-11-18-philips-sync.md']);
+
+  // Top-level `res.state === 'kept'` also surfaces info toast
+  saveAnswer = { state: 'kept', path: 'docs/kb/notes/2026-11-18-philips-sync.md' };
+  await ctl.handle('meeting-kn-save', control({ id: 'mtg-philips', vault: 'custom-kb' }));
+  assert.equal(calls.toasts.at(-1).message, 'Kept your edits in Custom KB — use Re-sync to replace');
+  assert.equal(calls.toasts.at(-1).tone, 'info');
 });
 
 test('Settings › Meetings renders Knowledge sync defaults and per-rule Knowledge vault routing', async () => {
