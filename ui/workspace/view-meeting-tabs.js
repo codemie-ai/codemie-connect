@@ -10,7 +10,8 @@ import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { activeProvider, columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
-import { comparedDocs, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templatesOf } from './meetings-model.js';
+import { comparedDocs, docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
+import { fromPlugin } from './plugin-templates-model.js';
 import { defaultTicks, foldsItems, itemsOf, ownerLine } from './meeting-view-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -86,13 +87,15 @@ export function tplChip(p, mc, { id = 'tpl', compact = false } = {}) {
   const all = templatesOf(p.s);
   const src = tpl.why === 'rule' ? icon('automations', 'ws-tpl-src') : tpl.why === 'meeting' ? icon('pin', 'ws-tpl-src') : '';
   const summary = `<summary class="ws-tpl-chip${compact ? ' ws-tpl-chip-compact' : ''}" style="--tpl:${tplColor(tpl.template)}" title="${e(`${tpl.template.name} — ${tpl.reason}. Click to change.`)}" aria-label="${e(`Template: ${tpl.template.name}. ${tpl.reason}. Change`)}"><span class="ws-tpl-dot"></span><span class="ws-tpl-name">${e(tpl.template.name)}</span>${src}${icon('chevron-down', 'ws-tpl-caret')}</summary>`;
-  const group = kind => all.filter(t => t.kind === kind).map(t => [t.name, 'meeting-template', { 'data-id': mc.m.id, 'data-template': t.id, 'aria-checked': String(t.id === tpl.id) }, tplIcon(t)]);
+  // A plugin's template says which plugin it comes from, as a second line.
+  const group = kind => all.filter(t => t.kind === kind).map(t => [t.name, 'meeting-template', { 'data-id': mc.m.id, 'data-template': t.id, 'aria-checked': String(t.id === tpl.id) }, tplIcon(t), false, kind === 'plugin' ? fromPlugin(t) : undefined]);
   const title = mc.d.title || mc.m.title;
   const items = [
     ['#', `For this meeting${tpl.why === 'rule' ? ` · ${ruleText(tpl.ruleRecord)}` : tpl.why === 'default' ? ' · default' : ''}`],
     ...group('builtin'),
     ...(all.some(t => t.kind === 'custom') ? ['-', ['#', 'Yours'], ...group('custom')] : []),
     ...(all.some(t => t.kind === 'skill') ? ['-', ['#', 'Skills'], ...group('skill')] : []),
+    ...(all.some(t => t.kind === 'plugin') ? ['-', ['#', 'From plugins'], ...group('plugin')] : []),
     '-',
     tpl.why === 'meeting' ? ['Back to the automatic choice', 'meeting-template', { 'data-id': mc.m.id, 'data-template': '' }, 'undo'] : null,
     [`Always use this for “${title.length > 26 ? `${title.slice(0, 26)}…` : title}”`, 'meeting-template-remember', { 'data-id': mc.m.id }, 'automations'],
@@ -174,7 +177,7 @@ export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
     const doc = has.get(t.id);
     const tag = doc ? `<em class="ws-tpl-tag ws-tpl-has-doc">Made · adds version ${Math.max(Number(doc.version) || 1, ...(doc.versions || []).map(v => Number(v.version) || 0)) + 1}</em>`
       : t.id === current.id ? `<em class="ws-tpl-tag">${mc.tpl.why === 'meeting' ? 'Chosen' : mc.tpl.why === 'rule' ? 'From rule' : 'Default'}</em>` : '';
-    const kind = t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : '';
+    const kind = t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : t.kind === 'plugin' ? badge(fromPlugin(t), 'neutral', 'puzzle') : '';
     return `<label class="ws-tpl-option" style="--tpl:${tplColor(t)}"${t.blurb ? ` title="${e(t.blurb)}"` : ''}><input type="radio" name="template" value="${e(t.id)}"${t.id === pick.id ? ' checked' : ''}${make}><span class="ws-tpl-icon">${icon(tplIcon(t))}</span><span class="ws-tpl-copy"><strong><span>${e(t.name)}</span>${tag}${kind}</strong>${t.blurb ? `<small>${e(t.blurb)}</small>` : ''}</span></label>`;
   }).join('');
   const review = p.s.settings.meetings?.review !== false;
@@ -272,7 +275,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = 
   const more = menu(`doc-${m.id}-${doc.id}-${side}`, dotsSummary('Document actions', 'ws-btn-sm'), [
     !isMain ? ['Make it the main notes', 'doc-main', ids, 'check'] : null,
     ['Make again (new version)', 'doc-again', { 'data-id': m.id, 'data-template': doc.template }, 'refresh'],
-    ['Edit the template', 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'],
+    [templateLinkLabel(doc.template || doc.id), 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'],
     '-',
     ['Delete this document…', 'doc-delete', ids, 'trash', true],
   ]);
@@ -281,7 +284,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = 
     ? editButtons(ids)
     : `${button('', { action: 'doc-copy', iconName: 'copy', variant: 'ghost', size: 'sm', title: 'Copy as Markdown', attrs: ids, disabled: !read?.text })}${button('', { action: 'doc-save', iconName: 'download', variant: 'ghost', size: 'sm', title: 'Save a copy (.md)', attrs: ids, disabled: !read?.text })}${compare || earlier ? '' : button('Edit', { action: 'doc-edit', iconName: 'edit', variant: 'ghost', size: 'sm', attrs: ids, disabled: !read?.text })}${compare ? '' : more}`;
   const made = earlier || doc;
-  const kind = t.kind === 'skill' ? 'Skill' : t.kind === 'custom' ? 'Your template' : 'Built-in template';
+  const kind = docTemplateKind(p.s, doc.template || doc.id);
   const who = [profileLabel(made.profile), made.model].filter(Boolean).join(' · ');
   const facts = [
     kind, `made ${agoLabel(made.at || made.updatedAt, p.zone, p.now)} ${made.auto ? 'automatically' : 'by you'}`, who, made.edited ? 'edited' : '',

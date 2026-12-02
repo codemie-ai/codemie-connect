@@ -3057,6 +3057,12 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 
 /* ================================================================== Settings › Meetings (ws-ms-) */
 .ws-settings-panels>.ws-ms-editor{max-width:1240px}
+/* View, a plugin's note template read-only: one column, the instructions as plain text. */
+.ws-settings-panels>.ws-ms-reader{max-width:860px}
+.ws-ms-read-from,.ws-ms-read-tasks{display:flex;align-items:center;gap:6px;margin:0;overflow-wrap:anywhere}
+.ws-ms-read-from .ws-icon,.ws-ms-read-tasks .ws-icon{width:14px;height:14px;flex:none;color:var(--ws-muted)}
+.ws-ms-read-tasks{margin-top:10px;color:var(--ws-muted);font-size:var(--ws-fs-secondary)}
+.ws-ms-read-prompt{max-height:none}
 .ws-ms-back{margin-bottom:4px;font-size:var(--ws-fs-secondary)}
 .ws-ms-back .ws-icon{width:14px;height:14px}
 .ws-ms-mono{font-family:var(--font-mono)!important;font-size:var(--ws-fs-secondary)!important}

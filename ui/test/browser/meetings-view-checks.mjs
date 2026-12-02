@@ -8,6 +8,7 @@
 // V1; the rest run once each, at whichever width and theme exercises them. It proves the window's
 // side, never native Graph, folders or Claude.
 import { CLIP_SELECTORS, FIXED_NOW } from './compact-checks.mjs';
+import { FEEDBACK } from './meetings-settings-checks.mjs';
 
 const row = id => `.ws-mtg-row[data-id="${id}"]`;
 const meetingMenu = '.ws-mtg-strip > .ws-menu';
@@ -3983,5 +3984,65 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       });
       await context.close().catch(() => {});
     }
+  }
+
+  // ---------------------------------------------------------------- plugin note templates
+  // Plugin templates spec § 5, with ruling TP2 (Compact's side panel layout): an invented plugin's
+  // Feedback in the template menu and Make notes; pinned, its document's tab beside a pinned
+  // `plugin:people` tab drawn by that plugin's code; the document's link opens View.
+  {
+    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'light', width: 1440, height: 900, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK]; s.settings.meetings.summaryTabs = [FEEDBACK.id, 'plugin:people']; } });
+    const sent = (op, test) => page.waitForFunction(([o, t]) => window.__bridgeCalls.some(([x, d]) => x === o && new Function('d', `return (${t})(d)`)(d)), [op, test]);
+    await check('meetings-view plugin templates: the template menu and Make notes offer Feedback From People templates and send its full id', async () => {
+      await select(page, settled, 'mtg-sprint', { showNone: true });
+      const chip = '[data-menu="tpl-wait-mtg-sprint"]';
+      await page.click(`${chip} > summary`);
+      const labels = await page.locator(`${chip} .ws-menu-label`).evaluateAll(els => els.map(el => el.textContent));
+      assert(labels.at(-1) === 'From plugins', labels.join('|'));
+      const item = `${chip} [data-action="meeting-template"][data-template="${FEEDBACK.id}"]`;
+      assert((await page.locator(item).textContent()).includes("From People templates"), "it names its plugin");
+      await page.click(item);
+      await sent('meeting_set', `d => d.meetingId === 'mtg-sprint' && d.template === ${JSON.stringify(FEEDBACK.id)}`);
+      await select(page, settled, 'mtg-philips');
+      await page.click(`${meetingMenu} > summary`);
+      await page.click(`${meetingMenu} [data-action="meeting-make-notes"]`);
+      const option = `.ws-modal[open] .ws-tpl-option:has(input[value="${FEEDBACK.id}"])`;
+      await page.waitForSelector(option);
+      assert((await page.locator(option).textContent()).includes('From People templates'), 'From <plugin> in Make notes');
+      await page.click(option);
+      await page.click('.ws-modal[open] .ws-modal-footer button[type=submit]');
+      await sent('meeting_notes', `d => d.meetingId === 'mtg-philips' && d.templateId === ${JSON.stringify(FEEDBACK.id)}`);
+      await page.waitForFunction(id => window.__workspace.store.get().snapshot.records.some(r => r.kind === 'meeting' && r.id === 'mtg-philips' && (r.data.docs || []).some(d => d.id === id)), FEEDBACK.id, { timeout: 15000 });
+      await settled(page);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await check('meetings-view plugin templates: a pinned plugin.people.feedback shows its document beside a pinned plugin:people tab drawn by the plugin; its link opens View', async () => {
+      await page.evaluate(() => { window.__minutes = { pluginId: 'people', name: 'People', minutes: ['## Team\nPriya leads the pilot.'], lines: ['Priya leads the pilot.'] }; });
+      await page.evaluate(() => window.__workspace.render());
+      await settled(page);
+      await page.waitForSelector('.ws-mtg-tabs [role="tab"]:has-text("People")');
+      const tabs = await page.locator('.ws-mtg-tabs [role="tab"]').allInnerTexts();
+      assert(tabs[0] === 'Feedback' && tabs[1] === 'People', `pinned first, in order: ${tabs.join('|')}`);
+      await page.click('.ws-mtg-tabs [role="tab"]:has-text("Feedback")');
+      await page.waitForSelector(`.ws-mtg-summary[data-doc="${FEEDBACK.id}"] .ws-md h3:has-text("Summary")`);
+      assert((await page.locator('.ws-mtg-summary .ws-mtg-docfoot').textContent()).startsWith('Plugin template · '), 'its grey line');
+      await noOverflow(page, assert, 'the pinned plugin template');
+      await shot(page, 'meetings-view-plugin-template-pins');
+      await page.click('.ws-mtg-tabs [role="tab"]:has-text("People")');
+      await page.waitForSelector('.ws-mtg-summary .ws-md h3:has-text("Team")');
+      assert(await page.locator('.ws-mtg-summary').innerText().then(t => t.includes('Priya leads the pilot.')), 'the plugin’s own minutes');
+      // Back on Feedback, the meeting's ⋯ links to View.
+      await page.click('.ws-mtg-tabs [role="tab"]:has-text("Feedback")');
+      await page.waitForSelector(`.ws-mtg-summary[data-doc="${FEEDBACK.id}"]`);
+      await page.click(`${meetingMenu} > summary`);
+      const link = `${meetingMenu} [data-action="settings-tab"][data-template="${FEEDBACK.id}"]`;
+      assert((await page.locator(link).textContent()).trim() === 'View the template', await page.locator(link).textContent());
+      await page.click(link);
+      await page.waitForSelector('.ws-ms-reader');
+      assert(await hash(page) === '#/settings/meetings-templates', await hash(page));
+      assert(await page.locator('.ws-settings-header h2').innerText() === 'Feedback', 'View of that template');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
   }
 }

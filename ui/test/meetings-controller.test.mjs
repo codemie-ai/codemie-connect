@@ -7688,3 +7688,14 @@ test('a task quote’s line is new on the draw that shows it alone, and Default 
   d.ctl.ensureSelection();
   assert.equal(d.state.meetings.focusLine, 3);
 });
+
+test('Make notes with a plugin template shows From <plugin> and sends its full id', async () => {
+  const s = snapshot();
+  s.noteTemplates = [...s.noteTemplates, ...JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8')).noteTemplates];
+  const { ctl, calls } = harness({ s });
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const dialog = calls.modals.at(-1);
+  assert.match(dialog.body, /value="plugin\.people\.feedback"[^]*?From People templates/);
+  await dialog.onSubmit(form({ template: 'plugin.people.feedback' }));
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-roadmap', templateId: 'plugin.people.feedback', wishes: '', findTasks: false, remember: false }]);
+});

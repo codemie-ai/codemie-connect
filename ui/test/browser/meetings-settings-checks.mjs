@@ -5,10 +5,16 @@
 // Finder), Note templates (edit Meeting notes and save, Reset with Undo, add a skill, Edit the
 // template from a document), Automatic rules (add, reorder, test a title, delete with Undo),
 // Glossary & tags (typed and parsed without a re-render, then linked files) and Tasks. Both
-// themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen.
+// themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen. Then a plugin's note
+// template (plugin templates spec § 5) in Default and in Compact: From plugins, View, Edit a copy,
+// Make default and Pin, and its text shown only as text.
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const toggleOf = action => `label.ws-switch:has([data-action="${action}"])`;
+/** An invented plugin's note template, as native lists it (contract fixture plugin-templates.json),
+ *  and one whose every text is HTML. */
+export const FEEDBACK = { blurb: 'Feedback for the people in the meeting.', color: '#2297F6', edited: false, extractTasks: true, icon: 'note', id: 'plugin.people.feedback', kind: 'plugin', name: 'Feedback', pluginId: 'people', pluginName: 'People templates', prompt: 'Write feedback for {{me}} from {{transcript}}', sections: ['summary', 'feedback'], skillPath: null };
+export const EVIL = { ...FEEDBACK, id: 'plugin.evil.notes', name: 'Notes <img src=x onerror="window.__xss=1">', blurb: 'Blurb <b>bold</b>', prompt: 'Prompt <script>window.__ran=1</script>', pluginId: 'evil', pluginName: 'Evil <i>plugin</i>' };
 
 export async function meetingSettingsChecks({ open, check, assert, shot, quiet, settled }) {
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
@@ -407,5 +413,75 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       });
       await context.close().catch(() => {});
     }
+  }
+
+  // ---------------------------------------------------------------- note templates from plugins
+  for (const [view, theme, width, height] of [['default', 'dark', 1440, 900], ['compact', 'light', 1000, 760]]) {
+    const tag = `${view}-${theme}-${width}`;
+    const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/meetings-templates', meetings: true, settings: { view }, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK, EVIL]; } });
+    const card = `.ws-ms-tpl-card[data-template="${FEEDBACK.id}"]`;
+    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy, Make default and Pin`, async () => {
+      await page.waitForSelector(card);
+      const groups = await page.locator('.ws-ms-group-title').evaluateAll(els => els.map(h => h.firstChild.textContent));
+      assert(groups.at(-1) === 'From plugins', groups.join());
+      assert(await page.locator(`${card}:has-text("From People templates")`).count() === 1, 'the card names its plugin');
+      // ⋯: View, Edit a copy, Make default, Pin; no Edit, Reset or Delete.
+      await page.click(`${card} .ws-menu > summary`);
+      const items = await page.locator(`${card} .ws-menu-item`).evaluateAll(els => els.map(b => b.dataset.action));
+      assert(items.join() === 'meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default,meetings-settings-pin', items.join());
+      await page.keyboard.press('Escape');
+      // View from the card's button: read-only, the way back in the header, focus on Edit a copy.
+      await page.click(`${card} .ws-ms-tpl-open`);
+      await page.waitForSelector('.ws-ms-reader');
+      assert(await page.locator('.ws-settings-header h2').innerText() === 'Feedback', 'the header names it');
+      assert(await page.locator('.ws-settings-panels input, .ws-settings-panels textarea, .ws-settings-panels select, [data-action="meetings-settings-tpl-save"]').count() === 0, 'no field and no Save');
+      const read = await page.locator('.ws-ms-reader').innerText();
+      for (const text of ['Feedback for the people in the meeting.', 'From People templates', 'Write feedback for {{me}} from {{transcript}}', 'Summary', 'Finds tasks', 'Plugin template', 'Edit a copy']) assert(read.includes(text), `View shows ${text}`);
+      await page.waitForFunction(() => document.activeElement?.dataset.action === 'meetings-settings-tpl-dup');
+      await noOverflow(page, 'View');
+      await shot(page, `${tag}-settings-meetings-plugin-view`);
+      await page.click('[data-action="meetings-settings-tpl-view-close"]');
+      await page.waitForSelector(card);
+      await page.waitForFunction(id => document.activeElement?.matches(`.ws-ms-tpl-open[data-id="${id}"]`), FEEDBACK.id);
+      // Edit a copy from View: one custom template_save, the copy open in the editor, nothing else written.
+      const before = { save: (await calls(page, 'template_save')).length, settings: (await calls(page, 'settings_update')).length };
+      await page.click(`${card} .ws-ms-tpl-open`);
+      await page.click('.ws-ms-reader [data-action="meetings-settings-tpl-dup"]');
+      await page.waitForSelector('.ws-ms-editor:not(.ws-ms-reader) [data-ms-input="tpl-name"]');
+      assert(await page.$eval('[data-ms-input="tpl-name"]', el => el.value) === 'Feedback (copy)', 'the copy is open');
+      const saves = (await calls(page, 'template_save')).slice(before.save);
+      assert(saves.length === 1 && saves[0].kind === 'custom' && !('id' in saves[0]) && saves[0].prompt === FEEDBACK.prompt && saves[0].sections.join() === 'summary,feedback' && saves[0].color === FEEDBACK.color && saves[0].icon === 'note' && saves[0].extractTasks === true, JSON.stringify(saves));
+      assert((await calls(page, 'settings_update')).length === before.settings, 'the default and pins are not touched');
+      await page.click('[data-action="meetings-settings-tpl-close"]');
+      await page.waitForSelector(card);
+      assert(await page.locator('.ws-ms-tpl-card:has-text("Feedback (copy)")').count() === 1, 'the copy is one of yours');
+      // Make default and Pin from the ⋯.
+      await settled(page);
+      await page.click(`${card} .ws-menu > summary`);
+      await page.click(`${card} [data-action="meetings-settings-tpl-default"]`);
+      await waitCall(page, 'settings_update', `d => d.meetings?.defaultTemplate === ${JSON.stringify(FEEDBACK.id)}`);
+      await page.waitForSelector(`${card} .ws-badge:has-text("Default")`);
+      await settled(page);
+      await page.click(`${card} .ws-menu > summary`);
+      await page.click(`${card} [data-action="meetings-settings-pin"]`);
+      await waitCall(page, 'settings_update', `d => (d.meetings?.summaryTabs || []).includes(${JSON.stringify(FEEDBACK.id)})`);
+      await page.waitForSelector(`.ws-ms-pins li[data-pin="${FEEDBACK.id}"]:has-text("Feedback")`);
+      await noOverflow(page, 'Note templates with plugin templates');
+      await shot(page, `${tag}-settings-meetings-plugin-templates`);
+    });
+    await check(`${tag}: a plugin template's HTML shows as text on its card and in View`, async () => {
+      const evil = `.ws-ms-tpl-card[data-template="${EVIL.id}"]`;
+      await page.waitForSelector(evil);
+      assert((await page.locator(evil).innerText()).includes('Notes <img src=x onerror="window.__xss=1">'), 'the name as text');
+      await page.click(`${evil} .ws-ms-tpl-open`);
+      await page.waitForSelector('.ws-ms-reader');
+      const read = await page.locator('.ws-ms-reader').innerText();
+      for (const text of ['Blurb <b>bold</b>', 'From Evil <i>plugin</i>', 'Prompt <script>window.__ran=1</script>']) assert(read.includes(text), text);
+      assert(await page.locator('.ws-settings-panels img, .ws-settings-panels script, .ws-settings-panels b, .ws-settings-panels i').count() === 0, 'no element from the template');
+      assert(await page.evaluate(() => window.__xss === undefined && window.__ran === undefined), 'nothing ran');
+      await page.click('[data-action="meetings-settings-tpl-view-close"]');
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
   }
 }

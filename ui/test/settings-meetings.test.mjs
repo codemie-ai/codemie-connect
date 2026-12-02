@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { settingsTabs, settings, settingsTabFor } from '../workspace/view-settings.js';
-import { meetingsSettingsPanel, folderName, folderSamples } from '../workspace/view-settings-meetings.js';
+import { meetingsSettingsPanel, meetingsSettingsHeader, folderName, folderSamples } from '../workspace/view-settings-meetings.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from '../workspace/meetings-settings-controller.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { newMeetingsView } from '../workspace/meetings-model.js';
@@ -799,4 +799,135 @@ test('the Compact-only choices say so: the open-a-meeting card, and Pin and Unpi
   assert.match(menuOf('short-summary'), /data-action="meetings-settings-unpin" data-pin="short-summary">[^]*?<span>Unpin from summary tabs<small class="ws-menu-hint">Used in Compact view\.<\/small><\/span><\/button>/);
   // No other item of the menus, and no item of Pin a summary (inside the card that says it), carries the line.
   assert.equal((html.match(/Used in Compact view\./g) || []).length, 1 + s.noteTemplates.length);
+});
+
+// ---------------------------------------------------------------- note templates from plugins
+
+const PLUGIN_NOTES = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8')).noteTemplates;
+const FEEDBACK = 'plugin.people.feedback';
+const EVIL = '<img src=x onerror=alert(1)>';
+const SKILL = { id: 'skill-standup', name: 'Stand-up skill', kind: 'skill', blurb: '', prompt: '', sections: [], extractTasks: true, color: '#7B3FBF', icon: 'note', skillPath: '/Users/taylor/.claude/skills/standup/SKILL.md', edited: false };
+const evilPlugin = () => ({ ...PLUGIN_NOTES[0], id: 'plugin.evil.notes', name: `Notes ${EVIL}`, blurb: `Blurb ${EVIL}`, prompt: `Prompt ${EVIL}`, pluginId: 'evil', pluginName: `Plugin ${EVIL}` });
+/** The fixture snapshot with a skill and the People templates plugin's Feedback (and `extra`). */
+const withPluginNotes = (extra = []) => {
+  const s = snapshot();
+  s.noteTemplates = [...s.noteTemplates, SKILL, ...structuredClone(PLUGIN_NOTES), ...extra];
+  return s;
+};
+const cardOf = (html, id) => html.match(new RegExp(`<article class="ws-ms-tpl-card"[^>]*data-template="${id.replace(/\./g, '\\.')}"[^]*?</article>`))?.[0] || '';
+const actionsOf = html => [...html.matchAll(/data-action="([^"]+)"/g)].map(m => m[1]);
+
+test('Note templates: "From plugins" comes after Skills and each card names its plugin; without plugin templates there is no such group', () => {
+  const html = meetingsSettingsPanel('meetings-templates', withPluginNotes(), { v: newMeetingsSettingsView(), auth: {}, now: NOW });
+  assert.deepEqual([...html.matchAll(/<h3 class="ws-ms-group-title">([^<]*)<small>(\d+)<\/small>/g)].map(m => [m[1], m[2]]), [['Built-in', '3'], ['Skills', '1'], ['From plugins', '1']]);
+  assert.ok(html.indexOf('>From plugins<') > html.indexOf('>Skills<'));
+  const card = cardOf(html, FEEDBACK);
+  assert.match(card, /<strong>Feedback<\/strong>/);
+  assert.match(card, /From People templates/);
+  const plain = meetingsSettingsPanel('meetings-templates', snapshot(), { v: newMeetingsSettingsView(), auth: {}, now: NOW });
+  assert.doesNotMatch(plain, /From plugins|plugin\.|tpl-view/);
+});
+
+test('a plugin template’s card has View, Edit a copy, Make default and Pin (or Unpin), but no Edit, Reset or Delete', () => {
+  const s = withPluginNotes();
+  const card = cardOf(meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW }), FEEDBACK);
+  const actions = actionsOf(card);
+  for (const a of ['meetings-settings-tpl-view', 'meetings-settings-tpl-dup', 'meetings-settings-tpl-default', 'meetings-settings-pin']) assert.ok(actions.includes(a), a);
+  for (const a of ['meetings-settings-tpl-edit', 'meetings-settings-tpl-reset', 'meetings-settings-tpl-delete']) assert.ok(!actions.includes(a), a);
+  for (const label of ['View', 'Edit a copy', 'Make default', 'Pin as a summary tab']) assert.match(card, new RegExp(`<span>${label}(<small|</span>)`), label);
+  assert.match(card, /<footer>[^]*data-action="meetings-settings-tpl-view"[^>]*data-id="plugin\.people\.feedback"[^>]*><span>View<\/span>/);
+  s.settings.meetings.summaryTabs = [FEEDBACK];
+  assert.match(cardOf(meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW }), FEEDBACK), /data-action="meetings-settings-unpin" data-pin="plugin\.people\.feedback">[^]*?Unpin from summary tabs/);
+});
+
+test('View shows a plugin template read-only, with Edit a copy and the way back; a template that goes away says so', async () => {
+  const { ctl, v, panel, calls, s } = harness({ s: withPluginNotes() });
+  await ctl.handle('meetings-settings-tpl-view', control({ id: FEEDBACK }));
+  assert.equal(v().view, FEEDBACK);
+  assert.equal(v().edit, null);
+  const html = panel();
+  assert.match(html, /<strong>Feedback<\/strong>|<h2[^>]*>Feedback<\/h2>/);
+  assert.match(html, /Feedback for the people in the meeting\./);
+  assert.match(html, /From People templates/);
+  assert.match(html, /Write feedback for \{\{me\}\} from \{\{transcript\}\}/);
+  assert.match(html, /<span>Summary<\/span>[^]*<span>Feedback<\/span>/);
+  assert.match(html, /Finds tasks/);
+  assert.match(html, /data-action="meetings-settings-tpl-dup"[^>]*data-id="plugin\.people\.feedback"[^>]*>[^]*?<span>Edit a copy<\/span>/);
+  assert.doesNotMatch(html, /<input|<textarea|<select|meetings-settings-tpl-save|contenteditable/);
+  const head = meetingsSettingsHeader('meetings-templates', s, v());
+  assert.equal(head.label, 'Feedback');
+  assert.match(head.back, /data-action="meetings-settings-tpl-view-close"[^>]*>[^]*Note templates/);
+  assert.equal(head.actions, '');
+  // Tasks off says so.
+  s.noteTemplates.find(t => t.id === FEEDBACK).extractTasks = false;
+  assert.match(panel(), /Doesn’t find tasks/);
+  // Gone while open (its plugin turned off): the existing message.
+  s.noteTemplates = s.noteTemplates.filter(t => t.id !== FEEDBACK);
+  assert.match(panel(), /This template is no longer there/);
+  // Back: the list, focus on the card's View.
+  await ctl.handle('meetings-settings-tpl-view-close', control());
+  assert.equal(v().view, null);
+  assert.deepEqual(calls.focus.at(-1), ['.ws-ms-tpl-open[data-id="plugin.people.feedback"]', '[data-action="meetings-settings-tpl-new"]']);
+});
+
+test('Edit a copy sends one custom template_save with the plugin template’s text and opens the copy, closing View', async () => {
+  const { ctl, v, calls } = harness({ s: withPluginNotes(), answers: { template_save: { id: 'tpl-copy' } } });
+  await ctl.handle('meetings-settings-tpl-view', control({ id: FEEDBACK }));
+  await ctl.handle('meetings-settings-tpl-dup', control({ id: FEEDBACK }));
+  assert.equal(calls.mutate.length, 1, 'the default, rules and pins are not touched');
+  const [op, sent] = calls.mutate[0];
+  assert.equal(op, 'template_save');
+  assert.equal(sent.kind, 'custom');
+  assert.ok(!('id' in sent));
+  assert.equal(sent.name, 'Feedback (copy)');
+  assert.equal(sent.prompt, 'Write feedback for {{me}} from {{transcript}}');
+  assert.deepEqual(sent.sections, ['summary', 'feedback']);
+  assert.equal(sent.extractTasks, true);
+  assert.equal(sent.color, '#2297F6');
+  assert.equal(sent.icon, 'note');
+  assert.equal(v().edit.id, 'tpl-copy');
+  assert.equal(v().view, null);
+});
+
+test('a link to a plugin template opens View, asks first when another template has unsaved changes, and says when it is gone', async () => {
+  const { ctl, v, calls } = harness({ s: withPluginNotes(), tab: 'general' });
+  await ctl.editTemplate(FEEDBACK);
+  assert.deepEqual(calls.routes.at(-1), ['settings', 'meetings-templates']);
+  assert.equal(v().view, FEEDBACK);
+  assert.equal(v().edit, null);
+  // Note templates opened again: the list.
+  ctl.leaveEditor('meetings-templates');
+  assert.equal(v().view, null);
+  // An editor opened from View closes View.
+  await ctl.editTemplate(FEEDBACK);
+  await ctl.editTemplate('short-summary');
+  assert.equal(v().view, null);
+  assert.equal(v().edit.id, 'short-summary');
+  // With changes: it asks, as today, and nothing changes before the answer.
+  ctl.input({ dataset: { msInput: 'tpl-blurb' }, value: 'Mine' });
+  await ctl.editTemplate(FEEDBACK);
+  const ask = calls.modals.at(-1);
+  assert.match(ask.text, /Your changes to “Short summary” aren’t saved\. Open “Feedback” anyway\?/);
+  assert.equal(v().view, null);
+  assert.equal(v().edit.id, 'short-summary');
+  ask.onConfirm();
+  ask.onClose();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(v().view, FEEDBACK);
+  assert.equal(v().edit, null);
+  // A plugin template that is gone: the existing message.
+  await ctl.editTemplate('plugin.people.gone');
+  assert.equal(calls.toasts.at(-1).message, 'This template is no longer there.');
+  assert.equal(v().view, FEEDBACK);
+});
+
+test('a plugin template’s name, description, plugin and instructions appear as text on its card and in View', async () => {
+  const h = harness({ s: withPluginNotes([evilPlugin()]) });
+  const list = h.panel();
+  await h.ctl.handle('meetings-settings-tpl-view', control({ id: 'plugin.evil.notes' }));
+  const view = h.panel();
+  const head = meetingsSettingsHeader('meetings-templates', h.s, h.v());
+  for (const html of [list, view, head.label === null ? '' : `${head.back}`]) assert.doesNotMatch(html, /<img src=x/);
+  for (const text of ['Notes', 'Blurb', 'From Plugin']) assert.match(cardOf(list, 'plugin.evil.notes'), new RegExp(`${text} &lt;img src=x onerror=alert\\(1\\)&gt;`), text);
+  for (const text of ['Notes', 'Blurb', 'From Plugin', 'Prompt']) assert.match(view, new RegExp(`${text} &lt;img src=x onerror=alert\\(1\\)&gt;`), text);
 });

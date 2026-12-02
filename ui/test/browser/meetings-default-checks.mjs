@@ -5,6 +5,8 @@
 // § 5): the links, opening, a change of view around an unsaved edit, and tasks accepted through
 // the active task provider. Both themes; 1440, 1000 and 1680 px; no horizontal overflow on any
 // screen. It proves the window's side, never native Graph, folders or Claude.
+import { FEEDBACK } from './meetings-settings-checks.mjs';
+
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const row = id => `.ws-mtg-row[data-id="${id}"]`;
@@ -1293,5 +1295,51 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       });
       await context.close().catch(() => {});
     }
+  }
+
+  // Plugin templates spec § 5: an invented plugin's note template in Default's Meetings, in the
+  // template menu and in Make notes; the document made with it says "Plugin template" and its link
+  // opens View.
+  {
+    const { page, context, errors } = await open({ theme: 'light', width: 1440, height: 900, hash: '#/meetings', meetings: true, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK]; } });
+    const sent = (op, test) => page.waitForFunction(([o, t]) => window.__bridgeCalls.some(([x, d]) => x === o && new Function('d', `return (${t})(d)`)(d)), [op, test]);
+    await check('default: a plugin note template in the template menu and Make notes; its document says Plugin template and its link opens View', async () => {
+      // A meeting waiting for Teams: its template menu.
+      await filterSwitch(page, 'meeting-show-none');
+      await select(page, 'mtg-sprint');
+      const chip = '[data-menu="tpl-wait-mtg-sprint"]';
+      await page.click(`${chip} > summary`);
+      const labels = await page.locator(`${chip} .ws-menu-label`).evaluateAll(els => els.map(el => el.textContent));
+      assert(labels.at(-1) === 'From plugins', labels.join('|'));
+      const item = `${chip} [data-action="meeting-template"][data-template="${FEEDBACK.id}"]`;
+      assert((await page.locator(item).textContent()).includes("From People templates"), "it names its plugin");
+      await page.click(item);
+      await sent('meeting_set', `d => d.meetingId === 'mtg-sprint' && d.template === ${JSON.stringify(FEEDBACK.id)}`);
+      await page.waitForSelector(`${chip} > summary:has-text("Feedback")`);
+      // A saved transcript without notes: Make notes with it sends its full id.
+      await select(page, 'mtg-roadmap');
+      const option = `.ws-mtg-make .ws-tpl-option:has(input[value="${FEEDBACK.id}"])`;
+      await page.waitForSelector(option);
+      assert((await page.locator(option).textContent()).includes('From People templates'), 'From <plugin> in Make notes');
+      await page.click(option);
+      await page.click('.ws-mtg-make button[type=submit]');
+      await sent('meeting_notes', `d => d.meetingId === 'mtg-roadmap' && d.templateId === ${JSON.stringify(FEEDBACK.id)}`);
+      const foot = '.ws-mtg-detail[data-panel="notes"] .ws-mtg-docfoot';
+      await page.waitForSelector(`${foot}:has-text("Plugin template")`, { timeout: 15000 });
+      assert(!(await page.locator(foot).innerText()).includes('Built-in template'), 'not a built-in');
+      await settled(page);
+      await shot(page, 'default-meetings-plugin-template-doc');
+      const docMenu = `.ws-mtg-doctools [data-menu="doc-mtg-roadmap-${FEEDBACK.id}-left"]`;
+      await page.click(`${docMenu} > summary`);
+      const link = `${docMenu} [data-action="settings-tab"][data-template="${FEEDBACK.id}"]`;
+      assert((await page.locator(link).textContent()).trim() === 'View the template', await page.locator(link).textContent());
+      await page.click(link);
+      await page.waitForSelector('.ws-ms-reader');
+      assert(await hash(page) === '#/settings/meetings-templates', await hash(page));
+      assert(await page.locator('.ws-settings-header h2').innerText() === 'Feedback', 'View of that template');
+      await noOverflow(page, 'View from a document');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
   }
 }

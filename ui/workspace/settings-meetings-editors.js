@@ -11,6 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName } from './tasks-model.js';
 import { parseGlossary, parseTags, resolveTemplate, ruleText, rulesOf, templatesOf } from './meetings-model.js';
 import { plural, tplColor, tplIcon } from './view-meeting-tabs.js';
+import { fromPlugin } from './plugin-templates-model.js';
 
 /** What a template's sections are called (the prototype's labels). */
 export const SECTION_LABELS = {
@@ -119,12 +120,46 @@ export function latestCard(s, edit, ctx) {
   });
 }
 
+/** Said where the template the editor or View had open has gone; `back` closes that screen. */
+const goneState = back => emptyState({ iconName: 'note', title: 'This template is no longer there', text: 'It was deleted. Your other templates are as they were.', actions: button('Note templates', { action: back, iconName: 'chevron-left' }) });
+
+/** View, the read-only screen of a plugin's note template (plugin templates spec § 5): its name,
+ *  description and plugin, instructions, sections and whether it finds tasks, with Edit a copy.
+ *  No field and no Save: a plugin template is never changed. */
+export function templateReader(s, id) {
+  const t = templateOf(s, id);
+  if (!t) return goneState('meetings-settings-tpl-view-close');
+  const sections = (Array.isArray(t.sections) ? t.sections : []).filter(x => x !== 'frontmatter');
+  const review = (s.settings.meetings || {}).review !== false;
+  const about = subCard({
+    title: 'About', iconName: tplIcon(t),
+    body: `<div class="ws-ms-form-rows">
+      <div class="ws-field"><span class="ws-field-label">Name</span><strong>${e(t.name)}</strong></div>
+      <div class="ws-field"><span class="ws-field-label">What it gives you</span><p>${t.blurb ? e(t.blurb) : '<span class="ws-faint">No description yet.</span>'}</p></div>
+      <div class="ws-field"><span class="ws-field-label">Plugin</span><p class="ws-ms-read-from">${icon('puzzle')}<span>${e(fromPlugin(t))}</span></p></div>
+    </div>`,
+  });
+  const instructions = subCard({
+    title: 'Instructions', iconName: 'note', sub: 'Plugin templates can’t be changed. Edit a copy to make your own.',
+    body: `<pre class="ws-mtg-pre ws-ms-read-prompt">${e(t.prompt || '')}</pre>`,
+  });
+  const contents = subCard({
+    title: 'What the notes contain', iconName: 'list',
+    body: `${sections.length ? `<div class="ws-ms-tpl-sections">${sections.map(x => `<span>${e(SECTION_LABELS[x] || x)}</span>`).join('')}</div>` : '<p class="ws-muted">No sections listed.</p>'}
+      <p class="ws-ms-read-tasks">${icon('tasks')}<span>${t.extractTasks !== false ? `Finds tasks. They go to “${e(columnName(review ? 'review' : 'todo', s.settings))}”.` : 'Doesn’t find tasks.'}</span></p>`,
+  });
+  return `<div class="ws-ms-editor ws-ms-reader" style="--tpl:${tplColor(t)}">
+    <div class="ws-ms-editor-bar"><span class="ws-ms-editor-state" role="status">${icon('puzzle')}Plugin template</span><span class="ws-spacer"></span>${button('Edit a copy', { action: 'meetings-settings-tpl-dup', variant: 'primary', size: 'sm', iconName: 'copy', attrs: { 'data-id': t.id } })}</div>
+    <div class="ws-ms-editor-left">${about}${instructions}${contents}</div>
+  </div>`;
+}
+
 /** The editor of one template: About, Instructions (or the skill it runs), sections and tasks on
  *  the left; the latest notes made with it and Try on a meeting on the right. */
 export function templateEditor(s, v, ctx) {
   const edit = v.edit;
   const t = edit.isNew ? { kind: 'custom' } : templateOf(s, edit.id);
-  if (!t) return emptyState({ iconName: 'note', title: 'This template is no longer there', text: 'It was deleted. Your other templates are as they were.', actions: button('Note templates', { action: 'meetings-settings-tpl-close', iconName: 'chevron-left' }) });
+  if (!t) return goneState('meetings-settings-tpl-close');
   const d = edit.draft;
   const settings = s.settings.meetings || {};
   const skill = t.kind === 'skill';

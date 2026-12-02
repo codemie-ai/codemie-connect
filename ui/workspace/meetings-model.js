@@ -6,6 +6,7 @@
 // answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<pane>`.
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
+import { isPluginTemplate } from './plugin-templates-model.js';
 
 /** What a link can name of a meeting (spec "Deep links and opening"): in Default a section, in
  *  Compact a tab of the side panel (`linkPanel`) or the summary. */
@@ -519,6 +520,18 @@ const RULE_DEFAULTS = { field: 'title', value: '', template: '', autoNotes: fals
 export const RULE_FIELDS = { title: 'title contains', organizer: 'organizer is', org: 'an attendee works at', people: 'number of people is' };
 
 export const templatesOf = s => (Array.isArray(s?.noteTemplates) ? s.noteTemplates : []);
+
+/** What a document says about the template it was made with (plugin templates spec § 5): its
+ *  kind, "Plugin template" for a plugin's (also when the plugin is off or gone, by its full id),
+ *  and never "Built-in template" for a template that is no longer there. */
+export function docTemplateKind(s, id) {
+  const t = templatesOf(s).find(x => x.id === id);
+  if (!t) return isPluginTemplate(id) ? 'Plugin template' : 'Template no longer available';
+  return t.kind === 'plugin' ? 'Plugin template' : t.kind === 'skill' ? 'Skill' : t.kind === 'custom' ? 'Your template' : 'Built-in template';
+}
+
+/** A document's link to its template: a plugin template is only read (its View). */
+export const templateLinkLabel = id => (isPluginTemplate(id) ? 'View the template' : 'Edit the template');
 export const rulesOf = s => (s?.records || []).filter(r => r.kind === 'meeting_rule').map(r => ({ ...RULE_DEFAULTS, ...r.data, id: r.id }));
 
 /** rules.rs `people`: the organizer and everyone invited (not rooms), each once by address (else

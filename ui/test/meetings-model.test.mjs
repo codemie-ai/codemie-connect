@@ -6,7 +6,13 @@ import { readFileSync } from 'node:fs';
 import {
   editDirty, linkPanel, tabPart, meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, hasTranscript, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
+  docTemplateKind, templateLinkLabel, rulesOf, tasksByMeeting,
 } from '../workspace/meetings-model.js';
+import { makeNotesForm, meetingContext, summaryPane, tplChip } from '../workspace/view-meeting-tabs.js';
+import { summaryTabs } from '../workspace/meeting-view-model.js';
+import { meetings } from '../workspace/view-meetings.js';
+import { meetingSections } from '../workspace/view-meeting-sections.js';
+import { newTasksView } from '../workspace/tasks-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
 
@@ -401,4 +407,95 @@ test('editDirty: typed and not saved, a conflict, "Your earlier edit", or text o
     ['an unchanged edit being saved', ed({ sent: '# A' }), false],
     ['no save running any more', ed({ sent: null }), false],
   ]) assert.equal(editDirty(edit), dirty, why);
+});
+
+// ---------------------------------------------------------------- note templates from plugins
+
+const PLUGIN_NOTES = contract('plugin-templates').noteTemplates;
+const EVIL = '<img src=x onerror=alert(1)>';
+const SKILL = { id: 'skill-standup', name: 'Stand-up skill', kind: 'skill', blurb: '', prompt: '', sections: [], extractTasks: true, color: '#7B3FBF', icon: 'note', skillPath: '/s/SKILL.md', edited: false };
+/** The fixture with a skill, the People templates plugin's Feedback and (`evil`) a plugin template
+ *  whose every text is HTML; the Philips sync gets documents made with Feedback, with a plugin
+ *  template that is gone and with a template of the person's that is gone. */
+function pluginSnapshot({ evil = false } = {}) {
+  const s = snapshot();
+  s.noteTemplates = [...s.noteTemplates, SKILL, ...structuredClone(PLUGIN_NOTES),
+    ...(evil ? [{ ...PLUGIN_NOTES[0], id: 'plugin.evil.notes', name: `Notes ${EVIL}`, blurb: `Blurb ${EVIL}`, prompt: `Prompt ${EVIL}`, pluginId: 'evil', pluginName: `Plugin ${EVIL}` }] : [])];
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  const doc = (template, name) => ({ ...data.docs[0], id: template, template, name, file: `notes.${template}.md`, versions: [] });
+  data.docs = [...data.docs, doc('plugin.people.feedback', 'Feedback'), doc('plugin.people.gone', 'Old feedback'), doc('mine-gone', 'My recap')];
+  return s;
+}
+const mcOf = (s, id) => meetingContext({ s, reads: () => ({}), tasksBy: tasksByMeeting(s), rules: rulesOf(s) }, meetingItems(s, NOW).find(x => x.id === id));
+const page = s => ({ s, v: newMeetingsView(), now: NOW, zone: 'UTC' });
+const footOf = html => html.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '';
+/** The document's own ⋯ (Default's Notes), and Compact's meeting ⋯. */
+const docMenuOf = (html, doc) => html.match(new RegExp(`<details class="ws-menu[^"]*" data-menu="doc-mtg-philips-${doc.replace(/\./g, '\\.')}-left"[^]*?</details>`))?.[0] || '';
+const meetingMenuOf = html => html.match(/<details class="ws-menu[^"]*" data-menu="meeting-mtg-philips"[^]*?<\/details>/)?.[0] || '';
+const linkOf = menu => menu.match(/<button [^>]*data-action="settings-tab"[^]*?<\/button>/)?.[0] || '';
+
+test('a document names its template’s kind: Plugin template for a plugin’s (there or not), Template no longer available for another missing one', () => {
+  const s = pluginSnapshot();
+  assert.equal(docTemplateKind(s, 'meeting-notes'), 'Built-in template');
+  assert.equal(docTemplateKind(s, 'skill-standup'), 'Skill');
+  assert.equal(docTemplateKind({ noteTemplates: [{ id: 'x', kind: 'custom' }] }, 'x'), 'Your template');
+  assert.equal(docTemplateKind(s, 'plugin.people.feedback'), 'Plugin template');
+  assert.equal(docTemplateKind(s, 'plugin.people.gone'), 'Plugin template');
+  assert.equal(docTemplateKind(s, 'mine-gone'), 'Template no longer available');
+  assert.equal(docTemplateKind(s, 'plugin:pod'), 'Template no longer available', 'a plugin’s tab is not a template id');
+  // As drawn under each document (Compact's summary; Default's Notes uses the same parts).
+  const mc = mcOf(s, 'mtg-philips');
+  const foot = id => footOf(summaryPane(page(s), mc, summaryTabs(s, mc).tabs.concat(summaryTabs(s, mc).more).find(t => t.doc?.id === id)));
+  assert.match(foot('meeting-notes'), /^<p class="ws-mtg-docfoot">Built-in template · /);
+  assert.match(foot('plugin.people.feedback'), /^<p class="ws-mtg-docfoot">Plugin template · /);
+  assert.match(foot('plugin.people.gone'), /^<p class="ws-mtg-docfoot">Plugin template · /);
+  assert.match(foot('mine-gone'), /^<p class="ws-mtg-docfoot">Template no longer available · /);
+  for (const id of ['plugin.people.gone', 'mine-gone']) assert.doesNotMatch(foot(id), /Built-in template/);
+});
+
+test('a document’s link says View the template for a plugin template, and Edit the template otherwise, in both views', () => {
+  assert.equal(templateLinkLabel('plugin.people.feedback'), 'View the template');
+  assert.equal(templateLinkLabel('plugin.people.gone'), 'View the template');
+  assert.equal(templateLinkLabel('meeting-notes'), 'Edit the template');
+  assert.equal(templateLinkLabel('mine-gone'), 'Edit the template');
+  const s = pluginSnapshot();
+  const mc = mcOf(s, 'mtg-philips');
+  const tabOf = id => summaryTabs(s, mc).tabs.concat(summaryTabs(s, mc).more).find(t => t.doc?.id === id);
+  for (const [id, label] of [['plugin.people.feedback', 'View the template'], ['plugin.people.gone', 'View the template'], ['short-summary', 'Edit the template'], ['mine-gone', 'Edit the template']]) {
+    const compact = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', summaryTab: { 'mtg-philips': tabOf(id).key } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
+    assert.match(linkOf(meetingMenuOf(compact)), new RegExp(`data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Compact’s ⋯)`);
+    const def = meetingSections(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', docView: { 'mtg-philips': id } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
+    assert.match(linkOf(docMenuOf(def, id)), new RegExp(`data-tab="meetings-templates" data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Default’s Notes)`);
+  }
+});
+
+test('the template menu lists plugin templates under From plugins, after Skills, each with its plugin', () => {
+  const s = pluginSnapshot();
+  const html = tplChip(page(s), mcOf(s, 'mtg-roadmap'));
+  const labels = [...html.matchAll(/<div class="ws-menu-label">([^<]*)<\/div>/g)].map(m => m[1]);
+  assert.deepEqual(labels.slice(1), ['Skills', 'From plugins']);
+  assert.match(html, /<div class="ws-menu-label">From plugins<\/div><button [^>]*data-action="meeting-template"[^>]*data-template="plugin\.people\.feedback"[^>]*>[^]*?<span>Feedback<small class="ws-menu-hint">From People templates<\/small><\/span>/);
+  const plain = snapshot();
+  assert.doesNotMatch(tplChip(page(plain), mcOf(plain, 'mtg-roadmap')), /From plugins/);
+});
+
+test('Make notes shows From <plugin> on each plugin template and offers its full id', () => {
+  const s = pluginSnapshot();
+  const html = makeNotesForm(page(s), mcOf(s, 'mtg-roadmap'));
+  const option = html.match(/<label class="ws-tpl-option"[^>]*><input type="radio" name="template" value="plugin\.people\.feedback"[^]*?<\/label>/)?.[0] || '';
+  assert.match(option, /From People templates/);
+  assert.doesNotMatch(html.replace(option, ''), /From People templates/);
+});
+
+test('a plugin template’s HTML appears as text in the template menu, Make notes and documents', () => {
+  const s = pluginSnapshot({ evil: true });
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  data.docs.push({ ...data.docs[0], id: 'plugin.evil.notes', template: 'plugin.evil.notes', name: `Notes ${EVIL}`, file: 'notes.evil.md', versions: [] });
+  const mc = mcOf(s, 'mtg-philips');
+  const tab = summaryTabs(s, mc).tabs.concat(summaryTabs(s, mc).more).find(t => t.doc?.id === 'plugin.evil.notes');
+  const all = [tplChip(page(s), mcOf(s, 'mtg-roadmap')), makeNotesForm(page(s), mcOf(s, 'mtg-roadmap')), summaryPane(page(s), mc, tab)];
+  for (const html of all) assert.doesNotMatch(html, /<img src=x/);
+  assert.match(all[0], /Notes &lt;img src=x onerror=alert\(1\)&gt;<small class="ws-menu-hint">From Plugin &lt;img src=x onerror=alert\(1\)&gt;<\/small>/);
+  assert.match(all[1], /Blurb &lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(all[1], /From Plugin &lt;img src=x onerror=alert\(1\)&gt;/);
 });

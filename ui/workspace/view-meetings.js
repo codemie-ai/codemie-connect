@@ -22,7 +22,7 @@ import { taskStatus } from './tasks-model.js';
 import { normalizeDock, paneOf } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, callOfMeeting, failedNotesJob, hasTranscript, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveTemplate, rulesOf, seriesOf, tasksByMeeting, templatesOf, transcriptsAllowed,
+  FILTERS, LEGEND, STATES, callOfMeeting, failedNotesJob, hasTranscript, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveTemplate, rulesOf, seriesOf, tasksByMeeting, templateLinkLabel, templatesOf, transcriptsAllowed,
 } from './meetings-model.js';
 import { PANEL, panelDefaults } from './meeting-panel-model.js';
 import { panelView, shownTab, slotsOf, stripPrimary, summaryTabs } from './meeting-view-model.js';
@@ -377,7 +377,7 @@ function meetingMenu(p, mc, tab, slots = []) {
       again ? [`Make “${tab.label}” again (new version)`, 'meeting-make-tab', { ...id, 'data-template': tab.templateId }, 'refresh'] : null,
       doc ? ['Save a copy (.md)', 'doc-save', ids, 'download'] : null,
       doc && doc.id !== mc.r.main ? ['Make it the main notes', 'doc-main', ids, 'check'] : null,
-      doc ? ['Edit the template', 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'] : null,
+      doc ? [templateLinkLabel(doc.template || doc.id), 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'] : null,
       doc?.versions?.length ? ['Versions…', 'meeting-versions', ids, 'history'] : null,
       doc && mc.docs.length > 1 ? ['Side by side', 'meeting-compare', { ...ids, 'data-v': '1' }, 'board'] : null,
       ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? ['Make notes with…', 'meeting-make-notes', id, 'sparkles'] : null,

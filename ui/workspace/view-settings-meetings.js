@@ -13,15 +13,18 @@ import { viewOf } from './view-mode.js';
 import { pinsOf } from './meeting-view-model.js';
 import { dotsSummary, menu, menuItems, plural, tplColor } from './view-meeting-tabs.js';
 import {
-  SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, tplIcon,
+  SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, templateOf, templateReader, tplIcon,
 } from './settings-meetings-editors.js';
+import { fromPlugin } from './plugin-templates-model.js';
 import { FILE_MANAGER } from './platform.js';
 
-/** The page's view state: the template being edited (`{id, isNew, draft}`), refusals by field,
+/** The page's view state: the template being edited (`{id, isNew, draft}`), the plugin template
+ *  being read (`view`, its id; never open beside an edit), refusals by field,
  *  the glossary and tag texts as read (and typed), Write/Preview, the rule tester, and the
  *  latest document read for the editor. */
 export const newMeetingsSettingsView = () => ({
   edit: null,
+  view: null,
   errors: {},
   // Text a refusal kept in its field (by the same key as the refusal).
   drafts: {},
@@ -176,7 +179,7 @@ function transcriptsPanel(s, { v, auth = {}, now }) {
 
 // ---------------------------------------------------------------- note templates
 
-const kindBadge = t => (t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : badge('Built-in', 'neutral'));
+const kindBadge = t => (t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : t.kind === 'plugin' ? badge(fromPlugin(t), 'neutral', 'puzzle') : badge('Built-in', 'neutral'));
 
 /** How a template is used: documents written with it and the rules that pick it. */
 function usage(s, t, rules) {
@@ -192,14 +195,16 @@ const COMPACT_ONLY = 'Used in Compact view.';
 function templateCard(s, t, { def, rules, pins = [] }) {
   const ids = { 'data-id': t.id };
   const pinned = pins.includes(t.id);
+  // A plugin's template is only read: View and Edit a copy, never Edit, Reset or Delete.
+  const plugin = t.kind === 'plugin';
   const items = [
-    ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
-    ['Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
+    plugin ? ['View', 'meetings-settings-tpl-view', ids, 'eye'] : ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
+    [plugin ? 'Edit a copy' : 'Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
     t.id !== def ? ['Make default', 'meetings-settings-tpl-default', ids, 'check'] : null,
     [pinned ? 'Unpin from summary tabs' : 'Pin as a summary tab', pinned ? 'meetings-settings-unpin' : 'meetings-settings-pin', { 'data-pin': t.id }, 'pin', false, COMPACT_ONLY],
     t.kind === 'builtin' && t.edited ? ['Reset to built-in', 'meetings-settings-tpl-reset', ids, 'undo'] : null,
-    t.kind !== 'builtin' ? '-' : null,
-    t.kind !== 'builtin' ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
+    t.kind !== 'builtin' && !plugin ? '-' : null,
+    t.kind !== 'builtin' && !plugin ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
   ];
   const sections = (t.sections || []).filter(x => x !== 'frontmatter');
   const chips = `${sections.slice(0, 6).map(x => `<span>${e(SECTION_LABELS[x] || x)}</span>`).join('')}${sections.length > 6 ? `<span>+${sections.length - 6}</span>` : ''}${t.extractTasks !== false ? `<span class="ws-ms-sec-tasks">${icon('tasks')}tasks</span>` : ''}`;
@@ -210,7 +215,7 @@ function templateCard(s, t, { def, rules, pins = [] }) {
       ${menu(`ms-tpl-${t.id}`, dotsSummary(`More for ${t.name}`, 'ws-btn-sm'), items)}</header>
     <p>${t.blurb ? e(t.blurb) : '<span class="ws-faint">No description yet.</span>'}</p>
     ${chips ? `<div class="ws-ms-tpl-sections">${chips}</div>` : ''}
-    <footer><small class="ws-muted" title="${e(t.kind === 'skill' ? t.skillPath || '' : used)}">${foot}</small>${button(t.kind === 'skill' ? 'Settings' : 'Edit', { action: 'meetings-settings-tpl-edit', size: 'sm', variant: 'ghost', iconRight: 'arrow', className: 'ws-ms-tpl-open', attrs: ids })}</footer>
+    <footer><small class="ws-muted" title="${e(t.kind === 'skill' ? t.skillPath || '' : used)}">${foot}</small>${button(plugin ? 'View' : t.kind === 'skill' ? 'Settings' : 'Edit', { action: plugin ? 'meetings-settings-tpl-view' : 'meetings-settings-tpl-edit', size: 'sm', variant: 'ghost', iconRight: 'arrow', className: 'ws-ms-tpl-open', attrs: ids })}</footer>
   </article>`;
 }
 
@@ -278,12 +283,13 @@ export function meetingViewCard(s, { v, plugins = [] } = {}) {
 function templatesPanel(s, ctx) {
   const { v } = ctx;
   if (v.edit) return templateEditor(s, v, { ...ctx, tryable: tryableMeetings(s, ctx.now).length });
+  if (v.view) return templateReader(s, v.view);
   const all = templatesOf(s);
   const def = (s.settings.meetings || {}).defaultTemplate || 'meeting-notes';
   const rules = sortedRules(s);
   const plugins = ctx.plugins || [];
   const pins = pinsOf(s, plugins);
-  const groups = [['builtin', 'Built-in'], ['custom', 'Yours'], ['skill', 'Skills']].map(([kind, label]) => {
+  const groups = [['builtin', 'Built-in'], ['custom', 'Yours'], ['skill', 'Skills'], ['plugin', 'From plugins']].map(([kind, label]) => {
     const list = all.filter(t => t.kind === kind);
     if (!list.length) return '';
     return `<h3 class="ws-ms-group-title">${e(label)}<small>${list.length}</small></h3><div class="ws-ms-tpl-grid">${list.map(t => templateCard(s, t, { def, rules, pins })).join('')}</div>`;
@@ -423,13 +429,21 @@ export function meetingsSettingsPanel(tab, s, ctx = {}) {
   return panel(s, { v: ctx.v || newMeetingsSettingsView(), auth: ctx.auth || {}, now: ctx.now ?? Date.now(), plugins: ctx.plugins || [] });
 }
 
-/** The header of a Meetings tab: its actions, or, in the template editor, the way back and the
- *  template's name. */
+/** The header of a Meetings tab: its actions, or, in the template editor or View, the way back
+ *  and the template's name. */
 export function meetingsSettingsHeader(tab, s, v) {
   if (tab === 'meetings-templates' && v?.edit) {
     return {
       label: v.edit.draft.name || 'New template',
       back: `<button type="button" class="ws-link ws-mtg-linkbtn ws-ms-back" data-action="meetings-settings-tpl-close">${icon('chevron-left')}Note templates</button>`,
+      description: '',
+      actions: '',
+    };
+  }
+  if (tab === 'meetings-templates' && v?.view) {
+    return {
+      label: templateOf(s, v.view)?.name || 'Note templates',
+      back: `<button type="button" class="ws-link ws-mtg-linkbtn ws-ms-back" data-action="meetings-settings-tpl-view-close">${icon('chevron-left')}Note templates</button>`,
       description: '',
       actions: '',
     };

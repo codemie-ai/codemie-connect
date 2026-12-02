@@ -1063,6 +1063,8 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       calls.push(['template_save', clone(d)]);
       const has = k => Object.prototype.hasOwnProperty.call(d, k);
       if (has('id') && d.id !== null && !/^[A-Za-z0-9._:-]{1,100}$/.test(String(d.id))) refuse('id', 'Choose a template.');
+      // library_ops.rs: a plugin's template is never rewritten.
+      if (String(d.id || '').startsWith('plugin.')) refuse('id', 'Plugin templates can\'t be changed. Edit a copy instead.');
       const id = d.id || crypto.randomUUID();
       const stored = s.noteTemplates.find(t => t.id === id);
       const kind = stored?.kind || d.kind || 'custom';
@@ -1105,6 +1107,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     },
     template_delete: d => {
       calls.push(['template_delete', clone(d)]);
+      if (String(d.id || '').startsWith('plugin.')) refuse('id', 'Plugin templates can\'t be changed. Edit a copy instead.');
       const original = BUILT_INS.find(t => t.id === d.id);
       if (original) { s.noteTemplates = s.noteTemplates.map(t => (t.id === d.id ? clone(original) : t)); return { reset: true, id: d.id }; }
       if (!s.noteTemplates.some(t => t.id === d.id)) fail('not_found', 'This template is no longer there.');
