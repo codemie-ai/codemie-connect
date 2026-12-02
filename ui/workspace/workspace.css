@@ -1659,6 +1659,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 /* A card has room for the whole trigger (a mail trigger names its keywords): it wraps, never past the card. */
 .ws-auto-template-head>div{min-width:0}
 .ws-auto-template-head .ws-auto-trigger span{white-space:normal;overflow-wrap:anywhere}
+.ws-auto-template-from{overflow-wrap:anywhere}
 .ws-auto-template-text{flex:1;font-size:var(--ws-fs-body-sm);line-height:20px;color:var(--ws-text-2)}
 .ws-auto-template .ws-actions{margin-top:4px}
 

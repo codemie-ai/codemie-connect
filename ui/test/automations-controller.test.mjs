@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE } from '../workspace/automations-controller.js';
-import { newAutomationDraft, draftFromAutomation, TEMPLATES } from '../workspace/view-automations.js';
+import { newAutomationDraft, draftFromAutomation, toAutomation, automationEditor, TEMPLATES } from '../workspace/view-automations.js';
+import { readFileSync } from 'node:fs';
 import { buildSnapshot, aiStatus, withAutomations, automationContract, chooseAll } from './fixtures/workspace-fixture.mjs';
 
 const NOW = Date.now();
@@ -239,4 +240,77 @@ test('the editor names the active task provider and lists the note templates', a
   await ctl.handle('automation-new', control());
   assert.match(bodies[2].body, /Tasks in Connect/);
   assert.ok(TEMPLATES.some(t => t.id === 'inbox-triage'));
+});
+
+// ---------------------------------------------------------------- templates from plugins
+
+const PLUGIN_TEMPLATES = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8'));
+const withPluginTemplates = snapshot => Object.assign(snapshot, {
+  automationTemplates: structuredClone(PLUGIN_TEMPLATES.automationTemplates),
+  noteTemplates: [...snapshot.noteTemplates, ...structuredClone(PLUGIN_TEMPLATES.noteTemplates)],
+});
+/** A controller whose dialogs record what they were opened with (the editor's draft rides in its body). */
+function editorHarness(snapshot) {
+  const opened = [];
+  const openModal = options => {
+    opened.push(options);
+    return { classList: { add() {} }, querySelector: () => null };
+  };
+  return { ...harness({ snapshot, openModal }), opened };
+}
+
+test('Use template on a plugin template opens the filled-in editor and saves nothing', async () => {
+  const hr = PLUGIN_TEMPLATES.automationTemplates.find(t => t.id === 'plugin.people.hr-replies');
+  const { ctl, calls, opened, snapshot } = editorHarness(withPluginTemplates(snapshotOf()));
+  await ctl.handle('automation-template', control({ id: hr.id }));
+  assert.equal(calls.mutate.length, 0, 'choosing a template writes nothing');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].title, 'New automation: HR replies');
+  assert.equal(opened[0].submit, 'Create automation');
+  // The editor's draft: the template's automation, its full id, no senders, Claude choice or cap, on.
+  const draft = { ...draftFromAutomation(hr.automation), template: 'plugin.people.hr-replies' };
+  assert.equal(draft.senders, '');
+  assert.equal(draft.profile, '');
+  assert.equal(draft.model, '');
+  assert.equal(draft.cap, '');
+  assert.equal(draft.enabled, true);
+  assert.equal(draft.id, '');
+  const ctx = { zone: snapshot.settings.timeZone, ai: harness().state.ai, error: null, providerName: 'Connect', templates: snapshot.noteTemplates };
+  assert.equal(opened[0].body, `<div class="ws-auto-editor" id="automation-editor">${automationEditor(draft, ctx)}</div>`);
+  assert.match(opened[0].body, /name="auto-template" value="plugin\.people\.hr-replies"/);
+  // Saved as it opens, with a sender added: the full id records where it came from.
+  const saved = harness({ snapshot });
+  await saved.ctl.save({ ...draft, senders: 'example.com' });
+  const [[op, data]] = saved.calls.mutate;
+  assert.equal(op, 'automation_save');
+  assert.equal(data.template, 'plugin.people.hr-replies');
+  assert.deepEqual(data.trigger.senders, ['example.com']);
+  assert.deepEqual(data.ai, { profile: null, model: null });
+  assert.equal(data.capUsd, null);
+  assert.equal(data.enabled, true);
+});
+
+test('a plugin template that is no longer there says so', async () => {
+  const { ctl, calls, opened } = editorHarness(snapshotOf());
+  await assert.rejects(ctl.handle('automation-template', control({ id: 'plugin.people.hr-replies' })), /^Error: This template is no longer there\.$/);
+  assert.equal(opened.length, 0);
+  assert.equal(calls.mutate.length, 0);
+});
+
+test('after its template goes away, a saved automation opens as it was saved', async () => {
+  const hr = PLUGIN_TEMPLATES.automationTemplates.find(t => t.id === 'plugin.people.hr-replies');
+  const draft = { ...draftFromAutomation(hr.automation), template: hr.id, senders: 'example.com' };
+  const saved = toAutomation(draft);
+  // The plugin is gone: no templates from it, and the automation is the person's own.
+  const snapshot = snapshotOf();
+  snapshot.automationTemplates = [];
+  snapshot.records.push({ id: 'auto-hr', kind: 'automation', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r1', updatedAt: 1, data: { ...saved, id: 'auto-hr' } });
+  const { ctl, opened, calls } = editorHarness(snapshot);
+  await ctl.handle('automation-edit', control({ id: 'auto-hr' }));
+  const reopened = draftFromAutomation({ ...saved, id: 'auto-hr' });
+  assert.deepEqual(reopened, { ...draft, id: 'auto-hr' });
+  assert.deepEqual(toAutomation(reopened), { ...saved, id: 'auto-hr' });
+  assert.match(opened[0].body, /name="auto-template" value="plugin\.people\.hr-replies"/);
+  assert.match(opened[0].body, /id="auto-senders"[^>]*value="example\.com"/);
+  assert.equal(calls.mutate.length, 0);
 });

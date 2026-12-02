@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   automations, automationEditor, draftFromAutomation, editorDraft, toAutomation, fieldForError, runLog, outputText,
-  triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK, routeRowOf,
+  triggerSummary, newAutomationDraft, duplicateDraft, nextRunLabel, deliveriesSentence, errorTarget, needsSenders, TEMPLATES, AUTOMATIONS_DOCK, routeRowOf, galleryTemplates,
 } from '../workspace/view-automations.js';
 import { createAutomationsController } from '../workspace/automations-controller.js';
 import { moveTab, normalizeDock, visibleTabs } from '../workspace/dock-model.js';
@@ -13,6 +13,8 @@ import { today, WIDGETS, WIDGET_IDS } from '../workspace/view-today.js';
 import { inbox } from '../workspace/view-inbox.js';
 import { decisions, INLINE_AI_JOBS } from '../workspace/selectors.js';
 import { buildSnapshot, aiStatus, withAutomations, automationContract } from './fixtures/workspace-fixture.mjs';
+import { readFileSync } from 'node:fs';
+import { escapeHtml as e } from '../workspace/store.js';
 
 const NOW = Date.now();
 const nowSec = Math.floor(NOW / 1000);
@@ -282,6 +284,59 @@ test('template_prefills_editor', () => {
   assert.equal(copy.id, '');
   assert.equal(copy.name, 'Copy of Morning brief');
   assert.equal(copy.enabled, false);
+});
+
+// ---------------------------------------------------------------- templates from plugins
+
+const PLUGIN_TEMPLATES = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8'));
+const withPluginTemplates = (s, list = PLUGIN_TEMPLATES.automationTemplates) => ({ ...s, automationTemplates: structuredClone(list), noteTemplates: [...s.noteTemplates, ...structuredClone(PLUGIN_TEMPLATES.noteTemplates)] });
+/** The gallery's cards, in order. */
+const cardsOf = html => html.split('<article class="ws-card ws-auto-template">').slice(1).map(x => `<article class="ws-card ws-auto-template">${x.split('</article>')[0]}</article>`);
+
+test('the gallery shows the 8 built-in cards as before, then each plugin card "From <plugin>"', () => {
+  const plain = snapshot();
+  const before = cardsOf(page(plain, { tab: 'templates' }));
+  assert.equal(before.length, 8);
+  // A snapshot from an older native, without the field: the same 8.
+  const older = snapshot();
+  delete older.automationTemplates;
+  assert.deepEqual(cardsOf(page(older, { tab: 'templates' })), before);
+  assert.deepEqual(galleryTemplates(older), TEMPLATES);
+
+  const s = withPluginTemplates(snapshot());
+  const plugins = PLUGIN_TEMPLATES.automationTemplates;
+  assert.deepEqual(galleryTemplates(s).map(t => t.id), [...TEMPLATES.map(t => t.id), ...plugins.map(t => t.id)]);
+  assert.deepEqual(galleryTemplates(s).slice(0, 8), TEMPLATES);
+  for (const t of galleryTemplates(s).slice(8)) assert.equal(t.iconName, 'puzzle', t.id);
+  const cards = cardsOf(page(s, { tab: 'templates' }));
+  assert.equal(cards.length, 8 + plugins.length);
+  // The built-in cards keep their markup, and none says where it came from.
+  assert.deepEqual(cards.slice(0, 8), before);
+  for (const card of before) assert.doesNotMatch(card, /From /);
+  // The plugin cards follow in the list's order (native sorts them), each with its own details.
+  plugins.forEach((t, i) => {
+    const card = cards[8 + i];
+    assert.ok(tagWith(card, `data-action="automation-template"[^>]*data-id="${t.id}"`), t.id);
+    assert.match(card, /From People templates/, t.id);
+    assert.ok(card.includes(`<h2>${e(t.name)}</h2>`), t.id);
+    assert.ok(card.includes(e(t.description)), t.id);
+    assert.ok(card.includes(e(triggerSummary(t.automation))), `${t.id}: ${triggerSummary(t.automation)}`);
+    assert.ok(card.includes(e(deliveriesSentence(t.automation.deliver, 'Connect', s.noteTemplates))), t.id);
+    assert.match(card, /Use template/);
+  });
+  // A summary template names its plugin's note template by its name.
+  assert.match(cards[8 + plugins.findIndex(t => t.id === 'plugin.people.one-on-one')], /Makes a Feedback for each meeting\./);
+});
+
+test('a plugin template\'s name, description and plugin name show as text', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const [first] = PLUGIN_TEMPLATES.automationTemplates;
+  const s = withPluginTemplates(snapshot(), [{ ...first, name: evil, description: evil, pluginName: evil }]);
+  const html = page(s, { tab: 'templates' });
+  assert.doesNotMatch(html, /<img/);
+  const card = cardsOf(html)[8];
+  assert.equal(count(card, /&lt;img src=x onerror=alert\(1\)&gt;/g), 3);
+  assert.match(card, /From &lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
 // ---------------------------------------------------------------- the Run log

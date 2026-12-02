@@ -9,11 +9,21 @@
 // nothing written or sent by rendering alone. `open({ automations: 'habits' })` (task-6-report.md)
 // adds the Inbox triage and Formal meeting summary automations and their runs; A2, A4, A6, A7 and
 // A8 open with it — the others test the static templates or the editor alone, so it would add
-// nothing.
+// nothing. A10 (docs/superpowers/specs/2026-12-01-plugin-templates-design.md § 5): a plugin's
+// mail template, in both views, asks for a sender on Save and then saves with its full id.
 import { readFileSync } from 'node:fs';
 import { noClip, FIXED_NOW } from './compact-checks.mjs';
 
 const STATES = JSON.parse(readFileSync(new URL('../fixtures/contract/task-provider-states.json', import.meta.url), 'utf8'));
+const PLUGIN_TEMPLATES = JSON.parse(readFileSync(new URL('../fixtures/contract/plugin-templates.json', import.meta.url), 'utf8'));
+
+/** The invented `people` plugin is on: its templates are in the snapshot, as native reads them
+ *  (plugin-templates.json, taken from a real snapshot). */
+const peoplePlugin = snapshot => {
+  snapshot.automationTemplates = structuredClone(PLUGIN_TEMPLATES.automationTemplates);
+  snapshot.noteTemplates = [...snapshot.noteTemplates, ...structuredClone(PLUGIN_TEMPLATES.noteTemplates)];
+};
+const SENDERS_REFUSAL = 'Add at least one sender or domain for this trigger.';
 
 /** Todoist, ready (task-provider-states.json `STATES.ready`): `providerNameOf` then reads "Todoist". */
 const todoistReady = snapshot => { snapshot.taskProvider = { ...STATES.ready }; };
@@ -252,6 +262,57 @@ export async function automationsChecks({ open, check, assert, shot, settled, ca
       assert(def.html === compact.html, `editor markup differs:\n${def.html}\n${compact.html}`);
     });
     await compact.context.close().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- A10: a plugin's mail template, both views
+
+  for (const view of ['default', 'compact']) {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/automations/templates', settings: view === 'compact' ? { view: 'compact' } : null, patch: peoplePlugin });
+    await check(`automations A10: ${view}: a plugin's mail template asks for a sender, then saves with its full id`, async () => {
+      await page.waitForSelector('.ws-auto-template');
+      await settled(page);
+      // The plugin's cards follow the 8 built-in ones, each "From People templates".
+      const ids = await page.locator('.ws-auto-template [data-action="automation-template"]').evaluateAll(els => els.map(el => el.dataset.id));
+      const expected = PLUGIN_TEMPLATES.automationTemplates.map(t => t.id);
+      assert(ids.length === 8 + expected.length && JSON.stringify(ids.slice(8)) === JSON.stringify(expected), JSON.stringify(ids));
+      const card = page.locator('.ws-auto-template:has([data-id="plugin.people.hr-replies"])');
+      assert(await card.locator('.ws-auto-template-from').innerText() === 'From People templates', await card.innerText());
+      const clipped = await noClip(page);
+      assert(clipped.length === 0, clipped.join(' | '));
+      await card.scrollIntoViewIfNeeded();
+      await shot(page, `automations-plugin-gallery-${view}`);
+
+      // Choosing it opens the filled-in editor and writes nothing.
+      const before = (await calls(page, 'automation_save')).length;
+      await card.locator('[data-action="automation-template"]').click();
+      await editorOpen(page);
+      assert((await calls(page, 'automation_save')).length === before, 'choosing a template saved something');
+      assert(await page.locator('.ws-modal[open] .ws-modal-header h2').innerText() === 'New automation: HR replies', 'editor title');
+      assert(await page.locator('#auto-name').inputValue() === 'HR replies', 'name');
+      assert(await page.locator('#auto-senders').inputValue() === '', 'senders are not empty');
+      assert(await page.locator('#auto-keywords').inputValue() === 'leave, holiday', await page.locator('#auto-keywords').inputValue());
+      assert(await page.locator('[data-deliver="draftReply"]').isChecked(), 'Reply draft is not on');
+
+      // Save: native's rules::validate refuses an empty From, shown at the field.
+      await page.click('.ws-modal[open] button[type=submit]');
+      await page.waitForSelector('#auto-senders[aria-invalid="true"]');
+      assert(await page.locator('#auto-senders-error[role="alert"]').innerText() === SENDERS_REFUSAL, await page.locator('#auto-senders-error').innerText());
+      assert(await page.locator('.ws-modal[open]').count() === 1, 'the editor closed');
+
+      // A sender added, saved: the automation records the template's full id.
+      await page.fill('#auto-senders', 'example.com');
+      await page.click('.ws-modal[open] button[type=submit]');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      const saves = (await calls(page, 'automation_save')).slice(before);
+      assert(saves.length === 2, `two saves, one refused: ${saves.length}`);
+      const saved = saves.at(-1);
+      assert(saved.template === 'plugin.people.hr-replies', JSON.stringify(saved));
+      assert(JSON.stringify(saved.trigger) === JSON.stringify({ kind: 'event', event: 'mail_from', senders: ['example.com'], keywords: ['leave', 'holiday'] }), JSON.stringify(saved.trigger));
+      assert(saved.enabled === true && saved.capUsd === null && saved.ai.profile === null && saved.deliver.draftReply === true, JSON.stringify(saved));
+      await page.waitForSelector('.ws-auto-list :text("HR replies")');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
   }
 
   // ---------------------------------------------------------------- A9: nothing written or sent without a click

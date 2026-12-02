@@ -13,6 +13,7 @@ import { draftError, modelLabel, profileName, providerLabel } from './draft-stat
 import { activateTab, normalizeDock, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { ROW_LABEL } from './settings-ai.js';
+import { automationTemplatesOf, fromPlugin, isPluginTemplate } from './plugin-templates-model.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
 export const AUTOMATION_TABS = [['automations', 'auto-list'], ['runs', 'auto-runs'], ['templates', 'auto-templates']];
@@ -136,6 +137,10 @@ export const TEMPLATES = [
     },
   },
 ];
+
+/** The Templates gallery: the built-in templates, then those of the plugins that are on, in
+ *  native's order, each with the default icon. */
+export const galleryTemplates = s => [...TEMPLATES, ...automationTemplatesOf(s).map(t => ({ ...t, iconName: 'puzzle' }))];
 
 // ---------------------------------------------------------------- words
 
@@ -577,10 +582,11 @@ function runsPanel(s, list, ui, ai) {
 
 function templatesPanel(s) {
   const provider = providerNameOf(s);
-  return `<div class="ws-auto-templates">${TEMPLATES.map(t => {
+  return `<div class="ws-auto-templates">${galleryTemplates(s).map(t => {
     const a = t.automation;
+    const from = isPluginTemplate(t.id) ? `<p class="ws-auto-template-from ws-muted ws-hint">${e(fromPlugin(t))}</p>` : '';
     return `<article class="ws-card ws-auto-template">
-      <div class="ws-auto-template-head"><span class="ws-card-icon">${icon(t.iconName)}</span><div><h2>${e(t.name)}</h2><p class="ws-auto-trigger">${icon(a.trigger.kind === 'event' ? 'bell' : 'clock')}<span>${e(triggerSummary(a))}</span></p></div></div>
+      <div class="ws-auto-template-head"><span class="ws-card-icon">${icon(t.iconName)}</span><div><h2>${e(t.name)}</h2><p class="ws-auto-trigger">${icon(a.trigger.kind === 'event' ? 'bell' : 'clock')}<span>${e(triggerSummary(a))}</span></p>${from}</div></div>
       <p class="ws-auto-template-text">${e(t.description)}</p>
       <p class="ws-muted ws-hint">${e(deliveriesSentence(a.deliver, provider, s?.noteTemplates))}</p>
       <div class="ws-actions">${button('Use template', { action: 'automation-template', variant: 'primary', attrs: { 'data-id': t.id } })}</div>

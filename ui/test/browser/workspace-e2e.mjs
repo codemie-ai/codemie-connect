@@ -370,9 +370,9 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       const jobsAll = removedJobs.length > 0;
       const jobs = jobsAll ? now.snapshot.jobs : (now.snapshot.jobs || []).filter(j => jobsWas.get(j.id) !== JSON.stringify(j));
       // The parts native fills from their own stores come whole too (changes.rs): the task
-      // provider, the menu bar's count, the reply voice and Ask's threads.
-      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates, taskProvider, menuBar, replyVoice, ask } = now.snapshot;
-      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, taskProvider, menuBar, replyVoice, ask, authPending: now.authPending, authError: now.authError };
+      // provider, the menu bar's count, the reply voice, Ask's threads and the plugins' templates.
+      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates, automationTemplates, taskProvider, menuBar, replyVoice, ask } = now.snapshot;
+      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, automationTemplates, taskProvider, menuBar, replyVoice, ask, authPending: now.authPending, authError: now.authError };
     },
     settings_update: d => {
       calls.push(['settings_update', clone(d)]);

@@ -4,7 +4,7 @@
 // route, the dialogs), so node:test drives it without a browser; only the editor's own form is
 // DOM.
 import {
-  automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders, providerNameOf, AUTOMATION_TABS, TEMPLATES, routeRowOf,
+  automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders, providerNameOf, AUTOMATION_TABS, galleryTemplates, routeRowOf,
 } from './view-automations.js';
 import { records } from './selectors.js';
 import { controlSelector, soleMatch } from './ui.js';
@@ -242,11 +242,12 @@ export function createAutomationsController({
       // The section tab of that page tab (`runs` is `auto-runs` …), wherever it sits.
       case 'automations-tab': return route('automations', el.dataset.tab);
       case 'automation-new': return openEditor(newAutomationDraft());
+      // A built-in or plugin template fills a new automation; nothing is saved until Save. A
+      // plugin's lends only its settings: no senders, Claude choice or cap, and it starts on.
       case 'automation-template': {
-        const template = TEMPLATES.find(t => t.id === id);
-        return template
-          ? openEditor({ ...draftFromAutomation(template.automation), template: template.id }, { title: `New automation: ${template.name}` })
-          : undefined;
+        const template = galleryTemplates(snap()).find(t => t.id === id);
+        if (!template) throw new Error('This template is no longer there.');
+        return openEditor({ ...draftFromAutomation(template.automation), template: template.id }, { title: `New automation: ${template.name}` });
       }
       case 'automation-edit': {
         const rec = automation(id);
