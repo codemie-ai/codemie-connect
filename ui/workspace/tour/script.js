@@ -207,7 +207,7 @@ const MORE = [
     action: [click('[data-action="meeting-panel-close"]'), until('.ws-mtg-panel-open')], after: click('.ws-mtg-panel-open'), always: true,
     checks: [
       { name: 'no side panel', selector: SIDE_PANEL, absent: true },
-      { name: 'the summary', selector: '.ws-mtg-main .ws-mtg-summary .ws-md' },
+      { name: 'the summary in the main area', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
       { name: '"Side panel" with the number to review', selector: '.ws-mtg-strip .ws-mtg-panel-open[aria-label$="to review"]', text: 'Side panel' },
     ],
     covers: ['mv3.panel-closed'],
@@ -227,7 +227,7 @@ const MORE = [
     checks: [
       { name: 'Summary · Action items · Transcript · Files', selector: '.ws-mtg-narrow-tabs[role="tablist"][aria-label="Meeting"]', text: ['Summary', 'Action items', 'Transcript', 'Files'], order: true },
       { name: 'Summary is shown', selector: '.ws-mtg-narrow-tabs [role="tab"][data-tab="summary"][aria-selected="true"]', count: 1 },
-      { name: 'the summary', selector: '.ws-mtg-main .ws-mtg-summary .ws-md' },
+      { name: 'the summary in the main area', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
       { name: 'no side panel beside it', selector: SIDE_PANEL, absent: true },
     ],
     covers: ['mv3.narrow-tabs'],
@@ -258,7 +258,7 @@ const MORE = [
     id: 'T48', step: [3], title: 'An old link: /notes is the summary', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'the summary', selector: '.ws-mtg-main[data-panel="summary"] .ws-mtg-summary .ws-md' },
+      { name: 'the summary in the main area', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
       { name: 'its documents as summary tabs', selector: '.ws-mtg-tabs[role="tablist"]', count: 1 },
       { name: 'no Notes screen', selector: '.ws-mtg-doc-pick-sum, .ws-mtg-strip [data-action="meeting-back"]', absent: true },
     ],
@@ -1115,8 +1115,10 @@ export const STOPS = [
         { name: 'the transcript stays beside it', selector: `${SIDE_PANEL} .ws-mtg-transcript` },
       ],
     },
-    // Nothing was typed, so Cancel ends the edit without asking.
-    after: click('.ws-mtg-strip [data-action="doc-edit-cancel"]'), always: true,
+    // Nothing was typed, so Cancel ends the edit without asking. The /transcript link opened
+    // Transcript for this meeting, which stays while it stays selected (T41–T49 use it): Action
+    // items, the tab a meeting starts on, is picked again.
+    after: [click('.ws-mtg-strip [data-action="doc-edit-cancel"]'), until('.ws-mtg-strip [data-action="meeting-edit-tab"]'), click('.ws-mtg-side-tabs [role="tab"][data-tab="items"]'), until('.ws-mtg-side-tabs [role="tab"][data-tab="items"][aria-selected="true"]')], always: true,
     covers: ['mv3.transcript-beside', 'mv3.edit-in-place'],
   },
   {

@@ -26,10 +26,17 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   /** Waits until more than `n` layout saves have been recorded. */
   const savedAfter = (page, n) => page.waitForFunction(n => window.__bridgeCalls.filter(([op]) => op === 'layout_save').length > n, n);
   const itemOf = (save, id) => save.today.items.find(i => i.id === id);
+  /** Where `selector`'s first match is drawn. Today draws its tiles again after a load (new
+   *  elements in the same place), and a match that is replaced while it is measured has no box:
+   *  then it is measured again, for up to 2 s. */
   const box = async (page, selector) => {
-    const b = await page.locator(selector).first().boundingBox();
-    if (!b) throw new Error(`${selector} is not on the page`);
-    return b;
+    const end = Date.now() + 2000;
+    for (;;) {
+      const b = await page.locator(selector).first().boundingBox({ timeout: 2000 }).catch(() => null);
+      if (b) return b;
+      if (Date.now() > end) throw new Error(`${selector} is not on the page`);
+      await page.waitForTimeout(50);
+    }
   };
   /** Where a tile is drawn: its --x --y --w --h. */
   const placeOf = (page, id) => page.evaluate(id => {
