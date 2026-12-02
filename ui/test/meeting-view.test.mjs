@@ -13,7 +13,7 @@ import { callOfMeeting, comparedDocs, meetingItems, newMeetingsView, rulesOf, ta
 import { editorPane, meetingContext, notesTab, summaryPane } from '../workspace/view-meeting-tabs.js';
 import { meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
 import { MEETING_SECTIONS_DOCK, meetingSections } from '../workspace/view-meeting-sections.js';
-import { normalizeDock, setCollapsed } from '../workspace/dock-model.js';
+import { activateTab, normalizeDock, setCollapsed } from '../workspace/dock-model.js';
 import { meOf, newTasksView } from '../workspace/tasks-model.js';
 import {
   defaultTicks, foldsItems, itemsOf, ownerLine, pinsOf, shortName, shownTab, stripPrimary, summaryTabs,
@@ -660,7 +660,7 @@ test('§ 10 the panel’s tabs and the narrow ones: two tablists, one Tab stop e
       assert.ok([one[0], ...tabsIn(tablist(html, 'Summaries'))].every(t => attrOf(t, 'aria-controls') === main));
       assert.deepEqual(panels.map(x => attrOf(x, 'aria-label')), ['Meeting notes', names[tab]]);
       assert.ok(panels.every(x => !x.includes('aria-labelledby')));
-      assert.match(sideOf(html), /^<aside class="ws-mtg-side" aria-label="Side panel">/);
+      assert.match(sideOf(html), /^<aside class="ws-mtg-side" aria-label="Side panel" data-scroll="[^"]+">/);
       assert.equal(attrOf(bodyOf(html), 'data-narrow'), narrow === 'summary' ? 'summary' : 'side');
     }
   }
@@ -857,4 +857,39 @@ test('the page’s Reset is offered when its layout or anything saved of the pan
     assert.equal(offered({}, layout, { panel: { id: 'mtg-philips', tab: 'files', show: true } }), false, 'a tab opened for one meeting isn’t saved');
     for (const saved of [{}, { w: 400 }]) assert.equal(offered(saved, setCollapsed(layout, def, 'mtg-list', true).layout), true);
   }
+});
+
+// ---------------------------------------------------------------- Task 7: what a draw keeps its place and focus by
+
+test('§ 9 the main area and the panel say what their scroll position is kept for: meeting and document, tab and meeting', () => {
+  const at = (view = {}, ctx = {}) => [...withPanel(view, ctx).matchAll(/<(?:div|aside|section) class="([^" ]*)[^>]* data-scroll="([^"]*)"/g)].map(x => [x[1], x[2]]);
+  const main = key => ['ws-mtg-main', `main|mtg-philips|${key}`];
+  const side = tab => ['ws-mtg-side', `${tab}|mtg-philips`];
+  for (const tab of ['items', 'transcript', 'files']) {
+    for (const narrow of [{}, narrowOn(tab)]) assert.deepEqual(at({ ...onPanel(tab), ...narrow }), [main('meeting-notes'), side(tab)], 'narrow and wide share them');
+  }
+  const chosen = { summaryTab: { 'mtg-philips': 'doc:short-summary' } };
+  assert.deepEqual(at(chosen, { panelSaved: { open: false } }), [main('short-summary')]);
+  const s = snapshot();
+  const ed = { editing: { meetingId: 'mtg-philips', docId: 'short-summary', name: 'Short summary', version: 1, rev: 1, draft: 'x', original: 'x', conflict: null, mine: null } };
+  assert.deepEqual(at({ ...chosen, ...ed }), [main('short-summary|edit'), side('items')], 'the editor has its own');
+  assert.deepEqual(at({ compare: true }), [main('compare')], 'and so has Side by side');
+  // A document not made yet, and, without a transcript, the one narrow column too.
+  assert.match(at({ selected: 'mtg-roadmap' }, { s })[0][1], /^main\|mtg-roadmap\|tpl:/);
+  assert.deepEqual(at({ selected: 'mtg-northwind' }).map(x => x[0]), ['ws-mtg-body', 'ws-mtg-main', 'ws-mtg-side']);
+  assert.equal(at({ selected: 'mtg-northwind' })[0][1], at({ selected: 'mtg-northwind' })[1][1]);
+  // An id is a provider's value.
+  for (const x of s.records) if (x.id === 'mtg-philips') x.id = 'a"<b>';
+  const html = withPanel({ selected: 'a"<b>' }, { s });
+  assert.ok(html.includes('data-scroll="main|a&quot;&lt;b&gt;|') && html.includes('data-scroll="items|a&quot;&lt;b&gt;"') && !html.includes('data-scroll="main|a"'));
+});
+
+test('§ 9 the divider and "+ Add"’s button can be told apart, so a draw keeps the focus on them; Default’s button is as it was', () => {
+  const [divider] = withPanel().match(/<div class="ws-mtg-grip"[^>]*>/) || [];
+  assert.match(divider, / data-divider="meeting-panel"/);
+  const submit = html => html.match(/<form class="ws-mtg-add-task"[^]*?<\/form>/)?.[0].match(/<button [^>]*>/)?.[0];
+  assert.match(submit(withPanel({ addOpen: true })), /type="submit"[^>]* data-add="mtg-philips"/);
+  const html = meetingSections(snapshot(), { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', pane: 'tasks' } }, now: NOW, banners: '', dock: { layouts: { meetings: activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-tasks') }, locked: false } });
+  assert.equal(submit(html), '<button type="submit" class="ws-btn ws-btn-secondary">');
+  assert.doesNotMatch(html, /data-scroll=|data-divider=|data-add=/);
 });

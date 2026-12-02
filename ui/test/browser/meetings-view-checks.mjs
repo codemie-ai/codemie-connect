@@ -758,13 +758,26 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     return [k, r && r.width > 0 ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width } : null];
   })));
   const near = (a, b) => Math.abs(a - b) <= 1;
-  /** Tells the controller how wide the section is, as an observer will (Task 7). */
+  /** The window knows how wide the section is. */
   const measured = async page => {
-    await page.evaluate(() => {
-      window.__workspace.meetingsUi.resized(document.querySelector('.ws-mtg-meeting-section').getBoundingClientRect().width);
-      return window.__workspace.render();
-    });
+    const known = await page.waitForFunction(() => window.__workspace.state.meetings.narrow.on === document.querySelector('.ws-mtg-meeting-section').getBoundingClientRect().width < 760, null, { timeout: 2000 }).then(() => true, () => false);
+    assert(known, 'the window knows how wide the section is');
     await settled(page);
+  };
+  /** The window just so wide that the meeting section is `width` px. Its list is hidden first, so
+   *  that each px of the window is one of the section. */
+  const sized = async (page, width) => {
+    if (await page.locator('.ws-mtg-list').isVisible()) {
+      await page.evaluate(() => window.__workspace.meetingsUi.handle('meeting-list-toggle', { dataset: {} }));
+      await page.waitForSelector('.ws-mtg-list', { state: 'hidden' });
+    }
+    const now = () => page.evaluate(() => document.querySelector('.ws-mtg-meeting-section').getBoundingClientRect().width);
+    // Again when the menu's own width changed with the window's.
+    for (let i = 0; i < 4 && await now() !== width; i++) {
+      const { width: window, height } = page.viewportSize();
+      await page.setViewportSize({ width: Math.round(window + width - await now()), height });
+    }
+    assert(await now() === width, `the section is ${await now()} px, not ${width}`);
   };
   /** The visible controls of the meeting section that something cuts off, or that run out of it. */
   const cutOff = page => page.evaluate(() => {
@@ -952,8 +965,8 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
   for (const open of [true, false]) {
     const { page, context, errors } = await panelPage({ width: 1000, saved: { open } });
     await check(`meetings-view side panel b: narrow without a transcript: the explainer and the action items in one column, no tabs (the panel saved ${open ? 'open' : 'closed'})`, async () => {
-      for (const known of [false, true]) {
-        if (known) await measured(page);
+      await measured(page);
+      for (const again of [false, true]) {
         await select(page, settled, 'mtg-northwind');
         await page.waitForSelector('.ws-mtg-main .ws-mtg-explain', { state: 'visible' });
         const p = await parts(page);
@@ -963,7 +976,7 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
         await page.locator(`${SIDE} .ws-mtg-items-foot`).scrollIntoViewIfNeeded();
         assert(await page.locator(`${SIDE} .ws-mtg-items-foot`).isVisible(), 'all of it can be scrolled to');
         await fits(page, 'no transcript');
-        if (!known) await select(page, settled, PHILIPS);
+        if (!again) await select(page, settled, PHILIPS);
       }
       await shot(page, `meetings-panel-narrow-no-transcript-${open ? 'open' : 'closed'}`);
       // It keeps its place in the one column through a redraw.
@@ -1149,8 +1162,6 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await page.waitForSelector(`${SIDE} .ws-mtg-file`);
       await page.click(panelTab('transcript'));
       await page.waitForSelector(`${SIDE} .ws-mtg-line`);
-      // While the line is highlighted, each draw still brings it into view.
-      await page.waitForSelector('.ws-mtg-focus', { state: 'detached' });
       const sideTop = () => page.evaluate(() => document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop);
       await page.evaluate(() => { document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop = 70; });
       const at = await sideTop();
@@ -1695,9 +1706,16 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       for (const when of ['before the answer', 'before its draw']) {
         await answers.hold();
         // A narrow tab that stayed starts the panel on it, and it is still there once wide.
-        if (tab === 'items') await page.evaluate(() => { window.__workspace.meetingsUi.resized(700); window.__workspace.state.meetings.narrow.tab = 'items'; });
+        if (tab === 'items') {
+          await page.setViewportSize({ width: 1000, height: 900 });
+          await measured(page);
+          await page.evaluate(() => { window.__workspace.state.meetings.narrow.tab = 'items'; });
+        }
         await select(page, settled, CRITIQUE);
-        if (tab === 'items') await page.evaluate(() => { window.__workspace.meetingsUi.resized(900); return window.__workspace.render(); });
+        if (tab === 'items') {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await measured(page);
+        }
         await answers.held();
         assert(await tabNow(page) === tab, `${when}: on ${await tabNow(page)}`);
         // The date's row is opened before, as the page would have it: this isn't what is checked.
@@ -1986,7 +2004,7 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await context.close().catch(() => {});
     }
 
-    for (const start of narrow ? [false] : [false, true]) {
+    for (const start of [false, true]) {
       for (const [part, tab] of [['tasks', 'items'], ['transcript', 'transcript'], ['files', 'files']]) {
         const other = tab === 'files' ? 'items' : 'files';
         const { page, context, errors, answers } = await minutesPage({ ...at, saved: { tab: other }, ...(start ? { hash: `#/meetings/${CRITIQUE}/${part}` } : {}) });
@@ -2379,14 +2397,6 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     const { page, context, errors } = await panelPage({ saved: { open: false, tab: 'items' }, height: 460 });
     await check('meetings-view side panel v: a task quote whose Meeting section is collapsed shows its line when that opens, but not once the page was left', async () => {
       await page.waitForSelector('.ws-mtg-summary article');
-      await page.evaluate(() => {
-        window.__scrolled = [];
-        const scroll = Element.prototype.scrollIntoView;
-        Element.prototype.scrollIntoView = function into(...args) {
-          if (this.id.startsWith('meeting-line-')) window.__scrolled.push(this.id);
-          return scroll.apply(this, args);
-        };
-      });
       const MEETING = '.ws-dock[data-page="meetings"] > .ws-pane:last-child';
       for (const left of [false, true]) {
         const what = left ? 'left and back' : 'not left';
@@ -2403,7 +2413,7 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
         await page.waitForSelector(`${MEETING}.ws-pane-collapsed`);
         await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
         await settled(page);
-        assert(await page.locator('.ws-mtg-line').count() === 0 && await page.evaluate(() => window.__scrolled.length) === 0, `${what}: the line isn't on the page`);
+        assert(await page.locator('.ws-mtg-line').count() === 0, `${what}: the line isn't on the page`);
         if (left) {
           await page.click('.ws-nav button[data-route=today]');
           await page.waitForFunction(() => location.hash === '#/today');
@@ -2413,15 +2423,15 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
         await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
         await settled(page);
         const now = await page.evaluate(() => [
-          document.querySelectorAll('.ws-mtg-focus').length, window.__scrolled.length > 0,
+          document.querySelectorAll('.ws-mtg-focus').length,
           document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop > 0, document.activeElement?.id === 'meeting-line-3', window.__workspace.state.meetings.focusLine,
         ]);
-        assert(JSON.stringify(now) === JSON.stringify(left ? [0, false, false, false, null] : [1, true, true, false, 3]), `${what}: highlighted, scrolled to, scrolled, focused and the line kept: ${JSON.stringify(now)}`);
+        assert(JSON.stringify(now) === JSON.stringify(left ? [0, false, false, null] : [1, true, false, 3]), `${what}: highlighted, scrolled to, focused and the line kept: ${JSON.stringify(now)}`);
         if (left) continue;
         await page.waitForSelector('.ws-mtg-focus', { state: 'detached' });
-        await page.evaluate(() => { window.__scrolled.length = 0; return window.__workspace.render(); });
-        assert(await page.locator('.ws-mtg-focus').count() === 0 && await page.evaluate(() => window.__scrolled.length) === 0, 'shown once');
-        await page.evaluate(() => { document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop = 0; });
+        // Back at the top, where the second turn begins.
+        await page.evaluate(() => { document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop = 0; return window.__workspace.render(); });
+        assert(await page.locator('.ws-mtg-focus').count() === 0 && await page.evaluate(() => document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop) === 0, 'shown once');
       }
       assert(errors.length === 0, errors.join(' | '));
     });
@@ -2456,5 +2466,1375 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       assert(t.errors.length === 0, t.errors.join(' | '));
     });
     await t.context.close().catch(() => {});
+  }
+
+  // ------------------------------------------------- Task 7: what a draw must not take away
+  /** Whether `fn` (run in the page with `arg`) says so within two seconds. */
+  const within = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 2000 }).then(() => true, () => false);
+  const focusNow = page => page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120));
+  /** Presses the middle of what `sel` finds, and leaves the button down. */
+  const pressOn = async (page, sel) => {
+    const box = await page.locator(sel).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+  };
+  /** Lets the held request go and holds the next `op`. */
+  const letGoThenHold = (page, op) => page.evaluate(x => {
+    const go = window.__release;
+    window.__release = undefined;
+    window.__holdNext = x;
+    go();
+  }, op);
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { tab: 'transcript' } });
+    await check('meetings-view Task 7 a: the transcript search keeps the focus, its text and its cursor, and can be typed in, while a changed meeting’s transcript is read again', async () => {
+      await page.waitForSelector('#meeting-line-3');
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await page.keyboard.type('Mine. ');
+      await hold(page, 'meeting_doc');
+      await page.click('.ws-mtg-strip [data-action="doc-edit-save"]');
+      await holding(page);
+      await page.click('#meeting-transcript-search');
+      await page.keyboard.type('pilt');
+      await page.waitForFunction(() => window.__workspace.state.meetings.tq === 'pilt');
+      await settled(page);
+      await page.keyboard.press('ArrowLeft');
+      // The save ends and the page is drawn; what it reads again then is held.
+      await letGoThenHold(page, 'meeting_read');
+      await page.waitForSelector('.ws-mtg-editing', { state: 'detached' });
+      await holding(page);
+      assert(await page.evaluate(id => window.__workspace.meetingsUi.data(id).transcript === undefined, PHILIPS), 'its transcript is being read again');
+      const search = () => page.evaluate(() => { const x = document.activeElement; return `${x.id}|${x.value}|${x.selectionStart}`; });
+      assert(await search() === 'meeting-transcript-search|pilt|3', `after the save: ${await search()}, focus on ${await focusNow(page)}`);
+      await page.keyboard.type('o');
+      await page.waitForFunction(() => window.__workspace.state.meetings.tq === 'piltot' || window.__workspace.state.meetings.tq === 'pilot');
+      await settled(page);
+      assert(await search() === 'meeting-transcript-search|pilot|4', `typed meanwhile: ${await search()}`);
+      // What the transcript says now shows once it is read, with the search still in use.
+      await page.evaluate(id => window.__meetingChanged(id, (m, f) => { f.segments = [...f.segments, { ...f.segments[0], text: 'A new pilot line.', start: 900, end: 910 }]; }), PHILIPS);
+      await letGo(page);
+      assert(await within(page, () => /A new pilot line\./.test(document.querySelector('.ws-mtg-side').textContent)), 'the new transcript shows');
+      await settled(page);
+      assert(await search() === 'meeting-transcript-search|pilot|4', `once it is read: ${await search()}`);
+      assert(await page.locator(`${SIDE} .ws-mtg-line`).count() < 5 && await page.locator(`${SIDE} .ws-mtg-hit`).count() > 0, 'filtered by the words');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const refused of [false, true]) {
+    for (const over of ['a panel tab', 'the form itself']) {
+      const { page, context, errors } = await panelPage();
+      await check(`meetings-view Task 7 b: a "+ Add" ${refused ? 'refused' : 'saved'} during a press on ${over} loses no click and leaves no locked form`, async () => {
+        await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+        await openAdd(page);
+        await page.fill(FIELD, 'Call Sam');
+        await hold(page, 'task_save');
+        if (refused) await refuse(page, 'task_save');
+        await page.keyboard.press('Enter');
+        await holding(page);
+        await settled(page);
+        const target = over === 'a panel tab' ? panelTab('files') : FIELD;
+        await page.evaluate(sel => { window.__pressed = document.querySelector(sel); window.__clicks = 0; window.__pressed.addEventListener('click', () => { window.__clicks++; }); }, target);
+        await pressOn(page, target);
+        await letGo(page);
+        await page.waitForFunction(id => !window.__workspace.state.meetings.addSent[id]?.saving, PHILIPS);
+        await settled(page);
+        const same = await page.evaluate(sel => document.querySelector(sel) === window.__pressed, target);
+        await page.mouse.up();
+        await settled(page);
+        const clicks = await page.evaluate(() => window.__clicks);
+        assert(same && clicks === 1, `drawn again during the press: ${!same}; clicks: ${clicks}`);
+        if (over === 'a panel tab') {
+          assert(await tabNow(page) === 'files', 'the tab opens');
+          await page.click(panelTab('items'));
+          await page.waitForSelector(FIELD);
+        }
+        const now = JSON.parse(await addNow(page));
+        assert(now[0] === (refused ? 'Call Sam' : '') && now[2] === false && now[4] === false, `the form: ${JSON.stringify(now)}`);
+        await page.click(FIELD);
+        await page.keyboard.press('End');
+        await page.keyboard.type('!');
+        assert(await page.locator(FIELD).inputValue() === (refused ? 'Call Sam!' : '!'), 'it can be typed in');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  for (const refused of [false, true]) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view Task 7 c: a "+ Add" ${refused ? 'refused' : 'saved'} behind a dialog draws nothing under it; Escape closes it, the focus goes back to its opener and the form isn’t locked`, async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await openAdd(page);
+      await page.fill(FIELD, 'Call Sam');
+      await hold(page, 'task_save');
+      if (refused) await refuse(page, 'task_save');
+      await page.keyboard.press('Enter');
+      await holding(page);
+      await settled(page);
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await page.keyboard.type('Mine. ');
+      const opener = '#meeting-doc-editor';
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal[open]');
+      const inside = () => page.evaluate(() => !!document.activeElement.closest('.ws-modal[open]'));
+      assert(await inside(), `focus is in the dialog: ${await focusNow(page)}`);
+      await page.evaluate(sel => { window.__under = document.querySelector(sel); }, '.ws-mtg-side');
+      await letGo(page);
+      await page.waitForFunction(id => !window.__workspace.state.meetings.addSent[id]?.saving, PHILIPS);
+      await settled(page);
+      const same = await page.evaluate(sel => document.querySelector(sel) === window.__under, '.ws-mtg-side');
+      assert(await inside(), 'the focus stays in it');
+      await page.keyboard.press('Escape');
+      assert(await within(page, () => !document.querySelector('.ws-modal[open]')), 'Escape closes it');
+      await settled(page);
+      assert(same && await focusIs(page, opener), `drawn under the dialog: ${!same}; then the focus is on ${await focusNow(page)}`);
+      const now = JSON.parse(await addNow(page));
+      assert(now[0] === (refused ? 'Call Sam' : '') && now[2] === false, `the form: ${JSON.stringify(now)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors, answers } = await minutesPage();
+    await check('meetings-view Task 7 d: a plugin’s answer during a press loses no click, and doesn’t move the panel’s tab', async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-file`);
+      await page.evaluate(sel => { window.__pressed = document.querySelector(sel); }, panelTab('items'));
+      await pressOn(page, panelTab('items'));
+      const was = await page.evaluate(() => window.__answered + window.__tabs.length);
+      await answers.say('Said again');
+      // Longer than a plugin's change waits before it is drawn.
+      await page.waitForTimeout(400);
+      const same = await page.evaluate(sel => document.querySelector(sel) === window.__pressed, panelTab('items'));
+      await page.mouse.up();
+      await settled(page);
+      assert(same && await tabNow(page) === 'items', `drawn during the press: ${!same} (${was}); the tab is ${await tabNow(page)}`);
+      await page.click('.ws-mtg-tabs [data-key="plugin:hello"]');
+      assert(await within(page, () => /Said again/.test(document.querySelector('.ws-mtg-main').textContent)), 'what it said shows once the press has ended');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await check('meetings-view Task 7 d: a press in the panel as a plugin’s minutes come keeps the tab the meeting started on', async () => {
+      await answers.hold();
+      await select(page, settled, CRITIQUE);
+      await answers.held();
+      assert(await tabNow(page) === 'transcript', `it starts on ${await tabNow(page)}`);
+      const answered = await page.evaluate(() => window.__answered);
+      await pressOn(page, panelTab('transcript'));
+      await answers.send();
+      await page.waitForFunction(n => window.__answered > n, answered);
+      await page.waitForTimeout(400);
+      const then = await tabNow(page);
+      await page.mouse.up();
+      await settled(page);
+      await page.evaluate(() => window.__workspace.render());
+      assert(then === 'transcript' && await tabNow(page) === 'transcript', `during the press it is on ${then}, then on ${await tabNow(page)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const to of ['the editor', 'the list search', 'the transcript search', 'a button', 'another meeting and back, then the editor']) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view Task 7 e: a finished "+ Add" leaves the focus in ${to}, with what is typed`, async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await openAdd(page);
+      await page.fill(FIELD, 'Call Sam');
+      await hold(page, 'task_save');
+      await page.keyboard.press('Enter');
+      await holding(page);
+      let field = '#meeting-doc-editor';
+      if (to.startsWith('another meeting')) {
+        await select(page, settled, 'mtg-roadmap');
+        await select(page, settled, PHILIPS);
+        await page.waitForSelector('.ws-mtg-summary article');
+      }
+      if (to.endsWith('the editor')) {
+        await page.click('[data-action="meeting-edit-tab"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+        await page.evaluate(() => document.activeElement.setSelectionRange(0, 0));
+      } else if (to === 'the list search') {
+        field = '#meetings-search';
+        await page.click('[data-action="meeting-search-open"]');
+        await page.waitForFunction(() => document.activeElement?.id === 'meetings-search');
+      } else if (to === 'the transcript search') {
+        field = '#meeting-transcript-search';
+        await page.click(panelTab('transcript'));
+        await page.click(field);
+      } else {
+        field = '[data-action="meeting-copy-tab"]';
+        await page.focus(field);
+      }
+      await letGo(page);
+      await page.waitForFunction(id => !window.__workspace.state.meetings.addSent[id], PHILIPS);
+      await settled(page);
+      assert(await focusIs(page, field), `the focus is on ${await focusNow(page)}`);
+      if (to !== 'a button') {
+        await page.keyboard.type('M');
+        assert(/^M/.test(await page.locator(field).inputValue()), 'typed where they were');
+      }
+      if (!to.startsWith('the transcript')) assert(await page.locator(FIELD).count() === 0 || await page.locator(FIELD).inputValue() === '', 'nothing is typed in "+ Add"');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const refused of [false, true]) {
+    const { page, context, errors } = await panelPage();
+    await check(`meetings-view Task 7 f: the Add button keeps the focus while its task is saved, and ${refused ? 'when it is refused' : '"+ Add" takes it once it is added'}`, async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      await openAdd(page);
+      await page.fill(FIELD, 'Call Sam');
+      await hold(page, 'task_save');
+      if (refused) await refuse(page, 'task_save');
+      await page.click(`${ADD} [type=submit]`);
+      await holding(page);
+      await settled(page);
+      assert(await focusIs(page, `${ADD} [type=submit]`), `while it is saved the focus is on ${await focusNow(page)}`);
+      await letGo(page);
+      await page.waitForFunction(id => !window.__workspace.state.meetings.addSent[id]?.saving, PHILIPS);
+      await settled(page);
+      assert(await focusIs(page, refused ? `${ADD} [type=submit]` : FIELD), `then it is on ${await focusNow(page)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const size of ['wide', 'narrow']) {
+    for (const then of ['another panel tab and back', 'another meeting and back', 'nothing']) {
+      const { page, context, errors } = await panelPage({ width: size === 'narrow' ? 1000 : 1440, height: 460 });
+      await check(`meetings-view Task 7 g: ${size}, a numbered quote clicked while its transcript loads: ${then === 'nothing' ? 'its line shows with the focus' : `${then} drops it`}`, async () => {
+        await measured(page);
+        const tab = name => (size === 'narrow' ? narrowTab(name) : panelTab(name));
+        if (size === 'narrow') await page.click(narrowTab('items'));
+        await page.click(`${SIDE} .ws-mtg-item:first-child .ws-mtg-item-open`);
+        await page.waitForSelector(`${SIDE} .ws-mtg-quote`);
+        await settled(page);
+        await hold(page, 'meeting_read');
+        await page.evaluate(id => window.__meetingChanged(id, m => { m.data.marker = 'again'; }), PHILIPS);
+        await holding(page);
+        await page.click(`${SIDE} .ws-mtg-quote`);
+        await page.waitForSelector(`${tab('transcript')}[aria-selected="true"]`);
+        assert(await page.locator('#meeting-line-3').count() === 0, 'not read yet');
+        let dropped = true;
+        if (then === 'another panel tab and back') {
+          await page.click(tab('files'));
+          await page.waitForSelector(`${tab('files')}[aria-selected="true"]`);
+          dropped = await page.evaluate(() => window.__workspace.state.meetings.focusLine) === null;
+        } else if (then === 'another meeting and back') {
+          await select(page, settled, 'mtg-critique');
+          await select(page, settled, PHILIPS);
+        }
+        await letGo(page);
+        await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+        await settled(page);
+        if (then !== 'nothing') await page.click(tab('transcript'));
+        await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+        await settled(page);
+        const now = await page.evaluate(() => [document.querySelectorAll('.ws-mtg-focus').length, document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop > 0, document.activeElement?.id === 'meeting-line-3', window.__workspace.state.meetings.focusLine]);
+        assert(JSON.stringify(now) === JSON.stringify(then === 'nothing' ? [1, true, true, 3] : [0, false, false, null]) && dropped, `highlighted, scrolled, focused and the line kept: ${JSON.stringify(now)}; dropped by the next draw: ${dropped}`);
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ height: 460 });
+    await check('meetings-view Task 7 h: a time’s line is highlighted, focused and scrolled to once; after the person scrolls away no draw goes back to it, until it is clicked again', async () => {
+      await page.waitForSelector('.ws-mtg-summary [data-action="meeting-goto-line"]');
+      const time = page.locator('.ws-mtg-summary [data-action="meeting-goto-line"]:visible').last();
+      const side = () => page.evaluate(() => document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop);
+      for (const turn of ['first', 'again']) {
+        await time.click();
+        await page.waitForSelector(`${SIDE} .ws-mtg-focus`);
+        assert(await focusIs(page, '.ws-mtg-focus') && await side() > 0, `${turn}: focused and scrolled to: ${await focusNow(page)}, ${await side()}`);
+        await page.evaluate(() => { document.querySelector('.ws-mtg-side [role=tabpanel]').scrollTop = 5; });
+        await page.evaluate(() => window.__workspace.render());
+        assert(await page.locator('.ws-mtg-focus').count() === 1, `${turn}: still highlighted, as just opened`);
+        assert(await side() === 5, `${turn}: a draw while it is highlighted scrolls to ${await side()}`);
+        await page.click(panelTab('files'));
+        await page.click(panelTab('transcript'));
+        await page.waitForSelector(`${SIDE} .ws-mtg-line`);
+        assert(await side() === 5, `${turn}: after another tab it is at ${await side()}`);
+      }
+      await page.waitForSelector('.ws-mtg-focus', { state: 'detached' });
+      await page.evaluate(() => window.__workspace.render());
+      assert(await side() === 5 && await page.locator('.ws-mtg-focus').count() === 0, 'and nothing goes back to it');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const view of ['compact', 'default']) {
+    for (const then of ['nothing', 'another choice']) {
+      const { page, context, errors } = await open({ meetings: true, hash: '#/settings/meetings-templates', theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, settings: { view } });
+      await check(`meetings-view Task 7 i: ${view}, Settings’ time opens its line, with nothing a person can do before it runs; ${then === 'nothing' ? 'it shows' : 'another choice while it loads keeps them there'}`, async () => {
+        await page.click('[data-action="meetings-settings-tpl-edit"][data-id="meeting-notes"]:visible');
+        const time = page.locator('[data-action="meetings-settings-open-line"]').last();
+        await time.waitFor();
+        await settled(page);
+        await page.evaluate(() => {
+          // A task run between the click and the line's own start is when a person could do something.
+          const { meetingsUi } = window.__workspace;
+          const run = meetingsUi.handle;
+          window.__between = null;
+          let tasks = 0;
+          document.addEventListener('click', ev => {
+            if (!ev.target.closest('[data-action="meetings-settings-open-line"]')) return;
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => { tasks++; port2.postMessage(0); };
+            port2.postMessage(0);
+            setTimeout(() => port1.close(), 1000);
+          }, true);
+          meetingsUi.handle = (action, ...rest) => {
+            if (action === 'meeting-goto-line' && window.__between === null) window.__between = tasks;
+            return run(action, ...rest);
+          };
+        });
+        await hold(page, 'meeting_read');
+        await time.click();
+        await holding(page);
+        await worked(page);
+        const between = await page.evaluate(() => window.__between);
+        assert(between === 0, `tasks run between the click and its line: ${between}`);
+        if (then !== 'nothing') {
+          await page.click(view === 'compact' ? panelTab('files') : '[data-action="dock-tab"][data-tab="mtg-notes"]');
+          await worked(page);
+        }
+        await letGo(page);
+        await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+        await settled(page);
+        const now = await page.evaluate(sel => [document.querySelectorAll('.ws-mtg-focus').length, document.querySelector(sel)?.dataset.tab], view === 'compact' ? '.ws-mtg-side-tabs [aria-selected="true"]' : '.ws-dock-tab[aria-selected="true"]:not([data-tab="mtg-list"])');
+        const want = { compact: { nothing: [1, 'transcript'], 'another choice': [0, 'files'] }, default: { nothing: [1, 'mtg-transcript'], 'another choice': [0, 'mtg-notes'] } }[view][then];
+        assert(JSON.stringify(now) === JSON.stringify(want), `highlighted, and what shows: ${JSON.stringify(now)}`);
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  // ------------------------------------------------- Task 7: the divider
+  const GRIP = '.ws-mtg-grip';
+  /** The divider as it says it is and as it is drawn, and what is saved of its width. */
+  const gripNow = page => page.evaluate(key => {
+    const grip = document.querySelector('.ws-mtg-grip');
+    const width = sel => Math.round(document.querySelector(sel).getBoundingClientRect().width * 10) / 10;
+    return {
+      now: Number(grip.getAttribute('aria-valuenow')), min: Number(grip.getAttribute('aria-valuemin')), max: Number(grip.getAttribute('aria-valuemax')),
+      side: width('.ws-mtg-side'), main: width('.ws-mtg-main'), section: width('.ws-mtg-meeting-section'),
+      saved: JSON.parse(localStorage.getItem(key) || '{}').w ?? null,
+    };
+  }, KEY);
+  /** The panel is drawn `side` wide and the divider says so, `saved` is saved, and the main area has its 420 px. */
+  const gripIs = async (page, side, saved, what) => {
+    const is = await gripNow(page);
+    const max = Math.min(600, Math.floor(is.section - 427));
+    assert(near(is.side, side) && near(is.now, is.side) && is.saved === saved, `${what}: ${JSON.stringify(is)}, not ${side} with ${saved} saved`);
+    assert(is.main >= 419.9 && is.min === 300 && is.max === max, `${what}: ${JSON.stringify(is)}, and ${max} fits`);
+  };
+  /** Presses the divider and moves it `dx` px; the button stays down. */
+  const pull = async (page, dx) => {
+    await pressOn(page, GRIP);
+    const box = await page.locator(GRIP).boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x + dx / 2, y, { steps: 3 });
+    await page.mouse.move(x + dx, y, { steps: 3 });
+  };
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1680 });
+    await check('meetings-view Task 7 j: dragging the divider, its keys and a double-click change the panel’s width, within its limits; it is back after a reload', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await page.evaluate(() => { document.querySelector('.ws-mtg-grip').__mine = true; });
+      await gripIs(page, 360, null, 'at first');
+      const reset = () => page.locator('.ws-dock[data-page="meetings"] [data-action="dock-reset"]').last().isDisabled().then(x => !x);
+      assert(!await reset(), 'Reset isn’t offered yet');
+      await pull(page, -100);
+      assert(await page.evaluate(() => document.body.classList.contains('ws-drag-ew')), 'the resize cursor shows');
+      await gripIs(page, 460, null, 'while it is dragged');
+      assert(await page.evaluate(() => document.querySelector('.ws-mtg-grip').__mine), 'nothing is drawn again');
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 460, 460, 'dropped');
+      assert(await reset(), 'Reset is offered once the width is saved');
+      // Escape goes back; so does dropping it where it began.
+      await pull(page, 120);
+      await gripIs(page, 340, 460, 'dragged again');
+      await page.keyboard.press('Escape');
+      await gripIs(page, 460, 460, 'Escape');
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 460, 460, 'and let go');
+      // The limits.
+      await pull(page, 400);
+      await gripIs(page, 300, 460, 'the narrowest');
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 300, 300, 'the narrowest, dropped');
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowRight');
+      await gripIs(page, 300, 300, '→ at the narrowest');
+      for (const w of [320, 340]) {
+        await page.keyboard.press('ArrowLeft');
+        await gripIs(page, w, w, '←');
+        assert(await focusIs(page, GRIP), `the divider keeps the focus: ${await focusNow(page)}`);
+      }
+      await page.keyboard.press('ArrowRight');
+      await gripIs(page, 320, 320, '→');
+      for (const key of ['Enter', 'ArrowUp', 'ArrowDown', 'Home', 'Meta+ArrowLeft', 'Alt+ArrowLeft']) await page.keyboard.press(key);
+      await gripIs(page, 320, 320, 'other keys do nothing');
+      await page.evaluate(() => window.__workspace.render());
+      assert(await focusIs(page, GRIP), `a draw keeps the focus on it: ${await focusNow(page)}`);
+      await gripIs(page, 320, 320, 'drawn again');
+      await page.dblclick(GRIP);
+      await settled(page);
+      await gripIs(page, 360, 360, 'a double-click');
+      await pull(page, -1);
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 360, 360, 'a pixel isn’t a drag');
+      await pull(page, -85);
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 445, 445, 'before the reload');
+      await page.reload();
+      await page.waitForSelector(GRIP);
+      await settled(page);
+      await gripIs(page, 445, 445, 'after the reload');
+      assert((await savedPanel(page)).tab === undefined && (await savedPanel(page)).open === undefined, 'only the width is saved');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1680, saved: { w: 600 } });
+    await check('meetings-view Task 7 j: a smaller window draws the panel narrower and the divider says so; the saved width stays, also after keys, a drag and Escape that change nothing', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await gripIs(page, 600, 600, 'a wide window');
+      await sized(page, 1100);
+      await page.evaluate(() => { document.querySelector('.ws-mtg-grip').__mine = true; });
+      await sized(page, 900);
+      assert(await within(page, () => document.querySelector('.ws-mtg-grip').getAttribute('aria-valuemax') === '473'), `its maximum follows the window: ${JSON.stringify(await gripNow(page))}`);
+      await gripIs(page, 473, 600, 'a smaller window');
+      assert(await page.evaluate(() => document.querySelector('.ws-mtg-grip').__mine), 'without a draw');
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowLeft');
+      await gripIs(page, 473, 600, '← at the widest');
+      await pull(page, -60);
+      await gripIs(page, 473, 600, 'pulled past the widest');
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 473, 600, 'and dropped');
+      await pull(page, 100);
+      await gripIs(page, 373, 600, 'pulled');
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await settled(page);
+      await gripIs(page, 473, 600, 'Escape');
+      await sized(page, 1200);
+      await within(page, () => document.querySelector('.ws-mtg-grip').getAttribute('aria-valuemax') === '600');
+      await gripIs(page, 600, 600, 'a wider window again');
+      await sized(page, 900);
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowRight');
+      await gripIs(page, 453, 453, '→ from the width shown');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1680 });
+    await check('meetings-view Task 7 j: an update while the divider is dragged neither ends the drag nor changes its width, and shows after it; Reset is offered then', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      for (const end of ['drop', 'Escape']) {
+        const before = (await gripNow(page)).side;
+        await page.evaluate(() => { document.querySelector('.ws-mtg-grip').__mine = true; });
+        await pull(page, -40);
+        await page.evaluate(([id, x]) => window.__meetingChanged(id, m => { m.data.title = x; window.__marker = x; m.data.marker = x; }), [PHILIPS, end]);
+        await page.waitForFunction(([id, x]) => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === x), [PHILIPS, end]);
+        await page.evaluate(() => window.__workspace.render());
+        await settled(page);
+        assert(await page.evaluate(() => document.querySelector('.ws-mtg-grip').__mine === true), 'nothing is drawn during the drag');
+        await gripIs(page, before + 40, (await gripNow(page)).saved, 'after the update');
+        const box = await page.locator(GRIP).boundingBox();
+        await page.mouse.move(box.x - 30, box.y + 50, { steps: 3 });
+        const at = (await gripNow(page)).side;
+        assert(at > before + 60, `it is still dragged: ${at}`);
+        if (end === 'Escape') await page.keyboard.press('Escape');
+        await page.mouse.up();
+        await settled(page);
+        assert(await page.evaluate(() => document.querySelector('.ws-mtg-grip').__mine === undefined), 'the update is drawn after it');
+        const is = await gripNow(page);
+        assert(near(is.side, end === 'drop' ? at : before) && near(is.now, is.side), `${end}: ${JSON.stringify(is)}`);
+        if (end === 'drop') assert(near(is.saved, at) && !(await page.locator('.ws-dock[data-page="meetings"] [data-action="dock-reset"]').last().isDisabled()), 'Reset is offered');
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1680 });
+    await check('meetings-view Task 7 k: locked layouts: a drag, the keys and a double-click on the divider say so and change nothing; the tabs, × and "Side panel" work', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await page.evaluate(() => { localStorage.setItem('codemie.layout.locked', '1'); return window.__workspace.render(); });
+      const nudge = '.ws-toast:has-text("Layouts are locked") .ws-toast-action:text-is("Unlock")';
+      const said = async what => {
+        assert(await within(page, () => [...document.querySelectorAll('.ws-toast')].some(x => /Layouts are locked/.test(x.textContent))) && await page.locator(nudge).count() === 1, `${what}: says so once: ${await page.locator(nudge).count()}`);
+        await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(x => x.remove()));
+        await gripIs(page, 360, null, what);
+      };
+      await pull(page, -100);
+      await gripIs(page, 360, null, 'pulled');
+      await page.mouse.up();
+      await said('a drag');
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowLeft');
+      await said('←');
+      await page.keyboard.press('ArrowRight');
+      await said('→');
+      await page.keyboard.press('Tab');
+      assert(await page.locator('.ws-toast').count() === 0, 'Tab says nothing');
+      await page.dblclick(GRIP);
+      await said('a double-click');
+      for (const tab of ['transcript', 'files', 'items']) {
+        await page.click(panelTab(tab));
+        await page.waitForSelector(`${panelTab(tab)}[aria-selected="true"]`);
+      }
+      await page.keyboard.press('ArrowRight');
+      await page.waitForSelector(`${panelTab('transcript')}[aria-selected="true"]`);
+      await page.click('[data-action="meeting-panel-close"]');
+      await page.waitForSelector(SIDE, { state: 'detached' });
+      await page.click(OPEN);
+      await page.waitForSelector(SIDE);
+      assert(await page.locator('.ws-toast').count() === 0, 'nothing of that is refused');
+      await page.evaluate(() => { localStorage.setItem('codemie.layout.locked', '0'); return window.__workspace.render(); });
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowLeft');
+      await gripIs(page, 380, 380, 'unlocked');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const use of ['a drag', 'Escape in a drag', '←', '→', 'a double-click', 'locked, a drag']) {
+    const { page, context, errors, answers } = await minutesPage();
+    await check(`meetings-view Task 7 l: ${use} on the divider, before a plugin’s minutes come, ${use.startsWith('locked') ? 'changes nothing' : 'keeps the tab the meeting started on'}`, async () => {
+      if (use.startsWith('locked')) await page.evaluate(() => localStorage.setItem('codemie.layout.locked', '1'));
+      await answers.hold();
+      await select(page, settled, CRITIQUE);
+      await answers.held();
+      assert(await tabNow(page) === 'transcript', 'it starts on Transcript');
+      if (use === '←' || use === '→') {
+        await page.focus(GRIP);
+        await page.keyboard.press(use === '←' ? 'ArrowLeft' : 'ArrowRight');
+      } else if (use === 'a double-click') await page.dblclick(GRIP);
+      else {
+        await pull(page, -30);
+        if (use.startsWith('Escape')) await page.keyboard.press('Escape');
+        await page.mouse.up();
+      }
+      await settled(page);
+      await answers.send();
+      await page.waitForFunction(() => document.querySelector('.ws-mtg-main').textContent.includes('Said by the plugin'));
+      await page.evaluate(() => window.__workspace.render());
+      await settled(page);
+      const want = use.startsWith('locked') ? 'files' : 'transcript';
+      assert(await tabNow(page) === want, `it is on ${await tabNow(page)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1680 });
+    await check('meetings-view Task 7 l: resizing the panel isn’t a move in it: a time still loading lands, with the focus', async () => {
+      await page.waitForSelector('.ws-mtg-summary [data-action="meeting-goto-line"]');
+      await hold(page, 'meeting_read');
+      await page.evaluate(id => window.__meetingChanged(id, m => { m.data.marker = 'again'; }), PHILIPS);
+      await holding(page);
+      await page.waitForFunction(id => Object.values(window.__workspace.meetingsUi.data(id).docs || {}).some(x => x.text), PHILIPS);
+      await page.evaluate(() => window.__workspace.render());
+      await page.locator('.ws-mtg-summary [data-action="meeting-goto-line"]:visible').last().click();
+      await page.focus(GRIP);
+      await page.keyboard.press('ArrowLeft');
+      await pull(page, -30);
+      await page.mouse.up();
+      await page.dblclick(GRIP);
+      await gripIs(page, 360, 360, 'resized meanwhile');
+      await letGo(page);
+      assert(await within(page, () => document.activeElement?.matches('.ws-mtg-line.ws-mtg-focus')), `the focus is on ${await focusNow(page)}`);
+      assert(await tabNow(page) === 'transcript', await tabNow(page));
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ------------------------------------------------- Task 7: narrow and wide
+  /** How the styles lay the section out, what the window takes it for, and what the page says. */
+  const sizes = page => page.evaluate(() => {
+    const seen = sel => !!document.querySelector(sel)?.getClientRects().length;
+    const tabs = [...document.querySelectorAll('.ws-mtg-narrow-tabs [role="tab"]')];
+    const on = tabs.filter(x => x.getAttribute('aria-selected') === 'true').map(x => x.dataset.tab).join();
+    return {
+      styles: seen('.ws-mtg-narrow-tabs') ? 'narrow' : 'wide', window: window.__workspace.state.meetings.narrow.on ? 'narrow' : 'wide',
+      on, stops: tabs.filter(x => x.tabIndex === 0).map(x => x.dataset.tab).join(), body: document.querySelector('.ws-mtg-body').dataset.narrow,
+      main: seen('.ws-mtg-main'), side: seen('.ws-mtg-side'),
+    };
+  });
+  const sizesAre = async (page, want, what) => {
+    const is = JSON.stringify(await sizes(page));
+    assert(is === JSON.stringify(want), `${what}: ${is}`);
+  };
+  const WIDE = { styles: 'wide', window: 'wide', on: 'summary', stops: 'summary', body: 'summary', main: true, side: true };
+  const NARROW = { ...WIDE, styles: 'narrow', window: 'narrow', side: false };
+  const onTab = tab => ({ ...NARROW, on: tab, stops: tab, body: 'side', main: false, side: true });
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { tab: 'files' } });
+    await check('meetings-view Task 7 m: the styles and the window agree on what is narrow, also between 759 and 760 px; going narrow shows Summary, without a draw', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await sized(page, 800);
+      await page.evaluate(() => { document.querySelector('.ws-mtg-body').__mine = true; });
+      for (const width of [760, 759, 760, 759]) {
+        await sized(page, width);
+        await settled(page);
+        await sizesAre(page, width < 760 ? NARROW : WIDE, `${width} px`);
+      }
+      assert(await page.evaluate(() => document.querySelector('.ws-mtg-body').__mine), 'without a draw');
+      // Widths that aren't whole: the section as wide as `--w` says.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addStyleTag({ content: '.ws-mtg-meeting-section{flex:none!important;width:var(--w)!important}' });
+      for (const width of ['760.5px', '759.5px', '760px', '759.98px', '760.02px', '759.02px', '760px']) {
+        await page.evaluate(w => document.documentElement.style.setProperty('--w', w), width);
+        await settled(page);
+        await sizesAre(page, Number.parseFloat(width) < 760 ? NARROW : WIDE, width);
+      }
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ saved: { tab: 'files' } });
+    await check('meetings-view Task 7 m: each time the section goes narrow Summary shows; wide shows the panel as it was; nothing hidden is reached by Tab or is in the accessibility tree', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      const tree = () => page.locator('.ws-mtg-body').ariaSnapshot();
+      const isWide = async tab => {
+        await sized(page, 760);
+        await settled(page);
+        await sizesAre(page, WIDE, 'wide');
+        assert(await tabNow(page) === tab, `the panel is on ${await tabNow(page)}`);
+        const count = await reached(page);
+        assert(count('tabs') === 0 && count('side') > 0 && count('grip') === 1 && count('open') === 0, `wide: Tab reaches ${['tabs', 'main', 'side', 'grip', 'open'].map(k => `${k} ${count(k)}`).join(', ')}`);
+        const t = await tree();
+        assert(!/tablist "Meeting"/.test(t) && /tablist "Side panel"/.test(t) && /separator "Resize the side panel"/.test(t) && (t.match(/- tabpanel/g) || []).length === 2, `wide: ${t}`);
+      };
+      const isNarrow = async () => {
+        await sized(page, 759);
+        await settled(page);
+        await sizesAre(page, NARROW, 'narrow');
+        const count = await reached(page);
+        assert(count('tabs') === 1 && count('side') === 0 && count('grip') === 0 && count('open') === 0, `narrow: Tab reaches ${['tabs', 'main', 'side', 'grip', 'open'].map(k => `${k} ${count(k)}`).join(', ')}`);
+        const t = await tree();
+        assert(/tablist "Meeting"/.test(t) && (t.match(/- tablist/g) || []).length === 1 && !/separator|complementary/.test(t) && (t.match(/- tabpanel/g) || []).length === 1, `narrow: ${t}`);
+      };
+      await isWide('files');
+      await isNarrow();
+      await page.click(narrowTab('transcript'));
+      await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+      await isWide('transcript');
+      await isNarrow();
+      await page.click(narrowTab('items'));
+      // Narrower still: the tab stays.
+      await sized(page, 700);
+      await settled(page);
+      await sizesAre(page, onTab('items'), 'narrower');
+      await isWide('items');
+      assert(JSON.stringify(await savedPanel(page)) === JSON.stringify({ tab: 'items' }), `only the tabs picked are saved: ${JSON.stringify(await savedPanel(page))}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage();
+    await check('meetings-view Task 7 n: the editor keeps its element, text, selection, place and focus as the section crosses 760 px both ways', async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      await sized(page, 760);
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await page.fill('#meeting-doc-editor', Array.from({ length: 160 }, (_, i) => `Line ${i}`).join('\n'));
+      await page.keyboard.type('Typed. ');
+      await page.evaluate(() => {
+        const el = document.getElementById('meeting-doc-editor');
+        el.__mine = true;
+        el.setSelectionRange(700, 712, 'backward');
+        el.scrollTop = 640;
+        window.__left = [];
+        for (const type of ['blur', 'focus', 'focusout']) el.addEventListener(type, () => window.__left.push(type));
+      });
+      const now = () => page.evaluate(() => {
+        const el = document.getElementById('meeting-doc-editor');
+        return JSON.stringify([el.__mine === true, document.activeElement === el, el.selectionStart, el.selectionEnd, el.selectionDirection, el.scrollTop, window.__left, el.value.length, el.value.endsWith('Typed. '), !!el.getClientRects().length]);
+      });
+      const was = await now();
+      assert(was.startsWith('[true,true,700,712,"backward",640,[]') && was.endsWith('true,true]'), was);
+      for (const width of [759, 760, 700, 900, 759, 760]) {
+        await sized(page, width);
+        assert(await within(page, on => window.__workspace.state.meetings.narrow.on === on, width < 760), `${width} px is known`);
+        await settled(page);
+        assert(await now() === was, `${width} px: ${await now()} after ${was}`);
+      }
+      // What is typed next goes where the cursor was.
+      await page.keyboard.type('X');
+      assert(await page.evaluate(() => document.getElementById('meeting-doc-editor').value[700]) === 'X' && await page.evaluate(() => window.__workspace.state.meetings.editing.draft[700]) === 'X', 'typed over the selection');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const open of [true, false]) {
+    const { page, context, errors } = await panelPage({ saved: { open, tab: 'files' } });
+    await check(`meetings-view Task 7 o: as the section crosses 760 px, focus on something now hidden goes to the tab shown, and other focus stays (the panel ${open ? 'open' : 'closed'})`, async () => {
+      await page.waitForSelector('.ws-mtg-summary article');
+      const cross = async (from, sel, to, want, before = null) => {
+        await sized(page, from);
+        assert(await within(page, on => window.__workspace.state.meetings.narrow.on === on, from < 760), `${from} px is known`);
+        await settled(page);
+        if (before) {
+          await page.click(before);
+          await settled(page);
+        }
+        await page.evaluate(x => [...document.querySelectorAll(x)].find(el => el.getClientRects().length).focus(), sel);
+        assert(await focusIs(page, sel), `${sel} has the focus`);
+        await sized(page, to);
+        assert(await within(page, x => document.activeElement?.matches(x) && document.activeElement.getClientRects().length > 0, want), `${sel}, to ${to} px: the focus is on ${await focusNow(page)}, not on ${want}`);
+      };
+      const summary = '.ws-mtg-tabs [aria-selected="true"]';
+      if (open) {
+        for (const sel of [GRIP, panelTab('files'), '[data-action="meeting-panel-close"]', `${SIDE} [data-action="meeting-file-preview"]`]) await cross(760, sel, 759, narrowTab('summary'));
+        await cross(759, narrowTab('transcript'), 760, panelTab('transcript'), narrowTab('transcript'));
+        await cross(759, '#meeting-transcript-search', 760, '#meeting-transcript-search', narrowTab('transcript'));
+        await cross(760, '#meeting-transcript-search', 759, narrowTab('summary'));
+      } else {
+        await cross(760, OPEN, 759, narrowTab('summary'));
+        await cross(759, narrowTab('files'), 760, summary, narrowTab('files'));
+        await cross(759, `${SIDE} [data-action="meeting-file-preview"]`, 760, summary, narrowTab('files'));
+      }
+      await cross(759, narrowTab('summary'), 760, summary);
+      await cross(760, summary, 759, summary);
+      await cross(759, '[data-action="meeting-list-toggle"]', 760, '[data-action="meeting-list-toggle"]');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const [part, tab, focus] of [['transcript', 'transcript'], ['files', 'files'], ['tasks', 'items', `${SIDE} .ws-mtg-item:first-child .ws-mtg-item-open`], ['summary', null]]) {
+    for (const saved of [{ open: false, tab: 'items' }, { open: true, tab: 'files' }]) {
+      const { page, context, errors } = await panelPage({ width: 1000, saved, hash: `#/meetings/${PHILIPS}/${part}` });
+      await check(`meetings-view Task 7 p: started narrow on /${part} with the panel saved ${saved.open ? 'open' : 'closed'}, ${tab || 'Summary'} shows, with the right focus, and stays until it is left; nothing is saved`, async () => {
+        const want = tab ? onTab(tab) : NARROW;
+        await sizesAre(page, want, 'at the start');
+        if (tab) {
+          await page.locator({ items: `${SIDE} .ws-mtg-item`, transcript: '#meeting-line-3', files: `${SIDE} .ws-mtg-file` }[tab]).first().waitFor({ state: 'visible' });
+        } else await page.locator('.ws-mtg-summary article').waitFor({ state: 'visible' });
+        if (focus) assert(await focusIs(page, focus), `the focus is on ${await focusNow(page)}`);
+        else assert(await page.evaluate(() => !document.activeElement?.closest('.ws-mtg-meeting-section')), `nothing there takes the focus: ${await focusNow(page)}`);
+        await page.evaluate(() => window.__workspace.render());
+        await page.setViewportSize({ width: 960, height: 900 });
+        await settled(page);
+        await sizesAre(page, want, 'drawn again, and narrower');
+        assert(JSON.stringify(await savedPanel(page)) === JSON.stringify(saved), JSON.stringify(await savedPanel(page)));
+        // The next meeting shows Summary: the link's tab was for this one.
+        await page.click(row('mtg-critique'));
+        await settled(page);
+        await sizesAre(page, NARROW, 'another meeting');
+        // Links used later, in the section known to be narrow, and after it went narrow elsewhere.
+        for (const elsewhere of [false, true]) {
+          if (elsewhere) {
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await settled(page);
+            await page.evaluate(() => window.__workspace.route('today'));
+            await page.setViewportSize({ width: 1000, height: 900 });
+          }
+          await page.evaluate(([id, x]) => window.__workspace.meetingsUi.open(id, x), [PHILIPS, part]);
+          await settled(page);
+          const now = await sizes(page);
+          assert(JSON.stringify(now) === JSON.stringify(want), `a later link${elsewhere ? ', after the window went narrow on another page' : ''}: ${JSON.stringify(now)}`);
+          if (focus) assert(await focusIs(page, focus), `a later link: the focus is on ${await focusNow(page)}`);
+          await page.evaluate(id => window.__workspace.meetingsUi.open(id), 'mtg-critique');
+          await settled(page);
+        }
+        // Wide again: the panel as it is saved.
+        await page.setViewportSize({ width: 1440, height: 900 });
+        assert(await within(page, () => window.__workspace.state.meetings.narrow.on === false), 'wide');
+        assert(await page.locator(SIDE).isVisible() === saved.open, 'as saved');
+        assert(JSON.stringify(await savedPanel(page)) === JSON.stringify(saved), JSON.stringify(await savedPanel(page)));
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+
+  for (const focused of [false, true]) {
+    const { page, context, errors } = await panelPage({ width: 1000, saved: { tab: 'transcript' } });
+    await check(`meetings-view Task 7 q: a document not read while a narrow section showed a panel tab shows once the section is wide${focused ? ', after the search in use is left' : ''}`, async () => {
+      await measured(page);
+      await page.click(narrowTab('transcript'));
+      await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+      await page.evaluate(id => { window.__bridgeCalls.length = 0; window.__meetingChanged(id, m => { m.data.marker = 'again'; }); }, PHILIPS);
+      await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+      await settled(page);
+      const docs = async () => (await calls(page, 'meeting_read')).filter(x => x.part === 'doc').length;
+      assert(await docs() === 0, 'it isn’t read while it doesn’t show');
+      if (focused) await page.click('#meeting-transcript-search');
+      await page.setViewportSize({ width: 1440, height: 900 });
+      assert(await within(page, id => Object.values(window.__workspace.meetingsUi.data(id).docs || {}).some(x => x.text), PHILIPS), `it is read: ${await docs()}`);
+      await settled(page);
+      if (focused) {
+        assert(await focusIs(page, '#meeting-transcript-search'), `the search keeps the focus: ${await focusNow(page)}`);
+        await page.click('.ws-mtg-head h2');
+      }
+      assert(await within(page, () => !!document.querySelector('.ws-mtg-summary article')), 'it shows');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage({ width: 1000, saved: { open: true, tab: 'items' } });
+    await check('meetings-view Task 7 q: Side by side in a narrow section, which its folded list makes wide, goes back to the narrow tab it began on', async () => {
+      await measured(page);
+      await page.click(narrowTab('files'));
+      await page.locator(`${SIDE} .ws-mtg-file`).first().waitFor({ state: 'visible' });
+      await toCompare(page);
+      assert((await parts(page)).section.width >= 760, 'the section is wide meanwhile');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-mtg-comparing', { state: 'detached' });
+      await settled(page);
+      await sizesAre(page, onTab('files'), 'ended');
+      // The window went wide meanwhile: the panel shows, as saved.
+      await toCompare(page);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await settled(page);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-mtg-comparing', { state: 'detached' });
+      await settled(page);
+      await sizesAre(page, WIDE, 'ended in a wide window');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ------------------------------------------------- Task 7: scrolling
+  /** Two meetings whose documents, transcripts and other tabs are long enough to scroll. */
+  const longPage = async (options = {}) => {
+    const o = await panelPage({ height: 620, ...options });
+    const { page } = o;
+    await page.addStyleTag({ content: '.ws-mtg-side [data-panel="items"]::after,.ws-mtg-side [data-panel="files"]::after{content:"";display:block;height:1500px}' });
+    await page.evaluate(ids => {
+      let notes;
+      for (const id of ids) {
+        window.__meetingChanged(id, (m, f) => {
+          m.data.marker = 'long';
+          notes ??= { docs: m.data.docs, main: m.data.main, state: m.data.state, texts: { ...f.docs } };
+          Object.assign(m.data, { docs: notes.docs.map(d => ({ ...d })), main: notes.main, state: notes.state });
+          Object.assign(f.docs, notes.texts);
+          const n = f.segments.length;
+          f.segments = Array.from({ length: 90 }, (_, i) => ({ ...f.segments[i % n], start: i * 20, end: i * 20 + 15 }));
+          for (const doc of Object.keys(f.docs)) f.docs[doc] += Array.from({ length: 60 }, (_, i) => `\n\nParagraph ${i} of ${doc}, which is long enough to scroll.`).join('');
+        });
+      }
+    }, [PHILIPS, 'mtg-roadmap']);
+    await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments?.length === 90, PHILIPS);
+    await settled(page);
+    return o;
+  };
+  const BOX = { main: '.ws-mtg-main', side: '.ws-mtg-side [role=tabpanel]', editor: '#meeting-doc-editor' };
+  const topOf = (page, box) => page.evaluate(sel => Math.round(document.querySelector(sel).scrollTop), BOX[box]);
+  const scrollTo = async (page, box, top) => {
+    await page.evaluate(([sel, y]) => { document.querySelector(sel).scrollTop = y; }, [BOX[box], top]);
+    await worked(page);
+    assert(await topOf(page, box) === top, `${box} can be scrolled to ${top}: ${await topOf(page, box)}`);
+  };
+  /** `what`'s positions: `want` is `{main, side}` (either may be left out). */
+  const topsAre = async (page, want, what) => {
+    const now = {};
+    for (const box of Object.keys(want)) now[box] = await topOf(page, box);
+    assert(JSON.stringify(now) === JSON.stringify(want), `${what}: ${JSON.stringify(now)}, not ${JSON.stringify(want)}`);
+  };
+  const draw = page => page.evaluate(() => window.__workspace.render());
+
+  {
+    const { page, context, errors } = await longPage();
+    await check('meetings-view Task 7 r: the main area (per meeting and document) and each panel tab (per meeting) keep their own places: draws, tabs, documents, meetings, ×, Side by side, other pages and new data', async () => {
+      const doc = async key => {
+        await page.click(`[data-action="meeting-summary-tab"][data-key="doc:${key}"]`);
+        await page.waitForSelector(`.ws-mtg-summary[data-doc="${key}"] article`);
+        await settled(page);
+      };
+      await topsAre(page, { main: 0, side: 0 }, 'at first');
+      // With the wheel, once, and straight into a draw.
+      await page.mouse.move(700, 400);
+      await page.mouse.wheel(0, 130);
+      await page.waitForFunction(() => document.querySelector('.ws-mtg-main').scrollTop === 130);
+      await draw(page);
+      await topsAre(page, { main: 130, side: 0 }, 'the wheel');
+      // Right before a draw, which comes before the scroll's own event.
+      await page.evaluate(() => { document.querySelector('.ws-mtg-main').scrollTop = 300; return window.__workspace.render(); });
+      await topsAre(page, { main: 300, side: 0 }, 'a draw at once');
+      const tabs = { items: 110, transcript: 420, files: 90 };
+      for (const [tab, top] of Object.entries(tabs)) {
+        await pickTab(page, settled, tab);
+        await topsAre(page, { main: 300, side: 0 }, `${tab} opens`);
+        await scrollTo(page, 'side', top);
+      }
+      const all = async (main, what) => {
+        for (const [tab, top] of Object.entries(tabs)) {
+          await pickTab(page, settled, tab);
+          await topsAre(page, { main, side: top }, `${what}, ${tab}`);
+          await draw(page);
+          await topsAre(page, { main, side: top }, `${what}, ${tab} drawn again`);
+        }
+      };
+      await all(300, 'the tabs');
+      await doc('short-summary');
+      await topsAre(page, { main: 0, side: 90 }, 'another document');
+      await scrollTo(page, 'main', 75);
+      await doc('meeting-notes');
+      await all(300, 'the first document');
+      await select(page, settled, 'mtg-roadmap');
+      await page.waitForSelector('.ws-mtg-summary article');
+      await settled(page);
+      await topsAre(page, { main: 0, side: 0 }, 'another meeting');
+      await scrollTo(page, 'main', 55);
+      await scrollTo(page, 'side', 45);
+      await select(page, settled, PHILIPS);
+      await all(300, 'back');
+      await page.click('[data-action="meeting-panel-close"]');
+      await topsAre(page, { main: 300 }, 'closed');
+      await page.click(OPEN);
+      await all(300, 'reopened');
+      await toCompare(page);
+      await topsAre(page, { main: 0 }, 'Side by side');
+      await scrollTo(page, 'main', 33);
+      await draw(page);
+      await topsAre(page, { main: 33 }, 'Side by side drawn again');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-mtg-comparing', { state: 'detached' });
+      await settled(page);
+      await all(300, 'after Side by side');
+      await page.evaluate(() => window.__workspace.route('today'));
+      await page.evaluate(() => window.__workspace.route('meetings'));
+      await settled(page);
+      await all(300, 'another page and back');
+      // Read again: the placeholders are too short to scroll, and draws meanwhile don't lose the place.
+      await pickTab(page, settled, 'transcript');
+      await hold(page, 'meeting_read');
+      await page.evaluate(id => window.__meetingChanged(id, m => { m.data.marker = 'again'; }), PHILIPS);
+      await holding(page);
+      await draw(page);
+      await draw(page);
+      await letGo(page);
+      await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+      await settled(page);
+      await topsAre(page, { main: 300, side: 420 }, 'read again');
+      await doc('short-summary');
+      await topsAre(page, { main: 75, side: 420 }, 'the other document');
+      await select(page, settled, 'mtg-roadmap');
+      await pickTab(page, settled, 'files');
+      await topsAre(page, { main: 55, side: 45 }, 'the other meeting');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await longPage();
+    await check('meetings-view Task 7 r: narrow and wide share the places, crossing 760 px without a draw and with draws while a part is hidden', async () => {
+      await sized(page, 760);
+      await settled(page);
+      await scrollTo(page, 'main', 300);
+      await pickTab(page, settled, 'transcript');
+      await scrollTo(page, 'side', 420);
+      const to = async width => {
+        await sized(page, width);
+        assert(await within(page, on => window.__workspace.state.meetings.narrow.on === on, width < 760), `${width} px is known`);
+        await settled(page);
+      };
+      const narrow = async (tab, want, what) => {
+        await page.click(narrowTab(tab));
+        await settled(page);
+        await topsAre(page, want, `${what}, ${tab}`);
+        // Draws while the other part is hidden.
+        await draw(page);
+        await draw(page);
+        await topsAre(page, want, `${what}, ${tab} drawn again`);
+      };
+      for (const turn of ['once', 'twice']) {
+        await to(759);
+        await topsAre(page, { main: 300 }, `${turn}: narrow`);
+        await to(760);
+        await topsAre(page, { main: 300, side: 420 }, `${turn}: wide again, not drawn`);
+      }
+      await to(759);
+      await narrow('transcript', { side: 420 }, 'narrow');
+      await scrollTo(page, 'side', 510);
+      await narrow('files', { side: 0 }, 'narrow');
+      await scrollTo(page, 'side', 80);
+      await narrow('summary', { main: 300 }, 'narrow');
+      await scrollTo(page, 'main', 240);
+      await narrow('files', { side: 80 }, 'narrow again');
+      await to(760);
+      await topsAre(page, { main: 240, side: 80 }, 'wide, on Files');
+      // The list shown by its button: the draw itself makes the section narrow, and wide again.
+      for (const shown of [true, false]) {
+        await page.click('[data-action="meeting-list-toggle"]');
+        assert(await within(page, on => window.__workspace.state.meetings.narrow.on === on, shown), `the list ${shown ? 'shown' : 'hidden'}`);
+        await settled(page);
+        await topsAre(page, shown ? { main: 240 } : { main: 240, side: 80 }, `the list ${shown ? 'shown' : 'hidden'}`);
+      }
+      await pickTab(page, settled, 'transcript');
+      await topsAre(page, { main: 240, side: 510 }, 'wide, on Transcript');
+      // A link from another page, where the window went narrow: the draw that opens it knows that.
+      await page.evaluate(() => window.__workspace.route('today'));
+      await page.setViewportSize({ width: page.viewportSize().width - 100, height: page.viewportSize().height });
+      await page.evaluate(id => window.__workspace.meetingsUi.open(id, 'files'), PHILIPS);
+      await settled(page);
+      await topsAre(page, { side: 80 }, 'a link to Files from another page');
+      await page.setViewportSize({ width: page.viewportSize().width + 100, height: page.viewportSize().height });
+      await settled(page);
+      // A time in a narrow section, and back to Summary.
+      await to(759);
+      await page.evaluate(id => window.__workspace.meetingsUi.handle('meeting-goto-line', { dataset: { id, line: '60' } }), PHILIPS);
+      await settled(page);
+      assert(await focusIs(page, '#meeting-line-60') && await topOf(page, 'side') > 510, `the line is shown: ${await focusNow(page)}, ${await topOf(page, 'side')}`);
+      await page.keyboard.press('Escape');
+      await settled(page);
+      await topsAre(page, { main: 240 }, 'Summary after a time');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await longPage();
+    await check('meetings-view Task 7 r: the editor keeps its place while it is hidden, in another meeting and on another page, and the next edit starts at the top; the summary is where it was', async () => {
+      await scrollTo(page, 'main', 300);
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await scrollTo(page, 'editor', 260);
+      await draw(page);
+      await topsAre(page, { editor: 260 }, 'drawn again');
+      await select(page, settled, 'mtg-roadmap');
+      await select(page, settled, PHILIPS);
+      await topsAre(page, { editor: 260 }, 'another meeting and back');
+      await page.evaluate(() => window.__workspace.route('today'));
+      await page.evaluate(() => window.__workspace.route('meetings'));
+      await settled(page);
+      await topsAre(page, { editor: 260 }, 'another page and back');
+      await sized(page, 759);
+      await settled(page);
+      await page.click(narrowTab('files'));
+      await settled(page);
+      await draw(page);
+      await page.click(narrowTab('summary'));
+      await settled(page);
+      await topsAre(page, { editor: 260 }, 'hidden by a narrow tab and back');
+      await page.click(narrowTab('files'));
+      await settled(page);
+      await sized(page, 760);
+      await settled(page);
+      await topsAre(page, { editor: 260 }, 'hidden, then shown without a draw');
+      await page.click('[data-action="doc-edit-cancel"]');
+      await page.waitForSelector('.ws-mtg-summary article');
+      await settled(page);
+      await topsAre(page, { main: 300 }, 'the summary after Cancel');
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await topsAre(page, { editor: 0 }, 'the next edit');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    // A short, narrow window: the row of sections is wider than the page.
+    const { page, context, errors } = await longPage({ saved: { w: 400, tab: 'items' } });
+    await check('meetings-view Task 7 r: a time scrolls the panel alone: not the summary, the page, the section or the row of sections', async () => {
+      await page.waitForSelector('.ws-mtg-summary [data-action="meeting-goto-line"]');
+      await scrollTo(page, 'main', 60);
+      const others = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('#workspace-app, #workspace-app *')].filter(el => !el.closest('.ws-mtg-side') && (el.scrollTop || el.scrollLeft)).map(el => [el.className, el.scrollTop, el.scrollLeft])));
+      const was = await others();
+      assert(/ws-mtg-main/.test(was), was);
+      await page.evaluate(() => {
+        window.__into = 0;
+        const into = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function scroll(...args) { if (this.id.startsWith('meeting-line-')) window.__into++; return into.apply(this, args); };
+      });
+      for (const line of ['70', '4', '89']) {
+        await page.evaluate(([id, x]) => window.__workspace.meetingsUi.handle('meeting-goto-line', { dataset: { id, line: x } }), [PHILIPS, line]);
+        await settled(page);
+        const at = await page.evaluate(n => {
+          const [a, b] = [document.getElementById(`meeting-line-${n}`), document.querySelector('.ws-mtg-side [role=tabpanel]')].map(x => x.getBoundingClientRect());
+          return [a.top >= b.top - 1 && a.bottom <= b.bottom + 1, document.activeElement?.id === `meeting-line-${n}`, document.getElementById(`meeting-line-${n}`).classList.contains('ws-mtg-focus')];
+        }, line);
+        assert(at.every(Boolean), `line ${line} in view, focused and highlighted: ${at}`);
+        assert(await others() === was, `line ${line} scrolled something else: ${await others()} after ${was}`);
+      }
+      assert(await page.evaluate(() => window.__into) === 0, 'nothing around it is asked to scroll');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ------------------------------------------------- Task 7: redraws, focus and keys
+  {
+    const { page, context, errors } = await panelPage({ saved: { tab: 'transcript' } });
+    await check('meetings-view Task 7 s: an update while the editor, then the transcript search, has the focus keeps the text, cursor, focus and the editor’s place', async () => {
+      await page.waitForSelector('#meeting-line-3');
+      await page.click('[data-action="meeting-edit-tab"]');
+      await page.waitForFunction(() => document.activeElement?.id === 'meeting-doc-editor');
+      await page.fill('#meeting-doc-editor', Array.from({ length: 160 }, (_, i) => `Line ${i}`).join('\n'));
+      await page.evaluate(() => {
+        const el = document.getElementById('meeting-doc-editor');
+        el.setSelectionRange(700, 712, 'forward');
+        el.scrollTop = 640;
+      });
+      const editor = () => page.evaluate(() => { const el = document.getElementById('meeting-doc-editor'); return JSON.stringify([el.value.length, el.selectionStart, el.selectionEnd, el.scrollTop]); });
+      const was = await editor();
+      const update = async what => {
+        await page.evaluate(([id, x]) => window.__meetingChanged(id, m => { m.data.marker = x; }), [PHILIPS, what]);
+        await page.waitForFunction(([id, x]) => window.__workspace.store.get().snapshot.records.some(r => r.id === id && r.data.marker === x), [PHILIPS, what]);
+        // The store holds its own draw while a field is in use; one from a save doesn't.
+        await page.evaluate(() => { window.__old = document.querySelector('.ws-mtg-side'); return window.__workspace.render(); });
+        assert(await page.evaluate(() => document.querySelector('.ws-mtg-side') !== window.__old), 'the page is drawn');
+        await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+        await draw(page);
+        await settled(page);
+      };
+      await update('in the editor');
+      assert(await editor() === was && await focusIs(page, '#meeting-doc-editor'), `the editor: ${await editor()} after ${was}, the focus on ${await focusNow(page)}`);
+      await page.click('#meeting-transcript-search');
+      await page.keyboard.type('pilot');
+      await page.waitForFunction(() => window.__workspace.state.meetings.tq === 'pilot');
+      await settled(page);
+      await page.evaluate(() => document.activeElement.setSelectionRange(1, 3));
+      await update('in the search');
+      const search = await page.evaluate(() => { const x = document.activeElement; return `${x.id}|${x.value}|${x.selectionStart}|${x.selectionEnd}`; });
+      assert(search === 'meeting-transcript-search|pilot|1|3' && await editor() === was, `the search: ${search}; the editor: ${await editor()} after ${was}`);
+      // The search's own draw, a moment after the last key, leaves a cursor moved since where it is.
+      await page.evaluate(() => document.activeElement.setSelectionRange(5, 5));
+      await page.keyboard.type('s');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('ArrowLeft');
+      await page.evaluate(() => { window.__old = document.querySelector('.ws-mtg-side'); });
+      assert(await within(page, () => document.querySelector('.ws-mtg-side') !== window.__old), 'it is drawn');
+      const moved = await page.evaluate(() => { const x = document.activeElement; return `${x.id}|${x.value}|${x.selectionStart}`; });
+      assert(moved === 'meeting-transcript-search|pilots|4', `the cursor moved right after a key: ${moved}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await tools();
+    await check('meetings-view Task 7 t: § 10’s focus moves and both tablists’ arrow keys', async () => {
+      const on = async (sel, what) => assert(await within(page, x => document.activeElement?.matches(x), sel), `${what}: the focus is on ${await focusNow(page)}`);
+      const MENU = `${meetingMenu} > summary`;
+      const EDIT = '.ws-mtg-strip [data-action="meeting-edit-tab"]';
+      assert(await page.evaluate(() => !document.activeElement?.closest('.ws-mtg-side')), 'the panel opening by itself takes no focus');
+      // × and "Side panel".
+      await page.focus('[data-action="meeting-panel-close"]');
+      await page.keyboard.press('Enter');
+      await on(OPEN, '×');
+      await page.keyboard.press('Enter');
+      await on(panelTab('items'), '"Side panel"');
+      // The panel's tabs, around both ends, with one Tab stop.
+      const one = async (list, tab) => assert(await page.evaluate(([x, t]) => {
+        const tabs = [...document.querySelectorAll(`${x} [role="tab"]`)];
+        return tabs.filter(el => el.tabIndex === 0).length === 1 && tabs.every(el => (el.getAttribute('aria-selected') === 'true') === (el.dataset.tab === t) && (el.tabIndex === 0) === (el.dataset.tab === t));
+      }, [list, tab]), `${list}: one Tab stop, ${tab}`);
+      for (const [key, tab] of [['ArrowRight', 'transcript'], ['ArrowRight', 'files'], ['ArrowRight', 'items'], ['ArrowLeft', 'files'], ['ArrowLeft', 'transcript']]) {
+        await page.keyboard.press(key);
+        await on(panelTab(tab), key);
+        await one('.ws-mtg-side-tabs', tab);
+        assert(await page.evaluate(sel => document.getElementById(document.querySelector(sel).getAttribute('aria-controls'))?.matches('.ws-mtg-side [role="tabpanel"]'), panelTab(tab)), `${tab} is linked to its tab panel`);
+      }
+      // The summary tabs.
+      await page.focus('.ws-mtg-tabs [aria-selected="true"]');
+      const first = await page.locator('.ws-mtg-tabs [aria-selected="true"]').getAttribute('data-key');
+      await page.keyboard.press('ArrowRight');
+      await on('.ws-mtg-tabs [aria-selected="true"]', '→ on a summary tab');
+      assert(await page.locator('.ws-mtg-tabs [aria-selected="true"]').getAttribute('data-key') !== first && await page.locator('.ws-mtg-tabs [role="tab"][tabindex="0"]').count() === 1, 'the next one, with one Tab stop');
+      await page.keyboard.press('ArrowLeft');
+      assert(await page.locator('.ws-mtg-tabs [aria-selected="true"]').getAttribute('data-key') === first, '← goes back');
+      // Edit, Cancel and Save.
+      for (const end of ['doc-edit-cancel', 'doc-edit-save']) {
+        await page.focus(EDIT);
+        await page.keyboard.press('Enter');
+        await on('#meeting-doc-editor', 'Edit');
+        if (end === 'doc-edit-save') await page.keyboard.type('More. ');
+        await page.focus(`.ws-mtg-strip [data-action="${end}"]`);
+        await page.keyboard.press('Enter');
+        await on(EDIT, end);
+        await settled(page);
+      }
+      // Discarding asks first: Escape keeps the edit and gives the focus back; Discard ends it.
+      await page.focus(EDIT);
+      await page.keyboard.press('Enter');
+      await on('#meeting-doc-editor', 'Edit');
+      await page.keyboard.type('Unsaved. ');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal[open]:has-text("Discard your changes?")');
+      await on('.ws-modal[open] [data-modal-close]', 'the question');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await on('#meeting-doc-editor', 'Escape in the question');
+      assert((await page.locator('#meeting-doc-editor').inputValue()).includes('Unsaved. '), 'the edit stays');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.ws-modal[open]');
+      await page.click('.ws-modal[open] button:has-text("Discard")');
+      await on(EDIT, 'Discard');
+      await settled(page);
+      // Versions: Back to the current one, Use this version, Close.
+      await page.evaluate(id => window.__meetingChanged(id, m => { m.data.docs = m.data.docs.map(d => (d.id === 'short-summary' ? { ...d, version: 3, versions: [{ version: 1, at: 1 }] } : d)); }), PHILIPS);
+      await settled(page);
+      await fromMenu(page, 'meeting-versions');
+      await on(MENU, 'Versions…');
+      for (const end of ['doc-version-current', 'doc-use-version']) {
+        await page.selectOption(VERSION, '1');
+        await page.waitForSelector('.ws-mtg-version-bar');
+        await settled(page);
+        await page.focus(`[data-action="${end}"]`);
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.ws-mtg-version-bar', { state: 'detached' });
+        await settled(page);
+        await on(MENU, end);
+      }
+      await page.focus('[data-action="meeting-versions-close"]');
+      await page.keyboard.press('Enter');
+      await on(MENU, 'Close');
+      await draw(page);
+      await on(MENU, 'Close, then a draw');
+      // Side by side: Esc does nothing in its select, and ends it from outside.
+      await toCompare(page);
+      await on('.ws-mtg-strip [data-action="meeting-compare"]', 'Side by side');
+      const PICK = 'select[data-action="doc-compare-pick"][data-side="right"]';
+      await page.focus(PICK);
+      await page.selectOption(PICK, 'extra');
+      await settled(page);
+      await on(PICK, 'a document picked');
+      await page.keyboard.press('Escape');
+      await settled(page);
+      assert(await page.locator('.ws-mtg-comparing').count() === 1, 'Esc in a field ends nothing');
+      await on(PICK, 'Esc in the picker');
+      await page.keyboard.press('Shift+Tab');
+      await page.focus('.ws-mtg-strip [data-action="meeting-compare"]');
+      await page.keyboard.press('Escape');
+      await on(MENU, 'Esc outside it');
+      assert(await page.locator('.ws-mtg-comparing').count() === 0, 'Esc outside it ends it');
+      // A wide section: Esc doesn't close the panel.
+      await page.focus(panelTab('transcript'));
+      await page.keyboard.press('Escape');
+      await settled(page);
+      assert(await page.locator(SIDE).isVisible() && await focusIs(page, panelTab('transcript')), 'Esc in a wide section does nothing');
+      // Narrow: its one row, around both ends, and Esc.
+      await sized(page, 759);
+      assert(await within(page, () => window.__workspace.state.meetings.narrow.on), 'narrow');
+      await on(narrowTab('summary'), 'going narrow');
+      for (const [key, tab] of [['ArrowRight', 'items'], ['ArrowRight', 'transcript'], ['ArrowRight', 'files'], ['ArrowRight', 'summary'], ['ArrowLeft', 'files']]) {
+        await page.keyboard.press(key);
+        await on(narrowTab(tab), key);
+        await one('.ws-mtg-narrow-tabs', tab);
+      }
+      await page.keyboard.press('Escape');
+      await on(narrowTab('summary'), 'Esc');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  {
+    const { page, context, errors } = await panelPage();
+    await check('meetings-view Task 7 u: an owner menu in use during a slow read is the same menu when the read ends, and what is picked in it counts', async () => {
+      await page.waitForSelector(`${SIDE} .ws-mtg-item`);
+      for (const [name, open, sel] of [
+        ['"+ Add"', '[data-action="meeting-item-add-open"]', OWNER],
+        ['a row', `${SIDE} [data-action="meeting-item-open"][data-task="task-pilot-list"]`, `${SIDE} select[data-action="task-owner"][data-id="task-pilot-list"]`],
+      ]) {
+        await page.click(open);
+        await page.waitForSelector(sel);
+        // A field with the focus would hold back the update's draw, and so its read.
+        await page.click('.ws-mtg-head h2');
+        await settled(page);
+        await hold(page, 'meeting_read');
+        await page.evaluate(([id, x]) => window.__meetingChanged(id, m => { m.data.marker = x; }), [PHILIPS, name]);
+        await holding(page);
+        await settled(page);
+        await page.focus(sel);
+        await page.evaluate(x => { window.__menu = document.querySelector(x); }, sel);
+        await letGo(page);
+        await page.waitForFunction(id => window.__workspace.meetingsUi.data(id).transcript?.segments, PHILIPS);
+        await settled(page);
+        assert(await page.evaluate(() => window.__menu.isConnected && document.activeElement === window.__menu), `${name}: the same menu, with the focus: ${await focusNow(page)}`);
+        const value = await page.locator(`${sel} option`).nth(1).getAttribute('value');
+        await page.selectOption(sel, value);
+        await settled(page);
+        assert(await page.locator(sel).inputValue() === value, `${name}: ${await page.locator(sel).inputValue()}`);
+        await page.click('.ws-mtg-head h2');
+      }
+      assert((await calls(page, 'task_save')).some(x => x.id === 'task-pilot-list' && x.owner !== undefined), 'the row’s owner is saved');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  for (const way of ['a notification', 'Today’s card', 'the calendar']) {
+    for (const started of ['a panel tab', 'elsewhere']) {
+      const { page, context, errors } = await panelPage({ width: 1000, saved: { open: true, tab: 'files' } });
+      await check(`meetings-view Task 7 v: ${way} opens its meeting on Summary in a narrow section, ${started === 'elsewhere' ? 'measured first as it opens' : 'left on a panel tab'}`, async () => {
+        if (started === 'a panel tab') {
+          await measured(page);
+          await page.click(narrowTab('transcript'));
+          await page.locator('#meeting-line-3').waitFor({ state: 'visible' });
+        } else {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await settled(page);
+        }
+        const id = way === 'a notification' ? PHILIPS : await (async () => {
+          await page.evaluate(x => window.__workspace.route(x), way === 'the calendar' ? 'calendar' : 'today');
+          return 'mtg-critique';
+        })();
+        if (way === 'a notification') await page.evaluate(() => window.__workspace.route('today'));
+        await page.setViewportSize({ width: 1000, height: 900 });
+        await settled(page);
+        if (way === 'a notification') await page.evaluate(x => window.__emitNative('workspace:notification-open', { meetingId: x }), id);
+        else if (way === 'Today’s card') {
+          const open = page.locator(`.ws-mtg-today [data-action="meeting-open"][data-id="${id}"]`);
+          await open.scrollIntoViewIfNeeded();
+          await open.click();
+        } else {
+          await page.evaluate(x => window.__workspace.meetingsUi.handle('meeting-calendar', { dataset: { id: x } }), id);
+          await page.waitForSelector('.ws-modal[open] [data-action="meeting-open"]');
+          await page.click('.ws-modal[open] [data-action="meeting-open"]');
+        }
+        await page.waitForFunction(x => location.hash === `#/meetings/${x}/summary`, id);
+        await settled(page);
+        await sizesAre(page, NARROW, way);
+        assert(await focusIs(page, ROW_FOCUS(id)), `the focus is on ${await focusNow(page)}`);
+        assert((await savedPanel(page)).open === true, 'the panel’s saved state stays');
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
   }
 }

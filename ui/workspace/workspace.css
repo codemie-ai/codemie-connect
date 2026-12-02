@@ -2534,6 +2534,9 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 /* The side panel beside the main area, which keeps 420px: the panel is drawn narrower than its
    saved width (`--ws-mtg-panel-w`) when that doesn't fit. The narrow rules are below. */
 #workspace-app[data-view="compact"] .ws-mtg-body[data-panel="open"]{grid-template-columns:minmax(420px,1fr) 7px min(var(--ws-mtg-panel-w),calc(100cqw - 427px))}
+/* Their places are kept in px (meeting-panel-dom.js): the browser doesn't move them as the width
+   changes. */
+#workspace-app[data-view="compact"] .ws-mtg-body,#workspace-app[data-view="compact"] .ws-mtg-body :is(.ws-mtg-detail,.ws-mtg-editor){overflow-anchor:none}
 #workspace-app[data-view="compact"] .ws-mtg-narrow-tabs{display:none}
 #workspace-app[data-view="compact"] .ws-mtg-side{display:flex;flex-direction:column;min-width:0;min-height:0}
 #workspace-app[data-view="compact"] .ws-mtg-body[data-panel="closed"]>.ws-mtg-side{display:none}
@@ -2941,8 +2944,9 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
   .ws-md{padding:8px 18px 22px}
 }
 /* Under 760px the meeting section shows one thing at a time, chosen in one row of tabs. What isn't
-   shown isn't there to focus or read. */
-@container (max-width:759px){
+   shown isn't there to focus or read. Widths between 759 and 760px are narrow too, as for the
+   window (meetings-controller.js `resized`). */
+@container not (min-width:760px){
   #workspace-app[data-view="compact"] .ws-mtg-body,#workspace-app[data-view="compact"] .ws-mtg-body[data-panel="open"]{grid-template-columns:minmax(0,1fr)}
   #workspace-app[data-view="compact"] .ws-mtg-body:has(>.ws-mtg-narrow-tabs){grid-template-rows:auto minmax(0,1fr)}
   #workspace-app[data-view="compact"] .ws-mtg-narrow-tabs{display:flex;flex-wrap:wrap;gap:2px;padding:6px 20px;border-bottom:1px solid var(--ws-border)}

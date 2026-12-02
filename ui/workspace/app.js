@@ -43,6 +43,7 @@ import { meetingSections, meetingsDockOf, meetingsLegacyOf } from './view-meetin
 import { createMeetingsController } from './meetings-controller.js';
 import { activeTaskTarget, addedLine } from './task-target.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
+import { attachMeetingPanel, attachMeetingScroll, centreIn } from './meeting-panel-dom.js';
 import { panelStore } from './meeting-panel-model.js';
 import { createVoiceController, newVoiceView } from './voice-controller.js';
 import { HASH_ROUTES, meetingHash, newMeetingsView, parseHash, previewJobCancel, previewMeetingDoc, previewMeetingSet, previewRun } from './meetings-model.js';
@@ -257,6 +258,13 @@ let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
 let heldRender = false;
+// A draw asked for during a press or behind a dialog (`renderFree`), which no field holds back:
+// done once that ends, or with the next draw.
+let heldFree = false;
+async function renderFree() {
+  if (modalOpen() || pressing) heldFree = true;
+  else await render();
+}
 
 /** Holds renders while a layout drag is on (`on`) and lets one go (`!on`). Holds are counted
  *  across Today, the page sections and the menu edges, so letting one go doesn't let renders
@@ -417,6 +425,8 @@ function sessionPref(key) {
 
 // ---------------------------------------------------------------- render
 
+const MEETING_TABS = '.ws-mtg-detail[data-panel]:not([data-scroll], [data-scroll] *)';
+
 function captureScroll() {
   const q = sel => root.querySelector(sel);
   return {
@@ -441,9 +451,9 @@ function captureScroll() {
     anSide: q('.ws-an-side')?.scrollTop || 0,
     anSession: q('.ws-an-drawer') ? analyticsUi?.data.session?.id : null,
     meetingList: q('.ws-mtg-list-body')?.scrollTop || 0,
-    // Meetings: each meeting tab in view scrolls on its own (and Compact's one narrow column, its
-    // body), kept by meeting and tab.
-    meetingTabs: Object.fromEntries([...root.querySelectorAll('.ws-mtg-detail[data-panel], .ws-mtg-body')].map(el => [`${el.dataset.meeting}|${el.dataset.panel}`, el.scrollTop])),
+    // Default's Meetings: each meeting tab in view scrolls on its own, kept by meeting and tab.
+    // Compact keeps its own (`meetingScroll`).
+    meetingTabs: Object.fromEntries([...root.querySelectorAll(MEETING_TABS)].map(el => [`${el.dataset.meeting}|${el.dataset.panel}`, el.scrollTop])),
     // Today: each tile's body scrolls on its own, kept by the tile's widget id.
     tiles: Object.fromEntries([...root.querySelectorAll('[data-tile] > .ws-tile-body')].map(body => [body.parentElement.dataset.tile, body.scrollTop])),
     // A row of page sections wider than the page scrolls sideways, kept by page; a section's body
@@ -486,9 +496,10 @@ function restoreScroll(saved) {
   const reader = q('.ws-reader');
   if (reader && saved.readerId && q('.ws-read')?.dataset.messageId === saved.readerId) reader.scrollTop = saved.reader;
   if (q('.ws-settings-sidebar')) q('.ws-settings-sidebar').scrollTop = saved.nav;
-  // Meetings: the list keeps its place; a meeting tab keeps its place unless another meeting opened.
+  // Meetings: the list keeps its place; in Default a meeting tab keeps its place unless another
+  // meeting opened.
   if (q('.ws-mtg-list-body')) q('.ws-mtg-list-body').scrollTop = saved.meetingList;
-  for (const el of root.querySelectorAll('.ws-mtg-detail[data-panel], .ws-mtg-body')) {
+  for (const el of root.querySelectorAll(MEETING_TABS)) {
     const top = saved.meetingTabs[`${el.dataset.meeting}|${el.dataset.panel}`];
     if (top) el.scrollTop = top;
   }
@@ -549,13 +560,19 @@ function announce(text) {
  *  once that day has passed. */
 let tasksDrawnDay = null;
 
+/** A selector for `el`, the button of a menu in Compact's meeting, which is only told apart by its
+ *  menu (⋯ takes the focus when Versions or Side by side ends); null for anything else. */
+function meetingMenuSelector(el) {
+  const menu = el.matches('.ws-mtg-meeting-section details[data-menu] > summary') ? el.parentElement.dataset.menu : null;
+  return menu === null ? null : `details[data-menu="${CSS.escape(menu)}"] > summary`;
+}
+
 /** Puts Compact's document editor `box` back in place of the one just drawn for the same edit and
- *  text, so a draw keeps its cursor, size and scroll position (`top`) also without the focus. */
-function keepEditor(box, top) {
+ *  text, so a draw keeps its cursor and size also without the focus. */
+function keepEditor(box) {
   const fresh = document.getElementById('meeting-doc-editor');
   if (!fresh || box.value !== state.meetings.editing?.draft || fresh.getAttribute('aria-label') !== box.getAttribute('aria-label')) return;
   fresh.replaceWith(box);
-  box.scrollTop = top;
 }
 
 async function render() {
@@ -579,16 +596,17 @@ async function render() {
   const keepReply = reply && (document.activeElement === reply || unsavedReply) ? reply : null;
   // Compact's document editor, beside a panel that is used meanwhile: see `keepEditor`.
   const editorBox = compactView() ? document.getElementById('meeting-doc-editor') : null;
-  const editorTop = editorBox?.scrollTop;
   const focused = document.activeElement;
-  const refocus = focused && focused !== document.body && root.contains(focused) ? controlSelector(focused) : null;
+  const refocus = focused && focused !== document.body && root.contains(focused) ? controlSelector(focused) ?? meetingMenuSelector(focused) : null;
   // A field typed in keeps its caret (and selection) when the render puts focus back on it.
   const caret = refocus && typeof focused.selectionStart === 'number' ? { value: focused.value, range: [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] } : null;
   heldRender = false;
+  heldFree = false;
   // A ⋯ menu or a folding section the user opened stays open through an update (a minute tick,
   // a new snapshot, a button clicked inside it).
   const openMenus = [...root.querySelectorAll('details[open][data-menu]')].map(d => d.dataset.menu);
   const saved = captureScroll();
+  meetingScroll.save();
   const s = snap();
   applyTheme(s.settings.theme);
   applyView(viewOf(s.settings));
@@ -633,7 +651,7 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
+          : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.reads, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
           : state.route === 'plugin' ? pluginPageHtml()
           : state.route === 'ask' ? askPage(state, s, askUi?.thread(), { wide: (state.ask.wide = askWide(s)), now: Date.now(), profiles: state.ai.profiles, ai: state.ai })
             : settings(s, ctx);
@@ -650,7 +668,7 @@ async function render() {
     page.className = pageClass;
     page.innerHTML = html;
   }
-  if (editorBox) keepEditor(editorBox, editorTop);
+  if (editorBox) keepEditor(editorBox);
   // The quick-capture bar lives outside #workspace-app (not redrawn): laid over the new main area.
   drawCapture();
   syncAskStatus();
@@ -672,7 +690,10 @@ async function render() {
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
   root.querySelectorAll('.ws-mtg-strip > .ws-menu[open]').forEach(fitSectionMenu);
   if (['inbox', 'today'].includes(state.route)) rememberDraftBaseline(s);
+  // Before what is scrolled or focused: how wide its section is decides what Compact's meeting shows.
+  meetingPanelUi.drawn();
   restoreScroll(saved);
+  meetingScroll.restore();
   measureToday();
   // A background update keeps keyboard focus on the same control, and only on that one: when
   // the control is gone or no longer told apart from a sibling, focus is left alone.
@@ -696,8 +717,7 @@ async function render() {
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
     const add = root.querySelector('.ws-mtg-add-task');
-    meetingsUi.drawn(add?.offsetParent ? add.dataset.id : null);
-    showFocusLine();
+    showFocusLine(meetingsUi.drawn(add?.offsetParent ? add.dataset.id : null) !== null);
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
@@ -748,16 +768,22 @@ function sendSeenMarks(s) {
   sendSeen(marks, s.revision, menuBarSeenSent, payload => mutate('menu_bar_seen', payload));
 }
 
-/** A transcript line a task quote or a note's time opened: scrolled to and highlighted a moment. */
+/** A transcript line a task quote or a note's time opened: scrolled to and highlighted a moment. In
+ *  Compact only its panel is scrolled, once, when the line is `fresh`: shown for the first time
+ *  (the controller focuses it). In Default each draw meanwhile goes to it again. */
 let focusLineTimer = null;
-function showFocusLine() {
+function showFocusLine(fresh) {
   const line = state.meetings.focusLine;
   if (line === null || line === undefined || !meetingsUi.transcriptShown()) return;
   const el = document.getElementById(`meeting-line-${line}`);
   if (!el) return;
-  el.scrollIntoView({ block: 'center' });
+  if (compactView()) {
+    if (fresh) centreIn(el);
+    else if (focusLineTimer !== null) return;
+  } else el.scrollIntoView({ block: 'center' });
   clearTimeout(focusLineTimer);
   focusLineTimer = setTimeout(() => {
+    focusLineTimer = null;
     if (state.meetings.focusLine === line) state.meetings.focusLine = null;
     document.getElementById(`meeting-line-${line}`)?.classList.remove('ws-mtg-focus');
   }, 2600);
@@ -1159,7 +1185,10 @@ let pluginRenderTimer = null;
 function pluginsChanged() {
   clearTimeout(pluginRenderTimer);
   pluginRenderTimer = setTimeout(() => {
-    if (ready && !modalOpen() && !editing()) render().catch(fail);
+    if (!ready || modalOpen() || editing()) return;
+    // In Compact's Meetings a press's click comes first: the panel's tab can change with the draw.
+    if (pressing && state.route === 'meetings' && compactView()) heldRender = true;
+    else render().catch(fail);
   }, 60);
 }
 
@@ -1863,7 +1892,8 @@ function focusFirst(selectors, { scroll = false } = {}) {
     if (el && document.activeElement === el) {
       // `scroll`: the place itself is the point (e.g. "Who is this?" → the speaker list).
       if (scroll) el.scrollIntoView({ block: 'center' });
-      else if (el.matches(':focus-visible')) el.scrollIntoView({ block: 'nearest' });
+      // A transcript line is scrolled to in its panel alone (`showFocusLine`).
+      else if (el.matches(':focus-visible:not(.ws-mtg-line)')) el.scrollIntoView({ block: 'nearest' });
       return;
     }
   }
@@ -2547,11 +2577,35 @@ const meetingsUi = store && createMeetingsController({
   },
   canRender: (besides = null) => ready && !modalOpen() && !taskDrag && (!editing() || (besides !== null && document.activeElement.matches(besides))),
   panelInUse: () => editing() && !!document.activeElement.closest('.ws-mtg-side'),
+  focusFree: within => !modalOpen() && !pressing && (document.activeElement === document.body || !!document.activeElement?.closest(within)),
+  renderFree,
   choiceFree,
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   dock: dockFor('meetings'),
   view: viewOnScreen,
   panel: meetingPanel,
+});
+
+// Compact's side panel: its divider, and the section's width.
+const meetingPanelUi = store && attachMeetingPanel(document, {
+  // Drawn with the width just saved: Reset is offered now. A drag holds that draw until it ends.
+  panel: { ...meetingPanel, set: patch => { meetingPanel.set(patch); render().catch(fail); } },
+  resized: width => meetingsUi.resized(width),
+  narrowTab: () => meetingsUi.narrowTab(),
+  crossed: () => {
+    meetingScroll.restore();
+    meetingsUi.crossed().catch(fail);
+  },
+  used: () => meetingsUi.dividerUsed(),
+  dragging: holdLayout,
+  locked: () => !!todayUi?.locked(),
+  nudge: () => { todayUi.handle('today-locked').catch(fail); },
+});
+const meetingScroll = attachMeetingScroll(document, {
+  editorKey: () => {
+    const ed = state.meetings.editing;
+    return ed && `editor|${ed.meetingId}|${ed.docId}`;
+  },
 });
 
 // ---------------------------------------------------------------- Settings › Meetings
@@ -3528,7 +3582,8 @@ document.addEventListener('submit', async ev => {
   // Send is a plain button handled by the click handler and ⌘↩. Default's own form submits with
   // its Review & send, told by its mark and not by the view, which may have changed since.
   if (form.dataset.form === 'reply' && !form.hasAttribute('data-review')) return;
-  // Compact's "+ Add" is locked by its controller instead, so that its button keeps the focus.
+  // Compact's "+ Add" is locked by its controller instead, so that its button keeps the focus (a
+  // draw finds it again by `data-add`).
   const buttons = form.matches('.ws-mtg-add-task') && viewOnScreen() === 'compact' ? [] : [...form.querySelectorAll('button[type=submit]')];
   buttons.forEach(b => { b.disabled = true; });
   try {
@@ -3620,7 +3675,8 @@ document.addEventListener('input', ev => {
       // focus. Asked before the draw, which can take that field away (a held update's, say).
       const away = compactView() && editing() && document.activeElement.id !== which;
       await render();
-      if (away) return;
+      // Compact's draw kept the cursor, which may have moved since the last key.
+      if (away || (compactView() && document.activeElement?.id === which)) return;
       const input = document.getElementById(which);
       input?.focus();
       input?.setSelectionRange(pos, pos);
@@ -3786,7 +3842,8 @@ const released = () => {
       }
     }
     askFocusHeld = null;
-    if (heldRender && !taskDrag) flushHeldRender();
+    if (heldFree && ready && !modalOpen()) render().catch(fail);
+    else if (heldRender && !taskDrag) flushHeldRender();
     drawHeldChoice();
     return undefined;
   }, 0);
@@ -4341,7 +4398,7 @@ async function boot() {
   }
   onModalClose(() => {
     if (modalOpen()) return;
-    if (!editing()) render().catch(fail);
+    if (!editing() || heldFree) render().catch(fail);
     drawHeldChoice();
     flushNotification();
   });

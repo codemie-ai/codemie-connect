@@ -33,6 +33,8 @@ const MENU = '.ws-mtg-strip > .ws-menu > summary';
 const DONE = '.ws-mtg-strip [data-action="meeting-compare"]';
 /** "Side panel" in the strip, and the open tab of the panel and of a narrow section. */
 const PANEL_OPEN = '.ws-mtg-panel-open';
+/** The transcript search, whose text and cursor a draw keeps. */
+const SEARCH = '#meeting-transcript-search';
 const SIDE_TAB = '.ws-mtg-side-tabs [role="tab"][aria-selected="true"]';
 const NARROW_TAB = '.ws-mtg-narrow-tabs [role="tab"][aria-selected="true"]';
 /** The first action item, else "+ Add". */
@@ -62,7 +64,10 @@ const ONE_MEETING = {
  * event card; `canRender(besides)` whether a read may re-render now, as no field (but the one
  * `besides` finds), dialog or drag is in use: where a late answer asks it before it takes the
  * focus, it asks before its own draw, which can take that field away; `panelInUse()` whether a
- * field of Compact's side panel is; `choiceFree(select)` whether the page may be drawn now for a
+ * field of Compact's side panel is; `focusFree(within)` whether nothing has the focus but what is
+ * in the place `within` finds, with no dialog open or press on (asked before a draw, too);
+ * `renderFree()` a re-render that waits for a press or a dialog to end, but not for a field;
+ * `choiceFree(select)` whether the page may be drawn now for a
  * choice made in the select `select` finds (that select may keep the focus; nothing else may be
  * in use: see `drawHeld`); `summaryInputs()` the plugins' call slots and the plugins installed
  * and on, for the summary tabs; `timer(fn, ms)` a delay;
@@ -79,6 +84,7 @@ export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true, panelInUse = () => false, choiceFree = () => false,
+  focusFree = () => true, renderFree = render,
   summaryInputs = () => ({ slots: [], plugins: [] }), timer = (fn, ms) => setTimeout(fn, ms),
   dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
   view = () => viewOf(snap().settings),
@@ -131,9 +137,10 @@ export function createMeetingsController({
     return note(part);
   }
   const click = moved;
-  /** The newest link Compact followed: `{id, to, side, line}`, its meeting, where it goes (`place`),
-   *  the panel's moves then, and the line it names until that has been shown or dropped, or null.
-   *  Null once a time, or a link in Default, came after it. */
+  /** The newest link or line Compact followed: `{id, to, side, line}`, its meeting, where a link
+   *  goes (`place`; null for a time or a quote, which opens no page), the panel's moves then, and
+   *  the line it names until that has been shown or dropped, or null. Null once a time without a
+   *  line, or anything of these in Default, came after it. */
   let lastLink = null;
   /** Whether nothing has replaced `link`: no newer link or time, no move of the panel, and no other
    *  meeting, page or view, also when the person is back. */
@@ -190,6 +197,18 @@ export function createMeetingsController({
   function data(id) {
     const c = cache.get(id);
     return c && c.rev === revOf(id) ? c : {};
+  }
+  /** The last transcript drawn in Compact: `{id, transcript}`. */
+  let heard = null;
+  /** `data`, as the page is drawn from it. While a field of Compact's side panel is in use, a
+   *  transcript being read again shows as it was: a placeholder would take the search away, with
+   *  the focus and what is typed next. */
+  function reads(id) {
+    const got = data(id);
+    if (sections()) return got;
+    if (got.transcript?.segments) heard = { id, transcript: got.transcript };
+    else if (got.transcript === undefined && heard?.id === id && savedTranscript(item(id)) && panelInUse()) return { ...got, transcript: heard.transcript };
+    return got;
   }
   const docKey = (docId, version) => (version ? `${docId}@${version}` : docId);
 
@@ -441,6 +460,12 @@ export function createMeetingsController({
     if (el?.closest?.('.ws-mtg-side')) starting = null;
   }
 
+  /** The divider was used, which is outside the panel: as any use of it. It only makes room, and
+   *  isn't a move. */
+  function dividerUsed() {
+    starting = null;
+  }
+
   /** Plugin `plugin` has answered for the meeting whose call is `call` for the first time since
    *  the host began to show it (the host's `onAnswer`), maybe with nothing. With several plugins
    *  each one's first answer counts, until one brings minutes that have a summary tab. Not while
@@ -469,6 +494,10 @@ export function createMeetingsController({
     if (still && due && !panelInUse()) v().panel = openingPanel(of.p, of.mc);
   }
 
+  /** The panel (`v.panel`) whose tab was opened by `showPanel` since the section was last measured,
+   *  if it has narrow tabs: the section may be narrow already. */
+  let opened = null;
+
   /** Opens panel tab `tab` of meeting `id`, the one shown, for this meeting only: nothing is saved
    *  and the caller draws. A tab it doesn't have opens nothing. */
   function showPanel(id, tab) {
@@ -477,6 +506,7 @@ export function createMeetingsController({
     const tabs = panelTabs(hasTranscript(item(id)));
     if (view.panel?.id !== id || !tabs.includes(tab)) return;
     view.panel = { id, tab, show: true };
+    opened = tabs.length > 1 ? view.panel : null;
     if (view.narrow.on && tabs.length > 1) view.narrow = { ...view.narrow, now: tab };
   }
 
@@ -519,16 +549,35 @@ export function createMeetingsController({
 
   /** The main area was asked for: a narrow section shows Summary, as if it was picked. */
   function showMain() {
+    opened = null;
     v().narrow = { ...v().narrow, tab: 'summary', now: null };
   }
 
   /** The meeting's section is `width` px wide now: answers whether it just became narrow or wide.
-   *  Narrow starts on Summary; nothing is drawn here. */
+   *  Narrow starts on Summary, or on the tab opened for this meeting since the last measurement
+   *  (a link at the start, or after the section changed on another page). Nothing is drawn here,
+   *  and it isn't a move. Compact's Side by side, which can make the section wide itself, shows
+   *  nothing narrow: what it ends in is measured then. */
   function resized(width) {
+    const view = v();
     const on = width < PANEL.narrow;
-    if (on === v().narrow.on) return false;
-    v().narrow = { on, tab: 'summary', now: null };
+    const tab = opened && opened === view.panel ? opened.tab : null;
+    opened = null;
+    if ((view.compare && !sections()) || on === view.narrow.on) return false;
+    view.narrow = { on, tab: 'summary', now: on ? tab : null };
     return true;
+  }
+
+  /** What a narrow section shows: `summary` or a tab of the panel. */
+  const narrowTab = () => shownPanel()?.narrowTab ?? 'summary';
+
+  /** The page shows what it does since the section became narrow or wide (`resized`), without a
+   *  draw: what wasn't read is, and is drawn once nothing is in use, unless the person moved on. */
+  async function crossed() {
+    const at = note('main');
+    if (!await load()) return;
+    if (!held && note('main') === at) held = { select: ':not(*)', at };
+    await drawHeld();
   }
 
   /** A person's tasks in Compact's people popover: Action items, for this meeting only. */
@@ -737,7 +786,8 @@ export function createMeetingsController({
     }
     if (!jobs.length) return false;
     const results = await Promise.all(jobs);
-    if (results.some(Boolean) && state.route === 'meetings' && canRender()) {
+    // A draw keeps the focus, text and cursor of Compact's transcript search.
+    if (results.some(Boolean) && state.route === 'meetings' && canRender(sections() ? null : SEARCH)) {
       await render();
       return false;
     }
@@ -772,21 +822,27 @@ export function createMeetingsController({
   /** The page was just drawn, with everything read so far: no choice waits any more, and the
    *  action items a `/tasks` link opened get the focus. `adds` is the
    *  meeting whose "+ Add" is on screen: a refused task it shows is as any draft from now on, unless
-   *  another meeting's newer one is kept, which it never replaces. */
+   *  another meeting's newer one is kept, which it never replaces. Answers the line Compact shows
+   *  for the first time, or null: the page scrolls to it now and never again. */
   function drawn(adds = null) {
     held = null;
+    let fresh = null;
     const view = v();
     if (!sections()) tabDrawn = { id: view.selected, key: tabsFor(view.selected).tab?.key };
     // The newest link's line was drawn now: a section collapsed or behind another tab isn't.
-    if (lastLink && transcriptShown() && dock.visible().includes('mtg-meeting') && data(lastLink.id).transcript?.segments?.[lastLink.line]) lastLink.line = null;
+    if (lastLink && transcriptShown() && dock.visible().includes('mtg-meeting') && data(lastLink.id).transcript?.segments?.[lastLink.line]) {
+      fresh = lastLink.line;
+      lastLink.line = null;
+    }
     if (view.focusColumn) {
       view.focusColumn = false;
       focus(FIRST_ITEM, { scroll: true });
     }
     const sent = adds !== null && !sections() && !view.addDraft ? view.addSent[adds] : null;
-    if (!sent || sent.saving) return;
+    if (!sent || sent.saving) return fresh;
     delete view.addSent[adds];
     view.addDraft = { id: adds, text: sent.text, owner: sent.owner };
+    return fresh;
   }
 
   /** The text of a document as shown (an earlier version while one is read), read if needed. */
@@ -871,16 +927,21 @@ export function createMeetingsController({
     if (!follows(link)) return;
     if (tab === 'items') focus(FIRST_ITEM, { scroll: true });
     else focus(names && link.line === null ? [at, row] : [row]);
-    if (link.line === null || tab !== 'transcript' || !savedTranscript(m)) return;
-    // Its transcript is read for the page too. The draw that shows the line is never over a field
-    // in use: then the line waits for the next draw, which takes no focus.
+    if (link.line !== null && tab === 'transcript' && savedTranscript(m)) await showLate(link);
+  }
+
+  /** Shows the line `link` still waits for once its transcript is read (the page needs it too),
+   *  with the focus. The draw that shows the line is never over a field in use: then the line
+   *  waits for the next draw, which takes no focus. */
+  async function showLate(link) {
+    const { id, line } = link;
     if (data(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
     if (!follows(link)) return;
     const failed = !!data(id).transcript?.error;
     keepLine();
     if (!canRender()) return;
     if (failed || link.line !== null) await render();
-    if (!failed && follows(link)) focus(at);
+    if (!failed && follows(link)) focus(`#meeting-line-${line}`);
   }
 
   /** A meeting opened by a link that may name no section (a task's "Open meeting", a plugin's
@@ -1509,9 +1570,10 @@ export function createMeetingsController({
   }
 
   /** A time or a task quote: its line in the transcript, highlighted. In Compact it shows in the
-   *  side panel, for this meeting only, with focus on the line. One that had to wait for the
+   *  side panel, for this meeting only, with focus on the line. A time that had to wait for the
    *  transcript leaves a panel field in use alone: it is dropped, as the panel would be drawn
-   *  without that field. From a field elsewhere it takes no focus. */
+   *  without that field. From a field elsewhere it takes no focus. A numbered line shows Transcript
+   *  at once and waits there as a link's does (`lastLink`), until something replaces it. */
   async function gotoLine(id, ref, line) {
     const view = v();
     // One of another meeting takes the main area's place too.
@@ -1541,8 +1603,13 @@ export function createMeetingsController({
     Object.assign(view, { selected: id, pane: sections() ? 'transcript' : 'summary', tq: '', speaker: '', focusLine: index });
     if (sections()) showTab('transcript');
     else showPanel(id, 'transcript');
+    const link = sections() || index === null ? null : { id, to: null, side: note('side'), line: index };
+    lastLink = link;
     await rerender();
-    if (!sections() && index !== null && free) focus(`#meeting-line-${index}`);
+    if (!link || !follows(link)) return;
+    // Nobody waits for it: what comes meanwhile is as after any other click.
+    if (data(id).transcript === undefined && savedTranscript(item(id))) showLate(link).catch(err => toast(err?.message || String(err), 'error'));
+    else if (free) focus(`#meeting-line-${index}`);
   }
 
   // ---------------------------------------------------------------- Default's Tasks section
@@ -1652,12 +1719,15 @@ export function createMeetingsController({
   /** Adds the task in `form`, the one of meeting `id`. Compact's "+ Add" keeps what was sent with
    *  that meeting (`v.addSent`), wherever the person goes, and is locked, at once and in each draw,
    *  until this save ends: added, it is empty; refused, it is as it was, and once it has been shown
-   *  it is as any draft (`drawn`). Default's form has nothing of this. */
+   *  it is as any draft (`drawn`). The draw that unlocks it takes no press away (`renderFree`).
+   *  Default's form has nothing of this. */
   async function addTask(id, form, f) {
     const text = String(f.get('text') || '').trim();
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
     const owner = String(f.get('owner') || '').trim();
     const name = owner ? (item(id)?.ev?.data?.attendees || []).concat(item(id)?.ev?.data?.organizer || []).find(p => String(p?.address || '').toLowerCase() === owner.toLowerCase())?.name || null : null;
+    const place = `[data-form="meeting-task"][data-id="${quoted(id)}"]`;
+    const here = note();
     const sent = sections() ? null : { text: String(f.get('text')), owner: String(f.get('owner') ?? ''), saving: true };
     if (sent) {
       if (v().addSent[id]?.saving) return null;
@@ -1671,7 +1741,7 @@ export function createMeetingsController({
       if (!sent) return;
       if (added) delete v().addSent[id];
       else sent.saving = false;
-      if (!sections() && state.route === 'meetings' && v().selected === id) await render();
+      if (!sections() && state.route === 'meetings' && v().selected === id) await renderFree();
     };
     try {
       await mutate('task_save', { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
@@ -1679,8 +1749,10 @@ export function createMeetingsController({
       await ended(false);
       throw err;
     }
+    // In Compact not from something else they use by now, nor after they moved.
+    const free = sections() || (note() === here && focusFree(place));
     await ended(true);
-    focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
+    if (free) focus(`${place} [name=text]`);
     return null;
   }
 
@@ -1923,9 +1995,12 @@ export function createMeetingsController({
       case 'doc-version-current':
         chose('main');
         delete view.version[`${id}:${docId}`];
-        return render();
+        await render();
+        // The button is gone with its bar.
+        return sections() ? undefined : focus(MENU);
       case 'doc-use-version': {
         chose('main');
+        const at = note('main');
         const key = `${id}:${docId}`;
         const version = Number(el.dataset.version);
         const doc = docOf(id, docId);
@@ -1933,6 +2008,7 @@ export function createMeetingsController({
         await mutate('meeting_doc', { meetingId: id, docId, action: 'version', version, baseVersion: doc?.version, baseRev: doc?.rev });
         // Compact keeps another version chosen meanwhile.
         if (sections() || view.version[key] === version) delete view.version[key];
+        if (!sections() && note('main') === at && focusFree('.ws-mtg-version-bar')) focus(MENU);
         return toast(`Version ${version} is the current one again. The one it replaced is kept.`, 'success');
       }
       case 'doc-main': {
@@ -2054,5 +2130,5 @@ export function createMeetingsController({
   /** The task target's own name, for "Add N to …" and the list's other strings. */
   const taskLabel = () => taskTarget.label || 'Tasks';
 
-  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, showPanel, panelUsed, slotsAnswered, follow, arrive, leaveView, changeView, moved, panelLayout, transcriptShown, acceptTask, data, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, drawHeld, drawn, resized, narrowTab, crossed, showPanel, panelUsed, dividerUsed, slotsAnswered, follow, arrive, leaveView, changeView, moved, panelLayout, transcriptShown, acceptTask, data, reads, glossary, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

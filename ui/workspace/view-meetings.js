@@ -522,11 +522,12 @@ function narrowTabs(mc, { tabs, narrowTab }, drawn) {
 function sidePanel(p, mc, { tab, tabs }) {
   const { m } = mc;
   const [name, body] = PANEL_TABS[tab];
-  return `<aside class="ws-mtg-side" aria-label="Side panel"><div class="ws-mtg-side-tabs"><div class="ws-mtg-side-list" role="tablist" aria-label="Side panel">${tabs.map(t => panelTab(mc, 'meeting-panel-tab', t, t === tab, sideId(m))).join('')}</div>${button('', { action: 'meeting-panel-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close the side panel' })}</div>${hasTranscript(m) ? '' : `<h3 class="ws-mtg-side-title">${name}</h3>`}<div class="ws-mtg-detail" role="tabpanel" id="${e(sideId(m))}" aria-label="${e(name)}" data-meeting="${e(m.id)}" data-panel="${tab}">${body(p, mc)}</div></aside>`;
+  return `<aside class="ws-mtg-side" aria-label="Side panel" data-scroll="${e(`${tab}|${m.id}`)}"><div class="ws-mtg-side-tabs"><div class="ws-mtg-side-list" role="tablist" aria-label="Side panel">${tabs.map(t => panelTab(mc, 'meeting-panel-tab', t, t === tab, sideId(m))).join('')}</div>${button('', { action: 'meeting-panel-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close the side panel' })}</div>${hasTranscript(m) ? '' : `<h3 class="ws-mtg-side-title">${name}</h3>`}<div class="ws-mtg-detail" role="tabpanel" id="${e(sideId(m))}" aria-label="${e(name)}" data-meeting="${e(m.id)}" data-panel="${tab}">${body(p, mc)}</div></aside>`;
 }
 
-/** The divider between the main area and the panel, `w` px wide. */
-const grip = w => `<div class="ws-mtg-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the side panel" aria-valuemin="${PANEL.min}" aria-valuemax="${PANEL.max}" aria-valuenow="${Math.round(w)}"></div>`;
+/** The divider between the main area and the panel, `w` px wide. A draw finds it again, with its
+ *  focus, by `data-divider`. */
+const grip = w => `<div class="ws-mtg-grip" data-divider="meeting-panel" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the side panel" aria-valuemin="${PANEL.min}" aria-valuemax="${PANEL.max}" aria-valuenow="${Math.round(w)}"></div>`;
 
 /** The panel's saved width, checked again as it goes into a style. */
 function panelWidth(saved) {
@@ -538,7 +539,10 @@ function panelWidth(saved) {
  *  `.ws-mtg-body`: the narrow tabs (shown only when the section is narrow), the main area, the
  *  divider and the side panel. The styles lay them out for the section's own width. Side by side
  *  takes the full width, without a panel. Before a transcript the panel is drawn also when it is
- *  closed: a narrow section shows it under the explainer, in one column, with no tabs. */
+ *  closed: a narrow section shows it under the explainer, in one column that scrolls as one, with
+ *  no tabs. `data-scroll` is what a scroll position is kept for (meeting-panel-dom.js): the main
+ *  area's is its meeting and what it shows, with the editor and Side by side apart from the
+ *  summary; the panel's is its tab and meeting. */
 function meetingSection(p, m, mc) {
   if (!m) return `<section class="ws-mtg-meeting-section">${p.banners}<div class="ws-mtg-detail"><div class="ws-mtg-detail-empty">${emptyDetail(p.s)}</div></div></section>`;
   const slots = slotsOf(p, m);
@@ -555,9 +559,11 @@ function meetingSection(p, m, mc) {
   const drawn = !compare && (open || narrow === 'side' || !has);
   const label = ed ? ed.name : compare ? 'Side by side' : has && tab ? tab.label : 'Summary';
   const w = panelWidth(p.panelSaved);
-  const main = `<div class="ws-mtg-main ws-mtg-detail" role="tabpanel" id="${e(mainId(m))}" aria-label="${e(label)}" data-meeting="${e(m.id)}" data-panel="summary">${mainArea(p, mc, { tab, it, ed, compare })}</div>`;
+  const reading = ed ? `${ed.docId}|edit` : compare ? 'compare' : has ? tab?.doc?.id ?? tab?.key ?? '' : '';
+  const place = ` data-scroll="${e(`main|${m.id}|${reading}`)}"`;
+  const main = `<div class="ws-mtg-main ws-mtg-detail" role="tabpanel"${place} id="${e(mainId(m))}" aria-label="${e(label)}" data-meeting="${e(m.id)}" data-panel="summary">${mainArea(p, mc, { tab, it, ed, compare })}</div>`;
   const body = `${has && !compare ? narrowTabs(mc, panel, drawn) : ''}${main}${open ? grip(w) : ''}${drawn ? sidePanel(p, mc, panel) : ''}`;
-  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it, ed, compare, panel }, slots)}<div class="ws-mtg-body"${has ? '' : ' data-alone'} data-meeting="${e(m.id)}" data-panel="${open ? 'open' : 'closed'}" data-narrow="${compare ? 'summary' : narrow}" style="--ws-mtg-panel-w:${w}px">${body}</div></section>`;
+  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it, ed, compare, panel }, slots)}<div class="ws-mtg-body"${has ? '' : ` data-alone${place}`} data-meeting="${e(m.id)}" data-panel="${open ? 'open' : 'closed'}" data-narrow="${compare ? 'summary' : narrow}" style="--ws-mtg-panel-w:${w}px">${body}</div></section>`;
 }
 
 /** What the meeting's part of the page says while there is no meeting to show. */
