@@ -1252,7 +1252,7 @@ mod tests {
             delta["ask"]["threads"][0]["id"], asked["threadId"],
             "{delta}"
         );
-        assert_eq!(delta["ask"]["running"]["threadId"], asked["threadId"]);
+        assert_eq!(delta["ask"]["running"][0]["threadId"], asked["threadId"]);
         assert!(ids(&delta, "jobs").contains(&asked["jobId"].as_str().unwrap().to_string()));
         // The thread is a global record the snapshot never shows: it comes only through `ask`.
         assert!(delta["removed"].as_array().unwrap().is_empty(), "{delta}");
