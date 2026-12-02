@@ -67,7 +67,7 @@ function taskRow(p, mc, t, local) {
 }
 
 /** The Tasks section; `alone` under the explainer of a meeting without a transcript: its tasks and
- *  Add a task, with the task typed in it (`addDraft`), no empty state. With a provider, accepting
+ *  Add a task, with the task typed in it (`defaultAdd`), no empty state. With a provider, accepting
  *  all reads "Add N to <`p.taskLabel`>". */
 export function sectionTasks(p, mc, { alone = false } = {}) {
   const { m } = mc;
@@ -85,7 +85,7 @@ export function sectionTasks(p, mc, { alone = false } = {}) {
     <header class="ws-mtg-tasks-head">${heading}<span class="ws-spacer"></span>${acceptAll}${button('Open board', { action: 'meeting-board', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': m.id } })}</header>
     ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}
     <div class="ws-mtg-tasks-body">${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(t => taskRow(p, mc, t, local)).join('')}</div>` : empty}
-      ${addTaskForm(p, mc, p.v.addDraft?.id === m.id ? p.v.addDraft : null)}
+      ${addTaskForm(p, mc, p.v.defaultAdd?.id === m.id ? p.v.defaultAdd : null)}
     </div>
   </section>`;
 }

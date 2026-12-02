@@ -130,6 +130,9 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // tab, while it is narrow (`on`): `now`, for this meeting only, else `tab`, which stays for the
   // next one.
   addDraft: null, addSent: {}, panel: null, narrow: { on: false, tab: 'summary', now: null },
+  // Default: the task typed in its Tasks section's "+ Add" ({id: meeting id, text, owner}), apart
+  // from Compact's, so typing in one view never replaces what was typed in the other.
+  defaultAdd: null,
 });
 
 /** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't

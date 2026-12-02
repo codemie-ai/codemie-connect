@@ -4889,11 +4889,11 @@ test('an unsaved "+ Add" task survives the panel’s tabs, ×, Side panel, the n
     await way();
     assert.deepEqual([h.state.meetings.addDraft, h.state.meetings.addOpen], [DRAFT, true], name);
   }
-  // It belongs to its meeting: leaving drops it, as it always did. Default keeps it the same way.
+  // It belongs to its meeting: leaving drops it, as it always did. Default keeps its own apart.
   await h.go('mtg-roadmap');
   assert.equal(h.state.meetings.addDraft, null);
   const d = toolbox({ mode: 'default' });
-  assert.deepEqual([draft(d), d.state.meetings.addDraft], [true, { ...DRAFT, id: d.state.meetings.selected }]);
+  assert.deepEqual([draft(d), d.state.meetings.addDraft, d.state.meetings.defaultAdd], [true, null, { ...DRAFT, id: d.state.meetings.selected }]);
 });
 
 const SAM = 'jeroen.devries@philips.test';
@@ -5047,10 +5047,30 @@ test('C: Default’s "+ Add" keeps a typed task through background draws until i
   field(t, 'text', 'Ask Jo');
   await t.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' }));
   await t.ctl.handle('meeting-select', control({ id: 'mtg-philips' }));
-  assert.deepEqual([drawn(t), t.state.meetings.addDraft], [['', ME], null]);
+  assert.deepEqual([drawn(t), t.state.meetings.defaultAdd], [['', ME], null]);
   // Compact's sent tasks are never drawn in Default's form.
   t.state.meetings.addSent = { 'mtg-philips': { text: 'Sent in Compact', owner: '', saving: true } };
   assert.deepEqual(drawn(t), ['', ME]);
+});
+
+test('C: Default’s "+ Add" has its own typed task: typing there leaves Compact’s as it is, and each view draws its own', async () => {
+  const h = adding();
+  h.type('Compact’s own');
+  h.pickOwner(SAM);
+  const kept = h.state.meetings.addDraft;
+  h.toView('default');
+  const drawn = () => meetingSections(h.s, { state: { ...h.state, meetings: { ...h.state.meetings, pane: 'tasks' } }, now: NOW, banners: '', reads: () => ({}) }).match(/<form class="ws-mtg-add-task"[^]*?<\/form>/)[0].match(/name="text"[^>]* value="([^"]*)"/)?.[1] ?? '';
+  assert.equal(drawn(), '', 'Default’s own form');
+  const f = addForm('', ME, 'mtg-philips');
+  f.elements.text.value = 'Default’s own';
+  h.ctl.input({ name: 'text', type: 'text', form: f, dataset: {}, closest: () => null });
+  assert.equal(drawn(), 'Default’s own');
+  assert.equal(h.state.meetings.addDraft, kept, 'Compact’s is as it was');
+  h.toView('compact');
+  h.draw();
+  assert.deepEqual(h.sees(), ['Compact’s own', SAM, false]);
+  h.toView('default');
+  assert.equal(drawn(), 'Default’s own', 'and Default’s too');
 });
 
 test('Default: an add is as before: two can run at once, the form is never locked and nothing is kept or drawn for it', async () => {
