@@ -107,10 +107,11 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
   // The document editor ({meetingId, docId, name, version, rev, draft, original, conflict, mine};
-  // `original` is the text it was opened with or last saved, and `sent` the text of its save while
-  // that runs), the document shown per meeting, the second one in Side by side, an earlier version
-  // being read, the document whose Versions row is open in Compact ("<meeting id>:<document id>"),
-  // the transcript's search and speaker filter, and the meeting whose whole guest list is shown.
+  // `original` is the text it was opened with or last saved, `sent` the text of its save while
+  // that runs, and `earlier` the earlier edits before `mine`, newest first), the document shown
+  // per meeting, the second one in Side by side, an earlier version being read, the document
+  // whose Versions row is open in Compact ("<meeting id>:<document id>"), the transcript's search
+  // and speaker filter, and the meeting whose whole guest list is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, versionsFor: null, tq: '', speaker: '', peopleAll: null,
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.

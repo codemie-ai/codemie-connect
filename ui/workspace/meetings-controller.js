@@ -1475,8 +1475,9 @@ export function createMeetingsController({
    *  one on the base (version and rev) this Save sent: unchanged since Save it closes; typed in
    *  since, it stays open on what this save stored (native keeps the version and adds one to the
    *  rev it was sent), so the next Save follows the person's own, and only what differs from the
-   *  text sent is unsaved. A refusal shows the newer text beside the person's. Until all of that
-   *  is on the edit a Save sends nothing (`saving`): its base would be the old one. */
+   *  text sent is unsaved. With "Your earlier edit" it stays open the same way, so no earlier edit
+   *  goes until the person discards it. A refusal shows the newer text beside the person's. Until
+   *  all of that is on the edit a Save sends nothing (`saving`): its base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
     if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
@@ -1499,7 +1500,7 @@ export function createMeetingsController({
       }
       if (saved) {
         if (mine()) {
-          if (ed.draft === sent.text) back = endEdit(ed, () => note() === at);
+          if (ed.draft === sent.text && !ed.mine) back = endEdit(ed, () => note() === at);
           else Object.assign(ed, { version: sent.version, rev: sent.rev + 1, original: sent.text });
         }
       } else if (mine()) {
@@ -2045,7 +2046,9 @@ export function createMeetingsController({
       case 'doc-edit-rebase': {
         const ed = view.editing;
         if (!ed?.conflict) return undefined;
-        Object.assign(ed, { mine: ed.draft, draft: ed.conflict.text, original: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, conflict: null });
+        // The person's text is the newest earlier edit; the ones before it stay, each once.
+        const kept = [...new Set([ed.draft, ed.mine, ...(ed.earlier || [])])].filter(Boolean);
+        Object.assign(ed, { mine: kept[0] ?? ed.draft, earlier: kept.slice(1), draft: ed.conflict.text, original: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, conflict: null });
         await render();
         return focus('#meeting-doc-editor');
       }

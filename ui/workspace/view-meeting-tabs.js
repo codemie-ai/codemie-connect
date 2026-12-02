@@ -224,11 +224,11 @@ function docBody(p, mc, doc, version, compact, fold = null) {
   return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title, fold })}</article>`;
 }
 
-/** The document editor for edit `ed` of the document called `name`: a conflict's newer text, or
- *  "Your earlier edit", above it. Needs nothing of the document's record. */
+/** The document editor for edit `ed` of the document called `name`: a conflict's newer text, and
+ *  each "Your earlier edit" (newest first), above it. Needs nothing of the document's record. */
 function docEditor(ed, name) {
   const conflict = ed.conflict ? `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>These notes changed while you were editing</strong><p>Version ${e(ed.conflict.version)} was saved meanwhile, so your edit wasn’t saved over it. Read the newer text, then start again from it — your edit stays below to copy from.</p><details class="ws-mtg-newer"><summary>The newer text</summary><pre class="ws-mtg-pre">${e(ed.conflict.text)}</pre></details></div><div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}${button('Start from the newer text', { action: 'doc-edit-rebase', variant: 'primary', size: 'sm', attrs: { 'data-id': ed.meetingId, 'data-doc': ed.docId } })}</div></div>` : '';
-  const mine = !ed.conflict && ed.mine ? `<details class="ws-mtg-newer ws-mtg-mine"><summary>Your earlier edit</summary><pre class="ws-mtg-pre">${e(ed.mine)}</pre></details>` : '';
+  const mine = [ed.mine, ...(ed.earlier || [])].filter(Boolean).map(x => `<details class="ws-mtg-newer ws-mtg-mine"><summary>Your earlier edit</summary><pre class="ws-mtg-pre">${e(x)}</pre></details>`).join('');
   return `${conflict}${mine}<textarea id="meeting-doc-editor" class="ws-textarea ws-mtg-editor" spellcheck="true" aria-label="Edit ${e(name)} (Markdown)">${e(ed.draft)}</textarea>`;
 }
 

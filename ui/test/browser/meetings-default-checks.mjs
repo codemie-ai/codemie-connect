@@ -170,6 +170,10 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         assert(/Added in another window/.test(await page.inputValue('#meeting-doc-editor')), 'the newer text to edit');
         await page.fill('#meeting-doc-editor', `${await page.inputValue('#meeting-doc-editor')}\n\nMy own words.`);
         await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
+        // Saved, and still open with "Your earlier edit" until the person discards it (Default closes without asking, as before).
+        await page.waitForSelector('.ws-toast:has-text("Saved to notes.md")');
+        assert(await page.locator('.ws-mtg-mine pre').textContent() === '# Short summary\n\nMy own words.', 'the earlier edit stays');
+        await page.click('.ws-mtg-doctools [data-action="doc-edit-cancel"]');
         await page.waitForSelector('#meeting-doc-editor', { state: 'detached' });
         const edits = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
         assert(edits.length === 2 && edits[1].baseRev === edits[0].baseRev + 1 && edits[1].baseVersion === edits[0].baseVersion, JSON.stringify(edits.map(x => [x.baseVersion, x.baseRev])));

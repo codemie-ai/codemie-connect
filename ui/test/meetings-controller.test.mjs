@@ -416,7 +416,8 @@ test('doc edit saves with the version it was opened on', async () => {
   ctl.input({ id: 'meeting-doc-editor', value: '# Newer, with mine' });
   await ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
   assert.deepEqual(calls.mutate.at(-1)[1], { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Newer, with mine', baseVersion: 2, baseRev: 2 });
-  assert.equal(state.meetings.editing, null);
+  // Saved, and still open with "Your earlier edit" until the person discards it.
+  assert.deepEqual([state.meetings.editing.mine, state.meetings.editing.original], ['# Mine', '# Newer, with mine']);
   assert.match(calls.toasts.at(-1).message, /Saved to notes\.md/);
 });
 
@@ -2312,7 +2313,8 @@ async function refused(mode = 'default') {
   h.ed = h.state.meetings.editing;
   return h;
 }
-/** Save works again: one more request, on the edit's base, with its text. */
+/** Save works again: one more request, on the edit's base, with its text. It closes the edit,
+ *  but one with "Your earlier edit" stays open until the person discards it. */
 async function savesAgain(h, text) {
   const n = h.saves.length;
   const ed = h.state.meetings.editing;
@@ -2322,7 +2324,7 @@ async function savesAgain(h, text) {
   assert.deepEqual([h.saves[n].data.text, h.saves[n].data.baseVersion, h.saves[n].data.baseRev], [text, ed.version, ed.rev]);
   h.saves[n].done({ saved: true });
   await p;
-  assert.equal(h.state.meetings.editing, null);
+  assert.equal(h.state.meetings.editing, ed.mine ? ed : null);
 }
 
 test('I3 (R40): a second Save while the newer text is read sends nothing, and the person’s text is never replaced by a repeated refusal', async () => {
@@ -2382,6 +2384,44 @@ test('I3 (R40): a refusal for a base the edit has since left changes nothing: no
   await saving;
   assert.equal(s.state.meetings.editing, ed);
   assert.deepEqual([ed.version, ed.rev, ed.draft], [3, 9, 'MY WORK']);
+});
+
+test('A: a second conflict keeps the first "Your earlier edit" too, and a Save keeps them all until the person discards them', async () => {
+  /** Every "Your earlier edit" the edit keeps, newest first. */
+  const earlier = ed => [ed.mine, ...(ed.earlier || [])].filter(x => x != null);
+  for (const mode of ['default', 'compact']) {
+    const h = await refused(mode);
+    h.conflictRead().done({ text: 'THEIRS' });
+    await h.saving;
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.deepEqual(earlier(h.ed), ['MY WORK'], mode);
+    // A second edit, refused again.
+    h.type('SECOND WORK');
+    const second = h.save();
+    await tick();
+    h.saves[1].fail(failure('conflict', 'This document changed while you were editing it.'));
+    await tick();
+    h.record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes').rev = 3;
+    h.reads.at(-1).done({ text: 'THEIRS 2' });
+    await second;
+    assert.equal(h.ed.conflict?.text, 'THEIRS 2', mode);
+    assert.deepEqual(earlier(h.ed), ['MY WORK'], `${mode}: kept beside the second conflict`);
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.deepEqual([h.ed.draft, h.ed.rev, earlier(h.ed)], ['THEIRS 2', 3, ['SECOND WORK', 'MY WORK']], `${mode}: neither earlier edit is gone`);
+    // A successful Save keeps the edit open with both, on what it stored.
+    h.type('THEIRS 2, merged');
+    const saving = h.save();
+    await tick();
+    h.stored1(2);
+    await saving;
+    assert.equal(h.state.meetings.editing, h.ed, `${mode}: still open after Save`);
+    assert.deepEqual([h.ed.draft, h.ed.original, h.ed.rev, h.ed.conflict, earlier(h.ed)], ['THEIRS 2, merged', 'THEIRS 2, merged', 4, null, ['SECOND WORK', 'MY WORK']], mode);
+    assert.match(h.calls.toasts.at(-1).message, /Saved to notes\.md/, mode);
+    // Only Cancel (in Compact after its question) discards them.
+    await h.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    if (h.state.meetings.editing) await h.calls.modals.at(-1).onConfirm();
+    assert.equal(h.state.meetings.editing, null, mode);
+  }
 });
 
 test('I3 (R40): an edit cancelled or replaced while the newer text is read gets no conflict, and a failed read of it still lets the person save', async () => {

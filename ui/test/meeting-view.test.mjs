@@ -316,6 +316,15 @@ test('while editing, the strip says so with Cancel and Save, and the editor repl
   assert.doesNotMatch(other, /ws-mtg-editing|<textarea id="meeting-doc-editor"/);
 });
 
+test('A: every "Your earlier edit" shows above the editor, newest first, also beside a conflict', () => {
+  const two = { mine: '# Second <i>', earlier: ['# First <i>'] };
+  for (const more of [{}, { conflict: { text: '# Theirs', version: 3, rev: 3 } }]) {
+    const html = sectionOf(snapshot(), { editing: editOf({ ...two, ...more }) });
+    assert.equal(html.match(/<summary>Your earlier edit<\/summary>/g)?.length, 2, JSON.stringify(more));
+    assert.match(html, /<pre class="ws-mtg-pre"># Second &lt;i&gt;<\/pre>[^]*<pre class="ws-mtg-pre"># First &lt;i&gt;<\/pre><\/details><textarea id="meeting-doc-editor"/, JSON.stringify(more));
+  }
+});
+
 test('a failed notes run still says so above the editor, with its way on', () => {
   const s = snapshot();
   s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips').data.notesError = { code: 'timeout', message: 'Claude took too long.' };
