@@ -1408,7 +1408,7 @@ export function createMeetingsController({
       if (note('main') !== clicked || edits !== started) return undefined;
       if (asks()) return ask();
       edits++;
-      v().editing = { meetingId: id, docId, name: doc.name, version: doc.version, rev: doc.rev, draft: text, original: text, conflict: null, mine: null };
+      v().editing = { meetingId: id, docId, name: doc.name, version: doc.version, rev: doc.rev, created: doc.createdAt, draft: text, original: text, conflict: null, mine: null };
       return showEditor({ late: true });
     });
   }
@@ -1472,20 +1472,21 @@ export function createMeetingsController({
   }
 
   /** Saves the open edit. Its answer changes that edit only, and only while it is still the open
-   *  one on the base (version and rev) this Save sent: unchanged since Save it closes; typed in
-   *  since, it stays open on what this save stored (native keeps the version and adds one to the
-   *  rev it was sent), so the next Save follows the person's own, and only what differs from the
-   *  text sent is unsaved. With "Your earlier edit" it stays open the same way, so no earlier edit
-   *  goes until the person discards it. A refusal shows the newer text beside the person's. Until
-   *  all of that is on the edit a Save sends nothing (`saving`): its base would be the old one. */
+   *  one on the base (version, rev and when the document was made) this Save sent: unchanged
+   *  since Save it closes; typed in since, it stays open on what this save stored (native keeps
+   *  the version and adds one to the rev it was sent), so the next Save follows the person's own,
+   *  and only what differs from the text sent is unsaved. With "Your earlier edit" it stays open
+   *  the same way, so no earlier edit goes until the person discards it. A refusal shows the newer
+   *  text beside the person's. Until all of that is on the edit a Save sends nothing (`saving`):
+   *  its base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
     if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
     const doc = docOf(id, docId);
-    const sent = { text: ed.draft, version: ed.version, rev: ed.rev };
+    const sent = { text: ed.draft, version: ed.version, rev: ed.rev, created: ed.created };
     const at = note();
     /** Still the open edit, on the base this Save sent (not started from a newer text since). */
-    const mine = () => v().editing === ed && ed.version === sent.version && ed.rev === sent.rev;
+    const mine = () => v().editing === ed && ed.version === sent.version && ed.rev === sent.rev && ed.created === sent.created;
     let saved = false;
     let draw = false;
     let back = false;
@@ -1493,7 +1494,7 @@ export function createMeetingsController({
     ed.sent = sent.text;
     try {
       try {
-        await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
+        await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev, baseCreatedAt: sent.created });
         saved = true;
       } catch (err) {
         if (err?.code !== 'conflict') throw err;
@@ -1509,7 +1510,7 @@ export function createMeetingsController({
         const text = await docText(id, docId).catch(() => '');
         if (mine()) {
           const latest = docOf(id, docId) || doc;
-          ed.conflict = { text, version: latest?.version, rev: latest?.rev };
+          ed.conflict = { text, version: latest?.version, rev: latest?.rev, created: latest?.createdAt };
           draw = true;
         }
       }
@@ -2048,7 +2049,7 @@ export function createMeetingsController({
         if (!ed?.conflict) return undefined;
         // The person's text is the newest earlier edit; the ones before it stay, each once.
         const kept = [...new Set([ed.draft, ed.mine, ...(ed.earlier || [])])].filter(Boolean);
-        Object.assign(ed, { mine: kept[0] ?? ed.draft, earlier: kept.slice(1), draft: ed.conflict.text, original: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, conflict: null });
+        Object.assign(ed, { mine: kept[0] ?? ed.draft, earlier: kept.slice(1), draft: ed.conflict.text, original: ed.conflict.text, version: ed.conflict.version, rev: ed.conflict.rev, created: ed.conflict.created, conflict: null });
         await render();
         return focus('#meeting-doc-editor');
       }

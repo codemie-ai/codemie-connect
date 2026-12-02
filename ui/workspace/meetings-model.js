@@ -106,7 +106,8 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
-  // The document editor ({meetingId, docId, name, version, rev, draft, original, conflict, mine};
+  // The document editor ({meetingId, docId, name, version, rev, created, draft, original, conflict,
+  // mine}; `created` is when the document was made (`createdAt`), so notes made again differ;
   // `original` is the text it was opened with or last saved, `sent` the text of its save while
   // that runs, and `earlier` the earlier edits before `mine`, newest first), the document shown
   // per meeting, the second one in Side by side, an earlier version being read, the document

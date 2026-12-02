@@ -404,7 +404,7 @@ test('doc edit saves with the version it was opened on', async () => {
   answers.meeting_doc = failure('conflict', 'The notes changed.');
   answers.meeting_read = () => ({ text: '# Newer' });
   await ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Mine', baseVersion: 1, baseRev: 1 }]);
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Mine', baseVersion: 1, baseRev: 1, baseCreatedAt: doc.createdAt }]);
   // Native refused: the newer text is shown, the person's edit stays, nothing is overwritten.
   const { editing } = state.meetings;
   assert.deepEqual([editing.draft, editing.conflict.text, editing.conflict.version, editing.conflict.rev], ['# Mine', '# Newer', 2, 2]);
@@ -415,7 +415,7 @@ test('doc edit saves with the version it was opened on', async () => {
   delete answers.meeting_doc;
   ctl.input({ id: 'meeting-doc-editor', value: '# Newer, with mine' });
   await ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
-  assert.deepEqual(calls.mutate.at(-1)[1], { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Newer, with mine', baseVersion: 2, baseRev: 2 });
+  assert.deepEqual(calls.mutate.at(-1)[1], { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Newer, with mine', baseVersion: 2, baseRev: 2, baseCreatedAt: doc.createdAt });
   // Saved, and still open with "Your earlier edit" until the person discards it.
   assert.deepEqual([state.meetings.editing.mine, state.meetings.editing.original], ['# Mine', '# Newer, with mine']);
   assert.match(calls.toasts.at(-1).message, /Saved to notes\.md/);
@@ -1905,10 +1905,10 @@ test('I3: text typed after Save stays in the open edit, and its next Save is on 
     await first;
     assert.equal(h.state.meetings.editing, ed, `${mode}: still open`);
     assert.deepEqual([ed.draft, ed.version, ed.rev, ed.conflict], ['# A, first, and more', 1, 2, null], `${mode}: on the saved text’s version and rev`);
-    assert.deepEqual(h.saves[0].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first', baseVersion: 1, baseRev: 1 });
+    assert.deepEqual(h.saves[0].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first', baseVersion: 1, baseRev: 1, baseCreatedAt: ed.created });
     const second = h.save();
     await tick();
-    assert.deepEqual(h.saves[1].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first, and more', baseVersion: 1, baseRev: 2 });
+    assert.deepEqual(h.saves[1].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first, and more', baseVersion: 1, baseRev: 2, baseCreatedAt: ed.created });
     h.stored1(1);
     await second;
     assert.equal(h.state.meetings.editing, null, mode);
@@ -2421,6 +2421,34 @@ test('A: a second conflict keeps the first "Your earlier edit" too, and a Save k
     await h.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
     if (h.state.meetings.editing) await h.calls.modals.at(-1).onConfirm();
     assert.equal(h.state.meetings.editing, null, mode);
+  }
+});
+
+test('B: Save says when the edited document was made, so notes deleted and made again are a conflict, and starting from them saves', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = editing(mode);
+    const doc = () => h.record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes');
+    const made = doc().createdAt;
+    assert.equal(typeof made, 'number');
+    await h.edit('mtg-philips', 'meeting-notes', '# A');
+    h.type('MY WORK');
+    const first = h.save();
+    await tick();
+    assert.deepEqual(h.saves[0].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: 'MY WORK', baseVersion: 1, baseRev: 1, baseCreatedAt: made }, mode);
+    // Deleted and made again meanwhile: version 1, rev 1 again, made later. Native refuses.
+    Object.assign(doc(), { version: 1, rev: 1, createdAt: made + 600 });
+    h.saves[0].fail(failure('conflict', 'This document changed while you were editing it.'));
+    await tick();
+    h.reads.at(-1).done({ text: 'MADE AGAIN' });
+    await first;
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.deepEqual([h.state.meetings.editing.draft, h.state.meetings.editing.mine], ['MADE AGAIN', 'MY WORK'], mode);
+    // The next Save is on the notes made again.
+    const second = h.save();
+    await tick();
+    assert.deepEqual([h.saves[1].data.baseVersion, h.saves[1].data.baseRev, h.saves[1].data.baseCreatedAt], [1, 1, made + 600], mode);
+    h.stored1(1);
+    await second;
   }
 });
 
