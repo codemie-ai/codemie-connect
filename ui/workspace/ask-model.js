@@ -22,9 +22,9 @@ export const newAskView = () => ({ from: null, focusBack: null, backFocus: null,
 /** A question in a chat whose answer still runs (Copy "Field"). */
 export const BUSY = 'Connect is still answering. Stop it or wait.';
 /** At most this many answers run at once, app-wide (native refuses more with `busy_limit`). */
-export const MAX_ANSWERS = 3;
+export const MAX_ANSWERS = 2;
 /** A question while `MAX_ANSWERS` answers run. */
-export const BUSY_LIMIT = 'Connect is answering 3 questions. Wait for one to finish.';
+export const BUSY_LIMIT = 'Connect is answering 2 questions. Wait for one to finish.';
 /** Recent shows at most this many questions. */
 export const RECENT_MAX = 5;
 /** A label's own text (a sender, a title) is cut to this many characters, as native cuts it. */

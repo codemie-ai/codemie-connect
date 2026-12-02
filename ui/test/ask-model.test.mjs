@@ -116,10 +116,10 @@ test('the field reads "Answering…" only while the chat it last opened is answe
   assert.doesNotMatch(html, /⌘\. to stop/);
   assert.match(html, /data-running/);
   assert.match(askField({ route: 'today', ask: { ...newAskView(), fieldThread: 'ask-7f2c' } }, withAsk(askSnapshot(), 'idle')), /placeholder="Ask…"/);
-  assert.match(askField({ route: 'today', ask: { ...newAskView(), error: BUSY_LIMIT } }, s), /role="alert">Connect is answering 3 questions\. Wait for one to finish\./);
+  assert.match(askField({ route: 'today', ask: { ...newAskView(), error: BUSY_LIMIT } }, s), /role="alert">Connect is answering 2 questions\. Wait for one to finish\./);
 });
 
-test('runningFor finds a chat\'s entry in the running list; anyRunning; atLimit at 3', () => {
+test('runningFor finds a chat\'s entry in the running list; anyRunning; atLimit at 2', () => {
   const two = withAsk(askSnapshot(), 'twoRunning');
   assert.deepEqual(runningFor(two, 'ask-7f2c'), { jobId: 'job-9', startedAt: 1795000401, threadId: 'ask-7f2c', turnId: 'turn-2' });
   assert.equal(runningFor(two, 'ask-51bd').jobId, 'job-10');
@@ -128,9 +128,9 @@ test('runningFor finds a chat\'s entry in the running list; anyRunning; atLimit 
   assert.equal(runningFor(null, 'ask-7f2c'), null);
   assert.equal(anyRunning(two), true);
   assert.equal(anyRunning(withAsk(askSnapshot(), 'idle')), false);
-  assert.equal(atLimit(two), false);
-  const three = { ask: { ...two.ask, running: [...two.ask.running, { threadId: 'ask-3a9e', turnId: 'turn-2', jobId: 'job-11', startedAt: 1795000403 }] } };
-  assert.equal(atLimit(three), true);
+  assert.equal(atLimit(two), true);
+  const one = { ask: { ...two.ask, running: two.ask.running.slice(0, 1) } };
+  assert.equal(atLimit(one), false);
   assert.equal(atLimit(null), false);
 });
 

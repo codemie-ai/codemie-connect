@@ -179,17 +179,15 @@ test('while another chat answers the field still asks; at the limit Enter shows 
   await ctl.submitField();
   assert.equal(calls.mutate.length, 1, 'another chat answering does not block a new question');
   assert.equal(state.ask.fieldThread, 'ask-new1', 'the field remembers the chat it opened');
-  // Three answering: refused here, before native.
-  const full = snapshot('twoRunning');
-  full.ask = { ...full.ask, running: [...full.ask.running, { threadId: 'ask-3a9e', turnId: 'turn-2', jobId: 'job-11', startedAt: 1795000403 }] };
-  const limit = harness({ s: full });
-  limit.ctl.input('a fourth');
+  // Two answering: refused here, before native.
+  const limit = harness({ s: snapshot('twoRunning') });
+  limit.ctl.input('a third');
   await limit.ctl.submitField();
   assert.equal(limit.calls.mutate.length, 0);
-  assert.equal(limit.state.ask.error, 'Connect is answering 3 questions. Wait for one to finish.');
-  assert.match(limit.calls.html, /role="alert">Connect is answering 3 questions/);
+  assert.equal(limit.state.ask.error, 'Connect is answering 2 questions. Wait for one to finish.');
+  assert.match(limit.calls.html, /role="alert">Connect is answering 2 questions/);
   // A busy or busy_limit refusal from native says its own words, under the box.
-  for (const [code, message] of [['busy', 'Connect is still answering. Stop it or wait.'], ['busy_limit', 'Connect is answering 3 questions. Wait for one to finish.']]) {
+  for (const [code, message] of [['busy', 'Connect is still answering. Stop it or wait.'], ['busy_limit', 'Connect is answering 2 questions. Wait for one to finish.']]) {
     const raced = harness({ refuse: { code, message } });
     raced.ctl.input('q');
     await raced.ctl.submitField();
@@ -198,7 +196,7 @@ test('while another chat answers the field still asks; at the limit Enter shows 
     assert.deepEqual(raced.calls.go, []);
     assert.equal(raced.calls.failed.length, 0);
   }
-  limit.ctl.input('a fourth!');
+  limit.ctl.input('a third!');
   assert.equal(limit.state.ask.error, '', 'a change clears the refusal');
 });
 
@@ -414,20 +412,19 @@ test('stop() with no job stops only the open chat\'s answer, and nothing when th
 
 test('at the limit the page box shows the limit and sends nothing; the open chat answering shows busy', async () => {
   const full = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {} });
-  full.s.ask = { ...full.s.ask, running: [...full.s.ask.running, { threadId: 'ask-x', turnId: 'turn-1', jobId: 'job-11', startedAt: 1795000403 }] };
   await full.ctl.submitPage('More?');
   assert.equal(full.calls.mutate.length, 0);
-  assert.equal(full.state.ask.pageError, 'Connect is answering 3 questions. Wait for one to finish.');
-  // Two answering elsewhere: a question in this chat goes.
-  const two = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {} });
+  assert.equal(full.state.ask.pageError, 'Connect is answering 2 questions. Wait for one to finish.');
+  // One answering elsewhere: a question in this chat goes.
+  const two = pageHarness({ askState: 'running', threadId: 'ask-3a9e', threads: {} });
   await two.ctl.openThread();
   two.calls.mutate.length = 0;
   await two.ctl.submitPage('More?');
   assert.equal(two.calls.mutate[0][0], 'ask_start');
   // A busy_limit refusal from native shows under the box.
-  const raced = pageHarness({ refuse: Object.assign(new Error('Connect is answering 3 questions. Wait for one to finish.'), { code: 'busy_limit' }) });
+  const raced = pageHarness({ refuse: Object.assign(new Error('Connect is answering 2 questions. Wait for one to finish.'), { code: 'busy_limit' }) });
   await raced.ctl.submitPage('More?');
-  assert.equal(raced.state.ask.pageError, 'Connect is answering 3 questions. Wait for one to finish.');
+  assert.equal(raced.state.ask.pageError, 'Connect is answering 2 questions. Wait for one to finish.');
   assert.equal(raced.calls.failed.length, 0);
 });
 

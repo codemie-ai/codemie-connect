@@ -246,9 +246,9 @@ test('a chat whose newest answer ended unseen shows the dot "New answer"; seen, 
   assert.doesNotMatch(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: true, now: NOW }), 'ask-7f2c'), /New answer/);
 });
 
-test('at the limit the box shows "Connect is answering 3 questions. Wait for one to finish."', () => {
-  const html = askPage(state({ pageError: 'Connect is answering 3 questions. Wait for one to finish.' }), snapshot('twoRunning'), thread(), { now: NOW });
-  assert.match(html, /<p class="ws-ask-error" role="alert">Connect is answering 3 questions\. Wait for one to finish\.<\/p>/);
+test('at the limit the box shows "Connect is answering 2 questions. Wait for one to finish."', () => {
+  const html = askPage(state({ pageError: 'Connect is answering 2 questions. Wait for one to finish.' }), snapshot('twoRunning'), thread(), { now: NOW });
+  assert.match(html, /<p class="ws-ask-error" role="alert">Connect is answering 2 questions\. Wait for one to finish\.<\/p>/);
 });
 
 test('when idle the box shows the send button named "Ask" and no Stop', () => {

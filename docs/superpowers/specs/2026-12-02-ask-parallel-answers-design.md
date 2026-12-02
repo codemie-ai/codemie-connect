@@ -12,8 +12,9 @@ The user said Ask "shouldn't stop running answer, it should allow to finish and 
 - **Answers run in the background.**
   - Leaving a chat doesn't stop its answer.
   - The menu's Ask field, ⌘K and the Chats pane's "+" start a new chat while others are still answering.
-- **At most 3 answers at once, app-wide. [call, approved]**
-  - A fourth question is refused inline: "Connect is answering 3 questions. Wait for one to finish."
+- **At most 2 answers at once, app-wide. [call, approved; changed to 2 on 2026-12-02 by the user]**
+  - Changed to 2 on 2026-12-02 by the user: the job runner runs at most 2 Claude jobs at once, shared with drafts, summaries, notes and automations, so an answer can still wait for a slot.
+  - A third question is refused inline: "Connect is answering 2 questions. Wait for one to finish."
   - Nothing is stopped to make room.
 - **Within one chat, one answer at a time.** That chat's follow-up box stays disabled with today's reason ("Connect is still answering. Stop it or wait.") until its answer ends.
 - **Progress in the Chats pane and the "Chats ▾" menu.**
@@ -25,7 +26,7 @@ The user said Ask "shouldn't stop running answer, it should allow to finish and 
   - The Stop button shows in that chat's box while its answer runs.
   - ⌘. with the menu's Ask field focused (not on the Ask page) stops nothing.
   - On a chat with no answer running, ⌘. does nothing.
-- **The menu's Ask field.** While answers run elsewhere, it still accepts a question, unless 3 are running. It shows "Answering…" only while the chat it last opened is answering. Otherwise it shows its normal placeholder.
+- **The menu's Ask field.** While answers run elsewhere, it still accepts a question, unless 2 are running. It shows "Answering…" only while the chat it last opened is answering. Otherwise it shows its normal placeholder.
 - **Unchanged.** Deleting a chat still cancels that chat's own answer first. Delete all and the voice-copy deletions still stop every running answer. Start-up still settles turns left queued or running whose job is gone.
 
 ## Non-goals

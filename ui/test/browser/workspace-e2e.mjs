@@ -1251,13 +1251,13 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       const threadId = d.threadId || `ask-${crypto.randomUUID().slice(0, 12)}`;
       const jobId = `job-${crypto.randomUUID().slice(0, 8)}`;
       if (!askLive) return { threadId, turnId: 'turn-1', jobId };
-      // ask-checks.mjs (`open({ ask })`): as ask/ops.rs, one answer per chat and 3 at once (the
+      // ask-checks.mjs (`open({ ask })`): as ask/ops.rs, one answer per chat and 2 at once (the
       // chat checked first); the turn is written `running` into the thread `ask_read` answers,
       // with its `ask` job and an entry first in the snapshot's `running`, until `__askJob` (or
       // Stop) settles it.
       const runs = s.ask?.running || [];
       if (d.threadId && runs.some(r => r.threadId === d.threadId)) throw { code: 'busy', message: 'Connect is still answering. Stop it or wait.' };
-      if (runs.length >= 3) throw { code: 'busy_limit', message: 'Connect is answering 3 questions. Wait for one to finish.' };
+      if (runs.length >= 2) throw { code: 'busy_limit', message: 'Connect is answering 2 questions. Wait for one to finish.' };
       const threads = (window.__askThreads ||= {});
       const kept = askThread && threadId === askThread.id && !(window.__askDeleted || []).includes(threadId) ? clone(askThread) : null;
       const t = threads[threadId] || kept || { id: threadId, createdAt: now(), updatedAt: now(), nextRef: 1, turns: [] };

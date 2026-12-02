@@ -53,8 +53,8 @@ const SUMMARY_READ_MAX: u64 = 1_000_000;
 const QUESTION_REFUSAL: &str = "Type a question, up to 2,000 characters.";
 const BUSY: &str = "Connect is still answering. Stop it or wait.";
 /// The most `ask` answers that run at once, app-wide.
-const MAX_ANSWERS: usize = 3;
-const BUSY_LIMIT: &str = "Connect is answering 3 questions. Wait for one to finish.";
+const MAX_ANSWERS: usize = 2;
+const BUSY_LIMIT: &str = "Connect is answering 2 questions. Wait for one to finish.";
 const GONE: &str = "That conversation is gone. Ask again.";
 const LONG: &str = "This conversation is long. Start a new question.";
 /// A turn whose job is gone with no sentence of its own (start-up).
@@ -1322,9 +1322,7 @@ mod tests {
     async fn a_follow_up_in_an_answering_chat_at_the_cap_is_busy_not_the_limit() {
         let e = env(vec![]);
         let first = ask(&e.core, json!({"question": "One?"})).await.unwrap();
-        for q in ["Two?", "Three?"] {
-            ask(&e.core, json!({ "question": q })).await.unwrap();
-        }
+        ask(&e.core, json!({ "question": "Two?" })).await.unwrap();
         let refused = ask(
             &e.core,
             json!({"threadId": first["threadId"], "question": "More?"}),
@@ -1343,7 +1341,7 @@ mod tests {
             &thread("ask-idle", at, vec![turn(1, at, "Q?", TurnState::Done)]),
         )
         .unwrap();
-        for q in ["One?", "Two?", "Three?"] {
+        for q in ["One?", "Two?"] {
             ask(&e.core, json!({ "question": q })).await.unwrap();
         }
         let refused = ask(
@@ -1356,21 +1354,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fourth_answer_is_refused_with_the_limit() {
+    async fn a_third_answer_is_refused_with_the_limit() {
         let e = env(vec![]);
-        for q in ["One?", "Two?", "Three?"] {
+        for q in ["One?", "Two?"] {
             ask(&e.core, json!({ "question": q })).await.unwrap();
         }
-        let refused = ask(&e.core, json!({"question": "Four?"}))
+        let refused = ask(&e.core, json!({"question": "Three?"}))
             .await
             .unwrap_err();
         assert_eq!(refused.code, "busy_limit");
         assert_eq!(
             refused.message,
-            "Connect is answering 3 questions. Wait for one to finish."
+            "Connect is answering 2 questions. Wait for one to finish."
         );
-        assert_eq!(jobs(&e.core).len(), 3);
-        assert_eq!(store::list(&e.core.repo().unwrap()).unwrap().len(), 3);
+        assert_eq!(jobs(&e.core).len(), 2);
+        assert_eq!(store::list(&e.core.repo().unwrap()).unwrap().len(), 2);
     }
 
     #[tokio::test]

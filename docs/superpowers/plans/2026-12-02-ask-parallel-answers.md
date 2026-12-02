@@ -22,7 +22,7 @@
   - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - **Name rule:** run the forbidden-name grep given in your dispatch before every commit. It must print nothing.
 - **Copy (exact):**
-  - Cap refusal: "Connect is answering 3 questions. Wait for one to finish." (code `busy_limit`).
+  - Cap refusal: "Connect is answering 2 questions. Wait for one to finish." (code `busy_limit`).
   - Same-chat refusal: today's `BUSY` copy (code `busy`).
   - Accessible texts: "Answering" (spinner) and "New answer" (dot).
 - **Snapshot shape:** `ask.running` is `[{threadId, turnId, jobId, startedAt}]`, newest first, `[]` when none. Regenerate the contract fixtures with the change and commit the JSON (see `.ai-run/guides/testing/testing-patterns.md`).
@@ -56,7 +56,7 @@
 In `ask/ops.rs` tests:
 - `a_second_chat_can_ask_while_the_first_answers`: submit in thread A, then a new question with no thread. The second is accepted, and two `ask` jobs are queued.
 - `a_follow_up_in_a_chat_that_is_answering_is_refused_busy`: code `busy`.
-- `a_fourth_answer_is_refused_with_the_limit`: three accepted, the fourth refused with code `busy_limit` and the exact copy. No job or turn is written for it.
+- `a_third_answer_is_refused_with_the_limit`: two accepted, the third refused with code `busy_limit` and the exact copy. No job or turn is written for it.
 - `deleting_one_answering_chat_cancels_only_its_job`: two running. Delete A, so A's job is cancelled and B's is still queued or running.
 - `start_up_settles_every_turn_left_running`: two turns left running with no live job. Both are settled, as one was before.
 
@@ -112,7 +112,7 @@ Unit tests:
   - A's row in the Chats pane has the spinner with the text "Answering".
   - With A open, A's box has Stop with A's `data-job`.
   - A chat whose last turn is done, and whose turn id isn't in `seen`, shows the dot "New answer". Opening it, by the controller marking it seen, removes the dot.
-  - At the limit, submitting from the box or the menu field shows "Connect is answering 3 questions. Wait for one to finish."
+  - At the limit, submitting from the box or the menu field shows "Connect is answering 2 questions. Wait for one to finish."
 - **Controller:**
   - `stop()` with no `jobId` stops the open chat's entry only, and does nothing when the open chat isn't running.
   - Seen answers: storage that throws on read and on write leaves `seen` as `{}`, with no exception.
