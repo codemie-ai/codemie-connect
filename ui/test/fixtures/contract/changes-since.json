@@ -6,7 +6,7 @@
     "snapshot": {
       "ask": {
         "inMenu": false,
-        "running": null,
+        "running": [],
         "threads": []
       },
       "automationTemplates": [],
@@ -489,7 +489,7 @@
     "snapshot": {
       "ask": {
         "inMenu": false,
-        "running": null,
+        "running": [],
         "threads": []
       },
       "automationTemplates": [],
@@ -939,7 +939,7 @@
   "delta": {
     "ask": {
       "inMenu": false,
-      "running": null,
+      "running": [],
       "threads": []
     },
     "authError": null,

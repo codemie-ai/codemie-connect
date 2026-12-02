@@ -52,6 +52,9 @@ const SUMMARY_READ_MAX: u64 = 1_000_000;
 
 const QUESTION_REFUSAL: &str = "Type a question, up to 2,000 characters.";
 const BUSY: &str = "Connect is still answering. Stop it or wait.";
+/// The most `ask` answers that run at once, app-wide.
+const MAX_ANSWERS: usize = 3;
+const BUSY_LIMIT: &str = "Connect is answering 3 questions. Wait for one to finish.";
 const GONE: &str = "That conversation is gone. Ask again.";
 const LONG: &str = "This conversation is long. Start a new question.";
 /// A turn whose job is gone with no sentence of its own (start-up).
@@ -306,11 +309,19 @@ impl Core {
         }
         let hidden = hidden_calendars(&req.data);
         let mut r = self.repo()?;
-        if r.jobs()?
-            .iter()
-            .any(|j| j.kind == KIND && matches!(j.state.as_str(), "queued" | "running"))
-        {
-            return Err(WorkspaceError::new("busy", BUSY));
+        let answering: Vec<Job> = r
+            .jobs()?
+            .into_iter()
+            .filter(|j| j.kind == KIND && matches!(j.state.as_str(), "queued" | "running"))
+            .collect();
+        if let Some(tid) = req.data["threadId"].as_str() {
+            let key = format!("{KIND}:{tid}");
+            if answering.iter().any(|j| j.key == key) {
+                return Err(WorkspaceError::new("busy", BUSY));
+            }
+        }
+        if answering.len() >= MAX_ANSWERS {
+            return Err(WorkspaceError::new("busy_limit", BUSY_LIMIT));
         }
         let at = now();
         let mut thread = match req.data["threadId"].as_str() {
@@ -1274,19 +1285,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_ask_at_a_time() {
+    async fn a_second_chat_can_ask_while_the_first_answers() {
         let e = env(vec![]);
         let first = ask(&e.core, json!({"question": "When is the QBR?"}))
             .await
             .unwrap();
-        let refused = ask(&e.core, json!({"question": "Who is Marek Novak?"}))
+        let second = ask(&e.core, json!({"question": "Who is Marek Novak?"}))
             .await
-            .unwrap_err();
-        assert_eq!(refused.code, "busy");
-        assert_eq!(
-            refused.message,
-            "Connect is still answering. Stop it or wait."
-        );
+            .unwrap();
+        assert_ne!(first["threadId"], second["threadId"]);
+        assert_eq!(jobs(&e.core).len(), 2);
+        assert_eq!(store::list(&e.core.repo().unwrap()).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_in_a_chat_that_is_answering_is_refused_busy() {
+        let e = env(vec![]);
+        let first = ask(&e.core, json!({"question": "When is the QBR?"}))
+            .await
+            .unwrap();
         let follow = ask(
             &e.core,
             json!({"threadId": first["threadId"], "question": "And the agenda?"}),
@@ -1294,8 +1311,53 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(follow.code, "busy");
+        assert_eq!(
+            follow.message,
+            "Connect is still answering. Stop it or wait."
+        );
         assert_eq!(jobs(&e.core).len(), 1);
-        assert_eq!(store::list(&e.core.repo().unwrap()).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_fourth_answer_is_refused_with_the_limit() {
+        let e = env(vec![]);
+        for q in ["One?", "Two?", "Three?"] {
+            ask(&e.core, json!({ "question": q })).await.unwrap();
+        }
+        let refused = ask(&e.core, json!({"question": "Four?"}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "busy_limit");
+        assert_eq!(
+            refused.message,
+            "Connect is answering 3 questions. Wait for one to finish."
+        );
+        assert_eq!(jobs(&e.core).len(), 3);
+        assert_eq!(store::list(&e.core.repo().unwrap()).unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn deleting_one_answering_chat_cancels_only_its_job() {
+        let e = env(vec![]);
+        let a = ask(&e.core, json!({"question": "When is the QBR?"}))
+            .await
+            .unwrap();
+        let b = ask(&e.core, json!({"question": "Who is Marek Novak?"}))
+            .await
+            .unwrap();
+        op(
+            &e.core,
+            Operation::AskDelete,
+            json!({ "threadId": a["threadId"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(job(&e.core, &a["jobId"]).state, "cancelled");
+        assert!(matches!(
+            job(&e.core, &b["jobId"]).state.as_str(),
+            "queued" | "running"
+        ));
+        assert!(thread_of(&e.core, b["threadId"].as_str().unwrap()).is_some());
     }
 
     #[tokio::test]
@@ -1924,6 +1986,25 @@ mod tests {
         let settled = thread_of(&e.core, "ask-orphan").unwrap().turns[0].clone();
         assert_eq!(settled.state, TurnState::Failed);
         assert_eq!(settled.error.unwrap().code, "failed");
+    }
+
+    #[tokio::test]
+    async fn start_up_settles_every_turn_left_running() {
+        let e = env(vec![]);
+        for n in 0..2 {
+            let mut t = turn(1, now() - 60, "Q?", TurnState::Running);
+            t.job_id = Some(format!("job-gone-{n}"));
+            store::write(
+                &mut e.core.repo().unwrap(),
+                &thread(&format!("ask-gone-{n}"), now() - 60, vec![t]),
+            )
+            .unwrap();
+        }
+        assert_eq!(e.core.ask_startup().unwrap(), 2);
+        for n in 0..2 {
+            let settled = thread_of(&e.core, &format!("ask-gone-{n}")).unwrap().turns[0].clone();
+            assert_eq!(settled.state, TurnState::Failed);
+        }
     }
 
     #[tokio::test]

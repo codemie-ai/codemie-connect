@@ -16,8 +16,8 @@ pub mod store;
 use store::{Thread, TurnState};
 
 /// The snapshot's `ask` (design § 6) for `threads` (newest first, as `store::list` gives them):
-/// `{threads: [{id, title, updatedAt, turns, last}], running, inMenu}`. `running` names the
-/// newest turn still `queued` or `running`, `null` when none is.
+/// `{threads: [{id, title, updatedAt, turns, last}], running, inMenu}`. `running` lists every
+/// turn still `queued` or `running`, newest first (`[]` when none is).
 pub(crate) fn snapshot(threads: &[Thread], settings: &Settings) -> Value {
     let items: Vec<Value> = threads
         .iter()
@@ -31,11 +31,14 @@ pub(crate) fn snapshot(threads: &[Thread], settings: &Settings) -> Value {
             })
         })
         .collect();
-    let running = threads
+    let mut waiting: Vec<_> = threads
         .iter()
         .flat_map(|t| t.turns.iter().map(move |turn| (t, turn)))
         .filter(|(_, turn)| matches!(turn.state, TurnState::Queued | TurnState::Running))
-        .max_by_key(|(_, turn)| turn.at)
+        .collect();
+    waiting.sort_by_key(|(_, turn)| std::cmp::Reverse(turn.at));
+    let running: Vec<Value> = waiting
+        .into_iter()
         .map(|(t, turn)| {
             json!({
                 "threadId": t.id,
@@ -43,7 +46,8 @@ pub(crate) fn snapshot(threads: &[Thread], settings: &Settings) -> Value {
                 "jobId": turn.job_id,
                 "startedAt": turn.at,
             })
-        });
+        })
+        .collect();
     json!({ "threads": items, "running": running, "inMenu": settings.ask_in_menu })
 }
 
@@ -237,19 +241,22 @@ mod tests {
     }
 
     #[test]
-    fn running_names_the_queued_or_running_turn() {
+    fn running_lists_every_queued_or_running_turn_newest_first() {
         let settings = Settings::default();
         let idle = vec![thread(
             "ask-1",
             AT,
             vec![done(1, AT, "When is the QBR?", "Friday.")],
         )];
-        assert_eq!(snapshot(&idle, &settings)["running"], Value::Null);
+        assert_eq!(snapshot(&idle, &settings)["running"], json!([]));
 
         for state in [TurnState::Queued, TurnState::Running] {
             let mut second = turn(2, AT + 10, "And the agenda?", state);
             second.job_id = Some("job-9".into());
+            let mut other = turn(1, AT + 20, "Who is Jordan Lee?", state);
+            other.job_id = Some("job-10".into());
             let threads = vec![
+                thread("ask-3", AT + 20, vec![other]),
                 thread(
                     "ask-2",
                     AT + 10,
@@ -260,10 +267,13 @@ mod tests {
             let ask = snapshot(&threads, &settings);
             assert_eq!(
                 ask["running"],
-                json!({"threadId": "ask-2", "turnId": "turn-2", "jobId": "job-9", "startedAt": AT + 10})
+                json!([
+                    {"threadId": "ask-3", "turnId": "turn-1", "jobId": "job-10", "startedAt": AT + 20},
+                    {"threadId": "ask-2", "turnId": "turn-2", "jobId": "job-9", "startedAt": AT + 10},
+                ])
             );
-            assert_eq!(ask["threads"][0]["last"], json!(state));
-            assert_eq!(ask["threads"][0]["turns"], 2);
+            assert_eq!(ask["threads"][1]["last"], json!(state));
+            assert_eq!(ask["threads"][1]["turns"], 2);
         }
     }
 
@@ -319,15 +329,22 @@ mod tests {
             done(1, AT - 60, "What did I promise Priya this week?", "x"),
             stopped_turn,
         ]);
+        let mut other_turn = turn(1, AT + 2, "Who is Marek Novak?", TurnState::Queued);
+        other_turn.job_id = Some("job-10".into());
+        let mut two_running = running.clone();
+        two_running[2] = thread("ask-51bd", AT + 2, vec![other_turn]);
         let states = json!({
             "empty": snapshot(&[], &settings),
             "idle": snapshot(&idle, &settings),
             "running": snapshot(&running, &settings),
+            "twoRunning": snapshot(&two_running, &settings),
             "failedLast": snapshot(&failed_last, &settings),
             "stoppedLast": snapshot(&stopped_last, &settings),
         });
         assert_eq!(states["idle"]["threads"].as_array().unwrap().len(), 3);
-        assert_eq!(states["running"]["running"]["jobId"], "job-9");
+        assert_eq!(states["running"]["running"][0]["jobId"], "job-9");
+        assert_eq!(states["twoRunning"]["running"].as_array().unwrap().len(), 2);
+        assert_eq!(states["twoRunning"]["running"][0]["jobId"], "job-10");
         assert_eq!(states["failedLast"]["threads"][0]["last"], "failed");
         assert_eq!(states["stoppedLast"]["threads"][0]["last"], "stopped");
         crate::plugins::testkit::contract_fixture("ask-states.json", &states);

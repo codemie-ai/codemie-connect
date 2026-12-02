@@ -1,12 +1,12 @@
 {
   "empty": {
     "inMenu": false,
-    "running": null,
+    "running": [],
     "threads": []
   },
   "failedLast": {
     "inMenu": false,
-    "running": null,
+    "running": [],
     "threads": [
       {
         "id": "ask-7f2c",
@@ -33,7 +33,7 @@
   },
   "idle": {
     "inMenu": false,
-    "running": null,
+    "running": [],
     "threads": [
       {
         "id": "ask-7f2c",
@@ -60,12 +60,14 @@
   },
   "running": {
     "inMenu": false,
-    "running": {
-      "jobId": "job-9",
-      "startedAt": 1795000401,
-      "threadId": "ask-7f2c",
-      "turnId": "turn-2"
-    },
+    "running": [
+      {
+        "jobId": "job-9",
+        "startedAt": 1795000401,
+        "threadId": "ask-7f2c",
+        "turnId": "turn-2"
+      }
+    ],
     "threads": [
       {
         "id": "ask-7f2c",
@@ -92,7 +94,7 @@
   },
   "stoppedLast": {
     "inMenu": false,
-    "running": null,
+    "running": [],
     "threads": [
       {
         "id": "ask-7f2c",
@@ -114,6 +116,46 @@
         "title": "Who is Marek Novak?",
         "turns": 1,
         "updatedAt": 1794914000
+      }
+    ]
+  },
+  "twoRunning": {
+    "inMenu": false,
+    "running": [
+      {
+        "jobId": "job-10",
+        "startedAt": 1795000402,
+        "threadId": "ask-51bd",
+        "turnId": "turn-1"
+      },
+      {
+        "jobId": "job-9",
+        "startedAt": 1795000401,
+        "threadId": "ask-7f2c",
+        "turnId": "turn-2"
+      }
+    ],
+    "threads": [
+      {
+        "id": "ask-7f2c",
+        "last": "running",
+        "title": "What did I promise Priya this week?",
+        "turns": 2,
+        "updatedAt": 1795000401
+      },
+      {
+        "id": "ask-3a9e",
+        "last": "done",
+        "title": "When is the QBR?",
+        "turns": 1,
+        "updatedAt": 1794996800
+      },
+      {
+        "id": "ask-51bd",
+        "last": "queued",
+        "title": "Who is Marek Novak?",
+        "turns": 1,
+        "updatedAt": 1795000402
       }
     ]
   }
