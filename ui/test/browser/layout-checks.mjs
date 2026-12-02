@@ -940,12 +940,11 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   // The thread ask-thread.json (done, failed, stopped), opened from the Inbox through Recent, in
   // both themes and views at 1440, 1000 and 1680 px; then an answer running (Stop and ⌘. send one
   // job_cancel), Back to the Inbox as it was; the empty page; Delete and Clear history.
-  const sizes = async (page, name, view) => {
+  const sizes = async (page, name) => {
     for (const width of [1440, 1000, 1680]) {
       await page.setViewportSize({ width, height: 900 });
-      const wide = view === 'default' && width >= 1440;
-      await page.waitForSelector(wide ? '.ws-ask-cols .ws-ask-history' : '.ws-ask-hmenu');
-      if (!wide) assert(await page.locator('[data-action="ask-new"]:text-is("New ask")').count() === 1, `${name} ${width}: no New ask`);
+      await page.waitForFunction(() => { const wide = document.getElementById('workspace-main').clientWidth >= 1100; return !!document.querySelector(wide ? '.ws-ask-chats' : '.ws-ask-hmenu') && !document.querySelector(wide ? '.ws-ask-hmenu' : '.ws-ask-chats'); });
+      assert(await page.locator('[data-action="ask-new"][aria-label="New chat"]').count() === 1, `${name} ${width}: no New chat`);
       await noOverflow(page, `${name} at ${width}`);
       await shot(page, `${name}-${width}`);
     }
@@ -979,19 +978,19 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
           stopped: document.querySelector('.ws-ask-stopped')?.textContent,
           meta: document.querySelector('.ws-ask-meta summary')?.textContent.trim(),
           marks: document.querySelectorAll('[data-ask-turn="turn-1"] .ws-ask-mark').length,
-          privacy: document.querySelector('.ws-ask-privacy')?.textContent,
+          privacy: document.querySelector('.ws-ask-fine')?.textContent,
           current: document.querySelector('.ws-ask-hrow[aria-current=page]')?.dataset.askThread,
-          answerWidth: Math.round(document.querySelector('.ws-ask-main')?.getBoundingClientRect().width || 0),
+          answerWidth: Math.round(document.querySelector('.ws-ask-col')?.getBoundingClientRect().width || 0),
         }));
         assert(seen.back === '← Back to Inbox' && seen.region === 'Ask' && seen.turns === 3, JSON.stringify(seen));
         assert(seen.failed === '✕ Couldn’t answer: CodeMie is not signed in.' && seen.stopped === 'Stopped.', JSON.stringify(seen));
         assert(/^Claude Code · 14 s · from 12 tasks, 7 events, 9 messages, 2 meetings, 1 person, 1 fact · Shortened to fit\./.test(seen.meta), seen.meta);
-        assert(seen.marks === 7 && /^Answers use what Connect has on this Mac:/.test(seen.privacy) && seen.answerWidth <= 760, JSON.stringify(seen));
+        assert(seen.marks === 7 && /^Answers use what Connect has on this Mac:/.test(seen.privacy) && seen.answerWidth <= 720, JSON.stringify(seen));
         assert(await page.locator('[data-action="ask-settings"]:text-is("Check Settings › AI")').count() === 1, 'no Check Settings › AI');
-        // The history (the column, or History ▾'s list in Compact) marks the open thread.
+        // The chats (the Chats pane, or the "Chats" menu's list when narrow) mark the open thread.
         assert(seen.current === 'ask-7f2c', `aria-current: ${seen.current}`);
         assert((await calls(page, 'ask_read')).length >= 1 && (await calls(page, 'ask_start')).length === 0, 'opening sent a write');
-        await sizes(page, `${name}-thread`, view);
+        await sizes(page, `${name}-thread`);
         // M1: a mark is a button; Enter on it focuses its chip.
         await page.focus('[data-ask-mark="ask-cite-turn-1-a1"]');
         await page.keyboard.press('Enter');

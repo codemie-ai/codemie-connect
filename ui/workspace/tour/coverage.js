@@ -224,7 +224,7 @@ export const FEATURES = [
   { id: 'a9.field', step: 9, text: 'With Ask on, its field first in the menu, and its About chip', spec: `${ASK} § 2`, status: 'built' },
   { id: 'a9.cmd-k', step: 9, text: 'With Ask on, ⌘K focuses the field, with Recent', spec: `${ASK} § 11`, status: 'built' },
   { id: 'a9.thread', step: 9, text: 'The Ask page: a thread’s turns, cite marks and chips, actions, the meta line and the follow-up box', spec: `${ASK} § 7`, status: 'built' },
-  { id: 'a9.compact', step: 9, text: 'The Ask page in Compact: one column and History ▾', spec: `${ASK} § 12`, status: 'built' },
+  { id: 'a9.compact', step: 9, text: 'The Ask page in Compact: one pane and the Chats menu', spec: `${ASK} § 12`, status: 'built' },
   { id: 'a9.add-as-task', step: 9, text: '+ Add as task fills quick capture with the action’s words and due date', spec: `${ASK} § 8`, status: 'built' },
   { id: 'a9.open-cite', step: 9, text: 'A cite chip opens its record, with "← Back to Ask"', spec: `${ASK} § 8`, status: 'built' },
   { id: 'a9.failed-stopped', step: 9, text: 'A failed turn (Try again, Check Settings › AI) and a stopped turn (Ask again)', spec: `${ASK} § 7`, status: 'built' },

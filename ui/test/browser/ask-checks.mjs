@@ -1,7 +1,7 @@
 // Browser checks of Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md
 // § 2, § 5–§ 12, § Copy, § Accessibility), run by workspace-e2e.mjs with its MOCKED native bridge.
 // Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q12 below: the Ask page of a done thread across both
-// themes, both views and three widths (history column or "History ▾"), the menu's field with its
+// themes, both views and three widths (the Chats pane or the "Chats" menu), the menu's field with its
 // About chip and Recent, ⌘K on every page and where it does nothing (the terminal dock, a dialog,
 // the setup sheet), a question answered by the `ask` job and a follow-up, every state from
 // ask-states.json (Stop and ⌘., Ask again, Try again, the chooser on `needs_choice`, Microsoft not
@@ -128,11 +128,11 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
               actions: all(`${t1} .ws-ask-actions button`).map(b => b.dataset.action),
               meta: document.querySelector(`${t1} .ws-ask-meta summary`)?.textContent.trim(),
               box: document.getElementById('ask-follow-up')?.placeholder,
-              privacy: document.querySelector('.ws-ask-privacy')?.textContent,
-              column: !!document.querySelector('.ws-ask-cols .ws-ask-history')?.getClientRects().length,
+              privacy: document.querySelector('.ws-ask-fine')?.textContent,
+              column: !!document.querySelector('.ws-ask-chats')?.getClientRects().length,
               menu: document.querySelector('.ws-ask-hmenu summary')?.textContent.trim() || null,
               main: document.getElementById('workspace-main').clientWidth,
-              answerWidth: Math.round(document.querySelector('.ws-ask-main')?.getBoundingClientRect().width || 0),
+              answerWidth: Math.round(document.querySelector('.ws-ask-col')?.getBoundingClientRect().width || 0),
             };
           });
           assert(seen.turns.join('|') === 'What did I promise Priya this week?|And Jordan Lee?', `turns: ${seen.turns.join('|')}`);
@@ -142,10 +142,10 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
           assert(/^Claude Code · 14 s · from 12 tasks, 7 events, 9 messages, 2 meetings, 1 person, 1 fact · Shortened to fit\./.test(seen.meta || ''), `meta: ${seen.meta}`);
           assert(seen.box === 'Ask a follow-up…', `box: ${seen.box}`);
           assert(seen.privacy === PRIVACY, `privacy: ${seen.privacy}`);
-          // § 7, § 12: the history column only in Default at a main area of 1,100 px or more.
-          const wide = view === 'default' && seen.main >= 1100;
-          assert(seen.column === wide && (wide ? seen.menu === null : seen.menu === 'History ▾'), `history at main ${seen.main}: column ${seen.column}, menu ${seen.menu}`);
-          assert(seen.answerWidth <= 760, `answer column ${seen.answerWidth}px`);
+          // ask-chat-layout: the Chats pane at a main area of 1,100 px or more, in either view; the "Chats" menu below.
+          const wide = seen.main >= 1100;
+          assert(seen.column === wide && (wide ? seen.menu === null : seen.menu === 'Chats ▾'), `history at main ${seen.main}: column ${seen.column}, menu ${seen.menu}`);
+          assert(seen.answerWidth <= 720, `answer column ${seen.answerWidth}px`);
           await noOverflow(page, assert, `${theme} ${view} ${width}`);
           const clipped = await noClip(page);
           assert(clipped.length === 0, `clipped: ${clipped.join(' | ')}`);
@@ -155,6 +155,108 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
         await context.close().catch(() => {});
       }
     }
+  }
+
+  // ---------------------------------------------------------------- Q13: the chat layout (ask-chat-layout design)
+  // Both views at 1400 and 1000: the Chats pane beside the Ask pane at 1400, the conversation a
+  // centred column of at most 720 px with the question at its right edge; at 1000 no Chats pane
+  // and the "Chats" menu lists the seeded chats; a 20-turn chat scrolls in `.ws-ask-scroll` with
+  // the box pinned to the pane's bottom; typed text survives a redraw; Stop sits in the box,
+  // comes next by Tab, and it and ⌘. each send the same job_cancel.
+
+  const longThread = () => {
+    const t = doneThread();
+    t.id = 'ask-3a9e';
+    t.turns = Array.from({ length: 20 }, (_, i) => ({ ...structuredClone(t.turns[i % 2]), id: `turn-${i + 1}`, jobId: `job-${i + 1}`, about: null, question: `Question ${i + 1}: what did Robin Vale ask for?` }));
+    return t;
+  };
+  for (const view of ['compact', 'default']) {
+    for (const width of [1400, 1000]) {
+      const { page, context, errors } = await open({ theme: 'light', width, height: 900, now: FIXED_NOW, ask: 'idle', settings: viewSettings(view) });
+      await check(`ask Q13 (${view} ${width}): the chat layout — panes, a centred column, the question on the right, the box pinned under a 20-turn chat, typed text kept`, async () => {
+        await showThread(page, doneThread());
+        await settled(page);
+        const box = sel => page.evaluate(s => { const r = document.querySelector(s)?.getBoundingClientRect(); return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width } : null; }, sel);
+        const [chats, pane, col, q] = [await box('.ws-ask-chats'), await box('.ws-ask-pane'), await box('.ws-ask-col'), await box('[data-ask-turn="turn-1"] .ws-ask-q')];
+        // The column is centred in the pane's scroller (its client box: no scrollbar counted).
+        const gaps = await page.evaluate(() => {
+          const s = document.querySelector('.ws-ask-scroll');
+          const c = document.querySelector('.ws-ask-col').getBoundingClientRect();
+          const left = s.getBoundingClientRect().left + s.clientLeft;
+          return { left: c.left - left, right: left + s.clientWidth - c.right };
+        });
+        assert(col.width <= 720, `column ${col.width}px`);
+        assert(Math.abs(gaps.left - gaps.right) <= 2, `column not centred: ${JSON.stringify(gaps)}`);
+        assert(Math.abs(q.right - col.right) <= 2, `question bubble right ${q.right}, column right ${col.right}`);
+        await shot(page, `ask-chat-${view}-${width}-done`);
+        if (width === 1400) {
+          assert(chats && pane && chats.right <= pane.left && Math.abs(chats.top - pane.top) <= 1, `panes not side by side: ${JSON.stringify({ chats, pane })}`);
+        } else {
+          assert(!chats, 'a Chats pane at 1000');
+          assert(await page.locator('.ws-ask-hmenu > summary:has-text("Chats")').count() === 1, 'no Chats menu');
+          await page.click('.ws-ask-hmenu summary');
+          await page.waitForSelector('.ws-ask-hmenu[open] .ws-menu-panel .ws-ask-hrow');
+          const rows = await page.locator('.ws-ask-hmenu .ws-menu-panel .ws-ask-hrow').evaluateAll(as => as.map(a => a.dataset.askThread));
+          assert(rows.join() === askStates().idle.threads.map(t => t.id).join(), `Chats menu lists ${rows.join()}`);
+          await page.keyboard.press('Escape');
+        }
+        // A 20-turn chat: the scroller scrolls, the box stays at the pane's bottom.
+        await showThread(page, longThread());
+        await settled(page);
+        const pinned = await page.evaluate(() => {
+          const p = document.querySelector('.ws-ask-pane').getBoundingClientRect();
+          const f = document.querySelector('.ws-ask-dock').getBoundingClientRect();
+          const s = document.querySelector('.ws-ask-scroll');
+          const m = document.getElementById('workspace-main');
+          return { pane: p.bottom, box: f.bottom, fits: p.bottom <= innerHeight, scrolls: s.scrollHeight > s.clientHeight, main: m.scrollHeight - m.clientHeight };
+        });
+        assert(pinned.fits && pinned.box <= pinned.pane && pinned.pane - pinned.box <= 24, `box not pinned: ${JSON.stringify(pinned)}`);
+        assert(pinned.scrolls && pinned.main <= 0, `.ws-ask-scroll is not what scrolls: ${JSON.stringify(pinned)}`);
+        await shot(page, `ask-chat-${view}-${width}-long`);
+        // Typed text survives a redraw, with focus.
+        await page.fill('#ask-follow-up', 'follow up text');
+        await page.evaluate(() => window.__refresh());
+        await settled(page);
+        const kept = await page.evaluate(() => ({ value: document.getElementById('ask-follow-up')?.value, focus: document.activeElement?.id }));
+        assert(kept.value === 'follow up text' && kept.focus === 'ask-follow-up', `after a redraw: ${JSON.stringify(kept)}`);
+        await noOverflow(page, assert, `${view} ${width}`);
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
+  for (const view of ['compact', 'default']) {
+    const withJob = s => { s.jobs.push(structuredClone(RUNNING_JOB)); };
+    const { page, context, errors } = await open({ theme: 'dark', width: 1400, height: 900, ask: 'running', patch: withJob, settings: viewSettings(view) });
+    await check(`ask Q13 (${view}): Stop is in the box, next by Tab from the input's place, and it and ⌘. each send one job_cancel {id}`, async () => {
+      await showThread(page, threadEndingWith({ state: 'running', jobId: 'job-9' }));
+      await page.waitForSelector('[data-action="ask-stop"]');
+      assert(await page.locator('form.ws-ask-page-box [data-action="ask-stop"]').count() === 1, 'Stop is not inside the box');
+      const stop = await page.evaluate(() => { const r = document.querySelector('[data-action="ask-stop"]').getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), name: document.querySelector('[data-action="ask-stop"]').textContent.trim() }; });
+      assert(stop.w === 26 && stop.h === 26 && /^Stop/.test(stop.name), `Stop: ${JSON.stringify(stop)}`);
+      await shot(page, `ask-chat-${view}-answering`);
+      // The input is disabled while answering: Tab from the control before it lands on Stop.
+      const ok = await page.evaluate(() => {
+        const input = document.getElementById('ask-follow-up');
+        const all = [...document.querySelectorAll('#workspace-app button:not([disabled]),#workspace-app a[href],#workspace-app input:not([disabled]),#workspace-app summary,#workspace-app [tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length);
+        const before = all.filter(el => el.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1);
+        before?.focus();
+        return !!before && document.activeElement === before;
+      });
+      assert(ok, 'no control before the input');
+      await page.keyboard.press('Tab');
+      assert(await page.evaluate(() => document.activeElement?.dataset.action) === 'ask-stop', `Tab landed on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))}`);
+      await page.keyboard.press('Enter');
+      await waitCount(page, 'job_cancel', 1);
+      await page.evaluate(({ thread, ask, job }) => { window.__askThreads[thread.id] = thread; window.__askSet(ask, [job]); }, { thread: threadEndingWith({ state: 'running', jobId: 'job-9' }), ask: asking('running'), job: RUNNING_JOB });
+      await page.waitForSelector('[data-action="ask-stop"]');
+      await page.keyboard.press('Meta+Period');
+      await waitCount(page, 'job_cancel', 2);
+      const cancels = await calls(page, 'job_cancel');
+      assert(cancels.every(c => c.id === 'job-9' && Object.keys(c).join() === 'id'), JSON.stringify(cancels));
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
   }
 
   // ---------------------------------------------------------------- Q2: the field, its About chip and Recent
@@ -462,7 +564,7 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- Q7: history, Delete and Clear history (Compact's History ▾)
+  // ---------------------------------------------------------------- Q7: history, Delete and Clear history (Compact's "Chats" menu)
 
   {
     const more = s => {
@@ -471,10 +573,10 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
       s.ask.threads.push({ id: 'ask-week', title: 'What’s due this week?', updatedAt: at - 3 * day, turns: 1, last: 'done' }, { id: 'ask-old', title: 'Who’s waiting on me?', updatedAt: at - 20 * day, turns: 1, last: 'done' });
     };
     const { page, context, errors } = await open({ theme: 'light', width: 1000, height: 900, now: FIXED_NOW, ask: 'idle', patch: more, settings: { view: 'compact' } });
-    await check('ask Q7: History ▾ groups the threads by day and marks the open one; ⋯ Delete sends one ask_delete; Clear history asks first, Return cancels, then one ask_delete {all:true}', async () => {
+    await check('ask Q7: the Chats menu groups the threads by day and marks the open one; ⋯ Delete sends one ask_delete; Clear history asks first, Return cancels, then one ask_delete {all:true}', async () => {
       await showThread(page, doneThread());
       const menu = '.ws-ask-hmenu';
-      // History ▾ open with Clear history on screen (a redraw after Delete may close it).
+      // The Chats menu open with Clear history on screen (a redraw after Delete may close it).
       const openMenu = async () => {
         for (let i = 0; i < 4 && !(await page.locator(`${menu} [data-action="ask-clear"]`).isVisible()); i++) {
           await settled(page);
@@ -483,21 +585,21 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
         }
       };
       await page.click(`${menu} summary`);
-      await page.waitForSelector(`${menu}[open] .ws-ask-history`);
+      await page.waitForSelector(`${menu}[open] .ws-menu-panel .ws-ask-hrow`);
       const groups = await page.locator(`${menu} .ws-ask-hgroup`).allTextContents();
       assert(groups.join('|') === 'Today|Yesterday|This week|Earlier', `groups: ${groups.join('|')}`);
       assert(await page.getAttribute(`${menu} .ws-ask-hrow[aria-current=page]`, 'data-ask-thread') === 'ask-7f2c', 'the open thread is not marked');
       await shot(page, 'ask-history-compact-light-1000');
-      // A thread's ⋯ inside History ▾: Esc closes the ⋯ first and leaves History ▾ open; Esc again closes it.
+      // A thread's ⋯ inside History ▾: Esc closes the ⋯ first and leaves the Chats menu open; Esc again closes it.
       await page.click(`${menu} [data-menu="ask-thread-ask-week"] summary`);
       await page.waitForSelector(`${menu}[open] [data-menu="ask-thread-ask-week"][open]`);
       await page.keyboard.press('Escape');
       await page.waitForSelector(`${menu} [data-menu="ask-thread-ask-week"]:not([open])`);
-      assert(await page.locator(`${menu}[open]`).count() === 1, 'Esc on the ⋯ closed History ▾ too');
+      assert(await page.locator(`${menu}[open]`).count() === 1, 'Esc on the ⋯ closed the Chats menu too');
       await page.keyboard.press('Escape');
       await page.waitForSelector(`${menu}:not([open])`);
       await page.click(`${menu} summary`);
-      await page.waitForSelector(`${menu}[open] .ws-ask-history`);
+      await page.waitForSelector(`${menu}[open] .ws-menu-panel .ws-ask-hrow`);
       await page.click(`${menu} [data-menu="ask-thread-ask-old"] summary`);
       await page.click(`${menu} [data-action="ask-delete"][data-ask-thread="ask-old"]`);
       await page.waitForSelector('[data-ask-thread="ask-old"]', { state: 'detached' });
