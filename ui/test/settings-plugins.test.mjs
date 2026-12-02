@@ -632,7 +632,7 @@ function crewHarness({ after = crewSnapshot(['meeting-notes', PLAN]), answers = 
   const c = createPluginsController({
     request: async (op, data) => {
       calls.requests.push([op, data]);
-      if (op === 'installed') return [{ id: 'crew', name: 'Crew kit', version: '1.0.0', enabled: true }];
+      if (op === 'installed') return [{ id: 'crew', name: 'Crew kit', version: '1.0.0', enabled: true, templates: { automations: [], problems: [], notes: [{ id: RETRO, name: 'Retro notes' }, { id: PLAN, name: 'Plan' }] } }];
       if (op === 'markets') return [];
       const answer = op in answers ? answers[op](data) : { id: 'crew' };
       if (answer?.status !== 'needs_consent') changed = true;
@@ -716,4 +716,27 @@ test('Remove’s confirmation says what all of the plugin’s note templates aff
   await evil.c.load();
   await evil.c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
   assert.ok(escaped(evil.calls.modals.at(-1).body));
+});
+
+test('Remove’s confirmation counts the templates of a plugin that is off, from its own page data', async () => {
+  const h = crewHarness({ answers: {} });
+  // Crew kit is off: its templates are not in the snapshot, only on its installed entry.
+  h.now().noteTemplates = [{ id: 'meeting-notes', name: 'Meeting notes', kind: 'builtin' }];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      h.calls.requests.push([op, data]);
+      if (op === 'installed') return [{ id: 'crew', name: 'Crew kit', version: '1.0.0', enabled: false, templates: { automations: [], problems: [], notes: [{ id: RETRO, name: 'Retro notes' }, { id: PLAN, name: 'Plan' }] } }];
+      if (op === 'markets') return [];
+      return { id: 'crew' };
+    },
+    render: () => {},
+    toast: () => {},
+    openModal: opts => { h.calls.modals.push(opts); return { querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} }; },
+    snapshot: () => h.now(),
+    refresh: async () => {},
+  });
+  await c.load();
+  await c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
+  assert.match(h.calls.modals.at(-1).body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. 1 pinned tab is hidden\. “Weekly summary” and “Client summary” will skip their runs\./);
+  assert.ok(!h.calls.requests.some(([op]) => op === 'remove'), 'nothing sent before confirming');
 });

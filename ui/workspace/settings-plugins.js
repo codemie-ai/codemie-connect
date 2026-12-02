@@ -12,7 +12,7 @@ import { badge, button, card, emptyState, settingRow, toggle, spinner } from './
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
 import { deliveriesSentence, readsSentence, triggerSummary } from './view-automations.js';
-import { isPluginTemplate, lostUses, usesOf, usesText } from './plugin-templates-model.js';
+import { lostUses, usesOf, usesText } from './plugin-templates-model.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
@@ -621,7 +621,8 @@ export function createPluginsController({ request, render, openModal, toast, ins
     const p = ui.installed.find(x => x.id === id);
     if (!p) return;
     const s = snapshot();
-    const ids = (s?.noteTemplates || []).map(t => t.id).filter(t => isPluginTemplate(t) && t.startsWith(`plugin.${id}.`));
+    // The installed entry lists its note templates (full ids) on or off; the snapshot has none of an off plugin's.
+    const ids = (p.templates?.notes || []).map(t => t.id);
     openModal({
       title: `Remove ${p.name}?`, size: 'sm', submit: 'Remove', variant: 'danger', guard: true, initialFocus: 'cancel',
       body: removeBody(p.name, usesText(usesOf(s, ids))),
