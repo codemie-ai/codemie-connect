@@ -79,6 +79,7 @@ impl Core {
         let knowledge_transcript_mode = req
             .data
             .get("knowledgeTranscriptMode")
+            .or_else(|| req.data.get("knowledgeTranscript"))
             .map(|v| {
                 valid_knowledge_transcript_mode(
                     v,

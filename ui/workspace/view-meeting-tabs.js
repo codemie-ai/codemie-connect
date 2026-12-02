@@ -160,7 +160,7 @@ export const callKnSaved = (p, mc) => {
 
 function makeNotesKnowledgeCard(p, mc, kept, make) {
   const vaults = (p.knowledge?.vaults || []).filter(v => v && v.available !== false);
-  if (!vaults.length) return '';
+  if (!vaults.length || mc.docs.length) return '';
   const ck = p.knowledge?.byMeeting?.[mc.m.id] || null;
   const target = resolveKnowledgeTarget(mc.m, p.s, p.rules, ck);
   const defPref = p.s.settings.meetings?.defaultKnowledgeVault;

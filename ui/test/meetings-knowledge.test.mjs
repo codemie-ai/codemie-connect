@@ -338,3 +338,69 @@ test('Settings › Meetings renders Knowledge sync defaults and per-rule Knowled
   assert.equal(resolveKnowledgeTarget({ ev: { data: { title: 'Standup', organizer: { address: 'a@philips.com' } } }, rec: { data: {} } }, s).vaultId, 'client-engagements');
   assert.equal(resolveKnowledgeTarget({ ev: { data: { title: 'Standup', organizer: { address: 'a@philips.com' } } }, rec: { data: { knowledgeVault: 'off' } } }, s).mode, 'skip');
 });
+
+test('call_knowledge cache refreshes when a running meeting_notes job settles without bumping record revision', async () => {
+  const s = snapshot();
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap');
+  rec.revision = 'rev-notes-1';
+  rec.data.state = 'ready';
+  rec.data.main = 'meeting-notes';
+  rec.data.docs = [{ id: 'meeting-notes', template: 'meeting-notes', name: 'Meeting notes', file: 'notes.md', version: 1, rev: 1 }];
+  // Job is still running while finish_knowledge_sync is in flight after save_notes emitted workspace:changed
+  s.jobs = [{
+    id: 'job-notes-live',
+    kind: 'meeting_notes',
+    state: 'running',
+    payload: { meetingId: 'mtg-roadmap', templateId: 'meeting-notes', step: 'Saving', steps: ['Saving'] },
+  }];
+
+  let pluginSaved = [];
+  const { ctl, calls } = meetingsHarness({
+    s,
+    view: { selected: 'mtg-roadmap', tab: 'notes' },
+    pluginAnswers: {
+      vaults_summary: { defaultVaultId: 'ai-twin-knowledge', vaults: VAULTS },
+      call_knowledge: () => ({ vaults: VAULTS, defaultVaultId: 'ai-twin-knowledge', saved: pluginSaved, queued: null }),
+    },
+  });
+
+  await ctl.load();
+  assert.equal(ctl.knowledge().byMeeting['mtg-roadmap'].saved.length, 0);
+  const ckCallsBefore = calls.plugin.filter(([cmd]) => cmd === 'call_knowledge').length;
+  assert.equal(ckCallsBefore, 1);
+
+  // Now finish_knowledge_sync finishes and the job settles to succeeded (m.run becomes null, rec.revision unchanged)
+  pluginSaved = [{ vault: 'ai-twin-knowledge', vaultName: 'ai-twin-knowledge', path: 'knowledge/notes/2026-11-18-roadmap.md', state: 'saved' }];
+  s.jobs[0].state = 'succeeded';
+
+  await ctl.load();
+  const ckCallsAfter = calls.plugin.filter(([cmd]) => cmd === 'call_knowledge').length;
+  assert.equal(ckCallsAfter, 2, 're-queries call_knowledge once the running notes job settles');
+  assert.equal(ctl.knowledge().byMeeting['mtg-roadmap'].saved.length, 1);
+  assert.equal(ctl.knowledge().byMeeting['mtg-roadmap'].saved[0].path, 'knowledge/notes/2026-11-18-roadmap.md');
+});
+
+test('makeNotesDialog loads Knowledge vaults when opened from Calendar before visiting Meetings and hides on secondary summaries', async () => {
+  const s = snapshot();
+  const { ctl, state, calls } = meetingsHarness({
+    s,
+    view: { selected: null, tab: 'notes' },
+    pluginAnswers: {
+      vaults_summary: { defaultVaultId: 'ai-twin-knowledge', vaults: VAULTS },
+      call_knowledge: { vaults: VAULTS, defaultVaultId: 'ai-twin-knowledge', saved: [], queued: { vaultId: 'client-engagements', mode: 'arm' } },
+    },
+  });
+  // Simulate opening Make notes directly from Calendar's event card before ever visiting #/meetings
+  state.route = 'calendar';
+
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const firstModal = calls.modals.at(-1);
+  assert.match(firstModal.body, /name="knowledgeSync"[^>]*checked/, 'loads vaults_summary and call_knowledge before rendering modal');
+  assert.match(firstModal.body, /value="client-engagements" selected/, 'respects queued vault from call_knowledge');
+
+  // Secondary summary modal on a meeting that already has main notes hides the Knowledge sync card
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-philips' }));
+  const anotherModal = calls.modals.at(-1);
+  assert.equal(anotherModal.title, 'Another summary');
+  assert.doesNotMatch(anotherModal.body, /name="knowledgeSync"/, 'secondary summary does not offer main-note Knowledge sync');
+});

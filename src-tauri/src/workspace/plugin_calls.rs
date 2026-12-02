@@ -37,9 +37,21 @@ struct Call {
 fn read_bounded_utf8(path: &Path) -> Option<String> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
-    let mut s = String::new();
-    f.take(TRANSCRIPT_MAX).read_to_string(&mut s).ok()?;
-    Some(s)
+    let mut buf = Vec::new();
+    f.take(TRANSCRIPT_MAX).read_to_end(&mut buf).ok()?;
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(err) => {
+            let utf8_err = err.utf8_error();
+            let mut bytes = err.into_bytes();
+            if bytes.len() as u64 == TRANSCRIPT_MAX && utf8_err.error_len().is_none() {
+                bytes.truncate(utf8_err.valid_up_to());
+                String::from_utf8(bytes).ok()
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// Reads the meeting's verbatim WebVTT transcript (`transcript.vtt`, plus any `transcript-2.vtt`
@@ -559,5 +571,31 @@ mod tests {
             .unwrap();
         assert_eq!(by_meeting["id"], "call:2026-11-18_093000-atlas-sync");
         assert_eq!(by_meeting["vtt"], vtt);
+    }
+
+    #[test]
+    fn read_bounded_utf8_truncates_cleanly_at_multibyte_boundary_and_rejects_invalid_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Place a 3-byte UTF-8 character ('—', E2 80 94) straddling TRANSCRIPT_MAX:
+        // TRANSCRIPT_MAX - 1 ASCII bytes + '—' (bytes [TRANSCRIPT_MAX - 1 .. TRANSCRIPT_MAX + 2]) + "tail"
+        let prefix_len = (TRANSCRIPT_MAX as usize) - 1;
+        let mut content = Vec::with_capacity(prefix_len + 16);
+        content.extend_from_slice(b"WEBVTT\n\n");
+        content.resize(prefix_len, b'a');
+        content.extend_from_slice("—tail\n".as_bytes());
+        assert!(std::str::from_utf8(&content).is_ok());
+
+        let boundary_file = dir.path().join("boundary.vtt");
+        std::fs::write(&boundary_file, &content).unwrap();
+        let truncated = read_bounded_utf8(&boundary_file)
+            .expect("valid UTF-8 split at TRANSCRIPT_MAX should truncate to last char boundary");
+        assert_eq!(truncated.len(), prefix_len);
+        assert!(truncated.starts_with("WEBVTT\n\n"));
+
+        // Genuine invalid UTF-8 inside the file is still rejected (`None`).
+        let invalid_file = dir.path().join("invalid.vtt");
+        std::fs::write(&invalid_file, b"WEBVTT\n\n\xff\xfeinvalid\n").unwrap();
+        assert!(read_bounded_utf8(&invalid_file).is_none());
     }
 }

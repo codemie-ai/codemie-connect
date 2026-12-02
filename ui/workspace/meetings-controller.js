@@ -154,7 +154,7 @@ export function createMeetingsController({
       }
     }
     if (!m || !kn.vaults.length) return changed;
-    const revKey = `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}`;
+    const revKey = `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}:${m.run?.id || ''}:${m.run?.state || m.run?.status || ''}`;
     if (!force && kn.byMeeting[m.id] !== undefined && kn.byRev[m.id] === revKey) return changed;
     if (kn.pendingCalls.has(m.id)) return changed;
     kn.pendingCalls.add(m.id);
@@ -499,9 +499,11 @@ export function createMeetingsController({
     return out;
   }
 
-  function makeNotesDialog(id) {
-    const m = item(id);
+  async function makeNotesDialog(id) {
+    let m = item(id);
     if (!m) throw missing();
+    await loadKnowledge(m);
+    m = item(id) || m;
     const s = snap();
     const zone = s.settings.timeZone;
     const docs = m.rec?.data?.docs || [];

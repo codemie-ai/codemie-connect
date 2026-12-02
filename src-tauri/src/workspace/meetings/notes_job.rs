@@ -794,6 +794,7 @@ impl Core {
                     match self.call_plugin("obsidian", "save_minutes", args).await {
                         Some(Ok(res)) => {
                             let path = res["path"].as_str().unwrap_or("saved");
+                            let _w = self.meeting_lock();
                             append_run_log(
                                 &dir,
                                 &[format!("Knowledge: saved to {vault_id} ({path})")],
@@ -801,6 +802,7 @@ impl Core {
                         }
                         Some(Err(err)) if !err.starts_with("not_found:") => {
                             log::warn!("meetings: Knowledge sync to {vault_id} failed: {err}");
+                            let _w = self.meeting_lock();
                             append_run_log(
                                 &dir,
                                 &[format!("Knowledge: could not save to {vault_id} ({err})")],
