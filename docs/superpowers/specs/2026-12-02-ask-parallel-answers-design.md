@@ -31,7 +31,7 @@ The user said Ask "shouldn't stop running answer, it should allow to finish and 
 
 ## Non-goals
 
-- Queueing questions beyond 3, or a cap setting.
+- Queueing questions beyond 2, or a cap setting.
 - Notifications outside the window when a background answer ends.
 - More than one answer at a time inside one chat.
 - Any change to the answer's content, cites, actions or limits (30 days, 50 chats, 20 turns).
@@ -41,7 +41,7 @@ The user said Ask "shouldn't stop running answer, it should allow to finish and 
 - The job runner already starts each claimed job in its own task (`Core::spawn_claimed`). Nothing in the runner changes.
 - The native refusal moves from "any `ask` job queued or running" to two checks, both before anything is written:
   - this thread has a queued or running `ask` job: code `busy`, with today's copy. (Build ruling Q1: the job, not the turn state, so a turn left running by a crash can't block the chat; start-up settles that turn.)
-  - 3 `ask` jobs are queued or running: code `busy_limit`, with the new copy.
+  - 2 `ask` jobs are queued or running: code `busy_limit`, with the new copy.
 - The snapshot's `ask.running` (one object or `null`) becomes `ask.running: [{threadId, turnId, jobId, startedAt}]`, newest first, empty when none. This is a native response shape change, so regenerate the contract fixtures and commit the JSON with the change.
 - `job_cancel` and the Stop action are unchanged. The window passes the chat's own `jobId`.
 - Workspace changes still go through the store's `mutate`.
