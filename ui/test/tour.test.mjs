@@ -425,6 +425,7 @@ test('the deny-list refuses send, confirm, fetch and install', () => {
   assert.equal(denied('op', 'settings_update'), false);
   assert.equal(denied('op', 'task_provider_set'), false);
   assert.equal(denied('action', 'select-message'), false);
+  assert.equal(denied('action', 'meeting-panel-open'), false, 'showing the side panel again opens nothing outside the window (T43)');
   for (const ok of ['workspace_request', 'plugins_request:markets', 'plugins_request:installed', 'smoke_mode', 'get_app_version', 'tour_capture', 'tour_menu_bar']) {
     assert.equal(denied('invoke', ok), false, ok);
   }

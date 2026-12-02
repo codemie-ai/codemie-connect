@@ -266,7 +266,14 @@ const MORE = [
   },
   {
     id: 'T49', step: [3], title: 'An old link: /tasks shows the summary with Action items beside it', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
-    view: 'compact', theme: 'dark', width: 1440,
+    view: 'compact', theme: 'dark', width: 1680,
+    // T14 (light) and T48 (dark, 1440) show this same screen: 1680 keeps the pictures apart. The
+    // side panel moves to Transcript first, so the old link must bring Action items back.
+    before: [
+      { name: 'go', arg: `#/meetings/${SEED_IDS.readyMeeting}/transcript` },
+      expect({ name: 'Transcript in the side panel', selector: `${SIDE_PANEL} .ws-mtg-transcript` }),
+      expect({ name: 'Action items isn’t shown', selector: `${SIDE_PANEL} .ws-mtg-detail[data-panel="items"]`, absent: true }),
+    ],
     checks: [
       { name: 'the summary', selector: '.ws-mtg-main[data-panel="summary"]', count: 1 },
       { name: 'Action items in the side panel', selector: `${SIDE_PANEL} .ws-mtg-detail[data-panel="items"] .ws-mtg-items` },
