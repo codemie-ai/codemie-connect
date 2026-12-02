@@ -12,7 +12,7 @@
 // go to the record (app.js's `openRecord`), Add as task opens quick capture filled in (saved only
 // on its Add), Draft a reply opens the message and starts the usual ✦ draft with the action's
 // hint as its instructions (Send stays the composer's). Each route change toasts "← Back to Ask".
-import { aboutOf, actionControl, actionTarget, atLimit, BUSY, BUSY_LIMIT, citeTarget, lastTurnId, newAskView, recentQuestions, recentShown, runningFor } from './ask-model.js';
+import { aboutOf, actionControl, actionTarget, atLimit, BUSY, BUSY_LIMIT, citeTarget, newAskView, recentQuestions, recentShown, runningFor } from './ask-model.js';
 import { draftRequest } from './draft-state.js';
 
 /** How long the "← Back to Ask" toast stays (§ 8). */
@@ -21,7 +21,7 @@ const BACK_MS = 6000;
 const HINT_MAX = 200;
 /** A cite's or an action's record left Connect before the click (Copy "Turn": gone cite). */
 const GONE = 'No longer in Connect.';
-/** Browser storage key of the answers seen on this device (`{[threadId]: turnId}`), beside the
+/** Browser storage key of the answers seen on this device (`{[threadId]: turns count}`), beside the
  *  window's other per-device preferences (`codemie.*`). */
 export const SEEN_KEY = 'codemie.ask.seen';
 
@@ -47,19 +47,23 @@ export const SEEN_KEY = 'codemie.ask.seen';
 export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null }) {
   state.ask ||= newAskView();
   const ask = () => state.ask;
-  // The answers seen on this device. Nothing kept yet: the chats already settled count as seen
-  // on the first `track`, so a first use shows no dots. A storage that can't be read: no dots.
+  // The answers seen on this device. Nothing kept yet, or a value that isn't ours: the chats
+  // already settled count as seen on the first `track` (saved), so a first use shows no dots.
+  // A storage that can't be read: no dots.
   let firstSeen = false;
   ask().seen = (() => {
+    let raw;
     try {
-      const raw = storage ? storage.getItem(SEEN_KEY) : undefined;
-      if (raw === undefined) return null;
-      if (raw == null) firstSeen = true;
-      const parsed = raw == null ? null : JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      if (!storage) return null;
+      raw = storage.getItem(SEEN_KEY);
     } catch {
       return null;
     }
+    let parsed = null;
+    try { parsed = raw == null ? null : JSON.parse(raw); } catch { /* not ours: first use */ }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    firstSeen = true;
+    return {};
   })();
   // The thread the page shows: `{id, key, thread, missing}`, `key` the snapshot's summary of it
   // when it was read. `reading` is the `id|key` asked for now; `focusTurn` a heading to focus once
@@ -292,7 +296,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
     }
   }
 
-  /** Seen answers: `{[threadId]: turnId}` (empty when storage failed). */
+  /** Seen answers: `{[threadId]: turns count}` (empty when storage failed). */
   const seen = () => ask().seen || {};
 
   function saveSeen(next) {
@@ -311,14 +315,18 @@ export function createAskController({ state, snap, mutate, query = async () => n
     if (!threads) return;
     const settled = t => ['done', 'failed'].includes(t?.last) && !runningFor(snap(), t.id);
     const next = { ...ask().seen };
+    // The baseline is saved even when nothing had settled, so a later launch doesn't take it
+    // again (and drop a dot for an answer that ended meanwhile).
+    let baseline = false;
     if (firstSeen && threads.length) {
       firstSeen = false;
-      for (const t of threads) if (settled(t)) next[t.id] = lastTurnId(t);
+      baseline = true;
+      for (const t of threads) if (settled(t)) next[t.id] = t.turns;
     }
     const open = state.route === 'ask' ? threads.find(t => t.id === ask().threadId) : null;
-    if (settled(open)) next[open.id] = lastTurnId(open);
+    if (settled(open)) next[open.id] = open.turns;
     const same = Object.keys(next).length === Object.keys(ask().seen).length && Object.entries(next).every(([k, v]) => ask().seen[k] === v);
-    if (!same) saveSeen(next);
+    if (baseline || !same) saveSeen(next);
   }
 
   /** Back (and Esc on the page): the page Ask was opened from, focus where it was before ⌘K. */

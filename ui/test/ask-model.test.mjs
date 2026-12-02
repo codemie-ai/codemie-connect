@@ -134,14 +134,17 @@ test('runningFor finds a chat\'s entry in the running list; anyRunning; atLimit 
   assert.equal(atLimit(null), false);
 });
 
-test('unseen: a chat whose newest turn ended done or failed and whose turn id is not in seen', () => {
+test('unseen: a chat whose newest turn ended done or failed with more turns than seen keeps', () => {
   const s = withAsk(askSnapshot(), 'twoRunning');
   // ask-3a9e: 1 turn, done.
   assert.equal(unseen(s, 'ask-3a9e', {}), true);
-  assert.equal(unseen(s, 'ask-3a9e', { 'ask-3a9e': 'turn-1' }), false);
-  // An older turn seen: the newest is new.
+  assert.equal(unseen(s, 'ask-3a9e', { 'ask-3a9e': 1 }), false);
+  // One more turn since: the newest is new.
   const more = { ask: { ...s.ask, threads: s.ask.threads.map(t => (t.id === 'ask-3a9e' ? { ...t, turns: 2, last: 'failed' } : t)) } };
-  assert.equal(unseen(more, 'ask-3a9e', { 'ask-3a9e': 'turn-1' }), true);
+  assert.equal(unseen(more, 'ask-3a9e', { 'ask-3a9e': 1 }), true);
+  assert.equal(unseen(more, 'ask-3a9e', { 'ask-3a9e': 2 }), false);
+  // An old saved string counts as nothing seen.
+  assert.equal(unseen(s, 'ask-3a9e', { 'ask-3a9e': 'turn-1' }), true);
   // Answering, stopped, gone, or no storage: no dot.
   assert.equal(unseen(s, 'ask-7f2c', {}), false);
   const stopped = { ask: { ...s.ask, threads: s.ask.threads.map(t => (t.id === 'ask-3a9e' ? { ...t, last: 'stopped' } : t)) } };

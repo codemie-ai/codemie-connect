@@ -16,7 +16,7 @@ import { meetingHash } from './meetings-model.js';
  *  `backFocus` is the page's own copy of `focusBack`, taken on the way into `#/ask` (the field
  *  forgets its own whenever it closes): the Ask page's Back and Esc put focus there.
  *  `fieldThread` is the chat the field last opened; `seen` the answers seen on this device
- *  (`{[threadId]: turnId}`, ask-controller.js keeps it), null when browser storage fails (no dots). */
+ *  (`{[threadId]: turns count}`, ask-controller.js keeps it), null when browser storage fails (no dots). */
 export const newAskView = () => ({ from: null, focusBack: null, backFocus: null, aboutDropped: false, text: '', open: false, active: -1, error: '', busy: false, threadId: null, pageText: '', pageError: '', fieldThread: null, seen: null });
 
 /** A question in a chat whose answer still runs (Copy "Field"). */
@@ -117,16 +117,15 @@ export const anyRunning = snap => runningList(snap).length > 0;
 /** Whether `MAX_ANSWERS` answers run now (a new question is refused). */
 export const atLimit = snap => runningList(snap).length >= MAX_ANSWERS;
 
-/** The id of a chat's newest turn: native numbers turns `turn-1`, `turn-2`… and never drops one. */
-export const lastTurnId = thread => (thread?.turns ? `turn-${thread.turns}` : null);
-
-/** Whether a chat's newest answer ended (done or failed) and isn't in `seen` (`{[threadId]:
- *  turnId}`); false with no `seen` (browser storage failed), while answering, or for a gone chat. */
+/** Whether a chat's newest answer ended (done or failed) after it was last seen: `seen` keeps the
+ *  chat's `turns` count when it was (`{[threadId]: count}`; anything else counts as never). False
+ *  with no `seen` (browser storage failed), while answering, or for a gone chat. */
 export function unseen(snap, threadId, seen) {
   if (!seen) return false;
   const t = (snap?.ask?.threads || []).find(x => x.id === threadId);
   if (!t || !['done', 'failed'].includes(t.last) || runningFor(snap, threadId)) return false;
-  return seen[threadId] !== lastTurnId(t);
+  const kept = Number.isFinite(seen[threadId]) ? seen[threadId] : 0;
+  return (Number(t.turns) || 0) > kept;
 }
 
 /** Whether Ask is on: the field, rail button, ⌘K, ⌘. and the page (Settings › Layout's "Ask in the

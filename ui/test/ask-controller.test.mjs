@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAskController } from '../workspace/ask-controller.js';
-import { askField, citeTarget } from '../workspace/ask-model.js';
+import { askField, citeTarget, unseen } from '../workspace/ask-model.js';
 import { createCaptureController } from '../workspace/capture-controller.js';
 import { captureBar } from '../workspace/capture-model.js';
 import { askThread, buildSnapshot, withAsk } from './fixtures/workspace-fixture.mjs';
@@ -446,16 +446,16 @@ test('seen answers: the open chat\'s newest settled turn is marked seen and kept
   const { ctl, state, s } = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {}, storage });
   assert.deepEqual(ctl.seen(), {});
   ctl.track();
-  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 'turn-1' });
+  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 1 });
   assert.equal(state.ask.seen, ctl.seen());
-  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 'turn-1' });
+  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 1 });
   // A chat still answering is not marked; once it ends while open, it is.
   state.ask.threadId = 'ask-7f2c';
   ctl.track();
   assert.equal(ctl.seen()['ask-7f2c'], undefined);
   s.ask = { ...s.ask, running: s.ask.running.filter(r => r.threadId !== 'ask-7f2c'), threads: s.ask.threads.map(t => (t.id === 'ask-7f2c' ? { ...t, last: 'done' } : t)) };
   ctl.track();
-  assert.equal(ctl.seen()['ask-7f2c'], 'turn-2');
+  assert.equal(ctl.seen()['ask-7f2c'], 2);
   // Off the Ask page nothing is marked.
   state.route = 'inbox';
   s.ask = { ...s.ask, running: [], threads: s.ask.threads.map(t => (t.id === 'ask-51bd' ? { ...t, last: 'done' } : t)) };
@@ -468,8 +468,33 @@ test('seen answers: with nothing kept yet, the chats already settled count as se
   const storage = memStorage();
   const { ctl } = pageHarness({ askState: 'twoRunning', threadId: null, threads: {}, storage });
   ctl.track();
-  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 'turn-1' });
-  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 'turn-1' });
+  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 1 });
+  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 1 });
+});
+
+test('seen answers: first use with nothing settled still saves, so a later launch keeps a real dot', () => {
+  const storage = memStorage();
+  const first = pageHarness({ askState: 'running', threadId: null, threads: {}, storage });
+  // Every chat but the running one is settled in the fixture: make them all answer.
+  first.s.ask = { ...first.s.ask, threads: first.s.ask.threads.map(t => ({ ...t, last: 'running' })), running: first.s.ask.threads.map((t, i) => ({ threadId: t.id, turnId: `turn-${t.turns}`, jobId: `job-${i}`, startedAt: 1 })) };
+  first.ctl.track();
+  assert.equal(storage.data.get('codemie.ask.seen'), '{}', 'the baseline is saved though empty');
+  // Next launch: one of them ended meanwhile, and shows its dot (no second baseline).
+  const next = pageHarness({ askState: 'idle', threadId: null, threads: {}, storage });
+  next.ctl.track();
+  assert.deepEqual(next.ctl.seen(), {});
+  assert.equal(unseen(next.s, 'ask-3a9e', next.state.ask.seen), true);
+});
+
+test('seen answers: a corrupted saved value counts as first use (baseline, saved); only a throwing read means no dots', () => {
+  for (const bad of ['{not json', '[1,2]', '"turn-1"']) {
+    const storage = memStorage({ 'codemie.ask.seen': bad });
+    const { ctl, state } = pageHarness({ askState: 'twoRunning', threadId: null, threads: {}, storage });
+    assert.deepEqual(state.ask.seen, {}, `dots stay on for ${bad}`);
+    ctl.track();
+    assert.deepEqual(ctl.seen(), { 'ask-3a9e': 1 }, bad);
+    assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 1 }, bad);
+  }
 });
 
 test('seen answers: a storage that throws on read and write leaves seen {} and shows no dots, with no exception', () => {
@@ -483,7 +508,7 @@ test('seen answers: a storage that throws on read and write leaves seen {} and s
   storage.setItem = () => { throw new Error('quota'); };
   const half = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {}, storage });
   assert.doesNotThrow(() => half.ctl.track());
-  assert.deepEqual(half.ctl.seen(), { 'ask-3a9e': 'turn-1' });
+  assert.deepEqual(half.ctl.seen(), { 'ask-3a9e': 1 });
 });
 
 test('a failed Stop shows its error, and Stop can be pressed again', async () => {

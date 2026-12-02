@@ -1,6 +1,6 @@
 // Browser checks of Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md
 // § 2, § 5–§ 12, § Copy, § Accessibility), run by workspace-e2e.mjs with its MOCKED native bridge.
-// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q13 below: the Ask page of a done thread across both
+// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q14 below: the Ask page of a done thread across both
 // themes, both views and three widths (the Chats pane or the "Chats" menu), the menu's field with its
 // About chip and Recent, ⌘K on every page and where it does nothing (the terminal dock, a dialog,
 // the setup sheet), a question answered by the `ask` job and a follow-up, every state from
@@ -947,11 +947,11 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- Q13: answers in two chats at once (parallel-answers design)
+  // ---------------------------------------------------------------- Q14: answers in two chats at once (parallel-answers design)
 
   for (const view of ['default', 'compact']) {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/ask', ask: 'idle', settings: viewSettings(view) });
-    await check(`ask Q13 (${view}): two chats answer at once with a spinner each; ⌘. on B leaves A running; A ending while B is open shows its dot`, async () => {
+    await check(`ask Q14 (${view}): two chats answer at once with a spinner each; ⌘. on B leaves A running; A ending while B is open shows its dot`, async () => {
       const row = id => `.ws-ask-hrow[data-ask-thread="${id}"]`;
       const ask = async question => {
         await page.waitForSelector('#ask-follow-up:not([disabled])');
@@ -977,6 +977,21 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
       assert(squash(await page.locator(`${row(a)} .ws-sr`).textContent()) === 'Answering', 'A\'s row does not say Answering');
       assert(await page.locator('#ask-follow-up').isDisabled() && squash(await text(page, '#ask-box-why')) === BUSY, 'B\'s box asks while B answers');
       if (view === 'default') await shot(page, 'ask-parallel-two-answering');
+      // ⌘. in the menu's field, or off the Ask page, stops nothing.
+      const noCancel = async where => {
+        await page.waitForTimeout(250);
+        assert(await count(page, 'job_cancel') === 0, `⌘. ${where} sent job_cancel`);
+      };
+      await page.focus('#ask-input');
+      await page.keyboard.press('Meta+Period');
+      await noCancel('in the menu field');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.__workspace.route('today'));
+      await page.waitForSelector('.ws-today-page');
+      await page.keyboard.press('Meta+Period');
+      await noCancel('on Today');
+      await page.evaluate(id => window.__workspace.route('ask', id), b);
+      await page.waitForSelector(`.ws-ask-stop[data-job="${jobB}"]`);
       // ⌘. on B stops B only.
       await page.keyboard.press('Meta+Period');
       await waitCount(page, 'job_cancel', 1);

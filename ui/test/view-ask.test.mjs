@@ -240,7 +240,7 @@ test('a chat whose newest answer ended unseen shows the dot "New answer"; seen, 
   const dot = /<span class="ws-ask-hdot ws-ask-hmark" aria-hidden="true"><\/span><span class="ws-sr">New answer<\/span>/;
   assert.match(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: true, now: NOW }), 'ask-3a9e'), dot);
   assert.match(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: false, now: NOW }), 'ask-3a9e'), dot);
-  assert.doesNotMatch(row(askPage(state({ threadId: null, seen: { 'ask-3a9e': 'turn-1' } }), s, null, { wide: true, now: NOW }), 'ask-3a9e'), /New answer/);
+  assert.doesNotMatch(row(askPage(state({ threadId: null, seen: { 'ask-3a9e': 1 } }), s, null, { wide: true, now: NOW }), 'ask-3a9e'), /New answer/);
   assert.doesNotMatch(askPage(state({ threadId: null, seen: null }), s, null, { wide: true, now: NOW }), /New answer/);
   // A running chat shows the spinner, never the dot.
   assert.doesNotMatch(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: true, now: NOW }), 'ask-7f2c'), /New answer/);
