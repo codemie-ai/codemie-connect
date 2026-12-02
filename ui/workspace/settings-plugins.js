@@ -12,6 +12,7 @@ import { badge, button, card, emptyState, settingRow, toggle, spinner } from './
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
 import { deliveriesSentence, readsSentence, triggerSummary } from './view-automations.js';
+import { isPluginTemplate, lostUses, usesOf, usesText } from './plugin-templates-model.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
@@ -74,8 +75,9 @@ export function consentBody(lines, { fresh = [], intro, templates = 0, noCode = 
     ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent', noCode })}${addsTemplates(templates)}`;
 }
 
-export function removeBody(name) {
-  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
+/** Remove's question. `affects`: what its note templates going would change (`usesText`), or ''. */
+export function removeBody(name, affects = '') {
+  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>${affects ? `<p class="ws-modal-text">${e(affects)}</p>` : ''}
     <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on this Mac.</small></span></label>`;
 }
 
@@ -452,9 +454,11 @@ export function pluginsPage(ui, path, { status = () => null, sections = [], prov
  * The tab's state and actions. `request(op, data)` is `plugins_request`; `render()` draws again;
  * `openModal`/`confirmModal`/`toast` are the app's; `installedChanged(list)` tells the app (the
  * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
- * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
+ * `settingSaved(id, key)` tells the plugin's frame which setting the user saved; `snapshot()` is
+ * the window's snapshot now and `refresh()` resolves once the window holds one at least as new as
+ * the call (a change's missing templates are worked out on it before the toast).
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, snapshot = () => null, refresh = async () => {} }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -544,11 +548,23 @@ export function createPluginsController({ request, render, openModal, toast, ins
     return dialog;
   }
 
-  async function afterChange(message) {
+  /** `message`, then what the note templates the change took away affect (`before`: the snapshot
+   *  just before the request). The change worked: a read that fails only leaves the text out. */
+  async function withLost(message, before) {
+    try {
+      await refresh();
+    } catch {
+      return message;
+    }
+    const text = usesText(lostUses(before, snapshot()));
+    return text ? `${message} ${text}` : message;
+  }
+
+  async function afterChange(message, before) {
     await loadInstalled();
     await Promise.all(ui.markets.filter(m => m.ready).map(m => loadCatalog(m.name)));
     if (ui.offer) await inspect(ui.offer.market, ui.offer.id);
-    if (message) toast(message, 'success');
+    if (message) toast(before === undefined ? message : await withLost(message, before), 'success');
     render();
   }
 
@@ -577,9 +593,10 @@ export function createPluginsController({ request, render, openModal, toast, ins
   async function update(id) {
     const name = ui.installed.find(p => p.id === id)?.name || id;
     const run = (agreed, sheetHash) => withBusy(`update:${id}`, async () => {
+      const before = snapshot();
       const answer = await request('update', agreed ? { id, agreed, sheetHash } : { id });
       if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Update');
-      await afterChange(`${name} is updated to ${answer.plugin?.version || 'its new version'}.`);
+      await afterChange(`${name} is updated to ${answer.plugin?.version || 'its new version'}.`, before);
     });
     return run();
   }
@@ -587,9 +604,10 @@ export function createPluginsController({ request, render, openModal, toast, ins
   async function setEnabled(id, enabled, el) {
     const name = ui.installed.find(p => p.id === id)?.name || id;
     const run = (agreed, sheetHash) => withBusy(`enable:${id}`, async () => {
+      const before = snapshot();
       const answer = await request('set_enabled', agreed ? { id, enabled, agreed, sheetHash } : { id, enabled });
       if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Turn on');
-      await afterChange(enabled ? `${name} is on.` : `${name} is off.`);
+      await afterChange(enabled ? `${name} is on.` : `${name} is off.`, before);
     });
     try {
       await run();
@@ -602,9 +620,11 @@ export function createPluginsController({ request, render, openModal, toast, ins
   function remove(id) {
     const p = ui.installed.find(x => x.id === id);
     if (!p) return;
+    const s = snapshot();
+    const ids = (s?.noteTemplates || []).map(t => t.id).filter(t => isPluginTemplate(t) && t.startsWith(`plugin.${id}.`));
     openModal({
       title: `Remove ${p.name}?`, size: 'sm', submit: 'Remove', variant: 'danger', guard: true, initialFocus: 'cancel',
-      body: removeBody(p.name),
+      body: removeBody(p.name, usesText(usesOf(s, ids))),
       onSubmit: async f => {
         const deleteData = f.has('deleteData');
         await request('remove', { id, deleteData });

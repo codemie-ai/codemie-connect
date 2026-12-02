@@ -430,6 +430,103 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     });
     await context.close().catch(() => {});
   }
+
+  // A missing template (plugin-templates § 7): team-kit's Retro notes is the default, a rule's
+  // template, a pin and what a summary automation makes. Off: the toast says all four and
+  // Settings and Automations say "Not available"; on again: all four use it. Nothing the user
+  // chose is rewritten: the only changing requests are the two set_enabled.
+  const RETRO = 'plugin.team-kit.retro';
+  const LOST = 'Team kit is off. Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. 1 pinned tab is hidden. “Formal meeting summary” will skip its runs.';
+  const usesRetro = s => {
+    s.settings.meetings = { ...(s.settings.meetings || {}), defaultTemplate: RETRO, summaryTabs: [RETRO] };
+    s.records.push({ id: 'r-retro', kind: 'meeting_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r-retro', updatedAt: 1, data: { field: 'title', value: 'retro', template: RETRO, autoNotes: false, on: true, order: 9 } });
+    s.records.find(r => r.kind === 'automation' && r.id === 'auto-summary').data.deliver.meetingSummary = RETRO;
+  };
+  for (const [theme, view] of [['dark', 'default'], ['light', 'compact']]) {
+    const tag = `${theme}-${view}`;
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/settings/plugins', templatePlugins: true, features: true, meetings: true, automations: 'habits', settings: view === 'compact' ? { view: 'compact' } : null, patch: usesRetro });
+    const tab = async id => {
+      if (!await page.locator('.ws-settings-nav').count()) await page.click('.ws-nav button[data-route=settings]');
+      await page.click(`.ws-settings-nav button[data-tab="${id}"]`);
+      await settle(page);
+    };
+    const toAutomations = async () => { await page.click('.ws-nav button[data-route=automations]'); await settle(page); };
+    const selectedText = sel => page.locator(sel).evaluate(el => el.selectedOptions[0]?.textContent);
+    const selectedValue = sel => page.locator(sel).evaluate(el => el.value);
+    const ruleSelect = '[data-rule="r-retro"] select[data-k="template"]';
+    const summaryDeliver = '.ws-auto-row[data-automation="auto-summary"] .ws-auto-deliver';
+    await check(`${tag}: a missing template says what it affects, and every choice uses it again when it is back`, async () => {
+      await page.waitForSelector('[data-action="market-add"]');
+      await page.click('[data-action="market-add"]');
+      await page.waitForSelector(`${dialog} #market-source`);
+      await page.click(`${dialog} [data-action="market-pick"]`);
+      await page.waitForFunction(() => document.querySelector('#market-source')?.value === '/Users/qa/Plugins/acme-market');
+      await page.click(submit);
+      await page.waitForSelector('.ws-offer[data-plugin-id="team-kit"]');
+      await page.click('.ws-offer[data-plugin-id="team-kit"] .ws-offer-open');
+      await page.click('[data-action="plugin-install"][data-plugin-id="team-kit"]');
+      await page.waitForSelector(`${dialog} #plugin-consent`);
+      await page.waitForTimeout(450);
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      await page.click('[data-action="plugin-back"]');
+      await page.click('.ws-plugin-row[data-plugin-id="team-kit"] .ws-plugin-open');
+      await page.waitForSelector('.ws-plugin-head .ws-switch');
+      const mark = await page.evaluate(() => [window.__bridgeCalls.length, window.__writes.length]);
+
+      // Off: the toast names all four.
+      await page.locator('.ws-plugin-head .ws-switch').click();
+      const off = page.locator('.ws-toast', { hasText: 'Team kit is off.' });
+      await off.waitFor();
+      const said = (await off.innerText()).trim();
+      assert(said === LOST, `toast: ${said}`);
+      await shot(page, `plugins-${tag}-template-missing-toast`);
+      await tab('meetings-templates');
+      await page.waitForSelector('select[aria-label="Default template"]');
+      assert(await selectedValue('select[aria-label="Default template"]') === RETRO, 'the default is kept');
+      assert(await selectedText('select[aria-label="Default template"]') === 'Not available. Using Meeting notes.', 'the default says so');
+      assert(await page.locator(`.ws-ms-pins li[data-pin="${RETRO}"]`).count() === 0, 'the pin is hidden');
+      await shot(page, `plugins-${tag}-template-missing-default`);
+      await tab('meetings-rules');
+      await page.waitForSelector(ruleSelect);
+      assert(await selectedValue(ruleSelect) === RETRO, 'the rule is kept');
+      assert(await selectedText(ruleSelect) === 'Not available. Using your default template.', 'the rule says so');
+      assert(await selectedText('select[aria-label="Otherwise use"]') === 'Not available. Using Meeting notes.', 'Otherwise use says so');
+      await shot(page, `plugins-${tag}-template-missing-rules`);
+      await toAutomations();
+      await page.waitForSelector(summaryDeliver);
+      assert((await page.locator(summaryDeliver).innerText()).trim() === 'Note template not available', await page.locator(summaryDeliver).innerText());
+
+      // On again: all four use it.
+      await tab('plugins');
+      await page.click('.ws-plugin-row[data-plugin-id="team-kit"] .ws-plugin-open');
+      await page.waitForSelector('.ws-plugin-head .ws-switch');
+      await page.locator('.ws-plugin-head .ws-switch').click();
+      const on = page.locator('.ws-toast', { hasText: 'Team kit is on.' });
+      await on.waitFor();
+      assert((await on.innerText()).trim() === 'Team kit is on.', await on.innerText());
+      await tab('meetings-templates');
+      await page.waitForSelector(`.ws-ms-pins li[data-pin="${RETRO}"]`);
+      assert(await selectedText('select[aria-label="Default template"]') === 'Retro notes', 'the default uses it');
+      await tab('meetings-rules');
+      await page.waitForSelector(ruleSelect);
+      assert(await selectedText(ruleSelect) === 'Retro notes', 'the rule uses it');
+      assert(await page.locator(`${ruleSelect} optgroup[label="From plugins"] option[value="${RETRO}"]`).count() === 1, 'under From plugins');
+      await toAutomations();
+      await page.waitForSelector(summaryDeliver);
+      assert((await page.locator(summaryDeliver).innerText()).trim() === 'Retro notes', await page.locator(summaryDeliver).innerText());
+
+      const [calls, writes] = await page.evaluate(([c, w]) => [window.__bridgeCalls.slice(c), window.__writes.slice(w)], mark);
+      const PLUGIN_CHANGES = new Set(['install', 'update', 'set_enabled', 'remove', 'signin', 'signout', 'set_setting', 'set_addresses', 'market_add', 'market_remove', 'market_refresh', 'registry_reset']);
+      const changing = calls.map(([op]) => op).filter(op => PLUGIN_CHANGES.has(op));
+      assert(JSON.stringify(changing) === '["set_enabled","set_enabled"]', `plugin changes: ${changing}`);
+      // Opening Automations marks its menu bar count seen (`menu_bar_seen`); nothing else is written.
+      const changed = writes.filter(op => op !== 'menu_bar_seen');
+      assert(changed.length === 0, `workspace writes: ${changed}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */

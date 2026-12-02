@@ -548,7 +548,7 @@ function automationRow(s, rec, highlight = false) {
   // A meeting summary runs for a meeting whose notes are ready, never on its own.
   const summary = !!a.deliver?.meetingSummary;
   const delivers = summary
-    ? [['meetingSummary', templateName(a.deliver.meetingSummary, s.noteTemplates)]]
+    ? [['meetingSummary', (s.noteTemplates || []).some(t => t.id === a.deliver.meetingSummary) ? templateName(a.deliver.meetingSummary, s.noteTemplates) : 'Note template not available']]
     : DELIVER_LABELS.filter(([key]) => a.deliver?.[key] && (key !== 'draftReply' || REPLY_EVENTS.has(a.trigger?.event)));
   let last = '<span class="ws-muted">Not run yet</span>';
   if (job) {
@@ -890,11 +890,12 @@ const READS = {
 const TASK_READS = new Set(['needsReply', 'recentMessages', 'triggerConversation']);
 
 /** The note templates a summary automation can make: Formal summary first, then the rest as in
- *  Settings › Meetings; a chosen one no longer there is named so. */
+ *  Settings › Meetings; a chosen one no longer there (its plugin off, updated or removed) stays
+ *  the choice, "Not available", so saving never picks another. */
 function summaryOptions(templates = [], chosen = '') {
   const formal = templates.filter(t => t.id === 'formal-summary');
   const options = [...formal, ...templates.filter(t => t.id !== 'formal-summary')].map(t => [t.id, t.name]);
-  if (chosen && !options.some(([id]) => id === chosen)) options.push([chosen, `${chosen} (not found)`]);
+  if (chosen && !options.some(([id]) => id === chosen)) options.push([chosen, 'Not available']);
   return options;
 }
 

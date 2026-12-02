@@ -11,7 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName } from './tasks-model.js';
 import { parseGlossary, parseTags, resolveTemplate, ruleText, rulesOf, templatesOf } from './meetings-model.js';
 import { plural, tplColor, tplIcon } from './view-meeting-tabs.js';
-import { fromPlugin } from './plugin-templates-model.js';
+import { fromPlugin, isPluginTemplate } from './plugin-templates-model.js';
 
 /** What a template's sections are called (the prototype's labels). */
 export const SECTION_LABELS = {
@@ -120,15 +120,16 @@ export function latestCard(s, edit, ctx) {
   });
 }
 
-/** Said where the template the editor or View had open has gone; `back` closes that screen. */
-const goneState = back => emptyState({ iconName: 'note', title: 'This template is no longer there', text: 'It was deleted. Your other templates are as they were.', actions: button('Note templates', { action: back, iconName: 'chevron-left' }) });
+/** Said where the template the editor or View had open has gone; `back` closes that screen. A
+ *  plugin's template wasn't deleted: its plugin was turned off, updated or removed. */
+const goneState = (back, id) => emptyState({ iconName: 'note', title: 'This template is no longer there', text: isPluginTemplate(id) ? 'Your other templates are as they were.' : 'It was deleted. Your other templates are as they were.', actions: button('Note templates', { action: back, iconName: 'chevron-left' }) });
 
 /** View, the read-only screen of a plugin's note template (plugin templates spec § 5): its name,
  *  description and plugin, instructions, sections and whether it finds tasks, with Edit a copy.
  *  No field and no Save: a plugin template is never changed. */
 export function templateReader(s, id) {
   const t = templateOf(s, id);
-  if (!t) return goneState('meetings-settings-tpl-view-close');
+  if (!t) return goneState('meetings-settings-tpl-view-close', id);
   const sections = (Array.isArray(t.sections) ? t.sections : []).filter(x => x !== 'frontmatter');
   const review = (s.settings.meetings || {}).review !== false;
   const about = subCard({
@@ -159,7 +160,7 @@ export function templateReader(s, id) {
 export function templateEditor(s, v, ctx) {
   const edit = v.edit;
   const t = edit.isNew ? { kind: 'custom' } : templateOf(s, edit.id);
-  if (!t) return goneState('meetings-settings-tpl-close');
+  if (!t) return goneState('meetings-settings-tpl-close', edit.id);
   const d = edit.draft;
   const settings = s.settings.meetings || {};
   const skill = t.kind === 'skill';

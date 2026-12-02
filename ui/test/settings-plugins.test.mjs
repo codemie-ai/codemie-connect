@@ -604,3 +604,116 @@ test('template words, file names and reasons stay text', () => {
     assert.ok(html.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'));
   }
 });
+
+// ---------------------------------------------------------------- when a template is missing
+
+const RETRO = 'plugin.crew.retro';
+const PLAN = 'plugin.crew.plan';
+/** A snapshot whose default, a rule, a pin and a summary automation use Crew kit's Retro notes. */
+function crewSnapshot(templates = ['meeting-notes', RETRO, PLAN]) {
+  return {
+    noteTemplates: templates.map(id => ({ id, name: id, kind: id.startsWith('plugin.') ? 'plugin' : 'builtin' })),
+    settings: { meetings: { defaultTemplate: RETRO, summaryTabs: [RETRO] } },
+    records: [
+      { id: 'r1', kind: 'meeting_rule', data: { field: 'title', value: 'retro', template: RETRO, on: true, order: 0 } },
+      { id: 'a1', kind: 'automation', data: { name: 'Weekly summary', deliver: { meetingSummary: RETRO } } },
+      { id: 'a2', kind: 'automation', data: { name: 'Client summary', deliver: { meetingSummary: PLAN } } },
+    ],
+  };
+}
+const LOST_RETRO = 'Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. 1 pinned tab is hidden. “Weekly summary” will skip its runs.';
+
+/** The controller with Crew kit installed. `after` is the snapshot `refresh()` brings once a
+ *  change is answered (null: it fails); `answers` overrides plugin requests. */
+function crewHarness({ after = crewSnapshot(['meeting-notes', PLAN]), answers = {} } = {}) {
+  const calls = { requests: [], toasts: [], modals: [], refreshes: 0 };
+  let current = crewSnapshot();
+  let changed = false;
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.requests.push([op, data]);
+      if (op === 'installed') return [{ id: 'crew', name: 'Crew kit', version: '1.0.0', enabled: true }];
+      if (op === 'markets') return [];
+      const answer = op in answers ? answers[op](data) : { id: 'crew' };
+      if (answer?.status !== 'needs_consent') changed = true;
+      return answer;
+    },
+    render: () => {},
+    toast: (message, tone) => calls.toasts.push({ message, tone }),
+    openModal: opts => { calls.modals.push(opts); return { querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} }; },
+    snapshot: () => current,
+    refresh: async () => {
+      calls.refreshes++;
+      if (!changed) return;
+      if (!after) throw new Error('The read failed');
+      current = after;
+    },
+  });
+  return { c, calls, now: () => current };
+}
+
+test('turning a plugin off says what its missing templates affect, after the read; nothing lost says what it says today', async () => {
+  const h = crewHarness();
+  await h.c.load();
+  await h.c.handle('plugin-enable', { dataset: { pluginId: 'crew' }, checked: false });
+  assert.deepEqual(h.calls.requests.find(([op]) => op === 'set_enabled')[1], { id: 'crew', enabled: false });
+  assert.ok(h.calls.refreshes >= 1, 'the window read the change first');
+  assert.deepEqual(h.calls.toasts.at(-1), { message: `Crew kit is off. ${LOST_RETRO}`, tone: 'success' });
+  // Nothing written to the user's choices.
+  assert.deepEqual(h.calls.requests.map(([op]) => op).filter(op => !['installed', 'markets'].includes(op)), ['set_enabled']);
+
+  const on = crewHarness({ after: crewSnapshot() });
+  await on.c.load();
+  await on.c.handle('plugin-enable', { dataset: { pluginId: 'crew' }, checked: true });
+  assert.deepEqual(on.calls.toasts.at(-1), { message: 'Crew kit is on.', tone: 'success' });
+});
+
+test('an update that loses a template says so; one that asks for agreement says it only once it is done', async () => {
+  const plain = crewHarness();
+  await plain.c.load();
+  await plain.c.handle('plugin-update', { dataset: { pluginId: 'crew' } });
+  assert.deepEqual(plain.calls.toasts.at(-1), { message: `Crew kit is updated to its new version. ${LOST_RETRO}`, tone: 'success' });
+
+  const needs = { status: 'needs_consent', name: 'Crew kit', version: '2.0.0', sheet: [{ key: 'notify', text: 'Notify you', support: { status: 'supported' } }], lines: [{ key: 'notify' }], sheetHash: 'h2' };
+  let asked = 0;
+  const ask = crewHarness({
+    answers: {
+      update: d => {
+        asked++;
+        return d.agreed ? { status: 'installed', plugin: { version: '2.0.0' } } : needs;
+      },
+    },
+  });
+  await ask.c.load();
+  await ask.c.handle('plugin-update', { dataset: { pluginId: 'crew' } });
+  assert.equal(asked, 1);
+  assert.equal(ask.calls.toasts.length, 0, 'nothing said before the update is done');
+  await ask.calls.modals.at(-1).onSubmit({ getAll: () => ['notify'] });
+  assert.equal(asked, 2);
+  assert.deepEqual(ask.calls.toasts, [{ message: `Crew kit is updated to 2.0.0. ${LOST_RETRO}`, tone: 'success' }]);
+});
+
+test('a read that fails after a change that worked still shows the usual success', async () => {
+  const h = crewHarness({ after: null });
+  await h.c.load();
+  await h.c.handle('plugin-enable', { dataset: { pluginId: 'crew' }, checked: false });
+  assert.deepEqual(h.calls.toasts.at(-1), { message: 'Crew kit is off.', tone: 'success' });
+});
+
+test('Remove’s confirmation says what all of the plugin’s note templates affect; nothing is sent before Remove', async () => {
+  const h = crewHarness();
+  await h.c.load();
+  await h.c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
+  const modal = h.calls.modals.at(-1);
+  assert.match(modal.body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. 1 pinned tab is hidden\. “Weekly summary” and “Client summary” will skip their runs\./);
+  assert.ok(!h.calls.requests.some(([op]) => op === 'remove'), 'nothing sent yet');
+  await modal.onSubmit({ has: () => false });
+  assert.deepEqual(h.calls.requests.find(([op]) => op === 'remove')[1], { id: 'crew', deleteData: false });
+  assert.deepEqual(h.calls.toasts.at(-1), { message: 'Crew kit is removed. Its data is kept.', tone: 'success' });
+  // Plugin text in the confirmation is escaped.
+  const evil = crewHarness();
+  evil.now().records[1].data.name = '<img src=x onerror="alert(1)">';
+  await evil.c.load();
+  await evil.c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
+  assert.ok(escaped(evil.calls.modals.at(-1).body));
+});

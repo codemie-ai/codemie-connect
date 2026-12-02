@@ -1118,6 +1118,9 @@ const pluginsUi = createPluginsController({
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
+  // A change's missing templates are worked out on a snapshot read after it (Task 3's refresh).
+  snapshot: snap,
+  refresh: () => store.refreshAfter(performance.now()),
 });
 
 /** What the views need of the plugins: Settings' tab state and Today's widget catalog. */

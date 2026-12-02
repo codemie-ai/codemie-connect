@@ -546,7 +546,11 @@ export function createMeetingsSettingsController({
   }
 
   async function addRule() {
-    const saved = await mutate('meeting_rule_save', { field: 'title', value: '', template: meetings().defaultTemplate || 'meeting-notes', autoNotes: false, on: true });
+    // A default that is missing now (its plugin off) isn't one a new rule may take: Meeting notes,
+    // which is what Connect uses meanwhile.
+    const def = meetings().defaultTemplate;
+    const template = def && tpl(def) ? def : 'meeting-notes';
+    const saved = await mutate('meeting_rule_save', { field: 'title', value: '', template, autoNotes: false, on: true });
     focus(`[data-commit="meetings-settings-rule-value"][data-id="${quoted(saved.id)}"]`);
   }
 
@@ -571,7 +575,9 @@ export function createMeetingsSettingsController({
     toast('Rule deleted', 'info', {
       label: 'Undo',
       run: async () => {
-        await mutate('meeting_rule_save', { id, ...(answer?.body || {}) });
+        // `restore` lets the rule come back with a plugin template that is missing now; it is no
+        // guard, and is sent only here.
+        await mutate('meeting_rule_save', { id, ...(answer?.body || {}), restore: true });
         focus(ruleSelector('meetings-settings-rule-delete', id));
       },
     });

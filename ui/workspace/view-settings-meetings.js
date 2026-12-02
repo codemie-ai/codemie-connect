@@ -52,6 +52,22 @@ const set = (key, checked, label) => toggle({ action: 'meetings-settings-set', c
 const choose = (key, options, value, label, name = v => String(v)) => select(options.some(([v]) => String(v) === String(value)) ? options : [...options, [value, name(value)]], value, { 'data-action': 'meetings-settings-set', 'data-key': key, 'aria-label': label });
 const row = (v, key, options) => `${settingRow(options)}${fieldError(v, `meetings.${key}`)}`;
 
+/** A note template picker (plugin templates spec § 6): built-in, yours and skills, then the
+ *  plugins' templates under "From plugins". A stored id that isn't there now (its plugin off,
+ *  updated or removed) stays chosen, labelled `missing`, so nothing the user chose changes. */
+function templateSelect(s, value, missing, attrs) {
+  const all = templatesOf(s);
+  const option = (id, label) => `<option value="${e(id)}" ${String(id) === String(value) ? 'selected' : ''}>${e(label)}</option>`;
+  const plugin = all.filter(t => t.kind === 'plugin');
+  const options = [
+    all.filter(t => t.kind !== 'plugin').map(t => option(t.id, t.name)).join(''),
+    plugin.length ? `<optgroup label="From plugins">${plugin.map(t => option(t.id, t.name)).join('')}</optgroup>` : '',
+    all.some(t => t.id === value) ? '' : option(value, missing),
+  ].join('');
+  const attributes = Object.entries({ class: 'ws-select', ...attrs }).map(([k, v]) => `${k}="${e(v)}"`).join(' ');
+  return `<span class="ws-select-wrap"><select ${attributes}>${options}</select>${icon('chevron-down', 'ws-select-caret')}</span>`;
+}
+
 // ---------------------------------------------------------------- folder names (folder.rs)
 
 const pad = n => String(n).padStart(2, '0');
@@ -302,7 +318,7 @@ function templatesPanel(s, ctx) {
 
 const defaultSelect = (s, label) => {
   const def = (s.settings.meetings || {}).defaultTemplate || 'meeting-notes';
-  return choose('defaultTemplate', templatesOf(s).map(t => [t.id, t.name]), def, label, () => 'A template that is gone');
+  return templateSelect(s, def, 'Not available. Using Meeting notes.', { 'data-action': 'meetings-settings-set', 'data-key': 'defaultTemplate', 'aria-label': label });
 };
 
 /** Meetings Try on a meeting can use: a transcript is there (or is being saved). */
@@ -316,9 +332,6 @@ const FIELD_LABELS = Object.entries(RULE_FIELDS).map(([value, label]) => [value,
 const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. philips', people: 'e.g. 2' };
 
 function ruleRow(s, r, i, list, { v, items }) {
-  const all = templatesOf(s);
-  const known = all.some(t => t.id === r.template);
-  const options = [...all.map(t => [t.id, t.name]), ...(known ? [] : [[r.template, 'A template that is gone']])];
   const hits = r.value ? items.filter(m => ruleMatches(r, m.ev.data)) : [];
   const taken = hits.filter(m => firstRule(list, m.ev.data)?.id !== r.id).length;
   const titles = [...new Set(hits.map(m => m.title))];
@@ -334,7 +347,7 @@ function ruleRow(s, r, i, list, { v, items }) {
         ${select(FIELD_LABELS, r.field, { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'field', 'aria-label': `Rule ${i + 1}: what it looks at` })}
         <input class="ws-input ws-ms-rule-value" data-commit="meetings-settings-rule-value" data-id="${e(r.id)}" value="${e(v.drafts?.[`rule.${r.id}.value`] ?? r.value)}" maxlength="200" placeholder="${e(PLACEHOLDERS[r.field] || '')}"${r.field === 'people' ? ' inputmode="numeric"' : ''} aria-label="Rule ${i + 1}: value" autocomplete="off" spellcheck="false">
         <span class="ws-ms-rule-word">use</span>
-        ${select(options, r.template, { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'template', 'aria-label': `Rule ${i + 1}: template` })}
+        ${templateSelect(s, r.template, 'Not available. Using your default template.', { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'template', 'aria-label': `Rule ${i + 1}: template` })}
       </div>
       ${fieldError(v, `rule.${r.id}.value`)}${fieldError(v, `rule.${r.id}.field`)}${fieldError(v, `rule.${r.id}.template`)}
       <div class="ws-ms-rule-opts">${checkbox({ action: 'meetings-settings-rule-flag', checked: !!r.autoNotes, label: 'Make notes automatically', attrs: { ...id, 'data-k': 'autoNotes' } })}<small class="ws-muted">${e(note)}</small></div>

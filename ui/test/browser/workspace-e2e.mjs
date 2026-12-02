@@ -1706,6 +1706,9 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   // fires `plugins:reloaded` next, as the manager does after a real registry change.
   window.__removeTodoist = () => { s.taskProvider.available = s.taskProvider.available.filter(p => p.id !== 'plugin:todoist'); };
   window.__bridgeCalls = calls;
+  // Every workspace write the window sent, by operation (plugins-checks.mjs: a plugin turned off
+  // and on again rewrites none of the user's choices).
+  window.__writes = [];
   // What detection finds next time (Claude signed in or set up meanwhile).
   window.__setAiProfiles = profiles => { ai.profiles = profiles; };
   window.__TAURI__ = {
@@ -1792,7 +1795,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'task_sync_now', 'task_provider_check', 'voice_refresh', 'voice_read', 'voice_import_scan', 'voice_import_distil'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'task_sync_now', 'task_provider_check', 'voice_refresh', 'voice_read', 'voice_import_scan', 'voice_import_distil'].includes(r.op)) { s.revision++; emit('workspace:changed'); window.__writes.push(r.op); }
         return clone(result);
       },
     },

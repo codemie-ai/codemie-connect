@@ -626,7 +626,7 @@ test('a summary automation shows Make, keywords and Wishes, not Read or Claude',
   assert.equal(saved.prompt, 'Keep it short');
   assert.equal(saved.capUsd, null);
   // A template no longer there is named so, and the editor's form reads the choice.
-  assert.match(automationEditor({ ...draft, meetingSummary: 'gone' }, ctx), /<option value="gone" selected>gone \(not found\)<\/option>/);
+  assert.match(automationEditor({ ...draft, meetingSummary: 'gone' }, ctx), /<option value="gone" selected>Not available<\/option>/);
   assert.equal(editorDraft(form({ 'auto-kind': 'event', 'auto-event': 'meeting_ready', 'auto-summary': 'short-summary' })).meetingSummary, 'short-summary');
   // Other automations never send a template.
   assert.equal(toAutomation(draftFromAutomation(template('inbox-triage').automation)).deliver.meetingSummary, null);
@@ -787,4 +787,27 @@ test('the habits fixture carries a triage run with tasks and a summary run', () 
   assert.equal(record(s, 'automation_run', 'run-summary').data.status, 'ok');
   // Without the option, the fixture is as before.
   assert.equal(snapshot().records.filter(r => r.kind === 'automation').length, 2);
+});
+
+// ---------------------------------------------------------------- when a template is missing
+
+test('a summary automation whose note template is missing says so on its card, and keeps it in the editor', () => {
+  const MISSING = 'plugin.crew.retro';
+  const s = withAutomations(buildSnapshot(NOW, { photo: false }), NOW, { habits: true });
+  record(s, 'automation', 'auto-summary').data.deliver.meetingSummary = MISSING;
+  const row = page(s).match(/<div class="ws-auto-row[^"]*"[^>]*data-automation="auto-summary">[^]*?<div class="ws-auto-last"/)?.[0] || '';
+  assert.match(row, /<span class="ws-auto-deliver">[^]*?<span>Note template not available<\/span>/);
+  assert.doesNotMatch(row, /meeting summary<\/span>/);
+  // A template that is there is named, as today.
+  record(s, 'automation', 'auto-summary').data.deliver.meetingSummary = 'formal-summary';
+  assert.match(page(s), /<span class="ws-auto-deliver">[^]*?<span>Formal summary<\/span>/);
+
+  // The editor: the missing id stays the choice, labelled "Not available"; saving sends it as it is.
+  const draft = draftFromAutomation({ ...record(s, 'automation', 'auto-summary').data, deliver: { ...record(s, 'automation', 'auto-summary').data.deliver, meetingSummary: MISSING } });
+  const make = automationEditor(draft, { ...TODOIST, templates: noteTemplates() }).match(/<select[^>]*id="auto-summary"[^>]*>[^]*?<\/select>/)?.[0] || '';
+  assert.equal(count(make, / selected>/g), 1);
+  assert.match(make, /<option value="plugin\.crew\.retro" selected>Not available<\/option>/);
+  assert.doesNotMatch(make, /not found/);
+  const sent = toAutomation(editorDraft(form({ 'auto-kind': 'event', 'auto-event': 'meeting_ready', 'auto-summary': MISSING })));
+  assert.equal(sent.deliver.meetingSummary, MISSING);
 });
