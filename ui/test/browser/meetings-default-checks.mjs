@@ -1293,4 +1293,27 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     });
     await context.close().catch(() => {});
   }
+  // The list's search is always there: it keeps its text and focus through a refresh, and / focuses it (default).
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('default meetings search: always drawn, keeps text and focus through a refresh, / focuses it, matches are marked', async () => {
+      await page.waitForSelector('#meetings-search');
+      assert(await page.locator('[data-action="meeting-search-open"]').count() === 0, 'no button opens the search');
+      await page.fill('#meetings-search', 'phil');
+      await page.waitForSelector('.ws-mtg-row-main strong mark');
+      await page.evaluate(() => window.__refresh());
+      await settled(page);
+      assert(await page.inputValue('#meetings-search') === 'phil', 'the input still holds phil');
+      assert(await page.evaluate(() => document.activeElement?.id) === 'meetings-search', 'the input keeps focus');
+      assert((await page.locator('.ws-mtg-row-main strong mark').first().textContent()).toLowerCase() === 'phil', 'the match is marked');
+      await page.fill('#meetings-search', '');
+      await settled(page);
+      await page.locator('.ws-mtg-list-title h1').click();
+      assert(await page.evaluate(() => document.activeElement?.id) !== 'meetings-search', 'focus is away from the search');
+      await page.keyboard.press('/');
+      assert(await page.evaluate(() => document.activeElement?.id) === 'meetings-search', '/ focuses the search');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

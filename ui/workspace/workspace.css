@@ -2528,6 +2528,7 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-row-time{white-space:nowrap}
 .ws-mtg-row-main{display:grid;gap:2px;min-width:0}
 .ws-mtg-row-main strong{font-family:var(--font-sans);font-size:var(--ws-fs-body);font-weight:500;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-mtg-row-main strong mark{background:color-mix(in srgb,var(--ws-accent) 30%,transparent);color:inherit;border-radius:2px}
 .ws-mtg-row-main small{display:block;font-size:var(--ws-fs-meta);line-height:16px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-mtg-row-main small i{font-style:normal;color:var(--ws-faint);margin:0 5px}
 .ws-mtg-row-main small em{font-style:normal;font-weight:500}

@@ -94,9 +94,9 @@ export function isHidden(m, hidden) {
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
 export const newMeetingsView = ({ hidden = null } = {}) => ({
   filter: 'all', q: '', selected: null, pane: null, showNone: false, compare: false, focusLine: null, focusColumn: false, tasksLink: false,
-  // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
+  // Hidden meetings (a preference) and whether they show greyed; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
-  hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
+  hidden: readHidden(hidden), showHidden: false, folded: {}, needsFolded: false, rowMenu: null,
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.

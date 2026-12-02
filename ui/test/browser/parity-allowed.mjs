@@ -13,6 +13,10 @@
 const NEW_SETTINGS = '§ 9: “new Settings pages, cards and switches”';
 const AUTOMATIONS = '§ 9: “the Automations page, its editor and Today\'s automations card, which keep this branch\'s version in both views, including Morning briefing in place of Morning brief (the user\'s ruling)”';
 
+// The user's ruling: the meetings list's search field is always shown and the 🔍 button that opened it
+// goes. Reported and added to § 9's list, as § 9 asks.
+const MEETINGS_SEARCH = '§ 9: “Nothing else on an existing screen may differ.”';
+
 const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
   'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
   'cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health', 'activity', 'updates'].map(tab => `settings-${tab}`);
@@ -52,6 +56,18 @@ export const ALLOWED = [
     drop: added(does('settings-tab voice')),
     // The items under it, and the menu itself, which grows by one item.
     boxes: row => BELOW_VOICE.includes(`${row.name}|${row.action}`) || (row.tag === 'nav' && row.name === 'Settings'),
+  },
+  {
+    id: 'meetings-search-field', // the list's header: the search field is always drawn, in place of the 🔍 button
+    reason: MEETINGS_SEARCH,
+    screens: ['meeting-notes', 'meeting-transcript', 'meeting-tasks', 'meeting-files', 'meeting-no-notes', 'meeting-upcoming'],
+    drop: (row, side) => row.action === 'meeting-search-open' || (side === 'now' && row.name === 'Search meetings'),
+    // The header grows by the field and what is under it moves down: the Needs you card and the day headings.
+    boxes: any(
+      row => row.tag === 'header' && row.name === 'Meetings',
+      row => row.tag === 'section' && row.name === 'Needs you',
+      does('meeting-needs-fold'), does('meeting-make-all'), does('meeting-day-fold'), does('meeting-select'),
+    ),
   },
   {
     id: 'settings-ai-page', // Settings › AI

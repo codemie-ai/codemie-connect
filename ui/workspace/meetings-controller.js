@@ -513,12 +513,10 @@ export function createMeetingsController({
       await showSummaryTab(id, next.key);
       return true;
     }
-    // "/" opens the search field (not while typing somewhere).
+    // "/" focuses the search field (not while typing somewhere).
     if (ev.key === '/' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (ev.target?.closest?.('input, textarea, select, dialog, [contenteditable]')) return false;
       ev.preventDefault?.();
-      v().searchOpen = true;
-      await render();
       focus('#meetings-search');
       return true;
     }
@@ -1098,10 +1096,6 @@ export function createMeetingsController({
         if (!view.showHidden) moveOff(before);
         return rerender();
       }
-      case 'meeting-search-open':
-        view.searchOpen = true;
-        await render();
-        return focus('#meetings-search');
       case 'meeting-day-fold': {
         const day = el.dataset.day;
         if (alt) view.folded = Object.fromEntries(model().days.map(d => d.key).filter(k => k !== day).map(k => [k, true]));

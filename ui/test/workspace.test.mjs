@@ -22,7 +22,7 @@ import { bootWorkspace, notificationWorkspaceToSelect } from '../workspace/boot.
 import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
-import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
+import { meetings, makeNotesBody, markMatch, shownCall } from '../workspace/view-meetings.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
@@ -1643,7 +1643,7 @@ test('meetings list: one header row with search, filter and more; no segmented f
   const html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
   const head = html.match(/<header class="ws-mtg-list-head"[^]*?<\/header>/)?.[0] || '';
   assert.match(head, /<h1>Meetings<\/h1>/);
-  assert.match(head, /data-action="meeting-search-open"/);
+  assert.doesNotMatch(head, /data-action="meeting-search-open"/, 'no button opens the search; it is always there');
   const filter = head.match(/<details class="ws-menu[^"]*" data-menu="meetings-filter"[^]*?<\/details>/)?.[0] || '';
   for (const label of ['All meetings', 'Needs you', 'With notes', 'Coming up', 'Without a transcript (4)', 'Hidden meetings (0)']) assert.ok(filter.includes(label), label);
   assert.match(filter, /data-action="meeting-filter" data-filter="all"[^>]*aria-checked="true"/);
@@ -1654,10 +1654,28 @@ test('meetings list: one header row with search, filter and more; no segmented f
     assert.match(more, new RegExp(`data-action="${action}"[^]*?${label}`), label);
   }
   assert.doesNotMatch(html, /ws-mtg-filters|ws-mtg-bulk|ws-mtg-list-foot|ws-segmented-count/);
-  assert.doesNotMatch(html, /id="meetings-search"/, 'the search field opens when asked');
-  assert.match(meetings(s, meetingsCtx({ searchOpen: true })), /id="meetings-search"/);
+  assert.match(head, /id="meetings-search"[^>]*placeholder="Search titles and people"/, 'the search field is drawn with an empty query');
   assert.match(meetings(s, meetingsCtx({ q: 'zzz' })), /id="meetings-search"[^>]*value="zzz"/, 'it stays while it has text');
   assert.match(meetings(s, meetingsCtx({ q: 'zzz' })), /Nothing matches “zzz”/);
+});
+
+test('the search field is drawn with an empty query', () => {
+  const html = meetings(meetingsSnapshot(), meetingsCtx({ q: '', searchOpen: false }));
+  assert.match(html, /id="meetings-search"/);
+  assert.match(html, /placeholder="Search titles and people"/);
+  assert.doesNotMatch(html, /data-action="meeting-search-open"/);
+});
+
+test('markMatch marks every match and escapes the rest', () => {
+  assert.equal(markMatch('Philips <b> philips', 'PHIL'), '<mark>Phil</mark>ips &lt;b&gt; <mark>phil</mark>ips');
+  assert.equal(markMatch('Sync', ''), 'Sync');
+  assert.equal(markMatch('A (b) c', ' (b) '), 'A <mark>(b)</mark> c');
+});
+
+test('rows mark the query in the title', () => {
+  const s = meetingsSnapshot();
+  const html = meetings(s, meetingsCtx({ selected: 'mtg-philips', q: 'philips' }));
+  assert.match(html, /<mark>Philips<\/mark> CodeMie conversations syncup/);
 });
 
 test('meetings list: Needs you card with Make notes for N, rows without buttons', () => {

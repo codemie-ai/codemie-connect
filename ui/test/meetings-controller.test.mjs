@@ -674,8 +674,6 @@ test('the filter menu keeps the selection visible; the switches toggle', async (
   assert.equal(state.meetings.showNone, false);
   await ctl.handle('meeting-show-hidden', control());
   assert.equal(state.meetings.showHidden, true);
-  await ctl.handle('meeting-search-open', control());
-  assert.equal(state.meetings.searchOpen, true);
 });
 
 test('contextMenu opens the row menu and Escape closes it', async () => {
@@ -711,12 +709,11 @@ test('Make notes for all leaves hidden meetings alone', async () => {
   assert.deepEqual(made, ['mtg-release', 'mtg-vendor']);
 });
 
-test('/ opens the search field, not while typing', async () => {
+test('/ focuses the search field, not while typing', async () => {
   const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips' } });
   assert.equal(await ctl.key({ key: '/', target: { closest: sel => (sel.includes('input') ? { tagName: 'INPUT' } : null) } }), false);
-  assert.equal(state.meetings.searchOpen, false);
+  assert.notEqual(calls.focus.at(-1), '#meetings-search', 'typing somewhere keeps its focus');
   assert.equal(await ctl.key({ key: '/', target: { closest: () => null } }), true);
-  assert.equal(state.meetings.searchOpen, true);
   assert.deepEqual(calls.focus.at(-1), '#meetings-search');
 });
 
