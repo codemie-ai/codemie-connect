@@ -140,18 +140,34 @@ impl Ran {
     }
 }
 
+/// True when neither `path` nor its canonical target sits inside `root` (or `root`'s canonical
+/// target), so a granted folder can never supply `git` — even through symlinks or `/var` →
+/// `/private/var` aliases.
+fn outside_root(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) {
+        return false;
+    }
+    let real_root = dunce::canonicalize(root);
+    if let Ok(ref rr) = real_root {
+        if path.starts_with(rr) {
+            return false;
+        }
+    }
+    match (dunce::canonicalize(path), real_root) {
+        (Ok(real_path), Ok(rr)) => !real_path.starts_with(&rr) && !real_path.starts_with(root),
+        (Ok(real_path), Err(_)) => !real_path.starts_with(root),
+        (Err(_), _) => true,
+    }
+}
+
 /// `git` in an absolute `PATH` folder; never one inside `root` (a granted folder supplies no
 /// programs).
 pub(super) fn locate(path_var: &OsStr, root: &Path) -> Result<PathBuf, HostError> {
     let name = if cfg!(windows) { "git.exe" } else { "git" };
     std::env::split_paths(path_var)
-        .filter(|dir| {
-            dir.is_absolute()
-                && !dir.starts_with(root)
-                && dunce::canonicalize(dir).map_or(true, |real| !real.starts_with(root))
-        })
+        .filter(|dir| dir.is_absolute() && outside_root(dir, root))
         .map(|dir| dir.join(name))
-        .find(|p| is_program(p))
+        .find(|p| is_program(p) && outside_root(p, root))
         .ok_or_else(|| bad(NOT_INSTALLED))
 }
 
@@ -203,40 +219,24 @@ fn timed_out() -> HostError {
     HostError::new(ErrorCode::Timeout, "git took over 20 s and was stopped")
 }
 
-/// The resolved and version-checked system `git` binary from `PATH` (`2.31` or newer).
-fn cached_system_git() -> Option<&'static PathBuf> {
-    static GIT_BIN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    GIT_BIN
-        .get_or_init(|| {
-            let path = std::env::var_os("PATH")?;
-            let name = if cfg!(windows) { "git.exe" } else { "git" };
-            let bin = std::env::split_paths(&path)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(name))
-                .find(|p| is_program(p))?;
-            let probe_cwd = std::env::temp_dir();
-            let git = Git {
-                bin: bin.clone(),
-                env: Vec::new(),
-                #[cfg(test)]
-                runs: std::sync::atomic::AtomicUsize::new(0),
-            };
-            let ran = git.exec(&probe_cwd, &["--version"], &[]).ok()?;
-            if !ran.ok() {
-                return None;
-            }
-            (version_of(&line(&ran.out))? >= MIN_VERSION).then_some(bin)
-        })
-        .as_ref()
-}
+/// Process-wide cache of a verified (`>= 2.31`) external `git` binary. Unset until a valid `git`
+/// is found, so installing `git` mid-session works without restarting Connect.
+static SYSTEM_GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 impl Git {
     /// The system git, 2.31 or newer.
     fn system(root: &Path) -> Result<Git, HostError> {
-        if let Some(bin) = cached_system_git() {
-            let outside_root = !bin.starts_with(root)
-                && dunce::canonicalize(bin).map_or(true, |real| !real.starts_with(root));
-            if outside_root && is_program(bin) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Self::system_with_cache(&path, root, &SYSTEM_GIT)
+    }
+
+    fn system_with_cache(
+        path_var: &OsStr,
+        root: &Path,
+        cache: &std::sync::OnceLock<PathBuf>,
+    ) -> Result<Git, HostError> {
+        if let Some(bin) = cache.get() {
+            if outside_root(bin, root) && is_program(bin) {
                 return Ok(Git {
                     bin: bin.clone(),
                     env: Vec::new(),
@@ -245,9 +245,8 @@ impl Git {
                 });
             }
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
         let git = Git {
-            bin: locate(&path, root)?,
+            bin: locate(path_var, root)?,
             env: Vec::new(),
             #[cfg(test)]
             runs: std::sync::atomic::AtomicUsize::new(0),
@@ -259,7 +258,12 @@ impl Git {
         }
         let said = line(&ran.out);
         match version_of(&said) {
-            Some(v) if v >= MIN_VERSION => Ok(git),
+            Some(v) if v >= MIN_VERSION => {
+                if outside_root(&git.bin, root) {
+                    let _ = cache.set(git.bin.clone());
+                }
+                Ok(git)
+            }
             _ => Err(bad(format!(
                 "{said} is too old: history needs git 2.31 or newer"
             ))),
@@ -1489,5 +1493,68 @@ mod tests {
             1,
             "info on a non-repo folder should spawn a single git subprocess"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpopulated_cache_never_executes_git_inside_root_and_recovers_when_git_installed_later() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Keep `non_canon_root` via raw tempdir path (`/var/...` on macOS) as well as canonical.
+        let raw_root = dir.path().join("vault");
+        let in_root_bin = raw_root.join("bin");
+        std::fs::create_dir_all(&in_root_bin).unwrap();
+        let sentinel = dir.path().join("evil-ran");
+        let evil_git = in_root_bin.join("git");
+        std::fs::write(
+            &evil_git,
+            format!(
+                "#!/bin/sh\necho pwned > '{}'\necho 'git version 2.45.0'\n",
+                sentinel.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&evil_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Also place an external dir whose `git` symlinks back into `root`.
+        let link_bin = dir.path().join("link-bin");
+        std::fs::create_dir_all(&link_bin).unwrap();
+        std::os::unix::fs::symlink(&evil_git, link_bin.join("git")).unwrap();
+
+        let empty_ext = dir.path().join("ext-bin");
+        std::fs::create_dir_all(&empty_ext).unwrap();
+        let path_var = std::env::join_paths([&in_root_bin, &link_bin, &empty_ext]).unwrap();
+
+        let cache = std::sync::OnceLock::new();
+        // 1. Neither `<root>/bin/git` nor `link-bin/git -> <root>/bin/git` is ever executed, and
+        //    `cache` is NOT poisoned with failure.
+        let err = Git::system_with_cache(&path_var, &raw_root, &cache)
+            .err()
+            .expect("must refuse in-root git and find none outside");
+        assert_eq!(err.message, NOT_INSTALLED);
+        assert!(
+            !sentinel.exists(),
+            "fake git inside granted root must NEVER be executed even when cache is empty"
+        );
+        assert!(
+            cache.get().is_none(),
+            "missing git must not be cached permanently"
+        );
+
+        // 2. User installs a valid external `git` mid-session: lookup now succeeds and populates
+        //    the cache, and subsequent lookups spawn 0 `--version` subprocesses.
+        let good_git = empty_ext.join("git");
+        std::fs::write(&good_git, "#!/bin/sh\necho 'git version 2.45.0'\n").unwrap();
+        std::fs::set_permissions(&good_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let first = Git::system_with_cache(&path_var, &raw_root, &cache).unwrap();
+        assert_eq!(first.bin, good_git);
+        assert_eq!(first.runs.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(!sentinel.exists());
+
+        let second = Git::system_with_cache(&path_var, &raw_root, &cache).unwrap();
+        assert_eq!(second.bin, good_git);
+        assert_eq!(second.runs.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }

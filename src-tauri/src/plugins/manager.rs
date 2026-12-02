@@ -133,7 +133,7 @@ impl PluginManager {
     /// Brings the loaded plugins in line with the registry.
     pub async fn reload(&self) {
         let _one = self.reloading.lock().await;
-        self.refresh_profiles_nonblocking().await;
+        self.refresh_profiles_nonblocking();
         let reg = match Registry::load(&self.paths) {
             Ok(reg) => reg,
             Err(e) => {
@@ -302,23 +302,29 @@ impl PluginManager {
     /// profiles refreshed.
     pub async fn tick(&self) {
         self.host.revive_due();
-        self.refresh_profiles(false).await;
+        self.refresh_profiles(false);
         for (plugin, target) in self.due() {
             self.ask(&plugin, &target).await;
         }
     }
 
-    async fn refresh_profiles(&self, now: bool) {
+    fn refresh_profiles(&self, now: bool) {
         let due = now || lock(&self.profiles_at).is_none_or(|at| at.elapsed() >= PROFILES_REFRESH);
         if due {
-            self.refresh_profiles_nonblocking().await;
+            self.refresh_profiles_nonblocking();
         }
     }
 
-    /// Seeds `ctx.profiles()` synchronously from settings on cold start, then runs native CLI
-    /// capability detection in the background so plugin startup never waits on `claude` processes.
-    async fn refresh_profiles_nonblocking(&self) {
+    /// Updates `ctx.profiles()` synchronously when `ProfileCache` has immediate profiles (warm
+    /// cache or test-pinned profiles), and otherwise seeds `default` on cold start and spawns the
+    /// CLI probe in the background with zero timer wait.
+    fn refresh_profiles_nonblocking(&self) {
         use std::sync::atomic::Ordering;
+        if let Some(immediate) = self.core.plugin_profiles_immediate() {
+            *lock(&self.profiles_at) = Some(Instant::now());
+            self.services.set_profiles(immediate);
+            return;
+        }
         if lock(&self.profiles_at).is_none() {
             self.services.set_profiles(self.core.plugin_profiles_seed());
         }
@@ -339,17 +345,12 @@ impl PluginManager {
         let core = self.core.clone();
         let services = self.services.clone();
         let profiles_at = self.profiles_at.clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let detected = core.plugin_profiles().await;
             *lock(&profiles_at) = Some(Instant::now());
             services.set_profiles(detected);
-            let _ = tx.send(());
         });
-        // Cached or test-pinned profiles finish within microseconds; a cold `claude` CLI probe
-        // (~175 ms across three subprocesses) continues in the background without blocking load.
-        let _ = tokio::time::timeout(Duration::from_millis(5), rx).await;
     }
 
     /// The providers to ask now: never asked, said `changed()` (10 s apart at most), or past
@@ -1044,5 +1045,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refreshed["profiles"][0]["id"], "claude");
+    }
+
+    #[test]
+    fn refresh_profiles_updates_synchronously_without_spawning_when_profiles_are_immediate() {
+        use crate::plugins::services::claude::tests::claude_profile;
+        use crate::workspace::plugin_data::tests::seed;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![claude_profile()]);
+        seed(&s.core);
+        // Runs outside any async runtime: proves the immediate fast-path neither spawns a task nor
+        // touches a Tokio timer.
+        s.manager.refresh_profiles(true);
+        let now = s.manager.services.profiles_now();
+        assert_eq!(now["default"], "claude");
+        assert_eq!(now["profiles"][0]["id"], "claude");
+        assert!(lock(&s.manager.profiles_at).is_some());
     }
 }

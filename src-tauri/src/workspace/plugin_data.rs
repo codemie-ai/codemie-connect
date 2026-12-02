@@ -172,23 +172,7 @@ impl Core {
         self.plugin_sources_of(&["message", "event"])
     }
 
-    /// Fast non-blocking seed for `ctx.profiles()` (`default` from workspace settings before CLI
-    /// probes finish).
-    pub(crate) fn plugin_profiles_seed(&self) -> Value {
-        let default = self
-            .repo()
-            .and_then(|r| r.settings())
-            .ok()
-            .and_then(|s| s.ai.default_profile);
-        json!({
-            "default": default,
-            "profiles": [],
-        })
-    }
-
-    /// `ctx.profiles()`: Connect's AI profiles and the default.
-    pub(crate) async fn plugin_profiles(&self) -> Value {
-        let profiles = self.profiles.profiles().await;
+    fn format_plugin_profiles(&self, profiles: &[crate::ai::profiles::AiProfile]) -> Value {
         let default = self
             .repo()
             .and_then(|r| r.settings())
@@ -198,6 +182,25 @@ impl Core {
             "default": default,
             "profiles": profiles.iter().map(|p| json!({"id": p.id, "name": p.label})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Synchronous fast-path for `ctx.profiles()` when `ProfileCache` holds fresh or test-pinned
+    /// profiles (`None` when a CLI subprocess probe is needed).
+    pub(crate) fn plugin_profiles_immediate(&self) -> Option<Value> {
+        let profiles = self.profiles.immediate()?;
+        Some(self.format_plugin_profiles(&profiles))
+    }
+
+    /// Fast non-blocking seed for `ctx.profiles()` (`default` from workspace settings before CLI
+    /// probes finish).
+    pub(crate) fn plugin_profiles_seed(&self) -> Value {
+        self.format_plugin_profiles(&[])
+    }
+
+    /// `ctx.profiles()`: Connect's AI profiles and the default.
+    pub(crate) async fn plugin_profiles(&self) -> Value {
+        let profiles = self.profiles.profiles().await;
+        self.format_plugin_profiles(&profiles)
     }
 
     /// A plugin's Claude run: tool-free (DESIGN 6.2) on the profile it named or the `plugin`
