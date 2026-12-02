@@ -2786,6 +2786,11 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-md-ts:hover{text-decoration:underline}
 .ws-md-compact{padding:6px 20px 22px;font-size:var(--ws-fs-body-sm);line-height:20px}
 .ws-md-compact h2{font-size:var(--ws-fs-heading-md);line-height:24px}
+#workspace-app[data-view="compact"] .ws-mtg-head{gap:4px;margin-bottom:8px}
+#workspace-app[data-view="compact"] .ws-mtg-head-copy h2{font-family:var(--font-ui);font-size:var(--ws-fs-title);line-height:26px;letter-spacing:0}
+#workspace-app[data-view="compact"] .ws-md:not(.ws-md-compact){font-size:var(--ws-fs-body);line-height:var(--ws-lh-body)}
+#workspace-app[data-view="compact"] .ws-md:not(.ws-md-compact) h2{font-size:var(--ws-fs-heading-lg);line-height:22px}
+#workspace-app[data-view="compact"] .ws-md:not(.ws-md-compact) h3{font-size:var(--ws-fs-heading-sm)}
 
 /* transcript */
 .ws-mtg-transcript{display:grid;gap:10px;min-width:0}

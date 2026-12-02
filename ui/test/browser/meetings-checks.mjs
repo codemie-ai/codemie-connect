@@ -770,5 +770,55 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     });
     await context.close().catch(() => {});
   }
+  // Compact's meeting header and summary use Compact's type sizes; Default keeps its own.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('compact meeting header and summary: title 20px in the UI font, summary 13px with 15px headings, tight head', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
+      // The fixture's notes draw only h3; a summary h2 is added the way a template's `# ` heading would be.
+      await page.evaluate(() => { const h = document.createElement('h2'); h.textContent = 'Heading'; document.querySelector('.ws-mtg-docpage .ws-md').prepend(h); });
+      const s = await page.evaluate(() => {
+        const cs = sel => { const el = document.querySelector(sel); return el && getComputedStyle(el); };
+        return { body: getComputedStyle(document.body).fontFamily, title: cs('.ws-mtg-head-copy h2'), md: cs('.ws-mtg-docpage .ws-md'), h2: cs('.ws-mtg-docpage .ws-md h2'), head: cs('.ws-mtg-head') && { mb: cs('.ws-mtg-head').marginBottom }, titleSize: cs('.ws-mtg-head-copy h2').fontSize, titleFont: cs('.ws-mtg-head-copy h2').fontFamily, mdSize: cs('.ws-mtg-docpage .ws-md').fontSize, h2Size: cs('.ws-mtg-docpage .ws-md h2')?.fontSize, h3Size: cs('.ws-mtg-docpage .ws-md h3')?.fontSize };
+      });
+      assert(s.titleSize === '20px', `title is ${s.titleSize}`);
+      assert(s.titleFont === s.body, `title font ${s.titleFont} vs body ${s.body}`);
+      assert(s.mdSize === '13px', `.ws-md is ${s.mdSize}`);
+      assert(s.h2Size === '15px', `.ws-md h2 is ${s.h2Size}`);
+      assert(s.h3Size === '14px', `.ws-md h3 is ${s.h3Size}`);
+      assert(parseFloat(s.head.mb) <= 8, `head margin-bottom ${s.head.mb}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('compact meeting header at 1000: a 120-character title does not run under the actions', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      await page.evaluate(() => { document.querySelector('.ws-mtg-head-copy h2').textContent = 'Quarterly alignment on the Birchwood harbour partnership, pricing tiers, rollout calendar and open legal points ok'; });
+      const r = await page.evaluate(() => {
+        const head = document.querySelector('.ws-mtg-head-title');
+        const hb = head.getBoundingClientRect(), t = head.querySelector('.ws-mtg-head-copy h2').getBoundingClientRect();
+        const acts = head.querySelector('.ws-actions'), a = acts && acts.getBoundingClientRect();
+        // The title stays inside the head's row; where the head has actions (Review, plugin chips) it clears them too.
+        return { len: document.querySelector('.ws-mtg-head-copy h2').textContent.length, outside: t.right > hb.right + 0.5, overlap: !!a && t.left < a.right && t.right > a.left && t.top < a.bottom && t.bottom > a.top };
+      });
+      assert(r.len >= 100, `title length ${r.len}`);
+      assert(!r.outside, 'the title runs out of the head');
+      assert(!r.overlap, 'the title box overlaps the actions');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await openAny({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, settings: { view: 'default' } });
+    await check('default meeting header: the title is still 24px', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      assert(await page.evaluate(() => getComputedStyle(document.querySelector('.ws-mtg-head-copy h2')).fontSize) === '24px', 'Default title is not 24px');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
   await meetingSectionsChecks({ open: openAny, check, assert, shot, settled, OUT });
 }
