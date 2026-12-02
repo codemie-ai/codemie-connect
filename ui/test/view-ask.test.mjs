@@ -178,10 +178,10 @@ test('narrow folds the chats into a "Chats" menu in the Ask pane\'s head, with t
   assert.deepEqual(links(head), links(wide));
 });
 
-test('the question is a .ws-ask-q bubble and the answer sits in .ws-ask-a with a .ws-ask-mark', () => {
+test('the question is a .ws-ask-q bubble and the answer sits in .ws-ask-a with a .ws-ask-avatar', () => {
   const html = turnBlock(turnOf(thread(), 'turn-1'), opts(snapshot()));
   assert.match(html, /<h2 class="ws-ask-q"/);
-  assert.match(html, /<div class="ws-ask-a"><span class="ws-ask-mark" aria-hidden="true">[^<]*<\/span><div class="ws-ask-a-body">/);
+  assert.match(html, /<div class="ws-ask-a"><span class="ws-ask-avatar" aria-hidden="true">[^<]*<\/span><div class="ws-ask-a-body">/);
   assert.ok(html.indexOf('ws-ask-q') < html.indexOf('ws-ask-a"'));
   assert.ok(html.indexOf('ws-ask-a"') < html.indexOf('ws-ask-answer'));
 });
@@ -203,6 +203,17 @@ test('while answering, Stop is inside the box form, and the input is disabled wi
   assert.doesNotMatch(form, /data-action="ask-follow-up"/);
   assert.match(html, /<p class="ws-ask-why" id="ask-box-why">/);
   assert.equal([...html.matchAll(/data-action="ask-stop"/g)].length, 1);
+});
+
+test('running in another chat: no Stop, the box is disabled with its reason and the send button is disabled', () => {
+  const s = snapshot('running');
+  const html = askPage(state({ threadId: 'ask-3a9e' }), s, thread(), { now: NOW, profiles: PROFILES });
+  assert.ok(s.ask.running.threadId !== 'ask-3a9e');
+  assert.doesNotMatch(html, /data-action="ask-stop"/);
+  assert.match(html, /<input id="ask-follow-up"[^>]*disabled[^>]*aria-describedby="ask-box-why"/);
+  assert.match(html, /data-action="ask-follow-up" aria-label="Ask" title="Ask" disabled/);
+  const empty = askPage(state({ threadId: null }), s, null, { now: NOW });
+  assert.doesNotMatch(empty, /data-action="ask-stop"/);
 });
 
 test('when idle the box shows the send button named "Ask" and no Stop', () => {

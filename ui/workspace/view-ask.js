@@ -183,7 +183,7 @@ export function turnBlock(turn, { running = false, m365, snap = null, now = Date
   } else {
     body = `<div class="ws-ask-acts"><p class="ws-ask-stopped">Stopped.</p><button type="button" class="ws-btn ws-btn-secondary ws-btn-sm" data-action="ask-again" data-ask-turn="${e(turn.id)}">Ask again</button></div>`;
   }
-  return `<article class="ws-ask-turn ws-ask-turn-${e(turn.state)}" data-ask-turn="${e(turn.id)}" aria-labelledby="ask-q-${e(turn.id)}">${head}<div class="ws-ask-a"><span class="ws-ask-mark" aria-hidden="true">✦</span><div class="ws-ask-a-body">${body}</div></div></article>`;
+  return `<article class="ws-ask-turn ws-ask-turn-${e(turn.state)}" data-ask-turn="${e(turn.id)}" aria-labelledby="ask-q-${e(turn.id)}">${head}<div class="ws-ask-a"><span class="ws-ask-avatar" aria-hidden="true">✦</span><div class="ws-ask-a-body">${body}</div></div></article>`;
 }
 
 /** Threads newest first in the groups "Today", "Yesterday", "This week" (the five days before
@@ -245,11 +245,12 @@ function backLabel(from) {
 function box(state, snap, followUp) {
   const running = snap?.ask?.running;
   const busy = !!running;
+  const stoppable = busy && !!state?.ask?.threadId && running.threadId === state.ask.threadId;
   const label = followUp ? 'Ask a follow-up' : 'Ask Connect';
   const error = state?.ask?.pageError ? `<p class="ws-ask-error" role="alert">${e(state.ask.pageError)}</p>` : '';
-  const action = busy
+  const action = stoppable
     ? `<button type="button" class="ws-btn ws-btn-secondary ws-ask-stop" data-action="ask-stop" data-job="${e(running.jobId || '')}" aria-keyshortcuts="Meta+Period">Stop <kbd aria-hidden="true">⌘.</kbd></button>`
-    : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask">${icon('arrow')}</button>`;
+    : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask"${busy ? ' disabled' : ''}>${icon('arrow')}</button>`;
   return `<form class="ws-ask-page-box" role="search" aria-label="${label}" novalidate>
       <input id="ask-follow-up" class="ws-input" type="text" value="${e(state?.ask?.pageText || '')}" placeholder="${followUp ? 'Ask a follow-up…' : 'Ask…'}" maxlength="2000" autocomplete="off" aria-label="${label}"${busy ? ' disabled aria-describedby="ask-box-why"' : ''}>
       ${action}
