@@ -33,6 +33,31 @@ const LOAD_WAIT: Duration = Duration::from_secs(30);
 /// What the window hears when a reload finished: it reads the installed list again.
 const RELOADED_EVENT: &str = "plugins:reloaded";
 
+/// Weak bridge allowing `Core` (e.g. `notes_job`) to invoke a plugin command asynchronously after
+/// workspace locks are dropped, without creating an `Arc` cycle.
+struct ManagerCaller(std::sync::Weak<PluginManager>);
+
+impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
+    fn call_plugin(
+        &self,
+        plugin: &str,
+        command: &str,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, String>> {
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Err("not_found: plugin manager stopped".into()) });
+        };
+        let plugin = plugin.to_string();
+        let command = command.to_string();
+        Box::pin(async move {
+            manager
+                .call(&plugin, &command, args)
+                .await
+                .map_err(|e| format!("{}: {}", e.code.as_str(), e.message))
+        })
+    }
+}
+
 /// What a loaded plugin was loaded from: a change to any of it reloads the plugin.
 #[derive(Debug, Clone, PartialEq)]
 struct LoadedFrom {
@@ -77,9 +102,9 @@ impl PluginManager {
         let host = Arc::new(PluginHost::with_limits(services.clone(), limits));
         services.set_host(&host);
         core.set_event_sink(Arc::new(HostEvents(Arc::downgrade(&host))));
-        Arc::new(PluginManager {
+        let manager = Arc::new(PluginManager {
             paths,
-            core,
+            core: core.clone(),
             services,
             host,
             loaded: Mutex::default(),
@@ -89,7 +114,9 @@ impl PluginManager {
             profiles_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reloading: tokio::sync::Mutex::new(()),
             reloads: tokio::sync::watch::Sender::new(0),
-        })
+        });
+        core.set_plugin_caller(Arc::new(ManagerCaller(Arc::downgrade(&manager))));
+        manager
     }
 
     /// The app's manager: native folder picker, the GitHub CLI and the network; plugins load in

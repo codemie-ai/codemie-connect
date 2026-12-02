@@ -25,6 +25,17 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
+/// and `PluginManager` never form an `Arc` cycle).
+pub trait PluginCaller: Send + Sync {
+    fn call_plugin(
+        &self,
+        plugin: &str,
+        command: &str,
+        args: Value,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>>;
+}
+
 /// A meeting is told this long before it starts.
 const MEETING_SOON: i64 = 10 * 60;
 
@@ -88,6 +99,22 @@ impl Core {
         if self.events.set(sink).is_err() {
             log::warn!("plugins: the event sink was set already");
         }
+    }
+
+    pub(crate) fn set_plugin_caller(&self, caller: Arc<dyn PluginCaller>) {
+        if self.plugin_caller.set(caller).is_err() {
+            log::warn!("plugins: the plugin caller was set already");
+        }
+    }
+
+    pub(super) async fn call_plugin(
+        &self,
+        plugin: &str,
+        command: &str,
+        args: Value,
+    ) -> Option<std::result::Result<Value, String>> {
+        let caller = self.plugin_caller.get()?.clone();
+        Some(caller.call_plugin(plugin, command, args).await)
     }
 
     pub(super) fn tell(&self, event: &str, payload: Value) {

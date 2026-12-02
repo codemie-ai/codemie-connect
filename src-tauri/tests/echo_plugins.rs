@@ -905,17 +905,17 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
 
     // Edit a page over the text it was opened with; an edit over a stale copy is a conflict.
     let page = c
-        .call("obsidian", "page", json!({"id": id, "path": "CATALOG.md"}))
+        .call("obsidian", "page", json!({"id": id, "path": "INDEX.md"}))
         .await;
     let base = page["base"].clone();
     assert_eq!(page["editable"], true, "{page}");
-    let original = std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap();
+    let original = std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap();
     let edited = format!("{original}\nEdited in Connect.\n");
     let saved = c
         .call(
             "obsidian",
             "save_page",
-            json!({"id": id, "path": "CATALOG.md", "text": edited, "base": base, "message": "Edit the index"}),
+            json!({"id": id, "path": "INDEX.md", "text": edited, "base": base, "message": "Edit the index"}),
         )
         .await;
     assert!(
@@ -925,7 +925,7 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
         "{saved}"
     );
     assert_eq!(
-        std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap(),
+        std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap(),
         edited
     );
     let stale = c
@@ -933,7 +933,7 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
         .call(
             "obsidian",
             "save_page",
-            json!({"id": id, "path": "CATALOG.md", "text": "# Gone\n", "base": base, "message": "x"}),
+            json!({"id": id, "path": "INDEX.md", "text": "# Gone\n", "base": base, "message": "x"}),
         )
         .await;
     let stale_said = match stale {
@@ -945,7 +945,7 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
         "{stale_said}"
     );
     assert_eq!(
-        std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap(),
+        std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap(),
         edited,
         "the stale save wrote nothing"
     );
@@ -953,11 +953,7 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
     // History: the preset's commit and the edit, newest first, each by the plugin; restore the
     // first version over the edit.
     let history = c
-        .call(
-            "obsidian",
-            "history",
-            json!({"id": id, "path": "CATALOG.md"}),
-        )
+        .call("obsidian", "history", json!({"id": id, "path": "INDEX.md"}))
         .await;
     let versions = history["versions"].as_array().unwrap();
     assert_eq!(versions.len(), 2, "{history}");
@@ -967,18 +963,18 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
         .call(
             "obsidian",
             "version",
-            json!({"id": id, "path": "CATALOG.md", "rev": first}),
+            json!({"id": id, "path": "INDEX.md", "rev": first}),
         )
         .await;
     assert!(version.get("diff").is_some(), "{version}");
     c.call(
         "obsidian",
         "restore",
-        json!({"id": id, "path": "CATALOG.md", "rev": first}),
+        json!({"id": id, "path": "INDEX.md", "rev": first}),
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap(),
+        std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap(),
         original
     );
 
@@ -993,23 +989,20 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
     assert!(fresh["commit"].is_string(), "{fresh}");
     assert!(root.join("knowledge/topics/Atlas.md").is_file());
 
-    // A page the index doesn't list, fixed by Fix all.
+    // A page without properties or an index entry: Fix all adds its properties, and kb_index
+    // rebuilds INDEX.md so Beta is listed.
     std::fs::write(root.join("knowledge/topics/Beta.md"), "# Beta\n").unwrap();
     let health = c.call("obsidian", "health", json!({"id": id})).await;
     let key = health["findings"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["kind"] == "not_in_index" && f["key"].as_str().unwrap().ends_with("Beta.md"))
+        .find(|f| f["kind"] == "no_props" && f["key"].as_str().unwrap().ends_with("Beta.md"))
         .unwrap_or_else(|| panic!("{health}"))["key"]
         .clone();
     // As Health's Fix all sends them: each fix with the text it was shown over (`base`, `sha`).
     let fixes = c
-        .call(
-            "obsidian",
-            "fixes",
-            json!({"id": id, "kind": "not_in_index"}),
-        )
+        .call("obsidian", "fixes", json!({"id": id, "kind": "no_props"}))
         .await;
     let items: Vec<Value> = fixes["fixes"]
         .as_array()
@@ -1026,7 +1019,14 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
         .await;
     assert_eq!(fixed["changed_since"], json!([]), "{fixed}");
     assert!(
-        std::fs::read_to_string(root.join("knowledge/CATALOG.md"))
+        std::fs::read_to_string(root.join("knowledge/topics/Beta.md"))
+            .unwrap()
+            .contains("title: Beta"),
+        "{fixed}"
+    );
+    c.call("obsidian", "kb_index", json!({"id": id})).await;
+    assert!(
+        std::fs::read_to_string(root.join("knowledge/topics/INDEX.md"))
             .unwrap()
             .contains("Beta"),
         "{fixed}"
@@ -1053,7 +1053,7 @@ async fn knowledge_writes_pages_with_git_history_and_takes_picked_files() {
     assert!(
         dirty
             .lines()
-            .all(|l| l.ends_with("topics/Beta.md") || l.contains("CATALOG.md")),
+            .all(|l| l.ends_with("topics/Beta.md") || l.contains("INDEX.md")),
         "{dirty}"
     );
     assert!(c.sent().is_empty(), "{:?}", c.sent());
@@ -1489,11 +1489,11 @@ async fn knowledge_full_flow_in_connect() {
         .map(|p| p["path"].as_str().unwrap())
         .collect();
     assert!(
-        pages.contains(&"CATALOG.md") && pages.contains(&"topics/Atlas.md"),
+        pages.contains(&"INDEX.md") && pages.contains(&"topics/Atlas.md"),
         "{pages:?}"
     );
     let page = c
-        .call("obsidian", "page", json!({"id": id, "path": "CATALOG.md"}))
+        .call("obsidian", "page", json!({"id": id, "path": "INDEX.md"}))
         .await;
     assert_eq!(page["editable"], true, "{page}");
     assert!(page["html"]
@@ -1507,24 +1507,20 @@ async fn knowledge_full_flow_in_connect() {
     assert!(health["findings"].is_array(), "{health}");
 
     // save_page over the text it was opened with, then its history.
-    let original = std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap();
+    let original = std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap();
     let edited = format!("{original}\nEdited in Connect.\n");
     c.call(
         "obsidian",
         "save_page",
-        json!({"id": id, "path": "CATALOG.md", "text": edited, "base": page["base"], "message": "Edit the index"}),
+        json!({"id": id, "path": "INDEX.md", "text": edited, "base": page["base"], "message": "Edit the index"}),
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(root.join("knowledge/CATALOG.md")).unwrap(),
+        std::fs::read_to_string(root.join("knowledge/INDEX.md")).unwrap(),
         edited
     );
     let history = c
-        .call(
-            "obsidian",
-            "history",
-            json!({"id": id, "path": "CATALOG.md"}),
-        )
+        .call("obsidian", "history", json!({"id": id, "path": "INDEX.md"}))
         .await;
     assert_eq!(
         history["versions"].as_array().unwrap().len(),
@@ -1602,6 +1598,236 @@ async fn knowledge_full_flow_in_connect() {
             .iter()
             .all(|l| !l.contains("is not available in CodeMie Connect")),
         "{logged:?}"
+    );
+}
+
+#[tokio::test]
+async fn meetings_make_notes_and_rules_sync_teams_vtt_and_notes_into_twin_v2_vault() {
+    use app_lib::testing::{Operation, Record, Request};
+
+    let Some(dir) = published() else {
+        return;
+    };
+    let notes_json = json!({
+        "notesMarkdown": "# Architecture Review\n\n## Summary\n\nAdopted Twin v2 schema for automatic meeting sync.\n\n## Decisions\n\n- Store verbatim Teams .vtt in raw_inbox/teams/\n\n## Open Questions\n\n- Should archived meetings re-compile topics?\n",
+        "tasks": []
+    });
+    let mut note_outcome = testing::answered(&described());
+    note_outcome.structured = Some(notes_json);
+
+    let tmp = tempfile::Builder::new()
+        .prefix("connect-")
+        .tempdir()
+        .unwrap();
+    let copy = tmp.path().join("market");
+    copy_market(dir.parent().unwrap(), &copy);
+    let runner = Arc::new(FakeRunner::new(vec![
+        Ok(note_outcome.clone()),
+        Ok(note_outcome),
+    ]));
+    let core = testing::core(
+        &tmp.path().join("data"),
+        runner.clone(),
+        vec![testing::claude_profile()],
+    );
+    testing::choose_profile(&core, "claude");
+    testing::signed_in(&core);
+
+    let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
+    let m = market::add(&paths, &CliGit::default(), copy.to_str().unwrap()).unwrap();
+    let offer = install::offer(&paths, &m, "obsidian").unwrap();
+    let keys: Vec<String> = offer.sheet.iter().map(|l| l.key.clone()).collect();
+    let hash = sheet_hash(&offer.sheet);
+    install::install(
+        &paths,
+        &m.name,
+        "obsidian",
+        Agreement {
+            keys: &keys,
+            sheet_hash: &hash,
+        },
+    )
+    .unwrap();
+    let picker = Arc::new(Picked::default());
+    let (http, _sent) = HttpClient::offline();
+    let manager = PluginManager::new(
+        core.clone(),
+        Outside {
+            picker: picker.clone(),
+            signin: Arc::new(FakeGh::default()),
+            http,
+        },
+        Limits::default(),
+    );
+    manager.reload().await;
+
+    // Create a Twin v2 vault (`minutes: "off"` so ONLY Connect's rule/notes sync saves it!)
+    let vault_dir = tmp.path().join("TwinVault");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    picker.next(&vault_dir);
+    let made = manager
+        .call(
+            "obsidian",
+            "new_vault",
+            json!({"name": "TwinVault", "git": false, "minutes": "off"}),
+        )
+        .await
+        .unwrap();
+    let vault_id = made["id"].as_str().unwrap().to_string();
+    let summary = manager
+        .call("obsidian", "vaults_summary", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["vaults"][0]["schema"], "twin@2", "{summary}");
+
+    // Seed a downloaded Teams meeting with verbatim transcript.vtt + segments.json
+    let meeting_dir = tmp
+        .path()
+        .join("Meetings/2026-11-18_093000-architecture-review");
+    std::fs::create_dir_all(&meeting_dir).unwrap();
+    let raw_vtt = "WEBVTT\n\n00:00:01.000 --> 00:01:20.000\n<v Ann Lee>We decided to store verbatim Teams .vtt in raw_inbox/teams/.</v>\n\n00:01:21.000 --> 00:03:45.000\n<v Taylor Reed>Agreed, and update INDEX.md and DECISIONS.md atomically.</v>\n";
+    std::fs::write(meeting_dir.join("transcript.vtt"), raw_vtt).unwrap();
+    std::fs::write(
+        meeting_dir.join("transcript.md"),
+        "**Ann Lee:** We decided to store verbatim Teams .vtt in raw_inbox/teams/.\n**Taylor Reed:** Agreed, and update INDEX.md and DECISIONS.md atomically.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        meeting_dir.join("segments.json"),
+        serde_json::to_string(&json!([
+            {"voice": "Ann Lee", "speaker": "remote", "name": "Ann Lee", "address": "ann@example.test", "start": 1.0, "end": 80.0, "text": "We decided to store verbatim Teams .vtt in raw_inbox/teams/."},
+            {"voice": "Taylor Reed", "speaker": "me", "name": "Taylor Reed", "address": "taylor@example.test", "start": 81.0, "end": 225.0, "text": "Agreed, and update INDEX.md and DECISIONS.md atomically."}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    {
+        let mut r = core.repo().unwrap();
+        r.put_record(&Record {
+            id: "ev-arch".into(),
+            kind: "event".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "calendar:cal-1".into(),
+            revision: "v1".into(),
+            updated_at: 1_795_000_000,
+            data: json!({
+                "title": "Architecture Review",
+                "start": "2026-11-18T09:30:00Z",
+                "end": "2026-11-18T10:15:00Z",
+                "isOnlineMeeting": true,
+                "organizer": {"name": "Ann Lee", "address": "ann@example.test"},
+                "attendees": [{"name": "Taylor Reed", "address": "taylor@example.test"}],
+            }),
+        })
+        .unwrap();
+        r.put_record(&Record {
+            id: "ev-arch".into(),
+            kind: "meeting".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "calendar:cal-1".into(),
+            revision: "v1".into(),
+            updated_at: 1_795_000_000,
+            data: json!({
+                "eventId": "ev-arch",
+                "title": "Architecture Review",
+                "start": "2026-11-18T09:30:00Z",
+                "end": "2026-11-18T10:15:00Z",
+                "state": "downloaded",
+                "folder": meeting_dir.display().to_string(),
+            }),
+        })
+        .unwrap();
+    }
+
+    let req = |op: Operation, op_id: &str, rev: i64, data: Value| Request {
+        op,
+        workspace_id: Some("personal".into()),
+        expected_revision: Some(rev),
+        operation_id: Some(op_id.into()),
+        data,
+    };
+    let rev = core.repo().unwrap().snapshot().unwrap().revision;
+    core.request(req(
+        Operation::MeetingRuleSave,
+        "00000000-0000-4000-8000-000000000001",
+        rev,
+        json!({
+            "field": "title",
+            "value": "Architecture",
+            "template": "meeting-notes",
+            "autoNotes": true,
+            "knowledgeVault": vault_id,
+            "on": true,
+        }),
+    ))
+    .await
+    .unwrap();
+
+    let rev = core.repo().unwrap().snapshot().unwrap().revision;
+    core.request(req(
+        Operation::MeetingNotes,
+        "00000000-0000-4000-8000-000000000002",
+        rev,
+        json!({"meetingId": "ev-arch", "templateId": "meeting-notes"}),
+    ))
+    .await
+    .unwrap();
+
+    // Run queued jobs on Core: notes_job writes notes.md AND syncs into the Twin v2 vault!
+    testing::run_jobs(&core).await;
+    let jobs = core.repo().unwrap().jobs().unwrap();
+    assert!(
+        jobs.iter()
+            .any(|j| j.kind == "meeting_notes" && j.state == "succeeded"),
+        "meeting_notes job state: {jobs:?}"
+    );
+
+    let ck = manager
+        .call(
+            "obsidian",
+            "call_knowledge",
+            json!({"call": "2026-11-18_093000-architecture-review"}),
+        )
+        .await
+        .unwrap();
+    let saved = ck["record"]["saved"].as_array().unwrap();
+    assert_eq!(saved.len(), 1, "{ck}");
+    let note_rel = saved[0]["path"].as_str().unwrap();
+    assert!(
+        note_rel.starts_with("knowledge/notes/2026-11-18-"),
+        "{saved:?}"
+    );
+    let note_text = std::fs::read_to_string(vault_dir.join(note_rel)).unwrap();
+    assert!(
+        note_text.contains("raw_inbox/teams/2026-11-18-"),
+        "frontmatter links verbatim Teams .vtt: {note_text}"
+    );
+    let raw_files: Vec<_> = std::fs::read_dir(vault_dir.join("raw_inbox/teams"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(raw_files.len(), 1, "{raw_files:?}");
+    assert_eq!(raw_files[0].extension().unwrap(), "vtt");
+    assert_eq!(std::fs::read_to_string(&raw_files[0]).unwrap(), raw_vtt);
+
+    let index_md = std::fs::read_to_string(vault_dir.join("knowledge/INDEX.md")).unwrap();
+    assert!(index_md.contains("Architecture Review"), "{index_md}");
+    let log_md = std::fs::read_to_string(vault_dir.join("knowledge/LOG.md")).unwrap();
+    assert!(log_md.contains("Architecture Review"), "{log_md}");
+    let decisions_md =
+        std::fs::read_to_string(vault_dir.join("knowledge/registers/DECISIONS.md")).unwrap();
+    assert!(
+        decisions_md.contains("Store verbatim Teams .vtt in raw_inbox/teams/"),
+        "{decisions_md}"
+    );
+    let questions_md =
+        std::fs::read_to_string(vault_dir.join("knowledge/registers/OPEN_QUESTIONS.md")).unwrap();
+    assert!(
+        questions_md.contains("Should archived meetings re-compile topics?"),
+        "{questions_md}"
     );
 }
 

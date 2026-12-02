@@ -9,7 +9,7 @@ import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
-import { meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
+import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -151,6 +151,38 @@ export function explainer(p, mc) {
 
 // ---------------------------------------------------------------- make notes form
 
+export const knVaultLabel = v => (v?.schema === 'twin@2' ? `${v.name} (Twin v2)` : String(v?.name || v?.id || 'Vault'));
+export const callKnSaved = (p, mc) => {
+  const ck = p.knowledge?.byMeeting?.[mc.m.id];
+  if (!ck) return [];
+  return Array.isArray(ck.saved) ? ck.saved : Array.isArray(ck.record?.saved) ? ck.record.saved : [];
+};
+
+function makeNotesKnowledgeCard(p, mc, kept, make) {
+  const vaults = (p.knowledge?.vaults || []).filter(v => v && v.available !== false);
+  if (!vaults.length) return '';
+  const ck = p.knowledge?.byMeeting?.[mc.m.id] || null;
+  const target = resolveKnowledgeTarget(mc.m, p.s, p.rules, ck);
+  const defPref = p.s.settings.meetings?.defaultKnowledgeVault;
+  const defaultChecked = target.mode === 'sync'
+    || (target.mode !== 'skip' && defPref !== 'off' && !!(ck?.defaultVaultId || p.knowledge?.defaultVaultId));
+  const syncOn = kept?.knowledgeSync !== undefined ? !!kept.knowledgeSync : defaultChecked;
+  const preferredId = kept?.knowledgeVault || target.vaultId || ck?.defaultVaultId || p.knowledge?.defaultVaultId;
+  const chosenId = (vaults.find(v => v.id === preferredId) || vaults[0]).id;
+  const compileTopics = kept?.knowledgeCompileTopics !== undefined
+    ? !!kept.knowledgeCompileTopics
+    : !!p.s.settings.meetings?.knowledgeCompileTopics;
+  const opts = vaults.map(v => option(v.id, knVaultLabel(v), v.id === chosenId)).join('');
+  return `<div class="ws-make-kn-card">
+    <div class="ws-make-kn-head">
+      <label class="ws-check ws-make-kn-toggle"><input type="checkbox" name="knowledgeSync"${syncOn ? ' checked' : ''}${make}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>${icon('knowledge', 'ws-kn-inline-icon')}Add notes &amp; verbatim transcript to Knowledge when ready</span></span></label>
+      ${selectBox(`name="knowledgeVault" aria-label="Knowledge vault"${make}`, opts, 'ws-make-kn-select')}
+    </div>
+    <small class="ws-make-kn-caption">Saves note to <code>knowledge/notes/</code> + <code>.vtt</code> to <code>raw_inbox/teams/</code> and updates <code>INDEX.md</code> &amp; Registers.</small>
+    <label class="ws-check ws-make-kn-sub"><input type="checkbox" name="knowledgeCompileTopics"${compileTopics ? ' checked' : ''}${make}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also compile matching topic pages</span></span></label>
+  </div>`;
+}
+
 /** The Make notes form (dialog and Notes tab): the template (the meeting's choice first; with
  *  documents already, the first template without one is picked), what to focus on, tasks,
  *  remembering the choice, and where the result goes. On the Notes tab (`kept`, the view
@@ -185,6 +217,7 @@ export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
         <label class="ws-check"><input type="checkbox" name="findTasks"${findTasks ? ' checked' : ''}${make}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Find tasks and owners</span><small>${review ? 'New ones land in To review; ones already found are kept.' : 'They go straight to To do; ones already found are kept.'}</small></span></label>
         ${remember}
       </div>
+      ${makeNotesKnowledgeCard(p, mc, kept, make)}
       ${tab ? '' : privacyNote(mc)}
     </div>
   </div>`;
@@ -308,12 +341,16 @@ export function notesTab(p, mc) {
   const compare = !!p.v.compare && docs.length > 1;
   const x = docParts(p, mc, view);
   const toolbar = docToolbar(p, mc, view, compare, x);
+  const knSaved = callKnSaved(p, mc);
+  const lastKn = knSaved.at(-1);
+  const knVaultName = lastKn ? ((p.knowledge?.vaults || []).find(v => v.id === lastKn.vault)?.name || lastKn.vaultName || lastKn.vault || 'Knowledge') : '';
+  const knBar = lastKn ? `<div class="ws-kn-banner">${icon('knowledge')}<span>Saved in <strong>${e(knVaultName)}</strong>${lastKn.path ? ` · <code>${e(lastKn.path)}</code>` : ''}${lastKn.raw ? ` · <code>${e(lastKn.raw)}</code>` : ''}</span><span class="ws-spacer"></span>${button('Open in Knowledge', { action: 'meeting-kn-open', variant: 'ghost', size: 'sm', iconRight: 'external', attrs: { 'data-id': m.id, 'data-vault': lastKn.vault || '', 'data-path': lastKn.path || '' } })}</div>` : '';
   if (compare) {
     const right = docs.find(d => d.id === p.v.compareWith?.[m.id] && d.id !== view.id) || docs.find(d => d.id !== view.id);
-    return `${failedBanner}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
+    return `${failedBanner}${knBar}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
   }
   // A run making another document is said once, by the line under the header.
-  return `${failedBanner}${toolbar}
+  return `${failedBanner}${knBar}${toolbar}
     <div class="ws-mtg-docpage" data-doc="${e(view.id)}">${x.earlierBar}${x.body}${x.ed ? '' : x.foot}</div>`;
 }
 

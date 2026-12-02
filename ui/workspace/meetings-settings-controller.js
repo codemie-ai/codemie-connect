@@ -48,8 +48,27 @@ export function createMeetingsSettingsController({
   state, store, snap, mutate, save = mutate, render, patch = () => {}, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   focus = () => {}, writeText = async () => {}, insertText = () => null, pickRoot = async () => null, transcriptsOn = async () => {},
   makeNotes = async () => {}, guarded = async (id, run) => { await run(); return true; }, openMeeting = async () => {}, glossaryChanged = () => {},
+  pluginCall = async () => null,
   later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(),
 }) {
+  let knVaults = { at: 0, list: [], pending: false };
+  const knowledgeVaults = () => knVaults.list;
+  const forgetKnowledge = () => { knVaults = { at: 0, list: knVaults.list, pending: false }; };
+  async function loadKnowledgeVaults() {
+    if (knVaults.pending || (knVaults.at && now() - knVaults.at < 30_000)) return false;
+    knVaults.pending = true;
+    try {
+      const res = await pluginCall('vaults_summary', {});
+      const next = Array.isArray(res?.vaults) ? res.vaults : [];
+      const changed = JSON.stringify(knVaults.list) !== JSON.stringify(next);
+      knVaults = { at: now(), list: next, pending: false };
+      return changed;
+    } catch {
+      const changed = knVaults.list.length > 0;
+      knVaults = { at: now(), list: [], pending: false };
+      return changed;
+    }
+  }
   const v = () => {
     if (!state.meetingsSettings) state.meetingsSettings = newMeetingsSettingsView();
     return state.meetingsSettings;
@@ -502,7 +521,7 @@ export function createMeetingsSettingsController({
     const t = v().test;
     if (key === 'test-title') t.title = String(value ?? '');
     else t.people = Math.max(1, Math.min(500, Math.floor(Number(value)) || 1));
-    patch('.ws-ms-test-result', ruleTestResult(snap(), t));
+    patch('.ws-ms-test-result', ruleTestResult(snap(), t, knVaults.list));
   }
 
   // ---------------------------------------------------------------- glossary and tags
@@ -627,6 +646,10 @@ export function createMeetingsSettingsController({
     if (state.route !== 'settings') return;
     const tab = state.settingsTab;
     const here = () => state.route === 'settings' && state.settingsTab === tab;
+    if ((tab === 'meetings-transcripts' || tab === 'meetings-rules') && await loadKnowledgeVaults() && here()) {
+      await render();
+      return;
+    }
     if (tab === 'meetings-glossary' && await readTexts() && here()) {
       for (const kind of ['glossary', 'tags']) patch(`[data-md-card="${kind}"]`, mdEditor(kind, snap(), v()));
     }
@@ -656,7 +679,11 @@ export function createMeetingsSettingsController({
       case 'meetings-settings-set': {
         const key = el.dataset.key;
         if (el.type === 'radio' && !el.checked) return undefined;
-        const ok = await saveSetting(key, valueOf(el), { el });
+        const val = valueOf(el);
+        const ok = await saveSetting(key, val, { el });
+        if (ok && key === 'defaultKnowledgeVault' && val && val !== 'off') {
+          await pluginCall('set_default_vault', { id: val }).catch(() => null);
+        }
         if (ok && key === 'glossarySource') {
           v().textsKey = '';
           glossaryChanged();
@@ -719,7 +746,11 @@ export function createMeetingsSettingsController({
       case 'meetings-settings-open-line': return openMeeting(id, 'transcript', el.dataset.t || null);
       // Rules
       case 'meetings-settings-rule-add': return addRule();
-      case 'meetings-settings-rule-set': return saveRule(id, { [el.dataset.k]: el.value }, el.dataset.k);
+      case 'meetings-settings-rule-set': {
+        const k = el.dataset.k;
+        const val = k === 'knowledgeVault' && !el.value ? null : el.value;
+        return saveRule(id, { [k]: val }, k);
+      }
       case 'meetings-settings-rule-flag': return saveRule(id, { [el.dataset.k]: !!el.checked }, el.dataset.k);
       case 'meetings-settings-rule-value': {
         const value = String(el.value ?? '').trim();
@@ -763,5 +794,5 @@ export function createMeetingsSettingsController({
     }
   }
 
-  return { handle, input, load, editTemplate, leaveEditor };
+  return { handle, input, load, editTemplate, leaveEditor, knowledgeVaults, forgetKnowledge };
 }

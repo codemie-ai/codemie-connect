@@ -20,15 +20,54 @@ const TRANSCRIPT_MAX: u64 = 4 << 20;
 
 /// One meeting that is a call.
 struct Call {
+    /// The workspace event/meeting id (`ev1`).
+    event_id: String,
     /// Its folder.
     dir: PathBuf,
     /// The folder's name: the call's id after `call:`.
     folder: String,
     stamp: String,
     title: String,
+    channel: &'static str,
     start: Option<chrono::DateTime<chrono::Utc>>,
     end: Option<chrono::DateTime<chrono::Utc>>,
     people: Vec<(String, String)>,
+}
+
+fn read_bounded_utf8(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut s = String::new();
+    f.take(TRANSCRIPT_MAX).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Reads the meeting's verbatim WebVTT transcript (`transcript.vtt`, plus any `transcript-2.vtt`
+/// continuations, or `imported.vtt`), bounded by `TRANSCRIPT_MAX`.
+fn read_call_vtt(dir: &Path) -> Option<String> {
+    if let Some(mut vtt) = read_bounded_utf8(&dir.join("transcript.vtt")) {
+        for n in 2..=10 {
+            let next = dir.join(format!("transcript-{n}.vtt"));
+            let Some(more) = read_bounded_utf8(&next) else {
+                break;
+            };
+            let body = more
+                .strip_prefix("WEBVTT")
+                .map(|rest| rest.trim_start_matches(['\r', '\n']))
+                .unwrap_or(more.as_str());
+            if (vtt.len() + body.len() + 2) as u64 > TRANSCRIPT_MAX {
+                break;
+            }
+            if !vtt.ends_with('\n') {
+                vtt.push('\n');
+            }
+            vtt.push('\n');
+            vtt.push_str(body);
+        }
+        return Some(vtt);
+    }
+    read_bounded_utf8(&dir.join("imported.vtt"))
+        .filter(|s| s.trim_start_matches('\u{feff}').starts_with("WEBVTT"))
 }
 
 /// Echo's stamp of a call: the `YYYY-MM-DD_HHMMSS` its folder's name starts with, else the name.
@@ -171,12 +210,20 @@ impl Core {
                         people.push((name, email));
                     }
                 }
+                let online = event.is_some_and(|e| {
+                    e.data["isOnlineMeeting"] == true
+                        || e.data["joinUrl"]
+                            .as_str()
+                            .is_some_and(|u| !u.trim().is_empty())
+                }) || r.data["imported"].is_null();
                 people.truncate(PARTICIPANTS_MAX);
                 Some(Call {
+                    event_id: r.id.clone(),
                     stamp: stamp_of(&folder),
                     folder,
                     dir,
                     title: r.data["title"].as_str().unwrap_or("Meeting").to_string(),
+                    channel: if online { "teams" } else { "echo" },
                     start: time(&r.data["start"]),
                     end: time(&r.data["end"]),
                     people,
@@ -220,6 +267,7 @@ impl Core {
             "duration_min": duration,
             "app": "teams",
             "platform": "teams",
+            "channel": c.channel,
             "memo": false,
             "participants": participants,
             "threads": [],
@@ -285,16 +333,21 @@ impl Core {
         Ok(json!(out))
     }
 
-    /// `echo.read('source', 'call:<folder or stamp>', {transcript, chat})`: the call with its
-    /// minutes; a call without them is `<title>: no minutes yet`.
+    /// `echo.read('source', 'call:<folder, stamp or meeting:id>', {transcript, chat})`: the call
+    /// with its minutes; a call without them is `<title>: no minutes yet`.
     pub(crate) fn plugin_call_source(&self, id: &str, opts: &Value) -> Result<Value> {
         let name = id.strip_prefix("call:").unwrap_or(id);
         let calls = self.plugin_call_list()?;
-        let c = calls
-            .iter()
-            .find(|c| c.folder == name)
-            .or_else(|| calls.iter().find(|c| c.stamp == name))
-            .ok_or_else(|| WorkspaceError::new("not_found", format!("no call {name}")))?;
+        let c = if let Some(mid) = name.strip_prefix("meeting:") {
+            calls.iter().find(|c| c.event_id == mid)
+        } else {
+            calls
+                .iter()
+                .find(|c| c.folder == name)
+                .or_else(|| calls.iter().find(|c| c.stamp == name))
+                .or_else(|| calls.iter().find(|c| c.event_id == name))
+        }
+        .ok_or_else(|| WorkspaceError::new("not_found", format!("no call {name}")))?;
         let text = std::fs::read_to_string(c.dir.join("notes.md")).map_err(|_| {
             WorkspaceError::new("not_found", format!("{}: no minutes yet", c.title))
         })?;
@@ -313,17 +366,10 @@ impl Core {
             "questions": questions, "revision": revision(&text), "body": body,
         });
         if opts["transcript"] != false {
-            let transcript = std::fs::File::open(c.dir.join("transcript.md"))
-                .ok()
-                .and_then(|f| {
-                    use std::io::Read;
-                    let mut s = String::new();
-                    f.take(TRANSCRIPT_MAX)
-                        .read_to_string(&mut s)
-                        .ok()
-                        .map(|_| s)
-                });
-            v["transcript"] = json!(transcript);
+            v["transcript"] = json!(read_bounded_utf8(&c.dir.join("transcript.md")));
+            if let Some(vtt) = read_call_vtt(&c.dir) {
+                v["vtt"] = json!(vtt);
+            }
         }
         if opts["chat"] != false {
             v["chat"] = json!([]);
@@ -443,5 +489,75 @@ mod tests {
         let (s, d, _, _) = minutes_of("## Підсумок\n\nВсе добре.\n\n## Рішення\n\n- Так\n");
         assert_eq!((s.as_str(), d), ("Все добре.", vec!["Так".to_string()]));
         assert_eq!(revision("x").len(), 16);
+    }
+
+    #[test]
+    fn plugin_call_source_exposes_verbatim_vtt_teams_channel_and_meeting_id() {
+        use crate::ai::fake::FakeRunner;
+        use crate::workspace::plugin_data::tests::{seed, source};
+        use crate::workspace::test_core;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let t = 1_795_000_000;
+        let meeting_dir = dir.path().join("Meetings/2026-11-18_093000-atlas-sync");
+        std::fs::create_dir_all(&meeting_dir).unwrap();
+        let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:05.000\n<v Ann Lee>Ship the beta in May.</v>\n";
+        std::fs::write(meeting_dir.join("transcript.vtt"), vtt).unwrap();
+        std::fs::write(
+            meeting_dir.join("transcript.md"),
+            "**Ann Lee:** Ship the beta in May.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            meeting_dir.join("notes.md"),
+            "# Atlas sync\n\n## Summary\n\nShip in May.\n\n## Decisions\n\n- Ship the beta in May\n",
+        )
+        .unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&source(
+                "ev-atlas",
+                "event",
+                "calendar:cal-1",
+                t,
+                json!({
+                    "title": "Atlas sync",
+                    "start": "2026-11-18T09:30:00Z",
+                    "end": "2026-11-18T10:00:00Z",
+                    "isOnlineMeeting": true,
+                    "organizer": {"name": "Ann Lee", "address": "ann@example.test"},
+                }),
+            ))
+            .unwrap();
+            r.put_record(&source(
+                "ev-atlas",
+                "meeting",
+                "calendar:cal-1",
+                t,
+                json!({
+                    "eventId": "ev-atlas",
+                    "title": "Atlas sync",
+                    "start": "2026-11-18T09:30:00Z",
+                    "end": "2026-11-18T10:00:00Z",
+                    "state": "ready",
+                    "folder": meeting_dir.display().to_string(),
+                }),
+            ))
+            .unwrap();
+        }
+        let by_folder = core
+            .plugin_call_source("call:2026-11-18_093000-atlas-sync", &json!({}))
+            .unwrap();
+        assert_eq!(by_folder["channel"], "teams");
+        assert_eq!(by_folder["vtt"], vtt);
+
+        let by_meeting = core
+            .plugin_call_source("call:meeting:ev-atlas", &json!({}))
+            .unwrap();
+        assert_eq!(by_meeting["id"], "call:2026-11-18_093000-atlas-sync");
+        assert_eq!(by_meeting["vtt"], vtt);
     }
 }

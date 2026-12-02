@@ -1629,6 +1629,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
                     auto_notes: auto,
                     on,
                     order,
+                    ..Default::default()
                 })
                 .unwrap(),
             )
@@ -2220,4 +2221,109 @@ async fn plugins_hear_transcribed_then_minutes_written() {
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[1]["rewritten"], true);
     assert_ne!(told[1]["revision"], told[0]["revision"]);
+}
+
+#[tokio::test]
+async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() {
+    use crate::workspace::plugin_data::PluginCaller;
+    use futures_util::future::BoxFuture;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordedPluginCalls(Mutex<Vec<(String, String, Value)>>);
+    impl PluginCaller for RecordedPluginCalls {
+        fn call_plugin(
+            &self,
+            plugin: &str,
+            command: &str,
+            args: Value,
+        ) -> BoxFuture<'static, std::result::Result<Value, String>> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((plugin.into(), command.into(), args));
+            Box::pin(async { Ok(json!({"state": "saved", "path": "knowledge/notes/sync.md"})) })
+        }
+    }
+
+    let n = notes_env(vec![
+        outcome("# Sync\n\n## Summary\n\nRun 1.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 2.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 3.\n", json!([])),
+    ]);
+    let e = &n.e;
+    let recorded = Arc::new(RecordedPluginCalls::default());
+    e.core.set_plugin_caller(recorded.clone());
+
+    downloaded(e, "m1").await;
+
+    // 1. Explicit per-run knowledgeVault on meeting_notes
+    make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({
+            "knowledgeVault": "ai-twin-knowledge",
+            "knowledgeTranscriptMode": "raw_link",
+            "knowledgeCompileTopics": true,
+        }),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.0.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "obsidian");
+        assert_eq!(calls[0].1, "save_minutes");
+        assert_eq!(calls[0].2["vaults"], json!(["ai-twin-knowledge"]));
+        assert_eq!(calls[0].2["transcriptMode"], "raw_link");
+        assert_eq!(calls[0].2["compileTopics"], true);
+    }
+
+    // 2. Rule with knowledgeVault routes matching meetings when not overridden
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({
+            "field": "title",
+            "value": "Philips",
+            "template": "meeting-notes",
+            "autoNotes": true,
+            "knowledgeVault": "client-vault",
+            "on": true,
+        }),
+    )
+    .await
+    .unwrap();
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.0.lock().unwrap();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1].2["vaults"], json!(["client-vault"]));
+        assert_eq!(calls[1].2["replace"], true);
+    }
+
+    // 3. Explicit "off" skips Knowledge save even when rule/default is set
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"defaultKnowledgeVault": "ai-twin-knowledge"}}),
+    )
+    .await
+    .unwrap();
+    make_notes(e, "m1", "meeting-notes", json!({"knowledgeVault": "off"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.0.lock().unwrap();
+        assert!(
+            !calls[2..].iter().any(|(_, cmd, _)| cmd == "save_minutes"),
+            "off must not invoke save_minutes: {calls:?}"
+        );
+    }
 }
