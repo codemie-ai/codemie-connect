@@ -22,8 +22,6 @@ pub mod phrases;
 pub mod protocol;
 pub mod registry;
 pub mod services;
-// Nothing reads the checked list yet: Core keeps it from the next change on.
-#[allow(dead_code)]
 pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod testkit;

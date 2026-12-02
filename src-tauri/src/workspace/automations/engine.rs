@@ -407,7 +407,8 @@ impl Core {
                 let mut a: Automation =
                     serde_json::from_value(req.data.clone()).map_err(|_| invalid_form())?;
                 a.normalize();
-                let note_templates = templates::all(&r.local_records(PERSONAL, templates::KIND)?);
+                let note_templates =
+                    self.note_templates(&r.local_records(PERSONAL, templates::KIND)?);
                 validate(&a, &note_templates)?;
                 if a.id.is_empty() {
                     a.id = req.operation_id.clone().unwrap_or_else(id);
@@ -684,6 +685,43 @@ mod engine_tests {
             .into_iter()
             .filter(|j| j.kind == "automation_run")
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_summary_saves_with_a_plugin_note_template_only_while_it_is_there() {
+        use crate::workspace::plugin_templates::testing as plugin;
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        plugin::install_feedback(&core);
+        let mut summary = summary_json();
+        summary["deliver"]["meetingSummary"] = json!("plugin.people.feedback");
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, summary.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            saved["record"]["data"]["deliver"]["meetingSummary"],
+            "plugin.people.feedback"
+        );
+        plugin::turn(&core, "people", false);
+        summary["id"] = json!("auto-summary-2");
+        let err = core
+            .request(mutation(&core, Operation::AutomationSave, summary))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code.as_str(), err.message.as_str()),
+            ("validation", "Choose a note template.")
+        );
+        let kept = core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-summary", None, Some(PERSONAL))
+            .unwrap();
+        assert_eq!(
+            kept.data["deliver"]["meetingSummary"],
+            "plugin.people.feedback"
+        );
     }
 
     #[tokio::test]

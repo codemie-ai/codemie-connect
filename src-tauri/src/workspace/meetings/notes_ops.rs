@@ -95,7 +95,7 @@ impl Core {
         }
         let mut r = self.repo()?;
         let settings = r.settings()?;
-        let all = templates::all(&r.local_records(&t.w.id, templates::KIND)?);
+        let all = self.note_templates(&r.local_records(&t.w.id, templates::KIND)?);
         let template = templates::find(&all, template_id)
             .cloned()
             .ok_or_else(|| invalid("Choose a note template."))?;
@@ -172,7 +172,7 @@ impl Core {
             m.template = match v {
                 Value::Null => None,
                 v => {
-                    let all = templates::all(&r.local_records(&t.w.id, templates::KIND)?);
+                    let all = self.note_templates(&r.local_records(&t.w.id, templates::KIND)?);
                     let chosen = v
                         .as_str()
                         .and_then(|id| templates::find(&all, id))

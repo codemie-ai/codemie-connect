@@ -602,9 +602,14 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
     Ok(())
 }
 
+/// The folder of an installed plugin's files: `installed/<id>/<version>`.
+pub(crate) fn installed_dir(paths: &PluginPaths, id: &str, p: &Installed) -> Option<PathBuf> {
+    version_dir(paths, id, &p.version)
+}
+
 /// The manifest of an installed plugin's files.
 pub fn installed_manifest(paths: &PluginPaths, id: &str, p: &Installed) -> Option<Manifest> {
-    parse_manifest(&version_dir(paths, id, &p.version)?).ok()
+    parse_manifest(&installed_dir(paths, id, p)?).ok()
 }
 
 // ------------------------------------------------------------------ reset

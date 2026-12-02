@@ -397,7 +397,7 @@ impl Core {
             );
         };
         let title = meeting.data["title"].as_str().unwrap_or("").to_string();
-        let all = meeting_templates::all(&r.local_records(PERSONAL, meeting_templates::KIND)?);
+        let all = self.note_templates(&r.local_records(PERSONAL, meeting_templates::KIND)?);
         let Some(template) = meeting_templates::find(&all, &template_id).cloned() else {
             drop(r);
             return self.commit_skipped(
@@ -3152,6 +3152,43 @@ mod tests {
             .unwrap();
         assert_eq!(m.data["main"], "formal-summary");
         assert_eq!(fake.calls().len(), 1, "Claude ran once, for the notes job");
+    }
+
+    #[tokio::test]
+    async fn a_summary_with_a_plugin_note_template_queues_it_or_skips_once_it_is_gone() {
+        use crate::workspace::plugin_templates::testing as plugin;
+        const FEEDBACK: &str = "plugin.people.feedback";
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        plugin::install_feedback(&core);
+        save(&core, summary_automation("auto-summary", FEEDBACK)).await;
+        put(&core, meeting_record("m1", BASE, json!([]), None));
+        put(&core, meeting_record("m2", BASE, json!([]), None));
+
+        queue_meeting_ready(&core, "auto-summary", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert_eq!(
+            run_of(&core, &done.id).data["output"]["title"],
+            "Feedback queued for Weekly sync"
+        );
+        let queued = jobs_of(&core, "meeting_notes");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].key, format!("meeting_notes:auto:m1:{FEEDBACK}"));
+        assert_eq!(queued[0].payload["templateId"], FEEDBACK);
+
+        plugin::turn(&core, "people", false);
+        queue_meeting_ready(&core, "auto-summary", "m2");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+        assert_eq!(
+            run_of(&core, &done.id).data["reason"],
+            "This note template no longer exists. Choose another one."
+        );
+        assert_eq!(jobs_of(&core, "meeting_notes").len(), 1);
+        assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@
         "running": null,
         "threads": []
       },
+      "automationTemplates": [],
       "available": true,
       "connection": {
         "accountKey": "acct-1",
@@ -490,6 +491,7 @@
         "running": null,
         "threads": []
       },
+      "automationTemplates": [],
       "available": true,
       "connection": {
         "accountKey": "acct-1",
@@ -940,6 +942,7 @@
     },
     "authError": null,
     "authPending": false,
+    "automationTemplates": [],
     "available": true,
     "connection": {
       "accountKey": "acct-1",

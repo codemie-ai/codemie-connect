@@ -4,7 +4,9 @@
 //! stops the plugin. Only the listed fields count, and an automation template holds exactly what
 //! the editor would save from it (`toAutomation` in the window, then `Automation::normalize`),
 //! checked by today's `validate` with a stand-in sender.
-use super::manifest::{template_file, Manifest, MANIFEST_FILE};
+use super::install;
+use super::manifest::{parse_manifest, template_file, Manifest, MANIFEST_FILE};
+use super::registry::{PluginPaths, Registry};
 use crate::workspace::automations::{validate, Automation, Deliver, EventKind, ReadSet, Trigger};
 use crate::workspace::meetings::templates::{
     self as notes, built_in, BuiltIn, Template, BLURB_MAX, BUILT_INS, NAME_MAX, PROMPT_MAX,
@@ -28,10 +30,11 @@ pub(crate) fn full_id(plugin: &str, id: &str) -> String {
     format!("{PREFIX}{plugin}.{id}")
 }
 
-/// An automation template, offered in Automations › Templates.
+/// An automation template, offered in Automations › Templates (the snapshot's
+/// `automationTemplates`, hence `pub`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AutomationTemplate {
+pub struct AutomationTemplate {
     pub(crate) id: String,
     pub(crate) plugin_id: String,
     pub(crate) plugin_name: String,
@@ -68,6 +71,50 @@ pub(crate) struct Checked {
     pub(crate) automations: Vec<AutomationTemplate>,
     pub(crate) notes: Vec<Template>,
     pub(crate) problems: Vec<Problem>,
+}
+
+/// The templates Connect offers from plugins: those of every plugin that is on, whose installed
+/// manifest can be read and passes today's checks (`install::admit`). Each list is sorted by
+/// plugin name, then template name (ignoring case), then id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Active {
+    pub(crate) automations: Vec<AutomationTemplate>,
+    pub(crate) notes: Vec<Template>,
+}
+
+/// Reads the templates of the plugins that are on. Only a registry that can't be read is an
+/// error; any other plugin that can't be used is left out with a log line.
+pub(crate) fn active(paths: &PluginPaths) -> crate::workspace::models::Result<Active> {
+    let reg = Registry::load(paths)?;
+    let mut out = Active::default();
+    for (id, p) in reg.installed.iter().filter(|(_, p)| p.enabled) {
+        let Some(dir) = install::installed_dir(paths, id, p) else {
+            log::warn!("plugin {id}: its templates aren't offered: its version can't be found");
+            continue;
+        };
+        let m = match parse_manifest(&dir) {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("plugin {id}: its templates aren't offered: {e}");
+                continue;
+            }
+        };
+        if let Err(e) = install::admit(&m, id) {
+            log::warn!("plugin {id}: its templates aren't offered: {}", e.message);
+            continue;
+        }
+        let checked = check(&dir, &m);
+        out.automations.extend(checked.automations);
+        out.notes.extend(checked.notes);
+    }
+    let key = |plugin: &str, name: &str, id: &str| {
+        (plugin.to_lowercase(), name.to_lowercase(), id.to_string())
+    };
+    out.automations
+        .sort_by_cached_key(|t| key(&t.plugin_name, &t.name, &t.id));
+    out.notes
+        .sort_by_cached_key(|t| key(t.plugin_name.as_deref().unwrap_or(""), &t.name, &t.id));
+    Ok(out)
 }
 
 /// One file read: its place in the list, its path as listed and its object.
@@ -427,18 +474,22 @@ fn automation_of(
     })
 }
 
-/// The trigger as the editor reads it: a schedule's missing days or time are the editor's
-/// weekdays at 09:00; an event's senders are dropped before reading, so their type can't matter.
+/// The trigger as the editor reads it: a schedule's missing (or null) days or time are the
+/// editor's weekdays at 09:00; an event's senders are dropped before reading, so their type
+/// can't matter.
 fn trigger_of(a: &Map<String, Value>) -> Result<Trigger, String> {
     let unknown = "Its trigger isn't one Connect knows (a schedule or an event).";
     let t = a.get("trigger").and_then(Value::as_object).ok_or(unknown)?;
     match t.get("kind").and_then(Value::as_str) {
         Some("schedule") => {
+            let bad_days = "Its schedule's days must be numbers from 1 (Monday) to 7 (Sunday).";
+            // Only days left out take the editor's weekdays; any other type is a problem.
             let days = match t.get("days") {
-                Some(v @ Value::Array(_)) => serde_json::from_value(v.clone()).map_err(|_| {
-                    "Its schedule's days must be numbers from 1 (Monday) to 7 (Sunday)."
-                })?,
-                _ => vec![1, 2, 3, 4, 5],
+                None | Some(Value::Null) => vec![1, 2, 3, 4, 5],
+                Some(v @ Value::Array(_)) => {
+                    serde_json::from_value(v.clone()).map_err(|_| bad_days)?
+                }
+                Some(_) => return Err(bad_days.into()),
             };
             let time = match t.get("time") {
                 None | Some(Value::Null | Value::Bool(false)) => "09:00".to_string(),
@@ -462,10 +513,18 @@ fn trigger_of(a: &Map<String, Value>) -> Result<Trigger, String> {
 }
 
 /// A meeting summary's template: a built-in's id stays, a checked note of this plugin's becomes
-/// its full id. Anything else, including another plugin's full id, is a problem.
+/// its full id. Anything else, including a full id (another plugin's or its own: a note of its
+/// own is named by its short id, Ruling TP5), is a problem.
 fn summary_template(id: &str, m: &Manifest, usable: &[Template]) -> Result<String, String> {
     if built_in(id).is_some() {
         return Ok(id.into());
+    }
+    if let Some(short) = id.strip_prefix(&full_id(&m.id, "")) {
+        return Err(format!(
+            "Its meeting summary names {}: name this plugin's note template by its short id, {}.",
+            quoted(id),
+            quoted(short)
+        ));
     }
     let full = full_id(&m.id, id);
     if super::valid_id(id) && usable.iter().any(|t| t.id == full) {
@@ -1067,6 +1126,43 @@ mod tests {
                 own.reason
             );
         }
+        // Its own note by the full id stays refused (Ruling TP5), and the reason says to use
+        // the short id.
+        let c = checked(&[
+            (
+                "templates/s.json",
+                auto("recap", summary("plugin.people.feedback")),
+            ),
+            ("templates/f.json", feedback),
+        ]);
+        assert!(c.automations.is_empty());
+        assert_eq!(note_ids(&c), ["plugin.people.feedback"]);
+        assert_eq!(problem_files(&c), ["templates/s.json"]);
+        assert_eq!(
+            c.problems[0].reason,
+            "Its meeting summary names \"plugin.people.feedback\": name this plugin's note template by its short id, \"feedback\"."
+        );
+    }
+
+    #[test]
+    fn a_schedules_days_of_another_type_are_a_problem() {
+        for days in [json!("1,3"), json!(5), json!(true), json!({"1": true})] {
+            let mut a = schedule();
+            a["trigger"]["days"] = days.clone();
+            let c = checked(&[("templates/a.json", auto("plan", a))]);
+            assert!(c.automations.is_empty(), "{days}");
+            assert_eq!(problem_files(&c), ["templates/a.json"], "{days}");
+            assert_eq!(
+                c.problems[0].reason,
+                "Its schedule's days must be numbers from 1 (Monday) to 7 (Sunday).",
+                "{days}"
+            );
+        }
+        // Only absent or null days take the editor's weekdays.
+        let mut a = schedule();
+        a["trigger"]["days"] = Value::Null;
+        let b = body(&checked(&[("templates/a.json", auto("plan", a))]));
+        assert_eq!(b["trigger"]["days"], json!([1, 2, 3, 4, 5]));
     }
 
     #[test]

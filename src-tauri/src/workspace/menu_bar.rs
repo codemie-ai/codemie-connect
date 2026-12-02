@@ -1005,6 +1005,7 @@ mod tests {
             available: true,
             meetings_root: None,
             note_templates: Vec::new(),
+            automation_templates: Vec::new(),
             task_provider: Value::Null,
             menu_bar: Value::Null,
             reply_voice: Value::Null,

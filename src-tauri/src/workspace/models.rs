@@ -422,9 +422,12 @@ pub struct Snapshot {
     /// The resolved meetings folder (Settings › Meetings). Filled by `Core` for the window's
     /// snapshot; `None` elsewhere, and when Connect can't find the home folder.
     pub meetings_root: Option<super::meetings::model::MeetingsRoot>,
-    /// Every note template: the built-ins (with the person's changes) and the person's own and
-    /// skills. Filled by `Core` for the window's snapshot; empty elsewhere.
+    /// Every note template: the built-ins (with the person's changes), the person's own and
+    /// skills, then the plugins'. Filled by `Core` for the window's snapshot; empty elsewhere.
     pub note_templates: Vec<super::meetings::templates::Template>,
+    /// `automationTemplates` (plugin-templates design §3): the automation templates of the
+    /// plugins that are on. Filled by `Core` for the window's snapshot; empty elsewhere.
+    pub automation_templates: Vec<crate::plugins::templates::AutomationTemplate>,
     /// `taskProvider` (task-provider design §2): the active provider, every available one, its
     /// state and the outbox counts. Filled by `Core` for the window's snapshot; `Value::Null`
     /// elsewhere.

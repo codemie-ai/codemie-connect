@@ -291,11 +291,14 @@ pub fn from_record(record: &Record) -> Option<Template> {
 }
 
 /// Every template: the built-ins (or their overrides) first, then the person's own and their
-/// skills by name. `records` may hold any records; only templates are read.
+/// skills by name. `records` may hold any records; only templates are read, and never one whose
+/// id is a plugin template's (`plugin.`). Connect uses `Core::note_templates`, which adds the
+/// plugins' templates.
 pub fn all(records: &[Record]) -> Vec<Template> {
     let saved: Vec<Template> = records
         .iter()
         .filter(|r| r.kind == KIND && r.connection_id.is_none())
+        .filter(|r| !r.id.starts_with(crate::plugins::templates::PREFIX))
         .filter_map(from_record)
         .collect();
     let mut out: Vec<Template> = BUILT_INS

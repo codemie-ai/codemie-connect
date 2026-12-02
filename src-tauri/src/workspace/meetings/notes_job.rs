@@ -330,7 +330,8 @@ impl Core {
 
     fn notes_plan(&self, job: &Job) -> Result<Plan> {
         let workspace = job.workspace_id.clone().unwrap_or_else(|| PERSONAL.into());
-        let all = templates::all(&self.repo()?.local_records(&workspace, templates::KIND)?);
+        let records = self.repo()?.local_records(&workspace, templates::KIND)?;
+        let all = self.note_templates(&records);
         let template = templates::find(&all, job.payload["templateId"].as_str().unwrap_or(""))
             .cloned()
             .ok_or_else(template_gone)?;
@@ -816,7 +817,7 @@ impl Core {
             let Some(p) = m.pending_notes.take() else {
                 return Ok(false);
             };
-            let all = templates::all(&r.local_records(&p.workspace_id, templates::KIND)?);
+            let all = self.note_templates(&r.local_records(&p.workspace_id, templates::KIND)?);
             match templates::find(&all, &p.template_id).filter(|_| saved(m.state)) {
                 Some(t) => {
                     let key = format!("{id}:{}", t.id);
@@ -862,7 +863,8 @@ impl Core {
         let _w = self.meeting_lock();
         let queued = self.repo().and_then(|mut r| {
             let (m, event, _) = self.current(&r, c, id)?;
-            let auto = AutoNotes::read(&r, c, &r.jobs()?)?;
+            let templates = self.note_templates(&r.local_records(PERSONAL, templates::KIND)?);
+            let auto = AutoNotes::read(&r, c, &r.jobs()?, templates)?;
             auto.queue(&mut r, &m, event.as_ref(), now())
         });
         if let Err(e) = queued {
@@ -886,8 +888,14 @@ pub(super) struct AutoNotes {
 }
 
 impl AutoNotes {
-    /// Reads the rules, templates and settings; `jobs` are the jobs there are now.
-    pub(super) fn read(r: &Repository, c: &Connection, jobs: &[Job]) -> Result<Self> {
+    /// Reads the rules and settings; `jobs` are the jobs there are now and `templates` every
+    /// note template (`Core::note_templates` for `PERSONAL`).
+    pub(super) fn read(
+        r: &Repository,
+        c: &Connection,
+        jobs: &[Job],
+        templates: Vec<Template>,
+    ) -> Result<Self> {
         let mut rules: Vec<Rule> = r
             .local_records(PERSONAL, rules::KIND)?
             .iter()
@@ -897,7 +905,7 @@ impl AutoNotes {
         Ok(Self {
             settings: r.settings()?.meetings,
             rules,
-            templates: templates::all(&r.local_records(PERSONAL, templates::KIND)?),
+            templates,
             noted: jobs
                 .iter()
                 .filter(|j| {

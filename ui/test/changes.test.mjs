@@ -63,3 +63,12 @@ test('the task provider, the menu bar, the reply voice and Ask come whole with e
   const kept = applyChanges({ ...fixture.before, snapshot: { ...fixture.before.snapshot, ask: parts.ask } }, withoutAsk);
   assert.deepEqual(kept.snapshot.ask, parts.ask);
 });
+
+test('a delta replaces the automation templates whole', () => {
+  const template = (id, name) => ({ id, pluginId: 'people', pluginName: 'People templates', name, description: '', automation: { name } });
+  const before = { ...fixture.before, snapshot: { ...fixture.before.snapshot, automationTemplates: [template('plugin.people.a', 'A'), template('plugin.people.b', 'B')] } };
+  const next = applyChanges(before, { ...fixture.delta, automationTemplates: [template('plugin.people.c', 'C')] });
+  assert.deepEqual(next.snapshot.automationTemplates.map(t => t.id), ['plugin.people.c']);
+  // A plugin turned off: the delta's empty list empties it.
+  assert.deepEqual(applyChanges(before, { ...fixture.delta, automationTemplates: [] }).snapshot.automationTemplates, []);
+});

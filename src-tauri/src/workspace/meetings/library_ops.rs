@@ -21,6 +21,17 @@ fn invalid(field: &str, message: &str) -> WorkspaceError {
     e
 }
 
+/// A plugin's template is read from its plugin: it is never saved over or deleted.
+fn plugin_template(id: &str) -> Result<()> {
+    if id.starts_with(crate::plugins::templates::PREFIX) {
+        return Err(invalid(
+            "id",
+            "Plugin templates can't be changed. Edit a copy instead.",
+        ));
+    }
+    Ok(())
+}
+
 /// An id a person's template or rule may have: letters, digits and `-_.:`, up to 100.
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -132,6 +143,7 @@ impl Core {
     /// or to a built-in (which then says Edited). Fields left out stay as they are.
     fn template_save(&self, req: &Request, wid: &str) -> Result<Value> {
         let (tid, given) = given_id(req, "Choose a template.")?;
+        plugin_template(&tid)?;
         let mut r = self.repo()?;
         let stored = given
             .then(|| r.record(templates::KIND, &tid, None, Some(wid)).ok())
@@ -238,6 +250,7 @@ impl Core {
     /// already written stay.
     fn template_delete(&self, req: &Request, wid: &str) -> Result<Value> {
         let tid = required(&req.data, "id", 200)?.to_string();
+        plugin_template(&tid)?;
         let mut r = self.repo()?;
         if built_in(&tid).is_some() {
             r.delete_local(templates::KIND, &tid, wid)?;
@@ -269,8 +282,10 @@ impl Core {
         Ok(json!({"deleted": true, "id": tid}))
     }
 
-    /// `meeting_rule_save {id?, field, value, template, autoNotes?, on?, order?}`: a new rule
-    /// goes last; a change keeps the rule's place unless `order` is given (Undo of a delete).
+    /// `meeting_rule_save {id?, field, value, template, autoNotes?, on?, order?, restore?}`: a new
+    /// rule goes last; a change keeps the rule's place unless `order` is given (Undo of a delete).
+    /// A new or changed template must exist, except that Undo of a delete (`restore`, no rule
+    /// with that id) brings back a plugin's template that is missing now.
     fn rule_save(&self, req: &Request, wid: &str) -> Result<Value> {
         let (rid, _) = given_id(req, "Choose a rule.")?;
         let mut r = self.repo()?;
@@ -304,8 +319,12 @@ impl Core {
         if let Some(template) = text_field(d, "template", 200, "Choose a note template.")? {
             rule.template = template;
         }
-        let all = templates::all(&r.local_records(wid, templates::KIND)?);
+        let restore = creating
+            && d.get("restore") == Some(&Value::Bool(true))
+            && rule.template.starts_with(crate::plugins::templates::PREFIX);
+        let all = self.note_templates(&r.local_records(wid, templates::KIND)?);
         if (creating || d.get("template").is_some())
+            && !restore
             && templates::find(&all, &rule.template).is_none()
         {
             return Err(invalid("template", "Choose a note template."));

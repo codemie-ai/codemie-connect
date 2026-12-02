@@ -258,9 +258,8 @@ impl Core {
             if all {
                 jobs = repo.snapshot_jobs(&scope)?;
             }
-            let templates = meetings::templates::all(
-                &repo.local_records(&scope.active.id, meetings::templates::KIND)?,
-            );
+            let templates = self
+                .note_templates(&repo.local_records(&scope.active.id, meetings::templates::KIND)?);
             json!({
                 "reset": false, "revision": revision, "scope": hash,
                 "records": records, "removed": removed,
@@ -269,6 +268,7 @@ impl Core {
                 "settings": scope.settings, "workspaces": scope.workspaces,
                 "connection": scope.connection, "available": scope.visible.is_some(),
                 "noteTemplates": templates,
+                "automationTemplates": self.plugin_templates().automations,
             })
         };
         let settings = self.repo()?.settings()?;
@@ -432,6 +432,7 @@ mod tests {
             "connection",
             "available",
             "noteTemplates",
+            "automationTemplates",
             "authPending",
             "scope",
             "taskProvider",
@@ -446,6 +447,59 @@ mod tests {
         let none = since(&core, &after).await;
         assert!(none["records"].as_array().unwrap().is_empty());
         assert_eq!(none["revision"], after["snapshot"]["revision"]);
+    }
+
+    /// The snapshot and every delta carry the same note and automation templates, plugins'
+    /// included, and drop a plugin's once it is off, though no revision moved.
+    #[tokio::test]
+    async fn the_snapshot_and_changes_carry_the_same_plugin_templates() {
+        use crate::workspace::plugin_templates::testing as plugin;
+        let (_dir, core) = core();
+        connect(&core);
+        plugin::install(
+            &core,
+            "people",
+            &[
+                ("templates/feedback.json", plugin::feedback()),
+                (
+                    "templates/plan.json",
+                    json!({"type": "automation", "id": "plan", "name": "Weekly plan",
+                        "automation": {"trigger": {"kind": "schedule", "days": [1], "time": "08:00"},
+                            "read": {"calendarToday": true}, "prompt": "Plan my week.", "deliver": {"today": true}}}),
+                ),
+            ],
+        );
+        let ids = |list: &Value| -> Vec<String> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let before = snapshot(&core).await;
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        for field in ["noteTemplates", "automationTemplates"] {
+            assert_eq!(delta[field], before["snapshot"][field], "{field}");
+        }
+        assert!(ids(&delta["noteTemplates"]).contains(&"plugin.people.feedback".into()));
+        assert_eq!(ids(&delta["automationTemplates"]), ["plugin.people.plan"]);
+
+        plugin::turn(&core, "people", false);
+        let after = snapshot(&core).await;
+        assert_eq!(
+            after["snapshot"]["revision"],
+            before["snapshot"]["revision"]
+        );
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["revision"], before["snapshot"]["revision"]);
+        for answer in [&after["snapshot"], &delta] {
+            assert_eq!(
+                ids(&answer["noteTemplates"]),
+                ["meeting-notes", "short-summary", "formal-summary"]
+            );
+            assert_eq!(answer["automationTemplates"], json!([]));
+        }
     }
 
     #[tokio::test]
@@ -949,6 +1003,7 @@ mod tests {
             "available",
             "meetingsRoot",
             "noteTemplates",
+            "automationTemplates",
             "taskProvider",
             "menuBar",
             "replyVoice",

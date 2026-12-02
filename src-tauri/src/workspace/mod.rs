@@ -23,6 +23,7 @@ mod paths;
 mod plugin_calls;
 pub(crate) mod plugin_data;
 mod plugin_m365;
+pub(crate) mod plugin_templates;
 mod plugin_voice;
 mod prompts;
 pub mod repository;
@@ -147,6 +148,11 @@ pub struct Core {
     /// Held by one writer of meeting records and transcript files at a time
     /// (`Core::meeting_lock`).
     meeting_writes: Mutex<()>,
+    /// The plugins' templates, read from their installed files (`plugin_templates`): a snapshot
+    /// copies the `Arc` and never reads a plugin file.
+    plugin_templates: std::sync::RwLock<Arc<crate::plugins::templates::Active>>,
+    /// Held by one refresh of `plugin_templates` at a time, while it reads and swaps the list.
+    template_refresh: Mutex<()>,
     /// The user's home folder, where the default meetings root lives. Tests use a folder inside
     /// their temp data folder, so they never write into the real home.
     home: Option<PathBuf>,
@@ -315,6 +321,8 @@ impl Core {
             voice_reloads: AtomicUsize::new(0),
             meetings_told: Default::default(),
             meeting_writes: Default::default(),
+            plugin_templates: Default::default(),
+            template_refresh: Default::default(),
             home,
             menu_bar: menu_bar::Refresher::new(now),
         }))
@@ -971,7 +979,8 @@ impl Core {
         if req.op == Operation::Snapshot {
             let (mut snapshot, scope) = self.repo()?.snapshot_scoped()?;
             snapshot.meetings_root = self.shown_meetings_root(&snapshot.settings.meetings);
-            snapshot.note_templates = meetings::templates::all(&snapshot.records);
+            snapshot.note_templates = self.note_templates(&snapshot.records);
+            snapshot.automation_templates = self.plugin_templates().automations.clone();
             snapshot.task_provider = self.task_provider_snapshot(&snapshot.settings);
             snapshot.reply_voice = self.voice_snapshot(&snapshot.settings);
             snapshot.ask = self.ask_snapshot(&snapshot.settings);
