@@ -43,17 +43,16 @@ const skillName = name => {
  * dialogs and `toast(message, tone, {label, run})`; `focus(selectors)` after a render;
  * `insertText(selector, text)` types at a field's caret and returns its value; `pickRoot()` the
  * native folder picker; `transcriptsOn()` the Meetings page's Turn on; `makeNotes(id, options)`
- * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab, time, {docId})`;
- * `glossaryChanged()` tells the Meetings page to read the glossary again; `plugins()` the summary
- * plugins installed and on (`[{id, name}]`, for the pins the "Pin a summary" menu offers); `later`/`cancel`
- * timers; `now()`; `panelFresh()` clears the side panel's saved open state and tab after a new
- * Side panel choice is saved.
+ * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab)`; `glossaryChanged()`
+ * tells the Meetings page to read the glossary again; `plugins()` the summary plugins installed
+ * and on (`[{id, name}]`, for the pins the "Pin a summary" menu offers); `later`/`cancel`
+ * timers; `now()`.
  */
 export function createMeetingsSettingsController({
   state, store, snap, mutate, save = mutate, render, patch = () => {}, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   focus = () => {}, writeText = async () => {}, insertText = () => null, pickRoot = async () => null, transcriptsOn = async () => {},
   makeNotes = async () => {}, guarded = async (id, run) => { await run(); return true; }, openMeeting = async () => {}, glossaryChanged = () => {},
-  later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(), plugins = () => [], panelFresh = () => {},
+  later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(), plugins = () => [],
 }) {
   const v = () => {
     if (!state.meetingsSettings) state.meetingsSettings = newMeetingsSettingsView();
@@ -760,13 +759,7 @@ export function createMeetingsSettingsController({
       }
       case 'meetings-settings-root-reveal': return reveal();
       // "When you open a meeting"
-      case 'meetings-settings-side-panel': {
-        // A new choice starts the panel fresh; the same one, or a refused one, leaves it be.
-        if (el.dataset.v === meetings().sidePanel) return true;
-        const saved = await saveSetting('sidePanel', el.dataset.v);
-        if (saved) panelFresh();
-        return saved;
-      }
+      case 'meetings-settings-open-on': return saveSetting('openOn', el.dataset.v);
       case 'meetings-settings-pin': return pinTab(el.dataset.pin);
       case 'meetings-settings-unpin': return unpinTab(el.dataset.pin);
       case 'meetings-settings-pin-move': return movePin(el.dataset.pin, Number(el.dataset.d) < 0 ? -1 : 1);
@@ -813,7 +806,7 @@ export function createMeetingsSettingsController({
       case 'meetings-settings-copy':
         await writeText(el.dataset.text || '');
         return toast('Path copied', 'success');
-      case 'meetings-settings-open-doc': return openMeeting(id, 'notes', null, { docId: el.dataset.doc });
+      case 'meetings-settings-open-doc': return openMeeting(id, 'notes');
       case 'meetings-settings-open-line': return openMeeting(id, 'transcript', el.dataset.t || null);
       // Rules
       case 'meetings-settings-rule-add': return addRule();

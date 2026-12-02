@@ -25,7 +25,7 @@ const OPENS_WINDOW = /open|reveal|pick|link|download|relaunch|restart/i;
 /** Ops the deny-list's words would catch that only change the window's own settings. */
 const SAFE_OPS = new Set(['settings_update']);
 /** `data-action`s the open words would catch that only fold, switch or show something in the window. */
-const IN_WINDOW = new Set(['task-row-open', 'open-message', 'meeting-panel-open']);
+const IN_WINDOW = new Set(['task-row-open', 'open-message']);
 /** Names refused whatever their kind, and never lifted by `allow`: a login item would point at
  *  the tour binary (Task 1); `ask_start` would run an AI answer (the tour seeds finished threads
  *  instead, and no stop asks, but the gate refuses it should the window ever try). */
@@ -351,6 +351,8 @@ export const ACTIONS = {
     await ctx.wait(400);
   },
   cancelModal: ctx => ctx.click('.ws-modal[open] .ws-modal-footer [data-modal-close]'),
+  /** Compact: a meeting's other pane back to its summary ("← Back to summary"). */
+  backToSummary: ctx => ctx.click('.ws-mtg-strip [data-action="meeting-back"]'),
   unfoldRun: async (ctx, id) => {
     await ctx.click(`.ws-run-row[data-id="${id}"]`);
     await ctx.until(() => ctx.doc.querySelector(`#run-${id}`));

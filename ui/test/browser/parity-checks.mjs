@@ -82,7 +82,7 @@ export const SCREENS = {
 
 /** Settings the original doesn't have. */
 const NEW_SETTINGS = ['view', 'hiddenPages', 'tasks', 'menuBar', 'voice', 'askInMenu', 'captureEnabled'];
-const NEW_MEETING_SETTINGS = ['sidePanel', 'summaryTabs'];
+const NEW_MEETING_SETTINGS = ['openOn', 'actionItems', 'summaryTabs'];
 function originalSettings(s) {
   for (const key of NEW_SETTINGS) delete s.settings[key];
   for (const key of NEW_MEETING_SETTINGS) delete s.settings.meetings[key];

@@ -1,5 +1,7 @@
 # Compact Meetings Side Panel Implementation Plan
 
+**Reverted on 2026-12-02** by `2026-12-02-compact-meetings-revert-design.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Compact's Meetings page keeps the summary in view, with Action items, Transcript and Files in a side panel, and documents are edited in place.

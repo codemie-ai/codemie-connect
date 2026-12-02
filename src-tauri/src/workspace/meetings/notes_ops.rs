@@ -196,14 +196,12 @@ impl Core {
         Ok(json!({"saved": true}))
     }
 
-    /// `meeting_doc {meetingId, docId, action, version?, text?, baseVersion?, baseRev?,
-    /// baseCreatedAt?}`: `main` makes a document `notes.md`, `delete` moves it to
-    /// `notes-history/`, `version` uses an earlier version again, `edit` saves the person's text.
-    /// Delete, version and edit send the document's `version` and `rev` as the person saw them
-    /// (`baseVersion`, `baseRev`); when its text changed since (a run, an earlier version used
-    /// again, another edit) they are refused with `conflict`. An edit also sends when the
-    /// document was made (`baseCreatedAt`), so one deleted and made again is a `conflict` too.
-    /// Making a document the main one only renames files, so it needs no fence.
+    /// `meeting_doc {meetingId, docId, action, version?, text?, baseVersion?, baseRev?}`: `main`
+    /// makes a document `notes.md`, `delete` moves it to `notes-history/`, `version` uses an
+    /// earlier version again, `edit` saves the person's text. Delete, version and edit send the
+    /// document's `version` and `rev` as the person saw them (`baseVersion`, `baseRev`); when its
+    /// text changed since (a run, an earlier version used again, another edit) they are refused
+    /// with `conflict`. Making a document the main one only renames files, so it needs no fence.
     fn meeting_doc(&self, req: &Request) -> Result<Value> {
         let action = req.data["action"].as_str().unwrap_or("");
         if !matches!(action, "main" | "delete" | "version" | "edit") {
@@ -234,7 +232,6 @@ impl Core {
         let base = docs::Base {
             version: version("baseVersion"),
             rev: version("baseRev"),
-            created_at: req.data["baseCreatedAt"].as_i64(),
         };
         match action {
             "main" => docs::set_main(&dir, &mut m, doc_id, &zone)?,

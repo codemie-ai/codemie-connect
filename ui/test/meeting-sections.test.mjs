@@ -3,7 +3,6 @@
 // Choosing the page for a view, navigation and clicks are the controller's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { buildSnapshot, meetingContract, meetingFolders, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { MEETING_SECTIONS, callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { activateTab, normalizeDock, setCollapsed } from '../workspace/dock-model.js';
@@ -267,47 +266,4 @@ test('text from outside is escaped: a task, its owner and the provider’s name'
   assert.match(html, /Add 2 to &lt;img onerror=x&gt;/);
   const none = draw(s, 'mtg-philips');
   assert.doesNotMatch(none, /<img onerror/);
-});
-
-/** Notes while a document is edited, and what sits around it: a name → what the state holds (the
- *  edit's fields, the meeting record's, a running job's kind, the view's). */
-const EDIT_STATES = {
-  editing: { edit: {} },
-  conflict: { edit: { conflict: { text: '# Theirs <i>', version: 2, rev: 2 } } },
-  'your earlier edit': { edit: { mine: '# Earlier <i>' } },
-  'editing, with the last save and notes run failed': { edit: {}, record: { saveError: { code: 'offline', message: 'You’re offline.' }, notesError: { code: 'timeout', message: 'Claude took too long.' } } },
-  'the last save and notes run failed': { record: { saveError: { code: 'offline', message: 'You’re offline.' }, notesError: { code: 'timeout', message: 'Claude took too long.' } } },
-  'a notes run hides both failures': { job: 'meeting_notes', record: { saveError: { code: 'offline', message: 'You’re offline.' }, notesError: { code: 'timeout', message: 'Claude took too long.' } } },
-  'the edited document is gone': { edit: { docId: 'gone' } },
-  'an earlier version': { view: { version: { 'mtg-philips:meeting-notes': 1 } } },
-};
-/** Default's Notes in state `name`, from its panel on. */
-function notesIn(name) {
-  const { edit, record = {}, job, view = {} } = EDIT_STATES[name];
-  const s = snapshot();
-  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
-  Object.assign(rec.data, record, { docs: rec.data.docs.map(d => (d.id === 'meeting-notes' ? { ...d, version: 2, versions: [{ version: 1, at: 1 }] } : d)) });
-  if (job) s.jobs.push({ ...meetingContract().job, kind: job, payload: { ...meetingContract().job.payload, meetingId: 'mtg-philips' } });
-  const editing = edit ? { meetingId: 'mtg-philips', docId: 'meeting-notes', name: 'Not shown in Default', version: 1, rev: 1, draft: '# Mine <b>&', original: '# Old', conflict: null, mine: null, ...edit } : null;
-  const docs = { 'meeting-notes': { text: '## Notes' }, 'meeting-notes@1': { text: '## Earlier notes' } };
-  return draw(s, 'mtg-philips', { pane: 'notes', editing, ...view }, { reads: () => ({ docs }) }).match(/<div class="ws-mtg-detail"[^]*$/)[0];
-}
-
-test('Notes is drawn exactly as before Compact edited in place: editing, its conflict and earlier edit, the failures and an earlier version', () => {
-  // What the code at c16c294, before that change, draws for these states.
-  const before = JSON.parse(readFileSync(new URL('./fixtures/default-notes-editing.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(before), Object.keys(EDIT_STATES));
-  for (const name of Object.keys(EDIT_STATES)) assert.equal(notesIn(name), before[name], name);
-});
-
-test('a transcript line takes no focus of its own, as before Compact’s do', () => {
-  const html = draw(snapshot(), 'mtg-philips', { pane: 'transcript' });
-  assert.match(html, /id="meeting-line-3" data-line="3">/);
-});
-
-test('the header is drawn exactly as before Compact shared its faces and people popover', () => {
-  // What the code at 798c67d draws, with a person's tasks link and without a transcript.
-  const before = JSON.parse(readFileSync(new URL('./fixtures/default-meeting-header.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(before), ['mtg-philips', 'mtg-northwind']);
-  for (const id of Object.keys(before)) assert.equal(headOf(draw(snapshot(), id)), before[id], id);
 });

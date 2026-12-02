@@ -1,5 +1,7 @@
 # Compact Meetings side panel · design
 
+**Reverted on 2026-12-02** by `2026-12-02-compact-meetings-revert-design.md`.
+
 **Status:** approved by the user on 2026-12-01, after the builder check (no open questions), including the choices marked **[call]**. The user picked layout B from three clickable mockups, accepted the mockup of its other cases ("looks ok"), and picked build approach 1.
 **Order:** first of four designs: Meetings, templates, models and harnesses, then Ask. Each gets its own design.
 **Amends:** `2026-11-23-meetings-view-design.md` (the strip, panes, action items column, settings and links) and `2026-11-30-default-view-parity-design.md` § 5 (Compact's column, links and changing view).

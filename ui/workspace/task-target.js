@@ -1,4 +1,4 @@
-// The action items' one swap point (spec "The task target"; task provider design §10):
+// The action items column's one swap point (spec "The task target"; task provider design §10):
 // where "Add N to …" sends the ticked To review tasks, and how its Undo takes them back.
 // `localTaskTarget` is Connect's own board, `providerTaskTarget` the active provider (Todoist);
 // both add through `moveTask` and undo through one `task_withdraw`. `activeTaskTarget` is the one
@@ -38,7 +38,7 @@ async function withdrawAll(withdraw, statusOf, ids) {
   return { done: back, failed: list.filter(id => !back.includes(id)).map(id => ({ id, message })) };
 }
 
-/** A provider as a task target: the list reads "Add N to <label>", "In <label>". */
+/** A provider as a task target: the column reads "Add N to <label>", "In <label>". */
 export function providerTaskTarget({ label, moveTask, withdraw, statusOf = null }) {
   return {
     label,

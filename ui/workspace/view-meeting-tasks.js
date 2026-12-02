@@ -1,5 +1,5 @@
 // The Tasks section of a meeting in Default: the meeting's tasks in the original rows, over
-// Connect's own board or a task provider. Pure, like the parts in view-meeting-tabs.js that it
+// Connect's own board or a task provider. Pure, like the panes in view-meeting-tabs.js that it
 // shares its quote, owner options and add form with.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
@@ -67,8 +67,7 @@ function taskRow(p, mc, t, local) {
 }
 
 /** The Tasks section; `alone` under the explainer of a meeting without a transcript: its tasks and
- *  Add a task, with the task typed in it (`defaultAdd`) or one refused while away (`defaultSent`),
- *  no empty state. With a provider, accepting all reads "Add N to <`p.taskLabel`>". */
+ *  Add a task, no empty state. With a provider, accepting all reads "Add N to <`p.taskLabel`>". */
 export function sectionTasks(p, mc, { alone = false } = {}) {
   const { m } = mc;
   const local = activeProvider(p.s) === 'local';
@@ -85,7 +84,7 @@ export function sectionTasks(p, mc, { alone = false } = {}) {
     <header class="ws-mtg-tasks-head">${heading}<span class="ws-spacer"></span>${acceptAll}${button('Open board', { action: 'meeting-board', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': m.id } })}</header>
     ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}
     <div class="ws-mtg-tasks-body">${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(t => taskRow(p, mc, t, local)).join('')}</div>` : empty}
-      ${addTaskForm(p, mc, p.v.defaultAdd?.id === m.id ? p.v.defaultAdd : p.v.defaultSent?.[m.id] ?? null)}
+      ${addTaskForm(p, mc)}
     </div>
   </section>`;
 }

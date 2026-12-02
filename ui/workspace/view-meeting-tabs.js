@@ -1,18 +1,17 @@
-// The parts of a meeting on the Meetings page: Compact's summary and editor, its side panel's
-// Action items, the Transcript and Files both views show, and Default's Notes; the faces and
-// people popover, the explainers for meetings without a transcript, the template chip and the
-// Make notes form the dialog and Notes share. Pure: each takes the page (`p`, see
-// view-meetings.js) and one meeting's context (`meetingContext`) and returns HTML; every meeting-
-// or transcript-sourced string is escaped, notes Markdown goes through markdown.js.
+// The meeting's panes on the Meetings page (the summary; Transcript, Notes, Files and Action items
+// behind ⋯), the people popover, the explainers for meetings without a transcript, the template
+// chip and the Make notes form the dialog and the Notes pane share. Pure: each takes the page (`p`, see view-meetings.js) and one
+// meeting's context (`meetingContext`) and returns HTML; every meeting- or transcript-sourced
+// string is escaped, notes Markdown goes through markdown.js.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { activeProvider, columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
-import { comparedDocs, docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
+import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
+import { docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
 import { fromPlugin } from './plugin-templates-model.js';
-import { defaultTicks, foldsItems, itemsOf, ownerLine } from './meeting-view-model.js';
+import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -55,8 +54,6 @@ export function meetingContext(p, m) {
   const pendingTpl = r.pendingNotes?.templateId ? templatesOf(p.s).find(t => t.id === r.pendingNotes.templateId) || null : null;
   return {
     m, d, r, docs, tasks, data,
-    // The active task provider: only its tasks count as found in the notes (`foldsItems`).
-    provider: activeProvider(p.s),
     // Why the last save from Teams failed, and why the last notes run did: each has its own way on.
     saveError: errors.save, notesError: errors.notes,
     // The template of the notes asked for while the save failed: made after the transcript.
@@ -158,9 +155,9 @@ export function explainer(p, mc) {
 
 // ---------------------------------------------------------------- make notes form
 
-/** The Make notes form (dialog and Default's Notes): the template (the meeting's choice first; with
+/** The Make notes form (dialog and Notes pane): the template (the meeting's choice first; with
  *  documents already, the first template without one is picked), what to focus on, tasks,
- *  remembering the choice, and where the result goes. In Notes (`kept`, the view
+ *  remembering the choice, and where the result goes. On the Notes pane (`kept`, the view
  *  state's `makeForm[meetingId]`) it shows what was chosen and typed, and its fields carry
  *  `data-make` so each change is kept there: a background render never resets it. */
 export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
@@ -216,7 +213,7 @@ const DOC_TEXT = { folder_missing: 'The meeting folder is gone, so this document
 /** The text of a document (or an earlier version) as read: `{text}`, `{error}` or undefined. */
 const docRead = (mc, docId, version) => mc.data.docs?.[version ? `${docId}@${version}` : docId];
 
-function docBody(p, mc, doc, version, compact, fold = null) {
+function docBody(p, mc, doc, version, compact) {
   const read = docRead(mc, doc.id, version);
   if (!read) return `<div class="ws-md${compact ? ' ws-md-compact' : ''}">${skeleton(7)}</div>`;
   if (read.error) {
@@ -224,50 +221,24 @@ function docBody(p, mc, doc, version, compact, fold = null) {
     return `<div class="ws-mtg-doc-error">${emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'The meeting folder is gone' : 'This document couldn’t be read', text: DOC_TEXT[read.error.code] || read.error.message || '', actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) })}</div>`;
   }
   // The page already shows the title, the date and the people: only the tags, no repeated title.
-  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title, fold })}</article>`;
+  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title })}</article>`;
 }
 
-/** The document editor for edit `ed` of the document called `name`: a conflict's newer text, and
- *  each "Your earlier edit" (newest first), above it. Needs nothing of the document's record. */
-function docEditor(ed, name) {
-  const conflict = ed.conflict ? `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>These notes changed while you were editing</strong><p>Version ${e(ed.conflict.version)} was saved meanwhile, so your edit wasn’t saved over it. Read the newer text, then start again from it — your edit stays below to copy from.</p><details class="ws-mtg-newer"><summary>The newer text</summary><pre class="ws-mtg-pre">${e(ed.conflict.text)}</pre></details></div><div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}${button('Start from the newer text', { action: 'doc-edit-rebase', variant: 'primary', size: 'sm', attrs: { 'data-id': ed.meetingId, 'data-doc': ed.docId } })}</div></div>` : '';
-  const mine = [ed.mine, ...(ed.earlier || [])].filter(Boolean).map(x => `<details class="ws-mtg-newer ws-mtg-mine"><summary>Your earlier edit</summary><pre class="ws-mtg-pre">${e(x)}</pre></details>`).join('');
-  return `${conflict}${mine}<textarea id="meeting-doc-editor" class="ws-textarea ws-mtg-editor" spellcheck="true" aria-label="Edit ${e(name)} (Markdown)">${e(ed.draft)}</textarea>`;
-}
-
-/** Cancel and Save for the edit of one document (`ids`: its `data-id` and `data-doc`). */
-export const editButtons = ids => `${button('Cancel', { action: 'doc-edit-cancel', variant: 'ghost', size: 'sm', attrs: ids })}${button('Save', { action: 'doc-edit-save', variant: 'primary', size: 'sm', iconName: 'check', attrs: ids })}`;
-
-/** The open edit when it is of one of meeting `m`'s documents, else null. */
-export const editOf = (p, m) => (p.v.editing?.meetingId === m.id ? p.v.editing : null);
-
-/** The earlier version of `doc` being read (`v.version`), or null: the current one. */
-export function earlierVersion(p, m, doc) {
-  const version = Number(p.v.version?.[docKey(m.id, doc.id)]);
-  return (doc.versions || []).find(v => Number(v.version) === version) || null;
-}
-
-/** Compact's editor in the summary's place, while `editOf` has an edit: the failure banners, then
- *  the editor. It comes from the edit alone: when the document or the meeting's record is gone,
- *  the text stays, and the bar above it says so and copies it. */
-export function editorPane(p, mc) {
-  const ed = editOf(p, mc.m);
-  const gone = mc.docs.some(d => d.id === ed.docId) ? ''
-    : `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>This document is no longer there.</strong></div>${ed.conflict ? '' : `<div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}</div>`}</div>`;
-  return `${failedBanners(mc)}<div class="ws-mtg-docpage" data-doc="${e(ed.docId)}">${gone}${docEditor(ed, ed.name)}</div>`;
+function docEditor(p, mc, doc, ed) {
+  const conflict = ed.conflict ? `<div class="ws-banner ws-banner-warning ws-mtg-conflict" role="alert">${icon('alert')}<div><strong>These notes changed while you were editing</strong><p>Version ${e(ed.conflict.version)} was saved meanwhile, so your edit wasn’t saved over it. Read the newer text, then start again from it — your edit stays below to copy from.</p><details class="ws-mtg-newer"><summary>The newer text</summary><pre class="ws-mtg-pre">${e(ed.conflict.text)}</pre></details></div><div class="ws-actions">${button('Copy my edit', { action: 'doc-edit-copy', variant: 'ghost', size: 'sm', iconName: 'copy' })}${button('Start from the newer text', { action: 'doc-edit-rebase', variant: 'primary', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-doc': doc.id } })}</div></div>` : '';
+  const mine = !ed.conflict && ed.mine ? `<details class="ws-mtg-newer ws-mtg-mine"><summary>Your earlier edit</summary><pre class="ws-mtg-pre">${e(ed.mine)}</pre></details>` : '';
+  return `${conflict}${mine}<textarea id="meeting-doc-editor" class="ws-textarea ws-mtg-editor" spellcheck="true" aria-label="Edit ${e(doc.name)} (Markdown)">${e(ed.draft)}</textarea>`;
 }
 
 /** What a document shows, computed once: its template, the version select, its tools (Cancel
  *  and Save while edited; Copy, Save a copy, Edit and ⋯ otherwise; Copy and Save a copy in Side by
- *  side), the grey line saying who made it, the earlier-version bar and the body, whose current
- *  version may `fold` its action items (`foldOf`). */
-function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = {}) {
+ *  side), the grey line saying who made it, the earlier-version bar and the body. */
+function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   const { m, r } = mc;
   const t = templatesOf(p.s).find(x => x.id === doc.template) || { name: doc.name, kind: 'builtin', color: '#5677C8' };
-  const open = editOf(p, m);
-  const ed = open?.docId === doc.id && !compare ? open : null;
-  const earlier = !compare && !ed ? earlierVersion(p, m, doc) : null;
-  const viewing = earlier ? Number(earlier.version) : null;
+  const ed = p.v.editing && p.v.editing.meetingId === m.id && p.v.editing.docId === doc.id && !compare ? p.v.editing : null;
+  const viewing = !compare && !ed ? Number(p.v.version?.[docKey(m.id, doc.id)]) || null : null;
+  const earlier = viewing && (doc.versions || []).find(v => Number(v.version) === viewing);
   const versions = [{ version: doc.version, at: doc.updatedAt, edited: doc.edited, current: true }, ...[...(doc.versions || [])].reverse().map(v => ({ ...v, current: false }))];
   const ids = { 'data-id': m.id, 'data-doc': doc.id };
   const isMain = doc.id === r.main;
@@ -281,7 +252,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = 
   ]);
   const read = docRead(mc, doc.id, earlier ? viewing : null);
   const tools = ed
-    ? editButtons(ids)
+    ? `${button('Cancel', { action: 'doc-edit-cancel', variant: 'ghost', size: 'sm', attrs: ids })}${button('Save', { action: 'doc-edit-save', variant: 'primary', size: 'sm', iconName: 'check', attrs: ids })}`
     : `${button('', { action: 'doc-copy', iconName: 'copy', variant: 'ghost', size: 'sm', title: 'Copy as Markdown', attrs: ids, disabled: !read?.text })}${button('', { action: 'doc-save', iconName: 'download', variant: 'ghost', size: 'sm', title: 'Save a copy (.md)', attrs: ids, disabled: !read?.text })}${compare || earlier ? '' : button('Edit', { action: 'doc-edit', iconName: 'edit', variant: 'ghost', size: 'sm', attrs: ids, disabled: !read?.text })}${compare ? '' : more}`;
   const made = earlier || doc;
   const kind = docTemplateKind(p.s, doc.template || doc.id);
@@ -292,7 +263,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left', fold = null } = 
   ].filter(Boolean).map(e).join(' · ');
   const foot = `<p class="ws-mtg-docfoot">${facts}${!isMain && !earlier ? ` · <button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-main" data-id="${e(m.id)}" data-doc="${e(doc.id)}">make it the main notes</button>` : ''}${made.wishes ? ` · You asked: “${e(made.wishes)}”` : ''}</p>`;
   const earlierBar = earlier ? `<div class="ws-mtg-version-bar">${icon('history')}<span>You’re reading version ${e(viewing)}, from ${e(agoLabel(earlier.at, p.zone, p.now))}. The current one is version ${e(doc.version)}.</span>${button('Back to the current one', { action: 'doc-version-current', variant: 'ghost', size: 'sm', attrs: ids })}${button('Use this version', { action: 'doc-use-version', size: 'sm', attrs: { ...ids, 'data-version': viewing } })}</div>` : '';
-  const body = ed ? docEditor(ed, doc.name) : docBody(p, mc, doc, earlier ? viewing : null, compare, earlier || compare ? null : fold);
+  const body = ed ? docEditor(p, mc, doc, ed) : docBody(p, mc, doc, earlier ? viewing : null, compare);
   return { t, ed, vSelect, tools, foot, earlierBar, body };
 }
 
@@ -302,12 +273,6 @@ function docCard(p, mc, doc, side) {
   const picker = selectBox(`data-action="doc-compare-pick" data-id="${e(mc.m.id)}" data-side="${side}" aria-label="Document on the ${side}"`, mc.docs.map(d => option(d.id, `${d.name}${d.id === mc.r.main ? ' (main)' : ''}`, d.id === doc.id)).join(''), 'ws-mtg-doc-pick');
   return `<section class="ws-mtg-doc ws-mtg-doc-compare" data-doc="${e(doc.id)}"><header class="ws-mtg-doc-bar">${picker}<span class="ws-spacer"></span>${x.tools}</header>${x.body}</section>`;
 }
-
-/** The two columns of Side by side (`comparedDocs`), which show current versions. */
-const compareColumns = (p, mc) => `<div class="ws-mtg-compare">${comparedDocs(mc.docs, mc.r.main, p.v, mc.m.id).map((doc, i) => docCard(p, mc, doc, i ? 'right' : 'left')).join('')}</div>`;
-
-/** Compact's Side by side in the summary's place: the failure banners, then the two columns. */
-export const comparePane = (p, mc) => `${failedBanners(mc)}${compareColumns(p, mc)}`;
 
 /** The one toolbar over the notes: the document picker (each document, Side by side), New
  *  summary, the version select, the Side by side toggle, then the document's own tools. */
@@ -326,22 +291,15 @@ function docToolbar(p, mc, view, compare, x) {
   return `<div class="ws-mtg-doctools">${picker}${another}<span class="ws-spacer"></span>${compare ? '' : x.vSelect}${side}${compare ? '' : x.tools}</div>`;
 }
 
-/** Each step's failure has its own banner and its own way on: a save's (also a Download again on
- *  saved notes) and a notes run's (`retry`: false when the strip's primary is its Try again). */
-function failedBanners(mc, { retry = true } = {}) {
-  const { m, run } = mc;
-  const notesRun = run?.kind === 'meeting_notes';
-  const saving = run?.kind === 'transcript_download';
-  return `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc, { retry }) : ''}`;
-}
-
 export function notesTab(p, mc) {
   const { m, docs, run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
   if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
   if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
-  const failedBanner = failedBanners(mc);
+  // Each step's failure has its own banner and its own way on: a save's (also a Download again
+  // on saved notes) and a notes run's.
+  const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc) : ''}`;
   if (!docs.length) {
     const intro = m.state === 'available' ? 'Connect gets the transcript from Teams first, then writes the notes.' : mc.segments ? `${plural(mc.segments.length, 'line')} from ${plural(new Set(mc.segments.map(x => x.address || x.voice)).size, 'speaker')}, already in the meeting folder.` : 'The transcript is in the meeting folder.';
     return `${failedBanner}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
@@ -354,7 +312,10 @@ export function notesTab(p, mc) {
   const compare = !!p.v.compare && docs.length > 1;
   const x = docParts(p, mc, view);
   const toolbar = docToolbar(p, mc, view, compare, x);
-  if (compare) return `${failedBanner}${toolbar}${compareColumns(p, mc)}`;
+  if (compare) {
+    const right = docs.find(d => d.id === p.v.compareWith?.[m.id] && d.id !== view.id) || docs.find(d => d.id !== view.id);
+    return `${failedBanner}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
+  }
   // A run making another document is said once, by the line under the header.
   return `${failedBanner}${toolbar}
     <div class="ws-mtg-docpage" data-doc="${e(view.id)}">${x.earlierBar}${x.body}${x.ed ? '' : x.foot}</div>`;
@@ -372,28 +333,20 @@ export function noSummaryCard(p, mc, tab) {
   return `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><h3>No ${e(tab?.label || mc.tpl.template.name)} yet.</h3><p class="ws-muted">${e(line)}</p><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-make-notes" data-id="${e(m.id)}">More options…</button></div></div>`;
 }
 
-/** How the notes fold their action items section: only while Connect has a task found in the
- *  notes (`foldsItems`), else the section shows in full. A fold is open per meeting and document
- *  (`v.foldOpen`); its button's attributes are escaped here. */
-function foldOf(p, mc, doc) {
-  if (!foldsItems(mc)) return null;
-  const open = p.v?.foldOpen?.[docKey(mc.m.id, doc.id)] || [];
-  return { heading: 'action items', open, attrs: i => `data-action="meeting-fold-items" data-id="${e(mc.m.id)}" data-doc="${e(doc.id)}" data-fold="${i}"` };
-}
-
 /** The summary pane (spec "The summary pane"): the failure banners, then the shown tab's document
- *  as a page, the version chosen, with who made it under it and, above it, the Versions row while
- *  that is open (`versionsFor`) and an earlier version's bar; a plugin's minutes as escaped
- *  Markdown; or, before the document, the skeleton while a run makes it, else "No <name> yet.". */
+ *  as a page with who made it under it; a plugin's minutes as escaped Markdown; or, before the
+ *  document, the skeleton while a run makes it, else "No <name> yet.". */
 export function summaryPane(p, mc, tab, { retry = true } = {}) {
-  const { run } = mc;
+  const { m, run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
+  // As in the Notes pane: a save's failure and a notes run's, each with its own way on (`retry`:
+  // false when the strip's primary is that Try again).
+  const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc, { retry }) : ''}`;
   let body;
   if (tab?.doc) {
-    const { vSelect, earlierBar, body: text, foot } = docParts(p, mc, tab.doc, { side: 'summary', fold: foldOf(p, mc, tab.doc) });
-    const versions = vSelect && p.v.versionsFor === docKey(mc.m.id, tab.doc.id) ? `<div class="ws-mtg-versions">${vSelect}${button('Close', { action: 'meeting-versions-close', variant: 'ghost', size: 'sm', attrs: { 'data-id': mc.m.id } })}</div>` : '';
-    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${versions}${earlierBar}${text}${foot}</div>`;
+    const { foot } = docParts(p, mc, tab.doc, { compare: true, side: 'summary' });
+    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${docBody(p, mc, tab.doc, null, false)}${foot}</div>`;
   } else if (tab?.kind === 'plugin') {
     body = tab.text ? `<div class="ws-mtg-docpage ws-mtg-summary"><article class="ws-md">${renderMarkdown(tab.text)}</article></div>`
       : `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><p class="ws-muted">No ${e(tab.label)} summary for this meeting yet.</p></div></div>`;
@@ -402,7 +355,7 @@ export function summaryPane(p, mc, tab, { retry = true } = {}) {
   } else {
     body = noSummaryCard(p, mc, tab);
   }
-  return `${failedBanners(mc, { retry })}${body}`;
+  return `${failedBanner}${body}`;
 }
 
 /** Why a found or awaited transcript waits (`mc.paused`, see meetingItems), in the words each
@@ -541,8 +494,7 @@ function folderGone(mc, error) {
   return card({ body: emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'This meeting’s folder is gone' : 'The meeting folder couldn’t be read', text, actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) }) });
 }
 
-/** The transcript; `focusable`: focus can go to a line (Compact's times). */
-export function transcriptTab(p, mc, { focusable = false } = {}) {
+export function transcriptTab(p, mc) {
   const { m } = mc;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
   if (!mc.segments) return transcriptMissing(p, mc);
@@ -570,7 +522,7 @@ export function transcriptTab(p, mc, { focusable = false } = {}) {
     const named = !!seg.address;
     const tasks = tasksAt.get(i) || [];
     const at = base + Number(seg.start || 0) * 1000;
-    return `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}"${focusable ? ' tabindex="-1"' : ''}>
+    return `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${p.v.focusLine === i ? ' ws-mtg-focus' : ''}${tasks.length ? ' ws-mtg-has-task' : ''}" id="meeting-line-${i}" data-line="${i}">
       <span class="ws-mtg-line-time" title="${e(`${durationLabel(Math.floor(Number(seg.start || 0) / 60))} into the meeting`)}">${e(formatTime(at, p.zone))}</span>
       <span class="ws-mtg-line-face">${same ? '' : named ? avatar({ name: seg.name, size: 28, seed: String(seg.address).toLowerCase() }) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}</span>
       <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(seg.name)}${!named ? ` <button type="button" class="ws-mtg-name-it" data-action="meeting-name-speaker" data-voice="${e(seg.voice)}">Who is this?</button>` : ''}</strong>`}<p>${highlight(seg.text, pairs, q)}</p>
@@ -598,7 +550,7 @@ export function transcriptTab(p, mc, { focusable = false } = {}) {
   </div>`;
 }
 
-// ---------------------------------------------------------------- action items
+// ---------------------------------------------------------------- action items column
 
 /** The owner select's options: nobody, the meeting's people, then everyone else. */
 export function ownerOptions(p, t) {
@@ -630,9 +582,9 @@ export function itemQuote(p, mc, t) {
   return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(mc.m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
 }
 
-/** The action items' ticks for a meeting (spec "Ticks"): `v.ticked[id]` pruned to tasks still in
- *  To review, or `defaultTicks` the first time they are drawn (`v.ticked[id]` undefined). Both the
- *  list (the checkboxes and the count) and the controller (what "Add N to Tasks"
+/** The action items column's ticks for a meeting (spec "Ticks"): `v.ticked[id]` pruned to tasks
+ *  still in To review, or `defaultTicks` the first time it is drawn (`v.ticked[id]` undefined).
+ *  Both the column (the checkboxes and the count) and the controller (what "Add N to Tasks"
  *  sends) read it, so a render and an add see the same set. */
 export function ticksOf(v, mc, me) {
   const { toAdd } = itemsOf(mc);
@@ -641,7 +593,7 @@ export function ticksOf(v, mc, me) {
   return (stored === undefined ? defaultTicks(toAdd, me) : stored).filter(id => ids.has(id));
 }
 
-/** The tasks the last add (`v.added`, for this meeting) can still put back: those still
+/** The tasks the column's last add (`v.added`, for this meeting) can still put back: those still
  *  in To do, where the add put them. One finished, moved or deleted since is left alone. Both the
  *  footer ("Added N · Undo") and the controller's Undo read it. */
 export function undoableOf(v, mc) {
@@ -677,35 +629,27 @@ function boardRow(p, t) {
   </div>`;
 }
 
-/** What Compact's "+ Add" of meeting `id` holds (`{text, owner, saving}`): the task sent from it,
- *  else the one typed in it, else null. */
-export const addTaskDraft = (v, id) => v.addSent[id] ?? (v.addDraft?.id === id ? v.addDraft : null);
-
-/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet; `draft`
- *  (`{text, owner, saving}`) is what was typed in it so far. While that is `saving` the form is
- *  locked: its text is read-only, so it keeps the focus, and the controller takes no other change
- *  or submit (app.js keeps its owner and Add from doing anything). With `named` a draw finds Add
- *  again, with its focus (Compact's). */
-export function addTaskForm(p, mc, draft = null, { named = false } = {}) {
+/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet. */
+export function addTaskForm(p, mc) {
   const people = mc.people.filter(x => x.address && !x.me);
   const mine = meOf(p.s).address || 'You';
-  const owner = draft ? draft.owner : mine;
-  const pick = (value, label) => option(value, label, value === owner);
-  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}"${draft?.saving ? ' aria-busy="true"' : ''}>${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off"${draft ? attr('value', draft.text) : ''}${draft?.saving ? ' readonly' : ''}>${selectBox('name="owner" aria-label="Owner of the new task"', `${pick(mine, 'Me')}${people.map(x => pick(x.address, x.name)).join('')}${pick('', 'Nobody yet')}`)}${button('Add', { type: 'submit', attrs: named ? { 'data-add': mc.m.id } : {} })}</form>`;
+  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`;
 }
 
-/** The action items (spec "The action items column"), in the side panel: "+ Add", the meeting's
- *  To review tasks to add, "Add N to Tasks" with Undo, and the tasks already in Tasks. "Add N to
- *  …", "Added N to …", "N in … ›" and the "In …" heading name `p.taskLabel` (the page's
- *  `ctx.taskLabel`: the task target's own `label`, "Tasks" for the local board). */
-export function actionItems(p, mc) {
+/** The action items column (spec "The action items column"): the meeting's To review tasks to
+ *  add, "Add N to Tasks" with Undo, and the tasks already in Tasks. Beside every pane (`pane`
+ *  false, the default), or the Action items pane with the column off (`pane` true) — the same
+ *  content, drawn full width. "Add N to …", "Added N to …", "N in … ›" and the "In …" heading
+ *  name `p.taskLabel` (the page's `ctx.taskLabel`: the task target's own `label`, "Tasks" for
+ *  the local board). */
+export function actionItems(p, mc, { pane = false } = {}) {
   const { m } = mc;
   const v = p.v;
   const me = meOf(p.s);
   const { toAdd, inTasks } = itemsOf(mc);
   const ticked = new Set(ticksOf(v, mc, me));
   const label = p.taskLabel || 'Tasks';
-  const addForm = v.addOpen ? addTaskForm(p, mc, addTaskDraft(v, m.id), { named: true }) : '';
+  const addForm = v.addOpen ? addTaskForm(p, mc) : '';
   const toAddHtml = toAdd.length ? `<div class="ws-mtg-item-list">${toAdd.map(t => toAddRow(p, mc, t, { open: v.itemOpen, ticked, me })).join('')}</div>` : '';
   const n = ticked.size;
   const addBtn = n >= 1 ? button(`Add ${n} to ${label}`, { action: 'meeting-items-add', variant: 'primary', attrs: { 'data-id': m.id }, className: 'ws-mtg-items-add' }) : '';
@@ -717,14 +661,14 @@ export function actionItems(p, mc) {
     : inTasks.length
       ? `<p class="ws-mtg-items-foot" role="status">${button(`${inTasks.length} in ${label} ›`, { action: 'meeting-board', variant: 'ghost', attrs: { 'data-id': m.id } })}</p>`
       : `<p class="ws-mtg-items-foot" role="status">None in this meeting yet.</p>`;
-  return `<div class="ws-mtg-items">
-    <header class="ws-mtg-items-head">${button('+ Add', { action: 'meeting-item-add-open', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}</header>
+  return `<aside class="ws-mtg-items${pane ? ' ws-mtg-items-pane' : ''}" aria-label="Action items">
+    <header class="ws-mtg-items-head"><h3>Action items</h3>${button('+ Add', { action: 'meeting-item-add-open', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}</header>
     ${addForm}
     ${toAddHtml}
     ${addBtn}${error}
     ${inTasksHtml}
     ${footer}
-  </div>`;
+  </aside>`;
 }
 
 // ---------------------------------------------------------------- files
@@ -771,17 +715,16 @@ export function filesTab(p, mc) {
 
 // ---------------------------------------------------------------- people
 
-/** The people in the header: up to four faces and "N people"; the popover lists who they are. */
-export function peopleStack(p, mc) {
-  if (!mc.people.length) return '';
-  const faces = mc.people.slice(0, 4).map(x => avatar({ name: x.name, size: 22, seed: String(x.address || x.name).toLowerCase() })).join('');
-  const label = plural(mc.people.length, 'person', 'people');
-  return `<details class="ws-menu ws-mtg-stack" data-menu="people-${e(mc.m.id)}"><summary class="ws-mtg-stack-sum" aria-label="${e(label)}" title="Who was invited"><span class="ws-mtg-faces">${faces}</span><span>${e(label)}</span></summary><div class="ws-menu-panel ws-mtg-people-pop">${peopleList(p, mc)}</div></details>`;
-}
+/** Where a person's tasks link leads in Compact. With the column on, there is no pane to send this
+ *  to (the Tasks pane is gone): the column already shows beside whatever pane is open, so the link
+ *  brings it into view instead. With the column off, the Action items pane is still the only place
+ *  the tasks show. */
+const itemsLink = p => (p.columnOn !== false ? 'data-action="meeting-items-focus"' : 'data-action="meeting-pane" data-pane="tasks"');
 
 /** Who was invited, as the meeting's people popover lists them: who each one is (organizer, you,
- *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12. */
-function peopleList(p, mc) {
+ *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12.
+ *  `tasksLink` is the attributes of a person's tasks link. */
+export function peopleList(p, mc, tasksLink = itemsLink(p)) {
   const segs = mc.segments || [];
   const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
   const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);
@@ -795,7 +738,7 @@ function peopleList(p, mc) {
     const note = [x.organizer ? 'organizer' : '', x.me ? 'you' : '', x.company].filter(Boolean).join(' · ');
     const tasks = mc.tasks.filter(t => String(t.data.owner || '').toLowerCase() === address || (x.me && isMine(t, me))).length;
     const taskBtn = !tasks ? '' : !hasTranscript(mc.m) ? `<small>${plural(tasks, 'task')}</small>`
-      : `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-tab" data-tab="tasks">${plural(tasks, 'task')}</button>`;
+      : `<button type="button" class="ws-link ws-mtg-linkbtn" ${tasksLink}>${plural(tasks, 'task')}</button>`;
     return `<div class="ws-mtg-person${chars === 0 ? ' ws-mtg-quiet' : ''}" title="${e(x.address || x.name)}">
       ${avatar({ name: x.name, size: 24, seed: address || x.name })}
       <span class="ws-mtg-person-copy"><strong>${e(x.name)}</strong>${note ? `<small>${e(note)}</small>` : ''}</span>

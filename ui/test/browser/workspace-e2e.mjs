@@ -300,7 +300,11 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
         case 'autoNotes': one(k, v, ['off', 'rules', 'all'], 'Choose when notes are made automatically.'); break;
         case 'waitMin': int(k, v, 0, 240, 'Wait between 0 and 240 minutes after the meeting.'); break;
         case 'doneDays': int(k, v, 1, 365, 'Archive done tasks after 1 to 365 days.'); break;
-        case 'sidePanel': one(k, v, ['items', 'transcript', 'closed'], 'Choose Action items, Transcript or Closed.'); break;
+        case 'openOn': one(k, v, ['summary', 'transcript', 'notes'], 'Choose Summary, Transcript or Notes.'); break;
+        case 'actionItems':
+          if (typeof v !== 'boolean') refuse(k, 'Turn this setting on or off.');
+          next[k] = v;
+          break;
         case 'summaryTabs': {
           const message = 'Choose a template or a plugin to pin.';
           if (!Array.isArray(v)) refuse(k, message);
@@ -895,15 +899,6 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     folders[id].docs[docId] = `${folders[id].docs[docId]}\n\nAdded in another window.`;
     doc.rev += 1;
     touch(m);
-    update();
-  };
-  // A sync changes meeting `id`'s record and folder (`change(record, folder)`), or, with no
-  // `change`, takes the meeting and its event away: the window reads the new snapshot.
-  window.__meetingChanged = (id, change = null) => {
-    if (change) {
-      change(meetingRec(id), folders[id]);
-      touch(meetingRec(id));
-    } else s.records = s.records.filter(r => r.id !== id);
     update();
   };
   const readable = id => {

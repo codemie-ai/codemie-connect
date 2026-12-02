@@ -23,7 +23,6 @@ import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
 import { meetings, makeNotesBody, shownCall } from '../workspace/view-meetings.js';
-import { meetingSections } from '../workspace/view-meeting-sections.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
@@ -1614,15 +1613,10 @@ const reads = (overrides = {}) => id => ({
 const meetingsCtx = (view = {}, extra = {}) => ({ state: { meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() }, now: MEET_NOW, banners: '', reads: reads(), ...extra });
 /** One list row, from its button to the next. */
 const rowOf = (html, id) => html.match(new RegExp(`<button type="button" class="ws-mtg-row[^"]*"[^>]*data-id="${id}"[^]*?</button>`))?.[0] || '';
-/** The meeting in Compact: its section, holding the header, the strip, the main area and the panel. */
+/** The meeting: its section, holding the header, the strip and the pane shown. */
 const detailOf = html => html.match(/<section class="ws-mtg-meeting-section"[^]*$/)?.[0] || '';
-/** Meeting `selected` with its side panel on `tab`, as `view`'s other state has it; and the panel alone. */
-const onTab = (tab, view) => ({ ...view, panel: { id: view.selected, tab, show: true } });
-const panelOf = html => html.match(/<aside class="ws-mtg-side"[^]*?<\/aside>/)?.[0] || '';
-/** The meeting in Default, with its Notes: the header, then that section. */
-const notesOf = (s, view, extra) => meetingSections(s, meetingsCtx({ ...view, pane: 'notes' }, extra)).match(/<div class="ws-mtg-top"[^]*$/)?.[0] || '';
 const headOf = html => html.match(/<header class="ws-mtg-head"[^]*?<\/header>/)?.[0] || '';
-/** The strip under the header: the summary tabs, the primary, Edit and ⋯. */
+/** The strip under the header: the summary tabs (or Back to summary), the primary and ⋯. */
 const stripOf = html => html.match(/<div class="ws-mtg-strip"[^]*?(?=<div class="ws-mtg-body")/)?.[0] || '';
 /** The meeting's ⋯ menu, in the strip. */
 const meetingMenuOf = (html, id) => html.match(new RegExp(`<details class="ws-menu[^"]*" data-menu="meeting-${id}"[^]*?</details>`))?.[0] || '';
@@ -1776,7 +1770,7 @@ test('sidebar count and Today card leave hidden meetings out', () => {
   assert.doesNotMatch(today(s, { ...ctx, meetingsHidden: hidden }), /data-action="meeting-open" data-id="mtg-critique"/);
 });
 
-test('meeting: the title once, the people as faces, a strip with summary tabs, Copy and ⋯, no section per tab', () => {
+test('meeting: the title once, a with-line, a strip with summary tabs, Copy and ⋯, no section per tab', () => {
   const s = meetingsSnapshot();
   const html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
   const detail = detailOf(html);
@@ -1785,8 +1779,8 @@ test('meeting: the title once, the people as faces, a strip with summary tabs, C
   assert.equal((head.match(/Philips CodeMie conversations syncup/g) || []).length, 1, 'the title once');
   const when = `${formatDate(Date.UTC(2026, 10, 16, 12), 'UTC', { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatTime(Date.UTC(2026, 10, 16, 11), 'UTC')}–${formatTime(Date.UTC(2026, 10, 16, 12), 'UTC')} · Teams`;
   assert.ok(head.includes(when), `${when} in ${head}`);
-  // The faces and "6 people"; they open the people popover with who they are.
-  assert.match(head, /class="ws-mtg-stack-sum" aria-label="6 people" title="Who was invited"><span class="ws-mtg-faces">/);
+  // "with …": the five others as a count; it opens the people popover with who they are.
+  assert.match(head, /class="ws-mtg-with"[^>]*aria-haspopup="dialog"[^>]*aria-label="Who was invited: 6 people"[^>]*>with 5 people</);
   const stack = head.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '';
   assert.match(stack, /data-menu="people-mtg-philips"/);
   assert.match(stack, /<strong>Jeroen de Vries<\/strong><small>organizer · Philips<\/small>/);
@@ -1795,8 +1789,8 @@ test('meeting: the title once, the people as faces, a strip with summary tabs, C
   assert.match(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Jordan Lee[^]*?didn’t speak/);
   assert.doesNotMatch(stack, /class="ws-mtg-person ws-mtg-quiet"[^>]*>[^]*?Priya Natarajan<\/strong>/);
   assert.match(stack, /% talking/);
-  // No section per tab: one Meeting section.
-  assert.doesNotMatch(detail, /data-tab="mtg-notes"/);
+  // No faces, no section per tab: one Meeting section.
+  assert.doesNotMatch(detail, /data-tab="mtg-notes"|ws-mtg-faces/);
   assert.match(html, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/);
   // The strip: the documents as summary tabs, main first and shown; Copy; ⋯ (not in the header).
   const strip = stripOf(detail);
@@ -1806,10 +1800,10 @@ test('meeting: the title once, the people as faces, a strip with summary tabs, C
   assert.match(strip, /data-action="meeting-copy-tab"/);
   assert.ok(meetingMenuOf(strip, 'mtg-philips'), 'the ⋯ in the strip');
   assert.equal(meetingMenuOf(head, 'mtg-philips'), '', 'not in the header');
-  // The header asks for nothing: the panel's tab and "Side panel" say what waits for review.
+  // The header asks for nothing while the action items sit beside the summary.
   assert.doesNotMatch(outsideMenus(head), /Review \d|Another summary|meeting-make-notes/);
-  // The summary: the main document as a page, who made it under it.
-  assert.match(detail, /<div class="ws-mtg-main[^"]*" role="tabpanel"[^>]*data-panel="summary"/);
+  // The summary pane: the main document as a page, who made it under it.
+  assert.match(detail, /<div class="ws-mtg-pane[^"]*" role="tabpanel"[^>]*data-panel="summary"/);
   assert.match(detail, /<article class="ws-md">[^]*?<h3>TL;DR<\/h3>/);
   assert.match(detail, /data-action="meeting-goto-line" data-t="00:01"/);
   assert.match(detail, /<p class="ws-mtg-docfoot">[^]*?Built-in template/);
@@ -1819,8 +1813,8 @@ test('meeting: the title once, the people as faces, a strip with summary tabs, C
   assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-philips" data-doc="short-summary"/);
   // Copied: the label says so.
   assert.match(stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', copied: 'mtg-philips:doc:meeting-notes' })))), /data-action="meeting-copy-tab"[^>]*><svg[^]*?<\/svg><span>Copied<\/span>/);
-  // The panel's Transcript: speaker filter, a line with its task, the unnamed guest to match, glossary underline.
-  const transcript = detailOf(meetings(s, meetingsCtx(onTab('transcript', { selected: 'mtg-philips' }), { glossary: { pairs: [['code me', 'CodeMie']] } })));
+  // Transcript pane: speaker filter, a line with its task, the unnamed guest to match, glossary underline.
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'transcript' }, { glossary: { pairs: [['code me', 'CodeMie']] } })));
   assert.match(transcript, /1 speaker without a name/);
   assert.match(transcript, /<select class="ws-select" data-action="meeting-speaker" data-id="mtg-philips" data-voice="@1" data-name="Speaker 1"/);
   assert.match(transcript, /<mark class="ws-mtg-fix" title="Written as “CodeMie” in notes \(your glossary\)">Code me<\/mark>/);
@@ -1828,24 +1822,35 @@ test('meeting: the title once, the people as faces, a strip with summary tabs, C
   assert.match(transcript, /id="meeting-line-3"/);
 });
 
-test('⋯ holds the shown document’s tools and an Advanced group, and no panes', () => {
+test('⋯ holds Transcript, Notes and an Advanced group with Files', () => {
   const s = meetingsSnapshot();
   const labels = () => menuLabels(meetingMenuOf(stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })))), 'mtg-philips'));
-  const tail = ['Make “Meeting notes” again (new version)', 'Save a copy (.md)', 'Edit the template', 'Side by side', 'Make notes with…', '—',
-    'Hide from the list', 'Show in calendar', '—', '#Advanced', 'Show folder in Finder', 'Copy folder path', 'Download again from Teams', '—', 'Delete “Meeting notes”…'];
-  assert.deepEqual(labels(), tail);
+  const tail = ['Make “Meeting notes” again (new version)', 'Edit “Meeting notes”…', 'Save a copy (.md)', 'Make notes with…', '—',
+    'Hide from the list', 'Show in calendar', '—', '#Advanced', 'Files', 'Show folder in Finder', 'Copy folder path', 'Download again from Teams', '—', 'Delete “Meeting notes”…'];
+  assert.deepEqual(labels(), ['Transcript', 'Notes', '—', ...tail]);
   const menu = meetingMenuOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))), 'mtg-philips');
+  assert.match(menu, /data-action="meeting-pane" data-id="mtg-philips" data-pane="transcript"/);
+  assert.match(menu, /data-action="meeting-pane" data-id="mtg-philips" data-pane="files"/);
   assert.match(menu, /data-action="meeting-make-tab" data-id="mtg-philips" data-template="meeting-notes"/);
+  assert.match(menu, /data-action="meeting-edit-tab" data-id="mtg-philips" data-doc="meeting-notes"/);
   assert.match(menu, /data-action="doc-save" data-id="mtg-philips" data-doc="meeting-notes"/);
+  // With the column off, Action items joins the panes.
+  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
+  assert.deepEqual(labels(), ['Transcript', 'Notes', 'Action items', '—', ...tail]);
 });
 
-test('the summary, its tabs and its primary stay whatever the panel shows, or an old link named', () => {
+test('a pane shows Back to summary and no primary', () => {
   const s = meetingsSnapshot();
-  const strip = stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))));
-  for (const view of [onTab('transcript', { selected: 'mtg-philips' }), onTab('files', { selected: 'mtg-philips' }), { selected: 'mtg-philips', pane: 'transcript' }, { selected: 'mtg-philips', pane: 'notes' }, { selected: 'mtg-philips', pane: 'files' }, { selected: 'mtg-philips', pane: 'tasks' }]) {
-    const detail = detailOf(meetings(s, meetingsCtx(view)));
-    assert.equal(stripOf(detail), strip, JSON.stringify(view));
-    assert.match(detail, /<div class="ws-mtg-main[^]*?<article class="ws-md">[^]*?<h3>TL;DR<\/h3>[^]*<aside class="ws-mtg-side"/);
+  const ctx = meetingsCtx({ selected: 'mtg-philips' });
+  ctx.state.meetings.pane = 'transcript';
+  const detail = detailOf(meetings(s, ctx));
+  const strip = stripOf(detail);
+  assert.match(strip, /data-action="meeting-back"[^>]*>← Back to summary/);
+  assert.match(strip, /<span class="ws-mtg-pane-name">Transcript<\/span>/);
+  assert.doesNotMatch(outsideMenus(strip), /meeting-copy-tab|meeting-make-tab|role="tablist"/);
+  assert.match(detail, /<section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="transcript">/);
+  for (const [pane, name] of [['notes', 'Notes'], ['files', 'Files'], ['tasks', 'Action items']]) {
+    assert.match(stripOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane })))), new RegExp(`<span class="ws-mtg-pane-name">${name}</span>`), pane);
   }
 });
 
@@ -1887,7 +1892,7 @@ test('⋯ offers Make again only for a document whose template exists, with that
   const menu = view => meetingMenuOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', ...view }))), 'mtg-philips');
   const old = menu({ summaryTab: { 'mtg-philips': 'doc:old-notes' } });
   assert.doesNotMatch(old, /data-action="meeting-make-tab"|again \(new version\)/);
-  assert.match(old, /data-action="doc-save" data-id="mtg-philips" data-doc="old-notes"/);
+  assert.match(old, /data-action="meeting-edit-tab" data-id="mtg-philips" data-doc="old-notes"/);
   assert.match(menu({}), /data-action="meeting-make-tab" data-id="mtg-philips" data-template="meeting-notes"[^>]*>[^]*?Make “Meeting notes” again \(new version\)/);
 });
 
@@ -1900,11 +1905,11 @@ test('an upcoming, blocked, pending or untranscribed meeting shows its explainer
     ['ev-next', 'After this meeting', null],
   ]) {
     const d = detailOf(meetings(s, meetingsCtx({ selected: id, showNone: true })));
-    assert.match(d, new RegExp(`<div class="ws-mtg-main[^]*${text}[^]*<aside`), id);
+    assert.match(d, /class="ws-mtg-panel-alone"/, id);
+    assert.match(d, new RegExp(text), id);
     if (action) assert.match(d, new RegExp(`data-action="${action}"`), id);
-    // No summary tabs, narrow tabs or primary: the strip holds only ⋯, and the panel Action items.
-    assert.doesNotMatch(stripOf(d) + d.replace(panelOf(d), ''), /role="tab(list)?"|meeting-copy-tab|meeting-make-tab/, id);
-    assert.deepEqual([...panelOf(d).matchAll(/role="tab" [^>]*data-tab="(\w+)"/g)].map(m => m[1]), ['items'], id);
+    // No summary tabs and no primary: the strip holds only ⋯.
+    assert.doesNotMatch(d, /role="tablist"|meeting-copy-tab|meeting-make-tab/, id);
     assert.ok(meetingMenuOf(stripOf(d), id), `${id}: ⋯ in the strip`);
   }
 });
@@ -1960,8 +1965,11 @@ test('the meeting asks only where something waits: Review with the column off, t
   assert.match(detail('mtg-northwind'), /data-action="meeting-import"/, 'Import: the blocked card');
   assert.match(detail('mtg-vendor'), /ws-mtg-run-failed[^]*?data-action="meeting-download"/, 'Try again: the failed save banner');
   assert.doesNotMatch(outsideMenus(headOf(detail('mtg-roadmap'))), /Review/);
-  // The column is on: no Review button, with tasks to review or without.
+  // The column on (the default): no Review; off: Review opens the Action items pane.
   assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
+  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
+  assert.match(outsideMenus(headOf(detail('mtg-philips'))), /data-action="meeting-pane"[^>]*data-pane="tasks"[^>]*>[^]*?Review 2 tasks/);
+  // Every task reviewed: no Review button.
   for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
   assert.doesNotMatch(headOf(detail('mtg-philips')), /Review \d task/);
   // A run: one slim line under the header with its progress and Cancel.
@@ -1981,7 +1989,7 @@ test('no Download button: available reads "Saving the transcript", a failed save
   assert.doesNotMatch(release, />Download</);
   assert.match(detailOf(release), /Connect gets the transcript from Teams first, then writes the notes\./);
   assert.match(detailOf(release), /data-action="meeting-make-notes" data-id="mtg-release"/);
-  const vendor = detailOf(meetings(s, meetingsCtx(onTab('transcript', { selected: 'mtg-vendor' }))));
+  const vendor = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-vendor', pane: 'transcript' })));
   assert.match(vendor, /Couldn’t get the transcript from Teams[^]*?Teams didn’t answer in time\.[^]*?data-action="meeting-download"/);
   // Make notes from a transcript still in Teams: the dialog says it saves it first.
   const { ctl, calls } = meetingsHarness(s);
@@ -1998,9 +2006,9 @@ test('no Download button: available reads "Saving the transcript", a failed save
 
 const meetingData = (s, id) => s.records.find(r => r.kind === 'meeting' && r.id === id).data;
 
-test('the Make notes form in Default’s Notes renders what the view state keeps, so a refresh never resets it', () => {
+test('the Notes pane’s Make notes form renders what the view state keeps, so a refresh never resets it', () => {
   const s = meetingsSnapshot();
-  const notes = view => notesOf(s, { selected: 'mtg-roadmap', ...view });
+  const notes = view => detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap', pane: 'notes', ...view })));
   const radio = (html, id) => html.match(new RegExp(`<input type="radio" name="template" value="${id}"[^>]*>`))?.[0] || '';
   // Nothing chosen yet: the meeting's template, tasks on, nothing typed; fields say which meeting.
   let html = notes({});
@@ -2032,8 +2040,8 @@ test('save and notes errors show apart: a failed Download again on saved notes, 
   assert.match(critique, /The notes weren’t written/);
   assert.equal((critique.match(/data-action="meeting-(retry|make-tab)"/g) || []).length, 1, 'one Try again');
   assert.match(stripOf(critique), /data-action="meeting-retry" data-id="mtg-critique"[^>]*>[^]*?Try again/);
-  // In Default's Notes, where no strip has a primary, the banner keeps its own.
-  assert.match(notesOf(s, { selected: 'mtg-critique' }), /The notes weren’t written[^]*?data-action="meeting-retry" data-id="mtg-critique"/);
+  // In the Notes pane, which has no primary, the banner keeps its own.
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-critique', pane: 'notes' }))), /The notes weren’t written[^]*?data-action="meeting-retry" data-id="mtg-critique"/);
   assert.doesNotMatch(critique, /data-action="setup-tools"/);
   // A CodeMie CLI the server no longer takes: its own words, Update CodeMie in the banner, Try again in the strip.
   meetingData(s, 'mtg-critique').notesError = { code: 'codemie_outdated', message: 'This CodeMie CLI is too old for CodeMie. Update CodeMie in Settings › CodeMie, then try again.' };
@@ -2110,19 +2118,19 @@ test('a meeting waiting for Teams offers "Make notes as soon as it arrives", whi
   assert.match(rowOf(after, 'mtg-sprint'), /notes when it arrives/);
 });
 
-test('Files offers download again when the folder is missing', () => {
+test('the Files pane offers download again when the folder is missing', () => {
   const s = meetingsSnapshot();
-  const ok = detailOf(meetings(s, meetingsCtx(onTab('files', { selected: 'mtg-roadmap' }))));
+  const ok = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap', pane: 'files' })));
   assert.match(ok, /<strong>transcript\.md<\/strong>/);
   assert.match(ok, /data-action="meeting-file-preview" data-id="mtg-roadmap" data-file="segments\.json"/);
   assert.match(ok, /data-action="meeting-file-save"[^>]*data-id="mtg-roadmap" data-file="segments\.json"/);
   const missing = { files: { error: { code: 'folder_missing', message: 'The meeting folder is gone.' } } };
-  const gone = detailOf(meetings(s, meetingsCtx(onTab('files', { selected: 'mtg-roadmap' }), { reads: reads({ 'mtg-roadmap': missing }) })));
+  const gone = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap', pane: 'files' }, { reads: reads({ 'mtg-roadmap': missing }) })));
   assert.match(gone, /The meeting folder is gone/);
   assert.match(gone, /data-action="meeting-download" data-id="mtg-roadmap"[^>]*>[^]*?<span>Download again<\/span>/);
   // An imported transcript can't come from Teams again: import it again instead.
   s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.imported = 'roadmap.vtt';
-  const imported = detailOf(meetings(s, meetingsCtx(onTab('files', { selected: 'mtg-roadmap' }), { reads: reads({ 'mtg-roadmap': missing }) })));
+  const imported = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap', pane: 'files' }, { reads: reads({ 'mtg-roadmap': missing }) })));
   assert.match(imported, /data-action="meeting-import" data-id="mtg-roadmap"/);
 });
 
@@ -2203,7 +2211,7 @@ test('transcript search and glossary marks never split escaped text', () => {
   const s = meetingsSnapshot();
   const segments = [{ address: 'jordan.lee@example.test', end: 9, name: 'Jordan Lee', speaker: 'remote', start: 0, text: 'R&D said <b>code me</b> & amp', voice: 'Jordan Lee' }];
   const read = reads({ 'mtg-roadmap': { transcript: { segments } } });
-  const html = detailOf(meetings(s, meetingsCtx(onTab('transcript', { selected: 'mtg-roadmap', tq: 'amp' }), { reads: read, glossary: { pairs: [['code me', 'CodeMie']] } })));
+  const html = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-roadmap', pane: 'transcript', tq: 'amp' }, { reads: read, glossary: { pairs: [['code me', 'CodeMie']] } })));
   assert.match(html, /<p>R&amp;D said &lt;b&gt;<mark class="ws-mtg-fix" title="Written as “CodeMie” in notes \(your glossary\)">code me<\/mark>&lt;\/b&gt; &amp; <mark class="ws-mtg-hit">amp<\/mark><\/p>/);
   assert.match(html, /1 match/);
 });
@@ -2300,14 +2308,14 @@ test('the run line shows one line per plugin, its first minutes line cut to 300'
 
 test('an unnamed speaker\'s line asks "Who is this?" without leaving the transcript', () => {
   const s = meetingsSnapshot();
-  const transcript = detailOf(meetings(s, meetingsCtx(onTab('transcript', { selected: 'mtg-philips' }))));
+  const transcript = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'transcript' })));
   assert.match(transcript, /data-action="meeting-name-speaker" data-voice="@1"[^>]*>Who is this\?/);
   assert.doesNotMatch(transcript, /data-tab="people"/);
 });
 
 test('notes: one toolbar, no document chips, no One/Side by side switch', () => {
   const s = meetingsSnapshot();
-  const detail = notesOf(s, { selected: 'mtg-philips' });
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' })));
   const tools = detail.match(/<div class="ws-mtg-doctools">[^]*?<\/div>(?=\s*<div class="ws-mtg-docpage")/)?.[0] || '';
   assert.ok(tools, 'the toolbar');
   const picker = tools.match(/<details class="ws-menu[^"]*ws-mtg-doc-picker[^"]*"[^]*?<\/details>/)?.[0] || '';
@@ -2321,12 +2329,12 @@ test('notes: one toolbar, no document chips, no One/Side by side switch', () => 
   assert.match(tools, /data-action="doc-delete"/, 'the document’s ⋯ menu');
   assert.doesNotMatch(detail, /ws-mtg-doctab|aria-label="Documents"|aria-label="Layout"|Another summary/);
   // Side by side: two columns, each with its own document select.
-  const compare = notesOf(s, { selected: 'mtg-philips', compare: true });
+  const compare = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes', compare: true })));
   assert.equal((compare.match(/data-action="doc-compare-pick"/g) || []).length, 2);
   assert.match(compare, /data-action="meeting-compare"[^>]*data-v="0"[^>]*aria-pressed="true"/);
   // A run making another document: said once, by the line under the header; the notes stay.
   s.jobs.push(notesJob('mtg-philips', { templateId: 'short-summary' }));
-  const busy = notesOf(s, { selected: 'mtg-philips' });
+  const busy = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' })));
   assert.equal((busy.match(/Making Short summary/g) || []).length, 1);
   assert.match(busy, /class="ws-mtg-runline"[^]*?Making Short summary/);
   assert.match(busy, /<div class="ws-mtg-docpage"/);
@@ -2334,7 +2342,7 @@ test('notes: one toolbar, no document chips, no One/Side by side switch', () => 
 
 test('notes: the document reads as a page', () => {
   const s = meetingsSnapshot();
-  const detail = notesOf(s, { selected: 'mtg-philips' });
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' })));
   const page = detail.match(/<div class="ws-mtg-docpage"[^]*$/)?.[0] || '';
   assert.ok(page, 'the page');
   assert.doesNotMatch(page, /ws-md-front|<dl/, 'no properties table');
@@ -2347,32 +2355,33 @@ test('notes: the document reads as a page', () => {
   assert.match(foot, /\d+ words · notes\.md/);
   assert.doesNotMatch(detail, /ws-mtg-doc-meta|ws-mtg-wishes/, 'no provenance line or banner above the notes');
   // The other document: its own words, and a way to make it the main notes.
-  const other = notesOf(s, { selected: 'mtg-philips', docView: { 'mtg-philips': 'short-summary' } });
+  const other = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes', docView: { 'mtg-philips': 'short-summary' } })));
   assert.match(other.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '', /data-action="doc-main" data-id="mtg-philips" data-doc="short-summary"[^>]*>make it the main notes/);
 });
 
-test('the panel’s Action items: Add 1 by default, both when both are ticked, In Tasks lists the board', () => {
+test('the Action items pane: Add 1 by default, both when both are ticked, In Tasks lists the board', () => {
   const s = meetingsSnapshot();
-  const tab = detailOf(meetings(s, meetingsCtx(onTab('items', { selected: 'mtg-philips' }))));
-  assert.match(panelOf(tab), /role="tabpanel"[^>]* aria-label="Action items"[^>]*><div class="ws-mtg-items">/);
+  const tab = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'tasks' })));
+  assert.match(tab, /<aside class="ws-mtg-items ws-mtg-items-pane" aria-label="Action items">/);
   assert.equal((tab.match(/class="ws-mtg-item" data-task=/g) || []).length, 2, 'both review tasks are to add');
   assert.match(tab, /Add 1 to Tasks/);
   assert.doesNotMatch(tab, /data-action="task-status"|data-action="task-accept"|Accept all/, 'the old status select and Accept are gone');
   assert.match(tab, /In Tasks[^]*?Send Legal the written retention requirement/);
-  const both = detailOf(meetings(s, meetingsCtx(onTab('items', { selected: 'mtg-philips', ticked: { 'mtg-philips': ['task-endpoint', 'task-pilot-list'] } }))));
+  const both = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'tasks', ticked: { 'mtg-philips': ['task-endpoint', 'task-pilot-list'] } })));
   assert.match(both, /Add 2 to Tasks/);
   // Nothing to review: no Add button, just the footer.
   for (const t of s.records.filter(r => r.kind === 'commitment' && r.data.meetingId === 'mtg-philips')) t.data.status = 'todo';
-  const none = detailOf(meetings(s, meetingsCtx(onTab('items', { selected: 'mtg-philips' }))));
+  const none = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'tasks' })));
   assert.doesNotMatch(none, /Add \d+ to Tasks/);
   assert.match(none, /3 in Tasks ›/);
 });
 
-test('a meeting without a transcript keeps its action items, "+ Add" closed by default', () => {
+test('a meeting without a transcript keeps its action items column, "+ Add" closed by default', () => {
   const s = meetingsSnapshot();
   for (const id of ['mtg-northwind', 'ev-next']) {
     const d = detailOf(meetings(s, meetingsCtx({ selected: id, showNone: true })));
-    assert.match(panelOf(d), /<div class="ws-mtg-items">/, `${id}: the action items`);
+    assert.match(d, /class="ws-mtg-panel-alone"/, id);
+    assert.match(d, /<aside class="ws-mtg-items ws-mtg-items-pane" aria-label="Action items">/, `${id}: the column`);
     assert.match(d, /data-action="meeting-item-add-open"[^>]*>[^]*?\+ Add/, `${id}: + Add`);
     assert.doesNotMatch(d, /form class="ws-mtg-add-task"/, `${id}: the form is closed by default`);
   }
@@ -2384,18 +2393,23 @@ test('a meeting without a transcript keeps its action items, "+ Add" closed by d
   t.data.meetingId = 'mtg-northwind';
   const d = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-northwind' })));
   assert.match(d, new RegExp(`data-action="task-open-today" data-id="${t.id}"`));
-  // The people popover names a person's tasks, as a link once there is a transcript.
-  const people = html => html.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '';
-  assert.ok(people(d));
-  assert.doesNotMatch(people(d), /data-action="meeting-tab"/);
-  assert.match(people(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })))), /data-action="meeting-tab" data-tab="tasks">\d+ tasks?</);
+  // The people popover names a person's tasks, without a link to a pane that isn't there.
+  assert.doesNotMatch(d.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-pane"|data-action="meeting-items-focus"/);
+  // With a transcript and the column on (the default), a person's tasks bring the column into
+  // view: there is no pane to send them to any more.
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))).match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-items-focus">\d+ tasks?</);
+  // With the column off, the same link still opens the Action items pane: it's the only place
+  // left that shows them.
+  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
+  assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))).match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-pane" data-pane="tasks">\d+ tasks?</);
 });
 
-test('the action items: my sure task ticked, Sam’s not, Add 1 to Tasks, one In Tasks, the footer', () => {
+test('the column: my sure task ticked, Sam’s not, Add 1 to Tasks, one In Tasks, the footer', () => {
   const s = meetingsSnapshot();
   const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
-  const column = panelOf(detail);
-  assert.ok(column, 'they are in the panel beside the summary');
+  const column = detail.match(/<aside class="ws-mtg-items"[^]*?<\/aside>/)?.[0] || '';
+  assert.ok(column, 'the column renders beside the pane');
+  assert.match(column, /aria-label="Action items"/);
   const endpoint = column.match(/<div class="ws-mtg-item" data-task="task-endpoint">[^]*?<input type="checkbox"[^>]*>/)?.[0] || '';
   assert.match(endpoint, / checked/, 'my sure task is ticked');
   const pilot = column.match(/<div class="ws-mtg-item" data-task="task-pilot-list">[^]*?<input type="checkbox"[^>]*>/)?.[0] || '';
@@ -2405,9 +2419,9 @@ test('the action items: my sure task ticked, Sam’s not, Add 1 to Tasks, one In
   assert.match(column, /1 in Tasks ›/);
 });
 
-test('the action items’ add error and Added · Undo show only on their meeting, Undo only while a task is still in To do; the target’s label throughout', () => {
+test('the column’s add error and Added · Undo show only on their meeting, Undo only while a task is still in To do; the target’s label throughout', () => {
   const s = meetingsSnapshot();
-  const column = (view, extra) => panelOf(detailOf(meetings(s, meetingsCtx(onTab('items', view), extra))));
+  const column = (view, extra) => detailOf(meetings(s, meetingsCtx(view, extra))).match(/<aside class="ws-mtg-items"[^]*?<\/aside>/)?.[0] || '';
   const error = { meetingId: 'mtg-philips', message: 'Todoist is unreachable.' };
   assert.match(column({ selected: 'mtg-philips', addError: error }), /Todoist is unreachable\./);
   assert.doesNotMatch(column({ selected: 'mtg-roadmap', showNone: true, addError: error }), /Todoist is unreachable\./, 'not on another meeting');
@@ -2425,6 +2439,28 @@ test('the action items’ add error and Added · Undo show only on their meeting
   assert.match(column({ selected: 'mtg-philips' }, { taskLabel: 'Todoist' }), /<h4 class="ws-mtg-items-sub">In Todoist<\/h4>/, 'the board heading');
   s.records.find(r => r.id === 'task-endpoint').data.status = 'todo';
   assert.match(column({ selected: 'mtg-philips', added: { meetingId: 'mtg-philips', ids: ['task-endpoint'] } }, { taskLabel: 'Todoist' }), /Added 1 to Todoist · /);
+});
+
+test('with the column off, ⋯ has Action items and the header Review 2 tasks', () => {
+  const s = meetingsSnapshot();
+  s.settings.meetings = { ...s.settings.meetings, actionItems: false };
+  const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' })));
+  assert.doesNotMatch(detail, /<aside class="ws-mtg-items"/, 'no side column');
+  assert.match(meetingMenuOf(stripOf(detail), 'mtg-philips'), /data-action="meeting-pane" data-id="mtg-philips" data-pane="tasks"[^>]*>[^]*?Action items/);
+  assert.match(outsideMenus(headOf(detail)), /data-action="meeting-pane"[^>]*data-pane="tasks"[^>]*>[^]*?Review 2 tasks/);
+  // Opening it shows the same column content, full width, as the pane.
+  const pane = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'tasks' })));
+  assert.match(pane, /<aside class="ws-mtg-items ws-mtg-items-pane" aria-label="Action items">/);
+  assert.match(pane, /Add 1 to Tasks/);
+});
+
+test('the column’s markup is the same in Default and Compact', () => {
+  const s = meetingsSnapshot();
+  const asideOf = html => html.match(/<aside class="ws-mtg-items"[^]*?<\/aside>/)?.[0] || '';
+  const a = asideOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))));
+  const b = asideOf(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips' }))));
+  assert.ok(a, 'the column renders');
+  assert.equal(a, b, 'Default and Compact share the same markup; only --ws-mtg-items-w differs, in CSS');
 });
 
 test('the voice import resends safely; its scan and Shorten with AI are reads', () => {

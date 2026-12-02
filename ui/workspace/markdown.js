@@ -91,10 +91,9 @@ function withoutTitle(lines, title) {
 
 const cells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
 
-function table(rows, opts = {}) {
+function table(rows) {
   const [head, ...rest] = rows;
   const body = rest.filter(r => !TABLE_RULE.test(r));
-  if (opts.count) opts.count.rows += body.length;
   return `<div class="ws-md-table"><table><thead><tr>${cells(head).map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${cells(r).map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -122,41 +121,9 @@ function list(items, opts) {
     }
     return ordered ? `<ol${first !== 1 ? ` start="${first}"` : ''}>${out.join('')}</ol>` : `<ul>${out.join('')}</ul>`;
   };
-  if (opts.count) {
-    const top = Math.min(...items.map(x => x[0]));
-    opts.count.items += items.filter(x => x[0] === top).length;
-  }
   const html = [];
   while (i < items.length) html.push(build(items[i][0]));
   return html.join('');
-}
-
-/** The lines after `lines[from]` (a heading of `level`) up to the next heading of that level or a
- *  higher one, skipping what sits in a code block. */
-function sectionEnd(lines, from, level) {
-  let fenced = false;
-  for (let j = from + 1; j < lines.length; j++) {
-    const t = lines[j].trim();
-    if (/^```/.test(t)) fenced = !fenced;
-    if (fenced) continue;
-    const h = /^(#{1,6})\s+/.exec(t);
-    if (h && h[1].length <= level) return j;
-  }
-  return lines.length;
-}
-
-/** A folded section: its heading as the button, and the lines under it as the body, hidden while
- *  closed. The count is the table body rows in it, else its top-level list items. */
-function foldedSection(level, body, opts) {
-  const { fold } = opts;
-  const index = opts.folded.n++;
-  const count = { rows: 0, items: 0 };
-  const inner = blocks(body, { ...opts, fold: null, count });
-  const n = count.rows || count.items;
-  const open = fold.open.includes(index);
-  const label = `Action items in these notes${n ? ` · ${n}` : ''}`;
-  const tag = `h${Math.min(6, level + 1)}`;
-  return `<section class="ws-md-fold"><${tag} class="ws-md-fold-h"><button type="button" class="ws-md-fold-btn" aria-expanded="${open}" ${fold.attrs(index)}>${label}</button></${tag}><div class="ws-md-fold-body"${open ? '' : ' hidden'}>${inner}</div></section>`;
 }
 
 function blocks(lines, opts = {}) {
@@ -184,13 +151,6 @@ function blocks(lines, opts = {}) {
     const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
     if (heading) {
       flush();
-      const raw = heading[2].replace(/\s+#+\s*$/, '');
-      if (!ask && opts.fold && raw.trim().toLowerCase() === opts.fold.heading) {
-        const end = sectionEnd(lines, i, heading[1].length);
-        out.push(foldedSection(heading[1].length, lines.slice(i + 1, end), opts));
-        i = end;
-        continue;
-      }
       const level = Math.min(6, heading[1].length + 1);
       const text = inline(heading[2].replace(/\s+#+\s*$/, ''), opts);
       out.push(ask ? `<p>${text}</p>` : `<h${level}>${text}</h${level}>`);
@@ -202,14 +162,14 @@ function blocks(lines, opts = {}) {
       flush();
       const rows = [];
       while (i < lines.length && lines[i].trim().startsWith('|')) rows.push(lines[i++]);
-      out.push(!ask && rows.length > 1 && TABLE_RULE.test(rows[1]) ? table(rows, opts) : `<p>${inline(rows.join(' '), opts)}</p>`);
+      out.push(!ask && rows.length > 1 && TABLE_RULE.test(rows[1]) ? table(rows) : `<p>${inline(rows.join(' '), opts)}</p>`);
       continue;
     }
     if (trimmed.startsWith('>')) {
       flush();
       const quote = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) quote.push(lines[i++].trim().replace(/^>\s?/, ''));
-      out.push(`<blockquote class="ws-md-quote">${blocks(quote, { ...opts, fold: null })}</blockquote>`);
+      out.push(`<blockquote class="ws-md-quote">${blocks(quote, opts)}</blockquote>`);
       continue;
     }
     if (LIST.test(line)) {
@@ -234,16 +194,13 @@ function blocks(lines, opts = {}) {
  *  `front: 'tags'` draws only the front matter's tags; `dropTitle` leaves out a first `# `
  *  heading that repeats it. `mode: 'ask'` draws an Ask answer: no front matter, headings or
  *  tables, `[10:00]` as text, and each `[m3]` mark replaced by `cite(id)` (escaped HTML, or ''
- *  to drop it). `fold` (`{heading, open, attrs}`) folds each section whose heading says `heading`
- *  (lower case) into a button, `attrs(index)` being its escaped attributes and `open` the indexes
- *  shown open; the count is its table rows, else its top-level list items. */
-export function renderMarkdown(md, { front = 'all', dropTitle = '', mode = 'notes', cite = null, fold = null } = {}) {
+ *  to drop it). */
+export function renderMarkdown(md, { front = 'all', dropTitle = '', mode = 'notes', cite = null } = {}) {
   const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n');
   if (mode === 'ask') return blocks(lines, { mode, cite });
-  const foldOpts = fold ? { fold, folded: { n: 0 } } : {};
   if (lines[0]?.trim() === '---') {
     const end = lines.findIndex((l, i) => i > 0 && l.trim() === '---');
-    if (end > 0) return frontMatter(lines.slice(1, end), front) + blocks(withoutTitle(lines.slice(end + 1), dropTitle), foldOpts);
+    if (end > 0) return frontMatter(lines.slice(1, end), front) + blocks(withoutTitle(lines.slice(end + 1), dropTitle));
   }
-  return blocks(withoutTitle(lines, dropTitle), foldOpts);
+  return blocks(withoutTitle(lines, dropTitle));
 }

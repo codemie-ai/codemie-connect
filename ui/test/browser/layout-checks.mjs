@@ -26,17 +26,10 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   /** Waits until more than `n` layout saves have been recorded. */
   const savedAfter = (page, n) => page.waitForFunction(n => window.__bridgeCalls.filter(([op]) => op === 'layout_save').length > n, n);
   const itemOf = (save, id) => save.today.items.find(i => i.id === id);
-  /** Where `selector`'s first match is drawn. Today draws its tiles again after a load (new
-   *  elements in the same place), and a match that is replaced while it is measured has no box:
-   *  then it is measured again, for up to 2 s. */
   const box = async (page, selector) => {
-    const end = Date.now() + 2000;
-    for (;;) {
-      const b = await page.locator(selector).first().boundingBox({ timeout: 2000 }).catch(() => null);
-      if (b) return b;
-      if (Date.now() > end) throw new Error(`${selector} is not on the page`);
-      await page.waitForTimeout(50);
-    }
+    const b = await page.locator(selector).first().boundingBox();
+    if (!b) throw new Error(`${selector} is not on the page`);
+    return b;
   };
   /** Where a tile is drawn: its --x --y --w --h. */
   const placeOf = (page, id) => page.evaluate(id => {
@@ -597,22 +590,19 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   // ---------------------------------------------------------------- E7 (Compact): the list and one meeting section
   {
     const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY }, settings: { view: 'compact' } });
-    await check('layout E7 (Compact): page sections: an old /notes link’s summary, the list resizes and collapses, the strip stays in view, kept and Reset', async () => {
+    await check('layout E7 (Compact): page sections: the meeting’s Notes pane, the list resizes and collapses, the strip stays in view, kept and Reset', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
-      // /notes is the summary since the Notes screen went (spec 2026-12-01-compact-meetings-side-panel § 8).
-      const summary = `${dock} .ws-mtg-main[data-panel="summary"] .ws-mtg-summary .ws-md h3`;
-      await page.waitForSelector(summary);
+      await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
       const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
       let row = await panes();
       assert(row.length === 2 && row[0].tabs.join() === 'mtg-list' && row[1].tabs.join() === 'mtg-meeting', `sections ${JSON.stringify(row)}`);
-      // The header and the strip sit at the top of the meeting's section, above its body (the
-      // main area and the side panel).
+      // The header and the strip sit at the top of the meeting's section, above its pane.
       const strip = () => page.evaluate(sel => {
         const section = document.querySelector(`${sel} .ws-mtg-meeting-section`);
         const pane = section.closest('.ws-pane').getBoundingClientRect();
         const head = section.querySelector('.ws-mtg-head').getBoundingClientRect();
         const bar = section.querySelector('.ws-mtg-strip').getBoundingClientRect();
-        const body = section.querySelector('.ws-mtg-body').getBoundingClientRect();
+        const body = section.querySelector('.ws-mtg-pane').getBoundingClientRect();
         return { top: Math.round(bar.top), inView: head.top >= pane.top && bar.bottom <= body.top + 1 && bar.bottom <= pane.bottom };
       }, dock);
       const before = await strip();
@@ -628,15 +618,10 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForFunction(([sel, w]) => Math.round(document.querySelector(`${sel} > .ws-pane`).getBoundingClientRect().width) > w, [dock, row[0].width]);
       const pulled = await panes();
       assert(pulled[0].width > row[0].width && pulled[1].width < row[1].width && Math.abs(pulled[0].width + pulled[1].width - row[0].width - row[1].width) <= 2, `widths ${JSON.stringify(row)} → ${JSON.stringify(pulled)}`);
-      // The summary scrolled to its end: the strip stays where it was. The summary is shorter than
-      // the old Notes pane was, so the window is made lower until it scrolls.
-      await page.setViewportSize({ width: 1440, height: 560 });
-      await page.waitForFunction(sel => { const main = document.querySelector(`${sel} .ws-mtg-main`); return main.scrollHeight > main.clientHeight; }, dock);
-      const scrolledBy = await page.evaluate(sel => { const main = document.querySelector(`${sel} .ws-mtg-main`); main.scrollTop = main.scrollHeight; return main.scrollTop; }, dock);
-      assert(scrolledBy > 0, 'the summary scrolls in its main area');
+      // The notes scrolled to their end: the strip stays where it was.
+      await page.evaluate(sel => { const pane = document.querySelector(`${sel} .ws-mtg-pane`); pane.scrollTop = pane.scrollHeight; }, dock);
       const scrolled = await strip();
       assert(scrolled.inView && scrolled.top === before.top, `the strip after scrolling: ${JSON.stringify(scrolled)} (before ${JSON.stringify(before)})`);
-      await page.setViewportSize({ width: 1440, height: 900 });
       // The list's divider pulled far left: the list becomes a 42 px rail.
       s = await split(0);
       await page.mouse.move(s.x, s.y);
@@ -652,7 +637,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       assert(stored && await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === null, 'kept under v2 only');
       // Kept after a reload, then Reset brings the page back with a toast.
       await page.reload();
-      await page.waitForSelector(summary);
+      await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
       const reloaded = await panes();
       assert(JSON.stringify(reloaded) === JSON.stringify(row), `after reload ${JSON.stringify(reloaded)} (before ${JSON.stringify(row)})`);
       assert(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2')) === stored, 'the stored layout changed on reload');

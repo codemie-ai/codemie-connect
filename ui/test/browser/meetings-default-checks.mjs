@@ -172,11 +172,6 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         assert(/Added in another window/.test(await page.inputValue('#meeting-doc-editor')), 'the newer text to edit');
         await page.fill('#meeting-doc-editor', `${await page.inputValue('#meeting-doc-editor')}\n\nMy own words.`);
         await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
-        // Saved, and still open with "Your earlier edit" until the person discards it: Cancel asks first.
-        await page.waitForSelector('.ws-toast:has-text("Saved to notes.md")');
-        assert(await page.locator('.ws-mtg-mine pre').textContent() === '# Short summary\n\nMy own words.', 'the earlier edit stays');
-        await page.click('.ws-mtg-doctools [data-action="doc-edit-cancel"]');
-        await page.click(`${dialog} button:has-text("Discard")`);
         await page.waitForSelector('#meeting-doc-editor', { state: 'detached' });
         const edits = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
         assert(edits.length === 2 && edits[1].baseRev === edits[0].baseRev + 1 && edits[1].baseVersion === edits[0].baseVersion, JSON.stringify(edits.map(x => [x.baseVersion, x.baseRev])));
@@ -397,27 +392,6 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         const sent = await lastCall(page, 'meeting_notes');
         assert(sent.meetingId === 'mtg-vendor' && sent.templateId === 'short-summary' && sent.wishes === 'Only the decisions, please' && sent.findTasks === false, JSON.stringify(sent));
         await page.waitForSelector(`${row('mtg-vendor')}:has-text("Short summary")`, { timeout: 8000 });
-      });
-
-      await step(`${tag}: the Tasks section’s + Add keeps a typed task through a refresh`, async () => {
-        const add = '.ws-dock[data-page="meetings"] form[data-form="meeting-task"][data-id="mtg-philips"]';
-        await select(page, 'mtg-philips', 'all', 'tasks');
-        await page.waitForSelector(add);
-        await page.fill(`${add} input[name="text"]`, 'Send the pilot plan to Sam');
-        await page.selectOption(`${add} select[name="owner"]`, '');
-        // Focus leaves the field, then the store refreshes and the page renders again.
-        await page.click('.ws-mtg-tasks-head h3');
-        const before = await page.$(add);
-        await page.evaluate(() => window.__refresh());
-        await page.waitForFunction(old => { const now = document.querySelector('.ws-dock[data-page="meetings"] form[data-form="meeting-task"][data-id="mtg-philips"]'); return now && now !== old; }, before);
-        assert(await page.inputValue(`${add} input[name="text"]`) === 'Send the pilot plan to Sam', `the task is kept: “${await page.inputValue(`${add} input[name="text"]`)}”`);
-        assert(await page.inputValue(`${add} select[name="owner"]`) === '', 'the owner is kept');
-        // Cleared by the person, it stays empty.
-        await page.fill(`${add} input[name="text"]`, '');
-        await page.click('.ws-mtg-tasks-head h3');
-        await page.evaluate(() => window.__refresh());
-        await settled(page);
-        assert(await page.inputValue(`${add} input[name="text"]`) === '', 'cleared');
       });
 
       await step(`${tag}: Accept on the meeting's Tasks tab reads what changed, not the whole workspace`, async () => {
@@ -758,10 +732,9 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     ],
     max: null,
   });
-  /** The section Default shows as chosen, and the side panel's tab Compact shows beside the
-   *  summary (null while the panel is closed). */
+  /** The section Default shows as chosen, and the pane Compact shows. */
   const shownSection = page => page.evaluate(() => document.querySelector('.ws-dock[data-page="meetings"] .ws-dock-tab[data-tab^="mtg-"][aria-selected="true"]:not([data-tab="mtg-list"])')?.dataset.tab.slice(4) || null);
-  const shownTab = page => page.evaluate(() => (document.querySelector('.ws-mtg-body[data-panel="open"]') ? document.querySelector('.ws-mtg-side-tabs [role="tab"][aria-selected="true"]')?.dataset.tab || null : null));
+  const shownPane = page => page.evaluate(() => document.querySelector('.ws-mtg-meeting-section')?.dataset.pane || null);
   const setView = async (page, view) => {
     await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
     await page.waitForFunction(v => document.getElementById('workspace-app').dataset.view === v, view);
@@ -771,7 +744,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
   // Every link of the spec's table, in both views, as the window starts on it.
   // `check` looks at the page opened last, so each page stays open until the next one is.
   let linkPage = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings', meetings: true });
-  await check('views: every meeting link opens its section in Default and its side panel tab in Compact', async () => {
+  await check('views: every meeting link opens its section in Default and its pane in Compact', async () => {
     const start = async (link, options = {}) => {
       const opened = await open({ theme: 'dark', width: 1440, height: 900, hash: `#/meetings/mtg-philips${link}`, meetings: true, ...options });
       await linkPage.context.close().catch(() => {});
@@ -795,24 +768,20 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     for (const link of ['', '/people']) {
       for (const section of ['files', 'transcript']) {
         const layout = v1With(section);
-        const { page, errors } = await start(link, { localPrefs: { [V1]: layout }, settings: { meetings: { sidePanel: 'items' } } });
+        const { page, errors } = await start(link, { localPrefs: { [V1]: layout }, settings: { meetings: { openOn: 'notes' } } });
         assert(await shownSection(page) === section, `Default “${link}” over ${section}: ${await shownSection(page)}`);
         assert(await hash(page) === `#/meetings/mtg-philips/${section}`, `Default “${link}”: ${await hash(page)}`);
         assert(await stored(page, V1) === layout, `Default “${link}”: the stored layout is unchanged`);
         assert(errors.length === 0, errors.join(' | '));
       }
     }
-    // Compact (spec 2026-12-01-compact-meetings-side-panel § 8): always the summary, with the side
-    // panel's tab the link names opened for this meeting (/tasks: Action items, also when the
-    // panel starts closed); /notes, none or an unknown part follows the setting. The link then
-    // becomes /summary.
-    for (const [link, tab, settings] of [['/notes', 'items'], ['/transcript', 'transcript'], ['/files', 'files'], ['/summary', 'items'], ['/tasks', 'items'], ['/tasks', 'items', { sidePanel: 'closed' }], ['', 'items'], ['', 'transcript', { sidePanel: 'transcript' }], ['/people', null, { sidePanel: 'closed' }]]) {
+    // Compact: the pane named; /tasks is the summary beside the action items; none is the setting.
+    for (const [link, pane, settings] of [['/notes', 'notes'], ['/transcript', 'transcript'], ['/files', 'files'], ['/summary', 'summary'], ['/tasks', 'summary'], ['/tasks', 'tasks', { actionItems: false }], ['', 'summary'], ['', 'transcript', { openOn: 'transcript' }], ['/people', 'notes', { openOn: 'notes' }]]) {
       const layout = v1With('files');
       const { page, errors } = await start(link, { localPrefs: { [V1]: layout }, settings: { ...compact, ...(settings ? { meetings: settings } : {}) } });
-      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
-      assert(await page.locator('.ws-mtg-main[data-panel="summary"] .ws-mtg-summary').isVisible(), `Compact ${link}: the summary`);
-      assert(await shownTab(page) === tab, `Compact ${link} ${JSON.stringify(settings || {})}: ${await shownTab(page)}`);
+      assert(await shownPane(page) === pane, `Compact ${link} ${JSON.stringify(settings || {})}: ${await shownPane(page)}`);
       assert(await page.locator('.ws-dock-tab[data-tab="mtg-notes"], .ws-mtg-top').count() === 0, `Compact ${link}: none of Default's sections`);
+      assert(await hash(page) === `#/meetings/mtg-philips/${pane}`, `Compact ${link}: ${await hash(page)}`);
       assert(await stored(page, V1) === layout, `Compact ${link}: Default's layout is unchanged`);
       assert(errors.length === 0, errors.join(' | '));
     }
@@ -824,7 +793,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     for (const [width, height] of [[1440, 900], [1000, 760], [1680, 960]]) {
       const tag = `default-${theme}-${width}`;
       const layout = v1With('transcript');
-      const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings', meetings: true, localPrefs: { [V1]: layout }, settings: { meetings: { sidePanel: 'items' } } });
+      const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings', meetings: true, localPrefs: { [V1]: layout }, settings: { meetings: { openOn: 'notes' } } });
       await check(`${tag}: starting without a section and choosing meetings keep the section and the stored layout; from elsewhere a meeting opens on Notes`, async () => {
         await page.waitForSelector('.ws-dock[data-page="meetings"] .ws-mtg-detail[data-panel="transcript"]');
         await settled(page);
@@ -999,24 +968,23 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await page.waitForSelector('#meeting-doc-editor');
       await page.fill('#meeting-doc-editor', mine);
       // The view changes under the caret (another window, or the mirror of a setting): nothing
-      // is drawn while the person types, and the next draw is Compact's edit in place, where its
-      // summary is.
+      // is drawn while the person types, and the next draw is Compact's Notes pane with the edit.
       await page.focus('#meeting-doc-editor');
       await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'compact' }));
       await page.waitForFunction(() => window.__workspace.store.get().snapshot.settings.view === 'compact');
       assert(await page.inputValue('#meeting-doc-editor') === mine, 'the text typed is still there');
       await page.locator('#meeting-doc-editor').blur();
       await page.evaluate(() => window.__workspace.render());
-      await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-main #meeting-doc-editor');
-      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s main area opens with the edit');
-      assert(/Editing Short summary/.test(await page.locator('.ws-mtg-strip').innerText()), 'the strip says what is edited');
+      await page.waitForSelector('.ws-mtg-meeting-section[data-pane="notes"] #meeting-doc-editor');
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes pane opens with the edit');
+      assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
       assert(await page.evaluate(() => window.__workspace.state.meetings.docView['mtg-philips']) === 'short-summary', 'the document shown');
       assert(await page.evaluate(() => window.__workspace.state.meetings.filter) === 'ready', 'the filter');
       await shot(page, 'views-edit-compact');
-      // Back to Default through Settings › Appearance, with the side panel moved on meanwhile.
+      // Back to Default through Settings › Appearance, with the pane moved on meanwhile.
       await page.fill('#meeting-doc-editor', `${mine}\n\nAnd more, typed in Compact.`);
-      await page.click('.ws-mtg-side-tabs [role="tab"][data-tab="transcript"]');
-      await page.waitForSelector('.ws-mtg-side .ws-mtg-detail[data-panel="transcript"]');
+      await page.click('.ws-mtg-strip [data-action="meeting-back"]');
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
       await page.evaluate(() => window.__workspace.route('settings', 'appearance'));
       await page.waitForSelector('[data-action="view-set"][data-view="default"]');
       await page.click('[data-action="view-set"][data-view="default"]');
@@ -1051,15 +1019,12 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await settled(page);
       assert(await shownSection(page) === 'transcript' && !await page.locator('#meeting-doc-editor').isVisible(), `Notes is still in view beside ${await shownSection(page)}`);
       await setView(page, 'compact');
-      assert(await page.locator('.ws-mtg-main #meeting-doc-editor').isVisible(), 'Compact doesn’t show the edit in place');
-      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s main area has the edit');
-      // A narrow section's Transcript tab puts the edit out of view (spec 2026-12-01 § 3).
-      await page.setViewportSize({ width: 1000, height: 900 });
-      await page.waitForSelector('.ws-mtg-narrow-tabs [role="tab"][data-tab="transcript"]', { state: 'visible' });
-      await page.click('.ws-mtg-narrow-tabs [role="tab"][data-tab="transcript"]');
-      await page.waitForSelector('.ws-mtg-side .ws-mtg-detail[data-panel="transcript"]', { state: 'visible' });
+      assert(await shownPane(page) === 'notes', `Compact shows ${await shownPane(page)}, not Notes with the edit`);
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes pane has the edit');
+      await page.click('.ws-mtg-strip [data-action="meeting-back"]');
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
       await settled(page);
-      assert(!await page.locator('#meeting-doc-editor').isVisible(), 'the edit is still in view in Compact’s narrow Transcript');
+      assert(!await page.locator('#meeting-doc-editor').isVisible(), 'the edit is still in view in Compact’s summary');
       await setView(page, 'default');
       assert(await shownSection(page) === 'notes', `Default shows ${await shownSection(page)}, not Notes with the edit`);
       assert(await page.inputValue('#meeting-doc-editor') === mine, 'Default’s Notes has the edit');
@@ -1078,22 +1043,13 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
     };
     const foldedList = text => JSON.stringify({ ...JSON.parse(text), panes: JSON.parse(text).panes.map((x, i) => (i ? x : { ...x, collapsed: true })) });
     const keys = { default: V1, compact: V2 };
-    /** Side by side on in `from`, over the other view's list folded by the person. Default has
-     *  it in the notes' toolbar, Compact in the strip's ⋯ (spec 2026-12-01 § 5). */
+    /** Side by side on in `from`, over the other view's list folded by the person. */
     const sideBySide = async (from, to) => {
       const opened = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, settings: { view: from }, localPrefs: { [keys[from]]: lists[from], [keys[to]]: foldedList(lists[to]) } });
       const { page } = opened;
-      if (from === 'compact') {
-        const more = '.ws-mtg-strip > .ws-menu';
-        await page.waitForSelector(`${more} > summary`);
-        await settled(page);
-        await page.click(`${more} > summary`);
-        await page.click(`${more} [data-action="meeting-compare"][data-v="1"]`);
-      } else {
-        await page.waitForSelector('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
-        await settled(page);
-        await page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
-      }
+      await page.waitForSelector('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
+      await settled(page);
+      await page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="1"]');
       await page.waitForSelector('.ws-mtg-compare .ws-mtg-doc:nth-child(2) .ws-md');
       await page.waitForSelector('.ws-dock[data-page="meetings"] > .ws-pane.ws-pane-collapsed');
       await settled(page);
@@ -1106,7 +1062,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         const byHand = await sideBySide(from, to);
         await last.context.close().catch(() => {});
         last = byHand;
-        await byHand.page.click(from === 'compact' ? '.ws-mtg-strip [data-action="meeting-compare"][data-v="0"]' : '.ws-mtg-doctools > [data-action="meeting-compare"][data-v="0"]');
+        await byHand.page.click('.ws-mtg-doctools > [data-action="meeting-compare"][data-v="0"]');
         await byHand.page.waitForSelector('.ws-mtg-list');
         await settled(byHand.page);
         const expected = await stored(byHand.page, keys[from]);
@@ -1117,19 +1073,16 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         last = { page, context };
         assert(JSON.parse(await stored(page, keys[from])).panes[0].collapsed === true, `${from}: Side by side folds the list`);
         await setView(page, to);
-        await page.waitForSelector(to === 'compact' ? '.ws-mtg-meeting-section .ws-mtg-main .ws-mtg-summary' : '.ws-mtg-detail[data-panel="notes"]');
+        await page.waitForSelector(to === 'compact' ? '.ws-mtg-meeting-section[data-pane="notes"]' : '.ws-mtg-detail[data-panel="notes"]');
         await settled(page);
         assert(await page.locator('.ws-mtg-compare').count() === 0 && await page.evaluate(() => window.__workspace.state.meetings.compare) === false, `${from} → ${to}: Side by side has ended`);
         assert(await stored(page, keys[from]) === expected, `${from} → ${to}: ${from}’s layout is the one ending it by hand leaves: ${await stored(page, keys[from])}`);
         assert(await stored(page, keys[to]) === foldedList(lists[to]), `${from} → ${to}: ${to}’s layout is unchanged`);
         assert(await page.locator('.ws-dock[data-page="meetings"] > .ws-pane.ws-pane-collapsed').count() === 1 && await page.locator('.ws-mtg-list').count() === 0, `${from} → ${to}: the list the person folded in ${to} stays folded`);
-        assert(await hash(page) === `#/meetings/mtg-philips/${to === 'compact' ? 'summary' : 'notes'}`, await hash(page));
+        assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
         // Choosing a document there, and going back: still nothing of the other view's is written.
-        if (to === 'compact') await page.click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="doc:short-summary"]');
-        else {
-          await page.click('.ws-mtg-doc-picker > summary');
-          await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="short-summary"]');
-        }
+        await page.click('.ws-mtg-doc-picker > summary');
+        await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="short-summary"]');
         await settled(page);
         assert(await stored(page, keys[to]) === foldedList(lists[to]), `${from} → ${to}: choosing a document writes nothing`);
         await setView(page, from);
@@ -1144,7 +1097,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
   // A view changed with a dialog open, and while a section is dragged: drawn once both are done.
   {
     const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/transcript', meetings: true });
-    await check('views: a view changed under an open dialog or a section being dragged is drawn afterwards, on the same meeting (Transcript in Compact’s panel, then Default’s Notes), and each layout stays its own', async () => {
+    await check('views: a view changed under an open dialog or a section being dragged is drawn afterwards, on the same meeting and pane, and each layout stays its own', async () => {
       await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
       // A dialog: Make notes with…
       await page.click(`${meetingMenu} > summary`);
@@ -1154,9 +1107,8 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await page.waitForFunction(() => window.__workspace.store.get().snapshot.settings.view === 'compact');
       assert(await page.locator('.ws-dock-tab[data-tab="mtg-transcript"]').count() === 1, 'Default’s sections stay under the dialog');
       await page.keyboard.press('Escape');
-      // Compact shows the summary, with Transcript open in its side panel (spec 2026-12-01 § 8).
-      await page.waitForSelector('.ws-mtg-meeting-section .ws-mtg-side .ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-      assert((await hash(page)) === '#/meetings/mtg-philips/summary', await hash(page));
+      await page.waitForSelector('.ws-mtg-meeting-section[data-pane="transcript"] #meeting-line-3');
+      assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
       // A divider held while the view goes back to Default: the drag ends in Compact's layout.
       const split = await page.locator('.ws-dock[data-page="meetings"] > .ws-split[data-split="0"]').boundingBox();
       await page.mouse.move(split.x + split.width / 2, split.y + 200);
@@ -1167,11 +1119,10 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       assert(await page.locator('.ws-mtg-meeting-section').count() === 1, 'Compact’s section stays while it is dragged');
       await page.mouse.move(split.x + split.width / 2 + 70, split.y + 200, { steps: 4 });
       await page.mouse.up();
-      // A wide panel's tab doesn't count going to Default: Notes opens (spec 2026-12-01 § 8).
-      await page.waitForSelector('.ws-mtg-detail[data-panel="notes"][data-meeting="mtg-philips"]');
+      await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
       await settled(page);
-      assert(await shownSection(page) === 'notes', `Default shows ${await shownSection(page)}, not Notes`);
-      assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
+      assert(await shownSection(page) === 'transcript', 'Default shows the same section');
+      assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
       const v2 = JSON.parse(await stored(page, V2));
       assert(v2?.panes?.length === 2 && v2.panes.flatMap(x => x.tabs).join() === 'mtg-list,mtg-meeting', `the drag is kept as Compact’s: ${JSON.stringify(v2)}`);
       const v1 = JSON.parse(await stored(page, V1) || 'null');

@@ -87,8 +87,6 @@ This branch changes screens for people who never asked for a change. The user wa
 
 ### 5. Meetings
 
-**Amended 2026-12-02:** Compact's column of this section changed; Default's didn't. Compact shows the summary with Action items, Transcript and Files in a side panel beside it, not panes or an action items column, and opens it by "Side panel starts on" instead of "Open a meeting on". Its header shows faces and "N people" like Default's. Its links open the named part's panel tab for that meeting and write `/summary`. When the view changes, Default's Transcript, Files and Tasks open that panel tab in Compact, an unsaved edit opens in place, and a narrow section's Action items, Transcript or Files open Default's Tasks, Transcript or Files. Default never reads or writes the panel's saved state (`codemie.meetings.panel.v1`). See [2026-12-01-compact-meetings-side-panel-design.md](2026-12-01-compact-meetings-side-panel-design.md) § 1, § 7 and § 8.
-
 | | Default | Compact |
 |---|---|---|
 | Sections | list, Notes, Transcript, Tasks, Files; each can be moved | list and one meeting section |

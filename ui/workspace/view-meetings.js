@@ -1,19 +1,17 @@
-// Meetings (spec "Meetings page", redesigned in docs/superpowers/specs/2026-11-19-meetings-calm-design.md,
-// 2026-11-23-meetings-view-design.md and 2026-12-01-compact-meetings-side-panel-design.md): two
-// page sections — the list (one header row with search, a filter menu and ⋯; the Needs you card;
-// days that fold; rows with no controls inside, colour only for what needs the person; hidden
-// meetings and the row's right-click menu) and the meeting. The meeting's section holds its header
-// (the title once, when and the people as faces, a slim progress line during a run), the strip
-// (the summary tabs, one primary action, Edit, ⋯ and, while the panel is closed, "Side panel";
-// while a document is edited, Cancel and Save; in Side by side, Done), the main area (the summary,
-// the editor, Side by side, or why there is no transcript) and, beside it, the side panel with
-// Action items, Transcript and Files. In a narrow section one row of tabs shows the main area or
-// one of the panel's tabs. Also the transcript badge and the "Transcript & notes" section the
-// calendar uses, Today's "From your meetings" card, and the Make notes and Import dialogs' bodies.
-// Pure: takes the snapshot and the page's view state (`ctx.state.meetings`), its sections
-// (`ctx.dock`) and the panel's saved state (`ctx.panelSaved`), plus what the controller read of
-// meeting folders (`ctx.reads(id)`) and the parsed glossary (`ctx.glossary`), and what plugins'
-// call slots say for the meeting shown (`ctx.callSlots`, text only), and returns HTML.
+// Meetings (spec "Meetings page", redesigned in docs/superpowers/specs/2026-11-19-meetings-calm-design.md
+// and 2026-11-23-meetings-view-design.md): two page sections — the list (one header row with search,
+// a filter menu and ⋯; the Needs you card; days that fold; rows with no controls inside, colour only
+// for what needs the person; hidden meetings and the row's right-click menu) and the meeting. The
+// meeting's section holds its header (the title once, when and "with …", a slim progress line
+// during a run), the strip (the summary tabs or "← Back to summary", one primary action and ⋯) and
+// the pane shown: the summary, or Transcript, Notes, Files and Action items from
+// view-meeting-tabs.js behind ⋯; before there is a transcript it shows the explainer alone. Also
+// the transcript badge and the "Transcript & notes" section the calendar uses, Today's "From
+// your meetings" card, and the Make notes and Import dialogs' bodies. Pure: takes the snapshot
+// and the page's view state (`ctx.state.meetings`), its sections (`ctx.dock`), plus what the
+// controller read of meeting folders (`ctx.reads(id)`) and the parsed glossary (`ctx.glossary`),
+// and what plugins' call slots say for the meeting shown (`ctx.callSlots`, text only), and returns
+// HTML.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { button, card, emptyState, select, toggle } from './ui.js';
@@ -22,18 +20,17 @@ import { taskStatus } from './tasks-model.js';
 import { normalizeDock, paneOf } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, callOfMeeting, failedNotesJob, hasTranscript, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveTemplate, rulesOf, seriesOf, tasksByMeeting, templateLinkLabel, templatesOf, transcriptsAllowed,
+  FILTERS, LEGEND, PANES, STATES, callOfMeeting, failedNotesJob, hasTranscript, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveTemplate, rulesOf, seriesOf, tasksByMeeting, templatesOf, transcriptsAllowed,
 } from './meetings-model.js';
-import { PANEL, panelDefaults } from './meeting-panel-model.js';
-import { panelView, shownTab, slotsOf, stripPrimary, summaryTabs } from './meeting-view-model.js';
+import { shownTab, stripPrimary, summaryTabs, withLine } from './meeting-view-model.js';
 import {
-  actionItems, comparePane, dotsSummary, earlierVersion, editButtons, editOf, editorPane, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, peopleStack, plural, PAUSED, pausedFix, saveNextStep, summaryPane, tplChip, tplColor, transcriptTab,
+  actionItems, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, summaryPane, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
 
 /** Meetings' sections (spec "Page sections"): the list, pinned to Today as "From your meetings"
- *  (the `meetings` widget), and the meeting. Version 2: the four tab sections of version 1 are
- *  now inside the meeting's, so the layout is kept under a new key. */
+ *  (the `meetings` widget), and the meeting. Version 2: the four tab sections of version 1 became
+ *  the meeting's panes, so the layout is kept under a new key. */
 export const MEETINGS_DOCK = {
   title: 'Meetings',
   version: 2,
@@ -68,19 +65,27 @@ export function pageOf(s, ctx = {}) {
   const v = { ...newMeetingsView(), ...(ctx.state?.meetings || {}) };
   const items = ctx.items || meetingItems(s, now);
   const zone = s.settings.timeZone;
+  const settings = s.settings.meetings || {};
   return {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
-    // What the side panel has saved; the plugins installed and on, for the pinned plugin tabs
-    // (`ctx.minutesPlugins`, never `ctx.plugins`, which is the plugin page/activities context);
-    // the task target's label for "Add N to <label>" (step 4's provider; "Tasks" for the local
-    // board).
-    panelSaved: ctx.panelSaved || {},
+    // The meeting's pane: the one chosen, else "Open a meeting on"; whether the action items sit
+    // beside it; the plugins installed and on, for the pinned plugin tabs (`ctx.minutesPlugins`,
+    // never `ctx.plugins`, which is the plugin page/activities context); the task target's
+    // label for "Add N to <label>" (step 4's provider; "Tasks" for the local board).
+    pane: PANES.includes(v.pane) ? v.pane : PANES.includes(settings.openOn) ? settings.openOn : 'summary',
+    columnOn: settings.actionItems !== false,
     plugins: Array.isArray(ctx.minutesPlugins) ? ctx.minutesPlugins : [],
     taskLabel: ctx.taskLabel || 'Tasks',
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
   };
+}
+
+/** What plugins' call slots say for meeting `m` (the ones for its folder only). */
+export function slotsOf(p, m) {
+  const call = callOfMeeting(m);
+  return call ? p.callSlots.filter(x => x.call === call.name) : [];
 }
 
 /** A plugin's chips by the meeting's title (`call.header`), as text. */
@@ -340,6 +345,15 @@ export function list(p) {
 
 // ---------------------------------------------------------------- the meeting
 
+/** The header's "with …": a button-like summary that opens the people popover (who each person
+ *  is, their talking share, their tasks). Nothing when the calendar lists nobody else. */
+function withButton(p, mc) {
+  const line = withLine(mc.people);
+  if (!line) return '';
+  const label = `Who was invited: ${plural(mc.people.length, 'person', 'people')}`;
+  return `<details class="ws-menu ws-mtg-stack" data-menu="people-${e(mc.m.id)}"><summary class="ws-mtg-with" aria-haspopup="dialog" aria-label="${e(label)}" title="Who was invited">${e(line)}</summary><div class="ws-menu-panel ws-mtg-people-pop">${peopleList(p, mc)}</div></details>`;
+}
+
 /** While notes are being made or the transcript saved: one slim line under the header with the
  *  step, a progress bar and Cancel. Nothing otherwise. */
 export function runLine(p, mc) {
@@ -360,26 +374,31 @@ export function runLine(p, mc) {
 /** Menu groups joined by dividers, leaving out the empty ones (spec "The ⋯ menu"). */
 const groups = (...lists) => lists.map(list => list.filter(Boolean)).filter(list => list.length && list.some(it => it[0] !== '#')).flatMap((list, i) => (i ? ['-', ...list] : list));
 
-/** The meeting's ⋯, in the strip (spec "The ⋯ menu"): the tools of the document the summary shows
- *  (`tab`'s), hiding and the calendar, the plugins' items, Advanced (the folder), and deleting
- *  that document. */
+/** The meeting's ⋯, in the strip (spec "The ⋯ menu"): the panes, the shown tab's document, hiding
+ *  and the calendar, the plugins' items, Advanced (Files and the folder), and deleting the
+ *  document shown. */
 function meetingMenu(p, mc, tab, slots = []) {
   const { m } = mc;
   const id = { 'data-id': m.id };
+  const has = hasTranscript(m);
+  const pane = paneTo => ({ ...id, 'data-pane': paneTo });
   const doc = tab?.doc || null;
   // Made again only with a template that still exists: a document without one has nothing to remake.
   const again = doc && templatesOf(p.s).some(t => t.id === tab.templateId);
-  const ids = { ...id, 'data-doc': doc?.id };
+  // The document shown: the Notes pane's, else the summary tab's.
+  const view = p.pane === 'notes' ? mc.docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main : p.pane === 'summary' ? doc : null;
   // A plugin's ⋯ items for this meeting (`call.menu`), each run in its own page.
   const fromPlugins = slots.flatMap(x => x.menu.map((label, i) => [label, 'plugin-call-menu', { 'data-plugin-id': x.plugin, 'data-index': String(i) }, 'puzzle']));
   return menu(`meeting-${m.id}`, dotsSummary('More for this meeting'), groups(
     [
+      has ? ['Transcript', 'meeting-pane', pane('transcript'), 'transcript'] : null,
+      has ? ['Notes', 'meeting-pane', pane('notes'), 'note'] : null,
+      has && !p.columnOn ? ['Action items', 'meeting-pane', pane('tasks'), 'tasks'] : null,
+    ],
+    [
       again ? [`Make “${tab.label}” again (new version)`, 'meeting-make-tab', { ...id, 'data-template': tab.templateId }, 'refresh'] : null,
-      doc ? ['Save a copy (.md)', 'doc-save', ids, 'download'] : null,
-      doc && doc.id !== mc.r.main ? ['Make it the main notes', 'doc-main', ids, 'check'] : null,
-      doc ? [templateLinkLabel(doc.template || doc.id), 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'] : null,
-      doc?.versions?.length ? ['Versions…', 'meeting-versions', ids, 'history'] : null,
-      doc && mc.docs.length > 1 ? ['Side by side', 'meeting-compare', { ...ids, 'data-v': '1' }, 'board'] : null,
+      doc ? [`Edit “${tab.label}”…`, 'meeting-edit-tab', { ...id, 'data-doc': doc.id }, 'edit'] : null,
+      doc ? ['Save a copy (.md)', 'doc-save', { ...id, 'data-doc': doc.id }, 'download'] : null,
       ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? ['Make notes with…', 'meeting-make-notes', id, 'sparkles'] : null,
     ],
     [
@@ -389,12 +408,13 @@ function meetingMenu(p, mc, tab, slots = []) {
     ],
     [
       ['#', 'Advanced'],
+      has ? ['Files', 'meeting-pane', pane('files'), 'folder'] : null,
       mc.r.folder ? [`Show folder in ${FILE_MANAGER}`, 'meeting-reveal', id, 'folder-open'] : null,
       mc.r.folder ? ['Copy folder path', 'meeting-copy-folder', id, 'copy'] : null,
       mc.saved && mc.fromTeams && !mc.imported ? ['Download again from Teams', 'meeting-download', id, 'refresh'] : null,
       m.ended && ['blocked', 'none', 'offline', 'available', 'downloaded'].includes(m.state) ? ['Import a transcript file…', 'meeting-import', id, 'upload'] : null,
     ],
-    [doc ? [`Delete “${doc.name}”…`, 'doc-delete', ids, 'trash', true] : null],
+    [view ? [`Delete “${view.name}”…`, 'doc-delete', { ...id, 'data-doc': view.id }, 'trash', true] : null],
   ));
 }
 
@@ -408,23 +428,23 @@ export function headTitle(p, { m, d }, people) {
   return `${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${people}${hidden}</div></div>`;
 }
 
-/** The meeting's header: the list's toggle, the title once, when and the people as faces, a
- *  hidden meeting's note, a plugin's chips, then a slim progress line during a run.
- *  `p.listHidden` says the list's section is collapsed. */
+/** The meeting's header: the list's toggle, the title once, when and "with …", a hidden meeting's
+ *  note, Review while the action items column is off, a plugin's chips, then a slim progress line
+ *  during a run. `p.listHidden` says the list's section is collapsed. */
 export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const slots = slotsOf(p, m);
-  const chips = pluginChips(slots);
+  const review = mc.review.length && p.columnOn === false && hasTranscript(m) ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-pane', size: 'sm', attrs: { 'data-id': m.id, 'data-pane': 'tasks' } }) : '';
+  const actions = `${review}${pluginChips(slots)}`;
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${headTitle(p, mc, peopleStack(p, mc))}${chips ? `<div class="ws-actions">${chips}</div>` : ''}</div>
+      <div class="ws-mtg-head-title">${headTitle(p, mc, withButton(p, mc))}${actions ? `<div class="ws-actions">${actions}</div>` : ''}</div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;
 }
 
-/** The tab panels of the main area and of the side panel. */
-const mainId = m => `mtg-main-${m.id}`;
-const sideId = m => `mtg-side-${m.id}`;
+const PANE_NAMES = { transcript: 'Transcript', notes: 'Notes', files: 'Files', tasks: 'Action items' };
+const paneId = m => `mtg-pane-${m.id}`;
 
 /** The strip's one primary for the tab shown (spec "The primary in the summary"; meeting-view-model.js
  *  `stripPrimary`), before a transcript none. */
@@ -433,137 +453,65 @@ function primaryOf(p, mc, tab) {
   if (!hasTranscript(m)) return { kind: 'none', label: '' };
   const run = m.run?.kind === 'meeting_notes' ? m.run : null;
   const failed = mc.notesError && !run ? failedNotesJob(p.s, m.id)?.payload?.templateId || mc.tpl.id : null;
-  return stripPrimary(mc, tab, { runningTemplateId: run?.templateId || null, failedTemplateId: failed });
+  return stripPrimary(mc, tab, { pane: p.pane, runningTemplateId: run?.templateId || null, failedTemplateId: failed });
 }
-
-/** What Copy and Edit act on, for their tooltips: the document, or a plugin's minutes. */
-const shownName = tab => tab.doc?.name || tab.label;
 
 /** The primary drawn: Copy, Make <name>, Try again (the failed run again, with its options), or
  *  the words "Writing <name>…" in its place. */
 function primary(p, mc, tab, it) {
   const { m } = mc;
   const attrs = { 'data-id': m.id, 'data-key': tab?.key };
-  if (it.kind === 'copy') return button(p.v.copied === `${m.id}:${tab.key}` ? 'Copied' : 'Copy', { action: 'meeting-copy-tab', iconName: 'copy', size: 'sm', title: `Copy “${shownName(tab)}”`, attrs });
+  if (it.kind === 'copy') return button(p.v.copied === `${m.id}:${tab.key}` ? 'Copied' : 'Copy', { action: 'meeting-copy-tab', iconName: 'copy', size: 'sm', attrs });
   if (it.kind === 'retry') return button(it.label, { action: 'meeting-retry', variant: 'primary', iconName: 'refresh', size: 'sm', attrs: { 'data-id': m.id } });
   if (it.kind === 'make') return button(it.label, { action: 'meeting-make-tab', variant: 'primary', iconName: 'sparkles', size: 'sm', attrs: { ...attrs, 'data-template': tab.templateId } });
   if (it.kind === 'writing') return `<span class="ws-mtg-writing">${e(it.label)}</span>`;
   return '';
 }
 
-/** One tab of a tablist: `on` is the one shown, `stop` its Tab stop, `controls` the id of what it
- *  shows, when that is drawn. `attrs` and `label` (HTML) are escaped by the caller. */
-const tabButton = (attrs, label, { on, stop = on, controls }) => `<button type="button" class="ws-mtg-tab" role="tab" ${attrs} aria-selected="${on}"${controls ? ` aria-controls="${e(controls)}"` : ''} tabindex="${stop ? 0 : -1}">${label}</button>`;
-
-/** The number of tasks to review: as a badge, and as the end of a control's name. */
-const reviewCount = n => (n ? `<span class="ws-mtg-tab-count" aria-hidden="true">${n}</span>` : '');
-const toReview = (name, n) => (n ? `${name}, ${n} to review` : name);
-
-/** "Side panel", in the strip while the panel is closed. */
-function openButton(mc) {
-  const n = mc.review.length;
-  return `<button type="button" class="ws-btn ws-btn-secondary ws-btn-sm ws-mtg-panel-open" data-action="meeting-panel-open" aria-label="${e(toReview('Show the side panel', n))}"><span>Side panel</span>${reviewCount(n)}</button>`;
-}
-
-/** The strip under the header (spec "The strip"): the summary tabs (four, the rest under More ▾),
- *  the primary, Edit (for a document's current version), ⋯ and, while the panel is closed, "Side
- *  panel". Before a transcript, ⋯ and "Side panel" alone. While `ed` is edited: its name, Cancel,
- *  Save and "Side panel". In Side by side (`compare`): its name and Done. */
-function strip(p, mc, { tabs, more, tab, it, ed, compare, panel }, slots) {
+/** The strip under the header (spec "The strip"): in the summary, the summary tabs (four, the rest
+ *  under More ▾); in another pane, "← Back to summary" and the pane's name; then the primary and
+ *  ⋯. Before a transcript, ⋯ alone. */
+function strip(p, mc, { tabs, more, tab, it }, slots) {
   const { m } = mc;
-  if (compare) return `<div class="ws-mtg-strip"><span class="ws-mtg-comparing">Side by side</span><span class="ws-spacer"></span>${button('Done', { action: 'meeting-compare', size: 'sm', attrs: { 'data-id': m.id, 'data-v': '0' } })}</div>`;
-  const open = panel.open ? '' : openButton(mc);
-  if (ed) return `<div class="ws-mtg-strip"><span class="ws-mtg-editing">Editing ${e(ed.name)}</span><span class="ws-spacer"></span>${editButtons({ 'data-id': m.id, 'data-doc': ed.docId })}${open}</div>`;
   const has = hasTranscript(m);
   // One Tab stop in the tablist: the shown tab, or the first visible one while the shown tab
   // sits under More ▾ (which is focusable itself).
   const stop = tabs.includes(tab) ? tab : tabs[0];
-  const summaryTab = t => tabButton(`data-action="meeting-summary-tab" data-id="${e(m.id)}" data-key="${e(t.key)}"`, e(t.label), { on: t === tab, stop: t === stop, controls: mainId(m) });
+  const tabButton = t => `<button type="button" class="ws-mtg-tab" role="tab" data-action="meeting-summary-tab" data-id="${e(m.id)}" data-key="${e(t.key)}" aria-selected="${t === tab}" aria-controls="${e(paneId(m))}" tabindex="${t === stop ? 0 : -1}">${e(t.label)}</button>`;
   const moreMenu = more.length ? menu(`meeting-more-tabs-${m.id}`, `<summary class="ws-mtg-tab ws-mtg-more${more.includes(tab) ? ' ws-mtg-more-on' : ''}">More ▾</summary>`, more.map(t => [t.label, 'meeting-summary-tab', { 'data-id': m.id, 'data-key': t.key, 'aria-checked': String(t === tab) }])) : '';
-  const left = has ? `<div class="ws-mtg-tabs" role="tablist" aria-label="Summaries">${tabs.map(summaryTab).join('')}${moreMenu}</div>` : '';
-  const doc = has ? tab?.doc : null;
-  const edit = doc && !earlierVersion(p, m, doc) ? button('Edit', { action: 'meeting-edit-tab', iconName: 'edit', size: 'sm', title: `Edit “${shownName(tab)}”`, attrs: { 'data-id': m.id, 'data-doc': doc.id } }) : '';
-  return `<div class="ws-mtg-strip">${left}<span class="ws-spacer"></span>${primary(p, mc, tab, it)}${edit}${meetingMenu(p, mc, tab, slots)}${open}</div>`;
+  const left = !has ? ''
+    : p.pane === 'summary' ? `<div class="ws-mtg-tabs" role="tablist" aria-label="Summaries">${tabs.map(tabButton).join('')}${moreMenu}</div>`
+      : `<button type="button" class="ws-mtg-back" data-action="meeting-back" data-id="${e(m.id)}">← Back to summary</button><span class="ws-mtg-pane-name">${e(PANE_NAMES[p.pane])}</span>`;
+  return `<div class="ws-mtg-strip">${left}<span class="ws-spacer"></span>${primary(p, mc, tab, it)}${meetingMenu(p, mc, tab, slots)}</div>`;
 }
 
-/** The main area: the editor while `ed` is edited, Side by side (`compare`), why there is no
- *  transcript before there is one, else the summary tab shown. */
-function mainArea(p, mc, { tab, it, ed, compare }) {
-  if (ed) return editorPane(p, mc);
-  if (compare) return comparePane(p, mc);
-  if (!hasTranscript(mc.m)) return explainer(p, mc);
+const PANE_BODIES = { transcript: transcriptTab, notes: notesTab, files: filesTab };
+
+/** The pane's body: the summary tab shown, or the pane behind ⋯ (the Action items pane is the
+ *  column's own content, full width); before a transcript, why there is none, with the column
+ *  (`actionItems`, `pane: true`) regardless of whether it also sits beside the pane — there is no
+ *  pane to sit beside yet. */
+function paneBody(p, mc, pane, tab, it) {
+  if (!hasTranscript(mc.m)) return `<div class="ws-mtg-panel-alone">${explainer(p, mc)}${actionItems(p, mc, { pane: true })}</div>`;
+  if (pane === 'tasks') return actionItems(p, mc, { pane: true });
   // The strip's Try again is the failed run's: the banner then says why without its own.
-  return summaryPane(p, mc, tab, { retry: it.kind !== 'retry' });
-}
-
-/** The side panel's tabs: their names and what they show. */
-const PANEL_TABS = {
-  items: ['Action items', actionItems],
-  transcript: ['Transcript', (p, mc) => transcriptTab(p, mc, { focusable: true })],
-  files: ['Files', filesTab],
-};
-
-/** One of the panel's tabs, in either tablist (`action`): Action items says how many to review. */
-function panelTab(mc, action, tab, on, controls) {
-  const [name] = PANEL_TABS[tab];
-  const n = tab === 'items' ? mc.review.length : 0;
-  return tabButton(`data-action="${action}" data-tab="${tab}"${n ? ` aria-label="${e(toReview(name, n))}"` : ''}`, `${name}${reviewCount(n)}`, { on, controls });
-}
-
-/** A narrow section's one row of tabs: Summary, then the panel's. `drawn`: the panel is drawn. */
-function narrowTabs(mc, { tabs, narrowTab }, drawn) {
-  const { m } = mc;
-  const summary = tabButton('data-action="meeting-narrow-tab" data-tab="summary"', 'Summary', { on: narrowTab === 'summary', controls: mainId(m) });
-  return `<div class="ws-mtg-narrow-tabs" role="tablist" aria-label="Meeting">${summary}${tabs.map(t => panelTab(mc, 'meeting-narrow-tab', t, t === narrowTab, drawn && sideId(m))).join('')}</div>`;
-}
-
-/** The side panel: its tabs and ×, then what the tab shows. Before a transcript a narrow section
- *  has no tabs, so the action items have a heading, shown only there. */
-function sidePanel(p, mc, { tab, tabs }) {
-  const { m } = mc;
-  const [name, body] = PANEL_TABS[tab];
-  return `<aside class="ws-mtg-side" aria-label="Side panel" data-scroll="${e(`${tab}|${m.id}`)}"><div class="ws-mtg-side-tabs"><div class="ws-mtg-side-list" role="tablist" aria-label="Side panel">${tabs.map(t => panelTab(mc, 'meeting-panel-tab', t, t === tab, sideId(m))).join('')}</div>${button('', { action: 'meeting-panel-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close the side panel' })}</div>${hasTranscript(m) ? '' : `<h3 class="ws-mtg-side-title">${name}</h3>`}<div class="ws-mtg-detail" role="tabpanel" id="${e(sideId(m))}" aria-label="${e(name)}" data-meeting="${e(m.id)}" data-panel="${tab}">${body(p, mc)}</div></aside>`;
-}
-
-/** The divider between the main area and the panel, `w` px wide. A draw finds it again, with its
- *  focus, by `data-divider`. */
-const grip = w => `<div class="ws-mtg-grip" data-divider="meeting-panel" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the side panel" aria-valuemin="${PANEL.min}" aria-valuemax="${PANEL.max}" aria-valuenow="${Math.round(w)}"></div>`;
-
-/** The panel's saved width, checked again as it goes into a style. */
-function panelWidth(saved) {
-  const { w } = panelDefaults(saved);
-  return Number.isFinite(w) && w >= PANEL.min && w <= PANEL.max ? w : PANEL.w;
+  return pane === 'summary' ? summaryPane(p, mc, tab, { retry: it.kind !== 'retry' }) : PANE_BODIES[pane](p, mc);
 }
 
 /** The meeting's section (spec "The meeting section"): the banners, the header, the strip, then
- *  `.ws-mtg-body`: the narrow tabs (shown only when the section is narrow), the main area, the
- *  divider and the side panel. The styles lay them out for the section's own width. Side by side
- *  takes the full width, without a panel. Before a transcript the panel is drawn also when it is
- *  closed: a narrow section shows it under the explainer, in one column that scrolls as one, with
- *  no tabs. `data-scroll` is what a scroll position is kept for (meeting-panel-dom.js): the main
- *  area's is its meeting and what it shows, with the editor and Side by side apart from the
- *  summary; the panel's is its tab and meeting. */
+ *  the pane shown in `.ws-mtg-body`, with the action items column beside it (`p.columnOn`,
+ *  settings' "Show action items beside the summary") unless the pane shown is the column's own
+ *  Action items pane (the column off, reached via ⋯ or "Review N tasks"). */
 function meetingSection(p, m, mc) {
-  if (!m) return `<section class="ws-mtg-meeting-section">${p.banners}<div class="ws-mtg-detail"><div class="ws-mtg-detail-empty">${emptyDetail(p.s)}</div></div></section>`;
+  if (!m) return `<section class="ws-mtg-meeting-section">${p.banners}<div class="ws-mtg-pane ws-mtg-detail"><div class="ws-mtg-detail-empty">${emptyDetail(p.s)}</div></div></section>`;
   const slots = slotsOf(p, m);
   const { tabs, more } = summaryTabs(p.s, mc, { slots, plugins: p.plugins });
   const tab = shownTab(tabs, more, p.v.summaryTab?.[m.id]);
   const it = primaryOf(p, mc, tab);
-  const has = hasTranscript(m);
-  // Edited where the summary is, or the explainer when the meeting's record went meanwhile.
-  const ed = editOf(p, m);
-  const compare = has && !ed && !!p.v.compare && mc.docs.length > 1;
-  const panel = panelView(p, mc);
-  const narrow = panel.narrowTab === 'summary' ? 'summary' : 'side';
-  const open = panel.open && !compare;
-  const drawn = !compare && (open || narrow === 'side' || !has);
-  const label = ed ? ed.name : compare ? 'Side by side' : has && tab ? tab.label : 'Summary';
-  const w = panelWidth(p.panelSaved);
-  const reading = ed ? `${ed.docId}|edit` : compare ? 'compare' : has ? tab?.doc?.id ?? tab?.key ?? '' : '';
-  const place = ` data-scroll="${e(`main|${m.id}|${reading}`)}"`;
-  const main = `<div class="ws-mtg-main ws-mtg-detail" role="tabpanel"${place} id="${e(mainId(m))}" aria-label="${e(label)}" data-meeting="${e(m.id)}" data-panel="summary">${mainArea(p, mc, { tab, it, ed, compare })}</div>`;
-  const body = `${has && !compare ? narrowTabs(mc, panel, drawn) : ''}${main}${open ? grip(w) : ''}${drawn ? sidePanel(p, mc, panel) : ''}`;
-  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it, ed, compare, panel }, slots)}<div class="ws-mtg-body"${has ? '' : ` data-alone${place}`} data-meeting="${e(m.id)}" data-panel="${open ? 'open' : 'closed'}" data-narrow="${compare ? 'summary' : narrow}" style="--ws-mtg-panel-w:${w}px">${body}</div></section>`;
+  const summary = p.pane === 'summary' && hasTranscript(m);
+  const labelled = summary && tab ? ` aria-label="${e(tab.label)}"` : ` aria-label="${e(PANE_NAMES[p.pane] || 'Summary')}"`;
+  const column = p.columnOn !== false && hasTranscript(m) && p.pane !== 'tasks' ? actionItems(p, mc) : '';
+  return `<section class="ws-mtg-meeting-section" data-meeting="${e(m.id)}" data-pane="${e(p.pane)}">${p.banners}${meetingHeader(p, m, mc)}${strip(p, mc, { tabs, more, tab, it }, slots)}<div class="ws-mtg-body"><div class="ws-mtg-pane ws-mtg-detail" role="tabpanel" id="${e(paneId(m))}"${labelled} data-meeting="${e(m.id)}" data-panel="${e(p.pane)}">${paneBody(p, mc, p.pane, tab, it)}</div>${column}</div></section>`;
 }
 
 /** What the meeting's part of the page says while there is no meeting to show. */
@@ -583,14 +531,8 @@ export function shownCall(s, ctx = {}) {
   return callOfMeeting(selectedOf(pageOf(s, ctx)));
 }
 
-/** Whether the saved panel differs from its default, the Side panel `setting`'s, field by field. */
-const panelDiffers = (saved, setting) => {
-  const [now, was] = [panelDefaults(saved, setting), panelDefaults({}, setting)];
-  return Object.keys(was).some(k => now[k] !== was[k]);
-};
-
 /** The Meetings page in its two sections as `ctx.dock` (`{layouts, locked}`) has them, or as
- *  designed, and the side panel as `ctx.panelSaved` and the view state have it. */
+ *  designed. The pane shown is the view state's, else the "Open a meeting on" setting. */
 export function meetings(s, ctx = {}) {
   const p = pageOf(s, ctx);
   const selected = selectedOf(p);
@@ -599,7 +541,7 @@ export function meetings(s, ctx = {}) {
   p.listHidden = !!paneOf(layout, 'mtg-list')?.collapsed;
   p.banners = ctx.banners || '';
   const mc = selected ? meetingContext(p, selected) : null;
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked, changed: panelDiffers(p.panelSaved, p.s.settings.meetings?.sidePanel) });
+  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, selected, mc)), { locked: !!ctx.dock?.locked });
 }
 
 // ---------------------------------------------------------------- calendar's event card

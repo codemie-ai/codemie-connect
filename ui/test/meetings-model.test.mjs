@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  editDirty, linkPanel, tabPart, meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, hasTranscript, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
   docTemplateKind, templateLinkLabel, rulesOf, tasksByMeeting,
 } from '../workspace/meetings-model.js';
@@ -54,13 +54,12 @@ test('old meeting links open the same content; a link with no pane, or an unknow
   assert.deepEqual(parseHash('#/meetings/mtg-x'), { route: 'meetings', meetingId: 'mtg-x', pane: null });
   assert.equal(meetingHash('a b', 'summary'), '#/meetings/a%20b/summary');
   for (const id of ['AAMkADk0/Zj+Rk==', 'an id with spaces', '100% done', 'ev-standup']) {
-    const hash = meetingHash(id, 'transcript', 'default');
+    const hash = meetingHash(id, 'transcript');
     assert.equal(hash, `#/meetings/${encodeURIComponent(id)}/transcript`);
     assert.deepEqual(parseHash(hash), { route: 'meetings', meetingId: id, pane: 'transcript' });
   }
   assert.equal(meetingHash(null, 'notes'), '#/meetings');
-  assert.equal(meetingHash('a/b', 'notes', 'default'), '#/meetings/a%2Fb/notes');
-  assert.equal(meetingHash('a/b', 'notes'), '#/meetings/a%2Fb/summary');
+  assert.equal(meetingHash('a/b', 'notes'), '#/meetings/a%2Fb/notes');
   assert.deepEqual(parseHash('#/meetings'), { route: 'meetings', meetingId: null, pane: null });
   assert.deepEqual(parseHash('#/meetings/x/bogus'), { route: 'meetings', meetingId: 'x', pane: null }, 'an unknown pane');
   assert.deepEqual(parseHash('#/meetings/%E0%A4%A/notes'), { route: 'meetings', meetingId: null, pane: 'notes' }, 'a broken id');
@@ -274,7 +273,7 @@ test('resolveTemplate matches meeting-rules-cases.json', () => {
 
 test('the meeting view settings fixture: defaults, a dedupe and a delete unpin', () => {
   const fixture = contract('meeting-view-settings');
-  assert.deepEqual(fixture.default, { sidePanel: 'items', summaryTabs: [] });
+  assert.deepEqual(fixture.default, { openOn: 'summary', actionItems: true, summaryTabs: [] });
   assert.deepEqual(fixture.updated.summaryTabs, ['short-summary', 'custom-formal', 'plugin:podervianskyi']);
   assert.ok(!fixture.afterTemplateDelete.summaryTabs.includes('custom-formal'));
 });
@@ -365,48 +364,21 @@ test('meeting writes show before native has them: the switch, the template, the 
 test('each view maps the pane it is given', () => {
   assert.deepEqual(['summary', 'notes', 'transcript', 'tasks', 'files', 'nope', null].map(p => paneForView(p, 'default')),
     ['notes', 'notes', 'transcript', 'tasks', 'files', null, null]);
-  for (const p of ['summary', 'notes', 'transcript', 'tasks', 'files', 'nope', null, undefined]) assert.equal(paneForView(p, 'compact'), 'summary', String(p));
+  assert.equal(paneForView('summary', 'compact'), 'summary');
+  assert.deepEqual(['notes', 'transcript', 'tasks', 'files', 'nope', null, undefined].map(p => paneForView(p, 'compact')),
+    ['notes', 'transcript', 'tasks', 'files', null, null, null]);
 });
 
-test('Compact reads every part and writes only the summary', () => {
-  assert.deepEqual(['summary', 'notes', 'transcript', 'files', 'tasks', 'people'].map(linkPanel), [null, null, 'transcript', 'files', 'items', null]);
-  for (const part of ['items', 'toString', '', null, undefined]) assert.equal(linkPanel(part), null, String(part));
-  for (const pane of ['transcript', 'files', null]) assert.equal(meetingHash('m 1', pane, 'compact'), '#/meetings/m%201/summary');
-});
-
-test('the part of a link to what a narrow section shows opens it, in Compact and in Default', () => {
-  assert.deepEqual(['summary', 'items', 'transcript', 'files'].map(tabPart), ['summary', 'tasks', 'transcript', 'files']);
-  for (const tab of ['items', 'transcript', 'files']) assert.equal(linkPanel(tabPart(tab)), tab);
-  assert.deepEqual(['summary', 'items', 'transcript', 'files'].map(tab => paneForView(tabPart(tab), 'default')), ['notes', 'tasks', 'transcript', 'files']);
-});
-
-test('the hash names a section in Default (Notes when none), and the summary in Compact', () => {
+test('the hash names a section in Default (Notes when none) and a pane in Compact (Summary when none)', () => {
   assert.equal(meetingHash('m', 'transcript', 'default'), '#/meetings/m/transcript');
   assert.equal(meetingHash('m', 'summary', 'default'), '#/meetings/m/notes');
   assert.equal(meetingHash('m', null, 'default'), '#/meetings/m/notes');
   assert.equal(meetingHash('m', 'nope', 'default'), '#/meetings/m/notes');
   assert.equal(meetingHash(null, 'tasks', 'default'), '#/meetings');
-  // Compact, and a call that names no view.
+  // Compact, and a call that names no view, as before.
   assert.equal(meetingHash('m', null, 'compact'), '#/meetings/m/summary');
-  assert.equal(meetingHash('m', 'tasks', 'compact'), '#/meetings/m/summary');
-  assert.equal(meetingHash(null, 'tasks', 'compact'), '#/meetings');
+  assert.equal(meetingHash('m', 'tasks', 'compact'), '#/meetings/m/tasks');
   assert.equal(meetingHash('m', null), '#/meetings/m/summary');
-});
-
-test('editDirty: typed and not saved, a conflict, "Your earlier edit", or text other than what a running save sent', () => {
-  const ed = (more = {}) => ({ draft: '# A', original: '# A', conflict: null, mine: null, ...more });
-  for (const [why, edit, dirty] of [
-    ['none open', null, false],
-    ['unchanged', ed(), false],
-    ['typed', ed({ draft: '# B' }), true],
-    ['a conflict', ed({ conflict: { text: '' } }), true],
-    ['"Your earlier edit"', ed({ mine: '# B' }), true],
-    ['a save of it running', ed({ draft: '# B', sent: '# B' }), true],
-    ['a save of other text running', ed({ sent: '# B' }), true],
-    ['a save of no text running', ed({ sent: '' }), true],
-    ['an unchanged edit being saved', ed({ sent: '# A' }), false],
-    ['no save running any more', ed({ sent: null }), false],
-  ]) assert.equal(editDirty(edit), dirty, why);
 });
 
 // ---------------------------------------------------------------- note templates from plugins
@@ -429,9 +401,8 @@ function pluginSnapshot({ evil = false } = {}) {
 const mcOf = (s, id) => meetingContext({ s, reads: () => ({}), tasksBy: tasksByMeeting(s), rules: rulesOf(s) }, meetingItems(s, NOW).find(x => x.id === id));
 const page = s => ({ s, v: newMeetingsView(), now: NOW, zone: 'UTC' });
 const footOf = html => html.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '';
-/** The document's own ⋯ (Default's Notes), and Compact's meeting ⋯. */
+/** The document's own ⋯ (the Notes section in Default, the Notes pane in Compact). */
 const docMenuOf = (html, doc) => html.match(new RegExp(`<details class="ws-menu[^"]*" data-menu="doc-mtg-philips-${doc.replace(/\./g, '\\.')}-left"[^]*?</details>`))?.[0] || '';
-const meetingMenuOf = html => html.match(/<details class="ws-menu[^"]*" data-menu="meeting-mtg-philips"[^]*?<\/details>/)?.[0] || '';
 const linkOf = menu => menu.match(/<button [^>]*data-action="settings-tab"[^]*?<\/button>/)?.[0] || '';
 
 test('a document names its template’s kind: Plugin template for a plugin’s (there or not), Template no longer available for another missing one', () => {
@@ -459,11 +430,9 @@ test('a document’s link says View the template for a plugin template, and Edit
   assert.equal(templateLinkLabel('meeting-notes'), 'Edit the template');
   assert.equal(templateLinkLabel('mine-gone'), 'Edit the template');
   const s = pluginSnapshot();
-  const mc = mcOf(s, 'mtg-philips');
-  const tabOf = id => summaryTabs(s, mc).tabs.concat(summaryTabs(s, mc).more).find(t => t.doc?.id === id);
   for (const [id, label] of [['plugin.people.feedback', 'View the template'], ['plugin.people.gone', 'View the template'], ['short-summary', 'Edit the template'], ['mine-gone', 'Edit the template']]) {
-    const compact = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', summaryTab: { 'mtg-philips': tabOf(id).key } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
-    assert.match(linkOf(meetingMenuOf(compact)), new RegExp(`data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Compact’s ⋯)`);
+    const compact = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', pane: 'notes', docView: { 'mtg-philips': id } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
+    assert.match(linkOf(docMenuOf(compact, id)), new RegExp(`data-tab="meetings-templates" data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Compact’s Notes)`);
     const def = meetingSections(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', docView: { 'mtg-philips': id } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
     assert.match(linkOf(docMenuOf(def, id)), new RegExp(`data-tab="meetings-templates" data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Default’s Notes)`);
   }

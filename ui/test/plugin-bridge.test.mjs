@@ -135,7 +135,7 @@ function wired({ invoke, confirmSkill } = {}) {
     querySelector: () => null,
     addEventListener() {},
   };
-  const events = { go: [], goOpts: [], notices: [], copies: [], opens: [], changes: 0, slots: 0, answers: [], calls: [] };
+  const events = { go: [], goOpts: [], notices: [], copies: [], opens: [], changes: 0, slots: 0, calls: [] };
   const host = createPluginHost({
     invoke: invoke || (async (cmd, args) => {
       calls.push([cmd, args]);
@@ -155,7 +155,6 @@ function wired({ invoke, confirmSkill } = {}) {
     onCopy: text => events.copies.push(text),
     onOpen: (url, name, id) => events.opens.push([url, name, id]),
     onSlots: () => { events.slots++; },
-    onAnswer: (id, call) => events.answers.push([id, call, host.callSlots().find(x => x.plugin === id)?.minutes ?? null]),
     onCall: (folder, id) => events.calls.push([folder, id]),
     whereNow: () => ({ view: 'calls', section: '', route: '' }),
     ...(confirmSkill ? { confirmSkill } : {}),
@@ -1046,47 +1045,6 @@ test('the window gets a frame’s minutes lines with its slots, also when they a
   assert.deepEqual(w.host.callSlots(), [{ ...slot, minutes: ['Icon'], lines: [] }], 'minutes alone');
   assert.equal(await redraw(''), 1);
   assert.deepEqual(w.host.callSlots(), []);
-});
-
-test('the window hears a frame’s first answer for each meeting shown, also one with nothing, and no other', async () => {
-  const w = await helloLoaded();
-  const told = () => w.events.answers.splice(0);
-  const OTHER = { ...CALL, name: '2026-11-05_090000-other' };
-  const show = async call => { w.host.setCall(call); await settle(30); };
-  const said = async next => { html = next; w.shim.ctx.render(); await settle(30); };
-  let html = '<p>Said</p>';
-  // Its client has no `call.minutes`: what it says is no answer, as before its client has run.
-  await show(CALL);
-  assert.deepEqual(told(), []);
-  w.shim.ctx.slots.add('call.minutes', { render: () => html });
-  w.shim.ctx.render();
-  await settle(30);
-  assert.deepEqual(told(), [['hello', CALL.name, ['Said']]], 'its slots are there by then');
-  await said('<p>Said more</p>');
-  assert.deepEqual(told(), [], 'its next answer');
-  // Another meeting, and back: each shown is asked again.
-  await show(OTHER);
-  await show(CALL);
-  assert.deepEqual(told().map(x => x.slice(0, 2)), [['hello', OTHER.name], ['hello', CALL.name]]);
-  // With nothing: the text is as it was, so only this tells it from not answering.
-  html = '';
-  const slots = w.events.slots;
-  await show(OTHER);
-  assert.deepEqual([told(), w.events.slots], [[['hello', OTHER.name, null]], slots]);
-  await said('<p>Written since</p>');
-  assert.deepEqual([told(), w.host.callSlots()[0]?.minutes], [[], ['Written since']]);
-  // No meeting: nothing to answer.
-  await show(null);
-  assert.deepEqual(told(), []);
-  // A frame that starts again for the same meeting answers it again.
-  await show(CALL);
-  told();
-  w.el.load();
-  await settle(60);
-  w.shim.ctx.slots.add('call.minutes', { render: () => html });
-  w.shim.ctx.render();
-  await settle(30);
-  assert.deepEqual(told(), [['hello', CALL.name, ['Written since']]]);
 });
 
 test('the_window_tells_frames_the_meeting_shows_their_slots_and_lays_a_sheet_over_itself', async () => {

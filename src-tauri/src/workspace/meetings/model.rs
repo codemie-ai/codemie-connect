@@ -245,7 +245,7 @@ impl MeetingRecord {
 
 /// `settings.meetings` (Settings › Meetings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default, remote = "Self")]
+#[serde(rename_all = "camelCase", default)]
 pub struct MeetingSettings {
     /// The meetings root; `None` is `~/CodeMie Connect/Meetings`.
     pub root: Option<String>,
@@ -273,47 +273,13 @@ pub struct MeetingSettings {
     pub done_days: i64,
     pub remind: bool,
     pub due_only_said: bool,
-    /// Where Compact's side panel starts: `items`, `transcript` or `closed`.
-    pub side_panel: String,
+    /// Which tab the meeting view opens on: `summary`, `transcript` or `notes`.
+    pub open_on: String,
+    /// Whether the meeting view shows action items.
+    pub action_items: bool,
     /// Template or plugin ids pinned as summary tabs (up to 4).
     pub summary_tabs: Vec<String>,
 }
-// Serde writes and reads the fields through `MeetingSettings::serialize` and
-// `MeetingSettings::deserialize` (`remote = "Self"`); stored settings from before
-// `sidePanel` get it from the old choices first.
-impl Serialize for MeetingSettings {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        MeetingSettings::serialize(self, s)
-    }
-}
-impl<'de> Deserialize<'de> for MeetingSettings {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let mut v = Value::deserialize(d)?;
-        carry_side_panel(&mut v);
-        MeetingSettings::deserialize(v).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Sets `sidePanel` from the old `actionItems` and `openOn` when it is missing, and drops
-/// them: `actionItems: false` is `closed`, `openOn: "transcript"` is `transcript`, the
-/// rest `items`.
-fn carry_side_panel(v: &mut Value) {
-    let Some(map) = v.as_object_mut() else { return };
-    let items = map.remove("actionItems");
-    let open_on = map.remove("openOn");
-    if map.contains_key("sidePanel") {
-        return;
-    }
-    let side = if items.as_ref().and_then(Value::as_bool) == Some(false) {
-        "closed"
-    } else if open_on.as_ref().and_then(Value::as_str) == Some("transcript") {
-        "transcript"
-    } else {
-        "items"
-    };
-    map.insert("sidePanel".into(), side.into());
-}
-
 impl Default for MeetingSettings {
     fn default() -> Self {
         Self {
@@ -337,7 +303,8 @@ impl Default for MeetingSettings {
             done_days: 14,
             remind: true,
             due_only_said: true,
-            side_panel: "items".into(),
+            open_on: "summary".into(),
+            action_items: true,
             summary_tabs: Vec::new(),
         }
     }
@@ -512,14 +479,15 @@ impl MeetingSettings {
                     next.done_days =
                         number(v, key, 1..=365, "Archive done tasks after 1 to 365 days.")?
                 }
-                "sidePanel" => {
-                    next.side_panel = one_of(
+                "openOn" => {
+                    next.open_on = one_of(
                         v,
                         key,
-                        &["items", "transcript", "closed"],
-                        "Choose Action items, Transcript or Closed.",
+                        &["summary", "transcript", "notes"],
+                        "Choose Summary, Transcript or Notes.",
                     )?
                 }
+                "actionItems" => next.action_items = flag(v, key)?,
                 "summaryTabs" => {
                     let message = "Choose a template or a plugin to pin.";
                     let list = v.as_array().ok_or_else(|| invalid(key, message))?;
@@ -561,8 +529,8 @@ mod tests {
                 "waitMin": 15, "skipShort": true, "keepVtt": true, "keepVersions": true, "review": true,
                 "onlyAttendees": true, "weMe": true, "askSpeakers": true, "glossarySource": "connect",
                 "glossaryFile": null, "tagsFile": null, "defaultTemplate": "meeting-notes", "columns": {},
-                "doneDays": 14, "remind": true, "dueOnlySaid": true, "sidePanel": "items",
-                "summaryTabs": []})
+                "doneDays": 14, "remind": true, "dueOnlySaid": true, "openOn": "summary",
+                "actionItems": true, "summaryTabs": []})
         );
         // Older settings without the group, or with only part of it, read as the defaults.
         let settings: Settings = serde_json::from_value(json!({"theme": "dark"})).unwrap();
@@ -656,8 +624,30 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_side_panel_setting_still_loads() {
+        // The side panel build saved `sidePanel` and dropped the old keys; the unknown key is
+        // ignored and the old choices read as their defaults.
+        let settings: Settings =
+            serde_json::from_value(json!({"meetings": {"sidePanel": "transcript"}})).unwrap();
+        assert_eq!(settings.meetings, MeetingSettings::default());
+        // Beside the old keys, those keep what they say.
+        let settings: Settings = serde_json::from_value(json!({"meetings":
+            {"actionItems": false, "openOn": "summary", "sidePanel": "transcript"}}))
+        .unwrap();
+        assert!(!settings.meetings.action_items);
+        assert_eq!(settings.meetings.open_on, "summary");
+    }
+
+    #[test]
     fn meeting_view_settings_validate() {
         let mut s = MeetingSettings::default();
+        s.apply(&json!({"openOn": "notes"})).unwrap();
+        assert_eq!(s.open_on, "notes");
+        let e = s.apply(&json!({"openOn": "board"})).unwrap_err();
+        assert_eq!(e.code, "validation");
+        assert_eq!(e.field.as_deref(), Some("openOn"));
+        assert_eq!(e.message, "Choose Summary, Transcript or Notes.");
+        assert_eq!(s.open_on, "notes", "a refused update changes nothing");
         // Duplicates are dropped in order.
         s.apply(&json!({"summaryTabs": ["a", "a", "b"]})).unwrap();
         assert_eq!(s.summary_tabs, vec!["a", "b"]);
@@ -677,49 +667,11 @@ mod tests {
             vec!["a", "b"],
             "every refusal above changed nothing"
         );
-    }
-
-    #[test]
-    fn side_panel_carries_the_old_choices_over() {
-        for (old, want) in [
-            (
-                json!({"actionItems": false, "openOn": "transcript"}),
-                "closed",
-            ),
-            (
-                json!({"actionItems": true, "openOn": "transcript"}),
-                "transcript",
-            ),
-            (json!({"openOn": "notes"}), "items"),
-            (json!({}), "items"),
-            (json!({"sidePanel": "items", "actionItems": false}), "items"),
-        ] {
-            let mut stored = old.clone();
-            stored["doneDays"] = json!(30);
-            stored["summaryTabs"] = json!(["short-summary"]);
-            let s: MeetingSettings = serde_json::from_value(stored).unwrap();
-            assert_eq!(s.side_panel, want, "{old}");
-            assert_eq!((s.done_days, s.summary_tabs.len()), (30, 1));
-            let out = serde_json::to_value(&s).unwrap();
-            assert!(out.get("openOn").is_none() && out.get("actionItems").is_none());
-        }
-    }
-
-    #[test]
-    fn side_panel_is_checked_and_the_old_keys_are_refused() {
-        let mut s = MeetingSettings::default();
-        s.apply(&json!({"sidePanel": "closed"})).unwrap();
-        let e = s.apply(&json!({"sidePanel": "left"})).unwrap_err();
-        assert_eq!(
-            (e.field.as_deref(), e.message.as_str()),
-            (
-                Some("sidePanel"),
-                "Choose Action items, Transcript or Closed."
-            )
-        );
-        assert!(s.apply(&json!({"openOn": "summary"})).is_err());
-        assert!(s.apply(&json!({"actionItems": true})).is_err());
-        assert_eq!(s.side_panel, "closed");
+        let e = s.apply(&json!({"actionItems": "yes"})).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("actionItems"));
+        assert!(s.action_items, "a refused update changes nothing");
+        s.apply(&json!({"actionItems": false})).unwrap();
+        assert!(!s.action_items);
     }
 
     #[test]

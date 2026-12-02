@@ -148,14 +148,14 @@ test('stops are T01..T90 in order (removing the Todoist plugin, T61, runs last),
 });
 
 test('a stop that looks for what only Compact draws uses Compact', () => {
-  const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|detail\[data-panel="summary"\]|side|main|panel-open|narrow-tabs)|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
+  const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|detail\[data-panel="summary"\])|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
   for (const s of STOPS) {
     const wanted = [...s.checks, ...(s.next?.checks || [])].filter(c => c.selector && !c.absent).map(c => c.selector);
     const used = [s.before, s.action, s.next?.action, s.after].flat().filter(a => typeof a?.arg === 'string').map(a => a.arg);
     const only = [...wanted, ...used].find(x => compactOnly.test(x));
     if (only) assert.equal(s.view, 'compact', `${s.id} looks for ${only}`);
     // The helpers for Compact's own controls.
-    const helpers = [s.before, s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply'].includes(a?.name));
+    const helpers = [s.before, s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply', 'backToSummary'].includes(a?.name));
     if (helpers.length) assert.equal(s.view, 'compact', `${s.id} uses ${helpers[0].name}`);
   }
 });
@@ -425,7 +425,6 @@ test('the deny-list refuses send, confirm, fetch and install', () => {
   assert.equal(denied('op', 'settings_update'), false);
   assert.equal(denied('op', 'task_provider_set'), false);
   assert.equal(denied('action', 'select-message'), false);
-  assert.equal(denied('action', 'meeting-panel-open'), false, 'showing the side panel again opens nothing outside the window (T43)');
   for (const ok of ['workspace_request', 'plugins_request:markets', 'plugins_request:installed', 'smoke_mode', 'get_app_version', 'tour_capture', 'tour_menu_bar']) {
     assert.equal(denied('invoke', ok), false, ok);
   }

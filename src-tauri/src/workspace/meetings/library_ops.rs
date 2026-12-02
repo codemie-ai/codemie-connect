@@ -555,9 +555,10 @@ mod tests {
     use crate::workspace::meetings::model::MeetingSettings;
     use crate::workspace::meetings::tests::{env, op};
 
-    /// The meeting view settings this fixture exercises: `sidePanel` and `summaryTabs` only.
+    /// The meeting view settings this fixture exercises: `openOn`, `actionItems` and
+    /// `summaryTabs` only.
     fn view_of(s: &MeetingSettings) -> Value {
-        json!({"sidePanel": s.side_panel, "summaryTabs": s.summary_tabs})
+        json!({"openOn": s.open_on, "actionItems": s.action_items, "summaryTabs": s.summary_tabs})
     }
 
     #[tokio::test]
@@ -609,7 +610,7 @@ mod tests {
         op(
             &e.core,
             Operation::SettingsUpdate,
-            json!({"meetings": {"sidePanel": "transcript",
+            json!({"meetings": {"openOn": "transcript", "actionItems": false,
                 "summaryTabs": ["short-summary", "custom-formal", "plugin:podervianskyi", "short-summary"]}}),
         )
         .await

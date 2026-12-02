@@ -974,69 +974,6 @@ async fn delete_and_using_a_version_are_fenced_by_what_was_shown() {
 }
 
 #[tokio::test]
-async fn an_edit_of_notes_deleted_and_made_again_is_a_conflict() {
-    let n = notes_env(vec![
-        outcome("# One", json!([])),
-        outcome("# Two", json!([])),
-    ]);
-    let e = &n.e;
-    let dir = downloaded(e, "m1").await;
-    make_notes(e, "m1", "meeting-notes", json!({}))
-        .await
-        .unwrap();
-    run_jobs(&e.core).await;
-    // Made a minute ago: the one made again below is made now.
-    let mut m = meeting(&e.core, "m1");
-    m.docs[0].created_at -= 60;
-    store_for_test(&e.core, "m1", &m);
-    // The person opens it in the editor, as the window does: what it is, as the snapshot shows it.
-    let opened = meeting(&e.core, "m1").docs[0].clone();
-    assert_eq!((opened.version, opened.rev), (1, 1));
-    let doc = |action: &str, extra: Value| {
-        let mut data = json!({"meetingId": "m1", "docId": "meeting-notes", "action": action});
-        for (k, v) in extra.as_object().unwrap() {
-            data[k] = v.clone();
-        }
-        op(&e.core, Operation::MeetingDoc, data)
-    };
-    // Meanwhile it is deleted (another window) and made again from the same template.
-    doc("delete", json!({"baseVersion": 1, "baseRev": 1}))
-        .await
-        .unwrap();
-    make_notes(e, "m1", "meeting-notes", json!({}))
-        .await
-        .unwrap();
-    run_jobs(&e.core).await;
-    let again = meeting(&e.core, "m1").docs[0].clone();
-    assert_eq!(
-        (again.version, again.rev),
-        (1, 1),
-        "the same version and rev"
-    );
-    assert_ne!(again.created_at, opened.created_at);
-    assert_eq!(text(&dir.join("notes.md")), "# Two");
-    // The old edit is saved on what it opened: refused, nothing overwritten, nothing changed.
-    let refused = doc(
-        "edit",
-        json!({"text": "# One, edited", "baseVersion": opened.version, "baseRev": opened.rev, "baseCreatedAt": opened.created_at}),
-    )
-    .await
-    .map(|_| "saved".to_string())
-    .unwrap_or_else(|e| e.code);
-    assert_eq!(refused, "conflict");
-    assert_eq!(text(&dir.join("notes.md")), "# Two");
-    assert_eq!(meeting(&e.core, "m1").docs[0], again);
-    // An edit opened on the notes made again saves.
-    doc(
-        "edit",
-        json!({"text": "# Two, edited", "baseVersion": again.version, "baseRev": again.rev, "baseCreatedAt": again.created_at}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(text(&dir.join("notes.md")), "# Two, edited");
-}
-
-#[tokio::test]
 async fn notes_runs_count_against_the_ai_limit() {
     let e = env();
     let mut r = e.core.repo().unwrap();

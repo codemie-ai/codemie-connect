@@ -315,23 +315,18 @@ pub(super) fn use_version(
 }
 
 /// What a change was made on: the document's `version` and `rev` as the person saw it (when
-/// the editor opened it, or when Delete or an earlier version was chosen), and when it was made
-/// (`created_at`, when sent): a document deleted and made again starts at version 1, rev 1 again.
+/// the editor opened it, or when Delete or an earlier version was chosen).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Base {
     pub(super) version: Option<u32>,
     pub(super) rev: Option<u32>,
-    pub(super) created_at: Option<i64>,
 }
 
 impl Base {
     /// `conflict` (saying `message`) unless `doc` is still what the person saw; a change that
     /// doesn't say what it saw is refused the same way.
     fn check(self, doc: &Doc, message: &str) -> Result<()> {
-        if self.version != Some(doc.version)
-            || self.rev != Some(doc.rev)
-            || self.created_at.is_some_and(|at| at != doc.created_at)
-        {
+        if self.version != Some(doc.version) || self.rev != Some(doc.rev) {
             return Err(WorkspaceError::new("conflict", message));
         }
         Ok(())

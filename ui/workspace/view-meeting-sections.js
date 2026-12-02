@@ -3,19 +3,18 @@
 // when and the people as faces, Review and ⋯, a slim progress line during a run) shows once,
 // above the first section holding a meeting section; before there is a transcript that section
 // shows the explainer alone. Compact's page is view-meetings.js, whose list, page context and
-// meeting pieces this one draws with; Compact's Meetings settings (`sidePanel`, `summaryTabs`)
-// and its side panel change nothing here. Pure: the same context as `meetings`, with
+// meeting pieces this one draws with; Compact's Meetings settings (`openOn`, `actionItems`,
+// `summaryTabs`) change nothing here. Pure: the same context as `meetings`, with
 // `ctx.taskTarget.label` for the active task provider's name.
 import { escapeHtml as e } from './store.js';
-import { button } from './ui.js';
+import { avatar, button } from './ui.js';
 import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { MEETING_SECTIONS, hasTranscript, tasksByMeeting } from './meetings-model.js';
 import { tasksOf } from './tasks-model.js';
-import { slotsOf } from './meeting-view-model.js';
-import { dotsSummary, explainer, filesTab, meetingContext, menu, notesTab, peopleStack, plural, transcriptTab } from './view-meeting-tabs.js';
+import { dotsSummary, explainer, filesTab, meetingContext, menu, notesTab, peopleList, plural, transcriptTab } from './view-meeting-tabs.js';
 import { sectionTasks } from './view-meeting-tasks.js';
-import { MEETINGS_DOCK, emptyDetail, headTitle, hideMenuItems, legacyMeetingsLayout, list, pageOf, pluginChips, pluginLine, runLine, selectedOf } from './view-meetings.js';
+import { MEETINGS_DOCK, emptyDetail, headTitle, hideMenuItems, legacyMeetingsLayout, list, pageOf, pluginChips, pluginLine, runLine, selectedOf, slotsOf } from './view-meetings.js';
 import { FILE_MANAGER } from './platform.js';
 
 /** The original sections, under the original layout key (version 1, so no `version`): the list,
@@ -46,6 +45,14 @@ export function minutesLine(text) {
 function minutesLines(slots, m) {
   if (m.run?.kind !== 'meeting_notes') return '';
   return slots.flatMap(x => (x.lines || []).map(t => pluginLine(x, minutesLine(t)))).join('');
+}
+
+/** The people in the header: up to four faces and "N people"; the popover lists who they are. */
+function peopleStack(p, mc) {
+  if (!mc.people.length) return '';
+  const faces = mc.people.slice(0, 4).map(x => avatar({ name: x.name, size: 22, seed: String(x.address || x.name).toLowerCase() })).join('');
+  const label = plural(mc.people.length, 'person', 'people');
+  return `<details class="ws-menu ws-mtg-stack" data-menu="people-${e(mc.m.id)}"><summary class="ws-mtg-stack-sum" aria-label="${e(label)}" title="Who was invited"><span class="ws-mtg-faces">${faces}</span><span>${e(label)}</span></summary><div class="ws-menu-panel ws-mtg-people-pop">${peopleList(p, mc, 'data-action="meeting-tab" data-tab="tasks"')}</div></details>`;
 }
 
 /** The meeting's ⋯, in the header. */

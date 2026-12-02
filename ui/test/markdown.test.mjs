@@ -151,32 +151,3 @@ test('ask mode: no time buttons, front matter, headings or tables; cite marks th
   // Without the mode, the same text keeps its notes rendering.
   assert.match(renderMarkdown('At [10:00]'), /ws-md-ts/);
 });
-
-const FOLD = { heading: 'action items', open: [], attrs: i => `data-fold="${i}"` };
-const folds = md => renderMarkdown(md, { fold: FOLD });
-test('an action items section folds up to the next heading of its level or higher', () => {
-  const html = folds('## ACTION ITEMS\n- a\n  - nested\n- b\n### Later\n- c\n## Decisions\n- d');
-  assert.match(html, /<button[^>]*aria-expanded="false"[^>]*data-fold="0"[^>]*>Action items in these notes · 3</);
-  assert.ok(html.indexOf('Later') < html.indexOf('</section>') && html.indexOf('Decisions') > html.indexOf('</section>'));
-});
-test('N counts table rows, and nothing shows without rows or items', () => {
-  assert.match(folds('## Action items\n| Owner | Action |\n|---|---|\n| Ann | x |\n| Sam | y |'), /these notes · 2</);
-  assert.match(folds('## Action items\nNone.'), /these notes</);
-});
-test('several sections fold one by one; other headings and code blocks don’t', () => {
-  assert.equal(folds('## Action items\n- a\n## Next\n## Action items\n- b').match(/data-fold=/g).length, 2);
-  assert.doesNotMatch(folds('## Action items for Ann\n- a'), /data-fold/);
-  assert.doesNotMatch(folds('```\n## Action items\n- a\n```'), /data-fold/);
-  const inside = folds('## Action items\n- a\n```\n## Decisions\n```\n- z\n## Real');
-  assert.ok(inside.indexOf('z') < inside.indexOf('</section>') && inside.indexOf('Real') > inside.indexOf('</section>'));
-});
-test('without the option nothing changes', () => {
-  assert.equal(renderMarkdown('## Action items\n- a'), renderMarkdown('## Action items\n- a', { fold: null }));
-  assert.doesNotMatch(renderMarkdown('## Action items\n- a'), /aria-expanded/);
-});
-test('an open section shows its body, and the body keeps escaping', () => {
-  const html = renderMarkdown(`## Action items\n- ${EVIL}`, { fold: { ...FOLD, open: [0] } });
-  assert.match(html, /aria-expanded="true"/);
-  assert.doesNotMatch(html, /hidden/);
-  assert.doesNotMatch(html, /<script>/);
-});

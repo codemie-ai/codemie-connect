@@ -371,6 +371,7 @@
   ],
   "settings": {
     "meetings": {
+      "actionItems": true,
       "askSpeakers": true,
       "autoNotes": "rules",
       "checkEveryMin": 5,
@@ -384,10 +385,10 @@
       "keepVersions": true,
       "keepVtt": true,
       "onlyAttendees": true,
+      "openOn": "summary",
       "remind": true,
       "review": true,
       "root": null,
-      "sidePanel": "items",
       "skipShort": true,
       "summaryTabs": [],
       "tagsFile": null,
