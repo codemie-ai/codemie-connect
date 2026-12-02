@@ -1386,6 +1386,8 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
         Element.prototype.remove = function removed() {
           if (!this.matches('.ws-draft-restore')) return remove.call(this);
           const before = now();
+          // While the dialog sends, focus stays in it (not on the page body behind it).
+          window.__restoreFocus = document.activeElement?.closest('.ws-modal') ? 'dialog' : document.activeElement?.tagName;
           remove.call(this);
           window.__restoreGone = [before, now()];
           return undefined;
@@ -1395,6 +1397,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
       await page.waitForSelector('.ws-draft-restore', { state: 'detached', timeout: 4000 });
       const gone = await page.evaluate(() => window.__restoreGone);
+      assert(await page.evaluate(() => window.__restoreFocus) === 'dialog', `focus while Send ran: ${await page.evaluate(() => window.__restoreFocus)}`);
       assert(gone && JSON.stringify(gone[0]) === JSON.stringify(gone[1]) && gone[0][1], `taking Restore away changed the box: ${JSON.stringify(gone)}`);
       assert(await page.inputValue('#reply-body') === draft && await sent(page, calls) === 1, 'the text went or it was not sent once');
       if (how === 'submit') {

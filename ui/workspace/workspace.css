@@ -482,6 +482,7 @@ button.ws-sync-pill:hover{border-color:var(--ws-border);color:var(--ws-text)}
 /* modal: 50% scrim, 8px panel with border, 16px semibold title */
 .ws-modal{padding:0;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card);color:var(--ws-text);box-shadow:var(--ws-shadow);width:min(500px,calc(100vw - 48px));max-height:calc(100vh - 64px);overflow:hidden;font-size:var(--ws-fs-body);line-height:20px}
 .ws-modal::backdrop{background:var(--ws-scrim)}
+.ws-modal:focus{outline:none}
 .ws-modal-sm{width:min(420px,calc(100vw - 48px))}
 .ws-modal-md{width:min(560px,calc(100vw - 48px))}
 .ws-modal-lg{width:min(720px,calc(100vw - 48px))}

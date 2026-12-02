@@ -194,6 +194,7 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     closeHook?.();
   }, { once: true });
   const form = dialog.querySelector('form');
+  let sending = false;
   dialog.arm = () => { dialog.armedAt = performance.now(); };
   dialog.arm();
   if (guard) {
@@ -205,6 +206,8 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     dialog.addEventListener('keydown', ev => {
       if (ev.key !== 'Enter') return;
       ev.preventDefault();
+      // While Send runs (focus held on the dialog), Return does nothing rather than close it.
+      if (sending) return;
       requestClose().catch(err => toast(err.message || String(err), 'error'));
     }, true);
   }
@@ -224,15 +227,26 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     // is left out of FormData, which would silently drop the submitter's own name/value.
     const data = new FormData(form, submitter);
     const buttons = [...form.querySelectorAll('[type=submit]')];
+    // Disabling the focused button would drop focus to the page body behind the dialog while it
+    // works: the dialog holds the focus meanwhile.
+    const held = buttons.includes(document.activeElement);
+    if (held) {
+      dialog.tabIndex = -1;
+      dialog.focus({ preventScroll: true });
+    }
     buttons.forEach(b => { b.disabled = true; });
     error.textContent = '';
+    sending = true;
     try {
       const result = await onSubmit(data, dialog);
       if (result !== false && dialog.open) dialog.close();
     } catch (err) {
       error.textContent = err?.message || String(err);
     } finally {
+      sending = false;
       buttons.forEach(b => { b.disabled = false; });
+      // Still open (a failure): focus goes back to the button it was on.
+      if (held && dialog.open && document.activeElement === dialog) submitter?.focus({ preventScroll: true });
     }
   };
   document.body.append(dialog);
