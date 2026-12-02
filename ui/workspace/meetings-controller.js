@@ -125,54 +125,75 @@ export function createMeetingsController({
   // ---------------------------------------------------------------- Knowledge (`obsidian`)
 
   const KN_SUMMARY_MS = 30_000;
-  let kn = { at: 0, vaults: [], defaultVaultId: null, byMeeting: {}, byRev: {}, pendingSummary: false, pendingCalls: new Set() };
+  let kn = { at: 0, vaults: [], defaultVaultId: null, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() };
   const knowledge = () => ({ vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: kn.byMeeting });
-  const forgetKnowledge = () => { kn = { at: 0, vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: {}, byRev: {}, pendingSummary: false, pendingCalls: new Set() }; };
+  const forgetKnowledge = () => { kn = { at: 0, vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() }; };
   const vaultNameOf = vid => kn.vaults.find(v => v.id === vid)?.name || vid || 'Knowledge';
   const callRefOf = m => callOfMeeting(m) || (m ? { id: `meeting:${m.id}`, name: `meeting:${m.id}`, title: String(m.title || ''), started_at: Number.isFinite(m.start) ? new Date(m.start).toISOString().replace(/\.\d{3}Z$/, 'Z') : null, notes: false } : null);
   const callIdOf = m => callOfMeeting(m)?.name || `meeting:${m?.id || ''}`;
 
   async function loadKnowledge(m, { force = false } = {}) {
     let changed = false;
-    if ((force || now() - kn.at >= KN_SUMMARY_MS) && !kn.pendingSummary) {
-      kn.pendingSummary = true;
+    if (kn.pendingSummary) {
+      if (await kn.pendingSummary) changed = true;
+      if (!force) kn.pendingSummary = null;
+    }
+    if (force || now() - kn.at >= KN_SUMMARY_MS) {
+      const summaryTask = (async () => {
+        let summaryChanged = false;
+        try {
+          const res = await pluginCall('vaults_summary', {});
+          const nextVaults = Array.isArray(res?.vaults) ? res.vaults : [];
+          const nextDef = res?.defaultVaultId || null;
+          if (JSON.stringify([kn.vaults, kn.defaultVaultId]) !== JSON.stringify([nextVaults, nextDef])) summaryChanged = true;
+          kn.vaults = nextVaults;
+          kn.defaultVaultId = nextDef;
+          kn.at = now();
+        } catch {
+          if (kn.vaults.length) summaryChanged = true;
+          kn.vaults = [];
+          kn.defaultVaultId = null;
+          kn.at = now();
+        }
+        return summaryChanged;
+      })();
+      kn.pendingSummary = summaryTask;
       try {
-        const res = await pluginCall('vaults_summary', {});
-        const nextVaults = Array.isArray(res?.vaults) ? res.vaults : [];
-        const nextDef = res?.defaultVaultId || null;
-        if (JSON.stringify([kn.vaults, kn.defaultVaultId]) !== JSON.stringify([nextVaults, nextDef])) changed = true;
-        kn.vaults = nextVaults;
-        kn.defaultVaultId = nextDef;
-        kn.at = now();
-      } catch {
-        if (kn.vaults.length) changed = true;
-        kn.vaults = [];
-        kn.defaultVaultId = null;
-        kn.at = now();
+        if (await summaryTask) changed = true;
       } finally {
-        kn.pendingSummary = false;
+        if (kn.pendingSummary === summaryTask) kn.pendingSummary = null;
       }
     }
     if (!m || !kn.vaults.length) return changed;
+    if (kn.pendingCalls.has(m.id)) {
+      if (await kn.pendingCalls.get(m.id)) changed = true;
+      if (!force) return changed;
+    }
     const revKey = `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}:${m.run?.id || ''}:${m.run?.state || m.run?.status || ''}`;
     if (!force && kn.byMeeting[m.id] !== undefined && kn.byRev[m.id] === revKey) return changed;
-    if (kn.pendingCalls.has(m.id)) return changed;
-    kn.pendingCalls.add(m.id);
+    const callTask = (async () => {
+      let callChanged = false;
+      try {
+        const ck = await pluginCall('call_knowledge', { call: callRefOf(m) });
+        const normalized = ck && typeof ck === 'object' ? {
+          vaults: Array.isArray(ck.vaults) ? ck.vaults : kn.vaults,
+          defaultVaultId: ck.defaultVaultId ?? kn.defaultVaultId,
+          saved: Array.isArray(ck.saved) ? ck.saved : Array.isArray(ck.record?.saved) ? ck.record.saved : [],
+          queued: ck.queued || null,
+        } : { vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, saved: [], queued: null };
+        if (JSON.stringify(kn.byMeeting[m.id] || null) !== JSON.stringify(normalized)) callChanged = true;
+        kn.byMeeting[m.id] = normalized;
+        kn.byRev[m.id] = revKey;
+      } catch {
+        kn.byRev[m.id] = revKey;
+      }
+      return callChanged;
+    })();
+    kn.pendingCalls.set(m.id, callTask);
     try {
-      const ck = await pluginCall('call_knowledge', { call: callRefOf(m) });
-      const normalized = ck && typeof ck === 'object' ? {
-        vaults: Array.isArray(ck.vaults) ? ck.vaults : kn.vaults,
-        defaultVaultId: ck.defaultVaultId ?? kn.defaultVaultId,
-        saved: Array.isArray(ck.saved) ? ck.saved : Array.isArray(ck.record?.saved) ? ck.record.saved : [],
-        queued: ck.queued || null,
-      } : { vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, saved: [], queued: null };
-      if (JSON.stringify(kn.byMeeting[m.id] || null) !== JSON.stringify(normalized)) changed = true;
-      kn.byMeeting[m.id] = normalized;
-      kn.byRev[m.id] = revKey;
-    } catch {
-      kn.byRev[m.id] = revKey;
+      if (await callTask) changed = true;
     } finally {
-      kn.pendingCalls.delete(m.id);
+      if (kn.pendingCalls.get(m.id) === callTask) kn.pendingCalls.delete(m.id);
     }
     return changed;
   }

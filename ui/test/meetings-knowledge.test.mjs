@@ -404,3 +404,40 @@ test('makeNotesDialog loads Knowledge vaults when opened from Calendar before vi
   assert.equal(anotherModal.title, 'Another summary');
   assert.doesNotMatch(anotherModal.body, /name="knowledgeSync"/, 'secondary summary does not offer main-note Knowledge sync');
 });
+
+test('makeNotesDialog awaits in-flight vaults_summary and call_knowledge when racing background load()', async () => {
+  const s = snapshot();
+  let resolveSummary;
+  let resolveCallKn;
+  const summaryPromise = new Promise(r => { resolveSummary = r; });
+  const callKnPromise = new Promise(r => { resolveCallKn = r; });
+
+  const { ctl, calls } = meetingsHarness({
+    s,
+    view: { selected: 'mtg-roadmap', tab: 'notes' },
+    pluginAnswers: {
+      vaults_summary: () => summaryPromise,
+      call_knowledge: () => callKnPromise,
+    },
+  });
+
+  // 1. Background load() starts on #/meetings render and holds vaults_summary in flight
+  const backgroundLoad = ctl.load();
+  // User immediately clicks Make notes before vaults_summary settles
+  const openingDialog = ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  assert.equal(calls.modals.length, 0, 'modal waits for in-flight vaults_summary');
+
+  resolveSummary({ defaultVaultId: 'ai-twin-knowledge', vaults: VAULTS });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.modals.length, 0, 'modal also waits for in-flight call_knowledge');
+
+  resolveCallKn({ vaults: VAULTS, defaultVaultId: 'ai-twin-knowledge', saved: [], queued: { vaultId: 'client-engagements', mode: 'arm' } });
+  await Promise.all([backgroundLoad, openingDialog]);
+
+  assert.equal(calls.modals.length, 1);
+  assert.equal(calls.plugin.filter(([cmd]) => cmd === 'vaults_summary').length, 1, 'dedupes vaults_summary IPC');
+  assert.equal(calls.plugin.filter(([cmd]) => cmd === 'call_knowledge').length, 1, 'dedupes call_knowledge IPC');
+  assert.match(calls.modals[0].body, /name="knowledgeSync"[^>]*checked/);
+  assert.match(calls.modals[0].body, /value="client-engagements" selected/);
+});
