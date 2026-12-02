@@ -14,11 +14,17 @@ import { meetingHash } from './meetings-model.js';
  *  words in the field, whether its list is open, the Recent row the arrows are on, a refusal
  *  shown under the box, the thread `#/ask/<id>` shows, and the page box's words and refusal.
  *  `backFocus` is the page's own copy of `focusBack`, taken on the way into `#/ask` (the field
- *  forgets its own whenever it closes): the Ask page's Back and Esc put focus there. */
-export const newAskView = () => ({ from: null, focusBack: null, backFocus: null, aboutDropped: false, text: '', open: false, active: -1, error: '', busy: false, threadId: null, pageText: '', pageError: '' });
+ *  forgets its own whenever it closes): the Ask page's Back and Esc put focus there.
+ *  `fieldThread` is the chat the field last opened; `seen` the answers seen on this device
+ *  (`{[threadId]: turnId}`, ask-controller.js keeps it), null when browser storage fails (no dots). */
+export const newAskView = () => ({ from: null, focusBack: null, backFocus: null, aboutDropped: false, text: '', open: false, active: -1, error: '', busy: false, threadId: null, pageText: '', pageError: '', fieldThread: null, seen: null });
 
-/** A question that comes back while an answer runs (Copy "Field"). */
+/** A question in a chat whose answer still runs (Copy "Field"). */
 export const BUSY = 'Connect is still answering. Stop it or wait.';
+/** At most this many answers run at once, app-wide (native refuses more with `busy_limit`). */
+export const MAX_ANSWERS = 3;
+/** A question while `MAX_ANSWERS` answers run. */
+export const BUSY_LIMIT = 'Connect is answering 3 questions. Wait for one to finish.';
 /** Recent shows at most this many questions. */
 export const RECENT_MAX = 5;
 /** A label's own text (a sender, a title) is cut to this many characters, as native cuts it. */
@@ -99,8 +105,29 @@ export function recentQuestions(snap) {
     .map(t => ({ threadId: t.id, title: String(t.title ?? '') }));
 }
 
-/** Whether an Ask answer is running now (one at a time, app-wide). */
-export const fieldRunning = snap => !!snap?.ask?.running;
+/** The answers queued or running, newest first (`[{threadId, turnId, jobId, startedAt}]`). */
+const runningList = snap => (Array.isArray(snap?.ask?.running) ? snap.ask.running : []);
+
+/** The running entry of a chat, or null. */
+export const runningFor = (snap, threadId) => (threadId ? runningList(snap).find(r => r.threadId === threadId) || null : null);
+
+/** Whether any answer is running. */
+export const anyRunning = snap => runningList(snap).length > 0;
+
+/** Whether `MAX_ANSWERS` answers run now (a new question is refused). */
+export const atLimit = snap => runningList(snap).length >= MAX_ANSWERS;
+
+/** The id of a chat's newest turn: native numbers turns `turn-1`, `turn-2`… and never drops one. */
+export const lastTurnId = thread => (thread?.turns ? `turn-${thread.turns}` : null);
+
+/** Whether a chat's newest answer ended (done or failed) and isn't in `seen` (`{[threadId]:
+ *  turnId}`); false with no `seen` (browser storage failed), while answering, or for a gone chat. */
+export function unseen(snap, threadId, seen) {
+  if (!seen) return false;
+  const t = (snap?.ask?.threads || []).find(x => x.id === threadId);
+  if (!t || !['done', 'failed'].includes(t.last) || runningFor(snap, threadId)) return false;
+  return seen[threadId] !== lastTurnId(t);
+}
 
 /** Whether Ask is on: the field, rail button, ⌘K, ⌘. and the page (Settings › Layout's "Ask in the
  *  menu", off unless saved on). The one check for all of them. */
@@ -116,7 +143,8 @@ export const recentShown = (state, snap) => !!state?.ask?.open && !state.ask.tex
  */
 export function askField(state, snap) {
   const ask = state?.ask || newAskView();
-  const running = fieldRunning(snap);
+  // "Answering…" only while the chat the field last opened answers; otherwise it asks.
+  const running = !!runningFor(snap, ask.fieldThread);
   const about = ask.aboutDropped ? null : aboutOf(state, snap);
   const showAbout = about && (ask.open || ask.text);
   const recent = recentShown(state, snap) ? recentQuestions(snap) : [];
@@ -130,7 +158,7 @@ export function askField(state, snap) {
   const foot = ask.open ? '<p class="ws-ask-foot">Enter to ask · Esc to close</p>' : '';
   const error = ask.error ? `<p class="ws-ask-error" role="alert">${e(ask.error)}</p>` : '';
   return `<form class="ws-ask-field${ask.open ? ' ws-ask-open' : ''}" role="search" aria-label="Ask" novalidate${running ? ' data-running' : ''}>
-      <div class="ws-ask-box">${icon('sparkles', 'ws-ask-icon')}<input id="ask-input" class="ws-ask-input" type="text" value="${e(ask.text)}" placeholder="${running ? 'Answering… ⌘. to stop' : 'Ask…'}" maxlength="2000" autocomplete="off" spellcheck="false" role="combobox" aria-label="Ask Connect" aria-keyshortcuts="Meta+K" aria-autocomplete="list"${recent.length ? ' aria-controls="ask-recent"' : ''} aria-expanded="${recent.length > 0}"${active >= 0 ? ` aria-activedescendant="ask-recent-${active}"` : ''}${ask.error ? ' aria-invalid="true"' : ''}>${running ? '' : '<kbd class="ws-ask-hint" aria-hidden="true">⌘K</kbd>'}</div>
+      <div class="ws-ask-box">${icon('sparkles', 'ws-ask-icon')}<input id="ask-input" class="ws-ask-input" type="text" value="${e(ask.text)}" placeholder="${running ? 'Answering…' : 'Ask…'}" maxlength="2000" autocomplete="off" spellcheck="false" role="combobox" aria-label="Ask Connect" aria-keyshortcuts="Meta+K" aria-autocomplete="list"${recent.length ? ' aria-controls="ask-recent"' : ''} aria-expanded="${recent.length > 0}"${active >= 0 ? ` aria-activedescendant="ask-recent-${active}"` : ''}${ask.error ? ' aria-invalid="true"' : ''}>${running ? '' : '<kbd class="ws-ask-hint" aria-hidden="true">⌘K</kbd>'}</div>
       ${chip}${error}${list}${foot}
     </form>`;
 }

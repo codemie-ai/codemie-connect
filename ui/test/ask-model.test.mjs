@@ -2,7 +2,7 @@
 // 19, 32 and 34): the About label, Recent, the field's markup and the ⌘K test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aboutOf, actionControl, actionTarget, askField, askInMenu, askRailButton, citeTarget, fieldRunning, isAskKey, isStopKey, recentQuestions, newAskView } from '../workspace/ask-model.js';
+import { aboutOf, actionControl, actionTarget, askField, askInMenu, askRailButton, anyRunning, atLimit, BUSY_LIMIT, citeTarget, isAskKey, runningFor, unseen, isStopKey, recentQuestions, newAskView } from '../workspace/ask-model.js';
 import { captureOn } from '../workspace/capture-model.js';
 import { allowedRoute, firstVisiblePage } from '../workspace/shell.js';
 import { readFileSync } from 'node:fs';
@@ -104,14 +104,50 @@ test('the About chip shows "About: <label>" with × "Don’t ask about <label>" 
   assert.doesNotMatch(askField({ ...st, ask: { ...newAskView(), open: true, aboutDropped: true } }, s), /data-ask-about/);
 });
 
-test('while an answer runs the field reads "Answering… ⌘. to stop"', () => {
+test('the field reads "Answering…" only while the chat it last opened is answering', () => {
   const s = withAsk(askSnapshot(), 'running');
-  assert.equal(fieldRunning(s), true);
-  assert.equal(fieldRunning(withAsk(askSnapshot(), 'idle')), false);
-  const html = askField({ route: 'today', ask: newAskView() }, s);
-  assert.match(html, /placeholder="Answering… ⌘\. to stop"/);
+  // Another chat is answering: the field still takes a question.
+  const other = askField({ route: 'today', ask: newAskView() }, s);
+  assert.match(other, /placeholder="Ask…"/);
+  assert.doesNotMatch(other, /data-running/);
+  // The chat it last opened is the running one.
+  const html = askField({ route: 'today', ask: { ...newAskView(), fieldThread: 'ask-7f2c' } }, s);
+  assert.match(html, /placeholder="Answering…"/);
+  assert.doesNotMatch(html, /⌘\. to stop/);
   assert.match(html, /data-running/);
-  assert.match(askField({ route: 'today', ask: { ...newAskView(), error: 'Connect is still answering. Stop it or wait.' } }, s), /role="alert">Connect is still answering\. Stop it or wait\./);
+  assert.match(askField({ route: 'today', ask: { ...newAskView(), fieldThread: 'ask-7f2c' } }, withAsk(askSnapshot(), 'idle')), /placeholder="Ask…"/);
+  assert.match(askField({ route: 'today', ask: { ...newAskView(), error: BUSY_LIMIT } }, s), /role="alert">Connect is answering 3 questions\. Wait for one to finish\./);
+});
+
+test('runningFor finds a chat\'s entry in the running list; anyRunning; atLimit at 3', () => {
+  const two = withAsk(askSnapshot(), 'twoRunning');
+  assert.deepEqual(runningFor(two, 'ask-7f2c'), { jobId: 'job-9', startedAt: 1795000401, threadId: 'ask-7f2c', turnId: 'turn-2' });
+  assert.equal(runningFor(two, 'ask-51bd').jobId, 'job-10');
+  assert.equal(runningFor(two, 'ask-3a9e'), null);
+  assert.equal(runningFor(two, null), null);
+  assert.equal(runningFor(null, 'ask-7f2c'), null);
+  assert.equal(anyRunning(two), true);
+  assert.equal(anyRunning(withAsk(askSnapshot(), 'idle')), false);
+  assert.equal(atLimit(two), false);
+  const three = { ask: { ...two.ask, running: [...two.ask.running, { threadId: 'ask-3a9e', turnId: 'turn-2', jobId: 'job-11', startedAt: 1795000403 }] } };
+  assert.equal(atLimit(three), true);
+  assert.equal(atLimit(null), false);
+});
+
+test('unseen: a chat whose newest turn ended done or failed and whose turn id is not in seen', () => {
+  const s = withAsk(askSnapshot(), 'twoRunning');
+  // ask-3a9e: 1 turn, done.
+  assert.equal(unseen(s, 'ask-3a9e', {}), true);
+  assert.equal(unseen(s, 'ask-3a9e', { 'ask-3a9e': 'turn-1' }), false);
+  // An older turn seen: the newest is new.
+  const more = { ask: { ...s.ask, threads: s.ask.threads.map(t => (t.id === 'ask-3a9e' ? { ...t, turns: 2, last: 'failed' } : t)) } };
+  assert.equal(unseen(more, 'ask-3a9e', { 'ask-3a9e': 'turn-1' }), true);
+  // Answering, stopped, gone, or no storage: no dot.
+  assert.equal(unseen(s, 'ask-7f2c', {}), false);
+  const stopped = { ask: { ...s.ask, threads: s.ask.threads.map(t => (t.id === 'ask-3a9e' ? { ...t, last: 'stopped' } : t)) } };
+  assert.equal(unseen(stopped, 'ask-3a9e', {}), false);
+  assert.equal(unseen(s, 'ask-gone', {}), false);
+  assert.equal(unseen(s, 'ask-3a9e', null), false);
 });
 
 test('the rail shows a ✦ button "Ask (⌘K)" with aria-label "Ask" and aria-keyshortcuts "Meta+K"', () => {

@@ -537,7 +537,8 @@ const VOICE_STOPS = [
 /** Ask and quick capture (rollout step 9, ask-checks.mjs's selectors): the seeded threads'
  *  pages. Ask runs no AI on the tour: the done, failed and stopped turns are seeded, and the
  *  queued one waits on a job the tour's stopped background loop never claims, so its answer
- *  shows running from T01 on (the field reads "Answering…" in every stop). */
+ *  shows running from T01 on (its row spins in the Chats; the menu field, which didn't open it,
+ *  still reads "Ask…"). */
 const ASK = id => `#/ask/${id}`;
 const ASK_DONE = ASK(SEED_IDS.askDone);
 /** Settings › AI's "Ask" group heading: the row group right above the Ask row. */
@@ -561,9 +562,9 @@ const ASK_STOPS = [
     checks: [
       { name: 'the field comes before Today in the menu', selector: '.ws-ask-field', before: '.ws-nav-home' },
       { name: 'its box answers ⌘K', selector: '#ask-input', attr: ['aria-keyshortcuts', 'Meta+K'] },
-      // The seeded queued answer runs for the whole tour, so the box says so where it would say
-      // "Ask…" with its "⌘K" hint (the browser run's ask Q2 shows those).
-      { name: 'its box says an answer runs: "Answering… ⌘. to stop"', selector: '#ask-input', attr: ['placeholder', 'Answering… ⌘. to stop'] },
+      // The seeded queued answer runs for the whole tour, in a chat the field didn't open: the
+      // field still asks (it reads "Answering…" only for the chat it opened).
+      { name: 'its box asks: "Ask…"', selector: '#ask-input', attr: ['placeholder', 'Ask…'] },
       { name: 'the main area still shows Today', selector: '.ws-today-page', count: 1 },
       { name: 'no panel over it', selector: '.ws-ask-recent, .ws-ask-page', absent: true },
     ],
@@ -655,7 +656,7 @@ const ASK_STOPS = [
       { name: '"Answering with Claude Code · … s"', selector: '[data-ask-tick]', text: 'Answering with Claude Code · ' },
       { name: 'the status for screen readers', selector: '#ask-live[role="status"]', any: true, text: 'Answering with Claude Code' },
       { name: 'Stop in the box', selector: 'form.ws-ask-page-box .ws-ask-stop', text: 'Stop' },
-      { name: 'the menu field reads "Answering…"', selector: '#ask-input', attr: ['placeholder', 'Answering… ⌘. to stop'] },
+      { name: 'the menu field still asks (it didn’t open this chat)', selector: '#ask-input', attr: ['placeholder', 'Ask…'] },
       { name: 'no job_cancel', op: 'job_cancel', count: 0 },
     ],
     covers: ['a9.answering'],

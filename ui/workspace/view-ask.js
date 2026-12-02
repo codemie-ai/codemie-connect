@@ -12,7 +12,7 @@ import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { addDaysToKey, dayKey } from './format.js';
-import { actionControl, BUSY } from './ask-model.js';
+import { actionControl, BUSY, runningFor, unseen } from './ask-model.js';
 
 const NAV_NAMES = { today: 'Today', inbox: 'Inbox', calendar: 'Calendar', meetings: 'Meetings', tasks: 'Tasks', automations: 'Automations', analytics: 'Analytics', settings: 'Settings' };
 /** The failures a profile's own state explains (Settings › AI fixes them). */
@@ -148,9 +148,9 @@ function actionsRow(turn, snap) {
   return buttons ? `<div class="ws-ask-actions">${buttons}</div>` : '';
 }
 
-function runningBlock(turn, { snap, now, profiles, ai }) {
+function runningBlock(turn, { snap, now, profiles, ai, run }) {
   const job = (snap?.jobs || []).find(j => j.id === turn.jobId);
-  const running = snap?.ask?.running?.turnId === turn.id ? snap.ask.running : null;
+  const running = run?.turnId === turn.id ? run : null;
   const since = Number(job?.payload?.startedAt ?? running?.startedAt ?? turn.at) || 0;
   const id = job?.payload?.profile || turn.profile || ai?.chosen?.ask?.profile || '';
   const profile = profileLabel(id, profiles);
@@ -165,13 +165,14 @@ function runningBlock(turn, { snap, now, profiles, ai }) {
  * One turn: an article labelled by its question, the About chip, then by state: answering (with
  * the elapsed seconds and Stop), the answer with its cite chips and meta line, "Couldn’t answer"
  * with Try again, or "Stopped." with Ask again. `snap` finds gone records and the job; `m365`
- * false shows the Microsoft line on an answer whose searched line doesn't already say so.
+ * false shows the Microsoft line on an answer whose searched line doesn't already say so; `run`
+ * the thread's entry in the snapshot's running list (its start time).
  */
-export function turnBlock(turn, { running = false, m365, snap = null, now = Date.now(), profiles = [], ai = null } = {}) {
+export function turnBlock(turn, { running = false, run = null, m365, snap = null, now = Date.now(), profiles = [], ai = null } = {}) {
   const head = `<h2 class="ws-ask-q" id="ask-q-${e(turn.id)}" tabindex="-1">${e(turn.question)}</h2>${aboutLine(turn)}`;
   let body = '';
   if (running || turn.state === 'queued' || turn.state === 'running') {
-    body = runningBlock(turn, { snap, now, profiles, ai });
+    body = runningBlock(turn, { snap, now, profiles, ai, run });
   } else if (turn.state === 'done') {
     const left = m365 === false || String(turn.searched || '').includes(NOT_CONNECTED);
     body = `${left ? '<p class="ws-inline-note ws-ask-note">Microsoft 365 isn’t connected, so this answer leaves out your mail, Teams and calendar.</p>' : ''}${answerBlock(turn, snap)}${fallbackLine(turn, profiles)}
@@ -206,15 +207,24 @@ const shortTitle = title => {
   return chars.length <= 24 ? chars.join('') : `${chars.slice(0, 24).join('').trimEnd()}…`;
 };
 
-/** The chats as links grouped by day, the open one `aria-current="page"`, each with ⋯ › Delete,
- *  and Clear history. '' with no threads. */
-function historyBody(snap, current, now) {
+/** A chat row's state after its title: a spinner "Answering" while its answer is queued or
+ *  running, else a dot "New answer" when its newest answer ended unseen; '' otherwise. */
+function rowMark(snap, id, seen) {
+  if (runningFor(snap, id)) return '<span class="ws-spinner ws-ask-hmark" aria-hidden="true"></span><span class="ws-sr">Answering</span>';
+  if (unseen(snap, id, seen)) return '<span class="ws-ask-hdot ws-ask-hmark" aria-hidden="true"></span><span class="ws-sr">New answer</span>';
+  return '';
+}
+
+/** The chats as links grouped by day, the open one `aria-current="page"`, each with its state
+ *  (`rowMark`) and ⋯ › Delete, and Clear history. '' with no threads. */
+function historyBody(snap, current, now, seen = null) {
   const threads = snap?.ask?.threads || [];
   if (!threads.length) return '';
   const groups = historyGroups(threads, now, snap?.settings?.timeZone || 'UTC').map(([name, list]) => `<h3 class="ws-ask-hgroup">${e(name)}</h3>
       <ul class="ws-ask-hlist">${list.map(t => {
         const short = shortTitle(t.title);
-        return `<li class="ws-ask-hitem"><a class="ws-ask-hrow" href="#/ask/${e(encodeURIComponent(t.id))}" data-action="ask-history" data-ask-thread="${e(t.id)}"${t.id === current ? ' aria-current="page"' : ''} title="${e(t.title)}">${e(t.title)}</a>
+        const mark = rowMark(snap, t.id, seen);
+        return `<li class="ws-ask-hitem"><a class="ws-ask-hrow" href="#/ask/${e(encodeURIComponent(t.id))}" data-action="ask-history" data-ask-thread="${e(t.id)}"${t.id === current ? ' aria-current="page"' : ''} title="${e(t.title)}">${mark ? `<span class="ws-ask-htitle">${e(t.title)}</span>${mark}` : e(t.title)}</a>
           <details class="ws-menu ws-menu-right ws-ask-hmore" data-menu="ask-thread-${e(t.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon ws-btn-sm" aria-label="More for “${e(short)}”" title="More">${icon('dots')}</summary><div class="ws-menu-panel">
             <button type="button" class="ws-menu-item" data-action="ask-delete" data-ask-thread="${e(t.id)}" aria-label="Delete “${e(short)}”">${icon('trash')}<span>Delete</span></button>
           </div></details></li>`;
@@ -224,9 +234,10 @@ function historyBody(snap, current, now) {
 
 const newChatButton = '<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon" data-action="ask-new" aria-label="New chat" title="New chat">' + icon('plus') + '</button>';
 
-/** The Chats pane: its head ("Chats" and "+"), then the history. '' with no threads. */
-export function historyList(snap, current, { now = Date.now() } = {}) {
-  const body = historyBody(snap, current, now);
+/** The Chats pane: its head ("Chats" and "+"), then the history. '' with no threads. `seen` the
+ *  answers seen on this device (null: no dots). */
+export function historyList(snap, current, { now = Date.now(), seen = null } = {}) {
+  const body = historyBody(snap, current, now, seen);
   if (!body) return '';
   return `<nav class="ws-ask-chats ws-pane" aria-label="Chats"><div class="ws-ask-pane-head"><h2 class="ws-ask-pane-title">Chats</h2>${newChatButton}</div>${body}</nav>`;
 }
@@ -242,15 +253,16 @@ function backLabel(from) {
   return NAV_NAMES[head || 'today'] || 'Today';
 }
 
+/** The box: disabled with Stop while the open chat's own answer runs; answers running in other
+ *  chats leave it alone. */
 function box(state, snap, followUp) {
-  const running = snap?.ask?.running;
+  const running = runningFor(snap, state?.ask?.threadId);
   const busy = !!running;
-  const stoppable = busy && !!state?.ask?.threadId && running.threadId === state.ask.threadId;
   const label = followUp ? 'Ask a follow-up' : 'Ask Connect';
   const error = state?.ask?.pageError ? `<p class="ws-ask-error" role="alert">${e(state.ask.pageError)}</p>` : '';
-  const action = stoppable
+  const action = busy
     ? `<button type="button" class="ws-btn ws-btn-secondary ws-ask-stop" data-action="ask-stop" data-job="${e(running.jobId || '')}" aria-keyshortcuts="Meta+Period">Stop <kbd aria-hidden="true">⌘.</kbd></button>`
-    : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask"${busy ? ' disabled' : ''}>${icon('arrow')}</button>`;
+    : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask">${icon('arrow')}</button>`;
   return `<form class="ws-ask-page-box" role="search" aria-label="${label}" novalidate>
       <input id="ask-follow-up" class="ws-input" type="text" value="${e(state?.ask?.pageText || '')}" placeholder="${followUp ? 'Ask a follow-up…' : 'Ask…'}" maxlength="2000" autocomplete="off" aria-label="${label}"${busy ? ' disabled aria-describedby="ask-box-why"' : ''}>
       ${action}
@@ -275,13 +287,14 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
   const ask = state?.ask || {};
   const current = ask.threadId || null;
   const threads = snap?.ask?.threads || [];
-  const history = historyList(snap, current, { now });
-  const running = snap?.ask?.running;
+  const seen = ask.seen || null;
+  const history = historyList(snap, current, { now, seen });
+  const run = current && thread?.id ? runningFor(snap, thread.id) : null;
   let col;
   if (current && thread?.missing) {
     col = `<p class="ws-ask-gone">${GONE_THREAD}</p>`;
   } else if (current && thread?.turns) {
-    col = `<div class="ws-ask-thread">${thread.turns.map(t => turnBlock(t, { running: running?.turnId === t.id && running?.threadId === thread.id, snap, now, profiles, ai })).join('')}</div>`;
+    col = `<div class="ws-ask-thread">${thread.turns.map(t => turnBlock(t, { running: run?.turnId === t.id, run, snap, now, profiles, ai })).join('')}</div>`;
   } else if (current) {
     col = '<div class="ws-ask-loading" aria-busy="true"></div>';
   } else {
@@ -289,7 +302,7 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
   }
   const followUp = !!(current && thread?.turns);
   const menu = !wide && history
-    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span></summary><div class="ws-menu-panel">${historyBody(snap, current, now)}</div></details>`
+    ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span></summary><div class="ws-menu-panel">${historyBody(snap, current, now, seen)}</div></details>`
     : '';
   const head = `<div class="ws-ask-pane-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><h2 class="ws-ask-pane-title">Ask</h2><span class="ws-spacer"></span>${menu}${!wide && current ? newChatButton : ''}</div>`;
   const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp)}${privacyLine(snap)}</div></div>`;

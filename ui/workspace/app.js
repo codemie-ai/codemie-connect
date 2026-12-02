@@ -69,7 +69,7 @@ import { createReplyQueue, createReplyText, sameText } from './reply-text.js';
 import { clickRow, enterRow, escRow, nextAfter, followOpen, retrySource } from './inbox-open.js';
 import { captureBar, captureOn, isCaptureKey, newCaptureView } from './capture-model.js';
 import { createCaptureController } from './capture-controller.js';
-import { askInMenu, isAskKey, isStopKey, newAskView } from './ask-model.js';
+import { askInMenu, isAskKey, isStopKey, newAskView, runningFor } from './ask-model.js';
 import { askPage, answeringLine, nextAskStatus } from './view-ask.js';
 import { createAskController } from './ask-controller.js';
 
@@ -605,6 +605,8 @@ async function render() {
   if (['inbox', 'today', 'automations', 'ask'].includes(state.route)) readClaude();
   // The open Ask thread is read again when the snapshot moved for it (drawn when it lands).
   if (state.route === 'ask') askUi?.refresh().catch(fail);
+  // The open chat's settled answer is seen before its row draws (no dot on the chat on screen).
+  askUi?.track();
   if (state.route === 'tasks') tasksDrawnDay = dayKey(Date.now(), s.settings.timeZone);
   const pageClass = `ws-page ws-page-${state.route}`;
   const html = state.route === 'today' ? today(s, ctx)
@@ -2180,6 +2182,7 @@ const askUi = store && createAskController({
   },
   go: hash => goHash(hash), toast, withClaudeChoice, fail, announce,
   confirm: options => confirmModal(options),
+  storage: (() => { try { return localStorage; } catch { return null; } })(),
   hash: () => location.hash,
   hiddenCalendars: () => [...hiddenCalendars()],
   openCapture: options => openCapture(options),
@@ -2410,8 +2413,9 @@ document.addEventListener('keydown', ev => {
     askUi?.focusField({ from }).catch(fail);
     return;
   }
-  // ⌘.: Stop the running answer, on the Ask page or in the field.
-  if (askInMenu(snap()) && isStopKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && (state.route === 'ask' || ev.target.closest?.('.ws-ask-field')) && snap().ask?.running) {
+  // ⌘.: Stop the open chat's answer on the Ask page; other chats' answers, and the menu's field,
+  // stop nothing.
+  if (askInMenu(snap()) && isStopKey(ev, { modal: modalOpen(), sheet: sheetOpen() }) && state.route === 'ask' && !ev.target.closest?.('.ws-ask-field') && runningFor(snap(), state.ask.threadId)) {
     ev.preventDefault();
     askUi?.stop().catch(fail);
     return;

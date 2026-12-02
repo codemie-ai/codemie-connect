@@ -12,7 +12,7 @@
 // go to the record (app.js's `openRecord`), Add as task opens quick capture filled in (saved only
 // on its Add), Draft a reply opens the message and starts the usual ✦ draft with the action's
 // hint as its instructions (Send stays the composer's). Each route change toasts "← Back to Ask".
-import { aboutOf, actionControl, actionTarget, BUSY, citeTarget, fieldRunning, newAskView, recentQuestions, recentShown } from './ask-model.js';
+import { aboutOf, actionControl, actionTarget, atLimit, BUSY, BUSY_LIMIT, citeTarget, lastTurnId, newAskView, recentQuestions, recentShown, runningFor } from './ask-model.js';
 import { draftRequest } from './draft-state.js';
 
 /** How long the "← Back to Ask" toast stays (§ 8). */
@@ -21,6 +21,9 @@ const BACK_MS = 6000;
 const HINT_MAX = 200;
 /** A cite's or an action's record left Connect before the click (Copy "Turn": gone cite). */
 const GONE = 'No longer in Connect.';
+/** Browser storage key of the answers seen on this device (`{[threadId]: turnId}`), beside the
+ *  window's other per-device preferences (`codemie.*`). */
+export const SEEN_KEY = 'codemie.ask.seen';
 
 /**
  * `state.ask` is the field's view state (made here when missing); `snap()` the snapshot;
@@ -38,11 +41,26 @@ const GONE = 'No longer in Connect.';
  * `draftOptions(channel)` the draft options last used for a channel; `startDraft(message, request)`
  * queues that `ai_draft` the composer's way (by default through `withClaudeChoice` and `mutate`);
  * `announce(text)` says a short line in the window's polite live region; `confirm(options)` the
- * window's `confirmModal`; `fail(err)` the window's error path.
+ * window's `confirmModal`; `fail(err)` the window's error path; `storage` the browser storage
+ * (`{getItem, setItem}`) the seen answers are kept in, null for none (no dots).
  */
-export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {} }) {
+export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null }) {
   state.ask ||= newAskView();
   const ask = () => state.ask;
+  // The answers seen on this device. Nothing kept yet: the chats already settled count as seen
+  // on the first `track`, so a first use shows no dots. A storage that can't be read: no dots.
+  let firstSeen = false;
+  ask().seen = (() => {
+    try {
+      const raw = storage ? storage.getItem(SEEN_KEY) : undefined;
+      if (raw === undefined) return null;
+      if (raw == null) firstSeen = true;
+      const parsed = raw == null ? null : JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return null;
+    }
+  })();
   // The thread the page shows: `{id, key, thread, missing}`, `key` the snapshot's summary of it
   // when it was read. `reading` is the `id|key` asked for now; `focusTurn` a heading to focus once
   // the open thread is drawn.
@@ -120,7 +138,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
     } catch (err) {
       const code = err?.code || err?.class;
       if (code === 'needs_choice') return null;
-      if (code === 'validation' || code === 'busy') onRefused(err.message || String(err));
+      if (code === 'validation' || code === 'busy' || code === 'busy_limit') onRefused(err.message || String(err));
       else fail(err);
       return null;
     }
@@ -131,8 +149,8 @@ export function createAskController({ state, snap, mutate, query = async () => n
     const a = ask();
     const question = a.text.trim();
     if (!question || a.busy) return null;
-    if (fieldRunning(snap())) {
-      a.error = BUSY;
+    if (atLimit(snap())) {
+      a.error = BUSY_LIMIT;
       render();
       return null;
     }
@@ -147,6 +165,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
     if (!result?.threadId) return null;
     const back = ask().focusBack;
     reset();
+    ask().fieldThread = result.threadId;
     await goAsk(`#/ask/${encodeURIComponent(result.threadId)}`, back);
     return result;
   }
@@ -158,8 +177,10 @@ export function createAskController({ state, snap, mutate, query = async () => n
     if (!question) return null;
     const open = ask().threadId;
     const threadId = open && !(loaded.id === open && loaded.missing) ? open : null;
-    if (fieldRunning(snap())) {
-      ask().pageError = BUSY;
+    // This chat answering: its box is disabled (BUSY); a race says it here, as native would.
+    const refusal = threadId && runningFor(snap(), threadId) ? BUSY : atLimit(snap()) ? BUSY_LIMIT : '';
+    if (refusal) {
+      ask().pageError = refusal;
       render();
       return null;
     }
@@ -192,7 +213,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
   function keyOf(id) {
     const s = snap();
     const t = (s?.ask?.threads || []).find(x => x.id === id);
-    const run = s?.ask?.running?.threadId === id ? s.ask.running : null;
+    const run = runningFor(s, id);
     return JSON.stringify(t ? [t.updatedAt, t.turns, t.last, run?.turnId || null] : null);
   }
 
@@ -255,10 +276,12 @@ export function createAskController({ state, snap, mutate, query = async () => n
     return refresh();
   }
 
-  /** ⌘. or Stop: cancels the running answer's job, once. */
+  /** ⌘. or Stop: cancels the open chat's running answer (or the job Stop names, while it runs),
+   *  once. Other chats' answers keep running. */
   async function stop(jobId) {
-    const id = jobId || snap()?.ask?.running?.jobId;
-    if (!id || stopping || !fieldRunning(snap())) return;
+    const running = Array.isArray(snap()?.ask?.running) ? snap().ask.running : [];
+    const id = jobId ? running.find(r => r.jobId === jobId)?.jobId : runningFor(snap(), ask().threadId)?.jobId;
+    if (!id || stopping) return;
     stopping = true;
     try {
       await mutate('job_cancel', { id });
@@ -267,6 +290,35 @@ export function createAskController({ state, snap, mutate, query = async () => n
     } finally {
       stopping = false;
     }
+  }
+
+  /** Seen answers: `{[threadId]: turnId}` (empty when storage failed). */
+  const seen = () => ask().seen || {};
+
+  function saveSeen(next) {
+    const live = new Set((snap()?.ask?.threads || []).map(t => t.id));
+    ask().seen = Object.fromEntries(Object.entries(next).filter(([id]) => live.has(id)));
+    try {
+      storage?.setItem(SEEN_KEY, JSON.stringify(ask().seen));
+    } catch { /* kept for this session only */ }
+  }
+
+  /** On every render: the open chat's newest answer, drawn done or failed on the Ask page, is
+   *  seen (its dot goes); on first use, every chat already settled is. */
+  function track() {
+    if (!ask().seen) return;
+    const threads = snap()?.ask?.threads;
+    if (!threads) return;
+    const settled = t => ['done', 'failed'].includes(t?.last) && !runningFor(snap(), t.id);
+    const next = { ...ask().seen };
+    if (firstSeen && threads.length) {
+      firstSeen = false;
+      for (const t of threads) if (settled(t)) next[t.id] = lastTurnId(t);
+    }
+    const open = state.route === 'ask' ? threads.find(t => t.id === ask().threadId) : null;
+    if (settled(open)) next[open.id] = lastTurnId(open);
+    const same = Object.keys(next).length === Object.keys(ask().seen).length && Object.entries(next).every(([k, v]) => ask().seen[k] === v);
+    if (!same) saveSeen(next);
   }
 
   /** Back (and Esc on the page): the page Ask was opened from, focus where it was before ⌘K. */
@@ -483,5 +535,5 @@ export function createAskController({ state, snap, mutate, query = async () => n
     }
   }
 
-  return { focusField, submitField, submitPage, openPage, input, opened, closed, key, handle, thread, refresh, openThread, stop, back, pageInput };
+  return { focusField, submitField, submitPage, openPage, input, opened, closed, key, handle, thread, refresh, openThread, stop, back, pageInput, seen, track };
 }

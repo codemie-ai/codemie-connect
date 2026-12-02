@@ -1005,7 +1005,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
           t.turns[0].cites[0].recordId = 'm-reply-1';
           window.__askThreads = { 'ask-7f2c': t };
           const startedAt = Math.floor(Date.now() / 1000) - 9;
-          window.__lastAsk = { ...running, running: { ...running.running, startedAt } };
+          window.__lastAsk = { ...running, running: running.running.map(r => ({ ...r, startedAt })) };
           window.__askSet(window.__lastAsk, [{ id: 'job-9', kind: 'ask', key: 'ask:ask-7f2c', state: 'running', dueAt: startedAt, attempts: 1, connectionId: null, policy: {}, payload: { threadId: 'ask-7f2c', turnId: 'turn-2', purpose: 'ask', profile: 'claude', startedAt }, result: null }]);
         }, { thread: askThread(), running: asking('running') });
         await page.waitForSelector('.ws-ask-stop[aria-keyshortcuts="Meta+Period"]');

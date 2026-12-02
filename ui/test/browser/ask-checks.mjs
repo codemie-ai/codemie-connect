@@ -1,6 +1,6 @@
 // Browser checks of Ask and quick capture (spec docs/superpowers/specs/2026-11-26-ask-capture-design.md
 // § 2, § 5–§ 12, § Copy, § Accessibility), run by workspace-e2e.mjs with its MOCKED native bridge.
-// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q12 below: the Ask page of a done thread across both
+// Run alone with `WORKSPACE_E2E_ONLY=ask`. Q1–Q13 below: the Ask page of a done thread across both
 // themes, both views and three widths (the Chats pane or the "Chats" menu), the menu's field with its
 // About chip and Recent, ⌘K on every page and where it does nothing (the terminal dock, a dialog,
 // the setup sheet), a question answered by the `ask` job and a follow-up, every state from
@@ -396,7 +396,7 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
       await page.waitForSelector('[data-ask-run]');
       const answering = squash(await text(page, '[data-ask-tick]'));
       assert(/^Answering with Claude Code · \d+ s$/.test(answering), `answering: ${answering}`);
-      assert(await page.getAttribute('#ask-input', 'placeholder') === 'Answering… ⌘. to stop', 'the field does not say Answering');
+      assert(await page.getAttribute('#ask-input', 'placeholder') === 'Answering…', 'the field does not say Answering');
       assert(await page.locator('#ask-follow-up').isDisabled() && squash(await text(page, '#ask-box-why')) === BUSY, 'the box asks while answering');
       await shot(page, `ask-answering-${theme}`);
       await finishJob(page, threadId, jobAnswer());
@@ -942,6 +942,60 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
       await page.keyboard.press('Meta+KeyN');
       await page.waitForSelector('.ws-capture');
       assert(await page.inputValue('#capture-input') === '', 'the text came back twice');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- Q13: answers in two chats at once (parallel-answers design)
+
+  for (const view of ['default', 'compact']) {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, hash: '#/ask', ask: 'idle', settings: viewSettings(view) });
+    await check(`ask Q13 (${view}): two chats answer at once with a spinner each; ⌘. on B leaves A running; A ending while B is open shows its dot`, async () => {
+      const row = id => `.ws-ask-hrow[data-ask-thread="${id}"]`;
+      const ask = async question => {
+        await page.waitForSelector('#ask-follow-up:not([disabled])');
+        await page.fill('#ask-follow-up', question);
+        await page.press('#ask-follow-up', 'Enter');
+        await page.waitForFunction(q => window.__bridgeCalls.some(([o, d]) => o === 'ask_start' && d.question === q) && /^#\/ask\/ask-/.test(location.hash), question);
+        await page.waitForSelector('[data-ask-run]');
+        return decodeURIComponent(hashOf(page).slice('#/ask/'.length));
+      };
+      const a = await ask('Who is Marek Novak?');
+      const jobA = await page.getAttribute('.ws-ask-stop', 'data-job');
+      // "+": a new chat while A answers; its box takes a question.
+      await page.click('[data-action="ask-new"]');
+      await page.waitForFunction(() => location.hash === '#/ask');
+      assert(!(await page.locator('#ask-follow-up').isDisabled()), 'the new chat\'s box is disabled while A answers');
+      assert(await page.locator('.ws-ask-stop').count() === 0, 'Stop on a chat that is not answering');
+      const b = await ask('When is the QBR?');
+      const jobB = await page.getAttribute('.ws-ask-stop', 'data-job');
+      assert(a !== b && jobA && jobB && jobA !== jobB, JSON.stringify({ a, b, jobA, jobB }));
+      // Each chat shows its own state; the spinner is on both rows.
+      await page.waitForSelector(`${row(a)} .ws-spinner.ws-ask-hmark`, { state: 'attached' });
+      await page.waitForSelector(`${row(b)} .ws-spinner.ws-ask-hmark`, { state: 'attached' });
+      assert(squash(await page.locator(`${row(a)} .ws-sr`).textContent()) === 'Answering', 'A\'s row does not say Answering');
+      assert(await page.locator('#ask-follow-up').isDisabled() && squash(await text(page, '#ask-box-why')) === BUSY, 'B\'s box asks while B answers');
+      if (view === 'default') await shot(page, 'ask-parallel-two-answering');
+      // ⌘. on B stops B only.
+      await page.keyboard.press('Meta+Period');
+      await waitCount(page, 'job_cancel', 1);
+      const cancels = await calls(page, 'job_cancel');
+      assert(cancels.length === 1 && cancels[0].id === jobB, JSON.stringify(cancels));
+      await page.waitForSelector('[data-ask-turn="turn-1"] .ws-ask-stopped');
+      assert(await page.locator(`${row(a)} .ws-spinner`).count() === 1, 'A stopped answering');
+      assert(await page.locator(`${row(b)} .ws-ask-hmark`).count() === 0, 'B\'s row still marked after Stop');
+      // A ends while B is open: A's row shows the dot "New answer".
+      await finishJob(page, a, jobAnswer());
+      await page.waitForSelector(`${row(a)} .ws-ask-hdot`, { state: 'attached' });
+      assert(squash(await page.locator(`${row(a)} .ws-sr`).textContent()) === 'New answer', 'A\'s dot does not say New answer');
+      assert(await page.locator(`${row(a)} .ws-spinner`).count() === 0, 'A still spins');
+      if (view === 'default') await shot(page, 'ask-parallel-new-answer');
+      // Opening A clears its dot.
+      await page.evaluate(id => window.__workspace.route('ask', id), a);
+      await page.waitForSelector('[data-ask-turn="turn-1"] .ws-ask-answer');
+      await page.waitForFunction(sel => !document.querySelector(`${sel} .ws-ask-hdot`), row(a));
+      assert((await calls(page, 'job_cancel')).every(c => c.id !== jobA), 'A was cancelled');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

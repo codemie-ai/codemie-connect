@@ -205,15 +205,50 @@ test('while answering, Stop is inside the box form, and the input is disabled wi
   assert.equal([...html.matchAll(/data-action="ask-stop"/g)].length, 1);
 });
 
-test('running in another chat: no Stop, the box is disabled with its reason and the send button is disabled', () => {
+test('running in another chat: the open chat\'s box is enabled with the send button and no Stop', () => {
   const s = snapshot('running');
   const html = askPage(state({ threadId: 'ask-3a9e' }), s, thread(), { now: NOW, profiles: PROFILES });
-  assert.ok(s.ask.running.threadId !== 'ask-3a9e');
+  assert.ok(s.ask.running.every(r => r.threadId !== 'ask-3a9e'));
   assert.doesNotMatch(html, /data-action="ask-stop"/);
-  assert.match(html, /<input id="ask-follow-up"[^>]*disabled[^>]*aria-describedby="ask-box-why"/);
-  assert.match(html, /data-action="ask-follow-up" aria-label="Ask" title="Ask" disabled/);
+  assert.doesNotMatch(html, /<input id="ask-follow-up"[^>]*disabled/);
+  assert.doesNotMatch(html, /ask-box-why/);
+  assert.match(html, /data-action="ask-follow-up" aria-label="Ask" title="Ask">/);
   const empty = askPage(state({ threadId: null }), s, null, { now: NOW });
   assert.doesNotMatch(empty, /data-action="ask-stop"/);
+  assert.doesNotMatch(empty, /<input id="ask-follow-up"[^>]*disabled/);
+});
+
+test('two chats answering: each running row has the spinner "Answering"; the open one has Stop with its own job', () => {
+  const s = snapshot('twoRunning');
+  const row = (html, id) => new RegExp(`<a class="ws-ask-hrow" href="#/ask/${id}"[^>]*>.*?</a>`, 's').exec(html)?.[0] || '';
+  for (const wide of [true, false]) {
+    const html = askPage(state({ threadId: 'ask-3a9e' }), s, thread(), { wide, now: NOW });
+    assert.match(row(html, 'ask-7f2c'), /<span class="ws-spinner ws-ask-hmark" aria-hidden="true"><\/span><span class="ws-sr">Answering<\/span>/);
+    assert.match(row(html, 'ask-51bd'), /<span class="ws-sr">Answering<\/span>/);
+    assert.doesNotMatch(row(html, 'ask-3a9e'), /Answering|ws-ask-hmark/);
+    assert.doesNotMatch(html, /data-action="ask-stop"/);
+  }
+  const a = askPage(state({ threadId: 'ask-51bd' }), s, thread(), { now: NOW });
+  assert.match(a, /data-action="ask-stop" data-job="job-10"/);
+  const b = askPage(state({ threadId: 'ask-7f2c' }), s, thread(), { now: NOW });
+  assert.match(b, /data-action="ask-stop" data-job="job-9"/);
+});
+
+test('a chat whose newest answer ended unseen shows the dot "New answer"; seen, or no storage, none', () => {
+  const s = snapshot('twoRunning');
+  const row = (html, id) => new RegExp(`<a class="ws-ask-hrow" href="#/ask/${id}"[^>]*>.*?</a>`, 's').exec(html)?.[0] || '';
+  const dot = /<span class="ws-ask-hdot ws-ask-hmark" aria-hidden="true"><\/span><span class="ws-sr">New answer<\/span>/;
+  assert.match(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: true, now: NOW }), 'ask-3a9e'), dot);
+  assert.match(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: false, now: NOW }), 'ask-3a9e'), dot);
+  assert.doesNotMatch(row(askPage(state({ threadId: null, seen: { 'ask-3a9e': 'turn-1' } }), s, null, { wide: true, now: NOW }), 'ask-3a9e'), /New answer/);
+  assert.doesNotMatch(askPage(state({ threadId: null, seen: null }), s, null, { wide: true, now: NOW }), /New answer/);
+  // A running chat shows the spinner, never the dot.
+  assert.doesNotMatch(row(askPage(state({ threadId: null, seen: {} }), s, null, { wide: true, now: NOW }), 'ask-7f2c'), /New answer/);
+});
+
+test('at the limit the box shows "Connect is answering 3 questions. Wait for one to finish."', () => {
+  const html = askPage(state({ pageError: 'Connect is answering 3 questions. Wait for one to finish.' }), snapshot('twoRunning'), thread(), { now: NOW });
+  assert.match(html, /<p class="ws-ask-error" role="alert">Connect is answering 3 questions\. Wait for one to finish\.<\/p>/);
 });
 
 test('when idle the box shows the send button named "Ask" and no Stop', () => {

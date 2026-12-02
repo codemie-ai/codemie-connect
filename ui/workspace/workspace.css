@@ -3443,6 +3443,11 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-ask-hrow{flex:1;min-width:0;padding:5px 8px;font-size:var(--ws-fs-secondary);line-height:18px;color:var(--ws-text-2);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-ask-hrow[aria-current=page]{color:var(--ws-accent);font-weight:600}
 .light .ws-ask-hrow[aria-current=page]{color:var(--ws-link)}
+.ws-ask-hrow:has(.ws-ask-hmark){display:flex;align-items:center;gap:6px}
+.ws-ask-htitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ws-ask-hmark{flex:none}
+.ws-ask-hrow .ws-spinner{width:10px;height:10px;border-width:1.5px}
+.ws-ask-hdot{width:7px;height:7px;border-radius:50%;background:var(--ws-accent)}
 .ws-ask-hmore{flex:none}
 .ws-ask-hmore>summary{opacity:.6}
 .ws-ask-hitem:hover .ws-ask-hmore>summary,.ws-ask-hmore[open]>summary,.ws-ask-hmore>summary:focus-visible{opacity:1}

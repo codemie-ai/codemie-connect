@@ -867,14 +867,14 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   const askSettle = (threadId, fields) => {
     const t = window.__askThreads?.[threadId];
     if (!t) return null;
-    const runId = s.ask?.running?.threadId === threadId ? s.ask.running.turnId : null;
+    const runId = (s.ask?.running || []).find(r => r.threadId === threadId)?.turnId || null;
     const at = t.turns.findIndex(x => (runId ? x.id === runId : ['queued', 'running'].includes(x.state)));
     if (at < 0) return null;
     const was = t.turns[at];
     t.turns[at] = { ...was, ...fields, id: was.id, jobId: was.jobId };
     t.updatedAt = now();
     if (s.ask) {
-      s.ask = { ...s.ask, running: s.ask.running?.threadId === threadId ? null : s.ask.running, threads: s.ask.threads.map(x => (x.id === threadId ? { ...x, last: t.turns.at(-1).state, updatedAt: t.updatedAt } : x)) };
+      s.ask = { ...s.ask, running: (s.ask.running || []).filter(r => r.threadId !== threadId), threads: s.ask.threads.map(x => (x.id === threadId ? { ...x, last: t.turns.at(-1).state, updatedAt: t.updatedAt } : x)) };
     }
     const job = s.jobs.find(j => j.id === was.jobId);
     if (job && ['queued', 'running'].includes(job.state)) job.state = fields.state === 'stopped' ? 'cancelled' : fields.state === 'failed' ? 'failed' : 'succeeded';
@@ -1251,10 +1251,13 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       const threadId = d.threadId || `ask-${crypto.randomUUID().slice(0, 12)}`;
       const jobId = `job-${crypto.randomUUID().slice(0, 8)}`;
       if (!askLive) return { threadId, turnId: 'turn-1', jobId };
-      // ask-checks.mjs (`open({ ask })`): as ask/ops.rs, one answer at a time; the turn is written
-      // `running` into the thread `ask_read` answers, with its `ask` job and the snapshot's
-      // `running`, until `__askJob` (or Stop) settles it.
-      if (s.ask?.running) throw { code: 'busy', message: 'Connect is still answering. Stop it or wait.' };
+      // ask-checks.mjs (`open({ ask })`): as ask/ops.rs, one answer per chat and 3 at once (the
+      // chat checked first); the turn is written `running` into the thread `ask_read` answers,
+      // with its `ask` job and an entry first in the snapshot's `running`, until `__askJob` (or
+      // Stop) settles it.
+      const runs = s.ask?.running || [];
+      if (d.threadId && runs.some(r => r.threadId === d.threadId)) throw { code: 'busy', message: 'Connect is still answering. Stop it or wait.' };
+      if (runs.length >= 3) throw { code: 'busy_limit', message: 'Connect is answering 3 questions. Wait for one to finish.' };
       const threads = (window.__askThreads ||= {});
       const kept = askThread && threadId === askThread.id && !(window.__askDeleted || []).includes(threadId) ? clone(askThread) : null;
       const t = threads[threadId] || kept || { id: threadId, createdAt: now(), updatedAt: now(), nextRef: 1, turns: [] };
@@ -1264,7 +1267,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       t.updatedAt = now();
       threads[threadId] = t;
       const summary = { id: threadId, title: [...t.turns[0].question].slice(0, 80).join(''), updatedAt: t.updatedAt, turns: t.turns.length, last: 'running' };
-      s.ask = { ...(s.ask || { inMenu: true }), threads: [summary, ...(s.ask?.threads || []).filter(x => x.id !== threadId)], running: { threadId, turnId, jobId, startedAt: now() } };
+      s.ask = { ...(s.ask || { inMenu: true }), threads: [summary, ...(s.ask?.threads || []).filter(x => x.id !== threadId)], running: [{ threadId, turnId, jobId, startedAt: now() }, ...runs] };
       s.jobs.unshift({ id: jobId, kind: 'ask', key: `ask:${threadId}`, state: 'running', dueAt: now(), attempts: 1, connectionId: null, workspaceId: 'personal', policy: {}, payload: { threadId, turnId, purpose: 'ask', profile: 'claude', model: null, runModel: 'claude-sonnet-4-5', startedAt: now() }, result: null });
       return { threadId, turnId, jobId };
     },

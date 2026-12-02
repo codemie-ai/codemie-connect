@@ -173,22 +173,33 @@ test('Esc clears text first, then returns focus to where it was before ⌘K', as
   assert.deepEqual(calls.focusBack, ['#reply-body']);
 });
 
-test('while an answer runs Enter shows "Connect is still answering. Stop it or wait." and sends nothing', async () => {
+test('while another chat answers the field still asks; at the limit Enter shows the limit and sends nothing', async () => {
   const { ctl, state, calls } = harness({ s: snapshot('running') });
   ctl.input('another question');
   await ctl.submitField();
-  assert.equal(calls.mutate.length, 0);
-  assert.equal(state.ask.error, 'Connect is still answering. Stop it or wait.');
-  assert.match(calls.html, /role="alert">Connect is still answering/);
-  // A busy refusal from native says the same, under the box.
-  const raced = harness({ refuse: { code: 'busy', message: 'Connect is still answering. Stop it or wait.' } });
-  raced.ctl.input('q');
-  await raced.ctl.submitField();
-  assert.equal(raced.state.ask.error, 'Connect is still answering. Stop it or wait.');
-  assert.equal(raced.state.ask.text, 'q', 'the words stay');
-  assert.deepEqual(raced.calls.go, []);
-  ctl.input('another question!');
-  assert.equal(state.ask.error, '', 'a change clears the refusal');
+  assert.equal(calls.mutate.length, 1, 'another chat answering does not block a new question');
+  assert.equal(state.ask.fieldThread, 'ask-new1', 'the field remembers the chat it opened');
+  // Three answering: refused here, before native.
+  const full = snapshot('twoRunning');
+  full.ask = { ...full.ask, running: [...full.ask.running, { threadId: 'ask-3a9e', turnId: 'turn-2', jobId: 'job-11', startedAt: 1795000403 }] };
+  const limit = harness({ s: full });
+  limit.ctl.input('a fourth');
+  await limit.ctl.submitField();
+  assert.equal(limit.calls.mutate.length, 0);
+  assert.equal(limit.state.ask.error, 'Connect is answering 3 questions. Wait for one to finish.');
+  assert.match(limit.calls.html, /role="alert">Connect is answering 3 questions/);
+  // A busy or busy_limit refusal from native says its own words, under the box.
+  for (const [code, message] of [['busy', 'Connect is still answering. Stop it or wait.'], ['busy_limit', 'Connect is answering 3 questions. Wait for one to finish.']]) {
+    const raced = harness({ refuse: { code, message } });
+    raced.ctl.input('q');
+    await raced.ctl.submitField();
+    assert.equal(raced.state.ask.error, message);
+    assert.equal(raced.state.ask.text, 'q', 'the words stay');
+    assert.deepEqual(raced.calls.go, []);
+    assert.equal(raced.calls.failed.length, 0);
+  }
+  limit.ctl.input('a fourth!');
+  assert.equal(limit.state.ask.error, '', 'a change clears the refusal');
 });
 
 test('needs_choice opens the chooser through withClaudeChoice and asks again after a choice', async () => {
@@ -275,7 +286,7 @@ test('every close forgets where focus came from: Esc, Enter, a click away', asyn
 
 /** A controller on `#/ask/ask-7f2c` over fakes: `ask_read` answers `threads[id]` (a copy), or
  *  throws not_found; every other request is recorded and answered as native does. */
-function pageHarness({ askState = 'idle', threadId = 'ask-7f2c', threads = { 'ask-7f2c': askThread() }, from = '#/inbox', focusBack = '[data-id="m-priya"]', refuse = null } = {}) {
+function pageHarness({ askState = 'idle', threadId = 'ask-7f2c', threads = { 'ask-7f2c': askThread() }, from = '#/inbox', focusBack = '[data-id="m-priya"]', refuse = null, storage = null } = {}) {
   const s = withAsk(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), askState);
   const calls = { mutate: [], query: [], go: [], focus: [], focusBack: [], render: 0, announce: [], confirm: [], failed: [] };
   const state = { route: 'ask', ask: { from, backFocus: focusBack, focusBack: null, threadId } };
@@ -316,6 +327,7 @@ function pageHarness({ askState = 'idle', threadId = 'ask-7f2c', threads = { 'as
     hiddenCalendars: () => ['cal-home'],
     announce: text => calls.announce.push(text),
     confirm: o => calls.confirm.push(o),
+    storage,
     fail: err => calls.failed.push(err),
   });
   return { ctl, state, calls, s, threads };
@@ -346,7 +358,7 @@ test('a change to the open thread in the snapshot reads it again; a finished ans
   const done = structuredClone(running);
   done.turns[2] = { ...done.turns[2], state: 'done', answer: 'Marek Novak owns the rollout.' };
   threads['ask-7f2c'] = done;
-  s.ask = { ...s.ask, running: null, threads: s.ask.threads.map(t => (t.id === 'ask-7f2c' ? { ...t, last: 'done', updatedAt: t.updatedAt + 5 } : t)) };
+  s.ask = { ...s.ask, running: [], threads: s.ask.threads.map(t => (t.id === 'ask-7f2c' ? { ...t, last: 'done', updatedAt: t.updatedAt + 5 } : t)) };
   await ctl.refresh();
   assert.equal(calls.query.length, 2);
   assert.deepEqual(calls.announce, ['Answer ready']);
@@ -386,6 +398,92 @@ test('Stop and ⌘. send one job_cancel {id}', async () => {
   const idle = pageHarness();
   await idle.ctl.stop();
   assert.equal(idle.calls.mutate.length, 0);
+});
+
+test('stop() with no job stops only the open chat\'s answer, and nothing when the open chat is not answering', async () => {
+  const b = pageHarness({ askState: 'twoRunning', threadId: 'ask-51bd', threads: {} });
+  await b.ctl.stop();
+  assert.deepEqual(b.calls.mutate, [['job_cancel', { id: 'job-10' }]], 'job-9 (ask-7f2c) is left running');
+  const other = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {} });
+  await other.ctl.stop();
+  assert.equal(other.calls.mutate.length, 0);
+  const none = pageHarness({ askState: 'twoRunning', threadId: null, threads: {} });
+  await none.ctl.stop();
+  assert.equal(none.calls.mutate.length, 0);
+});
+
+test('at the limit the page box shows the limit and sends nothing; the open chat answering shows busy', async () => {
+  const full = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {} });
+  full.s.ask = { ...full.s.ask, running: [...full.s.ask.running, { threadId: 'ask-x', turnId: 'turn-1', jobId: 'job-11', startedAt: 1795000403 }] };
+  await full.ctl.submitPage('More?');
+  assert.equal(full.calls.mutate.length, 0);
+  assert.equal(full.state.ask.pageError, 'Connect is answering 3 questions. Wait for one to finish.');
+  // Two answering elsewhere: a question in this chat goes.
+  const two = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {} });
+  await two.ctl.openThread();
+  two.calls.mutate.length = 0;
+  await two.ctl.submitPage('More?');
+  assert.equal(two.calls.mutate[0][0], 'ask_start');
+  // A busy_limit refusal from native shows under the box.
+  const raced = pageHarness({ refuse: Object.assign(new Error('Connect is answering 3 questions. Wait for one to finish.'), { code: 'busy_limit' }) });
+  await raced.ctl.submitPage('More?');
+  assert.equal(raced.state.ask.pageError, 'Connect is answering 3 questions. Wait for one to finish.');
+  assert.equal(raced.calls.failed.length, 0);
+});
+
+/** A storage over a map; `fail` makes reads and writes throw. */
+function memStorage(init = {}, { fail = false } = {}) {
+  const data = new Map(Object.entries(init));
+  return {
+    data,
+    getItem: k => { if (fail) throw new Error('blocked'); return data.has(k) ? data.get(k) : null; },
+    setItem: (k, v) => { if (fail) throw new Error('blocked'); data.set(k, String(v)); },
+  };
+}
+
+test('seen answers: the open chat\'s newest settled turn is marked seen and kept in codemie.ask.seen', () => {
+  const storage = memStorage({ 'codemie.ask.seen': '{}' });
+  const { ctl, state, s } = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {}, storage });
+  assert.deepEqual(ctl.seen(), {});
+  ctl.track();
+  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 'turn-1' });
+  assert.equal(state.ask.seen, ctl.seen());
+  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 'turn-1' });
+  // A chat still answering is not marked; once it ends while open, it is.
+  state.ask.threadId = 'ask-7f2c';
+  ctl.track();
+  assert.equal(ctl.seen()['ask-7f2c'], undefined);
+  s.ask = { ...s.ask, running: s.ask.running.filter(r => r.threadId !== 'ask-7f2c'), threads: s.ask.threads.map(t => (t.id === 'ask-7f2c' ? { ...t, last: 'done' } : t)) };
+  ctl.track();
+  assert.equal(ctl.seen()['ask-7f2c'], 'turn-2');
+  // Off the Ask page nothing is marked.
+  state.route = 'inbox';
+  s.ask = { ...s.ask, running: [], threads: s.ask.threads.map(t => (t.id === 'ask-51bd' ? { ...t, last: 'done' } : t)) };
+  state.ask.threadId = 'ask-51bd';
+  ctl.track();
+  assert.equal(ctl.seen()['ask-51bd'], undefined);
+});
+
+test('seen answers: with nothing kept yet, the chats already settled count as seen (no dots on first use)', () => {
+  const storage = memStorage();
+  const { ctl } = pageHarness({ askState: 'twoRunning', threadId: null, threads: {}, storage });
+  ctl.track();
+  assert.deepEqual(ctl.seen(), { 'ask-3a9e': 'turn-1' });
+  assert.deepEqual(JSON.parse(storage.data.get('codemie.ask.seen')), { 'ask-3a9e': 'turn-1' });
+});
+
+test('seen answers: a storage that throws on read and write leaves seen {} and shows no dots, with no exception', () => {
+  const { ctl, state } = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {}, storage: memStorage({}, { fail: true }) });
+  assert.deepEqual(ctl.seen(), {});
+  assert.equal(state.ask.seen, null, 'no dots');
+  assert.doesNotThrow(() => ctl.track());
+  assert.deepEqual(ctl.seen(), {});
+  // Read works, write throws: kept for this session.
+  const storage = memStorage({ 'codemie.ask.seen': '{}' });
+  storage.setItem = () => { throw new Error('quota'); };
+  const half = pageHarness({ askState: 'twoRunning', threadId: 'ask-3a9e', threads: {}, storage });
+  assert.doesNotThrow(() => half.ctl.track());
+  assert.deepEqual(half.ctl.seen(), { 'ask-3a9e': 'turn-1' });
 });
 
 test('a failed Stop shows its error, and Stop can be pressed again', async () => {
