@@ -772,7 +772,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
   }
   // Compact's meeting header and summary use Compact's type sizes; Default keeps its own.
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips', meetings: true });
     await check('compact meeting header and summary: title 20px in the UI font, summary 13px with 15px headings, tight head', async () => {
       await page.waitForSelector('.ws-mtg-head-copy h2');
       await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
@@ -787,15 +787,20 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
       assert(s.mdSize === '13px', `.ws-md is ${s.mdSize}`);
       assert(s.h2Size === '15px', `.ws-md h2 is ${s.h2Size}`);
       assert(s.h3Size === '14px', `.ws-md h3 is ${s.h3Size}`);
+      const t2 = await page.evaluate(() => { const g = (sel, k) => { const el = document.querySelector(sel); return el && getComputedStyle(el)[k]; }; return { gap: g('.ws-mtg-head', 'rowGap'), meta: g('.ws-mtg-meta', 'fontSize'), metaGap: g('.ws-mtg-meta', 'columnGap'), tab: g('.ws-mtg-tab', 'fontSize'), tabPad: g('.ws-mtg-tab', 'paddingLeft') }; });
+      assert(t2.gap === '4px', `head gap ${t2.gap}`);
+      assert(t2.meta === '12px' && t2.metaGap === '8px', `meta ${JSON.stringify(t2)}`);
+      assert(t2.tab === '12px' && t2.tabPad === '8px', `tabs ${JSON.stringify(t2)}`);
       assert(parseFloat(s.head.mb) <= 8, `head margin-bottom ${s.head.mb}`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
   }
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 900, hash: '#/meetings/mtg-philips', meetings: true });
     await check('compact meeting header at 1000: a 120-character title does not run under the actions', async () => {
       await page.waitForSelector('.ws-mtg-head-copy h2');
+      await page.evaluate(() => { const h = document.querySelector('.ws-mtg-head-title'); if (!h.querySelector('.ws-actions')) { const a = document.createElement('div'); a.className = 'ws-actions'; a.innerHTML = '<button class="ws-btn" type="button">Review 3 tasks</button>'; h.append(a); } });
       await page.evaluate(() => { document.querySelector('.ws-mtg-head-copy h2').textContent = 'Quarterly alignment on the Birchwood harbour partnership, pricing tiers, rollout calendar and open legal points ok'; });
       const r = await page.evaluate(() => {
         const head = document.querySelector('.ws-mtg-head-title');
@@ -812,10 +817,12 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     await context.close().catch(() => {});
   }
   {
-    const { page, context, errors } = await openAny({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, settings: { view: 'default' } });
+    const { page, context, errors } = await openAny({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips', meetings: true, settings: { view: 'default' } });
     await check('default meeting header: the title is still 24px', async () => {
       await page.waitForSelector('.ws-mtg-head-copy h2');
       assert(await page.evaluate(() => getComputedStyle(document.querySelector('.ws-mtg-head-copy h2')).fontSize) === '24px', 'Default title is not 24px');
+      const d = await page.evaluate(() => { const g = (sel, k) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[k] : null; }; return { tabPad: g('.ws-mtg-tab', 'paddingLeft'), metaGap: g('.ws-mtg-meta', 'columnGap') }; });
+      assert((d.tabPad === null || d.tabPad === '12px') && (d.metaGap === null || d.metaGap === '10px') && (d.tabPad || d.metaGap), `Default tabs/meta changed ${JSON.stringify(d)}`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
