@@ -332,7 +332,8 @@ mod tests {
         let mut other_turn = turn(1, AT + 2, "Who is Marek Novak?", TurnState::Queued);
         other_turn.job_id = Some("job-10".into());
         let mut two_running = running.clone();
-        two_running[2] = thread("ask-51bd", AT + 2, vec![other_turn]);
+        two_running.remove(2);
+        two_running.insert(0, thread("ask-51bd", AT + 2, vec![other_turn]));
         let states = json!({
             "empty": snapshot(&[], &settings),
             "idle": snapshot(&idle, &settings),

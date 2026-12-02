@@ -857,9 +857,10 @@ mod tests {
             ["ask-51bd", "ask-7f2c"]
         );
         let snapshot = ask::snapshot(&threads, &repository.settings().unwrap());
-        assert_eq!(snapshot["running"]["threadId"], "ask-51bd");
-        assert_eq!(snapshot["running"]["turnId"], "turn-1");
-        assert_eq!(snapshot["running"]["jobId"], "job-tour-ask");
+        assert_eq!(snapshot["running"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["running"][0]["threadId"], "ask-51bd");
+        assert_eq!(snapshot["running"][0]["turnId"], "turn-1");
+        assert_eq!(snapshot["running"][0]["jobId"], "job-tour-ask");
         let jobs = repository.jobs().unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(

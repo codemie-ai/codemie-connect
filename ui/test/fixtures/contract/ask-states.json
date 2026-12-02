@@ -137,6 +137,13 @@
     ],
     "threads": [
       {
+        "id": "ask-51bd",
+        "last": "queued",
+        "title": "Who is Marek Novak?",
+        "turns": 1,
+        "updatedAt": 1795000402
+      },
+      {
         "id": "ask-7f2c",
         "last": "running",
         "title": "What did I promise Priya this week?",
@@ -149,13 +156,6 @@
         "title": "When is the QBR?",
         "turns": 1,
         "updatedAt": 1794996800
-      },
-      {
-        "id": "ask-51bd",
-        "last": "queued",
-        "title": "Who is Marek Novak?",
-        "turns": 1,
-        "updatedAt": 1795000402
       }
     ]
   }

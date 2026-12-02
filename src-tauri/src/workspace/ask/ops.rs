@@ -1319,6 +1319,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_follow_up_in_an_answering_chat_at_the_cap_is_busy_not_the_limit() {
+        let e = env(vec![]);
+        let first = ask(&e.core, json!({"question": "One?"})).await.unwrap();
+        for q in ["Two?", "Three?"] {
+            ask(&e.core, json!({ "question": q })).await.unwrap();
+        }
+        let refused = ask(
+            &e.core,
+            json!({"threadId": first["threadId"], "question": "More?"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "busy");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_in_an_idle_chat_at_the_cap_gets_the_limit() {
+        let e = env(vec![]);
+        let at = now() - 60;
+        store::write(
+            &mut e.core.repo().unwrap(),
+            &thread("ask-idle", at, vec![turn(1, at, "Q?", TurnState::Done)]),
+        )
+        .unwrap();
+        for q in ["One?", "Two?", "Three?"] {
+            ask(&e.core, json!({ "question": q })).await.unwrap();
+        }
+        let refused = ask(
+            &e.core,
+            json!({"threadId": "ask-idle", "question": "More?"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "busy_limit");
+    }
+
+    #[tokio::test]
     async fn a_fourth_answer_is_refused_with_the_limit() {
         let e = env(vec![]);
         for q in ["One?", "Two?", "Three?"] {
