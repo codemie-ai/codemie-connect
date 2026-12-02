@@ -3339,21 +3339,34 @@ test('Default: Cancel closes without asking when the document’s text isn’t c
   closedQuietly(h);
 });
 
-test('Default: Cancel closes without asking when only "Your earlier edit" would go', async () => {
-  const h = await defaultEdit();
-  h.type('# A, mine');
-  const saving = h.save();
-  await tick();
-  h.saves[0].fail(failure('conflict'));
-  await tick();
-  h.reads.at(-1).done({ text: '# Newer' });
-  await saving;
-  await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
-  assert.deepEqual([h.state.meetings.editing.draft, h.state.meetings.editing.mine], ['# Newer', '# A, mine']);
-  h.calls.focus.length = 0;
-  h.draws = h.calls.render;
-  await h.cancel();
-  closedQuietly(h);
+test('Fix 1, item 1: Default’s Cancel asks before "Your earlier edit" goes, also after a Save that worked; Discard closes', async () => {
+  for (const after of ['the conflict', 'a Save that worked']) {
+    const h = await defaultEdit();
+    h.type('# A, mine');
+    const saving = h.save();
+    await tick();
+    h.saves[0].fail(failure('conflict'));
+    await tick();
+    h.reads.at(-1).done({ text: '# Newer' });
+    await saving;
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.deepEqual([h.state.meetings.editing.draft, h.state.meetings.editing.mine], ['# Newer', '# A, mine']);
+    if (after === 'a Save that worked') {
+      h.type('# Newer, with mine');
+      const again = h.save();
+      await tick();
+      h.saves[1].done({ saved: true });
+      await again;
+    }
+    const ed = h.state.meetings.editing;
+    assert.equal(ed?.mine, '# A, mine', after);
+    await h.cancel();
+    // The existing question, as for unsaved text: nothing goes until Discard.
+    assert.equal(h.state.meetings.editing, ed, `${after}: still open`);
+    assert.deepEqual([h.calls.modals.length, h.calls.modals.at(-1)?.title, h.calls.modals.at(-1)?.confirm], [1, 'Discard your changes?', 'Discard'], after);
+    await h.calls.modals.at(-1).onConfirm();
+    assert.equal(h.state.meetings.editing, null, `${after}: Discard closes`);
+  }
 });
 
 test('Default: Cancel asks about an unchanged draft when the cached text differs from it', async () => {
@@ -5071,6 +5084,54 @@ test('C: Default’s "+ Add" has its own typed task: typing there leaves Compact
   assert.deepEqual(h.sees(), ['Compact’s own', SAM, false]);
   h.toView('default');
   assert.equal(drawn(), 'Default’s own', 'and Default’s too');
+});
+
+/** Default's Tasks section for meeting `id` as drawn now, in view: its "+ Add" text and owner. */
+const defaultAddOf = (h, id) => {
+  const html = meetingSections(h.s, { state: { ...h.state, meetings: { ...h.state.meetings, pane: 'tasks' } }, now: NOW, banners: '', reads: () => ({}) });
+  const [f] = html.match(new RegExp(`<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${id}"[^]*?</form>`)) || [];
+  return f ? [f.match(/name="text"[^>]* value="([^"]*)"/)?.[1] ?? '', f.match(/<option value="([^"]*)" selected>/)?.[1]] : null;
+};
+/** Typing in Default's "+ Add" of meeting `id`, as the page's input events. */
+const defaultType = (h, id, text, owner) => {
+  h.form = addForm(text, owner, id);
+  for (const name of ['text', 'owner']) h.ctl.input({ name, type: name === 'owner' ? 'select-one' : 'text', form: h.form, dataset: {}, closest: () => null });
+};
+
+test('Fix 1, item 2: a task sent from Default’s "+ Add" is kept with its meeting while the person is away: refused, it is there on return; added, nothing is', async () => {
+  for (const refused of [true, false]) {
+    const h = adding({ mode: 'default' });
+    defaultType(h, 'mtg-philips', 'Call Sam', SAM);
+    const done = h.add();
+    await tick();
+    await h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' }));
+    assert.deepEqual(defaultAddOf(h, 'mtg-roadmap'), ['', ME], `${refused}: the other meeting’s own form`);
+    h.answers(0, refused && failure('offline'));
+    assert.equal(await done, refused ? 'offline' : 'added');
+    await h.ctl.handle('meeting-select', control({ id: 'mtg-philips' }));
+    assert.deepEqual(defaultAddOf(h, 'mtg-philips'), refused ? ['Call Sam', SAM] : ['', ME], `refused ${refused}: on return`);
+    assert.equal(h.state.meetings.addDraft, null, 'Compact’s is never used');
+    if (!refused) continue;
+    // Typed in, it is the meeting's draft as any other; added, it is gone.
+    defaultType(h, 'mtg-philips', 'Call Sam today', SAM);
+    const again = h.add();
+    await tick();
+    h.answers(1);
+    await again;
+    assert.deepEqual(defaultAddOf(h, 'mtg-philips'), ['', ME]);
+  }
+});
+
+test('Fix 1, item 3: a Default add that ends while Compact is shown leaves nothing to add again in Default', async () => {
+  const h = adding({ mode: 'default' });
+  defaultType(h, 'mtg-philips', 'Call Sam', SAM);
+  const done = h.add();
+  await tick();
+  h.toView('compact');
+  h.answers(0);
+  assert.equal(await done, 'added');
+  h.toView('default');
+  assert.deepEqual(defaultAddOf(h, 'mtg-philips'), ['', ME]);
 });
 
 test('Default: an add is as before: two can run at once, the form is never locked and nothing is kept or drawn for it', async () => {

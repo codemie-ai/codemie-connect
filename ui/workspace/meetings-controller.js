@@ -1454,9 +1454,11 @@ export function createMeetingsController({
   }
 
   /** Whether Cancel asks before it closes edit `ed`: in Compact when text would be lost. Default
-   *  asks as it always did: when the draft differs from the document's text, while that is read. */
+   *  asks as it always did: when the draft differs from the document's text, while that is read;
+   *  and when "Your earlier edit" would go. */
   function asksToCancel(ed) {
     if (!sections()) return editDirty(ed);
+    if (ed?.mine) return true;
     const text = ed ? data(ed.meetingId).docs?.[ed.docId]?.text : null;
     return text !== undefined && text !== null && ed.draft !== text;
   }
@@ -1722,8 +1724,9 @@ export function createMeetingsController({
    *  that meeting (`v.addSent`), wherever the person goes, and is locked, at once and in each draw,
    *  until this save ends: added, it is empty; refused, it is as it was, and once it has been shown
    *  it is as any draft (`drawn`). The draw that unlocks it takes no press away (`renderFree`).
-   *  Default's form has nothing of this: it keeps only the task typed in it (`v.defaultAdd`),
-   *  until that task, unchanged since, is added. */
+   *  Default's form is never locked: it keeps the task typed in it (`v.defaultAdd`) until that
+   *  task, unchanged since, is added, in whichever view the add ends; one refused after the person
+   *  left its meeting is kept with that meeting (`v.defaultSent`) and drawn there again. */
   async function addTask(id, form, f) {
     const text = String(f.get('text') || '').trim();
     if (!text) return focus(`[data-form="meeting-task"][data-id="${quoted(id)}"] [name=text]`);
@@ -1746,16 +1749,21 @@ export function createMeetingsController({
       else sent.saving = false;
       if (!sections() && state.route === 'meetings' && v().selected === id) await renderFree();
     };
+    const typed = sent ? null : { text: String(f.get('text')), owner: String(f.get('owner') ?? '') };
+    const left = leaves;
+    const same = x => !!x && x.text === typed.text && x.owner === typed.owner;
     try {
       await mutate('task_save', { text, owner: owner || null, ownerName: name || (owner === snap().connection?.email ? snap().connection?.displayName : null), status: 'todo', meetingId: id });
     } catch (err) {
+      // Default: the person left its meeting meanwhile, so its form no longer holds it.
+      if (typed && (leaves !== left || v().defaultAdd?.id !== id)) v().defaultSent = { ...v().defaultSent, [id]: typed };
       await ended(false);
       throw err;
     }
     // In Compact not from something else they use by now, nor after they moved.
     const free = sections() || (note() === here && focusFree(place));
-    const typed = v().defaultAdd;
-    if (sections() && typed?.id === id && typed.text === String(f.get('text')) && typed.owner === String(f.get('owner') ?? '')) v().defaultAdd = null;
+    if (typed && v().defaultAdd?.id === id && same(v().defaultAdd)) v().defaultAdd = null;
+    if (typed && same(v().defaultSent?.[id])) delete v().defaultSent[id];
     await ended(true);
     if (free) focus(`${place} [name=text]`);
     return null;
@@ -2077,6 +2085,8 @@ export function createMeetingsController({
     }
     const typed = el?.form?.dataset?.form === 'meeting-task' ? el.form : null;
     if (typed && sections()) {
+      // A task kept with this meeting was in the form: it is in what was typed now.
+      if (v().defaultAdd?.id !== typed.dataset.id) delete v().defaultSent?.[typed.dataset.id];
       v().defaultAdd = { id: typed.dataset.id, text: typed.elements.text.value, owner: typed.elements.owner.value };
       return true;
     }
@@ -2106,6 +2116,9 @@ export function createMeetingsController({
     return true;
   }
 
+  /** Meetings left so far: a Default add refused after its meeting was left is kept with it. */
+  let leaves = 0;
+
   /** The person left a meeting: its unsent Make notes form starts afresh next time, and the
    *  action items' "+ Add" with the task typed in it, open row, last add (its Undo) and add error
    *  go, as does the task typed in Default's — none is kept per meeting (`v.addOpen`, `v.addDraft`,
@@ -2114,6 +2127,7 @@ export function createMeetingsController({
    *  (`v.addSent`). Versions closes, and Compact's Side by side ends. `meeting: false` (notes just
    *  queued, still on the meeting) keeps those two, the last add and its error. */
   function leave(id, { meeting = true } = {}) {
+    if (meeting) leaves++;
     if (meeting) leaveShown();
     if (id && v().makeForm) delete v().makeForm[id];
     Object.assign(v(), { addOpen: false, itemOpen: null }, meeting ? { addDraft: null, defaultAdd: null, added: null, addError: null } : {});

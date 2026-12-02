@@ -131,8 +131,10 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // next one.
   addDraft: null, addSent: {}, panel: null, narrow: { on: false, tab: 'summary', now: null },
   // Default: the task typed in its Tasks section's "+ Add" ({id: meeting id, text, owner}), apart
-  // from Compact's, so typing in one view never replaces what was typed in the other.
-  defaultAdd: null,
+  // from Compact's, so typing in one view never replaces what was typed in the other; and tasks
+  // sent from it and refused after the person left their meeting (meeting id → {text, owner}),
+  // drawn in that meeting's form until typed over or added.
+  defaultAdd: null, defaultSent: {},
 });
 
 /** Whether closing document edit `ed` (`editing` above) would lose text: what was typed isn't
