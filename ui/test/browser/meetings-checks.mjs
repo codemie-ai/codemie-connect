@@ -455,6 +455,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(['mtg-critique', 'mtg-northwind'].includes(first), `needs you first: ${first}`);
         await noOverflow(page, 'Today');
         // The save the last check started may still re-render Today: act once it has settled.
+        await page.locator('.ws-mtg-today .ws-mtg-row-spin').waitFor({ state: 'detached' });
         await settled(page).catch(() => {});
         await page.locator('.ws-mtg-today').scrollIntoViewIfNeeded();
         await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));

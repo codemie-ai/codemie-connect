@@ -52,9 +52,15 @@ export function createMeetingsSettingsController({
   later = (fn, ms) => setTimeout(fn, ms), cancel = handle => clearTimeout(handle), now = () => Date.now(),
 }) {
   let knVaults = { at: 0, list: [], pending: false };
+  const obsidianUnavailable = () => state.pluginsKnown === true && (!Array.isArray(state.installedPlugins) || !state.installedPlugins.some(p => p.id === 'obsidian' && p.enabled !== false && !p.loadError));
   const knowledgeVaults = () => knVaults.list;
   const forgetKnowledge = () => { knVaults = { at: 0, list: knVaults.list, pending: false }; };
   async function loadKnowledgeVaults() {
+    if (obsidianUnavailable()) {
+      const had = knVaults.list.length > 0;
+      knVaults = { at: 0, list: [], pending: false };
+      return had;
+    }
     if (knVaults.pending || (knVaults.at && now() - knVaults.at < 30_000)) return false;
     knVaults.pending = true;
     try {

@@ -502,3 +502,37 @@ test('makeNotesDialog awaits in-flight vaults_summary and call_knowledge when ra
   assert.match(calls.modals[0].body, /name="knowledgeSync"[^>]*checked/);
   assert.match(calls.modals[0].body, /value="client-engagements" selected/);
 });
+
+test('skips Knowledge IPC when pluginsKnown indicates obsidian is absent or disabled', async () => {
+  const s = snapshot();
+  const { ctl, state, calls } = meetingsHarness({
+    s,
+    view: { selected: 'mtg-roadmap', tab: 'notes' },
+    pluginAnswers: {
+      vaults_summary: { defaultVaultId: 'ai-twin-knowledge', vaults: VAULTS },
+      call_knowledge: { vaults: VAULTS, defaultVaultId: 'ai-twin-knowledge', saved: [], queued: null },
+    },
+  });
+  state.pluginsKnown = true;
+  state.installedPlugins = [{ id: 'github', enabled: true }];
+
+  await ctl.load();
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  assert.equal(calls.plugin.length, 0, 'zero pluginCall IPC when obsidian is not installed');
+
+  // Once obsidian is installed and active, IPC proceeds and caches cleanly across subsequent load() calls
+  state.installedPlugins = [{ id: 'obsidian', enabled: true }];
+  ctl.forgetKnowledge();
+  await ctl.load();
+  const countAfterFirst = calls.plugin.length;
+  assert.equal(countAfterFirst, 2, 'fetches vaults_summary + call_knowledge when active');
+  await ctl.load();
+  assert.equal(calls.plugin.length, countAfterFirst, 'cached state skips loadKnowledge on subsequent load()');
+
+  // Disabling obsidian clears cached vaults with zero IPC
+  state.installedPlugins = [{ id: 'obsidian', enabled: false }];
+  ctl.forgetKnowledge();
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  assert.equal(ctl.knowledge().vaults.length, 0);
+  assert.equal(calls.plugin.length, countAfterFirst);
+});

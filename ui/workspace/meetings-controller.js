@@ -126,6 +126,8 @@ export function createMeetingsController({
 
   const KN_SUMMARY_MS = 30_000;
   let kn = { at: 0, vaults: [], defaultVaultId: null, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() };
+  const obsidianUnavailable = () => state.pluginsKnown === true && (!Array.isArray(state.installedPlugins) || !state.installedPlugins.some(p => p.id === 'obsidian' && p.enabled !== false && !p.loadError));
+  const revKeyOf = m => `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}:${m.run?.id || ''}:${m.run?.state || m.run?.status || ''}`;
   const knowledge = () => ({ vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: kn.byMeeting });
   const forgetKnowledge = () => { kn = { at: 0, vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() }; };
   const vaultNameOf = vid => kn.vaults.find(v => v.id === vid)?.name || vid || 'Knowledge';
@@ -155,11 +157,17 @@ export function createMeetingsController({
   }
 
   async function loadKnowledge(m, { force = false } = {}) {
+    if (obsidianUnavailable()) {
+      const had = kn.vaults.length > 0;
+      kn.vaults = [];
+      kn.defaultVaultId = null;
+      return had;
+    }
     let changed = false;
     if (kn.pendingSummary) {
       if (await kn.pendingSummary) changed = true;
     }
-    if (force || now() - kn.at >= KN_SUMMARY_MS) {
+    if (force || !kn.at || now() - kn.at >= KN_SUMMARY_MS) {
       const summaryTask = (async () => {
         let summaryChanged = false;
         try {
@@ -190,7 +198,7 @@ export function createMeetingsController({
       if (await kn.pendingCalls.get(m.id)) changed = true;
       if (!force) return changed;
     }
-    const revKey = `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}:${m.run?.id || ''}:${m.run?.state || m.run?.status || ''}`;
+    const revKey = revKeyOf(m);
     if (!force && kn.byMeeting[m.id] !== undefined && kn.byRev[m.id] === revKey) return changed;
     const callTask = (async () => {
       let callChanged = false;
@@ -264,7 +272,14 @@ export function createMeetingsController({
     const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
     const c = entry(id);
     const shown = shownTabs();
-    const jobs = [loadKnowledge(m)];
+    const needsKn = !obsidianUnavailable() && (
+      !!kn.pendingSummary
+      || kn.pendingCalls.has(m.id)
+      || !kn.at
+      || now() - kn.at >= KN_SUMMARY_MS
+      || (kn.vaults.length > 0 && (kn.byMeeting[m.id] === undefined || kn.byRev[m.id] !== revKeyOf(m)))
+    );
+    const jobs = needsKn ? [loadKnowledge(m)] : [];
     if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
     if (shown.includes('transcript')) jobs.push(loadGlossary());
     if (shown.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
