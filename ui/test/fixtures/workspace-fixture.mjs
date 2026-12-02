@@ -713,5 +713,38 @@ export function pluginContract() {
       manifest: hello,
     },
     signin: contract('plugins-signin'),
+    // Plugin templates on the plugin pages (plugin-templates § 4), for `open({ templatePlugins })`:
+    // `standup` as native reads it (code, a template of each kind and a file it can't use), and
+    // `team-kit`, an invented plugin with templates and no code.
+    templates: {
+      standup: { offer: catalog.plugins.find(p => p.id === 'standup'), inspect: contract('plugins-inspect') },
+      kit: teamKit(),
+    },
+  };
+}
+
+/** `team-kit`: two templates, no code, nothing to ask for, in native's shapes. Its retro
+ *  instructions are long, with a word too long for a phone's line. */
+function teamKit() {
+  const plugin = { pluginId: 'team-kit', pluginName: 'Team kit' };
+  const prompt = `From {{transcript}}, write what went well and what to change next sprint.\n${'Name each owner and the date they agreed to. '.repeat(12)}\nKeep links as they are: https://wiki.example.com/${'retro-'.repeat(40)}end`;
+  return {
+    offer: { id: 'team-kit', name: 'Team kit', version: '1.0.0', summary: 'Templates for your team’s rituals', categories: ['test'], featured: false, installable: true, reason: null, installed: null, update: false },
+    templates: {
+      automations: [{
+        id: 'plugin.team-kit.weekly', ...plugin, name: 'Weekly wins', description: 'Friday’s list of what the team shipped',
+        automation: {
+          name: 'Weekly wins', trigger: { kind: 'schedule', days: [5], time: '16:00' },
+          read: { calendarToday: false, needsReply: false, triggerConversation: false, mailFromSenderDays: 0, commitmentsNotes: true, recentMessages: true },
+          prompt: 'List what the team shipped this week, one line each.',
+          deliver: { today: true, notify: false, draftReply: false, createTasks: false, meetingSummary: null }, catchUp: true,
+        },
+      }],
+      notes: [{
+        id: 'plugin.team-kit.retro', name: 'Retro notes', kind: 'plugin', blurb: 'What went well and what to change', prompt,
+        sections: ['Wins', 'Changes'], extractTasks: true, color: '#2297F6', icon: 'note', skillPath: null, edited: false, ...plugin,
+      }],
+      problems: [],
+    },
   };
 }

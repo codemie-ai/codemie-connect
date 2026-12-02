@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   sheetList, orderSheet, agreement, consentBody, pluginsPanel, offerDetail, installedDetail, pluginsPage,
-  createPluginsController, UNVERIFIED, KNOWLEDGE_LATER, PROXY_NOTE,
+  createPluginsController, templatesSection, UNVERIFIED, KNOWLEDGE_LATER, PROXY_NOTE, NO_CODE,
 } from '../workspace/settings-plugins.js';
+import { readsSentence } from '../workspace/view-automations.js';
 import { pluginNav, renderShell } from '../workspace/shell.js';
 import { tileDefs, today } from '../workspace/view-today.js';
 import { gallery } from '../workspace/today-edit-view.js';
@@ -451,4 +452,155 @@ test('a plugin whose host half did not load says why, and can still be turned of
   // A page that failed after it started says so in those words.
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
+});
+
+// ---------------------------------------------------------------- templates (plugin-templates § 4)
+
+const NO_TEMPLATES = { automations: [], notes: [], problems: [] };
+/** The `<details>` of the template row named `name`. */
+const rowOf = (html, name) => {
+  const at = html.indexOf(`<strong>${name}</strong>`);
+  assert.ok(at >= 0, `row ${name}`);
+  return html.slice(at, html.indexOf('</li>', html.indexOf('</details>', at)));
+};
+
+test('readsSentence says what an automation reads in the editor’s words', () => {
+  assert.equal(readsSentence({ needsReply: true, commitmentsNotes: true }), 'Reads: Needs your reply, My commitments and notes.');
+  assert.equal(readsSentence({ triggerConversation: true, mailFromSenderDays: 7, calendarToday: true }, { kind: 'event', event: 'mail_from' }),
+    'Reads: The message that started it, The sender’s mail from the last 7 days, Today’s calendar.');
+  assert.equal(readsSentence({ triggerConversation: true, recentMessages: true }, { kind: 'event', event: 'meeting_ended' }), 'Reads: The meeting that ended, Messages since the last run.');
+  assert.equal(readsSentence({}, { kind: 'event', event: 'meeting_ready' }), 'Reads the meeting transcript.');
+  assert.equal(readsSentence({ calendarToday: false }), 'Reads nothing.');
+});
+
+test('a marketplace page lists its templates above What it asks for, each with Read as text', () => {
+  const inspect = contract('plugins-inspect');
+  const html = offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': inspect } }));
+  assert.ok(escaped(html), html);
+  const at = html.indexOf('>Templates</h4>');
+  assert.ok(at > 0 && at < html.indexOf('What it asks for'), 'Templates comes first');
+  const prep = rowOf(html, 'Stand-up prep');
+  for (const want of ['>Automation<', 'What to say at the stand-up, before it starts', 'Weekdays at 09:15', 'Reads: Needs your reply, My commitments and notes.', 'Delivers to Today.']) {
+    assert.ok(prep.includes(want), `${want} in ${prep}`);
+  }
+  assert.match(prep, /<details class="ws-plugin-tpl-read"><summary>Read<\/summary>/);
+  assert.ok(prep.includes('<pre class="ws-plugin-tpl-prompt">List what I finished yesterday, what I do today and what blocks me.</pre>'), prep);
+  assert.match(prep, /Catch up on a missed run/);
+  const notes = rowOf(html, 'Stand-up notes');
+  for (const want of ['>Note template<', 'Who said what, and what blocks them', 'Reads the meeting transcript and makes a document.', '<summary>Read</summary>', 'From {{transcript}}, write each person&#39;s update and their blockers.', 'Updates', 'Blockers', 'Finds tasks.']) {
+    assert.ok(notes.includes(want), `${want} in ${notes}`);
+  }
+  // The file it can't use, with why; installing still works.
+  assert.match(html, /<code>templates\/retro\.json<\/code>/);
+  assert.ok(html.includes('Its type isn&#39;t one Connect knows (automation or note).'), html);
+  assert.match(html, /data-action="plugin-install" data-plugin-id="standup"/);
+  // No links before it is installed.
+  assert.doesNotMatch(html, /data-action="automations-tab"|data-tab="meetings-templates"/);
+});
+
+test('a plugin with no code and nothing to ask for says so, in place of the empty sheet', () => {
+  const inspect = contract('plugins-inspect');
+  const page = d => offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': { ...inspect, ...d } } }));
+  const plain = page({ hasCode: false, sheet: [] });
+  assert.ok(plain.includes(NO_CODE) && NO_CODE === 'This plugin has no code and asks for no permissions.');
+  assert.doesNotMatch(plain, /It asks for no permissions/);
+  assert.match(page({ hasCode: true, sheet: [] }), /It asks for no permissions\./);
+  assert.ok(!page({ hasCode: false }).includes(NO_CODE), 'a sheet with lines is shown');
+  assert.ok(!page({ hasCode: undefined, sheet: [] }).includes(NO_CODE), 'an older answer is never said to have no code');
+  // On its installed page, in place of "no permissions agreed yet".
+  const p = { ...contract('plugins-installed')[0], hasCode: false, agreed: [], templates: NO_TEMPLATES };
+  const detail = installedDetail(readyUi({ installed: [p] }), 'standup', null);
+  assert.ok(detail.includes(NO_CODE));
+  assert.doesNotMatch(detail, /It has no permissions agreed yet/);
+});
+
+test('the install window says how many templates it adds, apart from the sheet', async () => {
+  const inspect = contract('plugins-inspect');
+  const two = consentBody(inspect.sheet, { templates: 2 });
+  assert.match(two, /<\/ol><p class="ws-modal-text ws-consent-templates">Adds 2 templates\.<\/p>/);
+  assert.match(consentBody([], { templates: 1 }), /Adds 1 template\./);
+  assert.doesNotMatch(consentBody(inspect.sheet), /Adds/);
+  assert.ok(consentBody([], { templates: 1, noCode: true }).includes(NO_CODE));
+
+  // A plugin with templates and no permissions: the empty sheet can be agreed to as it is.
+  const plain = { ...inspect, id: 'kit', name: 'Kit', hasCode: false, sheet: [], sheetHash: 'e0', templates: { ...inspect.templates, problems: [] } };
+  const sent = [];
+  let modal;
+  const answers = {
+    installed: () => [], markets: () => contract('plugins-markets'), catalog: () => contract('plugins-catalog'), inspect: () => plain,
+    install: d => { sent.push(d); return { status: 'installed', plugin: {} }; },
+  };
+  const c = createPluginsController({
+    request: async (op, data) => answers[op](data), render: () => {}, toast: () => {},
+    openModal: opts => { modal = opts; return { querySelector: () => ({ disabled: false }), querySelectorAll: () => [], addEventListener() {} }; },
+  });
+  await c.load();
+  const el = { dataset: { pluginId: 'kit', market: 'acme' } };
+  await c.handle('plugin-offer', el);
+  await c.handle('plugin-install', el);
+  assert.match(modal.body, /Adds 2 templates\./);
+  assert.ok(modal.body.includes(NO_CODE));
+  await modal.onSubmit({ getAll: () => [] });
+  assert.deepEqual(sent, [{ market: 'acme', id: 'kit', agreed: [], sheetHash: 'e0' }]);
+});
+
+test('an installed plugin’s page has its templates, with links while it is on', () => {
+  const standup = contract('plugins-installed')[0];
+  const page = p => installedDetail(readyUi({ installed: [{ ...standup, ...p }] }), 'standup', null);
+  const on = page({});
+  assert.ok(escaped(on), on);
+  assert.ok(on.includes('>Templates</h4>') && on.includes('<strong>Stand-up prep</strong>') && on.includes('<strong>Stand-up notes</strong>'));
+  assert.match(on, /<code>templates\/retro\.json<\/code>/);
+  assert.match(on, /data-action="automations-tab"[^>]*data-tab="templates"/);
+  assert.match(on, /data-action="settings-tab"[^>]*data-tab="meetings-templates"/);
+  assert.doesNotMatch(on, /Turn the plugin on to use its templates/);
+  assert.match(on, /data-action="plugin-enable"/, 'the switch is still there');
+  // A link only for a kind it has.
+  const autos = page({ templates: { ...standup.templates, notes: [] } });
+  assert.match(autos, /data-action="automations-tab"/);
+  assert.doesNotMatch(autos, /data-tab="meetings-templates"/);
+  const notes = page({ templates: { ...standup.templates, automations: [] } });
+  assert.doesNotMatch(notes, /data-action="automations-tab"/);
+  assert.match(notes, /data-tab="meetings-templates"/);
+  // Off: said, and no links.
+  const off = page({ enabled: false });
+  assert.match(off, /Turn the plugin on to use its templates\./);
+  assert.doesNotMatch(off, /data-action="automations-tab"|data-tab="meetings-templates"/);
+  assert.ok(off.includes('<strong>Stand-up prep</strong>'), 'still listed');
+  // The marketplace page draws the same rows, with neither the note nor links.
+  const offered = templatesSection(standup);
+  assert.ok(offered.includes('<strong>Stand-up prep</strong>'));
+  assert.doesNotMatch(offered, /Turn the plugin on|data-action="automations-tab"/);
+});
+
+test('a plugin with no templates and no problems looks as it did', () => {
+  const standup = contract('plugins-installed')[0];
+  const { templates: _t, hasCode: _c, ...before } = standup;
+  const same = (a, b) => installedDetail(readyUi({ installed: [a] }), 'standup', null) === installedDetail(readyUi({ installed: [b] }), 'standup', null);
+  assert.ok(same({ ...before, templates: NO_TEMPLATES, hasCode: true }, before));
+  assert.equal(templatesSection({ templates: NO_TEMPLATES }), '');
+  const inspect = contract('plugins-inspect');
+  const { templates: _x, hasCode: _y, ...older } = inspect;
+  const offer = d => offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': d } }));
+  assert.equal(offer({ ...older, templates: NO_TEMPLATES, hasCode: true }), offer(older));
+  // Problems alone still show the section.
+  assert.match(templatesSection({ templates: { ...NO_TEMPLATES, problems: inspect.templates.problems } }), /templates\/retro\.json/);
+});
+
+test('template words, file names and reasons stay text', () => {
+  const inspect = contract('plugins-inspect');
+  const [a] = inspect.templates.automations;
+  const [n] = inspect.templates.notes;
+  const templates = {
+    automations: [{ ...a, name: HOSTILE, description: HOSTILE, automation: { ...a.automation, prompt: HOSTILE, trigger: { kind: 'event', event: 'mail_from', senders: [HOSTILE], keywords: [HOSTILE] } } }],
+    notes: [{ ...n, name: HOSTILE, blurb: HOSTILE, prompt: HOSTILE, sections: [HOSTILE] }],
+    problems: [{ file: HOSTILE, reason: HOSTILE }],
+  };
+  for (const html of [
+    offerDetail(readyUi({ offer: { market: 'acme', id: 'standup' }, inspect: { 'acme/standup': { ...inspect, templates } } })),
+    installedDetail(readyUi({ installed: [{ ...contract('plugins-installed')[0], templates }] }), 'standup', null),
+  ]) {
+    assert.ok(escaped(html), html);
+    assert.ok(html.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'));
+  }
 });

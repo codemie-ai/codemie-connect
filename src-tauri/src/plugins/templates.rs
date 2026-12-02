@@ -215,6 +215,16 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Checked {
     out
 }
 
+/// What a plugin's page says about the plugin in `dir`: whether it has code (a `main` or a
+/// `client`), and its templates as checked. Without both its folder and its manifest it lists no
+/// templates and counts as having code, so a page never says a plugin it couldn't read has none.
+pub(crate) fn on_page(dir: Option<&Path>, m: Option<&Manifest>) -> (bool, Checked) {
+    match (dir, m) {
+        (Some(dir), Some(m)) => (m.main.is_some() || m.client.is_some(), check(dir, m)),
+        _ => (true, Checked::default()),
+    }
+}
+
 fn problem(file: &str, reason: impl Into<String>) -> Problem {
     Problem {
         file: file.into(),

@@ -1804,6 +1804,28 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-sheet-marks{display:flex;gap:6px;flex-shrink:0}
 .ws-sheet-tick{margin-top:1px}
 .ws-modal #plugin-consent{margin-top:12px}
+.ws-consent-templates{margin-top:12px}
+/* A plugin's templates on its pages (plugin-templates § 4): plugin text wraps, never widens the page. */
+.ws-plugin-tpls{list-style:none;margin:0;padding:0;display:grid;border:1px solid var(--ws-border);border-radius:10px;overflow:hidden}
+.ws-plugin-tpl{display:grid;gap:6px;min-width:0;padding:12px 14px;border-top:1px solid var(--ws-border);background:var(--ws-card);overflow-wrap:anywhere}
+.ws-plugin-tpl:first-child{border-top:0}
+.ws-plugin-tpl-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.ws-plugin-tpl-head strong{min-width:0;font-size:var(--ws-fs-body-sm)}
+.ws-plugin-tpl-text{margin:0;font-size:var(--ws-fs-body-sm);line-height:19px;color:var(--ws-text-2)}
+.ws-plugin-tpl-facts{list-style:none;margin:0;padding:0;display:grid;gap:2px;font-size:var(--ws-fs-secondary);line-height:18px;color:var(--ws-muted)}
+.ws-plugin-tpl-facts li{display:flex;gap:6px;align-items:flex-start;min-width:0}
+.ws-plugin-tpl-facts .ws-icon{flex-shrink:0;width:14px;height:14px;margin-top:2px}
+.ws-plugin-tpl-read{min-width:0;font-size:var(--ws-fs-secondary)}
+.ws-plugin-tpl-read summary{cursor:pointer;width:max-content;font-weight:600;color:var(--ws-blue)}
+.ws-plugin-tpl-prompt{margin:8px 0 0;max-height:50vh;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--ws-input);border:1px solid var(--ws-border);font-family:var(--font-mono);font-size:var(--ws-fs-secondary);line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ws-text-2)}
+.ws-plugin-tpl-settings{margin:8px 0 0;display:grid;gap:4px}
+.ws-plugin-tpl-settings div{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr);gap:8px}
+.ws-plugin-tpl-settings dt{color:var(--ws-muted)}
+.ws-plugin-tpl-settings dd{margin:0;color:var(--ws-text-2)}
+.ws-plugin-tpl-problem{margin-top:8px;overflow-wrap:anywhere}
+.ws-plugin-tpl-problem span{min-width:0}
+.ws-plugin-templates .ws-plugin-links{margin-top:8px}
+.ws-plugin-templates>.ws-muted.ws-hint{margin:8px 0 0}
 .ws-market-source{display:flex;gap:8px;align-items:center}
 .ws-market-source .ws-input{flex:1;min-width:0}
 .ws-address-form{align-items:flex-end;padding:12px 0;border-top:1px solid var(--ws-border)}

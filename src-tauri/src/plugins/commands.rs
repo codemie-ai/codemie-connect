@@ -9,7 +9,7 @@
 //! | `market_refresh` | `{market}` | `Market` |
 //! | `market_remove` | `{market}` | `[Market]` |
 //! | `catalog` | `{market}` | `{market: Market, plugins: [Offer]}` |
-//! | `inspect` | `{market, id}` | `Offer` with `market`, `source`, `commit`, `sheet` and `sheetHash` |
+//! | `inspect` | `{market, id}` | `Offer` with `market`, `source`, `commit`, `sheet`, `sheetHash`, `hasCode` and `templates` (`{automations, notes, problems}`, read from the fetched copy) |
 //! | `install` | `{market, id, agreed, sheetHash}` | `{status: "installed", plugin: Installed}` |
 //! | `update` | `{id, agreed?, sheetHash?}` | the same, or `{status: "needs_consent", id, name, version, lines, sheet, sheetHash}` |
 //! | `set_enabled` | `{id, enabled, agreed?, sheetHash?}` | `Installed`, or turning it on with lines not agreed to: `{status: "needs_consent", …}` as `update` |
@@ -17,7 +17,7 @@
 //! | `set_setting` | `{id, key, value}` | `Installed`: a declared setting the user set in Connect (not a `hosts_from` one or a folder); `null` or `""` clears it; a `secret` is write-only, and saving or clearing a task provider's secret queues a sync |
 //! | `client_storage` | `{id, items?}` | `{items}`: what its client half keeps (read, or replaced with `items`) |
 //! | `remove` | `{id, deleteData}` | `{removed, deletedData}` (also for the kept data of a removed plugin) |
-//! | `installed` | | `[Installed]`, each with its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`; a secret only as `set: true\|false`), and `loadError` when it is on but its host half didn't load |
+//! | `installed` | | `[Installed]`, each with `hasCode` and the installed version's `templates`, its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`; a secret only as `set: true\|false`), and `loadError` when it is on but its host half didn't load |
 //! | `registry_reset` | | `{saved, adopted, leftovers}`, only when the list is `registry_unreadable` |
 //! | `signin` | `{id, host}` | `{signedIn, host, from}`: the user's Sign in on the plugin's settings |
 //! | `signout` | `{id, host}` | `{signedIn: false, host}` |
@@ -49,6 +49,7 @@ use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
 use super::registry::{Market, PluginPaths, Registry, Source};
+use super::templates::{self, Checked};
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
 use crate::workspace::WorkspaceState;
@@ -776,12 +777,18 @@ struct DetailView {
     sheet: Vec<SheetLine>,
     /// `install::sheet_hash(sheet)`: sent back with the agreement.
     sheet_hash: String,
+    /// It has a `main` or a `client` (true when its manifest can't be read).
+    has_code: bool,
+    /// Its templates, read from the fetched marketplace copy: what installing would add.
+    templates: Checked,
 }
 
 fn inspect(paths: &PluginPaths, name: &str, id: &str) -> Result<Value> {
     let reg = Registry::load(paths)?;
     let m = find_market(&reg, name)?;
     let o = install::offer(paths, &m, id)?;
+    let dir = market::plugin_dir(paths, &m, id).ok().map(|(_, dir)| dir);
+    let (has_code, templates) = templates::on_page(dir.as_deref(), o.manifest.as_ref());
     to_json(DetailView {
         offer: offer_view(&reg, &m, &o),
         market: m.name.clone(),
@@ -789,6 +796,8 @@ fn inspect(paths: &PluginPaths, name: &str, id: &str) -> Result<Value> {
         commit: m.commit.clone(),
         sheet_hash: install::sheet_hash(&o.sheet),
         sheet: o.sheet,
+        has_code,
+        templates,
     })
 }
 
@@ -810,6 +819,10 @@ struct InstalledView {
     update: Option<String>,
     /// Set when its files can't be read.
     problem: Option<String>,
+    /// It has a `main` or a `client` (true when its manifest can't be read).
+    has_code: bool,
+    /// The templates of the installed version, whether or not it is on.
+    templates: Checked,
     #[serde(flatten)]
     extras: Extras,
 }
@@ -834,7 +847,11 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
             format!("“{}” isn’t installed.", id.escape_debug()),
         )
     })?;
-    let manifest = install::installed_manifest(paths, id, p);
+    let dir = install::installed_dir(paths, id, p);
+    let manifest = dir
+        .as_deref()
+        .and_then(|dir| super::manifest::parse_manifest(dir).ok());
+    let (has_code, templates) = templates::on_page(dir.as_deref(), manifest.as_ref());
     // Only its own marketplace offers it updates: the same name and the same source.
     let update = reg
         .market(&p.market)
@@ -863,6 +880,8 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         problem: manifest
             .is_none()
             .then(|| "Its files can’t be read. Remove it and install it again.".to_string()),
+        has_code,
+        templates,
         extras: extras::extras(paths, id, p, manifest.as_ref()),
     })
 }
@@ -1366,6 +1385,32 @@ mod tests {
         ] {
             testkit::write_plugin(&upstream.join("plugins").join(id), m);
         }
+        // Its templates: one of each kind, and a file Connect can't use.
+        testkit::write_templates(
+            &upstream.join("plugins/standup"),
+            &[
+                (
+                    "templates/prep.json",
+                    json!({"type": "automation", "id": "prep", "name": "Stand-up prep",
+                        "description": "What to say at the stand-up, before it starts",
+                        "automation": {"trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "09:15"},
+                            "read": {"needsReply": true, "commitmentsNotes": true},
+                            "prompt": "List what I finished yesterday, what I do today and what blocks me.",
+                            "deliver": {"today": true}}}),
+                ),
+                (
+                    "templates/notes.json",
+                    json!({"type": "note", "id": "notes", "name": "Stand-up notes",
+                        "description": "Who said what, and what blocks them",
+                        "note": {"prompt": "From {{transcript}}, write each person's update and their blockers.",
+                            "sections": ["Updates", "Blockers"]}}),
+                ),
+                (
+                    "templates/retro.json",
+                    json!({"type": "retro", "id": "retro", "name": "Retro"}),
+                ),
+            ],
+        );
         testkit::write_catalog(
             &upstream,
             "Acme",
@@ -1814,5 +1859,181 @@ mod tests {
         assert_eq!(e.code, "not_found");
         assert!(Arc::ptr_eq(&before, &core.plugin_templates()));
         assert_eq!(changed_events(&core), 0);
+    }
+
+    /// An automation template, a note template and a file that isn't a template, for the plugin
+    /// in `dir`; `say` goes into both templates' instructions.
+    fn write_kit_templates(dir: &std::path::Path, say: &str) {
+        testkit::write_templates(
+            dir,
+            &[
+                (
+                    "templates/brief.json",
+                    json!({"type": "automation", "id": "brief", "name": "Team brief",
+                        "description": "Your team's day at 08:00",
+                        "automation": {"trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:00"},
+                            "read": {"calendarToday": true, "commitmentsNotes": true},
+                            "prompt": format!("Brief me. {say}"), "deliver": {"today": true}}}),
+                ),
+                (
+                    "templates/retro.json",
+                    json!({"type": "note", "id": "retro", "name": "Retro notes",
+                        "description": "What went well and what to change",
+                        "note": {"prompt": format!("Notes from {{{{transcript}}}}. {say}"), "sections": ["Wins", "Changes"]}}),
+                ),
+                (
+                    "templates/odd.json",
+                    json!({"type": "dance", "id": "odd", "name": "Odd"}),
+                ),
+            ],
+        );
+    }
+
+    fn rewrite_note(dir: &std::path::Path, say: &str) {
+        let file = dir.join("templates/retro.json");
+        let mut t: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        t["note"]["prompt"] = json!(format!("Notes from {{{{transcript}}}}. {say}"));
+        std::fs::write(&file, t.to_string()).unwrap();
+    }
+
+    fn note_prompt(view: &Value) -> &str {
+        view["templates"]["notes"][0]["prompt"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_plugin_page_shows_its_templates_before_and_after_installing() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[manifest("kit", "1.0.0")]);
+        let offered = env.market.join("plugins/kit");
+        write_kit_templates(&offered, "First words.");
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+
+        // Before installing: the whole text of both kinds, and the problem, from the marketplace.
+        let shown = run("inspect", json!({"market": "local", "id": "kit"})).unwrap();
+        assert_eq!(shown["hasCode"], true);
+        let t = &shown["templates"];
+        assert_eq!(t["automations"][0]["id"], "plugin.kit.brief");
+        assert_eq!(
+            t["automations"][0]["description"],
+            "Your team's day at 08:00"
+        );
+        assert_eq!(
+            t["automations"][0]["automation"]["prompt"],
+            "Brief me. First words."
+        );
+        assert_eq!(
+            t["automations"][0]["automation"]["read"]["commitmentsNotes"],
+            true
+        );
+        assert_eq!(t["notes"][0]["id"], "plugin.kit.retro");
+        assert_eq!(
+            note_prompt(&shown),
+            "Notes from {{transcript}}. First words."
+        );
+        assert_eq!(t["notes"][0]["sections"], json!(["Wins", "Changes"]));
+        assert_eq!(t["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(t["problems"][0]["file"], "templates/odd.json");
+        assert!(t["problems"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("type"));
+        assert_eq!(
+            testkit::count(&env.paths.installed()),
+            0,
+            "reading installs nothing"
+        );
+        // A catalog never reads template files.
+        let catalog = run("catalog", json!({"market": "local"})).unwrap();
+        let offer = &catalog["plugins"][0];
+        assert_eq!(offer["id"], "kit");
+        assert!(
+            offer.get("templates").is_none() && offer.get("hasCode").is_none(),
+            "{offer}"
+        );
+
+        run(
+            "install",
+            json!({"market": "local", "id": "kit", "agreed": shown["sheet"].as_array().unwrap().iter().map(|l| l["key"].clone()).collect::<Vec<_>>(), "sheetHash": shown["sheetHash"]}),
+        )
+        .unwrap();
+        // The marketplace changes: its page shows the new text, the installed page what was installed.
+        rewrite_note(&offered, "Second words.");
+        let shown = run("inspect", json!({"market": "local", "id": "kit"})).unwrap();
+        assert_eq!(
+            note_prompt(&shown),
+            "Notes from {{transcript}}. Second words."
+        );
+        let installed = run("installed", Value::Null).unwrap();
+        assert_eq!(installed[0]["hasCode"], true);
+        assert_eq!(
+            note_prompt(&installed[0]),
+            "Notes from {{transcript}}. First words."
+        );
+        assert_eq!(
+            installed[0]["templates"]["automations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            installed[0]["templates"]["problems"][0]["file"],
+            "templates/odd.json"
+        );
+
+        // Turned off, it still lists the templates it installed.
+        let off = run("set_enabled", json!({"id": "kit", "enabled": false})).unwrap();
+        assert_eq!(off["enabled"], false);
+        assert_eq!(note_prompt(&off), "Notes from {{transcript}}. First words.");
+        let installed = run("installed", Value::Null).unwrap();
+        assert_eq!(
+            installed[0]["templates"]["notes"].as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn has_code_is_false_only_for_a_plugin_it_can_read_with_no_main_or_client() {
+        let env = testkit::env();
+        let dir = env.market.join("plugins/plain");
+        testkit::write_plain(&dir, manifest("plain", "1.0.0"));
+        write_kit_templates(&dir, "Plain words.");
+        testkit::write_catalog(&env.market, "local", &[("plain", "./plugins/plain")]);
+        market::add(&env.paths, &testkit::NoGit, env.market.to_str().unwrap()).unwrap();
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+
+        let shown = run("inspect", json!({"market": "local", "id": "plain"})).unwrap();
+        assert_eq!(shown["hasCode"], false);
+        assert_eq!(shown["sheet"], json!([]));
+        let out = run(
+            "install",
+            json!({"market": "local", "id": "plain", "agreed": [], "sheetHash": shown["sheetHash"]}),
+        )
+        .unwrap();
+        assert_eq!(out["plugin"]["hasCode"], false);
+        assert_eq!(
+            out["plugin"]["templates"]["notes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Its installed manifest can't be read: no templates, and it isn't said to have no code.
+        std::fs::write(
+            env.paths
+                .installed()
+                .join("plain/1.0.0")
+                .join(crate::plugins::manifest::MANIFEST_FILE),
+            "{",
+        )
+        .unwrap();
+        let installed = run("installed", Value::Null).unwrap();
+        assert!(installed[0]["problem"].is_string());
+        assert_eq!(installed[0]["hasCode"], true);
+        assert_eq!(
+            installed[0]["templates"],
+            json!({"automations": [], "notes": [], "problems": []})
+        );
     }
 }

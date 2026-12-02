@@ -7,6 +7,7 @@
   "client": null,
   "commit": null,
   "enabled": true,
+  "hasCode": true,
   "hash": "cc1248739331f40a1d9cc6057db67274ca4c92be8ac8144f517c01edbd3e07e8",
   "id": "todoist",
   "installedAt": "2026-11-17T09:30:00Z",
@@ -39,6 +40,11 @@
   "signin": [],
   "source": "/Users/qa/Plugins/acme-market",
   "summary": "Keeps Connect's tasks in your Todoist",
+  "templates": {
+    "automations": [],
+    "notes": [],
+    "problems": []
+  },
   "update": null,
   "version": "1.0.0",
   "widgets": []

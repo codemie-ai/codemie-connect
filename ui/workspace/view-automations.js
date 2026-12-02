@@ -194,6 +194,18 @@ export function deliveriesSentence(deliver = {}, providerName = 'Connect', templ
   return `Delivers to ${words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0]}.`;
 }
 
+/** What an automation reads, in its editor's words ("Reads: Needs your reply, My commitments and
+ *  notes."); a summary automation reads the meeting's transcript. `trigger` names the event, as
+ *  the editor's first box reads a meeting that ended, not a message. */
+export function readsSentence(read = {}, trigger = {}) {
+  if (trigger.kind === 'event' && trigger.event === SUMMARY_EVENT) return 'Reads the meeting transcript.';
+  const keys = [];
+  if (read.triggerConversation) keys.push(trigger.event === 'meeting_ended' ? 'meeting' : 'triggerConversation');
+  if ((read.mailFromSenderDays || 0) > 0 || read.senderMail) keys.push('senderMail');
+  keys.push(...['calendarToday', 'needsReply', 'recentMessages', 'commitmentsNotes'].filter(key => read[key]));
+  return keys.length ? `Reads: ${keys.map(key => READS[key][0]).join(', ')}.` : 'Reads nothing.';
+}
+
 /** When a schedule runs next, in the workspace zone: "Today 17:30", "Tomorrow 08:45", "Fri 16:00". */
 export function nextRunLabel(a, zone, nowMs = Date.now()) {
   const t = a?.trigger || {};

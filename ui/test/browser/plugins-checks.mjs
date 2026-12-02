@@ -335,6 +335,101 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     await c?.close().catch(() => {});
     await context.close().catch(() => {});
   }
+
+  // A plugin's templates on its pages (plugin-templates § 4): read before installing, a plugin
+  // with code and a file it can't use, a templates-only plugin installed and turned off. At the
+  // window's narrowest (its minWidth, 1000 px) long instructions wrap inside the page.
+  const NO_CODE = 'This plugin has no code and asks for no permissions.';
+  const READS = new Set(['markets', 'installed', 'catalog', 'inspect', 'market_add', 'pick_folder', 'client_storage']);
+  for (const [theme, width, height] of [['dark', 1440, 900], ['light', 1000, 760]]) {
+    const tag = `${theme}-${width}`;
+    const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/plugins', templatePlugins: true, features: true });
+    await check(`${tag}: plugin templates: read before installing, a bad file, install a templates-only plugin, turn it off`, async () => {
+      await page.waitForSelector('[data-action="market-add"]');
+      await page.click('[data-action="market-add"]');
+      await page.waitForSelector(`${dialog} #market-source`);
+      await page.click(`${dialog} [data-action="market-pick"]`);
+      await page.waitForFunction(() => document.querySelector('#market-source')?.value === '/Users/qa/Plugins/acme-market');
+      await page.click(submit);
+      await page.waitForSelector('.ws-offer[data-plugin-id="standup"]');
+
+      // Code, two templates and a file it can't use: Templates comes before What it asks for.
+      await page.click('.ws-offer[data-plugin-id="standup"] .ws-offer-open');
+      await page.waitForSelector('.ws-plugin-templates');
+      await page.waitForSelector('#plugin-sheet');
+      const before = await page.evaluate(() => !!(document.querySelector('.ws-plugin-templates').compareDocumentPosition(document.querySelector('#plugin-sheet')) & Node.DOCUMENT_POSITION_FOLLOWING));
+      assert(before, 'Templates comes before What it asks for');
+      const notes = page.locator('.ws-plugin-tpl', { hasText: 'Stand-up notes' });
+      assert((await notes.innerText()).includes('Reads the meeting transcript and makes a document.'), await notes.innerText());
+      const prep = page.locator('.ws-plugin-tpl', { hasText: 'Stand-up prep' });
+      const prepText = await prep.textContent();
+      for (const want of ['Automation', 'Weekdays at 09:15', 'Reads: Needs your reply, My commitments and notes.', 'Delivers to Today.']) assert(prepText.includes(want), `${want} in ${prepText}`);
+      assert(!(await notes.locator('.ws-plugin-tpl-prompt').isVisible()), 'Read starts closed');
+      await notes.locator('summary').click();
+      const prompt = await notes.locator('.ws-plugin-tpl-prompt').innerText();
+      assert(prompt === "From {{transcript}}, write each person's update and their blockers.", `instructions as text: ${prompt}`);
+      const problem = await page.locator('.ws-plugin-tpl-problem').innerText();
+      assert(problem.includes('templates/retro.json') && problem.includes('Its type isn\'t one Connect knows'), problem);
+      assert(await page.locator('[data-action="plugin-install"][data-plugin-id="standup"]').count() === 1, 'it can still be installed');
+      const ops = (await page.evaluate(() => window.__bridgeCalls)).map(([op]) => op).filter(op => !op.includes('_') || ['market_add', 'pick_folder', 'client_storage'].includes(op));
+      assert(ops.includes('inspect') && ops.every(op => READS.has(op)), `only reads so far: ${ops}`);
+      await noOverflow(page, 'standup’s page');
+      await settle(page);
+      await shot(page, `plugins-${tag}-templates-offer`);
+
+      // Templates and no code: the sentence instead of an empty sheet; long instructions wrap.
+      await page.click('[data-action="plugin-back"]');
+      await page.waitForSelector('.ws-offer[data-plugin-id="team-kit"]');
+      await page.click('.ws-offer[data-plugin-id="team-kit"] .ws-offer-open');
+      await page.waitForSelector('.ws-plugin-templates');
+      assert((await page.locator('#plugin-sheet').innerText()).trim() === NO_CODE, 'no code, nothing asked');
+      const retro = page.locator('.ws-plugin-tpl', { hasText: 'Retro notes' });
+      await retro.locator('summary').click();
+      await retro.locator('.ws-plugin-tpl-prompt').waitFor();
+      await noOverflow(page, 'long instructions');
+      const wraps = await page.evaluate(() => [...document.querySelectorAll('.ws-plugin-tpl-prompt')].filter(el => el.offsetParent).every(el => el.scrollWidth <= el.clientWidth + 1));
+      assert(wraps, 'the instructions wrap instead of scrolling sideways');
+      await settle(page);
+      await shot(page, `plugins-${tag}-templates-only`);
+      await page.click('[data-action="plugin-install"][data-plugin-id="team-kit"]');
+      await page.waitForSelector(`${dialog} #plugin-consent`);
+      const body = await page.locator(`${dialog}`).innerText();
+      assert(body.includes('Adds 2 templates.') && body.includes(NO_CODE), body);
+      assert(await page.locator(`${dialog} .ws-consent-templates`).evaluate(el => !el.closest('#plugin-consent')), 'outside the permission list');
+      assert(!(await page.locator(submit).isDisabled()), 'an empty sheet can be agreed to');
+      await page.waitForTimeout(450);
+      await shot(page, `plugins-${tag}-templates-consent`);
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      const installs = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'install').map(([, d]) => d);
+      assert(installs.length === 1 && installs[0].id === 'team-kit' && installs[0].agreed.length === 0 && installs[0].sheetHash === 'kit0', JSON.stringify(installs));
+
+      // Its own page: the same section, and links to where its templates are used.
+      await page.click('[data-action="plugin-back"]');
+      await page.click('.ws-plugin-row[data-plugin-id="team-kit"] .ws-plugin-open');
+      await page.waitForFunction(() => location.hash === '#/settings/plugins/team-kit');
+      await page.waitForSelector('.ws-plugin-templates [data-action="automations-tab"][data-tab="templates"]');
+      assert(await page.locator('.ws-plugin-templates [data-action="settings-tab"][data-tab="meetings-templates"]').count() === 1, 'Note templates link');
+      assert((await page.locator('.ws-plugin-detail').innerText()).includes('Weekly wins'), 'its templates listed');
+      await noOverflow(page, 'team-kit’s page');
+      await shot(page, `plugins-${tag}-templates-installed`);
+      await page.click('.ws-plugin-templates [data-action="automations-tab"]');
+      await page.waitForFunction(() => location.hash === '#/automations/templates');
+      await page.locator('.ws-auto-template', { hasText: 'Weekly wins' }).waitFor();
+
+      // Off: its templates aren't available, so the links go.
+      await page.click('.ws-nav button[data-route=settings]');
+      await page.click('.ws-settings-nav button[data-tab=plugins]');
+      await page.click('.ws-plugin-row[data-plugin-id="team-kit"] .ws-plugin-open');
+      await page.waitForSelector('.ws-plugin-templates');
+      await page.locator('.ws-plugin-head .ws-switch').click();
+      await page.waitForFunction(() => document.querySelector('.ws-plugin-templates')?.textContent.includes('Turn the plugin on to use its templates.'));
+      assert(await page.locator('.ws-plugin-templates [data-action="automations-tab"], .ws-plugin-templates [data-tab="meetings-templates"]').count() === 0, 'no links while off');
+      await shot(page, `plugins-${tag}-templates-off`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */

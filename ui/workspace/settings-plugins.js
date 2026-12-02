@@ -11,9 +11,11 @@ import { icon } from './icons.js';
 import { badge, button, card, emptyState, settingRow, toggle, spinner } from './ui.js';
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
+import { deliveriesSentence, readsSentence, triggerSummary } from './view-automations.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
+export const NO_CODE = 'This plugin has no code and asks for no permissions.';
 export const PROXY_NOTE = 'Git marketplaces are cloned over HTTPS with the proxy set in Connect’s environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY). The macOS system proxy settings aren’t used.';
 
 /** How far Connect supports a sheet line: its marker's words, tone and icon, in sheet order. */
@@ -36,8 +38,8 @@ const shortCommit = c => (typeof c === 'string' ? c.slice(0, 7) : '');
 
 /** A permission sheet, every line with its support marker. With `consent`, each line has a box
  *  to tick; `fresh` names the lines that are new since the user last agreed. */
-export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet' } = {}) {
-  if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">It asks for no permissions.</p>`;
+export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet', noCode = false } = {}) {
+  if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">${noCode ? NO_CODE : 'It asks for no permissions.'}</p>`;
   return `<ol class="ws-sheet" id="${e(id)}">${orderSheet(lines).map(l => {
     const status = statusOf(l);
     const [label, tone, ico] = SUPPORT[status];
@@ -58,11 +60,18 @@ export function agreement(lines, ticked) {
 
 const unverified = () => `<p class="ws-inline-note ws-warning ws-unverified">${icon('shield')}<span>${e(UNVERIFIED)}</span></p>`;
 
-/** The consent dialog's body: what agreeing means, and every line with a box to tick. */
-export function consentBody(lines, { fresh = [], intro } = {}) {
+/** "Adds 2 templates." for `count` templates; '' for none. */
+const addsTemplates = count => (count > 0 ? `<p class="ws-modal-text ws-consent-templates">Adds ${count} template${count === 1 ? '' : 's'}.</p>` : '');
+
+/** How many templates a plugin's page lists (problems aside). */
+const templateCount = p => (p?.templates?.automations?.length || 0) + (p?.templates?.notes?.length || 0);
+
+/** The consent dialog's body: what agreeing means, every line with a box to tick, and how many
+ *  templates it adds (templates ask for nothing, so they have no box). */
+export function consentBody(lines, { fresh = [], intro, templates = 0, noCode = false } = {}) {
   return `<p class="ws-modal-text">${e(intro || 'Tick each line to agree to it. Connect checks every call the plugin makes against what you agree to here.')}</p>
     ${unverified()}
-    ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent' })}`;
+    ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent', noCode })}${addsTemplates(templates)}`;
 }
 
 export function removeBody(name) {
@@ -192,6 +201,68 @@ export function pluginsPanel(ui, { status = () => null, providesTasks = () => fa
   return `${ui.reset ? resetCard(ui.reset) : ''}${error}${installed}${available}${markets}`;
 }
 
+// ---------------------------------------------------------------- templates
+
+/** One fact under a template's name: an icon and a sentence. */
+const fact = (iconName, text) => `<li>${icon(iconName)}<span>${e(text)}</span></li>`;
+
+/** A template's settings, label and value, as text. */
+const settingsList = rows => `<dl class="ws-plugin-tpl-settings">${rows.map(([label, value]) => `<div><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>`;
+
+/** Read: its whole instructions as plain text, then its settings. */
+function readBox(prompt, rows) {
+  return `<details class="ws-plugin-tpl-read"><summary>Read</summary>${prompt ? `<pre class="ws-plugin-tpl-prompt">${e(prompt)}</pre>` : ''}${settingsList(rows)}</details>`;
+}
+
+function templateRow(name, type, description, facts, read) {
+  return `<li class="ws-plugin-tpl"><div class="ws-plugin-tpl-head"><strong>${e(name)}</strong>${badge(type, 'neutral')}</div>
+    ${description ? `<p class="ws-plugin-tpl-text">${e(description)}</p>` : ''}
+    <ul class="ws-plugin-tpl-facts">${facts}</ul>${read}</li>`;
+}
+
+function automationRow(t, notes) {
+  const a = t.automation || {};
+  const trigger = a.trigger || {};
+  const when = triggerSummary(a);
+  const reads = readsSentence(a.read, trigger);
+  const delivers = deliveriesSentence(a.deliver, 'Connect', notes);
+  const rows = [['When', when], ['Read', reads], ['Deliver', delivers]];
+  if (trigger.kind !== 'event') rows.push(['Catch up on a missed run', a.catchUp ? 'On' : 'Off']);
+  return templateRow(t.name, 'Automation', t.description, `${fact(trigger.kind === 'event' ? 'bell' : 'clock', when)}${fact('eye', reads)}${fact('inbox', delivers)}`, readBox(a.prompt, rows));
+}
+
+function noteRow(t) {
+  const sections = Array.isArray(t.sections) ? t.sections : [];
+  const rows = [['Sections', sections.length ? sections.join(', ') : 'None listed'], ['Tasks', t.extractTasks !== false ? 'Finds tasks.' : 'Doesn’t find tasks.']];
+  return templateRow(t.name, 'Note template', t.blurb, fact('note', 'Reads the meeting transcript and makes a document.'), readBox(t.prompt, rows));
+}
+
+/**
+ * A plugin's Templates on its pages (plugin-templates § 4): each template's name, type and
+ * description, what an automation is started by, reads and delivers, Read with its whole
+ * instructions and settings as text, and each file it can't use with why. '' with no templates
+ * and no problems. `installed`: its own page, with links to where its templates are used while
+ * it is on, and a note instead while it is off.
+ */
+export function templatesSection(p, { installed = false } = {}) {
+  const automations = p?.templates?.automations || [];
+  const notes = p?.templates?.notes || [];
+  const problems = p?.templates?.problems || [];
+  if (!automations.length && !notes.length && !problems.length) return '';
+  const rows = [...automations.map(t => automationRow(t, notes)), ...notes.map(noteRow)].join('');
+  const issues = problems.map(x => `<p class="ws-inline-note ws-warning ws-plugin-tpl-problem">${icon('alert')}<span><code>${e(x.file)}</code> ${e(x.reason)}</span></p>`).join('');
+  let after = '';
+  if (installed && !p.enabled) after = '<p class="ws-muted ws-hint">Turn the plugin on to use its templates.</p>';
+  else if (installed && (automations.length || notes.length)) {
+    const links = [
+      automations.length ? button('Automations › Templates', { action: 'automations-tab', variant: 'ghost', size: 'sm', iconName: 'chevron-right', attrs: { 'data-tab': 'templates' } }) : '',
+      notes.length ? button('Note templates', { action: 'settings-tab', variant: 'ghost', size: 'sm', iconName: 'chevron-right', attrs: { 'data-tab': 'meetings-templates' } }) : '',
+    ].join('');
+    after = `<div class="ws-plugin-links">${links}</div>`;
+  }
+  return `<section class="ws-plugin-templates"><h4 class="ws-sheet-title">Templates</h4>${rows ? `<ul class="ws-plugin-tpls">${rows}</ul>` : ''}${issues}${after}</section>`;
+}
+
 // ---------------------------------------------------------------- details
 
 function backButton(label = 'All plugins') {
@@ -210,7 +281,7 @@ export function offerDetail(ui) {
     : o.installable && d && !d.error ? button(busy ? 'Installing…' : 'Install', { action: 'plugin-install', variant: 'primary', iconName: 'download', disabled: !!busy, attrs: { 'data-plugin-id': id, 'data-market': market } }) : '';
   const sheet = !d ? `<div class="ws-catalog-loading">${spinner('Reading its permission sheet')}<span class="ws-muted">Reading its permission sheet…</span></div>`
     : d.error ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(d.error)}</span></p>`
-      : sheetList(d.sheet);
+      : sheetList(d.sheet, { noCode: d.hasCode === false });
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(id)}" data-market="${e(market)}">
       <header class="ws-plugin-head"><span class="ws-plugin-icon ws-plugin-icon-lg" aria-hidden="true">${icon('puzzle')}</span>
@@ -220,6 +291,7 @@ export function offerDetail(ui) {
         ${o.summary ? `<p class="ws-plugin-summary">${e(hostWords(o.summary))}</p>` : ''}
         ${!o.installable && o.reason !== undefined ? `<p class="ws-inline-note ${later ? 'ws-info-note' : 'ws-warning'}">${icon(later ? 'clock' : 'alert')}<span>${e(later ? KNOWLEDGE_LATER : o.reason || 'Connect can’t install it.')}</span></p>` : ''}
         ${unverified()}
+        ${d && !d.error ? templatesSection(d) : ''}
         <h4 class="ws-sheet-title">What it asks for</h4>
         ${sheet}
       </div>
@@ -332,12 +404,13 @@ export function installedDetail(ui, id, status, providesTasks = false) {
   const own = p.enabled && status?.card ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
   const access = card({
     title: 'Access', iconName: 'shield',
-    body: `${unverified()}${signins}${addresses}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
+    body: `${unverified()}${signins}${addresses}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : `<p class="ws-muted ws-hint">${p.hasCode === false ? NO_CODE : 'It has no permissions agreed yet.'}</p>`}`,
   });
   const tasksNote = providesTasks ? `<p class="ws-plugin-summary ws-muted">Provides tasks · ${button('Settings › Tasks', { action: 'settings-tab', variant: 'ghost', size: 'sm', attrs: { 'data-tab': 'meetings-tasks' } })}</p>` : '';
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(p.id)}">${head}<div class="ws-card-body">
       ${p.summary ? `<p class="ws-plugin-summary">${e(hostWords(p.summary))}</p>` : ''}${tasksNote}${notes}
+      ${templatesSection(p, { installed: true })}
       ${own}
       ${sections || actions ? `<div class="ws-plugin-links">${sections}${actions}</div>` : ''}
     </div></section>
@@ -454,10 +527,10 @@ export function createPluginsController({ request, render, openModal, toast, ins
   }
 
   /** Asks for agreement to `lines` (all of them ticked) and runs `agree(keys)`. */
-  function consent({ title, subtitle, lines, fresh = [], submit, intro, agree }) {
+  function consent({ title, subtitle, lines, fresh = [], submit, intro, agree, templates = 0, noCode = false }) {
     const dialog = openModal({
       title, subtitle, size: 'md', submit, guard: true, initialFocus: 'cancel',
-      body: consentBody(lines, { fresh, intro }),
+      body: consentBody(lines, { fresh, intro, templates, noCode }),
       onSubmit: async f => {
         const keys = agreement(lines, f.getAll('agree'));
         if (!keys) throw new Error('Tick every line to agree to it.');
@@ -484,6 +557,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
     if (!d || d.error) return;
     consent({
       title: `Install ${d.name || id}?`, subtitle: `${d.version || ''} from ${market}`, lines: d.sheet, submit: 'Install',
+      templates: templateCount(d), noCode: d.hasCode === false,
       agree: keys => withBusy(`install:${id}`, async () => {
         await request('install', { market, id, agreed: keys, sheetHash: d.sheetHash });
         await afterChange(`${d.name || id} is installed and on.`);

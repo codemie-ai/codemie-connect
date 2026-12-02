@@ -125,7 +125,7 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, navIds = [], menuBarStates = {}, aiPlugin = false, voice = { states: {}, preview: null }, draftVoice = null, replyPlugin = false, whenCases = [], askThread = null, askLive = false }) {
+function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, navIds = [], menuBarStates = {}, aiPlugin = false, voice = { states: {}, preview: null }, draftVoice = null, replyPlugin = false, templatePlugins = false, whenCases = [], askThread = null, askLive = false }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // compact-checks.mjs C1: records #workspace-app's data-view the moment it gets its first element
@@ -1320,6 +1320,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       id: 'todoist', name: 'Todoist', version: '1.0.0', summary: "Keeps Connect's tasks in your Todoist",
       market: 'codemie', source: './plugins/todoist', commit: null, hash: 'tdhash', enabled: listed?.on !== false,
       agreed: ['network', 'provides_tasks'], installedAt: '2026-11-17T09:30:00Z', update: null, problem: null,
+      hasCode: true, templates: { automations: [], notes: [], problems: [] },
       client: null, widgets: [], signin: [], addresses: [],
       settings: [
         { key: 'token', label: 'API token', type: 'secret', help: 'Todoist › Settings › Integrations › Developer', set: td.token },
@@ -1544,6 +1545,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     return {
       id: m.id, name: m.name, version: m.version, summary: m.summary, market: p.market, source: p.source, commit: null,
       hash: '5eed5eed', enabled: p.enabled, agreed: p.agreed, installedAt: '2026-11-17T09:30:00Z', update: null, problem: null,
+      hasCode: true, templates: { automations: [], notes: [], problems: [] },
       client: m.client, widgets: m.widgets.map(w => ({ id: w.id, label: w.label, about: w.about || '', kind: w.kind, sizes: w.sizes || [] })),
       signin: [{ host: 'github.com', signedIn: !!pl.signedIn.hello, from: pl.signedIn.hello ? 'gh' : null }],
       addresses: m.settings.filter(isAddress).map(x => ({ key: x.key, label: x.label, help: x.help || null, value: pl.addresses[x.key] || '' })),
@@ -1561,7 +1563,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     id: 'knowledge', name: 'Knowledge', version: '1.0.0', summary: 'Keeps a notes vault in sync.',
     market: 'codemie', source: './plugins/knowledge', commit: null, hash: 'knhash', enabled: true,
     agreed: ['claude'], installedAt: '2026-11-17T09:30:00Z', update: null, problem: null,
-    client: null, widgets: [], signin: [], addresses: [], settings: [],
+    hasCode: true, templates: { automations: [], notes: [], problems: [] }, client: null, widgets: [], signin: [], addresses: [], settings: [],
   });
   // voice-checks.mjs V7 (`open({ replyPlugin: true })`): a folder marketplace also offers an
   // invented reply-context plugin, whose sheet carries the role's line as capabilities.rs words it.
@@ -1570,12 +1572,33 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   const replyNotesView = () => ({
     id: 'reply-notes', name: 'Reply notes', version: '1.0.0', summary: replyOffer.summary, market: pl.replyNotes.market,
     source: pl.replyNotes.source, commit: null, hash: 'rnhash', enabled: true, agreed: [...pl.replyNotes.agreed],
-    installedAt: '2026-11-17T09:30:00Z', update: null, problem: null, client: null, widgets: [], signin: [], addresses: [], settings: [],
+    installedAt: '2026-11-17T09:30:00Z', update: null, problem: null, hasCode: true, templates: { automations: [], notes: [], problems: [] },
+    client: null, widgets: [], signin: [], addresses: [], settings: [],
   });
+  // plugins-checks.mjs (`open({ templatePlugins: true })`): a folder marketplace also offers
+  // `standup` (code, templates and a file it can't use, from plugins-inspect.json) and `team-kit`
+  // (templates, no code). Installing or turning `team-kit` on adds its templates to the snapshot,
+  // as native's refresh does; off or removed takes them away.
+  const KIT = pluginInit.templates.kit;
+  const kitView = () => ({
+    id: 'team-kit', name: KIT.offer.name, version: KIT.offer.version, summary: KIT.offer.summary, market: pl.kit.market,
+    source: pl.kit.source, commit: null, hash: 'kithash', enabled: pl.kit.enabled, agreed: [], installedAt: '2026-11-17T09:30:00Z',
+    update: null, problem: null, hasCode: false, templates: clone(KIT.templates), client: null, widgets: [], signin: [], addresses: [], settings: [],
+  });
+  const kitTemplates = () => {
+    const on = !!pl.kit?.enabled;
+    const ids = new Set([...KIT.templates.automations, ...KIT.templates.notes].map(t => t.id));
+    s.automationTemplates = [...(s.automationTemplates || []).filter(t => !ids.has(t.id)), ...(on ? clone(KIT.templates.automations) : [])];
+    s.noteTemplates = [...s.noteTemplates.filter(t => !ids.has(t.id)), ...(on ? clone(KIT.templates.notes) : [])];
+    s.revision++;
+    emit('workspace:changed');
+  };
   const offerOf = market => {
     const installed = pl.installed.find(x => x.id === 'hello');
     const reply = replyPlugin && market !== 'codemie' && market !== 'onetest' ? [{ ...replyOffer, installed: pl.replyNotes ? replyOffer.version : null }] : [];
-    return [{ ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null }, ...reply, ...clone(pluginInit.others)];
+    const templated = templatePlugins && market !== 'codemie' && market !== 'onetest'
+      ? [clone(pluginInit.templates.standup.offer), { ...KIT.offer, installed: pl.kit ? KIT.offer.version : null }] : [];
+    return [{ ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null }, ...reply, ...templated, ...clone(pluginInit.others)];
   };
   const marketOf = name => {
     const m = pl.markets.find(x => x.name === name);
@@ -1598,8 +1621,11 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     inspect: d => {
       const o = offerOf(d.market).find(x => x.id === d.id);
       if (!o) fail('not_found', `The “${d.market}” marketplace has no plugin “${d.id}”.`);
+      const where = { market: d.market, source: marketOf(d.market).source, commit: null };
+      if (d.id === 'standup') return { ...clone(pluginInit.templates.standup.inspect), ...o, ...where };
+      if (d.id === 'team-kit') return { ...o, ...where, sheet: [], sheetHash: 'kit0', hasCode: false, templates: clone(KIT.templates) };
       const sheet = d.id === 'hello' ? pluginInit.hello.sheet : d.id === 'reply-notes' ? REPLY_SHEET : [{ key: 'knowledge', support: { status: 'blocking', limit: "Needs Connect's Knowledge engine (coming later)" }, text: 'Read and change your notes vaults' }];
-      return { ...o, market: d.market, source: marketOf(d.market).source, commit: null, sheet, sheetHash: d.id === 'hello' ? pluginInit.hello.sheetHash : d.id === 'reply-notes' ? 'rn' : 'k' };
+      return { ...o, ...where, sheet, sheetHash: d.id === 'hello' ? pluginInit.hello.sheetHash : d.id === 'reply-notes' ? 'rn' : 'k', hasCode: true, templates: { automations: [], notes: [], problems: [] } };
     },
     install: d => {
       if (d.id === 'reply-notes' && replyPlugin) {
@@ -1607,24 +1633,40 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
         pl.replyNotes = { market: d.market, source: marketOf(d.market).source, agreed: [...d.agreed].sort() };
         return { status: 'installed', plugin: replyNotesView() };
       }
+      if (d.id === 'team-kit' && templatePlugins) {
+        if (d.sheetHash !== 'kit0') fail('changed', 'The permission sheet of “team-kit” changed.');
+        if (d.agreed.length) fail('consent_required', 'Agree to every line of the permission sheet to install “team-kit”.');
+        pl.kit = { market: d.market, source: marketOf(d.market).source, enabled: true };
+        kitTemplates();
+        return { status: 'installed', plugin: kitView() };
+      }
       if (d.id !== 'hello') fail('blocked', 'It can’t be installed.');
       if (d.sheetHash !== pluginInit.hello.sheetHash) fail('changed', 'The permission sheet of “hello” changed.');
       if (d.agreed.length !== pluginInit.hello.sheet.length) fail('consent_required', 'Agree to every line of the permission sheet to install “hello”.');
       pl.installed.push({ id: 'hello', market: d.market, source: marketOf(d.market).source, enabled: true, agreed: [...d.agreed].sort() });
       return { status: 'installed', plugin: helloView() };
     },
-    installed: () => [...(pl.installed.length ? [helloView()] : []), ...(todoistListed() ? [todoistView()] : []), ...(aiPlugin ? [knowledgeView()] : []), ...(pl.replyNotes ? [replyNotesView()] : [])],
+    installed: () => [...(pl.installed.length ? [helloView()] : []), ...(todoistListed() ? [todoistView()] : []), ...(aiPlugin ? [knowledgeView()] : []), ...(pl.replyNotes ? [replyNotesView()] : []), ...(pl.kit ? [kitView()] : [])],
     set_enabled: d => {
       if (d.id === 'todoist') {
         const listed = s.taskProvider.available.find(p => p.id === 'plugin:todoist');
         if (listed) listed.on = d.enabled;
         return todoistView();
       }
+      if (d.id === 'team-kit') {
+        pl.kit.enabled = d.enabled;
+        kitTemplates();
+        return kitView();
+      }
       pl.installed.find(x => x.id === d.id).enabled = d.enabled;
       return helloView();
     },
     update: () => fail('up_to_date', '“hello” is up to date (1.0.0).'),
-    remove: d => { pl.installed = pl.installed.filter(x => x.id !== d.id); return { removed: d.id, deletedData: !!d.deleteData }; },
+    remove: d => {
+      pl.installed = pl.installed.filter(x => x.id !== d.id);
+      if (d.id === 'team-kit' && pl.kit) { delete pl.kit; kitTemplates(); }
+      return { removed: d.id, deletedData: !!d.deleteData };
+    },
     signin: d => { pl.signedIn[d.id] = true; return clone(pluginInit.signin.signin); },
     signout: d => { delete pl.signedIn[d.id]; return clone(pluginInit.signin.signout); },
     set_addresses: d => { pl.addresses[d.key] = d.value.trim(); return helloView(); },
@@ -1840,7 +1882,7 @@ function aiForRoutes(ai, { aiDefault, aiSettings, aiProfilePatch } = {}) {
   return out;
 }
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, ask = null, features = false, timezoneId } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, aiSettings = null, aiProfilePatch = null, aiPlugin = false, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, settings = null, now: fixedNow = null, patch = null, voice = null, draftVoice = false, replyPlugin = false, templatePlugins = false, ask = null, features = false, timezoneId } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1, timezoneId });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1881,7 +1923,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (patch) patch(snapshot, now);
   const { testOk, testFail, draft, draftChat, jobFailed, summary, draftVoice: voiceDraft } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${chooseAll}, ${JSON.stringify({ snapshot, connected, ai: aiForRoutes(ai, { aiDefault, aiSettings, aiProfilePatch }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, navIds: NAV.map(([id]) => id), menuBarStates: menuBarStates(), aiPlugin, voice: { states: voiceStates(), preview: contractFixtures().voiceImport }, draftVoice: draftVoice ? voiceDraft.data.provenance.voice : null, replyPlugin, whenCases: WHEN_CASES, askThread: ASK_THREAD, askLive: !!ask })})`);
+  await page.addInitScript(`(${installBridge})(${chooseAll}, ${JSON.stringify({ snapshot, connected, ai: aiForRoutes(ai, { aiDefault, aiSettings, aiProfilePatch }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, navIds: NAV.map(([id]) => id), menuBarStates: menuBarStates(), aiPlugin, voice: { states: voiceStates(), preview: contractFixtures().voiceImport }, draftVoice: draftVoice ? voiceDraft.data.provenance.voice : null, replyPlugin, templatePlugins, whenCases: WHEN_CASES, askThread: ASK_THREAD, askLive: !!ask })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   if (fixedNow != null) await context.clock.setFixedTime(fixedNow);
