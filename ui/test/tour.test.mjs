@@ -148,14 +148,14 @@ test('stops are T01..T93 in order (removing the Todoist plugin, T61, runs last),
 });
 
 test('a stop that looks for what only Compact draws uses Compact', () => {
-  const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|detail\[data-panel="summary"\])|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
+  const compactOnly = /\.ws-mtg-(strip|tabs|items|with|nosummary|sec-tab|detail\[data-panel="summary"\])|\.ws-crow-body|\.ws-reply-bar|data-menu="reply-|data-menu="today-more"|data-action="(reply-send|ai-draft-quick|attention-open)"/;
   for (const s of STOPS) {
     const wanted = [...s.checks, ...(s.next?.checks || [])].filter(c => c.selector && !c.absent).map(c => c.selector);
     const used = [s.before, s.action, s.next?.action, s.after].flat().filter(a => typeof a?.arg === 'string').map(a => a.arg);
     const only = [...wanted, ...used].find(x => compactOnly.test(x));
     if (only) assert.equal(s.view, 'compact', `${s.id} looks for ${only}`);
     // The helpers for Compact's own controls.
-    const helpers = [s.before, s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply', 'backToSummary'].includes(a?.name));
+    const helpers = [s.before, s.action, s.after].flat().filter(a => ['openRow', 'openMore', 'openTodayMore', 'typeReply'].includes(a?.name));
     if (helpers.length) assert.equal(s.view, 'compact', `${s.id} uses ${helpers[0].name}`);
   }
 });

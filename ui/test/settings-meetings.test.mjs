@@ -765,7 +765,7 @@ test('Restore the example writes native’s example, with the signed-in person u
   assert.equal(v().texts.glossary.text, '## Me\n**Olena**');
 });
 
-test('the Compact-only choices say so: the open-a-meeting card, and Pin and Unpin in a template’s menu', () => {
+test('in Default the Compact-only choices say so: the open-a-meeting card, and Pin and Unpin in a template’s menu', () => {
   const s = snapshot();
   s.settings.meetings.summaryTabs = ['short-summary'];
   const html = meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
@@ -776,6 +776,19 @@ test('the Compact-only choices say so: the open-a-meeting card, and Pin and Unpi
   assert.match(menuOf('short-summary'), /data-action="meetings-settings-unpin" data-pin="short-summary">[^]*?<span>Unpin from summary tabs<small class="ws-menu-hint">Used in Compact view\.<\/small><\/span><\/button>/);
   // No other item of the menus, and no item of Pin a summary (inside the card that says it), carries the line.
   assert.equal((html.match(/Used in Compact view\./g) || []).length, 1 + s.noteTemplates.length);
+});
+
+test('Compact hides the choices for its old strip: no open-a-meeting card, no Pin or Unpin; nothing stored changes', () => {
+  const s = snapshot();
+  s.settings.meetings.summaryTabs = ['short-summary'];
+  s.settings.meetings.actionItems = false;
+  s.settings.view = 'compact';
+  const html = meetingsSettingsPanel('meetings-templates', s, { v: newMeetingsSettingsView(), auth: {}, now: NOW });
+  assert.doesNotMatch(html, /When you open a meeting|Open a meeting on|Show action items beside the summary|data-menu="ms-pin-add"|meetings-settings-(pin|unpin)|Used in Compact view/);
+  // The templates and their menus are all still there.
+  assert.equal((html.match(/data-menu="ms-tpl-/g) || []).length, s.noteTemplates.length);
+  assert.match(html, /Default template/);
+  assert.deepEqual([s.settings.meetings.summaryTabs, s.settings.meetings.actionItems], [['short-summary'], false]);
 });
 
 // ---------------------------------------------------------------- note templates from plugins

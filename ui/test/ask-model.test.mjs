@@ -199,14 +199,14 @@ test('⌘. is Stop: Meta only, not with ⌥ ⇧ ⌃ or mid-composition', () => {
 
 // ---------------------------------------------------------------- cites and actions (Task 11)
 
-test('citeTarget: message → #/inbox on its lane with the row selected; meeting → #/meetings/<id>/summary; task → #/tasks with its drawer or row; event → #/calendar on its day with it open; person and fact → null', () => {
+test('citeTarget: message → #/inbox on its lane with the row selected; meeting → #/meetings/<id>/notes; task → #/tasks with its drawer or row; event → #/calendar on its day with it open; person and fact → null', () => {
   const s = askSnapshot();
   s.records.find(r => r.id === 'm-jordan').data.lane = 'waiting';
   assert.deepEqual(citeTarget({ id: 'a1', kind: 'message', recordId: 'm-priya', label: 'Priya N. · mail · Tue 24 Nov' }, s), { hash: '#/inbox', select: { kind: 'message', id: 'm-priya', lane: 'reply' } });
   assert.deepEqual(citeTarget({ id: 'm4', kind: 'message', recordId: 'm-jordan' }, s).select.lane, 'waiting');
-  assert.deepEqual(citeTarget({ id: 'n5', kind: 'meeting', recordId: 'mtg-qbr' }, s), { hash: '#/meetings/mtg-qbr/summary' });
+  assert.deepEqual(citeTarget({ id: 'n5', kind: 'meeting', recordId: 'mtg-qbr' }, s), { hash: '#/meetings/mtg-qbr/notes' });
   // A meeting cite may name the calendar event the meeting is.
-  assert.deepEqual(citeTarget({ id: 'n5', kind: 'meeting', recordId: 'ev-qbr' }, s), { hash: '#/meetings/ev-qbr/summary' });
+  assert.deepEqual(citeTarget({ id: 'n5', kind: 'meeting', recordId: 'ev-qbr' }, s), { hash: '#/meetings/ev-qbr/notes' });
   assert.deepEqual(citeTarget({ id: 't2', kind: 'task', recordId: 'task-budget' }, s), { hash: '#/tasks', select: { kind: 'task', id: 'task-budget' } });
   assert.deepEqual(citeTarget({ id: 'e3', kind: 'event', recordId: 'ev-qbr' }, s), { hash: '#/calendar', select: { kind: 'event', id: 'ev-qbr', day: '2026-11-27' } });
   // An all-day event's day is its start date, whatever the zone.

@@ -597,23 +597,23 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   // ---------------------------------------------------------------- E7 (Compact): the list and one meeting section
   {
     const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY }, settings: { view: 'compact' } });
-    await check('layout E7 (Compact): page sections: the meeting’s Notes pane, the list resizes and collapses, the strip stays in view, kept and Reset', async () => {
+    await check('layout E7 (Compact): page sections: the meeting’s Notes tab, the list resizes and collapses, the header and tabs stay in view, kept and Reset', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
       await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
       const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
       let row = await panes();
       assert(row.length === 2 && row[0].tabs.join() === 'mtg-list' && row[1].tabs.join() === 'mtg-meeting', `sections ${JSON.stringify(row)}`);
-      // The header and the strip sit at the top of the meeting's section, above its pane.
+      // The header and the tabs sit at the top of the meeting's section, above the tab shown.
       const strip = () => page.evaluate(sel => {
         const section = document.querySelector(`${sel} .ws-mtg-meeting-section`);
         const pane = section.closest('.ws-pane').getBoundingClientRect();
         const head = section.querySelector('.ws-mtg-head').getBoundingClientRect();
-        const bar = section.querySelector('.ws-mtg-strip').getBoundingClientRect();
-        const body = section.querySelector('.ws-mtg-pane').getBoundingClientRect();
+        const bar = section.querySelector('.ws-mtg-sec-tabs').getBoundingClientRect();
+        const body = section.querySelector('.ws-mtg-detail').getBoundingClientRect();
         return { top: Math.round(bar.top), inView: head.top >= pane.top && bar.bottom <= body.top + 1 && bar.bottom <= pane.bottom };
       }, dock);
       const before = await strip();
-      assert(before.inView, `the strip: ${JSON.stringify(before)}`);
+      assert(before.inView, `the tabs: ${JSON.stringify(before)}`);
       await shot(page, 'layout-e7-notes-pane');
       // The divider pulled 120 px: the list wider, the meeting narrower.
       const split = async i => { const b = await box(page, `${dock} > .ws-split[data-split="${i}"]`); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
@@ -625,10 +625,10 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForFunction(([sel, w]) => Math.round(document.querySelector(`${sel} > .ws-pane`).getBoundingClientRect().width) > w, [dock, row[0].width]);
       const pulled = await panes();
       assert(pulled[0].width > row[0].width && pulled[1].width < row[1].width && Math.abs(pulled[0].width + pulled[1].width - row[0].width - row[1].width) <= 2, `widths ${JSON.stringify(row)} → ${JSON.stringify(pulled)}`);
-      // The notes scrolled to their end: the strip stays where it was.
-      await page.evaluate(sel => { const pane = document.querySelector(`${sel} .ws-mtg-pane`); pane.scrollTop = pane.scrollHeight; }, dock);
+      // The notes scrolled to their end: the tabs stay where they were.
+      await page.evaluate(sel => { const pane = document.querySelector(`${sel} .ws-mtg-detail`); pane.scrollTop = pane.scrollHeight; }, dock);
       const scrolled = await strip();
-      assert(scrolled.inView && scrolled.top === before.top, `the strip after scrolling: ${JSON.stringify(scrolled)} (before ${JSON.stringify(before)})`);
+      assert(scrolled.inView && scrolled.top === before.top, `the tabs after scrolling: ${JSON.stringify(scrolled)} (before ${JSON.stringify(before)})`);
       // The list's divider pulled far left: the list becomes a 42 px rail.
       s = await split(0);
       await page.mouse.move(s.x, s.y);
@@ -638,7 +638,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForSelector('.ws-toast:has-text("Meetings collapsed to a rail")');
       row = await panes();
       assert(row[0].collapsed && row[0].width === 42, `the list: ${JSON.stringify(row[0])}`);
-      assert((await strip()).inView, 'the strip with the list folded');
+      assert((await strip()).inView, 'the tabs with the list folded');
       await shot(page, 'layout-e7-compact-rail');
       const stored = await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2'));
       assert(stored && await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === null, 'kept under v2 only');

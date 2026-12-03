@@ -1,6 +1,6 @@
-// The meeting's panes on the Meetings page (the summary; Transcript, Notes, Files and Action items
-// behind ⋯), the people popover, the explainers for meetings without a transcript, the template
-// chip and the Make notes form the dialog and the Notes pane share. Pure: each takes the page (`p`, see view-meetings.js) and one
+// The meeting's sections on the Meetings page (Notes, Transcript and Files; Tasks is
+// view-meeting-tasks.js), the people popover, the explainers for meetings without a transcript,
+// the template chip and the Make notes form the dialog and the Notes section share. Pure: each takes the page (`p`, see view-meetings.js) and one
 // meeting's context (`meetingContext`) and returns HTML; every meeting- or transcript-sourced
 // string is escaped, notes Markdown goes through markdown.js.
 import { escapeHtml as e } from './store.js';
@@ -8,10 +8,9 @@ import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
+import { isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
 import { docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
 import { fromPlugin } from './plugin-templates-model.js';
-import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
 import { pickedProvider, runWithField } from './run-with.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -370,43 +369,6 @@ export function notesTab(p, mc) {
     <div class="ws-mtg-docpage" data-doc="${e(view.id)}">${x.earlierBar}${x.body}${x.ed ? '' : x.foot}</div>`;
 }
 
-// ---------------------------------------------------------------- the summary
-
-/** A summary tab whose document isn't made yet (spec "Before there is a document"): "No <name>
- *  yet.", where the transcript stands, and "More options…" for the Make notes dialog. */
-export function noSummaryCard(p, mc, tab) {
-  const { m } = mc;
-  const line = m.state === 'available' ? 'Connect gets the transcript from Teams first, then writes the notes.'
-    : mc.segments ? `${plural(mc.segments.length, 'line')} from ${plural(new Set(mc.segments.map(x => x.address || x.voice)).size, 'speaker')} are in the meeting folder.`
-      : 'The transcript is in the meeting folder.';
-  return `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><h3>No ${e(tab?.label || mc.tpl.template.name)} yet.</h3><p class="ws-muted">${e(line)}</p><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-make-notes" data-id="${e(m.id)}">More options…</button></div></div>`;
-}
-
-/** The summary pane (spec "The summary pane"): the failure banners, then the shown tab's document
- *  as a page with who made it under it; a plugin's minutes as escaped Markdown; or, before the
- *  document, the skeleton while a run makes it, else "No <name> yet.". */
-export function summaryPane(p, mc, tab, { retry = true } = {}) {
-  const { m, run } = mc;
-  const notesRun = run?.kind === 'meeting_notes' ? run : null;
-  const saving = run?.kind === 'transcript_download';
-  // As in the Notes pane: a save's failure and a notes run's, each with its own way on (`retry`:
-  // false when the strip's primary is that Try again).
-  const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc, { retry }) : ''}`;
-  let body;
-  if (tab?.doc) {
-    const { foot } = docParts(p, mc, tab.doc, { compare: true, side: 'summary' });
-    body = `<div class="ws-mtg-docpage ws-mtg-summary" data-doc="${e(tab.doc.id)}">${docBody(p, mc, tab.doc, null, false)}${foot}</div>`;
-  } else if (tab?.kind === 'plugin') {
-    body = tab.text ? `<div class="ws-mtg-docpage ws-mtg-summary"><article class="ws-md">${renderMarkdown(tab.text)}</article></div>`
-      : `<div class="ws-card ws-mtg-nosummary"><div class="ws-card-body"><p class="ws-muted">No ${e(tab.label)} summary for this meeting yet.</p></div></div>`;
-  } else if ((notesRun && (!tab || notesRun.templateId === tab.templateId)) || (saving && !mc.docs.length)) {
-    body = card({ className: 'ws-mtg-busy-card', body: skeleton() });
-  } else {
-    body = noSummaryCard(p, mc, tab);
-  }
-  return `${failedBanner}${body}`;
-}
-
 /** Why a found or awaited transcript waits (`mc.paused`, see meetingItems), in the words each
  *  place uses, and the one button that ends the wait. */
 export const PAUSED = {
@@ -599,7 +561,7 @@ export function transcriptTab(p, mc) {
   </div>`;
 }
 
-// ---------------------------------------------------------------- action items column
+// ---------------------------------------------------------------- tasks
 
 /** The owner select's options: nobody, the meeting's people, then everyone else. */
 export function ownerOptions(p, t) {
@@ -613,12 +575,7 @@ export function ownerOptions(p, t) {
   return people.meeting.length ? `${option('', 'Nobody named', !current)}<optgroup label="In this meeting">${opts(people.meeting)}</optgroup><optgroup label="Everyone else">${opts(people.others)}</optgroup>` : `${option('', 'Nobody named', !current)}${opts(people.others)}`;
 }
 
-function ownerSelect(p, t) {
-  const owner = ownerOf(t, meOf(p.s));
-  return `<span class="ws-mtg-owner">${owner.key ? avatar({ name: owner.name, size: 20, seed: owner.seed }) : `<span class="ws-task-nobody" style="--size:20px" aria-hidden="true">${icon('user')}</span>`}${selectBox(`data-action="task-owner" data-id="${e(t.id)}" aria-label="Owner of ${e(t.data.text)}"`, ownerOptions(p, t))}</span>`;
-}
-
-/** The quote in an open to-add row (spec "The action items column") and in Default's task rows:
+/** The quote in a task row of the Tasks section:
  *  its transcript line (today's `meeting-goto-line`), or "Added by you" when there is none. */
 export function itemQuote(p, mc, t) {
   const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
@@ -631,93 +588,11 @@ export function itemQuote(p, mc, t) {
   return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(mc.m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
 }
 
-/** The action items column's ticks for a meeting (spec "Ticks"): `v.ticked[id]` pruned to tasks
- *  still in To review, or `defaultTicks` the first time it is drawn (`v.ticked[id]` undefined).
- *  Both the column (the checkboxes and the count) and the controller (what "Add N to Tasks"
- *  sends) read it, so a render and an add see the same set. */
-export function ticksOf(v, mc, me) {
-  const { toAdd } = itemsOf(mc);
-  const ids = new Set(toAdd.map(t => t.id));
-  const stored = v.ticked[mc.m.id];
-  return (stored === undefined ? defaultTicks(toAdd, me) : stored).filter(id => ids.has(id));
-}
-
-/** The tasks the column's last add (`v.added`, for this meeting) can still put back: those still
- *  in To do, where the add put them. One finished, moved or deleted since is left alone. Both the
- *  footer ("Added N · Undo") and the controller's Undo read it. */
-export function undoableOf(v, mc) {
-  const added = v.added && v.added.meetingId === mc.m.id ? v.added.ids : [];
-  const inTodo = new Set((mc.tasks || []).filter(t => taskStatus(t) === 'todo').map(t => t.id));
-  return added.filter(id => inTodo.has(id));
-}
-
-/** A to-add row, closed: a checkbox, the text and the owner line. Open (`v.itemOpen` is its id):
- *  also the quote, the owner and due date, and "Not a task". */
-function toAddRow(p, mc, t, { open, ticked, me }) {
-  const text = t.data.text;
-  const isOpen = open === t.id;
-  const detail = isOpen ? `<div class="ws-mtg-item-detail">${itemQuote(p, mc, t)}${ownerSelect(p, t)}<input type="date" class="ws-input ws-mtg-date" value="${e(t.data.due || '')}" data-commit="task-due" data-id="${e(t.id)}" aria-label="${e(`Due date of ${text}`)}">${button('Not a task', { action: 'task-dismiss', variant: 'ghost', size: 'sm', iconName: 'close', attrs: { 'data-id': t.id } })}</div>` : '';
-  return `<div class="ws-mtg-item" data-task="${e(t.id)}">
-    <label class="ws-check"><input type="checkbox" data-action="meeting-item-tick" data-task="${e(t.id)}" aria-label="${e(`Add ${text}`)}"${ticked.has(t.id) ? ' checked' : ''}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
-    <button type="button" class="ws-mtg-item-open" data-action="meeting-item-open" data-task="${e(t.id)}" aria-expanded="${isOpen}"><span class="ws-mtg-item-text">${e(text)}</span><span class="ws-mtg-item-owner">${e(ownerLine(t, me, p.zone))}</span></button>
-    ${detail}
-  </div>`;
-}
-
-/** An "In Tasks" row (spec "In Tasks"): a done checkbox, the text (opens it in Tasks) and its
- *  due date, or its column name when it has none. */
-function boardRow(p, t) {
-  const status = taskStatus(t);
-  const done = status === 'done';
-  const info = !done && dueInfo(t.data.due, p.now, p.zone);
-  const when = info ? info.text : columnName(status, p.s.settings);
-  return `<div class="ws-mtg-item-board${done ? ' ws-mtg-item-done' : ''}">
-    <label class="ws-check" title="${done ? 'Mark as not done' : 'Mark as done'}"><input type="checkbox" data-action="task-done" data-id="${e(t.id)}"${done ? ' checked' : ''} aria-label="${e(`${done ? 'Reopen' : 'Mark as done'}: ${t.data.text}`)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
-    <button type="button" class="ws-mtg-item-title" data-action="task-open-today" data-id="${e(t.id)}">${e(t.data.text)}</button>
-    <span class="ws-mtg-item-when">${e(when)}</span>
-  </div>`;
-}
-
 /** The form that adds a task to this meeting, owned by me, someone invited or nobody yet. */
 export function addTaskForm(p, mc) {
   const people = mc.people.filter(x => x.address && !x.me);
   const mine = meOf(p.s).address || 'You';
   return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`;
-}
-
-/** The action items column (spec "The action items column"): the meeting's To review tasks to
- *  add, "Add N to Tasks" with Undo, and the tasks already in Tasks. Beside every pane (`pane`
- *  false, the default), or the Action items pane with the column off (`pane` true) — the same
- *  content, drawn full width. "Add N to …", "Added N to …", "N in … ›" and the "In …" heading
- *  name `p.taskLabel` (the page's `ctx.taskLabel`: the task target's own `label`, "Tasks" for
- *  the local board). */
-export function actionItems(p, mc, { pane = false } = {}) {
-  const { m } = mc;
-  const v = p.v;
-  const me = meOf(p.s);
-  const { toAdd, inTasks } = itemsOf(mc);
-  const ticked = new Set(ticksOf(v, mc, me));
-  const label = p.taskLabel || 'Tasks';
-  const addForm = v.addOpen ? addTaskForm(p, mc) : '';
-  const toAddHtml = toAdd.length ? `<div class="ws-mtg-item-list">${toAdd.map(t => toAddRow(p, mc, t, { open: v.itemOpen, ticked, me })).join('')}</div>` : '';
-  const n = ticked.size;
-  const addBtn = n >= 1 ? button(`Add ${n} to ${label}`, { action: 'meeting-items-add', variant: 'primary', attrs: { 'data-id': m.id }, className: 'ws-mtg-items-add' }) : '';
-  const error = v.addError?.meetingId === m.id ? `<p class="ws-mtg-items-error">${e(v.addError.message)}</p>` : '';
-  const inTasksHtml = inTasks.length ? `<div class="ws-mtg-items-board"><h4 class="ws-mtg-items-sub">In ${e(label)}</h4>${inTasks.map(t => boardRow(p, t)).join('')}</div>` : '';
-  const undoable = undoableOf(v, mc);
-  const footer = undoable.length
-    ? `<p class="ws-mtg-items-foot" role="status">Added ${undoable.length} to ${e(label)} · ${button('Undo', { action: 'meeting-items-undo', attrs: { 'data-id': m.id } })}</p>`
-    : inTasks.length
-      ? `<p class="ws-mtg-items-foot" role="status">${button(`${inTasks.length} in ${label} ›`, { action: 'meeting-board', variant: 'ghost', attrs: { 'data-id': m.id } })}</p>`
-      : `<p class="ws-mtg-items-foot" role="status">None in this meeting yet.</p>`;
-  return `<aside class="ws-mtg-items${pane ? ' ws-mtg-items-pane' : ''}" aria-label="Action items">
-    <header class="ws-mtg-items-head"><h3>Action items</h3>${button('+ Add', { action: 'meeting-item-add-open', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}</header>
-    ${addForm}
-    ${toAddHtml}
-    ${addBtn}${error}
-    ${inTasksHtml}
-    ${footer}
-  </aside>`;
 }
 
 // ---------------------------------------------------------------- files
@@ -764,16 +639,10 @@ export function filesTab(p, mc) {
 
 // ---------------------------------------------------------------- people
 
-/** Where a person's tasks link leads in Compact. With the column on, there is no pane to send this
- *  to (the Tasks pane is gone): the column already shows beside whatever pane is open, so the link
- *  brings it into view instead. With the column off, the Action items pane is still the only place
- *  the tasks show. */
-const itemsLink = p => (p.columnOn !== false ? 'data-action="meeting-items-focus"' : 'data-action="meeting-pane" data-pane="tasks"');
-
 /** Who was invited, as the meeting's people popover lists them: who each one is (organizer, you,
  *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12.
  *  `tasksLink` is the attributes of a person's tasks link. */
-export function peopleList(p, mc, tasksLink = itemsLink(p)) {
+export function peopleList(p, mc, tasksLink = 'data-action="meeting-tab" data-tab="tasks"') {
   const segs = mc.segments || [];
   const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
   const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);

@@ -39,8 +39,8 @@ import { tasksPage } from './view-tasks.js';
 import { createTasksController, attachBoardDrag } from './tasks-controller.js';
 import { activeProvider, newTasksView, previewTaskDelete, previewTaskSave, tasksOf } from './tasks-model.js';
 import { datesTasks, foldOf, shownView } from './tasks-dates-model.js';
-import { meetings, shownCall } from './view-meetings.js';
-import { meetingSections, meetingsDockOf, meetingsLegacyOf } from './view-meeting-sections.js';
+import { shownCall } from './view-meetings.js';
+import { meetingSections, meetings, meetingsDockOf, meetingsLegacyOf } from './view-meeting-sections.js';
 import { createMeetingsController } from './meetings-controller.js';
 import { activeTaskTarget, addedLine } from './task-target.js';
 import { createMeetingsSettingsController, newMeetingsSettingsView } from './meetings-settings-controller.js';
@@ -656,7 +656,6 @@ async function render() {
   const freshChange = document.getElementById('reply-change');
   if (changeWords && freshChange && freshKey === replyKey) freshChange.value = changeWords;
   for (const menu of openMenus) root.querySelector(`details[data-menu="${CSS.escape(menu)}"]`)?.setAttribute('open', '');
-  root.querySelectorAll('.ws-mtg-strip > .ws-menu[open]').forEach(fitSectionMenu);
   if (['inbox', 'today'].includes(state.route)) rememberDraftBaseline(s);
   restoreScroll(saved);
   measureToday();
@@ -682,10 +681,6 @@ async function render() {
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
     showFocusLine();
-    if (state.meetings.focusColumn) {
-      state.meetings.focusColumn = false;
-      focusFirst(['.ws-mtg-items [data-action="meeting-item-add-open"]']);
-    }
     meetingsUi.load().catch(fail);
   }
   if (state.route === 'settings' && state.settingsTab.startsWith('meetings-')) meetingsSettingsUi.load().catch(fail);
@@ -1010,7 +1005,7 @@ function askThreadOf(part) {
 /** The hash of the page open now: `#/route/tab`, `#/meetings/<id>/<pane>` for a meeting,
  *  `#/ask/<id>` for an Ask thread. */
 function routeHash() {
-  if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.pane, viewOnScreen());
+  if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.pane);
   if (state.route === 'ask') return `#/ask${state.ask.threadId ? `/${encodeURIComponent(state.ask.threadId)}` : ''}`;
   return `#/${state.route}${state.route === 'settings' ? `/${state.settingsTab}` : state.route === 'automations' && state.automations.tab !== 'automations' ? `/${state.automations.tab}` : ''}`;
 }
@@ -2584,7 +2579,6 @@ const meetingsUi = store && createMeetingsController({
     return eventDialog(getRecord('event', id));
   },
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
-  summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
   openPlugin: (activity, rest = '') => routePlugin('obsidian', activity, rest),
   dock: dockFor('meetings'),
@@ -3867,18 +3861,7 @@ document.addEventListener('toggle', ev => {
   // A menu inside another (a thread's ⋯ in the Ask page's History ▾) leaves the one around it open.
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu && !other.contains(menu)) other.removeAttribute('open');
   if (menu.closest('.ws-reply-bar')) placeReplyMenu(menu);
-  if (menu.matches('.ws-mtg-strip > .ws-menu')) fitSectionMenu(menu);
 }, true);
-
-/** The meeting's ⋯ is long: it scrolls inside its section rather than run past the section's
- *  bottom, which clips it. */
-function fitSectionMenu(menu) {
-  const panel = menu.querySelector('.ws-menu-panel');
-  const pane = menu.closest('.ws-pane')?.getBoundingClientRect();
-  const summary = menu.querySelector('summary')?.getBoundingClientRect();
-  if (!panel || !pane || !summary) return;
-  panel.style.maxHeight = `${Math.max(160, Math.floor(Math.min(pane.bottom, innerHeight) - summary.bottom - 14))}px`;
-}
 
 /** The reply's action line sits at the bottom of a scrolling pane: its menus open downwards, or
  *  upwards when only that way they fit in the pane. */
@@ -4312,15 +4295,11 @@ async function boot() {
     const target = parseHash(location.hash);
     if (target.route) state.route = target.route;
     else useFirstVisible = true;
-    // The hash's pane is the meeting's; with none, the setting decides once the snapshot is in
-    // (in Default, the sections in view do).
+    // The hash's pane is the meeting's; with none, Notes once the snapshot is in (in Default,
+    // the sections in view decide).
     if (target.route === 'meetings') {
       if (target.meetingId) state.meetings.selected = target.meetingId;
       state.meetings.pane = target.pane;
-      // A boot hash is always a link arrival; `ensureSelection`'s first render reads this to
-      // decide whether an old `/tasks` link may move focus to the column (it can't check the
-      // column setting yet here, before the snapshot is in).
-      state.meetings.tasksLink = target.pane === 'tasks';
     } else if (state.route === 'ask') state.ask.threadId = askThreadOf(hash[2]);
     else if (hash[2] && state.route === 'automations') showAutomationsTab(hash[2]);
     else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);

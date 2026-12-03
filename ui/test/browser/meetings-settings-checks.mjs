@@ -416,15 +416,17 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
     const tag = `${view}-${theme}-${width}`;
     const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/meetings-templates', meetings: true, settings: { view }, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK, EVIL]; } });
     const card = `.ws-ms-tpl-card[data-template="${FEEDBACK.id}"]`;
-    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy, Make default and Pin`, async () => {
+    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy, Make default and Pin${view === 'compact' ? ' (Default only: Compact hides the pins)' : ''}`, async () => {
       await page.waitForSelector(card);
       const groups = await page.locator('.ws-ms-group-title').evaluateAll(els => els.map(h => h.firstChild.textContent));
       assert(groups.at(-1) === 'From plugins', groups.join());
       assert(await page.locator(`${card}:has-text("From People templates")`).count() === 1, 'the card names its plugin');
-      // ⋯: View, Edit a copy, Make default, Pin; no Edit, Reset or Delete.
+      // ⋯: View, Edit a copy, Make default, Pin (Default only); no Edit, Reset or Delete.
       await page.click(`${card} .ws-menu > summary`);
       const items = await page.locator(`${card} .ws-menu-item`).evaluateAll(els => els.map(b => b.dataset.action));
-      assert(items.join() === 'meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default,meetings-settings-pin', items.join());
+      assert(items.join() === `meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default${view === 'compact' ? '' : ',meetings-settings-pin'}`, items.join());
+      // Compact hides the old strip's choices: no "When you open a meeting" card.
+      assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"]').count() === (view === 'compact' ? 0 : 2), `${view}: the open-a-meeting card`);
       await page.keyboard.press('Escape');
       // View from the card's button: read-only, the way back in the header, focus on Edit a copy.
       await page.click(`${card} .ws-ms-tpl-open`);
@@ -457,11 +459,13 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await page.click(`${card} [data-action="meetings-settings-tpl-default"]`);
       await waitCall(page, 'settings_update', `d => d.meetings?.defaultTemplate === ${JSON.stringify(FEEDBACK.id)}`);
       await page.waitForSelector(`${card} .ws-badge:has-text("Default")`);
-      await settled(page);
-      await page.click(`${card} .ws-menu > summary`);
-      await page.click(`${card} [data-action="meetings-settings-pin"]`);
-      await waitCall(page, 'settings_update', `d => (d.meetings?.summaryTabs || []).includes(${JSON.stringify(FEEDBACK.id)})`);
-      await page.waitForSelector(`.ws-ms-pins li[data-pin="${FEEDBACK.id}"]:has-text("Feedback")`);
+      if (view !== 'compact') {
+        await settled(page);
+        await page.click(`${card} .ws-menu > summary`);
+        await page.click(`${card} [data-action="meetings-settings-pin"]`);
+        await waitCall(page, 'settings_update', `d => (d.meetings?.summaryTabs || []).includes(${JSON.stringify(FEEDBACK.id)})`);
+        await page.waitForSelector(`.ws-ms-pins li[data-pin="${FEEDBACK.id}"]:has-text("Feedback")`);
+      }
       await noOverflow(page, 'Note templates with plugin templates');
       await shot(page, `${tag}-settings-meetings-plugin-templates`);
     });

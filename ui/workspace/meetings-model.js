@@ -8,24 +8,24 @@ import { can } from './selectors.js';
 import { dayKey } from './format.js';
 import { isPluginTemplate } from './plugin-templates-model.js';
 
-/** The meeting section's panes (spec "Deep links and opening"): the summary (the strip's tabs),
- *  then the ones behind ⋯. */
+/** What a meeting link may name (spec "Deep links and opening"): the four sections, and
+ *  `summary`, which older Compact links used for the page Notes now is. */
 export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 
-/** Default's meeting sections, each its own page section (`mtg-notes` …). */
+/** The meeting's sections, in both views (spec 2026-12-03 § 1): Default's page sections
+ *  (`mtg-notes` …), Compact's tabs. */
 export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
 
-/** What `pane` (of a link, or the one the other view showed) is in `view`: in Default the section
- *  of that name, Notes for Compact's summary; in Compact any of its panes. Null for anything else,
- *  which each view then opens its own way. */
-export function paneForView(pane, view) {
-  if (view === 'compact') return PANES.includes(pane) ? pane : null;
+/** The section `pane` (of a link, or the one the other view showed) is: the one of that name,
+ *  Notes for an older link's `summary`, null for anything else, which each view then opens its
+ *  own way. */
+export function paneForView(pane) {
   return pane === 'summary' ? 'notes' : MEETING_SECTIONS.includes(pane) ? pane : null;
 }
 
-/** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): the strip
- *  shows the summary tabs and ⋯ the panes only then; before it, the explainer card says why and
- *  what to do. Who was there is the header's popover. */
+/** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): its sections
+ *  show only then; before it, the explainer card says why and what to do. Who was there is the
+ *  header's popover. */
 export function hasTranscript(m) {
   if (!m) return false;
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
@@ -93,7 +93,7 @@ export function isHidden(m, hidden) {
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
 export const newMeetingsView = ({ hidden = null } = {}) => ({
-  filter: 'all', q: '', selected: null, pane: null, showNone: false, compare: false, focusLine: null, focusColumn: false, tasksLink: false,
+  filter: 'all', q: '', selected: null, pane: null, showNone: false, compare: false, focusLine: null,
   // Hidden meetings (a preference) and whether they show greyed; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, folded: {}, needsFolded: false, rowMenu: null,
@@ -104,11 +104,6 @@ export const newMeetingsView = ({ hidden = null } = {}) => ({
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
-  // The summary tab chosen per meeting this session (meeting id → tab key), the action items
-  // ticked per meeting (meeting id → task ids) and which row is open, and the last "Add N to
-  // Tasks" ({meetingId, ids}), its error and whether the add-a-task form is open; the summary tab
-  // whose Copy reads "Copied" for a moment ("<meeting id>:<tab key>").
-  summaryTab: {}, ticked: {}, itemOpen: null, added: null, addError: null, addOpen: false, copied: null,
 });
 
 const dataOf = x => (x && typeof x === 'object' && 'data' in x ? x.data : x) || null;
@@ -712,8 +707,7 @@ export const HASH_ROUTES = ['today', 'calendar', 'meetings', 'tasks', 'inbox', '
 
 /** `#/route/tab`, and `#/meetings/<encoded id>/<pane>` for a meeting: `{route, meetingId, pane}`;
  *  an unknown route is Today, an empty hash `route: null`. `pane` is null when the hash has none,
- *  or one unknown to `PANES` (an old `/people` link included): the "Open a meeting on" setting
- *  decides then. */
+ *  or one unknown to `PANES` (an old `/people` link included): the page decides then. */
 export function parseHash(hash) {
   const raw = String(hash ?? '').replace(/^#\/?/, '');
   if (!raw) return { route: null, meetingId: null, pane: null };
@@ -729,8 +723,8 @@ export function parseHash(hash) {
   return { route, meetingId, pane: PANES.includes(b) ? b : null };
 }
 
-/** The hash for a meeting on `pane` (`summary` by default, for an unknown one). */
-export function meetingHash(id, pane, view = 'compact') {
+/** The hash for a meeting on section `pane` (Notes for none, or an unknown one). */
+export function meetingHash(id, pane) {
   if (!id) return '#/meetings';
-  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane, view) || (view === 'compact' ? 'summary' : 'notes')}`;
+  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane) || 'notes'}`;
 }

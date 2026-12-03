@@ -49,14 +49,16 @@ export const SEED_IDS = {
 export const HEIGHT = 900;
 export const WIDTHS = [1000, 1440, 1680];
 
-const MTG = `#/meetings/${SEED_IDS.readyMeeting}/summary`;
+const MTG = `#/meetings/${SEED_IDS.readyMeeting}/notes`;
+/** Compact's tab for a meeting section (Default draws Default's meeting in its section). */
+const SEC_TAB = tab => `.ws-mtg-sec-tabs [role="tab"][data-tab="${tab}"]`;
 const crow = id => `.ws-crow-body[data-message-id="${id}"]`;
 const read = id => `.ws-read[data-message-id="${id}"]`;
 const bar = sel => `${sel} .ws-reply-bar`;
 /** The reply bar's direct controls (reply-checks.mjs `barControls`). */
 const controls = sel => `${sel} .ws-reply-bar > button, ${sel} .ws-reply-bar > details`;
 const TODAY_MORE = '.ws-today-actions details[data-menu="today-more"]';
-const MEETING_MORE = '.ws-mtg-strip > .ws-menu';
+const MEETING_MORE = `.ws-mtg-head .ws-menu[data-menu="meeting-${SEED_IDS.readyMeeting}"]`;
 const TASK = id => `.ws-tdate-row[data-task="${id}"]`;
 
 /** The seed's AI settings (scripts/tour/seed.mjs; a test pins the two equal): the chooser stop
@@ -70,7 +72,6 @@ export const SEED_AI = {
   },
   plugins: {},
 };
-const SEED_PINS = ['formal-summary', 'short-summary'];
 const NAV_IDS = ['today', 'inbox', 'calendar', 'meetings', 'tasks', 'automations', 'analytics'];
 const SHOW_ALL = { name: 'mutate', arg: { op: 'settings_update', data: { hiddenPages: [] } } };
 const click = arg => ({ name: 'click', arg });
@@ -182,87 +183,91 @@ const MORE = [
 
   // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs, meetings-settings-checks.mjs)
   {
-    id: 'T41', step: [3], title: 'A meeting’s "with …" and its people', route: MTG,
+    id: 'T41', step: [3], title: 'A meeting’s people as faces, and who they are', route: MTG,
     view: 'compact', theme: 'light', width: 1440, action: menu(`details[data-menu="people-${SEED_IDS.readyMeeting}"]`),
     checks: [
-      { name: 'the header’s "with …"', selector: '.ws-mtg-with', text: 'with' },
+      { name: 'the people as faces', selector: '.ws-mtg-head .ws-mtg-stack-sum .ws-mtg-faces', count: 1 },
       { name: 'the people popover', selector: '.ws-mtg-people-pop .ws-mtg-people' },
+      { name: 'a person’s tasks open the Tasks tab', selector: '.ws-mtg-people-pop [data-action="meeting-tab"][data-tab="tasks"]', min: 1 },
     ],
-    covers: ['mv3.with-header'],
+    covers: ['mv3.people'],
   },
   {
-    id: 'T42', step: [3], title: 'A pinned tab with no document: "Make Formal summary"', route: MTG,
-    view: 'compact', theme: 'dark', width: 1440, action: click('.ws-mtg-tabs [data-action="meeting-summary-tab"][data-key="tpl:formal-summary"]'),
+    id: 'T42', step: [3], title: 'Compact’s meeting, smaller: the title 20 px, the notes 13 px, the tabs 12 px', route: MTG,
+    view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: '"No Formal summary yet."', selector: '.ws-mtg-nosummary', text: 'No Formal summary yet.' },
-      { name: 'the primary "Make Formal summary"', selector: '.ws-mtg-strip [data-action="meeting-make-tab"]', text: 'Make Formal summary' },
+      { name: 'the title', selector: '.ws-mtg-head-copy h2', css: ['font-size', '20px'] },
+      { name: 'the notes', selector: '.ws-mtg-docpage .ws-md', css: ['font-size', '13px'] },
+      { name: 'the tabs', selector: '.ws-mtg-sec-tab', css: ['font-size', '12px'] },
     ],
-    covers: ['mv3.make-tab'],
+    covers: ['mv3.smaller'],
   },
   {
-    id: 'T43', step: [3], title: 'Action items off: "Review 2 tasks" and ⋯ › Action items', route: MTG,
+    id: 'T43', step: [3], title: '"Review 2 tasks" opens the Tasks tab', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
-    action: [settings({ meetings: { actionItems: false } }), menu('.ws-mtg-strip > .ws-menu')], after: settings({ meetings: { actionItems: true } }),
+    action: [click('.ws-mtg-head .ws-actions [data-action="meeting-tab"][data-tab="tasks"]'), until('.ws-mtg-trow')],
+    after: { name: 'go', arg: MTG },
     checks: [
-      { name: 'no column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', absent: true },
-      { name: '"Review N tasks"', selector: '.ws-btn[data-action="meeting-pane"][data-pane="tasks"]', text: ['Review', 'task'], order: true },
-      { name: '⋯ › Action items', selector: '.ws-mtg-strip > .ws-menu [data-action="meeting-pane"][data-pane="tasks"]', text: 'Action items' },
+      { name: 'the Tasks tab is shown', selector: `${SEC_TAB('tasks')}[aria-selected="true"]`, count: 1 },
+      { name: 'the tasks to review', selector: '.ws-mtg-trow-review', min: 1 },
+      { name: 'no Review while Tasks is shown', selector: '.ws-mtg-head .ws-actions [data-action="meeting-tab"][data-tab="tasks"]', absent: true },
     ],
     covers: ['mv3.review-tasks'],
   },
   {
-    id: 'T44', step: [3, 4], title: 'Adding a meeting’s task to Todoist, and Undo', route: MTG,
-    view: 'compact', theme: 'dark', width: 1680, action: [click('[data-action="meeting-items-add"]'), until('.ws-mtg-items-foot [data-action="meeting-items-undo"]')],
-    after: click('.ws-mtg-items-foot [data-action="meeting-items-undo"]'),
+    id: 'T44', step: [3, 4], title: 'The Tasks tab adds a meeting’s tasks to Todoist', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
+    view: 'compact', theme: 'dark', width: 1680,
     checks: [
-      { name: '"Added 1 to Todoist · Undo"', selector: '.ws-mtg-items-foot', text: ['Added 1 to Todoist', 'Undo'], order: true },
+      { name: '"Add 2 to Todoist"', selector: '.ws-mtg-tasks [data-action="meeting-tasks-accept"]', text: 'Add 2 to Todoist' },
+      { name: 'each task’s Accept', selector: '.ws-mtg-trow [data-action="task-accept"]', min: 2 },
     ],
-    covers: ['mv3.added-undo'],
+    covers: ['tp4.add-to-provider'],
   },
   {
-    id: 'T45', step: [3], title: 'At 1000 the action items drop below the summary', route: MTG,
+    id: 'T45', step: [3], title: 'At 1000 the header and the four tabs fit the meeting’s section', route: MTG,
     view: 'compact', theme: 'light', width: 1000,
     checks: [
-      { name: 'the column is below the pane', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)', below: '.ws-mtg-detail' },
+      { name: 'the four tabs', selector: '.ws-mtg-sec-tab', count: 4 },
+      { name: 'the notes under the tabs', selector: '.ws-mtg-sec-body', below: '.ws-mtg-sec-tabs' },
+      { name: 'no action items column', selector: '.ws-mtg-items', absent: true },
     ],
-    covers: ['mv3.column-below'],
+    covers: ['mv3.narrow'],
   },
   {
-    id: 'T46', step: [3], title: 'Pin a summary ▾ and a template’s "Pin as a summary tab"', route: '#/settings/meetings-templates',
-    view: 'compact', theme: 'dark', width: 1440, scroll: '.ws-card:has([data-menu="ms-pin-add"])',
-    action: menu('details[data-menu="ms-pin-add"]'),
-    checks: [
-      { name: 'Pin a summary ▾ offers the other templates', selector: 'details[data-menu="ms-pin-add"]', text: ['Pin a summary', 'Meeting notes'], order: true },
-      { name: 'a template card offers "Pin as a summary tab"', selector: '.ws-ms-tpl-card[data-template="meeting-notes"] [data-action="meetings-settings-pin"]', any: true, text: 'Pin as a summary tab' },
-    ],
-    covers: ['mv3.pin-menus'],
-  },
-  {
-    id: 'T47', step: [3], title: 'A plugin’s minutes as a pinned tab', route: MTG,
-    view: 'compact', theme: 'light', width: 1440,
-    action: [settings({ meetings: { summaryTabs: ['plugin:digest', ...SEED_PINS] } }), { name: 'go', arg: MTG }, until('.ws-mtg-tabs [role="tab"][data-key="plugin:digest"]'),
-      click('.ws-mtg-tabs [role="tab"][data-key="plugin:digest"]'), { name: 'untilText', arg: { selector: '.ws-mtg-summary', text: 'three decisions' } }],
-    after: settings({ meetings: { summaryTabs: SEED_PINS } }),
-    checks: [
-      { name: 'the Digest tab, first', selector: '.ws-mtg-tabs [role="tab"]', text: ['Digest', 'Formal summary'], order: true },
-      { name: 'its minutes, as text', selector: '.ws-mtg-summary', text: 'three decisions and two follow-ups' },
-    ],
-    covers: ['mv3.plugin-minutes'],
-  },
-  {
-    id: 'T48', step: [3], title: 'An old link: /notes opens Notes', route: `#/meetings/${SEED_IDS.readyMeeting}/notes`,
+    id: 'T46', step: [3], title: 'Compact hides the old strip’s choices in Settings › Note templates', route: '#/settings/meetings-templates',
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'the Notes pane with its document picker', selector: '.ws-mtg-doc-pick-sum', text: 'of 2' },
+      { name: 'no "When you open a meeting" card', selector: '.ws-card:has([data-action="meetings-settings-open-on"])', absent: true },
+      { name: 'no Pin a summary ▾', selector: 'details[data-menu="ms-pin-add"]', absent: true },
+      { name: 'no "Pin as a summary tab"', selector: '[data-action="meetings-settings-pin"]', absent: true },
+      { name: 'the template cards', selector: '.ws-ms-tpl-card', min: 2 },
+    ],
+    covers: ['mv3.settings-compact'],
+  },
+  {
+    id: 'T47', step: [3], title: 'A meeting’s Files tab', route: `#/meetings/${SEED_IDS.readyMeeting}/files`,
+    view: 'compact', theme: 'light', width: 1440,
+    checks: [
+      { name: 'the Files tab is shown', selector: `${SEC_TAB('files')}[aria-selected="true"]`, count: 1 },
+      { name: 'the original transcript', selector: '.ws-mtg-file', text: 'transcript.vtt' },
+    ],
+    covers: ['mv3.files-tab'],
+  },
+  {
+    id: 'T48', step: [3], title: 'An old link: /summary opens Notes', route: `#/meetings/${SEED_IDS.readyMeeting}/summary`,
+    view: 'compact', theme: 'light', width: 1680,
+    checks: [
+      { name: 'the Notes tab is shown', selector: `${SEC_TAB('notes')}[aria-selected="true"]`, count: 1 },
+      { name: 'Notes with its document picker', selector: '.ws-mtg-doc-pick-sum', text: 'of 2' },
     ],
     covers: ['mv3.deep-links'],
   },
   {
-    id: 'T49', step: [3], title: 'An old link: /tasks shows the summary with its column', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
+    id: 'T49', step: [3], title: 'An old link: /tasks opens the Tasks tab', route: `#/meetings/${SEED_IDS.readyMeeting}/tasks`,
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'the summary pane', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
-      { name: 'the action items column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)' },
+      { name: 'the Tasks tab is shown', selector: `${SEC_TAB('tasks')}[aria-selected="true"]`, count: 1 },
+      { name: 'the Tasks section', selector: '.ws-mtg-detail[data-panel="tasks"] .ws-mtg-tasks', count: 1 },
     ],
     covers: ['mv3.deep-links'],
   },
@@ -1193,50 +1198,50 @@ export const STOPS = [
     covers: ['c1.hide-pages'],
   },
 
-  // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs), step 4 (tasks-provider-checks.mjs)
+  // ---------------------------------------------------------------- step 3 (meetings-view-checks.mjs)
   {
-    id: 'T14', step: [3, 4], title: 'A ready meeting: summary first, the strip and action items', route: MTG,
+    id: 'T14', step: [3], title: 'A ready meeting in Compact: Default’s meeting, Notes first', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
     checks: [
-      { name: 'the summary pane is shown', selector: '.ws-mtg-detail[data-panel="summary"]', count: 1 },
-      { name: 'the summary', selector: '.ws-mtg-summary .ws-md' },
-      { name: 'the strip has exactly one primary', selector: '.ws-mtg-strip [data-action="meeting-copy-tab"]', count: 1 },
-      { name: 'the strip has ⋯', selector: `${MEETING_MORE} > summary`, count: 1 },
-      { name: 'the action items column', selector: '.ws-mtg-items:not(.ws-mtg-items-pane)' },
-      // The seed ticks only the task that is the user's and sure (meetings-view-checks.mjs V4):
-      // "Add 1 to Todoist"; the provider's name in the button is the feature.
-      { name: '"Add … to Todoist"', selector: '[data-action="meeting-items-add"]', text: ['Add', 'to Todoist'], order: true },
+      { name: 'Notes is the tab shown', selector: `${SEC_TAB('notes')}[aria-selected="true"]`, count: 1 },
+      { name: 'Notes, Transcript, Tasks and Files', selector: '.ws-mtg-sec-tabs', text: ['Notes', 'Transcript', 'Tasks', 'Files'], order: true },
+      { name: 'the notes', selector: '.ws-mtg-detail[data-panel="notes"] .ws-mtg-docpage .ws-md' },
+      { name: 'the list, its own section', selector: '.ws-mtg-row', min: 2 },
+      { name: 'no strip, summary tabs or action items column', selector: '.ws-mtg-strip, .ws-mtg-tabs, .ws-mtg-items', absent: true },
     ],
-    covers: ['mv3.summary-first', 'mv3.strip', 'mv3.action-items', 'tp4.add-to-provider'],
+    covers: ['mv3.default-meeting'],
   },
   {
-    id: 'T15', step: [3], title: 'A ready meeting: the pinned summary tabs', route: MTG,
+    id: 'T15', step: [3], title: 'A ready meeting: Notes’ document tools', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
     checks: [
-      { name: 'the tablist', selector: '.ws-mtg-tabs[role="tablist"]', count: 1 },
-      { name: 'Formal summary, Short summary, in that order', selector: '.ws-mtg-tabs', text: ['Formal summary', 'Short summary'], order: true },
+      { name: 'the document picker', selector: '.ws-mtg-doc-pick-sum', text: 'of 2' },
+      { name: 'New summary', selector: '.ws-mtg-doctools [data-action="meeting-make-notes"]', text: 'New summary' },
+      { name: 'Edit', selector: '.ws-mtg-doctools [data-action="doc-edit"]', text: 'Edit' },
+      { name: 'the document’s ⋯', selector: '.ws-mtg-doctools [data-menu^="doc-"] > summary', count: 1 },
     ],
-    covers: ['mv3.pinned-tabs'],
+    covers: ['mv3.doc-tools'],
   },
   {
-    id: 'T16', step: [3], title: 'A ready meeting: the strip’s ⋯', route: MTG,
+    id: 'T16', step: [3], title: 'A ready meeting: the header’s ⋯', route: MTG,
     view: 'compact', theme: 'light', width: 1440, action: { name: 'openMore', arg: 'meeting' },
     checks: [
       { name: '⋯ is open', selector: `${MEETING_MORE}[open]`, count: 1 },
-      { name: 'Transcript', selector: `${MEETING_MORE} [data-action="meeting-pane"][data-pane="transcript"]`, count: 1 },
-      { name: 'Notes', selector: `${MEETING_MORE} [data-action="meeting-pane"][data-pane="notes"]`, count: 1 },
-      { name: 'Advanced › Files', selector: `${MEETING_MORE} .ws-menu-panel`, text: ['Advanced', 'Files'], order: true },
+      { name: 'Hide from the list', selector: `${MEETING_MORE} [data-action="meeting-hide"]`, count: 1 },
+      { name: 'Make notes with…', selector: `${MEETING_MORE} [data-action="meeting-make-notes"]`, count: 1 },
+      { name: 'the folder', selector: `${MEETING_MORE} .ws-menu-panel`, text: ['Show folder in', 'Copy folder path'], order: true },
     ],
-    covers: ['mv3.panes-behind-more'],
+    covers: ['mv3.header-more'],
   },
   {
     id: 'T17', step: [3], title: 'A meeting’s transcript in Compact at 1000', route: `#/meetings/${SEED_IDS.readyMeeting}/transcript`,
-    view: 'compact', theme: 'dark', width: 1000, after: { name: 'backToSummary' },
+    // The tab shown stays for the next meeting opened: back to Notes for the stops after this one.
+    view: 'compact', theme: 'dark', width: 1000, after: { name: 'go', arg: MTG },
     checks: [
-      { name: '"← Back to summary"', selector: '.ws-mtg-strip [data-action="meeting-back"]', text: '← Back to summary' },
+      { name: 'the Transcript tab is shown', selector: `${SEC_TAB('transcript')}[aria-selected="true"]`, count: 1 },
       { name: 'the transcript', selector: '.ws-mtg-transcript' },
     ],
-    covers: ['mv3.back-to-summary'],
+    covers: ['mv3.transcript-tab'],
   },
   {
     id: 'T18', step: [3], title: 'The meetings list in Compact at 1000', route: '#/meetings',

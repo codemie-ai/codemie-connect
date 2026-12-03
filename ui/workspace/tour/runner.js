@@ -310,14 +310,14 @@ export const ACTIONS = {
   /** Default: selects a conversation into the reading pane (on its lane first). */
   selectRow: (ctx, id) => openConversation(ctx, id),
   /** Compact: opens a ⋯ menu, `reply:<id>` (the open conversation's reply bar) or `meeting` (the
-   *  strip). Default has neither. */
+   *  open meeting's, in its header). */
   openMore: async (ctx, scope) => {
     const [kind, id] = String(scope).split(':');
     if (kind === 'reply') {
       await openConversation(ctx, id);
       return openMenu(ctx, `.ws-crow-body[data-message-id="${id}"] details[data-menu="reply-more"]`);
     }
-    return openMenu(ctx, '.ws-mtg-strip > .ws-menu');
+    return openMenu(ctx, '.ws-mtg-head .ws-menu[data-menu^="meeting-"]');
   },
   /** Compact: types `<id>:<text>` into that conversation's reply box, then waits out the autosave
    *  (Default has none). */
@@ -351,8 +351,6 @@ export const ACTIONS = {
     await ctx.wait(400);
   },
   cancelModal: ctx => ctx.click('.ws-modal[open] .ws-modal-footer [data-modal-close]'),
-  /** Compact: a meeting's other pane back to its summary ("← Back to summary"). */
-  backToSummary: ctx => ctx.click('.ws-mtg-strip [data-action="meeting-back"]'),
   unfoldRun: async (ctx, id) => {
     await ctx.click(`.ws-run-row[data-id="${id}"]`);
     await ctx.until(() => ctx.doc.querySelector(`#run-${id}`));

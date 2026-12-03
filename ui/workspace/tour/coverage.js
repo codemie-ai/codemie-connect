@@ -14,6 +14,7 @@ const ROLLOUT = 'docs/superpowers/specs/2026-11-22-workspace-next-rollout-design
 const COMPACT = 'docs/superpowers/specs/2026-11-22-compact-view-design.md';
 const REPLY = 'docs/superpowers/specs/2026-11-22-reply-design.md';
 const MEETINGS = 'docs/superpowers/specs/2026-11-23-meetings-view-design.md';
+const COMPACT_MEETINGS = 'docs/superpowers/specs/2026-12-03-compact-meetings-inbox-today-design.md § 1';
 const TASKS = 'docs/superpowers/specs/2026-11-23-task-provider-design.md';
 const TEMPLATES = 'docs/superpowers/specs/2026-11-24-create-tasks-templates-design.md';
 const MENU_BAR = 'docs/superpowers/specs/2026-11-24-menu-bar-count-design.md';
@@ -79,21 +80,18 @@ export const FEATURES = [
   { id: 'd2.reply-form', step: 2, text: 'Default Inbox: the reader’s actions, and the reply form with Draft with AI, Save draft and Review & send', spec: `${PARITY} § 7`, status: 'built' },
 
   // step 3: Meetings default view
-  { id: 'mv3.summary-first', step: 3, text: 'Compact: A meeting opens on its summary', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.strip', step: 3, text: 'Compact: The strip has one primary and ⋯', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.pinned-tabs', step: 3, text: 'Compact: Pinned summaries are tabs, in the pinned order', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.panes-behind-more', step: 3, text: 'Compact: Transcript, Notes and Advanced › Files sit behind ⋯', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.back-to-summary', step: 3, text: 'Compact: Another pane offers "← Back to summary"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.action-items', step: 3, text: 'Compact: The action items column beside the summary', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.default-meeting', step: 3, text: 'Compact: A meeting draws Default’s meeting in its section: Notes, Transcript, Tasks and Files, Notes first, no strip, summary tabs or action items column', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.doc-tools', step: 3, text: 'Compact: Notes has Default’s document tools: the picker, New summary, Edit and ⋯', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.header-more', step: 3, text: 'Compact: The header’s ⋯ is Default’s', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.transcript-tab', step: 3, text: 'Compact: The Transcript tab', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.list-needs-you', step: 3, text: 'The meetings list leads with Needs you', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.with-header', step: 3, text: 'Compact: The header’s "with …" opens the people popover', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.make-tab', step: 3, text: 'Compact: A pinned tab without its document: "No <name> yet." and the primary "Make <name>"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.review-tasks', step: 3, text: 'Compact: With the column off: "Review N tasks" and ⋯ › Action items', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.added-undo', step: 3, text: 'Compact: Adding a meeting’s tasks: "Added N to Todoist · Undo"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.column-below', step: 3, text: 'Compact: In a narrow window the action items drop below the summary', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.pin-menus', step: 3, text: '"Pin a summary ▾" and a template’s "Pin as a summary tab"', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.plugin-minutes', step: 3, text: 'Compact: A plugin’s minutes as a pinned tab, as text', spec: MEETINGS, status: 'built' },
-  { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links (/notes, /tasks) open their panes', spec: MEETINGS, status: 'built' },
+  { id: 'mv3.people', step: 3, text: 'Compact: The people as faces open the people popover; a person’s tasks open Tasks', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.smaller', step: 3, text: 'Compact: The meeting is smaller: the title 20 px, the notes 13 px, the tabs 12 px', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.review-tasks', step: 3, text: 'Compact: "Review N tasks" opens the Tasks tab', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.narrow', step: 3, text: 'Compact: At 1000 the header and the four tabs fit the meeting’s section', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.settings-compact', step: 3, text: 'Compact: Settings › Note templates hides "When you open a meeting" and the pins', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.files-tab', step: 3, text: 'Compact: The Files tab', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links (/summary, /tasks) open their tabs', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.settings-open-on', step: 3, text: 'Settings: "When you open a meeting", the action items switch and the pinned list', spec: MEETINGS, status: 'built' },
   { id: 'd3.meeting-sections', step: 3, text: 'Default Meetings: the Notes, Transcript, Tasks and Files sections, with no strip, summary tabs or action items column', spec: `${PARITY} § 5`, status: 'built' },
 
@@ -102,7 +100,7 @@ export const FEATURES = [
   { id: 'tp4.check-with', step: 4, text: '"Check with <name>" rows with Nudge, Snooze ▾ and ⋯', spec: TASKS, status: 'built' },
   { id: 'tp4.looks-handled', step: 4, text: 'A task that looks handled says so', spec: TASKS, status: 'built' },
   { id: 'tp4.pending-parked', step: 4, text: 'A pending task has the "Not in Todoist yet" dot; a parked one says why', spec: TASKS, status: 'built' },
-  { id: 'tp4.add-to-provider', step: 4, text: 'Compact: A meeting’s action items add to the provider ("Add 2 to Todoist")', spec: TASKS, status: 'built' },
+  { id: 'tp4.add-to-provider', step: 4, text: 'Compact: A meeting’s Tasks tab adds its tasks to the provider ("Add 2 to Todoist")', spec: TASKS, status: 'built' },
   { id: 'tp4.today-widget', step: 4, text: 'Today’s Tasks widget shows the provider’s tasks, with no trash button', spec: TASKS, status: 'built' },
   { id: 'tp4.settings-radio', step: 4, text: 'Settings › Tasks: "Where your tasks live", Connect or Todoist', spec: TASKS, status: 'built' },
   { id: 'tp4.local-board', step: 4, text: 'Compact, on Connect: Tasks shows Board, List and By date', spec: TASKS, status: 'built' },

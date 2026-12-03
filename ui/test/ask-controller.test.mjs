@@ -743,7 +743,7 @@ test('a cite chip navigates and toasts "← Back to Ask" for 6 s; the toast retu
   assert.equal(h.state.route, 'ask');
   // Every kind goes where its cite says; a person and a fact go nowhere.
   for (const id of ['t2', 'e3', 'n5']) await ctl.handle('ask-cite', el({ askTurn: 'turn-1', askCite: id }));
-  assert.deepEqual(h.calls.opened.slice(1).map(o => o.hash), ['#/tasks', '#/calendar', '#/meetings/ev-4/summary']);
+  assert.deepEqual(h.calls.opened.slice(1).map(o => o.hash), ['#/tasks', '#/calendar', '#/meetings/ev-4/notes']);
   for (const id of ['p6', 'f7', 'zz']) await ctl.handle('ask-cite', el({ askTurn: 'turn-1', askCite: id }));
   assert.equal(h.calls.opened.length, 4);
   assert.equal(h.calls.toasts.length, 4);

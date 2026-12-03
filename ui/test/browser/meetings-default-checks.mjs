@@ -744,7 +744,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
   // Every link of the spec's table, in both views, as the window starts on it.
   // `check` looks at the page opened last, so each page stays open until the next one is.
   let linkPage = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings', meetings: true });
-  await check('views: every meeting link opens its section in Default and its pane in Compact', async () => {
+  await check('views: every meeting link opens its section in Default and its tab in Compact', async () => {
     const start = async (link, options = {}) => {
       const opened = await open({ theme: 'dark', width: 1440, height: 900, hash: `#/meetings/mtg-philips${link}`, meetings: true, ...options });
       await linkPage.context.close().catch(() => {});
@@ -775,12 +775,14 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
         assert(errors.length === 0, errors.join(' | '));
       }
     }
-    // Compact: the pane named; /tasks is the summary beside the action items; none is the setting.
-    for (const [link, pane, settings] of [['/notes', 'notes'], ['/transcript', 'transcript'], ['/files', 'files'], ['/summary', 'summary'], ['/tasks', 'summary'], ['/tasks', 'tasks', { actionItems: false }], ['', 'summary'], ['', 'transcript', { openOn: 'transcript' }], ['/people', 'notes', { openOn: 'notes' }]]) {
+    // Compact: the tab named, in its own section; /summary, none and an unknown one are Notes,
+    // whatever the old Compact settings say.
+    for (const [link, pane, settings] of [['/notes', 'notes'], ['/transcript', 'transcript'], ['/files', 'files'], ['/summary', 'notes'], ['/tasks', 'tasks'], ['/tasks', 'tasks', { actionItems: false }], ['', 'notes'], ['', 'notes', { openOn: 'transcript' }], ['/people', 'notes', { openOn: 'transcript' }]]) {
       const layout = v1With('files');
       const { page, errors } = await start(link, { localPrefs: { [V1]: layout }, settings: { ...compact, ...(settings ? { meetings: settings } : {}) } });
       assert(await shownPane(page) === pane, `Compact ${link} ${JSON.stringify(settings || {})}: ${await shownPane(page)}`);
-      assert(await page.locator('.ws-dock-tab[data-tab="mtg-notes"], .ws-mtg-top').count() === 0, `Compact ${link}: none of Default's sections`);
+      assert(await page.locator(`.ws-mtg-sec-tab[data-tab="${pane}"][aria-selected="true"]`).count() === 1, `Compact ${link}: the ${pane} tab`);
+      assert(await page.locator('.ws-dock-tab[data-tab="mtg-notes"]').count() === 0, `Compact ${link}: none of Default's page sections`);
       assert(await hash(page) === `#/meetings/mtg-philips/${pane}`, `Compact ${link}: ${await hash(page)}`);
       assert(await stored(page, V1) === layout, `Compact ${link}: Default's layout is unchanged`);
       assert(errors.length === 0, errors.join(' | '));
@@ -968,7 +970,7 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await page.waitForSelector('#meeting-doc-editor');
       await page.fill('#meeting-doc-editor', mine);
       // The view changes under the caret (another window, or the mirror of a setting): nothing
-      // is drawn while the person types, and the next draw is Compact's Notes pane with the edit.
+      // is drawn while the person types, and the next draw is Compact's Notes tab with the edit.
       await page.focus('#meeting-doc-editor');
       await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'compact' }));
       await page.waitForFunction(() => window.__workspace.store.get().snapshot.settings.view === 'compact');
@@ -976,15 +978,15 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       await page.locator('#meeting-doc-editor').blur();
       await page.evaluate(() => window.__workspace.render());
       await page.waitForSelector('.ws-mtg-meeting-section[data-pane="notes"] #meeting-doc-editor');
-      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes pane opens with the edit');
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes tab opens with the edit');
       assert(await hash(page) === '#/meetings/mtg-philips/notes', await hash(page));
       assert(await page.evaluate(() => window.__workspace.state.meetings.docView['mtg-philips']) === 'short-summary', 'the document shown');
       assert(await page.evaluate(() => window.__workspace.state.meetings.filter) === 'ready', 'the filter');
       await shot(page, 'views-edit-compact');
-      // Back to Default through Settings › Appearance, with the pane moved on meanwhile.
+      // Back to Default through Settings › Appearance, with the tab moved on meanwhile.
       await page.fill('#meeting-doc-editor', `${mine}\n\nAnd more, typed in Compact.`);
-      await page.click('.ws-mtg-strip [data-action="meeting-back"]');
-      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
+      await page.click('.ws-mtg-sec-tab[data-tab="transcript"]');
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/transcript');
       await page.evaluate(() => window.__workspace.route('settings', 'appearance'));
       await page.waitForSelector('[data-action="view-set"][data-view="default"]');
       await page.click('[data-action="view-set"][data-view="default"]');
@@ -1020,11 +1022,11 @@ export async function meetingSectionsChecks({ open, check, assert, shot, settled
       assert(await shownSection(page) === 'transcript' && !await page.locator('#meeting-doc-editor').isVisible(), `Notes is still in view beside ${await shownSection(page)}`);
       await setView(page, 'compact');
       assert(await shownPane(page) === 'notes', `Compact shows ${await shownPane(page)}, not Notes with the edit`);
-      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes pane has the edit');
-      await page.click('.ws-mtg-strip [data-action="meeting-back"]');
-      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/summary');
+      assert(await page.inputValue('#meeting-doc-editor') === mine, 'Compact’s Notes tab has the edit');
+      await page.click('.ws-mtg-sec-tab[data-tab="transcript"]');
+      await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/transcript');
       await settled(page);
-      assert(!await page.locator('#meeting-doc-editor').isVisible(), 'the edit is still in view in Compact’s summary');
+      assert(!await page.locator('#meeting-doc-editor').isVisible(), 'the edit is out of view behind Compact’s Transcript');
       await setView(page, 'default');
       assert(await shownSection(page) === 'notes', `Default shows ${await shownSection(page)}, not Notes with the edit`);
       assert(await page.inputValue('#meeting-doc-editor') === mine, 'Default’s Notes has the edit');

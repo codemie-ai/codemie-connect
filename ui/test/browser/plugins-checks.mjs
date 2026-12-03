@@ -506,7 +506,10 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await on.waitFor();
       assert((await on.innerText()).trim() === 'Team kit is on.', await on.innerText());
       await tab('meetings-templates');
-      await page.waitForSelector(`.ws-ms-pins li[data-pin="${RETRO}"]`);
+      // The pins show in Default only: Compact hides them (spec 2026-12-03 § 1).
+      if (view === 'compact') await page.waitForFunction(() => document.querySelector('select[aria-label="Default template"]')?.selectedOptions[0]?.textContent === 'Retro notes');
+      else await page.waitForSelector(`.ws-ms-pins li[data-pin="${RETRO}"]`);
+      assert(await page.locator('.ws-ms-pins').count() === (view === 'compact' ? 0 : 1), `${view}: the pins`);
       assert(await selectedText('select[aria-label="Default template"]') === 'Retro notes', 'the default uses it');
       await tab('meetings-rules');
       await page.waitForSelector(ruleSelect);

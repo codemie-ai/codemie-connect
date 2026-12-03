@@ -232,10 +232,11 @@ function usage(s, t, rules) {
   return [notes ? `${plural(notes, 'note')} written` : '', by.length ? `rule: ${by.map(ruleText).join(', ')}` : ''].filter(Boolean).join(' · ');
 }
 
-/** Said on the choices only Compact's Meetings page uses (Default draws the original page). */
+/** Said in Default on the choices Compact's Meetings page once used (Default draws the original
+ *  page; Compact draws Default's meeting now, so it hides them, spec 2026-12-03 § 1). */
 const COMPACT_ONLY = 'Used in Compact view.';
 
-function templateCard(s, t, { def, rules, pins = [] }) {
+function templateCard(s, t, { def, rules, pins = [], compact = false }) {
   const ids = { 'data-id': t.id };
   const pinned = pins.includes(t.id);
   // A plugin's template is only read: View and Edit a copy, never Edit, Reset or Delete.
@@ -244,7 +245,7 @@ function templateCard(s, t, { def, rules, pins = [] }) {
     plugin ? ['View', 'meetings-settings-tpl-view', ids, 'eye'] : ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
     [plugin ? 'Edit a copy' : 'Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
     t.id !== def ? ['Make default', 'meetings-settings-tpl-default', ids, 'check'] : null,
-    [pinned ? 'Unpin from summary tabs' : 'Pin as a summary tab', pinned ? 'meetings-settings-unpin' : 'meetings-settings-pin', { 'data-pin': t.id }, 'pin', false, COMPACT_ONLY],
+    compact ? null : [pinned ? 'Unpin from summary tabs' : 'Pin as a summary tab', pinned ? 'meetings-settings-unpin' : 'meetings-settings-pin', { 'data-pin': t.id }, 'pin', false, COMPACT_ONLY],
     t.kind === 'builtin' && t.edited ? ['Reset to built-in', 'meetings-settings-tpl-reset', ids, 'undo'] : null,
     t.kind !== 'builtin' && !plugin ? '-' : null,
     t.kind !== 'builtin' && !plugin ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
@@ -335,13 +336,15 @@ function templatesPanel(s, ctx) {
   const rules = sortedRules(s);
   const plugins = ctx.plugins || [];
   const pins = pinsOf(s, plugins);
+  // Compact has no summary tabs or action items column: the card for them is Default's only.
+  const compact = viewOf(s.settings) === 'compact';
   const groups = [['builtin', 'Built-in'], ['custom', 'Yours'], ['skill', 'Skills'], ['plugin', 'From plugins']].map(([kind, label]) => {
     const list = all.filter(t => t.kind === kind);
     if (!list.length) return '';
-    return `<h3 class="ws-ms-group-title">${e(label)}<small>${list.length}</small></h3><div class="ws-ms-tpl-grid">${list.map(t => templateCard(s, t, { def, rules, pins })).join('')}</div>`;
+    return `<h3 class="ws-ms-group-title">${e(label)}<small>${list.length}</small></h3><div class="ws-ms-tpl-grid">${list.map(t => templateCard(s, t, { def, rules, pins, compact })).join('')}</div>`;
   }).join('');
   return `<div class="ws-ms-naming">${icon('info', 'ws-ms-naming-icon')}<div><strong>What’s a note template?</strong><p>The instructions the AI follows to turn a transcript into a document. <em>Meeting notes</em> is your reference format and runs by default; <em>Short summary</em> is the quick version. Add <em>your own</em> or a <em>skill</em> for anything else. One transcript can have several documents — the automatic meeting notes plus any summary you make on demand.</p></div></div>
-    ${meetingViewCard(s, { v, plugins })}
+    ${compact ? '' : meetingViewCard(s, { v, plugins })}
     ${card({ body: row(v, 'defaultTemplate', { title: 'Default template', text: 'Used when you haven’t picked one for a meeting and no rule matches.', control: defaultSelect(s, 'Default template') }) })}
     ${groups}`;
 }
