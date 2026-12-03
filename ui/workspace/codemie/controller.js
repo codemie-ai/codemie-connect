@@ -664,7 +664,7 @@ export function createCodemieController(deps) {
 
   function appDisconnect(id) {
     const a = appInfo(id);
-    if (!a?.disconnectFlag) return undefined;
+    if (!a) return undefined;
     return confirmModal({
       title: `Disconnect ${a.name}?`, text: `${a.name} goes back to its own sign-in. Your chats and settings there are not affected. You can connect it again any time.`,
       confirm: 'Disconnect', variant: 'danger', initialFocus: 'cancel',

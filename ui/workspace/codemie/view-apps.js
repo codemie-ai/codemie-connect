@@ -1,5 +1,5 @@
 // Settings → CodeMie → Connected apps: the CodeMie gateway (one per Mac, `codemie proxy`) and
-// the apps `codemie proxy connect` can point at it. Disconnect only where this CLI can undo it.
+// the apps `codemie proxy connect` can point at it. CLI 0.17 can undo all of them.
 import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { badge, button, card, emptyState, select, settingRow, spinner } from '../ui.js';
@@ -40,8 +40,7 @@ function appRow(cm, a, ui) {
   const state = appState(cm, a.id);
   const busy = ui.appBusy?.[a.id] || (cm.busy[`app:${a.id}`] ? 'Disconnecting…' : '');
   const err = ui.appErrors?.[a.id];
-  const short = a.name.split(' — ')[0];
-  const disconnect = a.disconnectFlag ? button('Disconnect', { action: 'cm-app-disconnect', variant: 'ghost', attrs: { 'data-id': a.id } }) : '';
+  const disconnect = button('Disconnect', { action: 'cm-app-disconnect', variant: 'ghost', attrs: { 'data-id': a.id } });
   const states = {
     connected: ['cm-app-ok', badge('Connected', 'success', 'check'), a.text],
     disconnected: ['cm-app-warn', badge('Not answering', 'warning', 'alert'), 'Set up, but the CodeMie gateway is not running.'],
@@ -54,8 +53,6 @@ function appRow(cm, a, ui) {
       : state === 'disconnected' ? `${button('Start gateway', { action: 'cm-gateway-start', variant: 'primary', iconName: 'play' })}${disconnect}`
         : state === 'not_set' ? button('Connect', { action: 'cm-app-connect', variant: 'primary', iconName: 'plug', attrs: { 'data-id': a.id } })
           : `${button('Get it', { action: 'cm-open-download', variant: 'ghost', iconName: 'external', attrs: { 'data-id': a.id } })}${button('Check again', { action: 'cm-apps-refresh', variant: 'ghost', iconName: 'refresh', attrs: { 'data-id': a.id } })}`;
-  const manual = !a.disconnectFlag && (state === 'connected' || state === 'disconnected')
-    ? `<p class="ws-muted ws-hint cm-app-note">To disconnect, remove CodeMie in ${e(short)}’s settings — this CodeMie version can’t do it yet.</p>` : '';
   const error = err ? problem({ title: err.title, text: err.text, retry: 'cm-app-connect', id: a.id, cmd: err.cmd, output: err.output, dismiss: 'cm-app-dismiss' }) : '';
-  return `<div class="cm-app ${cls}" data-app="${e(a.id)}"><span class="cm-app-icon">${icon(a.icon)}</span><div class="cm-app-copy"><strong>${e(a.name)} ${chip}</strong><span>${e(text)}</span>${manual}</div><div class="ws-actions">${actions}</div>${error ? `<div class="cm-app-extra">${error}</div>` : ''}</div>`;
+  return `<div class="cm-app ${cls}" data-app="${e(a.id)}"><span class="cm-app-icon">${icon(a.icon)}</span><div class="cm-app-copy"><strong>${e(a.name)} ${chip}</strong><span>${e(text)}</span></div><div class="ws-actions">${actions}</div>${error ? `<div class="cm-app-extra">${error}</div>` : ''}</div>`;
 }

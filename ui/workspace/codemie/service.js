@@ -352,7 +352,6 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
 
   function disconnectApp(id) {
     const flag = APPS.find((a) => a.id === id)?.disconnectFlag;
-    if (!flag) return Promise.reject(new Error('This CodeMie version can’t disconnect that app.'));
     return operation(`app:${id}`, async () => {
       try {
         await run(cmd.proxyDisconnect(flag), { verb: 'Disconnecting' });

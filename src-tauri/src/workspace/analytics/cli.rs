@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
+use crate::commands::runner::NO_UPDATE_CHECK;
+
 /// Every call is killed after this long.
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// `analytics view --help` only prints text: one that takes longer is stuck.
@@ -148,6 +150,7 @@ impl CodemieCli {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env("NODE_OPTIONS", NODE_OPTIONS)
+            .env(NO_UPDATE_CHECK.0, NO_UPDATE_CHECK.1)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -540,7 +543,7 @@ mod tests {
     fn fake_cli(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("codemie");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{d}/argv\"\nprintf '%s' \"$NODE_OPTIONS\" > \"{d}/env\"\n{body}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{d}/argv\"\nprintf '%s' \"$NODE_OPTIONS\" > \"{d}/env\"\nprintf '%s' \"$CODEMIE_UPDATE_CHECK_INTERVAL\" > \"{d}/update-env\"\n{body}\n",
             d = dir.display()
         );
         std::fs::write(&p, script).unwrap();
@@ -580,6 +583,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(d.path().join("env")).unwrap(),
             "--max-old-space-size=6144"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("update-env")).unwrap(),
+            "999999999999"
         );
         assert!(out.exists());
     }

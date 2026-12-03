@@ -1,6 +1,7 @@
 //! AI profile detection (DESIGN 6.1): the native Claude Code subscription plus one
 //! profile per CodeMie CLI profile, each with a state the UI can explain.
 use super::discover::find_program_in;
+use crate::commands::runner::NO_UPDATE_CHECK;
 use crate::commands::codemie_config::{self, ProfileSummary};
 use serde::Serialize;
 use std::future::Future;
@@ -244,6 +245,7 @@ impl CommandProbe for SystemProbe {
             for k in super::command::NATIVE_ENV_REMOVE {
                 child.env_remove(k);
             }
+            child.env(NO_UPDATE_CHECK.0, NO_UPDATE_CHECK.1);
             let child = child.output();
             match tokio::time::timeout(PROBE_TIMEOUT, child).await {
                 Err(_) => Err("timed out".to_string()),
@@ -507,6 +509,17 @@ impl ProfileCache {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn system_probe_turns_the_cli_update_check_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("probe");
+        std::fs::write(&p, "#!/bin/sh\nprintf '%s' \"$CODEMIE_UPDATE_CHECK_INTERVAL\"\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = SystemProbe.run(&p, &[]).await.unwrap();
+        assert_eq!(out.stdout, "999999999999");
+    }
 
     #[test]
     fn parse_version_reads_claude_code_line() {
