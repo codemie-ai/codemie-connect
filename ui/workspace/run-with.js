@@ -3,7 +3,8 @@
 // nothing is picked is the Settings › AI rule (the route, else Default), drawn with Settings ›
 // AI's status chips and copy. Names are escaped.
 import { escapeHtml as e } from './store.js';
-import { badge, button, select } from './ui.js';
+import { badge, select } from './ui.js';
+import { icon } from './icons.js';
 import { isNative, nextAiSettings, routeState } from './settings-ai.js';
 import { providerLabel } from './draft-state.js';
 
@@ -21,6 +22,8 @@ const STATUS_CHIP = {
   broken: ['Not working', 'error', 'alert'],
   unset: ['Choose a profile', 'neutral'],
 };
+/** Closed, a status is a small dot; only these two are loud enough for a visible pill. */
+const PILL = new Set(['broken', 'unset']);
 
 const shortName = p => (isNative(p) ? 'Claude Code' : p.label || p.id);
 const listed = p => (p?.models || []).filter(m => m.id);
@@ -50,9 +53,9 @@ export function runChoice(settings = {}, profiles = [], purpose, pick = {}, chos
   const st = routeState(now, profiles);
   const using = profiles.find(p => p.id === st.using);
   const shown = st.state === 'fallback' ? { profile: st.using, model: null } : now;
-  const label = !using
-    ? `Run with: ${STATUS_CHIP[st.state][0]}`
-    : `Run with: ${shortName(using)} · ${shown.model ? listed(using).find(m => same(using, m.id, shown.model))?.label || shown.model : DEFAULT_MODEL}`;
+  // The choice as the closed chip shows it, after "Run with": the profile, and a picked model;
+  // nothing when no profile runs (the pill says why). Never "Profile default".
+  const label = !using ? '' : `${shortName(using)}${shown.model ? ` · ${listed(using).find(m => same(using, m.id, shown.model))?.label || shown.model}` : ''}`;
   return {
     label,
     status: st.state,
@@ -79,8 +82,8 @@ export function routeSave(settings, purpose, pick = {}) {
 
 export function runWithControl(choice, { id, open = false, jobLabel, allLabel } = {}) {
   const [chipText, tone, ico] = STATUS_CHIP[choice.status] || STATUS_CHIP.unset;
-  const chip = badge(chipText, tone, ico);
-  const toggle = button(choice.label, { action: 'run-with-toggle', variant: 'ghost', size: 'sm', iconRight: 'chevron-down', attrs: { 'data-run-with-id': id, 'aria-expanded': open ? 'true' : 'false', 'aria-controls': `${id}-panel` } });
+  const chip = PILL.has(choice.status) ? badge(chipText, tone, ico) : `<span class="ws-run-with-dot" data-tone="${e(tone)}" role="img" aria-label="${e(chipText)}" title="${e(chipText)}"></span>`;
+  const toggle = `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-run-with-toggle" data-action="run-with-toggle" data-run-with-id="${e(id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${e(id)}-panel"><span class="ws-run-with-lead">Run with</span>${choice.label ? `<span class="ws-run-with-choice">${e(choice.label)}</span>` : ''}${icon('chevron-down')}</button>`;
   const head = `<div class="ws-run-with-head">${toggle}${chip}</div>`;
   if (!open) return `<div class="ws-run-with" data-run-with="${e(id)}">${head}</div>`;
   const attrs = field => ({ 'data-action': 'run-with-pick', 'data-run-with-id': id, 'data-field': field });

@@ -865,14 +865,15 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
     await check('meetings M-RW0: opened on Meetings, Run with shows the route, not "Choose a profile", and follows a profile change on focus', async () => {
       await page.waitForSelector(field('mtg-roadmap'));
       const toggle = `${field('mtg-roadmap')} [data-action="run-with-toggle"]`;
-      const shows = (want, what) => page.waitForFunction(([sel, w]) => document.querySelector(sel)?.textContent.trim().startsWith(w), [toggle, want], { timeout: 4000 })
-        .catch(async () => { throw new Error(`${what}: the closed label stayed ${JSON.stringify((await page.locator(toggle).innerText()).trim())}`); });
-      await shows('Run with: Claude Code · Profile default', 'on open');
+      const head = `${field('mtg-roadmap')} .ws-run-with-head`;
+      const shows = (want, what) => page.waitForFunction(([sel, w]) => document.querySelector(sel)?.innerText.replace(/\s+/g, ' ').trim().toLowerCase().includes(w.toLowerCase()), [head, want], { timeout: 4000 })
+        .catch(async () => { throw new Error(`${what}: the closed label stayed ${JSON.stringify((await page.locator(head).innerText()).trim())}`); });
+      await shows('Run with Claude Code', 'on open');
       // Claude Code goes away while Connect is in the background (this route has no fallback):
       // back in focus, the control redraws as Not working, as Inbox's Draft with AI redraws.
       await page.evaluate(profiles => window.__setAiProfiles(profiles), aiStatus('codemie_only').profiles);
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await shows('Run with: Not working', 'after focus');
+      await shows('Run with Not working', 'after focus');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
@@ -883,7 +884,7 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
       await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
       await page.waitForSelector(field('mtg-roadmap'));
       const label = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
-      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      assert(label.replace(/\s+/g, ' ') === 'Run with Claude Code', `closed label: ${label}`);
       assert(await page.locator(`${field('mtg-roadmap')} .ws-run-with-panel`).count() === 0, 'closed until asked for');
       await page.fill(`${form('mtg-roadmap')} textarea[name="wishes"]`, 'Only the decisions');
       await pickRun(page, field('mtg-roadmap'), 'codemie:prod', 'claude-haiku-4-5');
@@ -893,7 +894,7 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
       await page.evaluate(() => window.__refresh());
       await settled(page);
       const picked = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
-      assert(/^Run with: CodeMie · prod · /.test(picked), `the picked label: ${picked}`);
+      assert(/^Run with\s+CodeMie · prod · /.test(picked), `the picked label: ${picked}`);
       await page.click(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`);
       assert(await page.inputValue(`${field('mtg-roadmap')} select[data-field="model"]`) === 'claude-haiku-4-5', 'the pick is kept');
       assert(await page.inputValue(`${form('mtg-roadmap')} textarea[name="wishes"]`) === 'Only the decisions', 'and the wishes');
@@ -909,7 +910,7 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
       // The next Make notes, on another meeting: the route again, no run.
       await go(page, 'mtg-release');
       await page.waitForTimeout(1500); await page.waitForSelector(field('mtg-release'));
-      assert((await page.locator(`${field('mtg-release')} [data-action="run-with-toggle"]`).innerText()).trim() === 'Run with: Claude Code · Profile default', 'the next form starts on the route');
+      assert((await page.locator(`${field('mtg-release')} [data-action="run-with-toggle"]`).innerText()).replace(/\s+/g, ' ').trim() === 'Run with Claude Code', 'the next form starts on the route');
       const next = await sendNotes(page, 'mtg-release');
       assert(!('run' in next), JSON.stringify(next));
       assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');

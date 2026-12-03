@@ -266,7 +266,7 @@ function backLabel(from) {
 }
 
 /** The box: disabled with Stop while the open chat's own answer runs; answers running in other
- *  chats leave it alone. Under it, the "Run with" control, from the pick `state.ask.runWith`. */
+ *  chats leave it alone. Inside it, bottom-left beside Ask/Stop (after it in the DOM, so Tab goes input, Ask/Stop, chip), the "Run with" chip, from the pick `state.ask.runWith`. */
 function box(state, snap, followUp, ai) {
   const running = runningFor(snap, state?.ask?.threadId);
   const busy = !!running;
@@ -277,8 +277,8 @@ function box(state, snap, followUp, ai) {
     : `<button type="button" class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send" data-action="ask-follow-up" aria-label="Ask" title="Ask">${icon('arrow')}</button>`;
   return `<form class="ws-ask-page-box" role="search" aria-label="${label}" novalidate>
       <input id="ask-follow-up" class="ws-input" type="text" value="${e(state?.ask?.pageText || '')}" placeholder="${followUp ? 'Ask a follow-up…' : 'Ask…'}" maxlength="2000" autocomplete="off" aria-label="${label}"${busy ? ' disabled aria-describedby="ask-box-why"' : ''}>
-      ${action}
-    </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}${runWithField(ai, 'ask', state?.ask?.runWith, 'ask-run')}`;
+      ${action}${runWithField(ai, 'ask', state?.ask?.runWith, 'ask-run')}
+    </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}`;
 }
 
 /** Where Ask's questions go: the box's "This time" pick, else the profile Ask uses. */

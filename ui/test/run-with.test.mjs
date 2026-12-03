@@ -16,17 +16,19 @@ const settings = { defaultProfile: 'claude', routes: { chat_draft: { profile: 'c
 
 test('closed label shows the route resolved now', () => {
   const c = runChoice(settings, profiles, 'mail_draft', {}, ch(settings));
-  assert.equal(c.label, 'Run with: Claude Code · Profile default');
+  assert.equal(c.label, 'Claude Code', 'never "Profile default" in the closed label');
   assert.equal(c.status, 'working');
   assert.equal(c.run, null);
-  assert.equal(runChoice(settings, profiles, 'chat_draft', {}, ch(settings)).label, 'Run with: prod · Model One');
+  assert.equal(runChoice(settings, profiles, 'chat_draft', {}, ch(settings)).label, 'prod · Model One', 'a picked model still shows');
 });
 
 test('a fallback shows the Using fallback chip', () => {
   const s = { defaultProfile: 'codemie:down', defaultFallback: 'claude', routes: {} };
   const c = runChoice(s, profiles, 'mail_draft', {}, ch(s));
   assert.equal(c.status, 'fallback');
-  assert.match(runWithControl(c, { id: 'r', open: false, jobLabel: 'mail drafts', allLabel: 'All mail drafts' }), /Using fallback/);
+  const html = runWithControl(c, { id: 'r', open: false, jobLabel: 'mail drafts', allLabel: 'All mail drafts' });
+  assert.match(html, /<span class="ws-run-with-dot" data-tone="warning" role="img" aria-label="Using fallback" title="Using fallback">/);
+  assert.doesNotMatch(html, /ws-badge/, 'a dot, not a pill');
 });
 
 test('profile options: default first, then all profiles with (not ready)', () => {
@@ -95,7 +97,8 @@ test('runWithField draws the control from a pick, with a native refusal under it
   const ai = { settings, profiles, chosen: ch(settings) };
   const closed = runWithField(ai, 'meeting', null, 'notes-run');
   assert.match(closed, /data-run-with-field="notes-run"/);
-  assert.match(closed, /Run with: Claude Code · Profile default/);
+  assert.match(closed, /ws-run-with-lead">Run with<\/span><span class="ws-run-with-choice">Claude Code<\/span>/);
+  assert.doesNotMatch(closed, /Profile default/);
   assert.doesNotMatch(closed, /id="notes-run-panel"/);
   const open = runWithField(ai, 'meeting', { open: true, profile: 'codemie:prod', model: 'm1', error: 'That model is not offered by this profile.' }, 'notes-run');
   assert.match(open, /id="notes-run-panel"/);
@@ -103,7 +106,9 @@ test('runWithField draws the control from a pick, with a native refusal under it
   assert.match(open, /aria-label="Profile for meeting notes"/);
   assert.match(open, /role="alert">That model is not offered by this profile\.<\/p><\/div>$/);
   // No `ai_status` read yet: the control still draws.
-  assert.match(runWithField(undefined, 'ask', {}, 'ask-run'), /Run with: Choose a profile/);
+  const unset = runWithField(undefined, 'ask', {}, 'ask-run');
+  assert.match(unset, /ws-run-with-lead">Run with<\/span>/);
+  assert.match(unset, /<span class="ws-badge ws-badge-neutral">Choose a profile<\/span>/, 'the pill for a missing profile');
 });
 
 test('nextPick: another profile starts on its default model; any change clears a refusal', () => {
@@ -142,4 +147,16 @@ test('"All" is disabled while the profile is "Default for <job>"', () => {
   assert.match(all(draw({})), /\bdisabled\b/);
   assert.doesNotMatch(all(draw({ profile: 'claude' })), /\bdisabled\b/);
   assert.doesNotMatch(draw({}).match(/<input[^>]*value="once"[^>]*>/)[0], /\bdisabled\b/);
+});
+
+test('the closed status is a dot in the success, warning or error tone; only Not working and Choose a profile are pills', () => {
+  const draw = c => runWithControl(c, { id: 'r', open: false, jobLabel: 'mail drafts', allLabel: 'All mail drafts' });
+  const working = draw(runChoice(settings, profiles, 'mail_draft', {}, ch(settings)));
+  assert.match(working, /data-tone="success" role="img" aria-label="Working" title="Working"/);
+  assert.doesNotMatch(working, /ws-badge/);
+  const s = { defaultProfile: 'codemie:down', routes: {} };
+  const broken = runChoice(s, profiles, 'mail_draft', {}, ch(s));
+  assert.equal(broken.status, 'broken');
+  assert.match(draw(broken), /<span class="ws-badge ws-badge-error">[^]*Not working<\/span>/);
+  assert.doesNotMatch(draw(broken), /ws-run-with-dot/);
 });

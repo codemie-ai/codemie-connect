@@ -1052,7 +1052,11 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
     await check(`ask Q15 (${view}): the Ask box’s Run with: This time once, a refusal inline, All Ask answers saved, the menu field with no run`, async () => {
       await page.waitForSelector(RUN);
       const label = squash(await text(page, `${RUN} [data-action="run-with-toggle"]`));
-      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      assert(label === 'Run with Claude Code', `closed label: ${label}`);
+      assert(await page.locator(`form.ws-ask-page-box ${RUN} .ws-run-with-dot[aria-label="Working"][title="Working"]`).count() === 1, 'the chip sits inside the box, status a dot');
+      assert(await page.locator(`${RUN} .ws-badge`).count() === 0, 'no pill while it works');
+      const at = await page.evaluate(sel => { const r = document.querySelector(sel).getBoundingClientRect(), b = document.querySelector('[data-action="ask-follow-up"]').getBoundingClientRect(); return [r.right <= b.left + 1, Math.abs((r.top + r.bottom) / 2 - (b.top + b.bottom) / 2) < 14]; }, RUN);
+      assert(at[0] && at[1], `the chip is left of Ask, on its line: ${at}`);
       await page.fill('#ask-follow-up', 'When is the QBR?');
       await pickRun(page, 'codemie:prod', 'claude-haiku-4-5');
       assert(await page.inputValue('#ask-follow-up') === 'When is the QBR?', 'opening it keeps the question');
@@ -1061,7 +1065,7 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
       // While it answers, its line says the run was chosen for this time.
       const once = await askNow(page, 'When is the QBR?', { running: () => page.waitForFunction(() => /^Answering with .* · chosen · \d+ s$/.test(document.querySelector('[data-ask-tick]')?.textContent || ''), null, { timeout: 4000 }) });
       assert(JSON.stringify(once.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }), JSON.stringify(once));
-      assert(squash(await text(page, `${RUN} [data-action="run-with-toggle"]`)) === 'Run with: Claude Code · Profile default', 'the next box starts on the route');
+      assert(squash(await text(page, `${RUN} [data-action="run-with-toggle"]`)) === 'Run with Claude Code', 'the next box starts on the route');
       const next = await askNow(page, 'And the week after?');
       assert(!('run' in next), JSON.stringify(next));
       assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');

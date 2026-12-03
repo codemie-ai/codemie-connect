@@ -270,5 +270,5 @@ export const FEATURES = [
   // "Run with" where a job starts
   { id: 'rw2.draft-options', step: 2, text: 'Draft options: "Run with" reads the route, and opens to Profile ("Default for chat drafts" first), Model ("Profile default"), "Harness: Claude Code" and Use for "This time" or "All chat drafts"', spec: `${RUN_WITH} § Goals`, status: 'built' },
   { id: 'rw3.make-notes', step: 3, text: 'Make notes: "Run with" in the form’s side column, opening to "Default for meeting notes", "Profile default", the harness line and "All meeting notes"', spec: `${RUN_WITH} § Goals`, status: 'built' },
-  { id: 'rw9.ask-box', step: 9, text: 'The Ask page box: "Run with" under it, opening to "Default for Ask answers" and "All Ask answers"; the menu’s Ask field has none', spec: `${RUN_WITH} § Goals`, status: 'built' },
+  { id: 'rw9.ask-box', step: 9, text: 'The Ask page box: the "Run with" chip inside it beside Ask, opening to "Default for Ask answers" and "All Ask answers"; the menu’s Ask field has none', spec: `${RUN_WITH} § Goals`, status: 'built' },
 ];

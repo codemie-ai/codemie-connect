@@ -21,14 +21,15 @@ const MEETINGS_SEARCH = '§ 9: “Nothing else on an existing screen may differ.
 // by the user's delegation: "Compact and Default use the same control"): the Make notes form's side
 // column gains the closed control and its status chip. Reported and added to § 9's list, as § 9 asks.
 const RUN_WITH = '§ 9: “Nothing else on an existing screen may differ.”';
-/** This run's "Run with" button, and its status chip only: a status word in the row right after
- *  that button (rows are compared in page order), so the same word anywhere else is not dropped. */
+/** This run's "Run with" button, and its status only: a status word (the pill) or the status dot
+ *  (role "img" named by one) in the row right after that button (rows are compared in page order),
+ *  so the same word anywhere else is not dropped. */
 const RUN_WITH_STATUS = ['Working', 'Using fallback', 'Not working', 'Choose a profile'];
 function runWithRows() {
   let afterToggle = false;
   return (row, side) => {
     if (side !== 'now') return false;
-    const hit = row.action === 'run-with-toggle' || (afterToggle && !row.name && RUN_WITH_STATUS.includes(row.text));
+    const hit = row.action === 'run-with-toggle' || (afterToggle && ((!row.name && RUN_WITH_STATUS.includes(row.text)) || (row.role === 'img' && RUN_WITH_STATUS.includes(row.name))));
     afterToggle = row.action === 'run-with-toggle';
     return hit;
   };

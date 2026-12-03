@@ -2352,7 +2352,7 @@ test('the Make notes dialog’s pick: drawn in the dialog, sent once, a refusal 
   await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
   const dialog = calls.modals.at(-1);
   assert.match(dialog.body, /data-run-with-field="notes-run-dialog"/);
-  assert.match(dialog.body, /Run with: Claude Code · Profile default/);
+  assert.match(dialog.body, /ws-run-with-choice">Claude Code<\/span>/);
   state.meetings.makeDialog.runWith = { profile: 'codemie:prod', model: '', use: 'once' };
   assert.notEqual(await dialog.onSubmit(form({ template: 'meeting-notes' })), false, 'queued: the dialog closes');
   assert.deepEqual(notesCalls(calls)[0].run, { profile: 'codemie:prod', model: '' });
@@ -2389,10 +2389,10 @@ test('the Notes pane’s Make notes form draws "Run with" in its side column fro
   const draw = makeForm => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-roadmap', pane: 'notes', makeForm }, tasks: newTasksView(), ai }, now: NOW, banners: '', reads, dock: { layouts: { meetings: normalizeDock(MEETINGS_DOCK, null) }, locked: false } });
   const closed = draw({});
   assert.match(closed, /class="ws-mtg-form-side"[^]*data-run-with-field="notes-run"/);
-  assert.match(closed, /Run with: Claude Code · Profile default/);
+  assert.match(closed, /ws-run-with-choice">Claude Code<\/span>/);
   const open = draw({ 'mtg-roadmap': { wishes: 'Only the decisions', runWith: { open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5' } } });
   assert.match(open, /id="notes-run-panel"/);
-  assert.match(open, /Run with: CodeMie · prod · /);
+  assert.match(open, /ws-run-with-choice">CodeMie · prod · /);
   assert.match(open, /All meeting notes/);
   assert.match(open, /name="wishes"[^>]*>Only the decisions<\/textarea>/);
 });

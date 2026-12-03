@@ -406,12 +406,13 @@ test('the closed Chats summary draws one mark: the spinner for another chat answ
 test('the Ask page box has "Run with" under it, from state.ask.runWith; opening it keeps the question', () => {
   const ai = { status: 'ready', profiles: [{ id: 'claude', label: 'Claude Code', state: 'ready', kind: { type: 'native' }, models: [{ id: 'opus', label: 'Opus' }] }], settings: { defaultProfile: 'claude', routes: {} }, chosen: { ask: { profile: 'claude', model: null, fallback: null } } };
   const closed = askPage(state({ threadId: null, pageText: 'When is the QBR?' }), snapshot(), null, { now: NOW, ai });
-  assert.match(closed, /<\/form>[^]*data-run-with-field="ask-run"/, 'under the box');
-  assert.match(closed, /Run with: Claude Code · Profile default/);
+  assert.match(closed, /<form class="ws-ask-page-box"[^]*class="ws-btn ws-btn-primary ws-btn-icon ws-ask-send"[^]*data-run-with-field="ask-run"[^]*<\/form>/, 'inside the box, after Ask in the DOM so Tab reaches Ask first (the CSS puts it at the left)');
+  assert.match(closed, /ws-run-with-choice">Claude Code<\/span>/);
+  assert.doesNotMatch(closed, /Profile default/);
   assert.doesNotMatch(closed, /id="ask-run-panel"/);
   const open = askPage(state({ threadId: null, pageText: 'When is the QBR?', runWith: { open: true, profile: 'claude', model: 'opus' } }), snapshot(), null, { now: NOW, ai });
   assert.match(open, /id="ask-run-panel"/);
-  assert.match(open, /Run with: Claude Code · Opus/);
+  assert.match(open, /ws-run-with-choice">Claude Code · Opus<\/span>/);
   assert.match(open, /All Ask answers/);
   assert.match(open, /value="When is the QBR\?"/);
   const refused = askPage(state({ threadId: null, runWith: { open: true, profile: 'claude', error: 'That model is not offered by this profile.' } }), snapshot(), null, { now: NOW, ai });

@@ -2273,8 +2273,9 @@ async function runWithReplyChecks({ open, check, assert, shot, settled, calls })
       await plan(page, { outcome: 'ok', ms: 300 });
       await openRow(page, settled, view, 'c-reply-1');
       await openOptions(page);
-      const label = (await text(page, `${RUN} [data-action="run-with-toggle"]`)).trim();
-      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      const label = (await text(page, `${RUN} [data-action="run-with-toggle"]`)).replace(/\s+/g, ' ').trim();
+      assert(label === 'Run with Claude Code', `closed label: ${label}`);
+      assert(await page.locator(`${RUN} .ws-run-with-dot[aria-label="Working"]`).count() === 1 && await page.locator(`${RUN} .ws-badge`).count() === 0, 'the status is a dot');
       assert(await page.locator(`${RUN} .ws-run-with-panel`).count() === 0, 'closed until asked for');
       await page.fill('#draft-instructions', 'Say Thursday works');
       await pickRun(page, 'codemie:prod', 'claude-haiku-4-5');
@@ -2294,7 +2295,7 @@ async function runWithReplyChecks({ open, check, assert, shot, settled, calls })
       await page.waitForSelector('.ws-draft-provenance', { timeout: 4000 });
       // The next draft: the route again.
       await openOptions(page);
-      assert((await text(page, `${RUN} [data-action="run-with-toggle"]`)).trim() === 'Run with: Claude Code · Profile default', 'the next popover starts on the route');
+      assert((await text(page, `${RUN} [data-action="run-with-toggle"]`)).replace(/\s+/g, ' ').trim() === 'Run with Claude Code', 'the next popover starts on the route');
       const next = await draftNow(page, calls);
       assert(!('run' in next), JSON.stringify(next));
       assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');

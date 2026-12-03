@@ -971,7 +971,8 @@ const RUN_WITH_NOTES = `form[data-form="meeting-notes"][data-id="${SEED_IDS.note
 const RUN_WITH_ASK = '.ws-ask-dock [data-run-with-field="ask-run"]';
 /** The open control's parts, `all` its "All <kind>" choice. */
 const runWithOpen = (scope, panel, kind, all) => [
-  { name: '"Run with: …" and its status chip', selector: `${scope} .ws-run-with-head`, text: 'Run with: ' },
+  { name: '"Run with …", the choice and its status dot', selector: `${scope} .ws-run-with-head`, text: 'Run with' },
+  { name: 'the status dot names "Working"', selector: `${scope} .ws-run-with-dot[aria-label="Working"][title="Working"]`, any: true, count: 1 },
   { name: '"Harness: Claude Code"', selector: `#${panel}`, text: 'Harness: Claude Code' },
   { name: `Profile: "Default for ${kind}" first`, selector: `#${panel} select[data-field="profile"]`, text: `Default for ${kind}` },
   { name: 'Model: "Profile default"', selector: `#${panel} select[data-field="model"]`, text: 'Profile default' },
@@ -1010,14 +1011,13 @@ const RUN_WITH_STOPS = [
     covers: ['rw3.make-notes'],
   },
   {
-    id: 'T93', step: [9], title: 'The Ask page box: "Run with" under it', route: '#/ask',
+    id: 'T93', step: [9], title: 'The Ask page box: the "Run with" chip inside it, beside Ask', route: '#/ask',
     view: 'compact', theme: 'dark', width: 1000, scroll: RUN_WITH_ASK,
     before: [{ name: 'go', arg: '#/today' }, expect({ name: 'no Ask box control open', selector: RUN_WITH_ASK, absent: true })],
     action: [click(`${RUN_WITH_ASK} [data-action="run-with-toggle"]`), until('#ask-run-panel'), { name: 'wait', arg: 300 }],
     after: click(`${RUN_WITH_ASK} [data-action="run-with-toggle"]`),
     checks: [
-      { name: 'the control under the box', selector: RUN_WITH_ASK, count: 1 },
-      { name: 'the box comes first', selector: '.ws-ask-page-box', before: RUN_WITH_ASK },
+      { name: 'the chip inside the box', selector: `.ws-ask-dock form.ws-ask-page-box [data-run-with-field="ask-run"]`, count: 1 },
       ...runWithOpen(RUN_WITH_ASK, 'ask-run-panel', 'Ask answers', 'All Ask answers'),
       { name: 'the menu’s Ask field has no control', selector: '.ws-ask-field [data-run-with-field]', absent: true },
       { name: 'nothing asked', op: 'ask_start', count: 0 },

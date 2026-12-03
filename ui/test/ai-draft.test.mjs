@@ -513,7 +513,7 @@ test('Draft options draws "Run with" from the popover’s pick and keeps the typ
   for (const draw of [compact, view]) {
     const closed = draw(s, { draftPopover: pop() });
     assert.match(closed, /data-run-with-field="draft-run"/);
-    assert.match(closed, /Run with: Claude Code · Profile default/, 'a Teams draft shows the chat_draft route');
+    assert.match(closed, /ws-run-with-choice">Claude Code<\/span>/, 'a Teams draft shows the chat_draft route');
     assert.doesNotMatch(closed, /id="draft-run-panel"/);
     const open = draw(s, { draftPopover: pop({ open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' }) });
     assert.match(open, /id="draft-run-panel"/);
