@@ -16,6 +16,10 @@ export function emptyCodemie() {
     apps: [],
     // { [appId]: connected } from `codemie proxy clients --json`; null = not read, or a CLI older than 0.17.
     clients: null,
+    // When each slow tier was last read live (ms; null = not yet), and whether what is shown
+    // is still the last-known cache from the previous launch.
+    readAt: { auth: null, gateway: null, agents: null },
+    cached: false,
     health: null,
     org: null,
     busy: {},

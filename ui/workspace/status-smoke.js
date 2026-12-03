@@ -147,6 +147,9 @@ export function briefFromTemplate() {
 
 // ---------------------------------------------------------------- the run
 
+/** Boot reads native files only; a CLI call in it shows here. */
+const BOOT_BUDGET_MS = 1500;
+
 /**
  * Runs the smoke and returns the window's report. `invoke` is Connect's own; `store` a workspace
  * store over `recordOps(invoke, ops)`; `ops` what that store sent; `since` when the run started
@@ -176,6 +179,7 @@ export async function runStatusSmoke({
     await store.refresh();
     report.counts = counts(snap(), { hidden: hidden() });
     report.setup = await setup();
+    if (report.setup?.bootWaitMs > BOOT_BUDGET_MS) report.failed.push(`CodeMie took ${report.setup.bootWaitMs} ms to boot; the budget is ${BOOT_BUDGET_MS} ms`);
     if (mode === 'live') report.live = await live({ invoke, store, ops, snap, since, ai, wait, jobTimeoutMs, failed: report.failed });
   } catch (e) {
     report.failed.push(`the window: ${message(e)}`);

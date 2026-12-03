@@ -16,17 +16,37 @@ import { APPS } from './catalog.js';
 import { emptyCodemie } from './model.js';
 import { parseProxyStatus, parseProxyClients, failureMessage } from './parse.js';
 
-const RELOAD_MS = 5000;
+// How long each slow tier stays fresh. A focus reads only what is older; config (profiles, apps)
+// is native and read every time.
+const TTL = { auth: 10 * 60_000, gateway: 2 * 60_000, agents: 6 * 60 * 60_000 };
+const TIERS = ['config', 'auth', 'gateway', 'agents'];
 const VERSION = /(\d+\.\d+\.\d+(?:-[\w.]+)?)/;
 /** The first non-empty line a command printed, when it succeeded. */
 const firstLine = (r) => (r.code === 0 ? r.output.split('\n').map((l) => l.trim()).find(Boolean) || null : null);
 
-export function createCodemieService({ invoke, listen, runLog, platform, now = Date.now, setupRunning = () => false }) {
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** An in-memory last-known cache; the default when the caller passes none. */
+export function memoryCache() {
+  let value = null;
+  return { get: () => value, set: (v) => { value = v; } };
+}
+
+/** A last-known cache kept as JSON under one preference key. A value that does not parse is no cache. */
+export function prefCache(key, localPref, setLocalPref) {
+  return {
+    get() {
+      try { return JSON.parse(localPref(key, 'null')); } catch { return null; }
+    },
+    set(value) { setLocalPref(key, JSON.stringify(value)); },
+  };
+}
+
+export function createCodemieService({ invoke, listen, runLog, platform, now = Date.now, setupRunning = () => false, cache = memoryCache() }) {
   const cm = emptyCodemie();
   const cmd = cliCommands(platform);
   const listeners = new Set();
   const notes = new Map(); // agent command -> note kept across reloads
-  let lastLoad = -Infinity;
   let loading = null;
   let ensuring = null;
   let guarded = 0;
@@ -112,20 +132,59 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     return operation(name, fn).finally(() => { delete cm.busy[`agent:${name}`]; });
   }
 
+  /** `codemie list` and `update --check` side by side; a failed list leaves the agents unreadable. */
   async function readAgents() {
-    const list = await run(cmd.list, { check: false });
+    const [list, check] = await Promise.all([run(cmd.list, { check: false }), run(cmd.updateCheck, { check: false })]);
     if (list.code !== 0) {
       cm.agents = null;
-      return;
+    } else {
+      const updates = check.code === 0 ? parseUpdateStatus(check.output) : [];
+      const below = new Set((cm.agents || []).filter((a) => a.belowMinimum).map((a) => a.command));
+      cm.agents = joinUpdateStatus(parseAgentList(list.stdout || list.output), updates).map((a) => ({
+        ...a,
+        ...(below.has(a.command) && a.installed ? { belowMinimum: true } : {}),
+        ...(notes.has(a.command) ? { note: notes.get(a.command) } : {}),
+      }));
     }
-    const check = await run(cmd.updateCheck, { check: false });
-    const updates = check.code === 0 ? parseUpdateStatus(check.output) : [];
-    const below = new Set((cm.agents || []).filter((a) => a.belowMinimum).map((a) => a.command));
-    cm.agents = joinUpdateStatus(parseAgentList(list.stdout || list.output), updates).map((a) => ({
-      ...a,
-      ...(below.has(a.command) && a.installed ? { belowMinimum: true } : {}),
-      ...(notes.has(a.command) ? { note: notes.get(a.command) } : {}),
-    }));
+    tierRead('agents');
+  }
+
+  /** Last-known values for the next launch: what is already in the page state, never a token. */
+  function writeCache() {
+    try {
+      cache.set({
+        agents: Array.isArray(cm.agents) ? cm.agents : null,
+        gateway: cm.gateway,
+        clients: cm.clients,
+        auth: { state: cm.auth.state, detail: '' },
+        version: cm.runtime.version,
+        readAt: cm.readAt,
+      });
+    } catch { /* a cache that cannot be written is no cache */ }
+  }
+
+  /** A live read of a slow tier landed: stamp it, drop the "cached" mark and remember it. */
+  function tierRead(tier) {
+    cm.readAt[tier] = now();
+    cm.cached = false;
+    writeCache();
+  }
+
+  /** Draw the last-known values at launch; anything unusable in the cache is skipped. */
+  function applyCache() {
+    let c = null;
+    try { c = cache.get(); } catch { return; }
+    if (!isObject(c)) return;
+    let used = false;
+    if (Array.isArray(c.agents) && c.agents.every(isObject)) { cm.agents = c.agents; used = true; }
+    if (isObject(c.gateway) && typeof c.gateway.state === 'string') {
+      cm.gateway = { state: c.gateway.state, port: Number.isInteger(c.gateway.port) ? c.gateway.port : null, profile: typeof c.gateway.profile === 'string' ? c.gateway.profile : null };
+      used = true;
+    }
+    if (isObject(c.clients) && Object.values(c.clients).every((v) => typeof v === 'boolean')) { cm.clients = { ...c.clients }; used = true; }
+    if (isObject(c.auth) && typeof c.auth.state === 'string') { cm.auth = { state: c.auth.state, detail: '' }; used = true; }
+    if (typeof c.version === 'string' && VERSION.test(c.version)) cm.runtime.version = c.version;
+    if (used) cm.cached = true;
   }
 
   async function refreshGateway() {
@@ -133,8 +192,9 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       run(cmd.proxyStatus, { check: false }),
       run(cmd.proxyClients, { check: false }),
     ]);
-    cm.gateway = r.code === 0 ? parseProxyStatus(r.output) : { state: 'stopped', port: null, profile: null };
-    cm.clients = c.code === 0 ? parseProxyClients(c.output) : null;
+    cm.gateway = r.code === 0 ? parseProxyStatus(r.stdout) : { state: 'stopped', port: null, profile: null };
+    cm.clients = c.code === 0 ? parseProxyClients(c.stdout) : null;
+    tierRead('gateway');
     notify();
     return cm.gateway;
   }
@@ -159,36 +219,56 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     }
     const s = await invoke('check_profile_status').catch(() => null);
     cm.auth = { state: s?.state || 'unknown', detail: s?.detail || '' };
+    tierRead('auth');
   }
 
-  /** Read everything. Skipped while setup writes the config; throttled to once per 5 s. */
+  /**
+   * Read what is due. `config` (profiles, apps) is native and always read. The slow tiers, which
+   * start CLI processes, are read when `force`d, named in `tiers`, or older than their TTL: sign-in
+   * 10 min, agents 6 h. The gateway is read only when forced or named (its view is on screen) and
+   * older than 2 min. Skipped while setup writes the config.
+   * `begin` returns { fast, all }: `fast` ends once config is read, `all` once every tier is.
+   */
   let queued = null;
-  function load({ force = false } = {}) {
-    if (setupRunning()) return Promise.resolve();
+  function begin({ force = false, tiers = [] } = {}) {
+    if (setupRunning()) return { fast: Promise.resolve(), all: Promise.resolve() };
     // A forced reload asked for during a read (after an install, say) reads again once that
     // read ends: the one in flight started before the change.
     if (loading) {
       if (!force) return loading;
-      queued ||= loading.then(() => { queued = null; return load({ force: true }); });
-      return queued;
+      queued ||= loading.all.then(() => { queued = null; return begin({ force: true }).all; });
+      return { fast: queued, all: queued };
     }
-    if (!force && cm.loaded && now() - lastLoad < RELOAD_MS) return Promise.resolve();
-    lastLoad = now();
-    loading = (async () => {
-      await readConfig();
-      const reads = [readAuth(), refreshApps()];
-      if (cm.runtime.state === 'ready') reads.push(readAgents(), refreshGateway());
-      await Promise.all(reads);
+    const wants = new Set(force ? TIERS : tiers);
+    const stale = (tier) => cm.readAt[tier] === null || now() - cm.readAt[tier] >= TTL[tier];
+    const due = (tier) => force || (tier === 'gateway' ? wants.has(tier) && stale(tier) : wants.has(tier) || stale(tier));
+    let reachFast;
+    const fast = new Promise((resolve) => { reachFast = resolve; });
+    const all = (async () => {
+      await Promise.all([readConfig(), refreshApps()]);
+      if (cm.runtime.state !== 'ready' || !cm.profiles.length) await readAuth();
       cm.loaded = true;
       notify();
-    })().finally(() => { loading = null; });
+      reachFast();
+      const reads = [];
+      if (due('auth')) reads.push(readAuth());
+      if (cm.runtime.state === 'ready') {
+        if (due('agents')) reads.push(readAgents());
+        if (due('gateway')) reads.push(refreshGateway());
+      }
+      await Promise.all(reads);
+      notify();
+    })().finally(() => { reachFast(); loading = null; });
+    loading = { fast, all };
     return loading;
   }
+
+  const load = (opts) => begin(opts).all;
 
   async function readVersion() {
     const r = await run(cmd.version, { check: false });
     const v = r.output.match(VERSION)?.[1];
-    if (v) { cm.runtime.version = v; notify(); }
+    if (v) { cm.runtime.version = v; writeCache(); notify(); }
     return v || null;
   }
 
@@ -235,18 +315,17 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   async function boot() {
+    applyCache();
     const ready = await invoke('runtime_ready').catch(() => false);
     const hs = await invoke('check_handshake_state').catch(() => null);
     if (hs?.global_found) cm.runtime.ownCli = { version: hs.global_version || null, bundledFirst: !!hs.bundled_takes_precedence };
     cm.org = (await invoke('codemie_org_defaults').catch(() => null)) || null;
-    if (ready) {
-      cm.runtime.state = 'ready';
-      await load({ force: true });
-      afterReady();
-    } else {
-      ensureRuntime().catch(() => {});
-      await load({ force: true });
-    }
+    if (!ready) ensureRuntime().catch(() => {});
+    else cm.runtime.state = 'ready';
+    // Boot resumes once config is read; the CLI reads (and `--version`) carry on behind it.
+    const job = begin({ force: true });
+    await job.fast;
+    if (ready) job.all.then(afterReady, afterReady);
   }
 
   async function checkUrl(url) {

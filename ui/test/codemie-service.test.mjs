@@ -25,7 +25,7 @@ const LIST = `📦 Available Agents:
 🛠️  Available Frameworks:
 `;
 
-function harness({ capture = {}, direct = {}, stream = {}, setupRunning = () => false, clock } = {}) {
+function harness({ capture = {}, direct = {}, stream = {}, setupRunning = () => false, clock, cache } = {}) {
   const calls = [];
   const listeners = new Map();
   let t = 0;
@@ -64,31 +64,193 @@ function harness({ capture = {}, direct = {}, stream = {}, setupRunning = () => 
   };
   for (const [k, v] of Object.entries(defaults)) if (!(k in direct)) direct[k] = v;
   if (!Object.keys(capture).some((k) => 'codemie list'.startsWith(k))) capture['codemie list'] = { code: 0, stdout: LIST, stderr: '' };
-  const svc = createCodemieService({ invoke, listen, runLog, platform: 'macos', now, setupRunning });
+  const svc = createCodemieService({ invoke, listen, runLog, platform: 'macos', now, setupRunning, ...(cache ? { cache } : {}) });
   svc.state.runtime.state = 'ready';
   return { svc, calls, runLog, emit, advance: (ms) => { t += ms; } };
 }
 
 const names = (calls) => calls.map((c) => (c.name === 'run_capture' ? `run_capture:${c.args.cmd.split(' < ')[0]}` : c.name));
 
+const MIN = 60_000;
+const SLOW = ['run_capture:codemie list', 'run_capture:codemie update --check', 'run_capture:codemie proxy status --json', 'run_capture:codemie proxy clients --json'];
+const FILES = ['codemie_app_states', 'read_codemie_profiles'];
+const PROXY = {
+  'codemie proxy status': { code: 0, stdout: '{"status":"healthy","port":4001,"profile":"prod"}', stderr: '' },
+  'codemie proxy clients': { code: 0, stdout: '{"clients":[{"id":"claude-desktop","connected":true}]}', stderr: '' },
+};
+const tick = () => new Promise((r) => setImmediate(r));
+const memoryCache = (value = null) => ({ value, get() { return this.value; }, set(v) { this.value = v; } });
+
 test('load_reads_everything_once', async () => {
-  const h = harness();
-  await h.svc.load();
+  const h = harness({ capture: PROXY });
+  await h.svc.load({ tiers: ['gateway'] });
   assert.deepEqual(names(h.calls).sort(), [
     'check_profile_status', 'codemie_app_states', 'read_codemie_profiles',
-    'run_capture:codemie list', 'run_capture:codemie proxy clients --json', 'run_capture:codemie proxy status --json',
-    'run_capture:codemie update --check',
-  ]);
+    ...SLOW,
+  ].sort());
   assert.equal(h.svc.state.loaded, true);
   assert.deepEqual(h.svc.state.agents.map((a) => [a.command, a.installed]), [['codemie-code', true], ['claude', true], ['gemini', false]]);
   assert.equal(h.svc.state.config.active, 'prod');
+  assert.deepEqual(Object.keys(h.svc.state.readAt), ['auth', 'gateway', 'agents']);
+  assert.ok(Object.values(h.svc.state.readAt).every((v) => v === 0), 'read at the clock time');
   h.calls.length = 0;
-  h.advance(4000);
+  h.advance(6 * 60 * MIN);
+  await h.svc.load({ force: true });
+  assert.equal(h.calls.filter((c) => c.name === 'run_capture').length, 4, 'force reads every tier');
+});
+
+test('boot_resolves_before_slow_reads', async () => {
+  const pending = [];
+  const h = harness({ capture: { 'codemie list': (cmd) => new Promise((r) => pending.push(() => r({ code: 0, stdout: LIST, stderr: '' }))) }, direct: { runtime_ready: true } });
+  await h.svc.boot();
+  assert.equal(h.svc.state.loaded, true);
+  await tick();
+  assert.ok(names(h.calls).includes('run_capture:codemie list'), 'the slow read started');
+  assert.equal(h.svc.state.agents, undefined, 'and has not answered');
+  pending.forEach((fn) => fn());
+  await tick(); await tick();
+  assert.equal(h.svc.state.agents.length, 3);
+});
+
+test('boot_draws_from_cache', async () => {
+  const hold = () => new Promise(() => {});
+  const cache = memoryCache({
+    agents: [{ name: 'Claude Code', command: 'claude', installed: true, version: '2.1.269' }],
+    gateway: { state: 'running', port: 4001, profile: 'prod' },
+    clients: { 'claude-desktop': true },
+    auth: { state: 'signed_in', detail: '' },
+    version: '0.17.5',
+    readAt: 1,
+  });
+  const h = harness({ cache, capture: { 'codemie list': hold, 'codemie proxy': hold, 'codemie update': hold }, direct: { runtime_ready: true } });
+  await h.svc.boot();
+  const s = h.svc.state;
+  assert.equal(s.agents[0].command, 'claude');
+  assert.equal(s.gateway.state, 'running');
+  assert.deepEqual(s.clients, { 'claude-desktop': true });
+  assert.equal(s.auth.state, 'signed_in');
+  assert.equal(s.cached, true);
+  assert.equal(s.readAt.agents, null, 'a cached value is not a read');
+});
+
+test('boot_ignores_a_corrupt_cache', async () => {
+  for (const bad of ['{nope', 5, { agents: 'x', gateway: 7, clients: 3, auth: [] }]) {
+    const h = harness({ cache: { get: () => { if (typeof bad === 'string') throw new SyntaxError('bad'); return bad; }, set() {} }, direct: { runtime_ready: true } });
+    await h.svc.boot();
+    assert.equal(h.svc.state.cached, false);
+    assert.equal(h.svc.state.agents, undefined);
+    assert.equal(h.svc.state.gateway.state, 'unknown');
+  }
+});
+
+test('a_live_read_replaces_the_cache_and_is_written_back', async () => {
+  const cache = memoryCache({ agents: [{ name: 'Old', command: 'old', installed: true }], gateway: { state: 'running', port: 1, profile: 'x' }, clients: null, auth: { state: 'signed_in', detail: '' } });
+  const h = harness({ cache, capture: PROXY, direct: { runtime_ready: true, check_profile_status: { state: 'signed_in', detail: 'Bearer abc.def.ghi', code: 0 } } });
+  await h.svc.boot();
+  await h.svc.load({ force: true });
+  assert.equal(h.svc.state.cached, false);
+  assert.deepEqual(cache.value.agents.map((a) => a.command), ['codemie-code', 'claude', 'gemini']);
+  assert.equal(cache.value.gateway.port, 4001);
+  assert.deepEqual(cache.value.clients, { 'claude-desktop': true });
+  assert.equal(cache.value.auth.state, 'signed_in');
+  assert.ok(!JSON.stringify(cache.value).includes('Bearer'), 'no auth detail is kept');
+});
+
+test('focus_reads_only_files_within_ttls', async () => {
+  const h = harness({ capture: PROXY });
   await h.svc.load();
-  assert.deepEqual(h.calls, []);
-  h.advance(2000);
+  h.calls.length = 0;
+  h.advance(90_000);
   await h.svc.load();
-  assert.ok(h.calls.length > 0, 'reads again after 5 s');
+  assert.deepEqual(names(h.calls).sort(), FILES);
+  h.calls.length = 0;
+  h.advance(10 * MIN + 1000);
+  await h.svc.load();
+  assert.deepEqual(names(h.calls).sort(), ['check_profile_status', ...FILES]);
+  assert.ok(!names(h.calls).some((n) => n.startsWith('run_capture')), 'the gateway is not read on focus without tiers');
+});
+
+test('gateway_reads_on_focus_only_while_its_view_is_open', async () => {
+  const h = harness({ capture: PROXY });
+  await h.svc.load({ tiers: ['gateway'] });
+  h.calls.length = 0;
+  h.advance(90_000);
+  await h.svc.load({ tiers: ['gateway'] });
+  assert.ok(!names(h.calls).some((n) => n.startsWith('run_capture')));
+  h.advance(31_000);
+  await h.svc.load({ tiers: ['gateway'] });
+  assert.deepEqual(names(h.calls).filter((n) => n.startsWith('run_capture')).sort(), ['run_capture:codemie proxy clients --json', 'run_capture:codemie proxy status --json']);
+});
+
+test('agents_read_list_and_update_check_side_by_side', async () => {
+  const started = [];
+  const release = [];
+  const gate = (cmd, stdout) => { started.push(cmd); return new Promise((r) => release.push(() => r({ code: 0, stdout, stderr: '' }))); };
+  const h = harness({ capture: { 'codemie list': (cmd) => gate(cmd, LIST), 'codemie update --check': (cmd) => gate(cmd, '') } });
+  h.svc.state.runtime.state = 'ready';
+  const done = h.svc.load({ tiers: ['agents'] });
+  await tick(); await tick();
+  assert.deepEqual(started.map((c) => c.split(' <')[0]).sort(), ['codemie list', 'codemie update --check']);
+  assert.equal(started.length, 2, 'both start before either answers');
+  release.forEach((fn) => fn());
+  await done;
+  assert.equal(h.svc.state.agents.length, 3);
+});
+
+test('agents_reread_after_six_hours_or_force', async () => {
+  const h = harness();
+  await h.svc.load();
+  const reads = () => h.calls.filter((c) => c.name === 'run_capture' && c.args.cmd.startsWith('codemie list')).length;
+  h.advance(5 * 60 * MIN);
+  await h.svc.load();
+  assert.equal(reads(), 1);
+  h.advance(61 * MIN);
+  await h.svc.load();
+  assert.equal(reads(), 2, 'older than 6 h');
+  await h.svc.load();
+  assert.equal(reads(), 2);
+  await h.svc.load({ force: true });
+  assert.equal(reads(), 3);
+});
+
+test('an_hour_of_focus_stays_within_budget', async () => {
+  const h = harness({ capture: PROXY });
+  await h.svc.load();
+  h.calls.length = 0;
+  let auth = 0;
+  for (let i = 0; i < 40; i++) {
+    h.advance(90_000);
+    await h.svc.load();
+  }
+  const n = names(h.calls);
+  auth = n.filter((x) => x === 'check_profile_status').length;
+  assert.equal(auth, 5, 'sign-in is read every 10 min');
+  assert.equal(n.filter((x) => x.startsWith('run_capture')).length, 0, 'no gateway or agents reads');
+  assert.ok(!n.some((x) => x.includes('update --check')));
+});
+
+test('a_failed_clients_read_goes_back_to_null_and_status_still_updates', async () => {
+  let fail = false;
+  const h = harness({ capture: {
+    'codemie proxy status': () => ({ code: 0, stdout: fail ? '{"status":"unhealthy","port":4002,"profile":"prod"}' : '{"status":"healthy","port":4001,"profile":"prod"}', stderr: '' }),
+    'codemie proxy clients': () => (fail ? { code: 1, stdout: '', stderr: 'unknown command' } : { code: 0, stdout: '{"clients":[{"id":"claude-desktop","connected":true}]}', stderr: '' }),
+  } });
+  await h.svc.refreshGateway();
+  assert.deepEqual(h.svc.state.clients, { 'claude-desktop': true });
+  fail = true;
+  await h.svc.refreshGateway();
+  assert.equal(h.svc.state.clients, null);
+  assert.equal(h.svc.state.gateway.port, 4002);
+});
+
+test('stderr_noise_does_not_break_the_gateway_answers', async () => {
+  const h = harness({ capture: {
+    'codemie proxy status': { code: 0, stdout: '{"status":"healthy","port":4001,"profile":"prod"}', stderr: 'warn: }' },
+    'codemie proxy clients': { code: 0, stdout: '{"clients":[{"id":"claude-desktop","connected":true}]}', stderr: 'warn: } {' },
+  } });
+  await h.svc.refreshGateway();
+  assert.equal(h.svc.state.gateway.port, 4001);
+  assert.equal(h.svc.state.clients['claude-desktop'], true);
 });
 
 test('gateway_refresh_reads_status_and_clients_together', async () => {

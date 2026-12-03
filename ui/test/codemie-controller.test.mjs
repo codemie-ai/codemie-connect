@@ -20,6 +20,18 @@ test('legacy_tab_ids_redirect', () => {
   for (const tab of ['cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health']) assert.ok(ids.includes(tab), tab);
 });
 
+test('focus_reads_the_gateway_only_on_pages_that_show_it', () => {
+  const asked = (state) => {
+    const service = fakeService();
+    controllerHarness({ service, state }).c.onFocus();
+    return service.calls.filter(([n]) => n === 'load').map(([, o]) => o);
+  };
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-overview' }), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-apps' }), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-agents' }), [undefined]);
+  assert.deepEqual(asked({ route: 'today', settingsTab: 'cm-overview' }), [undefined]);
+});
+
 test('settings_dot_when_setup_unfinished', () => {
   const service = fakeService();
   service.state.agents = service.state.agents.slice(0, 1);

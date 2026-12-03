@@ -21,7 +21,7 @@ import {
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { trackPress } from './press.js';
-import { createCodemieService } from './codemie/service.js';
+import { createCodemieService, prefCache } from './codemie/service.js';
 import { createCodemieController } from './codemie/controller.js';
 import { createRunLog } from './codemie/run-log.js';
 import { createSetupSession } from './codemie/setup-session.js';
@@ -137,6 +137,8 @@ const codemieService = createCodemieService({
   runLog: codemieRunLog,
   platform: /^Win/i.test(navigator.platform || '') ? 'windows' : 'macos',
   setupRunning: () => codemieSetup.running(),
+  // What the last launch read, drawn at once while the CLI is asked again.
+  cache: prefCache('codemie.cache.v1', localPref, setLocalPref),
 });
 const codemie = createCodemieController({
   state, service: codemieService, session: codemieSetup, runLog: codemieRunLog,
@@ -3040,7 +3042,9 @@ async function boot() {
   // smoke runs on its own data root and tests plugins only: it runs no CodeMie CLI command.
   // The status smoke says whether the first-launch sheet would open: the prefs before boot decide.
   const setupBefore = statusSmoke ? codemie.prefs() : null;
-  const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail);
+  const bootStarted = Date.now();
+  let bootMs = null;
+  const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail).finally(() => { bootMs = Date.now() - bootStarted; });
   await render();
   if (aiTabOpen()) loadAi().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
@@ -3134,10 +3138,10 @@ async function boot() {
       invoke, store: createStore(recordOps(watched, ops)), ops, mode: statusSmoke,
       runId: flags.status_run_id, since: flags.status_started_at, ai: () => state.ai, hidden: hiddenCalendars,
       setup: async () => {
-        const started = Date.now();
         const booted = await Promise.race([codemieBooted.then(() => true), new Promise(resolve => setTimeout(resolve, 120_000, false))]);
         const facts = setupFacts(codemie.service.state, setupBefore, codemie.prefs(), !!codemie.sheet());
-        return { ...facts, booted, bootWaitMs: Date.now() - started };
+        // From the start of codemie.boot() to its end: Connect never waits on a CLI call here.
+        return { ...facts, booted, bootWaitMs: bootMs ?? Date.now() - bootStarted };
       },
     });
     // Rust adds its view, writes the verdict and quits.

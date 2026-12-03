@@ -953,8 +953,10 @@ export function createCodemieController(deps) {
     }
   }
 
+  /** The gateway is read on focus only while a page that shows it is on screen. */
   function onFocus() {
-    service.load().catch(() => {});
+    const showsGateway = state.route === 'settings' && ['cm-overview', 'cm-apps'].includes(state.settingsTab);
+    service.load(showsGateway ? { tiers: ['gateway'] } : undefined).catch(() => {});
   }
 
   /** Quit while something runs: ask, then stop setup, release the quit guard and quit. */

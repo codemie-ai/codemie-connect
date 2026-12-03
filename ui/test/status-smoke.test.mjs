@@ -278,3 +278,23 @@ test('a status run waits for the sync and the plugins and reports without the li
   });
   assert.deepEqual(stuck.failed, ["the plugin manager didn't settle within 0 s"]);
 });
+
+test('setup_over_budget_fails_the_verdict', async () => {
+  const s = snapshot();
+  const connect = fakeConnect(s, {});
+  const report = await runStatusSmoke({
+    invoke: connect.invoke, store: createStore(recordOps(connect.invoke, [])), mode: 'quick', runId: 'run-1', since: now - 100,
+    setup: async () => ({ bootWaitMs: 1501 }), wait: async () => {},
+  });
+  assert.ok(report.failed.some((f) => /CodeMie.*1501/.test(f)), JSON.stringify(report.failed));
+});
+
+test('setup_within_budget_passes', async () => {
+  const s = snapshot();
+  const connect = fakeConnect(s, {});
+  const report = await runStatusSmoke({
+    invoke: connect.invoke, store: createStore(recordOps(connect.invoke, [])), mode: 'quick', runId: 'run-1', since: now - 100,
+    setup: async () => ({ bootWaitMs: 1500 }), wait: async () => {},
+  });
+  assert.ok(!report.failed.some((f) => /CodeMie/.test(f)), JSON.stringify(report.failed));
+});
