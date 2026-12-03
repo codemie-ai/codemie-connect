@@ -1,6 +1,7 @@
 // Settings → CodeMie → Overview: what needs the person, the setup checklist until setup is done
 // (then four tiles, the profile switcher and "Start coding"), and the CodeMie CLI card.
 import { escapeHtml as e } from '../store.js';
+import { agoLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { badge, button, card, select, settingRow, spinner } from '../ui.js';
 import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
@@ -110,10 +111,12 @@ function cliCard(cm) {
       : 'Setup stopped before it finished. The details are below and in the CodeMie log. Try again.';
     status = `<div class="cm-problem" style="margin-top:4px"><strong>${icon('alert')}CodeMie could not finish downloading</strong><p>${e(text)}</p><div class="ws-actions">${button('Try again', { action: 'cm-runtime-retry', variant: 'primary', iconName: 'refresh' })}</div>${logBlock('Prepare CodeMie', r.error, { always: true })}</div>`;
   }
-  const latest = own && r.latest && r.latest !== version ? r.latest : null;
+  // npm's latest is offered only when it is newer: a linked checkout can be ahead of it.
+  const latest = own && r.latest && version && r.latest.localeCompare(version, undefined, { numeric: true }) > 0 ? r.latest : null;
+  const checked = r.checkedAt ? agoLabel(r.checkedAt) : '';
   const versionText = own
-    ? 'Your own copy, installed with npm. Connect uses it and does not download another.'
-    : 'Included with Connect. New versions install in the background when Connect starts. Profiles and agents are kept.';
+    ? `${version ? `${version}, your` : 'Your'} npm copy${latest ? ` · ${latest} is available` : ''}`
+    : `${version ? `${version}, kept` : 'Kept'} up to date by Connect${checked ? ` · Checked ${checked}` : ''}`;
   const busy = !!cm.busy.cli;
   // The new version went in behind an older copy that still runs first: installing again won't help.
   const shadowed = own ? r.shadowed : null;

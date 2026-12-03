@@ -472,14 +472,17 @@ test('own_cli_linked_to_a_checkout_names_the_folder', async () => {
   assert.equal(h.svc.state.errors.cli.message, 'CodeMie 0.17.2 was installed, but Connect and Terminal still run 0.17.1 from your npm link to /Users/taylor/src/codemie-code. Update that checkout (git pull, then npm run build) or run npm unlink -g @codemieai/code, then check again.');
 });
 
+// Connect's update schedule (Rust) reads the CLI's version and the registry's latest; the page
+// draws what it last found and never starts a CLI process for it at launch.
+const updatesView = ({ current = '0.17.6', latest = '0.17.6', own = false, checkedAt = 1_800_000_000, checking = false, failures = 0, lastError = null } = {}) => ({
+  app: { current: '3.0.0', latest: null, url: null, notes: null },
+  cli: { current, latest, own, updatedFrom: null, updatedAt: null },
+  checkedAt, attemptedAt: checkedAt, failures, lastError, deferred: {}, checking, nextCheckAt: checkedAt + 21_600, installable: true,
+});
+
 test('check_again_forgets_the_shadow_once_a_new_version_runs', async () => {
   let running = '0.17.1';
-  const h = harness({
-    capture: {
-      'codemie self-update --check': () => ({ code: 0, stdout: `Update available: ${running} → 0.17.2\n`, stderr: '' }),
-      'codemie --version': () => ({ code: 0, stdout: `${running}\n`, stderr: '' }),
-    },
-  });
+  const h = harness({ direct: { updates_check: () => updatesView({ current: running, latest: '0.17.2', own: true }) } });
   ownCli(h, '0.17.1', '0.17.2');
   h.svc.state.runtime.shadowed = { version: '0.17.1', message: 'still 0.17.1', output: '' };
   await h.svc.checkCli();
@@ -488,6 +491,47 @@ test('check_again_forgets_the_shadow_once_a_new_version_runs', async () => {
   await h.svc.checkCli();
   assert.equal(h.svc.state.runtime.version, '0.17.2');
   assert.equal(h.svc.state.runtime.shadowed, null);
+});
+
+test('ready_runtime_does_not_install_on_launch', async () => {
+  const h = harness({ capture: PROXY, direct: { runtime_ready: true, updates_status: updatesView() } });
+  await h.svc.boot();
+  await h.svc.load();
+  await tick(); await tick();
+  const called = names(h.calls);
+  assert.ok(!called.includes('update_cli'), 'no install at launch');
+  assert.ok(!called.some((n) => /codemie (--version|self-update)/.test(n)), `no CLI version read at launch: ${called}`);
+  const r = h.svc.state.runtime;
+  assert.deepEqual([r.version, r.latest, r.checkedAt], ['0.17.6', '0.17.6', 1_800_000_000_000], 'seeded from the schedule');
+});
+
+test('updates_changed_sets_cli_version', async () => {
+  const h = harness({ capture: PROXY, direct: { runtime_ready: true, updates_status: updatesView({ current: '0.17.5' }) } });
+  await h.svc.boot();
+  await h.svc.load();
+  assert.equal(h.svc.state.runtime.version, '0.17.5');
+  h.calls.length = 0;
+  // The start of a round carries what was already known; the page waits for its answer.
+  h.emit('updates:changed', updatesView({ current: '0.17.1', checking: true }));
+  assert.equal(h.svc.state.runtime.version, '0.17.5');
+  h.emit('updates:changed', updatesView({ current: '0.17.7', latest: '0.17.7', checkedAt: 1_800_000_100 }));
+  const r = h.svc.state.runtime;
+  assert.deepEqual([r.version, r.latest, r.checkedAt], ['0.17.7', '0.17.7', 1_800_000_100_000]);
+  await tick(); await tick();
+  assert.ok(names(h.calls).includes('run_capture:codemie list'), 'a new CLI reads the agents again');
+});
+
+test('own_cli_check_uses_updates_check', async () => {
+  let answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, checkedAt: 1_800_000_200 });
+  const h = harness({ direct: { updates_check: () => answer } });
+  ownCli(h, '0.17.5', null);
+  await h.svc.checkCli();
+  assert.deepEqual(h.calls.filter((c) => c.name === 'updates_check').map((c) => c.args), [{ force: true }]);
+  assert.ok(!names(h.calls).some((n) => /self-update|--version/.test(n)), 'no CLI process for a check');
+  assert.deepEqual([h.svc.state.runtime.latest, h.svc.state.runtime.checkedAt], ['0.17.6', 1_800_000_200_000]);
+  answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, failures: 1, lastError: 'Failed to fetch the latest CodeMie CLI version: offline' });
+  await assert.rejects(() => h.svc.checkCli(), /offline/);
+  assert.match(h.svc.state.errors.cli.message, /offline/);
 });
 
 test('own_cli_update_that_takes_is_quiet', async () => {

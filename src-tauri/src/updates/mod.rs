@@ -1,0 +1,844 @@
+//! Version checks for Connect and the CodeMie CLI, owned by Rust so a hidden window changes
+//! nothing (spec §6.2). A wall-clock schedule checks 30 s after launch, then every 6 h, sooner
+//! after a failure; the state lives in `<default folder>/updates.json`. The window reads it
+//! (`updates_status`), asks for a check (`updates_check`), defers an item (`updates_defer`) and
+//! hears `updates:changed`. Connect's own CLI copy moves to the newest CLI from here, never the
+//! person's own.
+pub mod state;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use tauri::{AppHandle, Emitter};
+
+use crate::commands::app_updater::{fetch_manifest, is_newer_version};
+use crate::error::CmdResult;
+use crate::workspace::models::{Result, WorkspaceError};
+use state::{next_check_at, should_notify, Deferral, UpdatesFile, UpdatesView};
+
+/// What the window hears after every change, with an `UpdatesView`.
+pub const CHANGED: &str = "updates:changed";
+const FILE_NAME: &str = "updates.json";
+/// The schedule looks at the wall clock at least this often (seconds).
+const TICK: i64 = 60;
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether something CodeMie runs (setup, an install) that the CLI copy must not move under.
+pub type Busy = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Installs this version of Connect's own CLI copy; answers the version that runs then.
+pub type Install = Arc<dyn Fn(String) -> BoxFuture<'static, CmdResult<String>> + Send + Sync>;
+/// Tells the person about `(key, version)`; answers whether anyone was told.
+pub type Notify = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// What the service needs from the app; tests set every field.
+pub struct UpdateDeps {
+    pub busy: Busy,
+    pub install: Install,
+    pub notify: Notify,
+    /// Connect's release manifest.
+    pub manifest_url: String,
+    /// The CLI's latest version on npm.
+    pub registry_url: String,
+    pub http: reqwest::Client,
+    /// `AppState.existing_cli_detected`: the person's own CLI, which Connect never installs over.
+    pub own_cli: bool,
+    /// Prints the version of the CLI on PATH (`codemie --version`).
+    pub version_cmd: String,
+}
+
+/// The client for the checks: 10 s to connect, 30 s for the whole answer.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_default()
+}
+
+/// Unix seconds.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The update service, managed by Tauri. Cheap to clone.
+#[derive(Clone)]
+pub struct Updates(Arc<Inner>);
+
+struct Inner {
+    /// `None` only in unit tests, which have no window to tell.
+    app: Option<AppHandle>,
+    path: PathBuf,
+    started_at: i64,
+    deps: UpdateDeps,
+    state: Mutex<State>,
+    /// How many rounds have ended; a caller waits for the one that covers its request.
+    ended: tokio::sync::watch::Sender<u64>,
+    /// What `updates:changed` carried; tests have no window to hear it.
+    #[cfg(test)]
+    events: Mutex<Vec<UpdatesView>>,
+}
+
+#[derive(Default)]
+struct State {
+    file: UpdatesFile,
+    checking: bool,
+    /// A round runs: a check and the CLI install it found, or only an install a busy CodeMie
+    /// held back.
+    running: bool,
+    /// Asked for while a round ran: one more after it, which checks when any asker wanted that.
+    again: Option<bool>,
+    /// Rounds started so far.
+    started: u64,
+    /// The version Connect's own CLI copy moves to once nothing CodeMie runs; at most once per
+    /// check.
+    install: Option<String>,
+}
+
+impl Updates {
+    /// Opens the state in `default_root` and, outside the smoke runs, starts the schedule.
+    pub fn start(app: &AppHandle, default_root: &Path, deps: UpdateDeps) -> Self {
+        let updates = Self::open(Some(app.clone()), default_root, deps, now(), APP_VERSION);
+        let smoke = crate::commands::status_smoke::running().is_some()
+            || crate::commands::smoke::run().is_some();
+        if !smoke {
+            let schedule = updates.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let wait = schedule.tick(now());
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                }
+            });
+        }
+        updates
+    }
+
+    fn open(
+        app: Option<AppHandle>,
+        default_root: &Path,
+        deps: UpdateDeps,
+        started_at: i64,
+        app_version: &str,
+    ) -> Self {
+        let path = default_root.join(FILE_NAME);
+        let mut file = state::load(&path);
+        file.app.current = Some(app_version.into());
+        file.cli.own = deps.own_cli;
+        Self(Arc::new(Inner {
+            app,
+            path,
+            started_at,
+            deps,
+            state: Mutex::new(State {
+                file,
+                ..State::default()
+            }),
+            ended: tokio::sync::watch::Sender::new(0),
+            #[cfg(test)]
+            events: Mutex::default(),
+        }))
+    }
+
+    /// The state as the window shows it.
+    pub fn view(&self) -> UpdatesView {
+        let s = self.0.state.lock().unwrap();
+        self.view_of(&s)
+    }
+
+    fn view_of(&self, s: &State) -> UpdatesView {
+        let next = next_check_at(&s.file, self.0.started_at);
+        // Every build offers the install until the signing check decides which can.
+        UpdatesView::of(&s.file, s.checking, next, true)
+    }
+
+    /// Checks when `force`d or due and answers the state once that check, and the CLI install it
+    /// started, ended. Asked for while a check runs, it is the one round after it.
+    pub async fn check(&self, force: bool) -> UpdatesView {
+        let round = {
+            let mut s = self.0.state.lock().unwrap();
+            let due = now() >= next_check_at(&s.file, self.0.started_at);
+            (force || due).then(|| self.request(&mut s, true))
+        };
+        if let Some(round) = round {
+            self.ended(round).await;
+        }
+        self.view()
+    }
+
+    /// "Later" (`until`) or "Skip this version" (`skip`) for an update item; neither brings it
+    /// back.
+    pub fn defer(
+        &self,
+        key: &str,
+        until: Option<i64>,
+        skip: Option<String>,
+    ) -> Result<UpdatesView> {
+        let skip_ok = skip.as_ref().is_none_or(|v| !v.is_empty() && v.len() <= 64);
+        if !is_update_key(key) || !skip_ok {
+            return Err(WorkspaceError::new(
+                "validation",
+                "Connect doesn't know that update.",
+            ));
+        }
+        {
+            let mut s = self.0.state.lock().unwrap();
+            if until.is_none() && skip.is_none() {
+                s.file.deferred.remove(key);
+            } else {
+                s.file.deferred.insert(key.into(), Deferral { until, skip });
+            }
+            self.save(&s.file);
+        }
+        self.emit();
+        Ok(self.view())
+    }
+
+    /// Starts what is due, a check or the CLI install a busy CodeMie held back, and answers how
+    /// many seconds to sleep: until the next check, a minute at most, so a Mac that slept past
+    /// it wakes to one overdue check.
+    fn tick(&self, now: i64) -> u64 {
+        let busy = (self.0.deps.busy)();
+        let mut s = self.0.state.lock().unwrap();
+        if s.running {
+            return TICK as u64;
+        }
+        let next = next_check_at(&s.file, self.0.started_at);
+        let due = now >= next;
+        if due || (s.install.is_some() && !busy) {
+            self.request(&mut s, due);
+        }
+        (next - now).clamp(1, TICK) as u64
+    }
+
+    /// Starts a round, or asks for one more after the running one; answers the round that covers
+    /// this request.
+    fn request(&self, s: &mut State, check: bool) -> u64 {
+        if s.running {
+            s.again = Some(s.again.unwrap_or(false) || check);
+            return s.started + 1;
+        }
+        s.running = true;
+        s.started += 1;
+        let rounds = self.clone();
+        tauri::async_runtime::spawn(async move { rounds.rounds(check).await });
+        s.started
+    }
+
+    async fn rounds(self, mut check: bool) {
+        loop {
+            if check {
+                self.check_now().await;
+            }
+            self.install_if_due().await;
+            let next = {
+                let mut s = self.0.state.lock().unwrap();
+                self.0.ended.send_replace(s.started);
+                let next = s.again.take();
+                match next {
+                    Some(_) => s.started += 1,
+                    None => s.running = false,
+                }
+                next
+            };
+            match next {
+                Some(next_checks) => check = next_checks,
+                None => return,
+            }
+        }
+    }
+
+    async fn ended(&self, round: u64) {
+        let mut ended = self.0.ended.subscribe();
+        let _ = ended.wait_for(|n| *n >= round).await;
+    }
+
+    /// One check: Connect's release manifest, the CLI's latest version on npm and the version of
+    /// the CLI on PATH, side by side. Saved, then sent to the window.
+    async fn check_now(&self) {
+        self.0.state.lock().unwrap().checking = true;
+        self.emit();
+        let d = &self.0.deps;
+        let (app, cli_latest, cli_current) = tokio::join!(
+            fetch_manifest(&d.http, &d.manifest_url),
+            registry_latest(&d.http, &d.registry_url),
+            cli_version(&d.version_cmd),
+        );
+        let at = now();
+        let news = {
+            let mut s = self.0.state.lock().unwrap();
+            let f = &mut s.file;
+            let mut errors = Vec::new();
+            f.attempted_at = Some(at);
+            match app {
+                Ok((latest, url)) => {
+                    f.app.latest = Some(latest);
+                    f.app.url = Some(url);
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+            match &cli_latest {
+                Ok(latest) => f.cli.latest = Some(latest.clone()),
+                Err(e) => errors.push(e.clone()),
+            }
+            if let Some(current) = &cli_current {
+                f.cli.current = Some(current.clone());
+            }
+            if errors.is_empty() {
+                f.checked_at = Some(at);
+                f.failures = 0;
+                f.last_error = None;
+            } else {
+                f.failures += 1;
+                f.last_error = Some(errors.join(" "));
+            }
+            // Connect's own copy moves to the newest CLI when this check read both versions; the
+            // person's own is only reported.
+            let install = match (&cli_latest, &cli_current) {
+                (Ok(latest), Some(current)) if !f.cli.own && is_newer_version(current, latest) => {
+                    Some(latest.clone())
+                }
+                _ => None,
+            };
+            let news = news(f);
+            s.install = install;
+            s.checking = false;
+            self.save(&s.file);
+            news
+        };
+        let told: Vec<_> = news
+            .into_iter()
+            .filter(|(key, version)| (self.0.deps.notify)(key, version))
+            .collect();
+        if !told.is_empty() {
+            let mut s = self.0.state.lock().unwrap();
+            for (key, version) in told {
+                s.file.notified.insert(key.into(), version);
+            }
+            self.save(&s.file);
+        }
+        self.emit();
+    }
+
+    /// Moves Connect's own CLI copy to the version the last check found, unless something CodeMie
+    /// runs: then a later tick tries again.
+    async fn install_if_due(&self) {
+        if (self.0.deps.busy)() {
+            return;
+        }
+        let (version, from) = {
+            let mut s = self.0.state.lock().unwrap();
+            let Some(version) = s.install.take() else {
+                return;
+            };
+            (version, s.file.cli.current.clone())
+        };
+        // A failed install is logged where it ran (`runtime::install_cli_version`); the next
+        // check finds the version again.
+        let Ok(runs) = (self.0.deps.install)(version).await else {
+            return;
+        };
+        {
+            let mut s = self.0.state.lock().unwrap();
+            if from.as_deref() != Some(runs.as_str()) {
+                s.file.cli.updated_from = from;
+                s.file.cli.updated_at = Some(now());
+            }
+            s.file.cli.current = Some(runs);
+            self.save(&s.file);
+        }
+        self.emit();
+    }
+
+    fn save(&self, f: &UpdatesFile) {
+        if let Err(e) = state::save(&self.0.path, f) {
+            log::warn!("couldn't save {}: {e}", self.0.path.display());
+        }
+    }
+
+    fn emit(&self) {
+        let view = self.view();
+        #[cfg(test)]
+        self.0.events.lock().unwrap().push(view.clone());
+        if let Some(app) = &self.0.app {
+            let _ = app.emit(CHANGED, view);
+        }
+    }
+
+    #[cfg(test)]
+    fn events(&self) -> Vec<UpdatesView> {
+        self.0.events.lock().unwrap().clone()
+    }
+
+    /// Waits until no round runs.
+    #[cfg(test)]
+    async fn settled(&self) {
+        let round = self.0.state.lock().unwrap().started;
+        self.ended(round).await;
+    }
+}
+
+/// The new versions to tell the person about: a newer Connect, and a newer CLI when it is their
+/// own (Connect updates its own copy itself).
+fn news(f: &UpdatesFile) -> Vec<(&'static str, String)> {
+    let newer = |current: &Option<String>, latest: &Option<String>| match (current, latest) {
+        (Some(current), Some(latest)) if is_newer_version(current, latest) => Some(latest.clone()),
+        _ => None,
+    };
+    let app = newer(&f.app.current, &f.app.latest).map(|v| ("update:app", v));
+    let cli = f
+        .cli
+        .own
+        .then(|| newer(&f.cli.current, &f.cli.latest))
+        .flatten()
+        .map(|v| ("update:cli", v));
+    [app, cli]
+        .into_iter()
+        .flatten()
+        .filter(|(key, version)| should_notify(f, key, version))
+        .collect()
+}
+
+/// The keys update items go by.
+fn is_update_key(key: &str) -> bool {
+    matches!(
+        key,
+        "update:app" | "update:cli" | "update:cli-done" | "update:agents"
+    ) || key.strip_prefix("agent-old:").is_some_and(|command| {
+        !command.is_empty()
+            && command.len() <= 64
+            && command
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    })
+}
+
+/// The CLI's latest version on npm.
+async fn registry_latest(http: &reqwest::Client, url: &str) -> std::result::Result<String, String> {
+    let failed = |e: reqwest::Error| format!("Failed to fetch the latest CodeMie CLI version: {e}");
+    let answer: serde_json::Value = http
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(failed)?
+        .json()
+        .await
+        .map_err(failed)?;
+    answer["version"]
+        .as_str()
+        .filter(|v| semver::Version::parse(v).is_ok())
+        .map(str::to_string)
+        .ok_or_else(|| "The npm registry named no CodeMie CLI version.".to_string())
+}
+
+/// The version of the CLI on PATH, through the time-limited runner; `None` when it doesn't answer.
+async fn cli_version(cmd: &str) -> Option<String> {
+    let r = crate::commands::runner::capture(cmd, None).await;
+    (r.code == 0).then(|| printed_version(&r.stdout)).flatten()
+}
+
+/// The last line `codemie --version` printed (a first run prints migration notes above it), when
+/// it is a version.
+fn printed_version(stdout: &str) -> Option<String> {
+    let line = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let version = line.strip_prefix('v').unwrap_or(line);
+    semver::Version::parse(version)
+        .is_ok()
+        .then(|| version.to_string())
+}
+
+/// The update state at once, as last saved.
+#[tauri::command]
+pub async fn updates_status(
+    call: tauri::ipc::Request<'_>,
+    updates: tauri::State<'_, Updates>,
+) -> Result<UpdatesView> {
+    crate::plugins::caller::require_main_frame(&call)?;
+    Ok(updates.view())
+}
+
+/// Checks now when `force`d (Check now) or due, and answers once the check ended.
+#[tauri::command]
+pub async fn updates_check(
+    call: tauri::ipc::Request<'_>,
+    updates: tauri::State<'_, Updates>,
+    force: bool,
+) -> Result<UpdatesView> {
+    crate::plugins::caller::require_main_frame(&call)?;
+    Ok(updates.check(force).await)
+}
+
+/// "Later" or "Skip this version" for an update item.
+#[tauri::command]
+pub async fn updates_defer(
+    call: tauri::ipc::Request<'_>,
+    updates: tauri::State<'_, Updates>,
+    key: String,
+    until: Option<i64>,
+    skip_version: Option<String>,
+) -> Result<UpdatesView> {
+    crate::plugins::caller::require_main_frame(&call)?;
+    updates.defer(&key, until, skip_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const MANIFEST: &str = r#"{"version":"3.1.0","platforms":{"darwin-aarch64":{"url":"https://example.test/CodeMie-Connect-3.1.0-aarch64.dmg"},"windows-x86_64":{"url":"https://example.test/CodeMie-Connect-3.1.0-x64-setup.exe"}}}"#;
+    const REGISTRY: &str = r#"{"name":"@codemieai/code","version":"0.17.6"}"#;
+    const OFFLINE: &str = "http://127.0.0.1:1";
+
+    /// Answers `/manifest.json` with the release manifest and anything else with the npm
+    /// registry's answer, each after `delay`, on a local port. Counts the requests.
+    async fn serve(delay: Duration) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let counted = counted.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let manifest = buf[..n].starts_with(b"GET /manifest.json");
+                    counted.fetch_add(1, SeqCst);
+                    tokio::time::sleep(delay).await;
+                    let body = if manifest { MANIFEST } else { REGISTRY };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        (base, hits)
+    }
+
+    /// What the service asked of the app: installs, notifications, and whether CodeMie is busy.
+    #[derive(Default)]
+    struct Fake {
+        busy: AtomicBool,
+        installs: Mutex<Vec<String>>,
+        told: Mutex<Vec<(String, String)>>,
+    }
+
+    impl Fake {
+        fn installs(&self) -> Vec<String> {
+            self.installs.lock().unwrap().clone()
+        }
+        fn told(&self) -> Vec<(String, String)> {
+            self.told.lock().unwrap().clone()
+        }
+    }
+
+    /// Every dependency set: the CLI on PATH prints 0.17.5.
+    fn deps(base: &str, own_cli: bool, fake: &Arc<Fake>) -> UpdateDeps {
+        let (busy, install, notify) = (fake.clone(), fake.clone(), fake.clone());
+        UpdateDeps {
+            busy: Arc::new(move || busy.busy.load(SeqCst)),
+            install: Arc::new(
+                move |version: String| -> BoxFuture<'static, CmdResult<String>> {
+                    let install = install.clone();
+                    Box::pin(async move {
+                        install.installs.lock().unwrap().push(version.clone());
+                        Ok(version)
+                    })
+                },
+            ),
+            notify: Arc::new(move |key: &str, version: &str| {
+                notify
+                    .told
+                    .lock()
+                    .unwrap()
+                    .push((key.into(), version.into()));
+                true
+            }),
+            manifest_url: format!("{base}/manifest.json"),
+            registry_url: format!("{base}/@codemieai/code/latest"),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap(),
+            own_cli,
+            version_cmd: "echo 0.17.5".into(),
+        }
+    }
+
+    fn open(dir: &Path, deps: UpdateDeps) -> Updates {
+        Updates::open(None, dir, deps, now(), "3.0.0")
+    }
+
+    #[tokio::test]
+    async fn force_check_ignores_the_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::ZERO).await;
+        let updates = open(dir.path(), deps(&base, true, &Arc::default()));
+        // Just launched: the first check is 30 s away, so an unforced one waits for it.
+        let view = updates.check(false).await;
+        assert_eq!(view.attempted_at, None);
+        assert_eq!(hits.load(SeqCst), 0);
+
+        let view = updates.check(true).await;
+        assert_eq!(hits.load(SeqCst), 2, "the manifest and the npm registry");
+        assert!(!view.checking);
+        assert_eq!(view.failures, 0);
+        assert_eq!(view.last_error, None);
+        let at = view.checked_at.expect("checked");
+        assert_eq!(view.attempted_at, Some(at));
+        assert_eq!(view.next_check_at, at + 6 * 3600);
+        assert_eq!(view.app.current.as_deref(), Some("3.0.0"));
+        assert_eq!(view.app.latest.as_deref(), Some("3.1.0"));
+        assert!(view.app.url.as_deref().is_some_and(|u| u.contains("3.1.0")));
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
+        assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
+        assert!(view.installable);
+        // Saved in the default folder, so the next launch starts from it.
+        let saved = state::load(&dir.path().join("updates.json"));
+        assert_eq!(saved.checked_at, Some(at));
+        assert_eq!(saved.cli.latest.as_deref(), Some("0.17.6"));
+        // The window heard the check start and end.
+        let heard: Vec<bool> = updates.events().iter().map(|v| v.checking).collect();
+        assert_eq!(heard, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn offline_check_backs_off_and_says_when() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(OFFLINE, false, &fake));
+        let view = updates.check(true).await;
+        assert_eq!(view.failures, 1);
+        let error = view.last_error.clone().expect("a reason");
+        assert!(error.contains("manifest"), "{error}");
+        assert_eq!(view.checked_at, None);
+        let attempted = view.attempted_at.expect("attempted");
+        assert_eq!(view.next_check_at, attempted + 900);
+        // Nothing learned, so nothing installed and nobody told.
+        assert!(fake.installs().is_empty());
+        assert!(fake.told().is_empty());
+
+        let view = updates.check(true).await;
+        assert_eq!(view.failures, 2);
+        assert_eq!(view.next_check_at, view.attempted_at.unwrap() + 3600);
+    }
+
+    #[tokio::test]
+    async fn managed_update_installs_latest_after_a_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(&base, false, &fake));
+        let view = updates.check(true).await;
+        assert_eq!(fake.installs(), ["0.17.6"]);
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.6"));
+        assert_eq!(view.cli.updated_from.as_deref(), Some("0.17.5"));
+        assert!(view
+            .cli
+            .updated_at
+            .is_some_and(|t| t >= view.checked_at.unwrap()));
+        let heard = updates.events().last().unwrap().clone();
+        assert_eq!(heard.cli.current.as_deref(), Some("0.17.6"));
+        // Connect's own copy is no news to the person; a new Connect is.
+        assert_eq!(
+            fake.told(),
+            [("update:app".to_string(), "3.1.0".to_string())]
+        );
+        // The next round installs nothing more.
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert_eq!(fake.installs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn managed_update_waits_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        fake.busy.store(true, SeqCst);
+        let updates = open(dir.path(), deps(&base, false, &fake));
+        let view = updates.check(true).await;
+        assert!(fake.installs().is_empty(), "setup or an install runs");
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
+        let checked = hits.load(SeqCst);
+
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert!(fake.installs().is_empty(), "still busy");
+
+        fake.busy.store(false, SeqCst);
+        updates.tick(now() + 120);
+        updates.settled().await;
+        assert_eq!(fake.installs(), ["0.17.6"]);
+        assert_eq!(updates.view().cli.current.as_deref(), Some("0.17.6"));
+        assert_eq!(hits.load(SeqCst), checked, "the install didn't check again");
+
+        updates.tick(now() + 180);
+        updates.settled().await;
+        assert_eq!(fake.installs().len(), 1, "once per check");
+    }
+
+    #[tokio::test]
+    async fn own_cli_is_never_installed_by_the_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(&base, true, &fake));
+        let view = updates.check(true).await;
+        assert!(view.cli.own);
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
+        assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert!(fake.installs().is_empty());
+        assert_eq!(updates.view().cli.updated_from, None);
+    }
+
+    #[tokio::test]
+    async fn checks_asked_for_during_a_check_run_once_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::from_millis(300)).await;
+        let updates = open(dir.path(), deps(&base, true, &Arc::default()));
+        let (first, second, third) = tokio::join!(
+            updates.check(true),
+            updates.check(true),
+            updates.check(true)
+        );
+        assert_eq!(hits.load(SeqCst), 4, "two checks of two requests each");
+        // The two asked for during the first check waited for the one after it.
+        assert!(second.attempted_at >= first.attempted_at);
+        assert_eq!(second.attempted_at, third.attempted_at);
+        assert!(!third.checking);
+    }
+
+    #[tokio::test]
+    async fn new_versions_are_told_once_and_only_when_someone_was_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(&base, true, &fake));
+        updates.check(true).await;
+        let both = [
+            ("update:app".to_string(), "3.1.0".to_string()),
+            ("update:cli".to_string(), "0.17.6".to_string()),
+        ];
+        assert_eq!(fake.told(), both);
+        updates.check(true).await;
+        assert_eq!(fake.told(), both, "once per version");
+
+        // A notifier that told nobody (notifications off) leaves it for a later check.
+        let dir = tempfile::tempdir().unwrap();
+        let mut quiet = deps(&base, true, &Arc::default());
+        quiet.notify = Arc::new(|_: &str, _: &str| false);
+        let updates = open(dir.path(), quiet);
+        updates.check(true).await;
+        assert!(state::load(&dir.path().join("updates.json"))
+            .notified
+            .is_empty());
+    }
+
+    #[test]
+    fn defer_keeps_later_and_skip_and_refuses_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = open(dir.path(), deps(OFFLINE, false, &Arc::default()));
+        let view = updates
+            .defer("update:app", Some(1_800_086_400), None)
+            .unwrap();
+        assert_eq!(
+            view.deferred["update:app"],
+            Deferral {
+                until: Some(1_800_086_400),
+                skip: None
+            }
+        );
+        let view = updates
+            .defer("update:cli", None, Some("0.17.6".into()))
+            .unwrap();
+        assert_eq!(view.deferred["update:cli"].skip.as_deref(), Some("0.17.6"));
+        assert!(updates.defer("agent-old:claude", Some(1), None).is_ok());
+        for bad in ["evil", "agent-old:", "agent-old:a b", "update:app "] {
+            assert_eq!(
+                updates.defer(bad, Some(1), None).unwrap_err().code,
+                "validation",
+                "{bad}"
+            );
+        }
+        // Neither: the item is back.
+        let view = updates.defer("update:app", None, None).unwrap();
+        assert!(!view.deferred.contains_key("update:app"));
+        let saved: UpdatesFile = state::load(&dir.path().join("updates.json"));
+        assert_eq!(saved.deferred.len(), 2);
+        assert_eq!(updates.events().len(), 4, "the window heard every change");
+    }
+
+    #[test]
+    fn the_version_is_the_last_line_the_cli_printed() {
+        assert_eq!(printed_version("0.17.5\n").as_deref(), Some("0.17.5"));
+        assert_eq!(
+            printed_version("\nRunning 2 migration(s)...\n\n0.17.6\n").as_deref(),
+            Some("0.17.6")
+        );
+        assert_eq!(
+            printed_version("v0.18.0-beta.1").as_deref(),
+            Some("0.18.0-beta.1")
+        );
+        assert_eq!(printed_version("command not found: codemie\n"), None);
+        assert_eq!(printed_version(""), None);
+    }
+
+    #[test]
+    fn contract_fixtures_updates_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let checked = 1_800_000_000;
+        let file = UpdatesFile {
+            app: state::AppVersions {
+                current: Some("3.0.0".into()),
+                latest: Some("3.1.0".into()),
+                url: Some("https://github.com/codemie-ai/codemie-connect/releases/download/v3.1.0/CodeMie-Connect-3.1.0-aarch64.dmg".into()),
+                notes: None,
+            },
+            cli: state::CliVersions {
+                current: Some("0.17.6".into()),
+                latest: Some("0.17.6".into()),
+                own: false,
+                updated_from: Some("0.17.5".into()),
+                updated_at: Some(checked + 40),
+            },
+            checked_at: Some(checked),
+            attempted_at: Some(checked),
+            failures: 0,
+            last_error: None,
+            notified: [("update:app".to_string(), "3.1.0".to_string())].into(),
+            deferred: [(
+                "update:app".to_string(),
+                Deferral {
+                    until: Some(checked + 86_400),
+                    skip: None,
+                },
+            )]
+            .into(),
+        };
+        state::save(&dir.path().join("updates.json"), &file).unwrap();
+        let updates = Updates::open(
+            None,
+            dir.path(),
+            deps(OFFLINE, false, &Arc::default()),
+            checked - 1000,
+            "3.0.0",
+        );
+        let value = serde_json::to_value(updates.view()).unwrap();
+        assert!(value.get("notified").is_none(), "the window never sees it");
+        crate::plugins::testkit::contract_fixture("updates-status.json", &value);
+    }
+}

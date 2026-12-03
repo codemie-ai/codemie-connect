@@ -63,11 +63,23 @@ test('overview_switcher_only_with_two_profiles', () => {
 
 test('cli_card_names_own_copy', () => {
   const own = cmState();
-  own.runtime.ownCli = { version: '0.16.9' };
-  assert.match(overviewPanel(own, {}, {}), /installed with npm/);
-  const bundled = overviewPanel(cmState(), {}, {});
-  assert.match(bundled, /Included with Connect/);
-  assert.doesNotMatch(bundled, /data-action="terminal-path"|ws-switch/, 'no Terminal toggle');
+  Object.assign(own.runtime, { ownCli: { version: '0.17.5' }, version: '0.17.5', latest: '0.17.5' });
+  assert.match(overviewPanel(own, {}, {}), /<p>0\.17\.5, your npm copy<\/p>/);
+  own.runtime.latest = '0.17.6';
+  const behind = overviewPanel(own, {}, {});
+  assert.match(behind, /<p>0\.17\.5, your npm copy · 0\.17\.6 is available<\/p>/);
+  assert.match(behind, /Install 0\.17\.6 now/);
+  // A checkout ahead of npm (a linked dev build) is not offered the older release.
+  own.runtime.latest = '0.17.4';
+  assert.doesNotMatch(overviewPanel(own, {}, {}), /is available|Install 0\.17\.4/);
+
+  const bundled = cmState();
+  assert.match(overviewPanel(bundled, {}, {}), /<p>0\.16\.3, kept up to date by Connect<\/p>/, 'never checked: no age');
+  bundled.runtime.checkedAt = Date.now() - 5 * 60_000;
+  const html = overviewPanel(bundled, {}, {});
+  assert.match(html, /<p>0\.16\.3, kept up to date by Connect · Checked 5 min ago<\/p>/);
+  assert.doesNotMatch(html, /when Connect starts/);
+  assert.doesNotMatch(html, /data-action="terminal-path"|ws-switch/, 'no Terminal toggle');
 });
 
 test('runtime_failure_offers_retry', () => {

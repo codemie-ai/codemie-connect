@@ -343,5 +343,16 @@ mod tests {
                 "{name}"
             );
         }
+        // The update commands read and write `updates.json` in the default folder.
+        let updates = include_str!("../updates/mod.rs");
+        let names = ["updates_status", "updates_check", "updates_defer"];
+        assert_eq!(command_names(updates), names);
+        for name in names {
+            assert_eq!(
+                first_statement(updates, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
     }
 }

@@ -47,7 +47,6 @@ export function cliCommands(platform) {
     proxyStart: (profile) => `codemie proxy start --profile ${name(profile)}${closed}`,
     proxyRestart: (profile) => `codemie proxy restart --profile ${name(profile)}${closed}`,
     doctor: 'codemie doctor',
-    selfUpdateCheck: `codemie self-update --check${closed}`,
     selfUpdate: `codemie self-update${closed}`,
     // The real folder of the CodeMie package that runs: an `npm link` resolves to its checkout.
     activePackageDir: platform === 'windows' ? null

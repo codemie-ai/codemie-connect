@@ -1,11 +1,9 @@
 use futures_util::StreamExt;
 use reqwest::Client;
 use std::process::Command;
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::error::{CmdResult, InstallerError};
-use crate::state::AppState;
 
 #[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
@@ -109,8 +107,6 @@ fn run_tool(cmd: &mut Command) -> CmdResult<()> {
     )))
 }
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-
 const DEFAULT_BASE_URL: &str =
     "https://github.com/codemie-ai/codemie-connect/releases/latest/download";
 
@@ -127,7 +123,7 @@ fn base_url_from(override_url: Option<String>) -> String {
 
 /// One manifest for every platform: the latest version and, per platform,
 /// where its installer is.
-fn get_manifest_url() -> String {
+pub(crate) fn get_manifest_url() -> String {
     format!("{}/manifest.json", get_base_url())
 }
 
@@ -169,7 +165,7 @@ fn parse_manifest(text: &str, platform: &str) -> CmdResult<(String, String)> {
     Ok((manifest.version, entry.url.clone()))
 }
 
-async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String)> {
+pub(crate) async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String)> {
     let text = client
         .get(url)
         .send()
@@ -182,13 +178,6 @@ async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String
 }
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-fn should_check(last: Option<Instant>, interval: Duration) -> bool {
-    match last {
-        None => true,
-        Some(t) => t.elapsed() >= interval,
-    }
-}
 
 /// Validate that a version string is a valid semantic version (minimum: N.N.N, e.g., 2.1.0)
 /// Also accepts 4+ part versions like N.N.N.N (e.g., 2.1.0.1)
@@ -205,7 +194,7 @@ fn is_valid_version(version: &str) -> bool {
 }
 
 /// Compare semantic versions: returns true if new_version > current_version
-fn is_newer_version(current: &str, new: &str) -> bool {
+pub(crate) fn is_newer_version(current: &str, new: &str) -> bool {
     let current_parts: Vec<u32> = current.split('.').filter_map(|p| p.parse().ok()).collect();
     let new_parts: Vec<u32> = new.split('.').filter_map(|p| p.parse().ok()).collect();
 
@@ -221,58 +210,26 @@ fn is_newer_version(current: &str, new: &str) -> bool {
     false
 }
 
+/// "Check now": checks at once, whatever the schedule says (`crate::updates`), and answers the
+/// newer release, if there is one. A check that failed says why instead of "no update".
 #[tauri::command]
-pub async fn check_for_update(state: State<'_, AppState>) -> CmdResult<Option<String>> {
-    let last = *state.last_update_check.lock().unwrap();
-    if !should_check(last, CHECK_INTERVAL) {
-        return Ok(None);
+pub async fn check_for_update(
+    updates: State<'_, crate::updates::Updates>,
+) -> CmdResult<Option<String>> {
+    let view = updates.check(true).await;
+    if view.failures > 0 {
+        return Err(InstallerError::Other(view.last_error.unwrap_or_else(
+            || "Connect couldn't check for updates.".to_string(),
+        )));
     }
-
-    eprintln!(
-        "[app-updater] Checking for updates at: {}",
-        get_manifest_url()
-    );
-
-    let client = Client::new();
-    match fetch_manifest(&client, &get_manifest_url()).await {
-        Ok((latest_version, _)) => {
-            *state.last_update_check.lock().unwrap() = Some(Instant::now());
-
-            eprintln!(
-                "[app-updater] Current version: {}, Latest available: {}",
-                APP_VERSION, latest_version
-            );
-
-            if is_newer_version(APP_VERSION, &latest_version) {
-                eprintln!(
-                    "[app-updater] Update available: {} -> {}",
-                    APP_VERSION, latest_version
-                );
-                Ok(Some(latest_version))
-            } else {
-                eprintln!("[app-updater] Already on latest version");
-                Ok(None)
-            }
-        }
-        Err(e) => {
-            // Mark as checked so a network problem or a bad manifest doesn't
-            // retry on every boot; log it so field failures can be diagnosed.
-            eprintln!("[app-updater] update check failed: {e}");
-            *state.last_update_check.lock().unwrap() = Some(Instant::now());
-            Ok(None)
-        }
-    }
+    Ok(view
+        .app
+        .latest
+        .filter(|latest| is_newer_version(APP_VERSION, latest)))
 }
 
 #[tauri::command]
-pub async fn download_and_install(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> CmdResult<()> {
-    // Reset throttle so the next boot re-checks after the new version is running
-    *state.last_update_check.lock().unwrap() = None;
-
+pub async fn download_and_install(app: AppHandle, id: String) -> CmdResult<()> {
     let app_clone = app.clone();
     let id_clone = id.clone();
 
@@ -364,29 +321,6 @@ pub fn get_app_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn allows_when_no_prior_check() {
-        assert!(should_check(None, Duration::from_secs(86400)));
-    }
-
-    #[test]
-    fn blocks_when_check_is_recent() {
-        let just_now = Instant::now();
-        assert!(!should_check(Some(just_now), Duration::from_secs(86400)));
-    }
-
-    #[test]
-    fn allows_when_interval_is_zero() {
-        let just_now = Instant::now();
-        assert!(should_check(Some(just_now), Duration::from_secs(0)));
-    }
-
-    #[test]
-    fn throttle_fires_after_24h() {
-        let past = Instant::now() - Duration::from_secs(1);
-        assert!(should_check(Some(past), Duration::from_secs(1)));
-    }
 
     #[test]
     fn version_comparison_basic() {

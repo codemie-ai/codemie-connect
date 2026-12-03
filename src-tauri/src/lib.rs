@@ -12,9 +12,13 @@ mod storage;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing;
+mod updates;
 mod workspace;
 
+use futures_util::future::BoxFuture;
 use state::AppState;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -140,6 +144,32 @@ pub fn run() {
                 workspace_state.error.as_deref().unwrap_or(""),
             ));
             app.manage(workspace_state);
+            // Version checks for Connect and the CodeMie CLI on their own schedule. Managed even
+            // without a workspace, so `updates_status` always answers; `updates.json` stays in
+            // the default folder, never in a data folder the person chose.
+            let busy: updates::Busy = match core.clone() {
+                Some(core) => Arc::new(move || core.installer_busy.load(Ordering::Relaxed)),
+                None => Arc::new(|| false),
+            };
+            app.manage(updates::Updates::start(
+                app.handle(),
+                &default_root,
+                updates::UpdateDeps {
+                    busy,
+                    install: Arc::new(|version: String| -> BoxFuture<'static, error::CmdResult<String>> {
+                        Box::pin(async move { commands::runtime::install_cli_version(&version).await })
+                    }),
+                    // Nobody is told yet: OS notifications come with the Inbox items.
+                    notify: Arc::new(|_: &str, _: &str| false),
+                    manifest_url: commands::app_updater::get_manifest_url(),
+                    registry_url: commands::runtime::REGISTRY_LATEST.to_string(),
+                    http: updates::http_client(),
+                    own_cli: existing_cli_detected,
+                    version_cmd: "codemie --version".to_string(),
+                },
+            ));
+            // Earlier updates' CLI and Node folders are removed once, at launch.
+            tauri::async_runtime::spawn(commands::runtime::remove_stale_at_launch());
             // Plugins start after Core, with the data folder it opened (DESIGN 7.2).
             if let Some(core) = &core {
                 app.manage(plugins::manager::PluginManager::start(app.handle(), core));
@@ -245,6 +275,9 @@ pub fn run() {
             commands::app_updater::download_and_install,
             commands::app_updater::restart_app,
             commands::app_updater::get_app_version,
+            updates::updates_status,
+            updates::updates_check,
+            updates::updates_defer,
             workspace::workspace_request,
             workspace::workspace_installer_busy,
             storage::commands::storage_status,
