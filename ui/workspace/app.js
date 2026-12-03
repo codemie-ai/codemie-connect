@@ -3119,6 +3119,8 @@ async function boot() {
     const report = await smoke.runMarketSmoke({
       invoke, market: marketSmoke, runId: flags.plugin_run_id, host: pluginHost, calls: smokeCalls,
       refreshInstalled: async () => { await pluginsUi.loadInstalled(); return state.installedPlugins; },
+      reloadPluginsUi: () => pluginsUi.load(),
+      uiInstall: true,
       go: hash => goHash(hash),
       frameOf: id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`),
     });

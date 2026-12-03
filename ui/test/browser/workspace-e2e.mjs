@@ -1076,9 +1076,29 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       ...(pl.loadErrors[m.id] && p.enabled ? { loadError: pl.loadErrors[m.id] } : {}),
     };
   };
+  const OBSIDIAN_SHEET = [
+    { key: 'sessions', text: 'Give Claude skills of its own; let Claude read the folders you give it; tell Claude what it knows about the client or thread you have open; let Claude run its commands "search", "info", "links", "backlinks", "resolve", "tags", "where", "tasks", "unresolved" and "rename_plan" without asking', support: { status: 'unsupported' } },
+    { key: 'claude', text: 'Ask Claude questions on your behalf', support: { status: 'partial', limit: 'In a folder you gave it, Claude works as in Echo; anywhere else it only answers, with no tools' } },
+    { key: 'echo', text: 'Read the names of your clients, your threads’ names and stages, your calls, mail and chat, your calls’ minutes and transcripts, who the people in your mail and meetings are, your name and email address, whether a call is being recorded and your dictionary in Connect', support: { status: 'partial', limit: 'Connect has no clients or threads, so they read as empty' } },
+    { key: 'events', text: 'Know when a call’s transcript is ready, a call’s minutes are written and your mail, chat or calendar change. Never happen in Connect, which records no calls and keeps no threads: recording started, recording stopped', support: { status: 'supported' } },
+    { key: 'folders', text: 'Read, and may write, move and delete files in the folders of notes (Knowledge vaults) you pick on this Mac — only those', support: { status: 'supported' } },
+    { key: 'm365', text: 'Read your Microsoft 365 mail and Teams chats through Connect’s sign-in when it asks: it searches them and reads a mail thread or chat messages — it never sends', support: { status: 'supported' } },
+    { key: 'network', text: 'Talk to the addresses you list in its setting “web_sites”, and fetch a web page from an address you type in Connect’s box when it asks', support: { status: 'supported' } },
+    { key: 'skills', text: 'Add instructions for Claude Code (skills) to your own ~/.claude/skills, each only when you click to add it', support: { status: 'supported' } },
+    { key: 'schedule', text: 'Run its own background work on a timer while Connect is open', support: { status: 'supported' } },
+  ];
+  const OBSIDIAN_OFFER = {
+    id: 'obsidian', name: 'Knowledge', version: '1.3.0', summary: 'Markdown vaults (AI Twin, Obsidian, any folder of Markdown); Connect and Claude know where to look',
+    featured: true, installable: true, installed: null, update: null,
+  };
   const offerOf = market => {
     const installed = pl.installed.find(x => x.id === 'hello');
-    return [{ ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null }, ...clone(pluginInit.others)];
+    const obsInstalled = pl.installed.find(x => x.id === 'obsidian');
+    return [
+      { ...pluginInit.hello.offer, installed: installed && installed.market === market ? pluginInit.hello.offer.version : null },
+      { ...OBSIDIAN_OFFER, installed: obsInstalled && obsInstalled.market === market ? '1.3.0' : null },
+      ...clone(pluginInit.others),
+    ];
   };
   const marketOf = name => {
     const m = pl.markets.find(x => x.name === name);
@@ -1100,10 +1120,21 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     inspect: d => {
       const o = offerOf(d.market).find(x => x.id === d.id);
       if (!o) fail('not_found', `The “${d.market}” marketplace has no plugin “${d.id}”.`);
+      if (d.id === 'obsidian') {
+        return { ...o, market: d.market, source: marketOf(d.market).source, commit: null, sheet: clone(OBSIDIAN_SHEET), sheetHash: 'obs-130-hash' };
+      }
       const sheet = d.id === 'hello' ? pluginInit.hello.sheet : [{ key: 'knowledge', support: { status: 'blocking', limit: "Needs Connect's Knowledge engine (coming later)" }, text: 'Read and change your notes vaults' }];
       return { ...o, market: d.market, source: marketOf(d.market).source, commit: null, sheet, sheetHash: d.id === 'hello' ? pluginInit.hello.sheetHash : 'k' };
     },
     install: d => {
+      if (d.id === 'obsidian') {
+        if (d.sheetHash !== 'obs-130-hash') fail('changed', 'The permission sheet of “obsidian” changed.');
+        if (d.agreed.length !== OBSIDIAN_SHEET.length) fail('consent_required', 'Agree to every line of the permission sheet to install “obsidian”.');
+        pl.installed = pl.installed.filter(x => x.id !== 'obsidian');
+        pl.installed.push({ id: 'obsidian', market: d.market, source: marketOf(d.market).source, enabled: true, agreed: [...d.agreed].sort() });
+        emit('plugins:reloaded');
+        return { status: 'installed', plugin: obsidianView() };
+      }
       if (d.id !== 'hello') fail('blocked', 'It can’t be installed.');
       if (d.sheetHash !== pluginInit.hello.sheetHash) fail('changed', 'The permission sheet of “hello” changed.');
       if (d.agreed.length !== pluginInit.hello.sheet.length) fail('consent_required', 'Agree to every line of the permission sheet to install “hello”.');
