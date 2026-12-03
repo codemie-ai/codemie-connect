@@ -213,14 +213,13 @@ Fixes F1, F2 and F3. Holds the speed budgets from spec §6.7.
   - The controller passes one backed by `localStorage` key `codemie.cache.v1`. It stores `agents`, `gateway`, `clients`, `auth`, `version` and `readAt`.
 - **Reads:** `load({ force = false, tiers })` takes `tiers` as a subset of `['config', 'auth', 'gateway', 'agents']`.
   - `force` reads every tier.
-  - Otherwise `config` (profiles and apps, native) is always read. `auth`, `gateway` and `agents` are read only when older than their TTL.
+  - Otherwise `config` (profiles and apps, native) is always read. `auth` and `agents` are read only when older than their TTL.
+  - `gateway` (status and clients) is read without `force` only when `tiers` includes it and it is older than 2 min. The controller's `onFocus` passes `tiers: ['gateway']` only while Settings → CodeMie Overview or Connected apps is the page on screen (spec §6.1). Boot and `force` read it every time.
 - **New state:**
   - `cm.readAt = { auth, gateway, agents }` in ms, `null` until read.
   - `cm.cached = true` until the first live slow-tier read replaces cached values.
 - **Boot:** `boot()` resolves after the cache is applied and `config` is read. The slow tiers start afterwards and are not awaited.
-- **Smoke:**
-  - The smoke report adds `setup.cliCallsAtBoot`, counted by wrapping `invoke` for `run_capture`, `run_stream` and `check_profile_status` until `codemieBooted`.
-  - `status-smoke.js` fails the verdict when `setup.bootWaitMs > 1500` or `setup.cliCallsAtBoot > 0`.
+- **Smoke:** `status-smoke.js` fails the verdict when `setup.bootWaitMs > 1500`. The node test `boot_resolves_before_slow_reads` proves that boot waits for no CLI call.
 - Removes: `RELOAD_MS` and the serial `list` → `update --check`.
 
 - [ ] **Step 1: Write the failing tests** in `ui/test/codemie-service.test.mjs`. Slow captures return promises that the test resolves.
@@ -231,12 +230,13 @@ Fixes F1, F2 and F3. Holds the speed budgets from spec §6.7.
   - `focus_reads_only_files_within_ttls`:
     - After a full load, advance 90 s and call `load()`. Only `read_codemie_profiles` and `codemie_app_states` run.
     - At 10 min 1 s, `check_profile_status` runs.
-    - At 2 min 1 s with no other change, the gateway's two captures run.
+    - With no `tiers`, the gateway is never read on focus.
+  - `gateway_reads_on_focus_only_while_its_view_is_open`: `load({ tiers: ['gateway'] })` reads status and clients at 2 min 1 s, not at 90 s.
   - `agents_read_list_and_update_check_side_by_side`
   - `agents_reread_after_six_hours_or_force`
   - `an_hour_of_focus_stays_within_budget`: 40 `load()` calls, 90 s apart.
-    - At most 10 `run_capture` or `check_profile_status` calls with auth and agents fresh.
-    - Gateway reads only every 2 min.
+    - The CodeMie pages are closed (no `tiers`).
+    - At most 10 `run_capture` or `check_profile_status` calls in all. Sign-in is read every 10 min (6 reads), with no gateway or agents reads.
     - Zero `codemie update --check`.
   - Rewrite `load_reads_everything_once` for TTLs instead of the 5 s throttle.
   - In `status-smoke.test.mjs`: `setup_over_budget_fails_the_verdict` and `setup_within_budget_passes`.
@@ -372,7 +372,7 @@ Fixes F9 and F10, and agreed decision 4.
   - `src-tauri/src/commands/app_updater.rs`: limits, streamed download, codesign, `tokio::time::sleep`, busy refusal, `notes`.
   - `src-tauri/src/updates/mod.rs`: `installable`, and keep `app.notes`.
   - `scripts/generate-release-manifest.mjs`: `gh release view <tag> --json assets,body`; `notes` is the trimmed body, at most 8 000 characters, left out when empty.
-  - `ui/workspace/app.js`: the `update-install` progress shows `percent`; the What's new sheet.
+  - `ui/workspace/app.js`: `state.updates` from `updates_status` at boot and from `updates:changed` (Task 5 builds on it); the `update-install` progress shows `percent`; the What's new sheet.
 - Test: inline tests in `app_updater.rs`, `ui/test/generate-release-manifest.test.mjs`, the browser E2E
 
 **Interfaces:**
@@ -424,7 +424,6 @@ Fixes F11, and agreed decisions 1–3.
   - `ui/workspace/shell.js`: the bell count.
   - `ui/workspace/view-settings.js`: `updatesPanel`.
   - `ui/workspace/app.js`:
-    - `state.updates` from `updates_status` at boot and from `updates:changed`.
     - Actions `update-later` and `update-skip` call `updates_defer`.
     - `update-check` calls `updates_check {force:true}`.
     - Remove the banner (`CodeMie Connect … is available`) and the `shouldCheckForAppUpdate` gate.
@@ -434,7 +433,7 @@ Fixes F11, and agreed decisions 1–3.
 - Test: `ui/test/updates-model.test.mjs`, `mod.rs` tests, `ui/test/browser/workspace-e2e.mjs` (mock `updates_status` from the contract fixture)
 
 **Interfaces:**
-- Consumes: `UpdatesView` (Task 3), `cm.agents` and `cliBelowMinimum` (Tasks 1 and 2).
+- Consumes: `UpdatesView` (Task 3), `state.updates` and the `update-install` progress text (Task 4, keep both), `cm.agents` and `cliBelowMinimum` (Tasks 1 and 2).
 - **Inbox items:** `updateItems(updates, cm, nowMs) -> Array<{ key, title, text, version?, actions, quiet? }>`.
   - `actions` is a subset of `'install' | 'update-cli' | 'review-agents' | 'later' | 'skip'`.
   - Keys and titles follow the table in spec §6.3.
@@ -493,7 +492,7 @@ These steps are not a separate task. The controller runs them after the final re
 3. Run the real app:
    - Build the debug `.app`.
    - Run it with `CODEMIE_STATUS_SMOKE=status` on a throwaway `CODEMIE_WORKSPACE_TEST_DIR`, once with the window in front and once with the screen locked.
-   - Expected: `bootWaitMs` ≤ 1500 and `cliCallsAtBoot` = 0 both times.
+   - Expected: `bootWaitMs` ≤ 1500 both times.
 
 ## Not covered by this plan
 
