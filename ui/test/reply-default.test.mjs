@@ -88,7 +88,8 @@ test('Default: the form has Draft with AI, Save draft and a submit Review & send
     inOrder(form, 'Your reply', 'Draft with AI', '<textarea id="reply-body"', 'You review every reply before it is sent.', 'Save draft', 'Review &amp; send');
     assert.match(form, /data-action="ai-draft-options"[^>]*title="Draft a reply with Claude"[^>]*aria-haspopup="dialog" aria-expanded="false" aria-controls="draft-options"/);
     assert.match(form, new RegExp(`data-action="draft-save" data-id="${id}"`));
-    assert.match(form, /<button type="submit" class="ws-btn ws-btn-primary">[^]*?Review &amp; send/);
+    // Named, so a redraw keeps keyboard focus on it.
+    assert.match(form, /<button type="submit" class="ws-btn ws-btn-primary" data-review-send="">[^]*?Review &amp; send/);
     assert.match(form, new RegExp(`placeholder="${placeholder}"`));
     assert.match(form, /^<form[^>]* data-review[ >]/, 'marked: every send from this form is reviewed');
     assert.doesNotMatch(form, /reply-send|ai-draft-quick|ai-draft-change|ws-reply-status|ws-reply-bar|ws-reply-hint|reply-copy|data-needs-text/);

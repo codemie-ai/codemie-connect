@@ -25,7 +25,8 @@ export function defaultReadActions(s, m, state) {
 /**
  * The reply form: its Review & send submits it (app.js), and nothing saves but Save draft, Review
  * & send and the answers about Claude's draft. `data-review` marks it as Default's own, so every
- * send from it goes through Review & send whatever the view is by then. Your own Outlook message
+ * send from it goes through Review & send whatever the view is by then. `data-review-send` names
+ * that button, so a redraw keeps keyboard focus on it (render's refocus). Your own Outlook message
  * cannot be answered: no form, as in Compact.
  */
 export function defaultReplyForm(s, m, zone, state) {
@@ -51,7 +52,7 @@ export function defaultReplyForm(s, m, zone, state) {
         <span class="ws-actions">
           ${button('Save draft', { action: 'draft-save', attrs: { 'data-id': m.id } })}
           ${canSend ? '' : button('Copy reply', { action: 'reply-copy', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, attrs: { 'data-id': m.id } })}
-          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
+          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable, attrs: { 'data-review-send': '' } }) : d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
         </span>
       </div>
       ${popover}

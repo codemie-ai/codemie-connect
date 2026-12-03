@@ -907,7 +907,8 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   // form, and a stale Compact Send in it), for Teams and Outlook, opens Review & send with the
   // form's text. Nothing is confirmed before its "Send reply", nor on Cancel or Return; then
   // exactly once. The text and its saved draft stay, the toast shows, and no recipient is marked
-  // "(new)". ⌘↩ is R26's.
+  // "(new)". ⌘↩ is R26's. A keyboard send presses its key after a redraw, which keeps focus on the
+  // button.
   for (const theme of ['dark', 'light']) for (const [channel, { id, to }] of Object.entries(REPLIES)) for (const how of theme === 'dark' ? ['click', 'Enter', 'Space', 'submit', 'stale'] : ['click', 'submit']) {
     const { page, context, errors } = await open({ theme, hash: '#/inbox', enable: ['chat_send', 'mail_send'] });
     await check(`reply R17 (${theme}, ${channel}, ${how}): Default reviews every send`, async () => {
@@ -917,6 +918,10 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
         else if (how === 'stale') await clickStaleSend(page);
         else {
           await page.focus(REVIEW_SEND);
+          // A background redraw (here forced; in life a snapshot update, such as the one held while
+          // the dialog was open) between focusing Review & send and the key keeps focus on it.
+          await page.evaluate(() => window.__workspace.render());
+          assert(await page.evaluate(s => document.activeElement === document.querySelector(s), REVIEW_SEND), `a redraw moved focus off Review & send to ${await page.evaluate(() => document.activeElement?.tagName)}`);
           await page.keyboard.press(how);
         }
         await page.waitForSelector(REVIEW);
