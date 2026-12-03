@@ -758,6 +758,8 @@ const ASK_STOPS = [
  *  puts the seed's settings back, also when one of its steps fails. */
 const MENU_BAR_SOURCES = on => ({ replies: on, tasks: on, meetings: on, automations: on });
 const TODAY_ROW = `.ws-attention .ws-msg-row[data-action="open-message"][data-id="${SEED_IDS.priyaMail}"]`;
+const TODAY_REPLY_INLINE = `.ws-attention [data-action="attention-reply-inline"][data-id="${SEED_IDS.priyaMail}"]`;
+const TODAY_OPEN = `.ws-attention .ws-msg-open`;
 const MEETING_DETAIL = (id, section) => `.ws-mtg-detail[data-meeting="${id}"][data-panel="${section}"]`;
 const MEETING_TAB = tab => `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${tab}"]`;
 /** The one message selected in Default's Inbox, in the list and in the reading pane. */
@@ -797,7 +799,7 @@ const DEFAULT_STOPS = [
     covers: ['d3.meeting-sections'],
   },
   {
-    id: 'T85', step: [1], title: 'Default Today: Customize, ⋯, and rows that don’t open in place', route: '#/today',
+    id: 'T85', step: [1], title: 'Default Today: Customize, ⋯, and a row’s click opens the message in Inbox', route: '#/today',
     view: 'default', theme: 'light', width: 1680,
     before: FROM_JORDAN,
     // Priya's row, in a second picture: Inbox goes from Jordan's message to hers. The wait ends
@@ -818,8 +820,10 @@ const DEFAULT_STOPS = [
       { name: 'not Compact’s ⋯', selector: TODAY_MORE, absent: true },
       { name: 'the greeting', selector: '.ws-today-head', text: 'Good ' },
       { name: 'Priya’s row opens the message', selector: TODAY_ROW, count: 1 },
-      { name: 'no row opens in place', selector: '.ws-attention [data-action="attention-open"], .ws-attention .ws-msg-row[aria-expanded]', absent: true },
-      { name: 'no row is open', selector: '.ws-today-page .ws-crow-body', absent: true },
+      { name: 'her row offers Reply inline', selector: TODAY_REPLY_INLINE, exact: 'Reply inline' },
+      { name: 'and Reply', selector: `.ws-attention [data-action="attention-reply"][data-id="${SEED_IDS.priyaMail}"]`, exact: 'Reply' },
+      { name: 'no row’s click opens in place', selector: '.ws-attention [data-action="attention-open"], .ws-attention .ws-msg-row[aria-expanded]', absent: true },
+      { name: 'no row is open', selector: '.ws-today-page .ws-crow-body, .ws-attention [aria-expanded="true"]', absent: true },
     ],
     covers: ['d1.today'],
   },
@@ -1019,6 +1023,32 @@ const RUN_WITH_STOPS = [
       { name: 'nothing asked', op: 'ask_start', count: 0 },
     ],
     covers: ['rw9.ask-box'],
+  },
+];
+
+/** Today's "Reply inline" in Default (2026-12-03-compact-meetings-inbox-today-design.md § 3): the
+ *  row opens in place on Today with Default's own form. It looks and clicks nothing in the form,
+ *  then closes the row again. */
+const TODAY_INLINE_STOPS = [
+  {
+    id: 'T94', step: [1], title: 'Default Today: "Reply inline" opens Priya’s row in place, with Save draft and Review & send', route: '#/today',
+    view: 'default', theme: 'dark', width: 1440, scroll: TODAY_OPEN,
+    before: [{ name: 'go', arg: '#/inbox' }, expect({ name: 'no Today row open', selector: TODAY_OPEN, absent: true })],
+    action: [click(TODAY_REPLY_INLINE), until(`${TODAY_OPEN} [data-form="reply"][data-review]`), { name: 'wait', arg: 300 }],
+    after: click(TODAY_REPLY_INLINE),
+    checks: [
+      { name: 'one row open, on Today', selector: TODAY_OPEN, count: 1 },
+      { name: 'still Today', selector: '.ws-today-page', count: 1 },
+      { name: 'its Reply inline says open', selector: TODAY_REPLY_INLINE, attr: ['aria-expanded', 'true'] },
+      { name: 'the thread’s last messages', selector: `${TODAY_OPEN} .ws-thread .ws-bubble`, min: 1 },
+      { name: 'Draft with AI', selector: `${TODAY_OPEN} .ws-reply-head [data-action="ai-draft-options"]`, text: 'Draft with AI' },
+      { name: 'Save draft', selector: `${TODAY_OPEN} .ws-reply-actions [data-action="draft-save"]`, exact: 'Save draft' },
+      { name: 'Review & send, the form’s one submit', selector: `${TODAY_OPEN} [data-form="reply"][data-review] [type="submit"]`, count: 1, exact: 'Review & send' },
+      { name: 'none of Compact’s composer', selector: '.ws-reply-bar, #reply-change, .ws-reply-hint, [data-action="reply-send"]', absent: true },
+      { name: 'no action_prepare', op: 'action_prepare', count: 0 },
+      { name: 'no draft_save', op: 'draft_save', count: 0 },
+    ],
+    covers: ['d1.today-reply-inline'],
   },
 ];
 
@@ -1454,5 +1484,6 @@ export const STOPS = [
   ...DEFAULT_STOPS,
   ...TEMPLATE_STOPS,
   ...RUN_WITH_STOPS,
+  ...TODAY_INLINE_STOPS,
   REMOVING_TODOIST,
 ];

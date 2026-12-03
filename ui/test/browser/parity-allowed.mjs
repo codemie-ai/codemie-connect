@@ -34,6 +34,12 @@ function runWithRows() {
   };
 }
 
+// Today's "Reply inline" and "Reply" on each "Needs your reply" row
+// (docs/superpowers/specs/2026-12-03-compact-meetings-inbox-today-design.md § 3, the user's ruling).
+// The row opens in place only after "Reply inline", which `parity` never clicks. Reported and added
+// to § 9's list, as § 9 asks.
+const TODAY_REPLY = '§ 9: “Nothing else on an existing screen may differ.”';
+
 const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
   'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
   'cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health', 'activity', 'updates'].map(tab => `settings-${tab}`);
@@ -190,6 +196,12 @@ export const ALLOWED = [
         'Remind me about tasks due today A desktop notification at 09:00 with what you owe today.',
         ...['To review', 'To do', 'In progress', 'Waiting', 'Done'].map(column => `Name of the ${column} column`)),
     ),
+  },
+  {
+    id: 'today-reply-actions', // each Needs your reply row's "Reply inline" and "Reply", beside Draft reply
+    reason: TODAY_REPLY,
+    screens: ['today', 'today-customize'],
+    drop: added(does('attention-reply-inline'), does('attention-reply')),
   },
   {
     id: 'today-automation-tasks', // Today's automations card: the tasks a run made

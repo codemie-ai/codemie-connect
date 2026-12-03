@@ -1452,4 +1452,44 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await context.close().catch(() => {});
     }
   }
+
+  // ---------------------------------------------------------------- E15
+  // Today's row actions (compact-meetings-inbox-today design § 3): "Reply inline", "Reply" and
+  // "Draft reply" on the preview's line at the row's right, shown on hover, inside the row and clear
+  // of the name and time line; a row opened by "Reply inline" fits the widget, in both views.
+  for (const [view, theme] of [['default', 'light'], ['compact', 'dark']]) {
+    for (const width of [1000, 1440]) {
+      const { page, context, errors } = await open({ theme, width, height: 900, hash: '#/today', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? { view } : {} });
+      await check(`layout E15 (${view} ${width}): Today’s row actions sit on the preview line, and Reply inline fits the widget`, async () => {
+        const row = '.ws-attention .ws-msg-row[data-id="m-reply-1"]';
+        await page.waitForSelector(row);
+        await page.hover(row);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.ws-attention [data-action="attention-reply"][data-id="m-reply-1"]').closest('.ws-row-actions')).opacity === '1', null, { timeout: 2000 });
+        const geo = await page.evaluate(() => {
+          const head = document.querySelector('.ws-attention .ws-msg-row[data-id="m-reply-1"]').closest('.ws-msg-head');
+          const r = el => el.getBoundingClientRect();
+          const buttons = [...head.querySelectorAll('.ws-row-actions > button')].map(b => ({ action: b.dataset.action, ...JSON.parse(JSON.stringify(r(b))) }));
+          return { head: JSON.parse(JSON.stringify(r(head))), top: JSON.parse(JSON.stringify(r(head.querySelector('.ws-msg-top')))), preview: JSON.parse(JSON.stringify(r(head.querySelector('.ws-msg-preview')))), buttons };
+        });
+        assert(geo.buttons.map(b => b.action).join() === 'attention-reply-inline,attention-reply,draft-reply', JSON.stringify(geo.buttons.map(b => b.action)));
+        for (const b of geo.buttons) {
+          assert(b.left >= geo.head.left && b.right <= geo.head.right + 0.5 && b.bottom <= geo.head.bottom + 0.5, `${b.action} leaves the row ${JSON.stringify({ b, head: geo.head })}`);
+          assert(b.top >= geo.top.bottom - 0.5, `${b.action} covers the name and time line ${JSON.stringify({ b, top: geo.top })}`);
+          assert(b.top < geo.preview.bottom && b.bottom > geo.preview.top, `${b.action} is off the preview’s line`);
+        }
+        for (let i = 1; i < geo.buttons.length; i++) assert(geo.buttons[i].left >= geo.buttons[i - 1].right, 'the actions overlap');
+        await shot(page, `layout-e15-row-actions-${view}-${width}`);
+        await page.click('.ws-attention [data-action="attention-reply-inline"][data-id="m-reply-1"]');
+        await page.waitForSelector('.ws-attention .ws-msg-open #reply-body');
+        const over = await page.evaluate(() => {
+          const body = document.querySelector('.ws-attention .ws-tile-body') || document.querySelector('.ws-attention');
+          return { tile: body.scrollWidth - body.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+        });
+        assert(over.tile <= 0 && over.page <= 0, `the open row overflows ${JSON.stringify(over)}`);
+        await shot(page, `layout-e15-reply-inline-${view}-${width}`);
+        assert(errors.length === 0, errors.join(' | '));
+      });
+      await context.close().catch(() => {});
+    }
+  }
 }

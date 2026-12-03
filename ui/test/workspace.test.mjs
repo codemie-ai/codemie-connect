@@ -999,7 +999,10 @@ test('Compact: Needs your reply opens a row in place with the thread, the compos
   assert.doesNotMatch(closed, /data-form="reply"|ws-thread-compact|today-reply-body/);
   const open = tile(today(s, { ...ctx({ todayOpen: 'c-reply-2', threadAll: new Set() }), view: 'compact' }));
   assert.match(open, /data-action="attention-open" data-id="c-reply-2" aria-expanded="true"/);
-  assert.equal((open.match(/aria-expanded="true"/g) || []).length, 1, 'one row open');
+  assert.equal((open.match(/class="ws-msg-row"[^>]*aria-expanded="true"/g) || []).length, 1, 'one row open');
+  // Its "Reply inline" says it is open too; the others' say closed.
+  assert.match(open, /data-action="attention-reply-inline" data-id="c-reply-2" aria-expanded="true"/);
+  assert.equal((open.match(/data-action="attention-reply-inline" data-id="[^"]+" aria-expanded="true"/g) || []).length, 1);
   assert.match(open, /<div class="ws-crow-body" id="today-reply-c-reply-2" data-message-id="c-reply-2">/);
   assert.match(open, /<div class="ws-thread ws-thread-compact" data-id="c-reply-2">/);
   assert.equal((open.match(/<form class="ws-reply[^"]*" data-form="reply"/g) || []).length, 1, 'one composer');

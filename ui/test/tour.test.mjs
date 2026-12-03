@@ -124,8 +124,8 @@ test('every browser feature names a check file that exists', () => {
   }
 });
 
-test('stops are T01..T93 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
-  const ids = Array.from({ length: 93 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
+test('stops are T01..T94 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
+  const ids = Array.from({ length: 94 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
   // T61 removes the Todoist plugin and leaves it removed, so it runs after every stop that needs
   // Todoist (step 9's quick capture adds to it): last, the others in id order.
   assert.deepEqual(STOPS.map(s => s.id), [...ids.filter(id => id !== 'T61'), 'T61']);

@@ -131,7 +131,7 @@ A transcript line or document link keeps its target in both views.
 ### 6. Today
 
 - **Header in Default:** Customize and the original ⋯ menu (layouts, Add widget, Lock), with Unlock beside them while locked. Compact keeps its one ⋯ menu and its header.
-- **"Needs your reply" in Default:** a click opens the message in Inbox (`open-message`). "Draft reply" opens it in Inbox and starts the draft, as in the original. Rows don't open in place. Compact is unchanged.
+- **"Needs your reply" in Default:** a click opens the message in Inbox (`open-message`). "Draft reply" opens it in Inbox and starts the draft, as in the original. Each row also has "Reply inline" and "Reply" beside "Draft reply", on hover and focus (2026-12-03-compact-meetings-inbox-today-design.md § 3, see § 9). "Reply" opens the message in Inbox with its reply box. A row opens in place only after "Reply inline": the last messages of the thread, then Default's own reply form (Save draft, Review & send), with the same send guards; "Reply inline" again, the open row's line or Esc closes it. Compact keeps opening rows in place on a click.
 - **Changing to Default** closes an open Today row after keeping its text (§ 7).
 - The grid and saved Today layouts are shared, as now.
 
@@ -181,6 +181,7 @@ With default settings, these may differ from the original:
 - the "Run with" control in the Make notes form's side column, closed, with its status chip (`make-notes-run-with`), because Compact and Default use the same control (2026-12-03-run-with-picker-design.md, approved by the user's delegation);
 - the "Run with" control in the Draft options popover, closed and open, drawn in Default too (the popover is shared by both views; same design, same approval). The `parity` set does not record an open popover, so this is checked by the `reply` set (R39).
 - a plugin's minutes (its `call.minutes` text) as a document in the Notes section's document picker, after the meeting's own documents, in both views (2026-12-03-compact-meetings-inbox-today-design.md § 1, the user's ruling in Task 1's fix round). The `parity` screens load no plugin, so it needs no entry in `parity-allowed.mjs` (one nothing needs fails the run); the `meetings-view` set checks it (V9).
+- "Reply inline" and "Reply" on each "Needs your reply" row on Today, and the row opened in place with Default's own reply form once "Reply inline" is used (`today-reply-actions`; 2026-12-03-compact-meetings-inbox-today-design.md § 3, the user's ruling, 2026-12-03). Nothing else on Today changes until the person picks "Reply inline". The `parity` screens never click it, so the open row is checked by the `reply` set (R40).
 - the "When you open a meeting" card and the templates' "Pin as a summary tab" item, removed from Settings › Note templates in both views (same ruling): nothing reads `openOn`, `actionItems` or `summaryTabs` any more, which stay stored. This returns that screen to the original, so its earlier allowances (`open-meeting-card`, `template-pins`) are gone.
 
 Nothing else on an existing screen may differ. If implementation turns up another visible difference, Default goes back to the original. If that would undo a fix, the difference is reported to the user and added to this list. Hidden menu pages are opt-in and work in both views.

@@ -443,9 +443,12 @@ function scheduleCard(s, m, connected, o) {
 
 // ---------------------------------------------------------------- Attention
 
-/** A "Needs your reply" row. In Default a click opens the message in Inbox. In Compact it opens
- *  the row in place (`isOpen`): the last messages of the thread, then the same composer and action
- *  line as its Inbox (`openRow`); a click again closes it. */
+/** A "Needs your reply" row. Its click keeps each view's flow: Default opens the message in Inbox,
+ *  Compact opens the row in place. Beside "Draft reply", "Reply inline" opens the row in place in
+ *  both views and "Reply" opens the message in Inbox (compact-meetings-inbox-today design § 3).
+ *  The open row (`isOpen`) shows the last messages of the thread, then the view's own reply form:
+ *  Compact's composer and action line (`openRow`), or Default's Save draft and Review & send; a
+ *  click again on its line or on "Reply inline" closes it. */
 function messageRow(s, msg, zone, canDraft, state, compact, isOpen) {
   const d = msg.data;
   const glyph = d.channel === 'chat' ? teamsGlyph : outlookGlyph;
@@ -455,12 +458,15 @@ function messageRow(s, msg, zone, canDraft, state, compact, isOpen) {
   const draft = canDraft && !isOpen && (d.channel === 'chat' || !d.isMine)
     ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="Draft reply to ${e(d.from || 'this message')}" title="Draft a reply with Claude">${icon('spark')}<span>Draft reply</span></button>`
     : '';
-  const opens = compact ? `data-action="attention-open" data-id="${e(msg.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}"` : `data-action="open-message" data-id="${e(msg.id)}"`;
-  return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}${isOpen ? ' ws-msg-open' : ''}"><button type="button" class="ws-msg-row" ${opens}>
+  const toggles = `data-action="attention-open" data-id="${e(msg.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}"`;
+  const opens = compact || isOpen ? toggles : `data-action="open-message" data-id="${e(msg.id)}"`;
+  const who = e(d.from || 'this message');
+  const actions = `<span class="ws-row-actions"><button type="button" class="ws-row-btn" data-action="attention-reply-inline" data-id="${e(msg.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}" title="${isOpen ? 'Close the reply here' : `Reply to ${who} here, on Today`}">${icon('chat')}<span>Reply inline</span></button><button type="button" class="ws-row-btn" data-action="attention-reply" data-id="${e(msg.id)}" title="Reply to ${who} in Inbox">${icon('reply')}<span>Reply</span></button>${draft}</span>`;
+  return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}${isOpen ? ' ws-msg-open' : ''}"><div class="ws-msg-head"><button type="button" class="ws-msg-row" ${opens}>
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>
     <span class="ws-msg-main"><span class="ws-msg-top"><strong>${e(d.from || 'Unknown sender')}</strong><span class="ws-msg-title">${d.lane === 'critical' ? badge('Critical', 'error') : ''}<span class="ws-ellipsis">${e(listTitle(msg, s))}</span></span><time>${e(relativeAge(d.at, zone))}</time></span>
     <span class="ws-msg-preview">${e(d.text || '')}</span></span>
-  </button>${draft}${isOpen ? openRow(s, msg, zone, state, body, { today: true }) : ''}</div>`;
+  </button>${actions}</div>${isOpen ? openRow(s, msg, zone, state, body, { today: true, defaultForm: !compact }) : ''}</div>`;
 }
 
 /** 1:1 Teams chats are titled with the other person, so show the channel instead of a repeat. */
@@ -479,7 +485,7 @@ function attentionCard(s, m, connected, state, o, compact) {
   return card({
     title: 'Needs your reply', iconName: 'reply', className: 'ws-attention',
     actions: button(m.attention.length ? `Inbox · ${m.attention.length}` : 'Inbox', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'inbox', 'data-lane': 'reply' } }),
-    body: items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft, state, compact, compact && msg.id === state.todayOpen)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' }),
+    body: items.length ? `<div class="ws-msg-list">${items.map(msg => messageRow(s, msg, m.zone, canDraft, state, compact, msg.id === state.todayOpen)).join('')}</div>` : emptyState({ iconName: 'check-circle', title: "You're all caught up", text: 'Nothing in Outlook or Teams is waiting for your reply.' }),
   });
 }
 

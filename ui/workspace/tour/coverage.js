@@ -15,6 +15,7 @@ const COMPACT = 'docs/superpowers/specs/2026-11-22-compact-view-design.md';
 const REPLY = 'docs/superpowers/specs/2026-11-22-reply-design.md';
 const MEETINGS = 'docs/superpowers/specs/2026-11-23-meetings-view-design.md';
 const COMPACT_MEETINGS = 'docs/superpowers/specs/2026-12-03-compact-meetings-inbox-today-design.md § 1';
+const COMPACT_TODAY = 'docs/superpowers/specs/2026-12-03-compact-meetings-inbox-today-design.md';
 const TASKS = 'docs/superpowers/specs/2026-11-23-task-provider-design.md';
 const TEMPLATES = 'docs/superpowers/specs/2026-11-24-create-tasks-templates-design.md';
 const MENU_BAR = 'docs/superpowers/specs/2026-11-24-menu-bar-count-design.md';
@@ -45,7 +46,8 @@ export const FEATURES = [
   { id: 'c1.hide-pages', step: 1, text: 'Settings › Layout hides a page from the menu', spec: COMPACT, status: 'built' },
   { id: 'c1.hidden-route', step: 1, text: 'A hidden page still opens by its route, greyed in the menu while open', spec: COMPACT, status: 'built' },
   { id: 'c1.last-switch', step: 1, text: 'The last visible page’s switch is disabled: "Keep one page in the menu."', spec: COMPACT, status: 'built' },
-  { id: 'd1.today', step: 1, text: 'Default Today: Customize and ⋯ in the header; a "Needs your reply" row opens its message in Inbox, not in place', spec: `${PARITY} § 6`, status: 'built' },
+  { id: 'd1.today', step: 1, text: 'Default Today: Customize and ⋯ in the header; a click on a "Needs your reply" row opens its message in Inbox, and each row offers "Reply inline" and "Reply"', spec: `${PARITY} § 6`, status: 'built' },
+  { id: 'd1.today-reply-inline', step: 1, text: 'Default Today: "Reply inline" opens a row in place on Today, with the thread and Default’s own form (Save draft, Review & send)', spec: `${COMPACT_TODAY} § 3`, status: 'built' },
 
   // step 2: Reply
   { id: 'r2.named-send', step: 2, text: 'Compact: The primary names who it sends to ("Send to Jordan")', spec: REPLY, status: 'built' },

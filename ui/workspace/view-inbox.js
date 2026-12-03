@@ -156,8 +156,10 @@ function compactRow(s, m, zone, state, { isSelected, isOpen, count = 0, drafting
  * (CSS) and, past 1 message, always offers Earlier — hidden until app.js finds the widget too
  * short for the header, the thread and the composer together (`.ws-msg-tight`), when it is shown
  * in place of the rest of the thread. Compact keeps Earlier only past the 12-message cap.
+ * `defaultForm` (Today's "Reply inline" in Default) draws Default's own reply form, Save draft and
+ * Review & send, in place of Compact's composer.
  */
-export function openRow(s, m, zone, state, bodyId, { today = false } = {}) {
+export function openRow(s, m, zone, state, bodyId, { today = false, defaultForm = false } = {}) {
   const d = m.data;
   const fullThread = conversation(s, m);
   const all = state.threadAll?.has(m.id);
@@ -171,7 +173,7 @@ export function openRow(s, m, zone, state, bodyId, { today = false } = {}) {
     ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
     ${summarySection(s, m, zone, state)}
     <div class="ws-thread ws-thread-compact" data-id="${e(m.id)}">${earlier}${bubbles(s, m, thread, zone)}</div>
-    ${composer(s, m, zone, state)}
+    ${defaultForm ? defaultReplyForm(s, m, zone, state) : composer(s, m, zone, state)}
   </div>`;
 }
 

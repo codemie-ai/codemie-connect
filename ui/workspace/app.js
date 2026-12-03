@@ -255,7 +255,7 @@ const replyInFlight = new Set();
 const asksSaving = new Set();
 // Actions whose button keeps the keyboard focus while they run (not disabled, which drops focus
 // to the page body): a clicked Inbox row stays focused, so the keyboard carries on from it.
-const KEEP_FOCUS = new Set(['select-message', 'capture-mode', 'ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['select-message', 'attention-reply-inline', 'capture-mode', 'ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
@@ -349,7 +349,7 @@ function followView(view) {
   if (changed) {
     meetingsUi.leaveView();
     Object.assign(state, { draftPopover: null, replyTouched: null });
-    // Default's Today opens nothing in place.
+    // Changing to Default closes Today's open row; there only "Reply inline" opens one.
     if (view === 'default') Object.assign(state, { todayOpen: null, todayOpenKey: null });
   }
   drawnView = view;
@@ -3037,8 +3037,14 @@ async function handle(action, el, ev) {
       }
       return route('inbox');
     }
-    // Today's "Needs your reply": a click opens the row in place, a click again closes it.
-    case 'attention-open': return openTodayRow(state.todayOpen === id ? null : id);
+    // Today's "Needs your reply": in Compact a click opens the row in place, and in both views a
+    // click on the open row's line or on its "Reply inline" closes it. "Reply" opens the message in
+    // Inbox with its reply box, as a Default row's click does.
+    case 'attention-open': case 'attention-reply-inline': return openTodayRow(state.todayOpen === id ? null : id);
+    case 'attention-reply':
+      await handle('open-message', el);
+      document.getElementById('reply-body')?.focus({ preventScroll: true });
+      return undefined;
     case 'inbox-more': state.inboxLimit += 200; return render();
     case 'inbox-earlier': state.threadAll.add(id); return render();
     case 'show-archived': state.showArchived = el.checked; return render();

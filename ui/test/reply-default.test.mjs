@@ -208,19 +208,48 @@ test('Default: Today has Customize and the original ⋯, with Unlock beside them
   assert.match(compact, /role="menuitem" data-action="today-customize">[^]*?<span>Customize<\/span>/);
 });
 
-test('Default: Needs your reply opens messages in Inbox and never in place', () => {
+// Compact-meetings-inbox-today design § 3: each row has "Reply inline" and "Reply" beside "Draft
+// reply", in both views, as siblings of the row's button (never inside it). A row's click keeps its
+// flow: Default goes to Inbox, Compact opens in place. "Reply inline" opens the row in place in
+// both views, with Default's own reply form in Default.
+test('Default: a Needs your reply row opens in Inbox, and only "Reply inline" opens it in place', () => {
   const s = snapshot();
+  s.connection.enabled.push('chat_send', 'mail_send');
   const ids = attentionMessages(s).map(m => m.id);
-  for (const todayOpen of [null, ids[0]]) {
-    const rows = tile(todayPage(s, { state: { todayOpen } }));
-    assert.equal((rows.match(/class="ws-msg-row" data-action="open-message" data-id="/g) || []).length, Math.min(6, ids.length));
-    assert.doesNotMatch(rows, /attention-open|aria-expanded|aria-controls|ws-crow-body|ws-msg-open|data-form="reply"|id="reply-body"/);
-    assert.match(rows, new RegExp(`data-action="draft-reply" data-id="${ids[0]}"`));
+  const shown = Math.min(6, ids.length);
+  const closed = tile(todayPage(s));
+  assert.equal((closed.match(/class="ws-msg-row" data-action="open-message" data-id="/g) || []).length, shown);
+  assert.doesNotMatch(closed, /attention-open|aria-expanded="true"|ws-crow-body|ws-msg-open|data-form="reply"|id="reply-body"/);
+  assert.match(closed, new RegExp(`data-action="draft-reply" data-id="${ids[0]}"`));
+  for (const id of ids.slice(0, shown)) {
+    // The row's button ends before its actions: they are its siblings, in Tab order Reply inline, Reply, Draft reply.
+    const item = closed.slice(closed.indexOf(`class="ws-msg-row" data-action="open-message" data-id="${id}"`));
+    const actions = item.slice(item.indexOf('</button>'), item.indexOf('</div></div>'));
+    assert.match(actions, new RegExp(`^</button><span class="ws-row-actions"><button type="button" class="ws-row-btn" data-action="attention-reply-inline" data-id="${id}" aria-expanded="false" aria-controls="today-reply-${id}"[^>]*><svg[^]*?</svg><span>Reply inline</span></button><button type="button" class="ws-row-btn" data-action="attention-reply" data-id="${id}"[^>]*><svg[^]*?</svg><span>Reply</span></button>`));
   }
+  const open = tile(todayPage(s, { state: { todayOpen: ids[0] } }));
+  assert.equal((open.match(/class="ws-msg-item[^"]*ws-msg-open/g) || []).length, 1, 'one row open');
+  assert.match(open, new RegExp(`data-action="attention-reply-inline" data-id="${ids[0]}" aria-expanded="true"`));
+  // The open row's line closes it; the other rows still go to Inbox.
+  assert.match(open, new RegExp(`class="ws-msg-row" data-action="attention-open" data-id="${ids[0]}" aria-expanded="true" aria-controls="today-reply-${ids[0]}"`));
+  assert.equal((open.match(/class="ws-msg-row" data-action="open-message"/g) || []).length, shown - 1);
+  assert.match(open, new RegExp(`<div class="ws-crow-body" id="today-reply-${ids[0]}" data-message-id="${ids[0]}">`));
+  assert.match(open, /ws-thread-compact[^]*?ws-bubble/);
+  // Default's own form: Save draft and Review & send, marked for review; not Compact's composer.
+  const form = open.slice(open.indexOf('<form class="ws-reply'), open.indexOf('</form>'));
+  assert.match(form, /data-form="reply" data-review data-id="/);
+  assert.match(form, />Save draft</);
+  assert.match(form, /data-review-send/);
+  assert.doesNotMatch(open, /ws-reply-bar|data-action="reply-send"|ai-draft-quick/);
+  // The open row's ✦ is the form's own: no pill on it.
+  assert.doesNotMatch(open, new RegExp(`data-action="draft-reply" data-id="${ids[0]}"`));
   const compact = tile(todayPage(s, { view: 'compact', state: { todayOpen: ids[0] } }));
   assert.match(compact, new RegExp(`data-action="attention-open" data-id="${ids[0]}" aria-expanded="true"`));
   assert.match(compact, /ws-crow-body[^]*?data-form="reply"/);
-  assert.doesNotMatch(compact, /data-action="open-message"/);
+  assert.doesNotMatch(compact, /data-review|class="ws-msg-row" data-action="open-message"/);
+  assert.match(compact, new RegExp(`data-action="attention-reply-inline" data-id="${ids[0]}" aria-expanded="true"`));
+  assert.equal((compact.match(/data-action="attention-reply" /g) || []).length, shown);
+  assert.equal((compact.match(/data-action="attention-reply-inline" /g) || []).length, shown);
 });
 
 // ---------------------------------------------------------------- permission text
