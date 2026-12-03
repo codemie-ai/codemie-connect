@@ -954,9 +954,14 @@ export function createCodemieController(deps) {
   }
 
   /** The gateway is read on focus only while a page that shows it is on screen. */
+  const showsGateway = () => state.route === 'settings' && ['cm-overview', 'cm-apps'].includes(state.settingsTab);
   function onFocus() {
-    const showsGateway = state.route === 'settings' && ['cm-overview', 'cm-apps'].includes(state.settingsTab);
-    service.load(showsGateway ? { tiers: ['gateway'] } : undefined).catch(() => {});
+    service.load(showsGateway() ? { tiers: ['gateway'] } : undefined).catch(() => {});
+  }
+
+  /** Settings was opened or changed tab (never called from a render): the gateway is read if due. */
+  function onPageShown() {
+    if (showsGateway()) service.load({ tiers: ['gateway'] }).catch(() => {});
   }
 
   /** Quit while something runs: ask, then stop setup, release the quit guard and quit. */
@@ -990,6 +995,7 @@ export function createCodemieController(deps) {
     sheet: () => (sh ? sheetMarkup(sh, cm, { ...prefs(), resumeFrom: resumeFrom() }) : ''),
     boot,
     onFocus,
+    onPageShown,
     onQuitRequest,
     prefs,
     service,

@@ -2,7 +2,7 @@
 // call reaches the caller, the quit guard around operations and a retryable runtime download.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCodemieService } from '../workspace/codemie/service.js';
+import { createCodemieService, prefCache } from '../workspace/codemie/service.js';
 import { createRunLog } from '../workspace/codemie/run-log.js';
 
 const LIST = `📦 Available Agents:
@@ -101,15 +101,24 @@ test('load_reads_everything_once', async () => {
 
 test('boot_resolves_before_slow_reads', async () => {
   const pending = [];
-  const h = harness({ capture: { 'codemie list': (cmd) => new Promise((r) => pending.push(() => r({ code: 0, stdout: LIST, stderr: '' }))) }, direct: { runtime_ready: true } });
+  const hold = (stdout) => () => new Promise((r) => pending.push(() => r({ code: 0, stdout, stderr: '' })));
+  const h = harness({
+    capture: {
+      'codemie list': hold(LIST), 'codemie update --check': hold(''),
+      'codemie proxy status': hold('{"status":"healthy","port":4001,"profile":"prod"}'), 'codemie proxy clients': hold('{"clients":[]}'),
+    },
+    direct: { runtime_ready: true, check_profile_status: () => new Promise((r) => pending.push(() => r({ state: 'signed_in', detail: '' }))) },
+  });
   await h.svc.boot();
   assert.equal(h.svc.state.loaded, true);
   await tick();
   assert.ok(names(h.calls).includes('run_capture:codemie list'), 'the slow read started');
   assert.equal(h.svc.state.agents, undefined, 'and has not answered');
+  assert.equal(h.svc.state.auth.state, 'unknown', 'sign-in has not answered either');
   pending.forEach((fn) => fn());
   await tick(); await tick();
   assert.equal(h.svc.state.agents.length, 3);
+  assert.equal(h.svc.state.auth.state, 'signed_in');
 });
 
 test('boot_draws_from_cache', async () => {
@@ -492,4 +501,88 @@ test('own_cli_update_that_takes_is_quiet', async () => {
   await h.svc.updateCli();
   assert.equal(h.svc.state.errors.cli, undefined);
   assert.equal(h.svc.state.runtime.version, '0.17.2');
+});
+
+test('prefCache_treats_unreadable_values_as_no_cache', () => {
+  const read = (stored) => prefCache('k', () => stored, () => {}).get();
+  assert.equal(read('{nope'), null);
+  assert.equal(read('null'), null);
+  assert.deepEqual(read('{"agents":[]}'), { agents: [] });
+  const wrong = harness({ cache: prefCache('k', () => '{"agents":"x","gateway":7,"clients":3,"auth":[]}', () => {}), direct: { runtime_ready: true } });
+  return wrong.svc.boot().then(() => {
+    assert.equal(wrong.svc.state.cached, false);
+    assert.equal(wrong.svc.state.agents, undefined);
+  });
+});
+
+test('a_cached_belowMinimum_or_note_does_not_survive_a_launch', async () => {
+  const cache = memoryCache({ agents: [{ name: 'Claude Code', command: 'claude', installed: true, version: '2.1.269', belowMinimum: true, note: 'old' }] });
+  const h = harness({ cache, direct: { runtime_ready: true } });
+  await h.svc.boot();
+  assert.equal(h.svc.state.agents[0].belowMinimum, undefined, 'not restored');
+  await tick(); await tick(); await tick();
+  await h.svc.load({ force: true });
+  assert.ok(h.svc.state.agents.every((a) => !a.belowMinimum));
+  assert.ok(cache.value.agents.every((a) => !('belowMinimum' in a) && !('note' in a)));
+});
+
+test('a_failed_list_retries_after_two_minutes_and_keeps_the_last_agents', async () => {
+  let ok = false;
+  const cache = memoryCache();
+  const h = harness({ cache, capture: { 'codemie list': () => (ok ? { code: 0, stdout: LIST, stderr: '' } : { code: 1, stdout: '', stderr: 'boom' }) } });
+  const reads = () => h.calls.filter((c) => c.name === 'run_capture' && c.args.cmd.startsWith('codemie list')).length;
+  await h.svc.load();
+  assert.equal(h.svc.state.agents, null, 'nothing known: the error shows');
+  h.advance(90_000);
+  await h.svc.load();
+  assert.equal(reads(), 1, 'not retried at once');
+  h.advance(31_000);
+  ok = true;
+  await h.svc.load();
+  assert.equal(reads(), 2);
+  assert.equal(h.svc.state.agents.length, 3);
+  // A good list, then a failing one: the good list stays in state and cache.
+  ok = false;
+  await h.svc.load({ force: true });
+  assert.equal(h.svc.state.agents.length, 3);
+  assert.equal(cache.value.agents.length, 3);
+  h.advance(6 * 60 * MIN + 1000);
+  await h.svc.load();
+  assert.equal(reads(), 4);
+  await h.svc.load();
+  assert.equal(reads(), 4, 'a failure is not retried at once');
+  h.advance(2 * 60_000 + 1000);
+  await h.svc.load();
+  assert.equal(reads(), 5, 'retried after 2 min, not 6 h');
+  assert.equal(h.svc.state.agents.length, 3);
+});
+
+test('a_failed_sign_in_read_keeps_the_known_state_and_retries_in_two_minutes', async () => {
+  let answer = { state: 'signed_in', detail: '' };
+  const h = harness({ direct: { check_profile_status: () => answer } });
+  await h.svc.load();
+  assert.equal(h.svc.state.auth.state, 'signed_in');
+  answer = null;
+  h.advance(10 * MIN + 1000);
+  await h.svc.load();
+  assert.equal(h.svc.state.auth.state, 'signed_in', 'kept');
+  answer = { state: 'not_signed_in', detail: '' };
+  h.advance(90_000);
+  await h.svc.load();
+  assert.equal(h.svc.state.auth.state, 'signed_in', 'not retried within 2 min');
+  h.advance(31_000);
+  await h.svc.load();
+  assert.equal(h.svc.state.auth.state, 'not_signed_in');
+});
+
+test('a_status_call_with_no_answer_keeps_the_known_gateway', async () => {
+  let down = false;
+  const h = harness({ capture: {
+    'codemie proxy status': () => (down ? { code: 1, stdout: '', stderr: 'timed out' } : { code: 0, stdout: '{"status":"healthy","port":4001,"profile":"prod"}', stderr: '' }),
+    'codemie proxy clients': { code: 0, stdout: '{"clients":[]}', stderr: '' },
+  } });
+  await h.svc.refreshGateway();
+  down = true;
+  await h.svc.refreshGateway();
+  assert.equal(h.svc.state.gateway.state, 'running');
 });

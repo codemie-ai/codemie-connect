@@ -661,6 +661,7 @@ async function route(name, tab, pluginPath = null) {
   if (state.route === 'meetings') meetingsUi.ensureSelection();
   history.replaceState(null, '', routeHash());
   await render();
+  if (state.route === 'settings') codemie.onPageShown();
   const heading = root.querySelector('h1');
   heading?.setAttribute('tabindex', '-1');
   heading?.focus({ preventScroll: true });

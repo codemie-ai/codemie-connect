@@ -20,6 +20,10 @@ import { parseProxyStatus, parseProxyClients, failureMessage } from './parse.js'
 // is native and read every time.
 const TTL = { auth: 10 * 60_000, gateway: 2 * 60_000, agents: 6 * 60 * 60_000 };
 const TIERS = ['config', 'auth', 'gateway', 'agents'];
+// A failed slow read is tried again on the next load after this long, not after the full TTL.
+const RETRY_MS = 2 * 60_000;
+/** Agent fields that come from Health or a removal, not from the list: never cached. */
+const withoutDerived = ({ belowMinimum, note, ...agent }) => agent;
 const VERSION = /(\d+\.\d+\.\d+(?:-[\w.]+)?)/;
 /** The first non-empty line a command printed, when it succeeded. */
 const firstLine = (r) => (r.code === 0 ? r.output.split('\n').map((l) => l.trim()).find(Boolean) || null : null);
@@ -46,6 +50,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   const cm = emptyCodemie();
   const cmd = cliCommands(platform);
   const listeners = new Set();
+  const retry = {}; // tier -> when its last read failed
   const notes = new Map(); // agent command -> note kept across reloads
   let loading = null;
   let ensuring = null;
@@ -136,7 +141,10 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   async function readAgents() {
     const [list, check] = await Promise.all([run(cmd.list, { check: false }), run(cmd.updateCheck, { check: false })]);
     if (list.code !== 0) {
-      cm.agents = null;
+      // Keep the last-known list; with none, the page says the agents could not be listed.
+      if (!Array.isArray(cm.agents)) cm.agents = null;
+      retry.agents = now();
+      return;
     } else {
       const updates = check.code === 0 ? parseUpdateStatus(check.output) : [];
       const below = new Set((cm.agents || []).filter((a) => a.belowMinimum).map((a) => a.command));
@@ -153,7 +161,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   function writeCache() {
     try {
       cache.set({
-        agents: Array.isArray(cm.agents) ? cm.agents : null,
+        agents: Array.isArray(cm.agents) ? cm.agents.map(withoutDerived) : null,
         gateway: cm.gateway,
         clients: cm.clients,
         auth: { state: cm.auth.state, detail: '' },
@@ -165,6 +173,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
 
   /** A live read of a slow tier landed: stamp it, drop the "cached" mark and remember it. */
   function tierRead(tier) {
+    delete retry[tier];
     cm.readAt[tier] = now();
     cm.cached = false;
     writeCache();
@@ -176,7 +185,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     try { c = cache.get(); } catch { return; }
     if (!isObject(c)) return;
     let used = false;
-    if (Array.isArray(c.agents) && c.agents.every(isObject)) { cm.agents = c.agents; used = true; }
+    if (Array.isArray(c.agents) && c.agents.every(isObject)) { cm.agents = c.agents.map(withoutDerived); used = true; }
     if (isObject(c.gateway) && typeof c.gateway.state === 'string') {
       cm.gateway = { state: c.gateway.state, port: Number.isInteger(c.gateway.port) ? c.gateway.port : null, profile: typeof c.gateway.profile === 'string' ? c.gateway.profile : null };
       used = true;
@@ -192,9 +201,12 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       run(cmd.proxyStatus, { check: false }),
       run(cmd.proxyClients, { check: false }),
     ]);
-    cm.gateway = r.code === 0 ? parseProxyStatus(r.stdout) : { state: 'stopped', port: null, profile: null };
+    // A status call that failed without an answer says nothing about the gateway: keep what was known.
+    const unanswered = r.code !== 0 && !r.stdout.trim() && cm.gateway.state !== 'unknown';
+    if (!unanswered) cm.gateway = r.code === 0 ? parseProxyStatus(r.stdout) : { state: 'stopped', port: null, profile: null };
     cm.clients = c.code === 0 ? parseProxyClients(c.stdout) : null;
-    tierRead('gateway');
+    if (unanswered) retry.gateway = now();
+    else tierRead('gateway');
     notify();
     return cm.gateway;
   }
@@ -218,7 +230,13 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       return;
     }
     const s = await invoke('check_profile_status').catch(() => null);
-    cm.auth = { state: s?.state || 'unknown', detail: s?.detail || '' };
+    if (!s?.state) {
+      // The check did not answer: keep a known sign-in state rather than erase it.
+      if (['unknown', 'no_profile'].includes(cm.auth.state)) cm.auth = { state: 'unknown', detail: '' };
+      retry.auth = now();
+      return;
+    }
+    cm.auth = { state: s.state, detail: s.detail || '' };
     tierRead('auth');
   }
 
@@ -240,7 +258,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       return { fast: queued, all: queued };
     }
     const wants = new Set(force ? TIERS : tiers);
-    const stale = (tier) => cm.readAt[tier] === null || now() - cm.readAt[tier] >= TTL[tier];
+    const stale = (tier) => (cm.readAt[tier] === null || now() - cm.readAt[tier] >= TTL[tier]) && !(now() - (retry[tier] ?? -Infinity) < RETRY_MS);
     const due = (tier) => force || (tier === 'gateway' ? wants.has(tier) && stale(tier) : wants.has(tier) || stale(tier));
     let reachFast;
     const fast = new Promise((resolve) => { reachFast = resolve; });

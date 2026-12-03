@@ -32,6 +32,19 @@ test('focus_reads_the_gateway_only_on_pages_that_show_it', () => {
   assert.deepEqual(asked({ route: 'today', settingsTab: 'cm-overview' }), [undefined]);
 });
 
+test('opening_a_gateway_page_asks_for_the_gateway_and_rendering_does_not', () => {
+  const loads = (tab, act) => {
+    const service = fakeService();
+    const { c } = controllerHarness({ service, state: { route: 'settings', settingsTab: tab } });
+    act?.(c);
+    return service.calls.filter(([n]) => n === 'load').map(([, o]) => o);
+  };
+  assert.deepEqual(loads('cm-apps', (c) => c.onPageShown()), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(loads('cm-overview', (c) => c.onPageShown()), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(loads('cm-agents', (c) => c.onPageShown()), []);
+  assert.deepEqual(loads('cm-apps', (c) => { c.panel('cm-apps'); c.panel('cm-overview'); c.banners('settings'); }), [], 'a render never loads');
+});
+
 test('settings_dot_when_setup_unfinished', () => {
   const service = fakeService();
   service.state.agents = service.state.agents.slice(0, 1);
