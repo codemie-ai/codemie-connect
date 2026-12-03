@@ -31,29 +31,24 @@ const same = (p, a, b) => {
 /** The model options of a profile: "Profile default", then the models it lists (none: only the default). */
 const modelsOf = p => [['', DEFAULT_MODEL], ...listed(p).map(m => [m.id, m.label || m.id])];
 
-/** What the job runs on with nothing picked: its route over Default (the four purposes follow Default). */
-function resolved(settings = {}, purpose) {
-  const r = settings.routes?.[purpose] || {};
-  const profile = r.profile || settings.defaultProfile || null;
-  const model = r.profile ? r.model || null : r.model || settings.defaultModel || null;
-  const fallback = r.fallback || settings.defaultFallback || null;
-  return { profile, model, fallback: fallback && fallback !== profile ? fallback : null };
-}
-
 /**
- * `pick`: `{profile, model, use: 'once'|'all'}`; no profile = "Default for <job>".
- * `run` is the request's `run` value (null: use the route); `use` says whether the pick is for this
- * run only or is also saved with `routeSave`.
+ * `chosen`: `ai_status`'s `chosen` (Rust's `choose`), the route as it runs with nothing picked.
+ * `pick`: `{profile, model, use: 'once'|'all'}`; no profile = "Default for <job>". A picked
+ * profile keeps the route's fallback (less one equal to the pick), as Rust does for a one-off run.
+ * `run` is the request's `run` value: null to use the route, and for "All", which is saved
+ * with `routeSave` and then started without `run`.
  */
-export function runChoice(settings = {}, profiles = [], purpose, pick = {}) {
+export function runChoice(settings = {}, profiles = [], purpose, pick = {}, chosen = {}) {
   const jobs = RUN_JOBS[purpose] || { job: purpose, all: `All ${purpose}` };
   const picked = pick.profile ? profiles.find(p => p.id === pick.profile) : null;
   const options = modelsOf(picked);
   const model = picked && options.some(([id]) => same(picked, id, pick.model) && id !== '') ? pick.model : '';
-  const chosen = pick.profile ? { profile: pick.profile, model: model || null, fallback: null } : resolved(settings, purpose);
-  const st = routeState(chosen, profiles);
+  const route = chosen?.[purpose] || {};
+  const fb = route.fallback && route.fallback !== pick.profile ? route.fallback : null;
+  const now = pick.profile ? { profile: pick.profile, model: model || null, fallback: fb } : route;
+  const st = routeState(now, profiles);
   const using = profiles.find(p => p.id === st.using);
-  const shown = st.state === 'fallback' ? { profile: st.using, model: null } : chosen;
+  const shown = st.state === 'fallback' ? { profile: st.using, model: null } : now;
   const label = !using
     ? `Run with: ${STATUS_CHIP[st.state][0]}`
     : `Run with: ${shortName(using)} · ${shown.model ? listed(using).find(m => same(using, m.id, shown.model))?.label || shown.model : DEFAULT_MODEL}`;
@@ -66,7 +61,7 @@ export function runChoice(settings = {}, profiles = [], purpose, pick = {}) {
     profile: pick.profile || '',
     model,
     use: pick.use === 'all' ? 'all' : 'once',
-    run: pick.profile ? { profile: pick.profile, model } : null,
+    run: pick.profile && pick.use !== 'all' ? { profile: pick.profile, model } : null,
   };
 }
 
