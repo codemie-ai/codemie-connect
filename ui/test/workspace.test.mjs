@@ -2278,6 +2278,31 @@ test('a plugin’s minutes are a document in Notes’ picker, drawn as escaped t
   }
 });
 
+test('a meeting with plugin minutes but no notes: a From plugins line above Make notes or the explainer opens them, in both views', () => {
+  const s = meetingsSnapshot();
+  const slotFor = id => {
+    const rec = s.records.find(r => r.kind === 'meeting' && r.id === id);
+    rec.data.folder = rec.data.folder || `/m/2026-11-17_100000_${id}`;
+    return { plugin: 'digest', pluginName: 'Digest', call: rec.data.folder.split('/').pop(), header: [], menu: [], minutes: ['## Digest\nThree decisions <b>x</b>'], lines: [] };
+  };
+  for (const [id, before] of [['mtg-roadmap', /<form class="ws-card ws-mtg-make"/], ['mtg-northwind', /class="ws-card ws-mtg-explain"/]]) {
+    const callSlots = [slotFor(id)];
+    for (const draw of [meetings, meetingSections]) {
+      const html = draw(s, meetingsCtx({ selected: id, pane: 'notes', showNone: true }, { callSlots }));
+      const line = html.match(/<p class="ws-mtg-from-plugins">[^]*?<\/p>/)?.[0] || '';
+      assert.match(line, /From plugins: <button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-view" data-id="[^"]+" data-doc="plugin:digest">Digest<\/button>/, `${id} ${draw.name}`);
+      assert.match(html.slice(html.indexOf(line)), before, `${id} ${draw.name}: the line comes first`);
+      // Opened: the minutes alone, read-only, with the way back to Notes.
+      const open = draw(s, meetingsCtx({ selected: id, pane: 'notes', showNone: true, docView: { [id]: 'plugin:digest' } }, { callSlots }));
+      assert.match(open, /<div class="ws-mtg-docpage ws-mtg-minutes" data-doc="plugin:digest"><article class="ws-md"><h[23]>Digest<\/h[23]>[^]*?&lt;b&gt;x&lt;\/b&gt;/, `${id} ${draw.name}`);
+      assert.match(open, /data-action="doc-view" data-id="[^"]+" data-doc="">← Notes<\/button>/);
+      assert.doesNotMatch(open, /ws-mtg-from-plugins|data-action="doc-(edit|delete)"/);
+    }
+    // No minutes: no line.
+    assert.doesNotMatch(meetings(s, meetingsCtx({ selected: id, pane: 'notes', showNone: true })), /ws-mtg-from-plugins/);
+  }
+});
+
 test('notes: the document reads as a page', () => {
   const s = meetingsSnapshot();
   const detail = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' })));

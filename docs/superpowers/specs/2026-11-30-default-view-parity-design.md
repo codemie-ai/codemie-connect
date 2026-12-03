@@ -126,7 +126,7 @@ A transcript line or document link keeps its target in both views.
 
 **Kept from this branch:** one "Try again" after a failed run that reuses its options, finding meetings that end early, and changes showing at once. They are in shared or native code. Where the calmer Make notes card differs visually, Default draws the original card.
 
-**Settings › Meetings.** The "When you open a meeting" card and the pin items in template menus stay, with the line "Used in Compact view." Their saved values don't affect Default.
+**Settings › Meetings.** The "When you open a meeting" card and the pin items in template menus are gone in both views (2026-12-03 ruling, see § 9): nothing reads their saved values, which stay stored. Note templates is the original's again.
 
 ### 6. Today
 
@@ -226,7 +226,7 @@ The user approved approach A. These are my calls within it:
 4. Quick capture's switch controls only ⌘N. Ask's "Add as task" still opens the bar.
 5. Default keeps sent text in the reply box and doesn't mark new recipients, as in the original (the user's ruling). Return still cancels the review dialog, as a safety fix.
 6. With a provider on, Default's Tasks page keeps By date and the provider status.
-7. Compact-only Meetings settings stay visible and say "Used in Compact view."
+7. The former Compact-only Meetings settings ("When you open a meeting", the pin items) are removed in both views (2026-12-03 ruling); Note templates matches the original.
 8. In Default, choosing another meeting keeps the current section, as in the original. Only opening a different meeting from elsewhere goes to Notes.
 9. Once a send needs review, it keeps needing it, even if the view goes back to Compact.
 10. Permission text in Settings follows the view, so it matches how replies are sent.

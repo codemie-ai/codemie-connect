@@ -350,29 +350,54 @@ function docToolbar(p, mc, view, compare, x) {
   return `<div class="ws-mtg-doctools">${picker}${another}<span class="ws-spacer"></span>${compare ? '' : x.vSelect}${side}${compare ? '' : x.tools}</div>`;
 }
 
+/** A plugin's minutes as read-only text (Markdown, escaped first, so no markup or link of the
+ *  plugin's), with no versions, edit or delete: Connect doesn't keep them. */
+const minutesPage = minute => `<div class="ws-mtg-docpage ws-mtg-minutes" data-doc="${e(minute.id)}"><article class="ws-md">${renderMarkdown(minute.text)}</article><p class="ws-mtg-docfoot">${e(`Minutes from the ${minute.name} plugin · not saved in the meeting folder`)}</p></div>`;
+
+/** The minutes picked for meeting `mc` (`state.meetings.docView`), or null. */
+const pickedMinutes = (p, mc) => mc.minutes.find(x => x.id === p.v.docView?.[mc.m.id]) || null;
+
+/** While a meeting has no notes but plugins' minutes: a "From plugins" line naming each, as a
+ *  link that opens it here; '' without minutes. */
+export function minutesLinks(p, mc) {
+  if (!mc.minutes.length) return '';
+  const links = mc.minutes.map(x => `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-view" data-id="${e(mc.m.id)}" data-doc="${e(x.id)}">${e(x.name)}</button>`).join(' · ');
+  return `<p class="ws-mtg-from-plugins">${icon('puzzle')}<span>From plugins: ${links}</span></p>`;
+}
+
+/** The minutes picked while the meeting has no notes, with the way back to Notes; '' when none
+ *  is picked. */
+export function minutesAlone(p, mc) {
+  const minute = pickedMinutes(p, mc);
+  if (!minute) return '';
+  const back = `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-view" data-id="${e(mc.m.id)}" data-doc="">← Notes</button>`;
+  return `<div class="ws-mtg-doctools ws-mtg-minutes-bar">${back}<span class="ws-mtg-doc-pick-name">${e(minute.name)}</span></div>${minutesPage(minute)}`;
+}
+
 export function notesTab(p, mc) {
   const { m, docs, run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
-  if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
-  if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
+  // No notes yet but plugins' minutes: one picked shows alone; otherwise a line links to them.
+  if (!docs.length && pickedMinutes(p, mc)) return minutesAlone(p, mc);
+  if ((notesRun || saving) && !docs.length) return `${minutesLinks(p, mc)}${card({ className: 'ws-mtg-busy-card', body: skeleton() })}`;
+  if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return `${docs.length ? '' : minutesLinks(p, mc)}${explainer(p, mc)}`;
   // Each step's failure has its own banner and its own way on: a save's (also a Download again
   // on saved notes) and a notes run's.
   const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc) : ''}`;
   if (!docs.length) {
     const intro = m.state === 'available' ? 'Connect gets the transcript from Teams first, then writes the notes.' : mc.segments ? `${plural(mc.segments.length, 'line')} from ${plural(new Set(mc.segments.map(x => x.address || x.voice)).size, 'speaker')}, already in the meeting folder.` : 'The transcript is in the meeting folder.';
-    return `${failedBanner}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
+    return `${failedBanner}${minutesLinks(p, mc)}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
       <header class="ws-card-header"><div class="ws-mtg-card-head"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('sparkles')}</span>Make notes from this transcript</h2><p>${e(intro)}</p></div></header>
       <div class="ws-card-body">${makeNotesForm(p, mc, { kept: p.v.makeForm?.[m.id] || null, tab: true })}</div>
       <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc, p.ai, p.v.makeForm?.[m.id]?.runWith, 'notes-run')}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
     </form>`;
   }
-  // A plugin's minutes picked in the document picker: drawn as text (Markdown, escaped first, so
-  // no markup or link of the plugin's), with no versions, edit or delete: Connect doesn't keep them.
-  const minute = mc.minutes.find(x => x.id === p.v.docView?.[m.id]);
+  // A plugin's minutes picked in the document picker.
+  const minute = pickedMinutes(p, mc);
   if (minute) {
     return `${failedBanner}${docToolbar(p, mc, minute, false, null)}
-    <div class="ws-mtg-docpage ws-mtg-minutes" data-doc="${e(minute.id)}"><article class="ws-md">${renderMarkdown(minute.text)}</article><p class="ws-mtg-docfoot">${e(`Minutes from the ${minute.name} plugin · not saved in the meeting folder`)}</p></div>`;
+    ${minutesPage(minute)}`;
   }
   const view = docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main || docs[0];
   const compare = !!p.v.compare && docs.length > 1;

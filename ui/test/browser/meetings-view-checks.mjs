@@ -321,6 +321,30 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await context.close().catch(() => {});
   }
 
+  // ---------------------------------------------------------------- V9b: only a plugin's minutes, no notes yet, both views
+  for (const view of ['compact', 'default']) {
+    const { page, context, errors } = await openAny({ meetings: true, hash: '#/meetings/mtg-roadmap/notes', theme: 'light', width: 1440, height: 900, settings: { view } });
+    await check(`meetings-view V9b (${view}): a meeting with only a plugin’s minutes links to them above Make notes, and opens them`, async () => {
+      await page.waitForSelector('form.ws-mtg-make[data-id="mtg-roadmap"]');
+      await page.evaluate(() => { window.__minutes = { pluginId: 'digest', name: 'Digest', minutes: ['## Digest\nThree decisions and two follow-ups. <b>x</b>'], lines: ['Digest'] }; });
+      await page.evaluate(() => window.__workspace.render());
+      await settled(page);
+      const link = '.ws-mtg-from-plugins [data-action="doc-view"][data-doc="plugin:digest"]';
+      await page.waitForSelector(link);
+      assert(await page.evaluate(() => { const l = document.querySelector('.ws-mtg-from-plugins'); const f = document.querySelector('form.ws-mtg-make'); return !!(l.compareDocumentPosition(f) & 4); }), 'the line is above Make notes');
+      await shot(page, `meetings-view-minutes-only-${view}`);
+      await page.click(link);
+      await page.waitForSelector('.ws-mtg-minutes .ws-md h3:has-text("Digest")');
+      assert(await page.locator('form.ws-mtg-make, .ws-mtg-minutes b').count() === 0, 'the minutes alone, as text');
+      assert(/&lt;b&gt;x&lt;\/b&gt;/.test(await page.content()), 'raw HTML is escaped text');
+      await page.click('.ws-mtg-minutes-bar [data-action="doc-view"][data-doc=""]');
+      await page.waitForSelector('form.ws-mtg-make[data-id="mtg-roadmap"]');
+      assert((await calls(page, 'meeting_notes')).length === 0, 'nothing made');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   // ---------------------------------------------------------------- V10: an edit survives a redraw and a view change
   {
     const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900 });

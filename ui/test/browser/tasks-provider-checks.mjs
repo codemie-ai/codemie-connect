@@ -373,23 +373,19 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
     await context.close().catch(() => {});
   }
 
-  // ---------------------------------------------------------------- P6: the meeting column (singular)
+  // ---------------------------------------------------------------- P6: a meeting's Tasks tab adds to the provider (singular)
 
   {
-    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/summary', theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, patch: allTodoist, settings: { view: 'compact' } });
-    await check('tasks-provider P6: "Add 1 to Todoist" saves once; "Added 1 to Todoist · Undo" withdraws once; "In Todoist" heading', async () => {
-      await page.waitForSelector('.ws-mtg-items');
-      assert(/Add 1 to Todoist/.test(await page.locator('[data-action="meeting-items-add"]').innerText()), 'Add 1 to Todoist');
+    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/tasks', theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, patch: allTodoist, settings: { view: 'compact' } });
+    await check('tasks-provider P6: the meeting’s Tasks tab says "Add 2 to Todoist"; Accept saves its one task to Todoist once, and nothing is withdrawn', async () => {
+      await page.waitForSelector('.ws-mtg-tasks');
+      assert(/Add 2 to Todoist/.test(await page.locator('.ws-mtg-tasks [data-action="meeting-tasks-accept"]').innerText()), 'Add 2 to Todoist');
       const saves = (await calls(page, 'task_save')).length;
-      await page.click('[data-action="meeting-items-add"]');
-      await page.waitForSelector('.ws-mtg-items-foot:has-text("Added 1 to Todoist")');
+      await page.click('.ws-mtg-trow [data-action="task-accept"][data-id="task-endpoint"]');
+      await page.waitForSelector('.ws-mtg-trow [data-action="task-accept"][data-id="task-endpoint"]', { state: 'detached' });
       const saved = (await calls(page, 'task_save')).slice(saves);
       assert(saved.length === 1 && saved[0].id === 'task-endpoint' && saved[0].status === 'todo', JSON.stringify(saved));
-      assert(await page.locator('.ws-mtg-items-sub:has-text("In Todoist")').count() === 1, 'the In Todoist heading');
-      await page.click('.ws-mtg-items-foot [data-action="meeting-items-undo"]');
-      await page.waitForSelector('[data-task="task-endpoint"] [data-action="meeting-item-tick"]:checked');
-      const withdrawn = await calls(page, 'task_withdraw');
-      assert(withdrawn.length === 1 && JSON.stringify(withdrawn.at(-1).ids) === JSON.stringify(['task-endpoint']), JSON.stringify(withdrawn));
+      assert((await calls(page, 'task_withdraw')).length === 0, 'nothing withdrawn');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});
@@ -611,11 +607,10 @@ export async function tasksProviderChecks({ open, check, assert, shot, settled, 
   // ---------------------------------------------------------------- P12: Local untouched (Review Focus 3)
 
   {
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, tasks: true, meetings: true, hash: '#/meetings/mtg-philips/summary', settings: { view: 'compact' } });
-    await check('tasks-provider P12: with no taskProvider, the meeting column, Today’s widget and the Tasks views stay Local’s own', async () => {
-      await page.waitForSelector('.ws-mtg-items');
-      assert(await page.locator('[data-task="task-endpoint"] [data-action="meeting-item-tick"]').isChecked(), 'task-endpoint ticks itself (mine, sure)');
-      assert(/Add 1 to Tasks/.test(await page.locator('[data-action="meeting-items-add"]').innerText()), 'Add 1 to Tasks, not a provider label');
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, now: FIXED_NOW, tasks: true, meetings: true, hash: '#/meetings/mtg-philips/tasks', settings: { view: 'compact' } });
+    await check('tasks-provider P12: with no taskProvider, the meeting’s Tasks tab, Today’s widget and the Tasks views stay Local’s own', async () => {
+      await page.waitForSelector('.ws-mtg-tasks');
+      assert(/Accept all 2/.test(await page.locator('.ws-mtg-tasks [data-action="meeting-tasks-accept"]').innerText()), 'Accept all 2, not a provider label');
       await page.click('.ws-nav [data-action="route"][data-route="today"]');
       await page.waitForSelector('.ws-commitments');
       const tile = page.locator('.ws-commitments');

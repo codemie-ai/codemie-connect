@@ -2595,21 +2595,26 @@ button.ws-task-src:hover span{color:var(--ws-link)}
    the narrow rules below still win. */
 /* One column no wider than the section, as in .ws-mtg-meeting. */
 .ws-mtg-top{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;flex-shrink:0;padding:12px 20px;border-bottom:1px solid var(--ws-border);container-type:inline-size}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-top>.ws-banner{max-width:1100px;margin:0}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-top>.ws-mtg-meeting{display:block;padding:0}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-top>.ws-banner{max-width:1100px;margin:0}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-top>.ws-mtg-meeting{display:block;padding:0}
 :where(#workspace-app[data-view="default"]) .ws-pane-body>.ws-mtg-detail>.ws-mtg-panel-alone,.ws-mtg-meeting-section>.ws-mtg-detail>.ws-mtg-panel-alone{display:block}
 /* People as faces; the popover says who they are. */
 .ws-mtg-stack-sum{display:inline-flex;align-items:center;gap:8px;padding:2px 8px 2px 2px;border-radius:999px;list-style:none;cursor:pointer;color:var(--ws-muted);white-space:nowrap}
 .ws-mtg-stack-sum::-webkit-details-marker{display:none}
-.ws-mtg-stack-sum:hover,:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-stack[open] .ws-mtg-stack-sum{background:var(--ws-raised);color:var(--ws-text)}
+.ws-mtg-stack-sum:hover,:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-stack[open] .ws-mtg-stack-sum{background:var(--ws-raised);color:var(--ws-text)}
 .ws-mtg-faces{display:inline-flex}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-faces .ws-avatar{box-shadow:0 0 0 2px var(--ws-bg);font-size:9px}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-faces .ws-avatar+.ws-avatar{margin-left:-6px}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-faces .ws-avatar{box-shadow:0 0 0 2px var(--ws-bg);font-size:9px}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-faces .ws-avatar+.ws-avatar{margin-left:-6px}
 .ws-mtg-tasks-alone{margin-top:22px}
 /* The Tasks tab's count is the tasks to review, so it is the alert colour; a meeting section
    other than the first waits for the transcript. */
 :where(#workspace-app[data-view="default"]) .ws-dock[data-page=meetings] .ws-dock-tab[data-tab=mtg-tasks] .ws-tab-count,.ws-mtg-sec-tab[data-tab=tasks] .ws-tab-count{background:var(--ws-accent);color:#fff;opacity:1}
 .ws-mtg-wait{margin:6px 0 0}
+/* A plugin's minutes while a meeting has no notes: the "From plugins" line, and the bar over
+   the minutes opened from it. */
+.ws-mtg-from-plugins{display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:var(--ws-fs-secondary);color:var(--ws-muted)}
+.ws-mtg-from-plugins>.ws-icon{width:14px;height:14px;flex-shrink:0}
+.ws-mtg-minutes-bar{gap:12px}
 /* Compact's tabs for the meeting's four sections, in the meeting section's own strip in place of
    its section tab: Default's section tabs, smaller (they are not page section tabs, so nothing
    drags them). */
@@ -2837,14 +2842,14 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-mtg-tasks-head{display:flex;align-items:baseline;gap:8px;margin:0 0 4px;flex-wrap:wrap}
 .ws-mtg-tasks-head h3{font-size:var(--ws-fs-body);font-weight:600;margin:0}
 .ws-mtg-tasks-head small{font-size:var(--ws-fs-secondary);color:var(--ws-faint)}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-tasks-head .ws-btn{align-self:center}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-tasks-head .ws-btn{align-self:center}
 .ws-mtg-tasks-hint{margin:0 0 6px;font-family:var(--font-sans);font-size:var(--ws-fs-body-sm);color:var(--ws-muted)}
 .ws-mtg-trows{display:grid}
 /* A task in two lines: the check, its title and what to do; under them quiet chips (owner, due
    date) and where it was said. Owner and status are native selects laid over their chips. */
 .ws-mtg-trow{display:grid;grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"check title act" ". meta meta";column-gap:10px;row-gap:5px;align-items:center;padding:10px 0;border-top:1px solid var(--ws-border)}
 .ws-mtg-trow:first-child{border-top:0;padding-top:4px}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-trow>.ws-check{grid-area:check}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-trow>.ws-check{grid-area:check}
 .ws-mtg-trow-review{background:linear-gradient(90deg,color-mix(in srgb,var(--ws-purple) 8%,transparent),transparent 60%);margin:0 -18px;padding-left:18px;padding-right:18px}
 .ws-mtg-trow-done .ws-mtg-trow-title{text-decoration:line-through;color:var(--ws-muted)}
 .ws-mtg-trow-title{grid-area:title;min-width:0;border:0;background:none;padding:0;text-align:left;color:var(--ws-text);font-size:var(--ws-fs-body);font-weight:600;line-height:20px;overflow-wrap:break-word}
@@ -2854,27 +2859,27 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-mtg-trow-meta>small{white-space:nowrap}
 .ws-mtg-chip{position:relative;display:inline-flex;align-items:center;gap:5px;flex-shrink:0;max-width:200px;height:24px;box-sizing:border-box;padding:0 8px;border:1px solid transparent;border-radius:12px;background:var(--ws-raised);color:var(--ws-muted);font-size:var(--ws-fs-meta);font-weight:600;line-height:1;white-space:nowrap;cursor:pointer}
 .ws-mtg-chip>span:not(.ws-avatar):not(.ws-task-nobody){min-width:0;overflow:hidden;text-overflow:ellipsis}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-chip .ws-icon{width:12px;height:12px;flex-shrink:0}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-chip .ws-icon{width:12px;height:12px;flex-shrink:0}
 .ws-mtg-chip-caret{opacity:.55}
 .ws-mtg-chip-owner{padding-left:3px}
 .ws-mtg-chip:hover,.ws-mtg-chip:focus-within,.ws-mtg-due[open]>.ws-mtg-chip{border-color:var(--ws-border-strong);color:var(--ws-text)}
 .ws-mtg-chip:has(select:focus-visible){outline:2px solid var(--ws-focus);outline-offset:2px}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-chip>select.ws-select{position:absolute;inset:0;width:100%;height:100%;min-height:0;padding:0;border:0;opacity:0;cursor:pointer}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-chip>select.ws-select{position:absolute;inset:0;width:100%;height:100%;min-height:0;padding:0;border:0;opacity:0;cursor:pointer}
 .ws-mtg-chip-empty{background:none;border:1px dashed var(--ws-border)}
 .ws-mtg-chip-warn{background:var(--ws-amber-bg);color:var(--ws-amber)}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-chip.ws-due-overdue{background:var(--ws-red-bg);color:var(--ws-red)}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-chip.ws-due-today{background:var(--ws-amber-bg);color:var(--ws-amber)}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-chip.ws-due-soon{background:var(--ws-blue-bg);color:var(--ws-blue)}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-chip.ws-due-overdue{background:var(--ws-red-bg);color:var(--ws-red)}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-chip.ws-due-today{background:var(--ws-amber-bg);color:var(--ws-amber)}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-chip.ws-due-soon{background:var(--ws-blue-bg);color:var(--ws-blue)}
 .ws-mtg-chip-status{padding-left:10px}
 .ws-mtg-due{flex-shrink:0}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-due .ws-menu-panel{min-width:180px}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-due .ws-menu-item{width:100%}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-due .ws-menu-panel{min-width:180px}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-due .ws-menu-item{width:100%}
 .ws-mtg-due-field{display:grid;gap:4px;padding:4px 6px 2px;font-size:var(--ws-fs-meta);color:var(--ws-muted)}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-due-field .ws-input{height:30px;font-size:var(--ws-fs-secondary)}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-due-field .ws-input{height:30px;font-size:var(--ws-fs-secondary)}
 :root.dark .ws-mtg-due-field input{color-scheme:dark}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-trow-meta .ws-mtg-quote{flex:1;align-items:center;margin-left:4px}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-trow-meta .ws-mtg-quote .ws-icon{margin-top:0}
-:where(#workspace-app[data-view="default"],.ws-dock[data-page=meetings]) .ws-mtg-trow-meta .ws-mtg-quote span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-trow-meta .ws-mtg-quote{flex:1;align-items:center;margin-left:4px}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-trow-meta .ws-mtg-quote .ws-icon{margin-top:0}
+:where(#workspace-app[data-view="default"],.ws-pane:has(>.ws-mtg-top),.ws-mtg-meeting-section) .ws-mtg-trow-meta .ws-mtg-quote span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-mtg-add-task{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px dashed var(--ws-border);color:var(--ws-faint)}
 .ws-mtg-add-task .ws-input{flex:1;min-width:0}
 .ws-mtg-add-task .ws-select-wrap{width:170px;flex-shrink:0}

@@ -15,7 +15,7 @@ import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js
 import { renderDock } from './dock-view.js';
 import { MEETING_SECTIONS, hasTranscript, tasksByMeeting } from './meetings-model.js';
 import { tasksOf } from './tasks-model.js';
-import { dotsSummary, explainer, filesTab, meetingContext, menu, notesTab, peopleList, plural, transcriptTab } from './view-meeting-tabs.js';
+import { dotsSummary, explainer, filesTab, meetingContext, menu, minutesAlone, minutesLinks, notesTab, peopleList, plural, transcriptTab } from './view-meeting-tabs.js';
 import { sectionTasks } from './view-meeting-tasks.js';
 import { MEETINGS_DOCK, emptyDetail, headTitle, hideMenuItems, knHeaderPill, legacyMeetingsLayout, list, pageOf, pluginChips, pluginLine, runLine, selectedOf, slotsOf } from './view-meetings.js';
 import { FILE_MANAGER } from './platform.js';
@@ -110,7 +110,7 @@ const meetingTab = id => id !== 'mtg-list' && Object.hasOwn(MEETING_SECTIONS_DOC
 function sectionBody(p, mc, section, first) {
   const body = !mc ? `<div class="ws-mtg-detail-empty">${emptyDetail(p.s)}</div>`
     : hasTranscript(mc.m) ? SECTION_BODIES[section](p, mc)
-      : first ? `<div class="ws-mtg-panel-alone">${explainer(p, mc)}${sectionTasks(p, mc, { alone: true })}</div>`
+      : first ? minutesAlone(p, mc) || `<div class="ws-mtg-panel-alone">${minutesLinks(p, mc)}${explainer(p, mc)}${sectionTasks(p, mc, { alone: true })}</div>`
         : `<p class="ws-hint ws-muted ws-mtg-wait">Nothing here until the meeting has a transcript.</p>`;
   return `<div class="ws-mtg-detail"${mc ? ` data-meeting="${e(mc.m.id)}"` : ''} data-panel="${section}">${body}</div>`;
 }
