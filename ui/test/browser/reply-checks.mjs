@@ -1988,6 +1988,10 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       assert(await count(page, calls, 'action_prepare') === 1 && await sent(page, calls) === 0 && await page.locator(CONFIRM).count() === 0, 'it was sent or asked the short way');
       await cancelDialog(page);
       await viewEnds(page, 'compact');
+      // The held redraw runs once the dialog has fully closed; until then Default's form (and its
+      // box) is still on screen, and Compact then draws the row closed. Read the text after it.
+      await page.waitForSelector('.ws-modal', { state: 'detached' });
+      await page.waitForSelector('form[data-form="reply"][data-review]', { state: 'detached', timeout: 4000 });
       assert(await sent(page, calls) === 0, 'Cancel sent the reply');
       await textStays(page, settled, assert, id, BODY, 'in Compact');
     });
