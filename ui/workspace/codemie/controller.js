@@ -5,7 +5,7 @@ import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { button, field, textInput } from '../ui.js';
 import { testResultLabel } from '../settings-ai.js';
-import { appState, attention, firstStep, setupProgress, shouldAutoOpen, tabDots as dotsOf } from './model.js';
+import { appState, attention, isConfigured, firstStep, setupProgress, shouldAutoOpen, tabDots as dotsOf } from './model.js';
 import { APPS, agentDisplay, providerShort } from './catalog.js';
 import { isSafe } from './cli.js';
 import { DEFAULT_CODEMIE_URL, normalizeCodemieUrl } from './url.js';
@@ -797,7 +797,7 @@ export function createCodemieController(deps) {
   // ---------------------------------------------------------------- Profiles
 
   const profileNamed = (name) => cm.profiles.find((p) => p.name === name);
-  const configuredApps = () => (cm.apps || []).filter((a) => a.installed && a.configured);
+  const configuredApps = () => (cm.apps || []).filter((a) => a.installed && isConfigured(cm, a));
 
   /** Sign in again: a compact dialog that starts the browser sign-in at once and closes on success. */
   async function profileLogin(name) {

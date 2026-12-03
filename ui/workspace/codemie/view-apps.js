@@ -4,14 +4,14 @@ import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { badge, button, card, emptyState, select, settingRow, spinner } from '../ui.js';
 import { APPS } from './catalog.js';
-import { appState } from './model.js';
+import { appState, isConfigured } from './model.js';
 import { problem } from './view-common.js';
 
 export function appsPanel(cm, ui = {}) {
   if (!cm.profiles.length) {
     return card({ body: emptyState({ iconName: 'plug', title: 'Sign in to CodeMie first', text: 'Connected apps use a CodeMie profile for model access.', actions: button('Sign in to CodeMie', { action: 'cm-setup-open', variant: 'primary' }) }) });
   }
-  const anyConfigured = (cm.apps || []).some((a) => a.installed && a.configured);
+  const anyConfigured = (cm.apps || []).some((a) => a.installed && isConfigured(cm, a));
   return `${anyConfigured ? gatewayCard(cm) : ''}${APPS.map((a) => appRow(cm, a, ui)).join('')}
     <p class="ws-muted ws-hint" style="margin-top:14px">Connect never edits these apps’ files itself — it asks the CodeMie CLI, and every command is listed in Health → What CodeMie ran.</p>`;
 }

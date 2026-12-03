@@ -251,3 +251,16 @@ test('cli_card_offers_check_again_while_an_older_copy_runs_first', () => {
   assert.match(html, /data-action="cm-cli-check"[^>]*>[^]*?Check again/);
   assert.doesNotMatch(html, /Install 0\.17\.6 now|data-action="cm-cli-update"/);
 });
+
+test('apps_and_overview_show_the_cli_answer_over_the_file_check', () => {
+  const cm = cmState({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
+  cm.apps[0].configured = true;
+  cm.agents = [...cm.agents.filter((a) => a.command !== 'claude'), { name: 'Claude Code', command: 'claude', installed: true, version: '2.1.269', description: '', updateAvailable: false }];
+  cm.clients = { 'claude-desktop': false };
+  assert.match(appRowOf(appsPanel(cm, {}), 'claude-desktop'), /data-action="cm-app-connect"/);
+  assert.doesNotMatch(appsPanel(cm, {}), /CodeMie gateway/);
+  assert.match(overviewPanel(cm, {}, {}), /No apps connected/);
+  cm.clients = { 'claude-desktop': true };
+  assert.match(appsPanel(cm, {}), /CodeMie gateway/);
+  assert.doesNotMatch(overviewPanel(cm, {}, {}), /No apps connected/);
+});

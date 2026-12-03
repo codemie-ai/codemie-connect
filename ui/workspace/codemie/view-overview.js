@@ -4,13 +4,13 @@ import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { badge, button, card, select, settingRow, spinner } from '../ui.js';
 import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
-import { appState, attention, agentStatus, setupProgress } from './model.js';
+import { appState, attention, agentStatus, isConfigured, setupProgress } from './model.js';
 import { banner, code, logBlock, markupRow, plural } from './view-common.js';
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
 const installed = (cm) => (cm.agents || []).filter((a) => a.installed && a.command !== BUILTIN_AGENT);
 const connected = (cm) => APPS.filter((a) => appState(cm, a.id) === 'connected');
-const configured = (cm) => APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.configured));
+const configured = (cm) => APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && isConfigured(cm, x)));
 const accountName = (cm) => cm.org?.organizationName ? `${cm.org.organizationName} CodeMie account` : 'EPAM account';
 const percent = (cm) => Math.floor((cm.runtime.fraction || 0) * 100);
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
