@@ -141,12 +141,13 @@ function compactRow(s, m, zone, state, { isSelected, isOpen, count = 0, drafting
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
     <span class="ws-crow-line">
     <strong class="ws-crow-from">${e(header)}</strong>
+    <span class="ws-crow-sep" aria-hidden="true">·</span>
     <span class="ws-crow-title">${chat ? '<span class="ws-ellipsis">Teams chat</span>' : `${d.importance === 'high' ? `<span class="ws-imp" title="High importance">!</span>` : ''}<span class="ws-ellipsis">${e(listTitle(m, s))}</span>`}${d.lane === 'critical' ? badge('Critical', 'error') : ''}${marks}</span>
     ${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}
     <time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time>
     </span>
     ${last ? `<span class="ws-crow-last">${e(last)}</span>` : ''}
-  </button>${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
+  </button><details class="ws-menu ws-menu-right ws-crow-more" data-menu="row-more-${e(m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions for ${e(header)}" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${moreItems(s, m, state, { rowMenu: true })}</div></details>${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
 }
 
 /**
@@ -322,6 +323,28 @@ export function changeLine({ disabled = false } = {}) {
 
 const menuItem = (action, iconName, label, attrs = {}) => `<button type="button" class="ws-menu-item" role="menuitem" data-action="${action}"${Object.entries(attrs).map(([k, v]) => (v === true ? ` ${k}` : v == null || v === false ? '' : ` ${k}="${e(v)}"`)).join('')}>${icon(iconName)}<span>${e(label)}</span></button>`;
 
+/** The per-message actions of the ⋯ menus: the open row's reply bar and the Compact row's own. */
+function moreItems(s, m, state, { locked = false, rowMenu = false } = {}) {
+  const d = m.data;
+  const isChat = d.channel === 'chat';
+  const ack = ackButton(m);
+  const p = primaryAction(s, m);
+  const allowed = can(s, isChat ? 'chat_send' : 'mail_send');
+  const draftable = isChat || !d.isMine;
+  const unavailable = d.unavailable || d.deleted;
+  const thread = conversation(s, m);
+  return [
+    p.kind === 'done' ? '' : menuItem('message-archive', d.lifecycle === 'archived' ? 'inbox' : 'check', d.lifecycle === 'archived' ? 'Restore' : 'Done', { 'data-id': m.id }),
+    ack ? `<span class="ws-menu-label">Snooze</span>${SNOOZE.map(([value, label]) => menuItem('message-snooze', 'snooze', label, { 'data-id': m.id, 'data-preset': value })).join('')}` : '',
+    // Draft options and Summarize work on the open row's form and summary, so a closed row's ⋯ leaves them out.
+    !rowMenu && draftable && !unavailable && claudeAvailable(state.ai) ? menuItem('ai-draft-options', 'spark', 'Draft options…', { 'data-id': m.id, disabled: locked }) : '',
+    !rowMenu && summaryOffer(s, m, state, { thread, unavailable }) ? menuItem('ai-summarize', 'spark', 'Summarize', { 'data-id': m.id }) : '',
+    d.url ? menuItem('source', 'external', allowed ? (isChat ? 'Open in Teams' : 'Open in Outlook') : (isChat ? 'Reply in Teams ↗' : 'Reply in Outlook ↗'), { 'data-kind': 'message', 'data-id': m.id }) : '',
+    `<label class="ws-menu-field"><span>Move to lane</span>${laneSelect(m)}</label>`,
+    menuItem('commitment', 'check-circle', 'Add a task', { 'data-id': m.id }),
+  ].join('');
+}
+
 /**
  * The action line (DESIGN 6.4): exactly three controls — the primary named action (Send to …,
  * Copy reply or Done), Snooze ▾ (Acknowledge on an unacknowledged critical message) and ⋯ — then
@@ -344,18 +367,7 @@ export function replyBar(s, m, state, { empty = true, locked = false } = {}) {
     : p.kind === 'copy'
       ? button(p.label, { action: 'reply-copy', variant: 'primary', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, disabled: empty, attrs: { 'data-id': m.id, 'data-needs-text': '' } })
       : doneButton(m, 'primary');
-  const draftable = isChat || !d.isMine;
-  const unavailable = d.unavailable || d.deleted;
-  const thread = conversation(s, m);
-  const items = [
-    p.kind === 'done' ? '' : menuItem('message-archive', d.lifecycle === 'archived' ? 'inbox' : 'check', d.lifecycle === 'archived' ? 'Restore' : 'Done', { 'data-id': m.id }),
-    ack ? `<span class="ws-menu-label">Snooze</span>${SNOOZE.map(([value, label]) => menuItem('message-snooze', 'snooze', label, { 'data-id': m.id, 'data-preset': value })).join('')}` : '',
-    draftable && !unavailable && claudeAvailable(state.ai) ? menuItem('ai-draft-options', 'spark', 'Draft options…', { 'data-id': m.id, disabled: locked }) : '',
-    summaryOffer(s, m, state, { thread, unavailable }) ? menuItem('ai-summarize', 'spark', 'Summarize', { 'data-id': m.id }) : '',
-    d.url ? menuItem('source', 'external', allowed ? (isChat ? 'Open in Teams' : 'Open in Outlook') : (isChat ? 'Reply in Teams ↗' : 'Reply in Outlook ↗'), { 'data-kind': 'message', 'data-id': m.id }) : '',
-    `<label class="ws-menu-field"><span>Move to lane</span>${laneSelect(m)}</label>`,
-    menuItem('commitment', 'check-circle', 'Add a task', { 'data-id': m.id }),
-  ].join('');
+  const items = moreItems(s, m, state, { locked });
   return `<div class="ws-reply-bar" role="group" aria-label="Reply actions">${primary}${ack || snoozeMenu(m)}<details class="ws-menu" data-menu="reply-more"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${items}</div></details>${replyStatusHtml(state.replyStatus?.[key], m)}</div>`;
 }
 

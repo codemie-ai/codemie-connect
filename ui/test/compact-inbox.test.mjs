@@ -204,3 +204,32 @@ test('Compact row: the critical chip shows on line 1, and text is escaped', () =
   assert.match(xss, /<span class="ws-crow-last">&lt;script&gt;/);
   assert.doesNotMatch(xss, /<script|<img/);
 });
+
+test('Compact row: the "·" separator sits between the name and the title, hidden from readers', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const html = inbox(s, ctx());
+  assert.match(crowOf(html, 'c-reply-2'), /ws-crow-from">Release crew<\/strong>\s*<span class="ws-crow-sep" aria-hidden="true">·<\/span>\s*<span class="ws-crow-title"><span class="ws-ellipsis">Teams chat/);
+  assert.match(crowOf(html, 'm-reply-1'), /ws-crow-from">Priya[^<]*<\/strong>\s*<span class="ws-crow-sep" aria-hidden="true">·<\/span>\s*<span class="ws-crow-title">[^]*?Review: Q4 workspace roadmap/);
+});
+
+test('Compact row: your own message reads "You: …"', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const row = crowOf(inbox(s, ctx({ lane: 'fyi' })), 'm-thread-mine');
+  assert.match(row, /<strong class="ws-crow-from">You<\/strong>/);
+  assert.match(row, /<span class="ws-crow-last">Thanks Priya, looking at it today\.<\/span>/, 'the prefix is dropped: sender is the header');
+  // A group chat message of yours is prefixed.
+  const own = buildSnapshot(Date.now(), { photo: false });
+  own.records.find(r => r.id === 'c-reply-2').data.isMine = true;
+  assert.match(crowOf(inbox(own, ctx()), 'c-reply-2'), /<span class="ws-crow-last">You: @Taylor/);
+});
+
+test('Compact row: a ⋯ menu sits outside the row button, named for the row, with the message actions', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const html = inbox(s, ctx());
+  const crow = html.match(/<div class="ws-crow" role="listitem"><button[^]*?data-id="c-reply-2"[^]*?<\/details>/)[0];
+  const [btn, rest] = [crow.slice(crow.lastIndexOf('<button type="button" class="ws-inbox-row')), ''];
+  assert.ok(btn.indexOf('</button>') < btn.indexOf('ws-crow-more'), 'the menu is after the row button closes');
+  assert.match(crow, /<summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions for Release crew" aria-haspopup="menu">/);
+  assert.match(crow, /ws-crow-more[^]*?data-action="message-archive" data-id="c-reply-2"[^]*?data-action="commitment" data-id="c-reply-2"/);
+  assert.equal([...html.matchAll(/data-menu="row-more-/g)].length, [...html.matchAll(/data-action="select-message"/g)].length, 'one menu per row');
+});

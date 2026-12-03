@@ -373,6 +373,46 @@ async function c6Lines(page, { assert, shot, settled, width }) {
   assert(probe.every(x => x.h < x.lh * 1.5 + 1 && x.clip && x.timeIn), `long line: ${JSON.stringify(probe)}`);
 }
 
+/** The row's own ⋯: beside the age without overlap (also on the open row), keyboard reachable, opens
+ *  its menu without opening the row, and an item (Done) acts on that row. */
+async function c6More(page, { assert, shot, settled }) {
+  await settled(page);
+  const geo = () => page.evaluate(() => [...document.querySelectorAll('.ws-crow')].map(c => {
+    const t = c.querySelector('.ws-inbox-row-compact time').getBoundingClientRect(), m = c.querySelector('.ws-crow-more > summary').getBoundingClientRect(), r = c.getBoundingClientRect();
+    return { apart: t.right <= m.left + 0.5, inside: m.right <= r.right + 0.5 && m.width > 0, top: m.top - r.top };
+  }));
+  let g = await geo();
+  assert(g.length >= 4 && g.every(x => x.apart && x.inside), `the ⋯ overlaps the age or leaves its row: ${JSON.stringify(g)}`);
+  const first = page.locator('.ws-crow').first();
+  const id = await first.locator('.ws-inbox-row-compact').getAttribute('data-id');
+  const name = await first.locator('.ws-crow-from').textContent();
+  const sum = first.locator('.ws-crow-more > summary');
+  assert(await sum.getAttribute('aria-label') === `More actions for ${name}`, `name: ${await sum.getAttribute('aria-label')}`);
+  // Keyboard: focus the summary, Enter opens the menu.
+  await sum.focus();
+  await page.keyboard.press('Enter');
+  await settled(page);
+  assert(await first.locator('.ws-crow-more').evaluate(d => d.open), 'Enter did not open the menu');
+  assert(await first.locator('.ws-inbox-row-compact').getAttribute('aria-expanded') === 'false', 'opening the menu opened the row');
+  await shot(page, 'compact-inbox-row-menu');
+  // An open row keeps the same geometry.
+  await page.keyboard.press('Escape');
+  await first.locator('.ws-inbox-row-compact').click();
+  await settled(page);
+  g = await geo();
+  assert(g.every(x => x.apart && x.inside), `the ⋯ collides on the open row: ${JSON.stringify(g)}`);
+  await first.locator('.ws-inbox-row-compact').click();
+  await settled(page);
+  // Done from the menu acts on that row and does not open another.
+  const before = await page.locator('.ws-inbox-row-compact').count();
+  await first.locator('.ws-crow-more > summary').click();
+  await first.locator('.ws-crow-more [data-action="message-archive"]').click();
+  await settled(page);
+  assert(await page.locator(`.ws-inbox-row-compact[data-id="${id}"]`).count() === 0, 'Done did not take the row off the lane');
+  assert(await page.locator('.ws-inbox-row-compact').count() === before - 1, 'Done changed other rows');
+  assert(await page.locator('.ws-inbox-row-compact[aria-expanded="true"]').count() === 0, 'a row opened');
+}
+
 async function c6(theme, page, { open, assert, shot, calls, settled }) {
   const rows = () => page.evaluate(() => [...document.querySelectorAll('.ws-inbox-row')].map(r => ({ id: r.dataset.id, open: r.getAttribute('aria-expanded') === 'true', selected: r.classList.contains('ws-selected') })));
   const openIds = async () => (await rows()).filter(r => r.open).map(r => r.id);
@@ -814,6 +854,7 @@ export async function compactChecks({ open, check, assert, shot, settled, calls,
   for (const width of [1440, 1000]) {
     const { page, context } = await open({ theme: 'dark', width, height: 900, now: FIXED_NOW, settings: { view: 'compact' }, hash: '#/inbox' });
     await check(`compact C6b (${width}): Inbox rows show the last message on a second line`, () => c6Lines(page, { assert, shot, settled, width }));
+    if (width === 1440) await check('compact C6c: the row ⋯ menu opens apart from the row, and Done works from it', () => c6More(page, { assert, shot, settled }));
     await context.close().catch(() => {});
   }
 

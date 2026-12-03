@@ -1123,7 +1123,12 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
   #workspace-app[data-view="compact"] .ws-inbox-compact .ws-inbox-head{grid-template-columns:minmax(0,1fr) auto;align-items:center}
   #workspace-app[data-view="compact"] .ws-inbox-compact .ws-inbox-head>:is(.ws-inbox-title,.ws-search){grid-column:1 / -1}
 }
+.ws-crow{position:relative}
 .ws-crow+.ws-crow{margin-top:1px}
+.ws-crow-more{position:absolute;top:2px;right:6px}
+.ws-crow-more>summary{width:24px;height:24px;min-height:0;padding:0}
+.ws-inbox-row-compact .ws-crow-line{padding-right:30px}
+.ws-crow-sep{flex:0 0 auto;color:var(--ws-faint);margin:0 -2px}
 .ws-crow-open{border:1px solid var(--ws-border);border-radius:var(--ws-r-row);background:var(--ws-card-2);margin:4px 0}
 .ws-crow-open>.ws-inbox-row-compact{border-color:transparent;border-bottom-left-radius:0;border-bottom-right-radius:0}
 .ws-inbox-row-compact{flex-direction:column;align-items:stretch;gap:2px;min-height:32px;box-sizing:border-box;padding:var(--ws-row-pad);padding-left:16px;border-radius:var(--ws-r-row);font-size:var(--ws-fs-body-sm)}
