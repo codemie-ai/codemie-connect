@@ -114,6 +114,8 @@ pub struct Core {
     plugin_ops: AtomicUsize,
     /// Where plugins hear what happened (`plugin_data`), once the plugin manager has started.
     events: std::sync::OnceLock<Arc<dyn EventSink>>,
+    /// Async command caller into `PluginManager` (weakly bound, lock-free).
+    plugin_caller: std::sync::OnceLock<Arc<dyn plugin_data::PluginCaller>>,
     /// The meetings plugins were told of (`meeting_soon`), with their start.
     meetings_told: Mutex<std::collections::HashMap<String, i64>>,
     /// Held by one writer of meeting records and transcript files at a time
@@ -240,6 +242,7 @@ impl Core {
             jobs_in_flight: AtomicUsize::new(0),
             plugin_ops: AtomicUsize::new(0),
             events: std::sync::OnceLock::new(),
+            plugin_caller: std::sync::OnceLock::new(),
             meetings_told: Default::default(),
             meeting_writes: Default::default(),
             home,
@@ -530,7 +533,7 @@ impl Core {
             drop(running);
         });
     }
-    async fn run_claimed_job(self: Arc<Self>, job: Job) {
+    pub(crate) async fn run_claimed_job(self: Arc<Self>, job: Job) {
         let result = {
             let execute = self.execute_job(&job);
             tokio::pin!(execute);

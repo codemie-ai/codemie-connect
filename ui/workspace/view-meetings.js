@@ -19,10 +19,10 @@ import { taskStatus } from './tasks-model.js';
 import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, TABS, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
+  FILTERS, LEGEND, STATES, TABS, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
 } from './meetings-model.js';
 import {
-  dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
+  callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
 
@@ -44,6 +44,15 @@ export const MEETINGS_DOCK = {
 const PILL_TONE = { muted: 'neutral', info: 'info', purple: 'purple', success: 'success', error: 'error', warning: 'warning' };
 const STATE_ICON = { upcoming: 'clock', pending: 'refresh', available: 'transcript', downloaded: 'transcript', ready: 'sparkles', failed: 'alert', blocked: 'lock', none: 'minus', offline: 'pin' };
 
+function normalizeKnowledge(kn) {
+  if (!kn || typeof kn !== 'object') return { vaults: [], defaultVaultId: null, byMeeting: {} };
+  return {
+    vaults: Array.isArray(kn.vaults) ? kn.vaults : [],
+    defaultVaultId: kn.defaultVaultId || null,
+    byMeeting: kn.byMeeting && typeof kn.byMeeting === 'object' ? kn.byMeeting : {},
+  };
+}
+
 /** Everything one render needs, computed once. */
 function pageOf(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
@@ -53,6 +62,7 @@ function pageOf(s, ctx = {}) {
   return {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
+    knowledge: normalizeKnowledge(ctx.knowledge),
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
   };
@@ -356,6 +366,70 @@ function meetingMenu(p, mc, slots = []) {
   ]);
 }
 
+/** Interactive Knowledge (`obsidian`) header pill & popover when >= 1 vault exists. */
+function knHeaderPill(p, mc) {
+  const vaults = (p.knowledge?.vaults || []).filter(v => v && v.available !== false);
+  if (!vaults.length) return '';
+  const { m } = mc;
+  const id = { 'data-id': m.id };
+  const ck = p.knowledge?.byMeeting?.[m.id] || null;
+  const saved = callKnSaved(p, mc);
+  const vaultName = vid => vaults.find(v => v.id === vid)?.name || vid || 'Knowledge';
+  const defPref = p.s.settings.meetings?.defaultKnowledgeVault;
+  const defaultVid = (vaults.find(v => v.id === ((defPref && defPref !== 'off' ? defPref : null) || ck?.defaultVaultId || p.knowledge?.defaultVaultId)) || vaults[0]).id;
+  const target = resolveKnowledgeTarget(m, p.s, p.rules, ck);
+
+  if (saved.length) {
+    const last = saved.at(-1);
+    const vName = last.vaultName || vaultName(last.vault);
+    const summary = `<summary class="ws-kn-pill ws-kn-pill-saved" title="${e(`Saved in ${vName}`)}" aria-label="${e(`Saved in ${vName}`)}">${icon('knowledge')}<span>In ${e(vName)}</span>${saved.length > 1 ? `<small>+${saved.length - 1}</small>` : ''}${icon('chevron-down', 'ws-kn-caret')}</summary>`;
+    const otherVaults = vaults.filter(v => !saved.some(s => s.vault === v.id));
+    const paths = `<div class="ws-kn-pop-head">
+      <strong>${e(vName)}</strong>
+      ${last.path ? `<code class="ws-kn-pop-path">${e(last.path)}</code>` : ''}
+      ${last.raw ? `<code class="ws-kn-pop-path ws-kn-pop-raw">${e(last.raw)}</code>` : ''}
+    </div>`;
+    const items = [
+      ['Open in Knowledge', 'meeting-kn-open', { ...id, 'data-vault': last.vault || '', 'data-path': last.path || '' }, 'external'],
+      ['Re-sync notes & transcript', 'meeting-kn-save', { ...id, 'data-vault': last.vault || defaultVid, 'data-replace': '1' }, 'refresh'],
+      ...(otherVaults.length ? ['-', ['#', 'Also save to'], ...otherVaults.map(v => [v.name, 'meeting-kn-save', { ...id, 'data-vault': v.id }, 'knowledge'])] : []),
+    ];
+    return `<details class="ws-menu ws-menu-right ws-kn-menu" data-menu="${e(`kn-${m.id}`)}">${summary}<div class="ws-menu-panel ws-kn-pop">${paths}<hr>${menuItems(items)}</div></details>`;
+  }
+
+  if (target.mode === 'sync' && (!mc.docs.length || m.run?.kind === 'meeting_notes')) {
+    const vName = vaultName(target.vaultId);
+    const summary = `<summary class="ws-kn-pill ws-kn-pill-queued" title="${e(`Will sync to ${vName} when notes are ready`)}" aria-label="${e(`Will sync to ${vName}`)}">${icon('knowledge')}<span>Will sync → ${e(vName)}</span>${icon('chevron-down', 'ws-kn-caret')}</summary>`;
+    const items = [
+      ['#', 'Sync when notes finish'],
+      ...vaults.map(v => [v.name, 'meeting-kn-queue', { ...id, 'data-vault': v.id, 'aria-checked': String(v.id === target.vaultId) }, 'knowledge']),
+      '-',
+      ['Don’t sync this meeting', 'meeting-kn-skip', id, 'close'],
+    ];
+    return menu(`kn-${m.id}`, summary, items, { cls: 'ws-kn-menu' });
+  }
+
+  if (mc.docs.length) {
+    const defName = vaultName(defaultVid);
+    const summary = `<summary class="ws-kn-pill ws-kn-pill-ready" title="Save notes &amp; transcript to Knowledge" aria-label="Add to Knowledge">${icon('knowledge')}<span>Add to Knowledge</span>${icon('chevron-down', 'ws-kn-caret')}</summary>`;
+    const others = vaults.filter(v => v.id !== defaultVid);
+    const head = `<div class="ws-kn-pop-head"><strong>Save notes &amp; transcript</strong><small>Writes <code>knowledge/notes/</code> + <code>raw_inbox/teams/</code> and updates Registers.</small></div>`;
+    const items = [
+      [`Save notes & transcript → ${defName}`, 'meeting-kn-save', { ...id, 'data-vault': defaultVid }, 'knowledge'],
+      ...(others.length ? ['-', ['#', 'Other vaults'], ...others.map(v => [`Save to ${v.name}`, 'meeting-kn-save', { ...id, 'data-vault': v.id }, 'knowledge'])] : []),
+    ];
+    return `<details class="ws-menu ws-menu-right ws-kn-menu" data-menu="${e(`kn-${m.id}`)}">${summary}<div class="ws-menu-panel ws-kn-pop">${head}<hr>${menuItems(items)}</div></details>`;
+  }
+
+  const summary = `<summary class="ws-kn-pill" title="Choose a Knowledge vault before making notes" aria-label="Send to Knowledge">${icon('knowledge')}<span>Send to Knowledge…</span>${icon('chevron-down', 'ws-kn-caret')}</summary>`;
+  const items = [
+    ['#', 'Sync automatically when notes finish'],
+    ...vaults.map(v => [v.name, 'meeting-kn-queue', { ...id, 'data-vault': v.id }, 'knowledge']),
+    ...(target.mode === 'skip' ? ['-', ['Don’t sync this meeting', 'meeting-kn-skip', { ...id, 'aria-checked': 'true' }, 'close']] : []),
+  ];
+  return menu(`kn-${m.id}`, summary, items, { cls: 'ws-kn-menu' });
+}
+
 /** The meeting's header: the list's toggle, the title once, when and the people as faces, a
  *  hidden meeting's note, Review while the Tasks tab isn't shown, a plugin's chips and the ⋯ menu,
  *  then a slim progress line during a run. `p.listHidden` says the list's section is collapsed,
@@ -366,11 +440,13 @@ export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const where = m.online ? 'Teams' : d.location || 'In person';
   const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
   const slots = slotsOf(p, m);
+  const knPill = knHeaderPill(p, mc);
+  const chipSlots = knPill ? slots.filter(x => x.plugin !== 'obsidian') : slots;
   const review = mc.review.length && !p.tasksShown && tabsOf(m).length ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-tab', size: 'sm', attrs: { 'data-tab': 'tasks' } }) : '';
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${review}${pluginChips(slots)}${meetingMenu(p, mc, slots)}</div></div>
+      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;
@@ -509,7 +585,7 @@ export function todayMeetingsCard(s, now = Date.now(), { needsMe = false, hidden
 
 /** The Make notes dialog's body for a meeting (an item of `meetingItems`). */
 export function makeNotesBody(s, m, ctx = {}) {
-  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items });
+  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items, knowledge: ctx.knowledge });
   return `<div class="ws-mtg-make-dialog">${m.state === 'available' ? `<p class="ws-mtg-make-intro">${icon('download')}<span>Connect gets the transcript from Teams first, then writes the notes.</span></p>` : ''}${makeNotesForm(p, meetingContext(p, m))}</div>`;
 }
 

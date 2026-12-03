@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS } from './tasks-model.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveTemplate, rulesOf, seriesOf,
+  TABS, callOfMeeting, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -50,6 +50,7 @@ export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
+  pluginCall = async () => null, openPlugin = async () => {},
   dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
 }) {
   const v = () => state.meetings;
@@ -121,6 +122,111 @@ export function createMeetingsController({
     }
   }
 
+  // ---------------------------------------------------------------- Knowledge (`obsidian`)
+
+  const KN_SUMMARY_MS = 30_000;
+  let kn = { at: 0, vaults: [], defaultVaultId: null, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() };
+  const obsidianUnavailable = () => state.pluginsKnown === true && (!Array.isArray(state.installedPlugins) || !state.installedPlugins.some(p => p.id === 'obsidian' && p.enabled !== false && !p.loadError));
+  const revKeyOf = m => `${revOf(m.id)}:${m.state}:${(m.rec?.data?.docs || []).length}:${m.run?.id || ''}:${m.run?.state || m.run?.status || ''}`;
+  const knowledge = () => ({ vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: kn.byMeeting });
+  const forgetKnowledge = () => { kn = { at: 0, vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, byMeeting: {}, byRev: {}, pendingSummary: null, pendingCalls: new Map() }; };
+  const vaultNameOf = vid => kn.vaults.find(v => v.id === vid)?.name || vid || 'Knowledge';
+  const callRefOf = m => callOfMeeting(m) || (m ? { id: `meeting:${m.id}`, name: `meeting:${m.id}`, title: String(m.title || ''), started_at: Number.isFinite(m.start) ? new Date(m.start).toISOString().replace(/\.\d{3}Z$/, 'Z') : null, notes: false } : null);
+  const callIdOf = m => callOfMeeting(m)?.name || `meeting:${m?.id || ''}`;
+
+  function pagePathOf(vaultId, notePath, meetingId = null) {
+    const raw = String(notePath || '').replace(/^\/+/, '');
+    if (!raw) return '';
+    const candidates = [
+      meetingId ? kn.byMeeting[meetingId]?.vaults?.find?.(x => x.id === vaultId) : null,
+      kn.vaults.find(x => x.id === vaultId),
+      ...Object.values(kn.byMeeting).map(entry => entry?.vaults?.find?.(x => x.id === vaultId)),
+    ].filter(Boolean);
+    const v = candidates.find(x => x.pagesDir !== undefined || x.paths?.pages !== undefined) || candidates[0] || null;
+    const rawPagesDir = v?.pagesDir !== undefined ? v.pagesDir : v?.paths?.pages;
+    if (rawPagesDir !== undefined && rawPagesDir !== null) {
+      const cleanDir = String(rawPagesDir).replace(/^\/+|\/+$/g, '');
+      if (!cleanDir || cleanDir === '.') return raw;
+      const prefix = `${cleanDir}/`;
+      return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+    }
+    if ((!v || v.schema === 'twin@2' || v.schema === 'twin@1') && raw.startsWith('knowledge/')) {
+      return raw.slice('knowledge/'.length);
+    }
+    return raw;
+  }
+
+  async function loadKnowledge(m, { force = false } = {}) {
+    if (obsidianUnavailable()) {
+      const had = kn.vaults.length > 0;
+      kn.vaults = [];
+      kn.defaultVaultId = null;
+      return had;
+    }
+    let changed = false;
+    if (kn.pendingSummary) {
+      if (await kn.pendingSummary) changed = true;
+    }
+    if (force || !kn.at || now() - kn.at >= KN_SUMMARY_MS) {
+      const summaryTask = (async () => {
+        let summaryChanged = false;
+        try {
+          const res = await pluginCall('vaults_summary', {});
+          const nextVaults = Array.isArray(res?.vaults) ? res.vaults : [];
+          const nextDef = res?.defaultVaultId || null;
+          if (JSON.stringify([kn.vaults, kn.defaultVaultId]) !== JSON.stringify([nextVaults, nextDef])) summaryChanged = true;
+          kn.vaults = nextVaults;
+          kn.defaultVaultId = nextDef;
+          kn.at = now();
+        } catch {
+          if (kn.vaults.length) summaryChanged = true;
+          kn.vaults = [];
+          kn.defaultVaultId = null;
+          kn.at = now();
+        }
+        return summaryChanged;
+      })();
+      kn.pendingSummary = summaryTask;
+      try {
+        if (await summaryTask) changed = true;
+      } finally {
+        if (kn.pendingSummary === summaryTask) kn.pendingSummary = null;
+      }
+    }
+    if (!m || !kn.vaults.length) return changed;
+    if (kn.pendingCalls.has(m.id)) {
+      if (await kn.pendingCalls.get(m.id)) changed = true;
+      if (!force) return changed;
+    }
+    const revKey = revKeyOf(m);
+    if (!force && kn.byMeeting[m.id] !== undefined && kn.byRev[m.id] === revKey) return changed;
+    const callTask = (async () => {
+      let callChanged = false;
+      try {
+        const ck = await pluginCall('call_knowledge', { call: callRefOf(m) });
+        const normalized = ck && typeof ck === 'object' ? {
+          vaults: Array.isArray(ck.vaults) ? ck.vaults : kn.vaults,
+          defaultVaultId: ck.defaultVaultId ?? kn.defaultVaultId,
+          saved: Array.isArray(ck.saved) ? ck.saved : Array.isArray(ck.record?.saved) ? ck.record.saved : [],
+          queued: ck.queued || null,
+        } : { vaults: kn.vaults, defaultVaultId: kn.defaultVaultId, saved: [], queued: null };
+        if (JSON.stringify(kn.byMeeting[m.id] || null) !== JSON.stringify(normalized)) callChanged = true;
+        kn.byMeeting[m.id] = normalized;
+        kn.byRev[m.id] = revKey;
+      } catch {
+        kn.byRev[m.id] = revKey;
+      }
+      return callChanged;
+    })();
+    kn.pendingCalls.set(m.id, callTask);
+    try {
+      if (await callTask) changed = true;
+    } finally {
+      if (kn.pendingCalls.get(m.id) === callTask) kn.pendingCalls.delete(m.id);
+    }
+    return changed;
+  }
+
   /** The selected meeting, or the first in the list when there is none (or it is gone). */
   function ensureSelection() {
     const s = snap();
@@ -166,7 +272,14 @@ export function createMeetingsController({
     const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
     const c = entry(id);
     const shown = shownTabs();
-    const jobs = [];
+    const needsKn = !obsidianUnavailable() && (
+      !!kn.pendingSummary
+      || kn.pendingCalls.has(m.id)
+      || !kn.at
+      || now() - kn.at >= KN_SUMMARY_MS
+      || (kn.vaults.length > 0 && (kn.byMeeting[m.id] === undefined || kn.byRev[m.id] !== revKeyOf(m)))
+    );
+    const jobs = needsKn ? [loadKnowledge(m)] : [];
     if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
     if (shown.includes('transcript')) jobs.push(loadGlossary());
     if (shown.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
@@ -409,33 +522,57 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
     if (!templateId) throw new Error('Choose a note template.');
-    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}) }));
+    const knExtra = {};
+    if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
+    if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
+    if (typeof knowledgeCompileTopics === 'boolean') knExtra.knowledgeCompileTopics = knowledgeCompileTopics;
+    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...knExtra }));
   }
 
-  const formOptions = f => ({
-    templateId: String(f.get('template') || ''),
-    wishes: String(f.get('wishes') || '').trim(),
-    findTasks: f.get('findTasks') === 'on',
-    remember: f.get('remember') === 'on',
-  });
+  function formOptions(f, id = null, kept = {}) {
+    const out = {
+      templateId: String(kept.templateId ?? f.get('template') ?? ''),
+      wishes: String(kept.wishes ?? f.get('wishes') ?? '').trim(),
+      findTasks: kept.findTasks !== undefined ? !!kept.findTasks : f.get('findTasks') === 'on',
+      remember: kept.remember !== undefined ? !!kept.remember : f.get('remember') === 'on',
+    };
+    const hasKnControls = f.has('knowledgeVault') || f.has('knowledgeSync') || 'knowledgeSync' in kept || 'knowledgeVault' in kept;
+    if (hasKnControls) {
+      const syncOn = kept.knowledgeSync !== undefined ? !!kept.knowledgeSync : f.get('knowledgeSync') === 'on';
+      const vaultId = String(kept.knowledgeVault ?? f.get('knowledgeVault') ?? '');
+      const compileTopics = kept.knowledgeCompileTopics !== undefined ? !!kept.knowledgeCompileTopics : f.get('knowledgeCompileTopics') === 'on';
+      if (syncOn && vaultId) {
+        out.knowledgeVault = vaultId;
+        out.knowledgeTranscriptMode = snap().settings?.meetings?.knowledgeTranscriptMode || 'raw_link';
+        out.knowledgeCompileTopics = compileTopics;
+      } else if (!syncOn && id) {
+        const m = item(id);
+        const target = m ? resolveKnowledgeTarget(m, snap(), undefined, kn.byMeeting[id]) : { mode: 'none' };
+        if (target.mode === 'sync') out.knowledgeVault = 'off';
+      }
+    }
+    return out;
+  }
 
-  function makeNotesDialog(id) {
-    const m = item(id);
+  async function makeNotesDialog(id) {
+    let m = item(id);
     if (!m) throw missing();
+    await loadKnowledge(m);
+    m = item(id) || m;
     const s = snap();
     const zone = s.settings.timeZone;
     const docs = m.rec?.data?.docs || [];
     const dialog = openModal({
       title: docs.length ? 'Another summary' : 'Make notes',
       subtitle: `${m.title} · ${formatDate(m.start, zone, { weekday: 'short', month: 'short', day: 'numeric' })}, ${formatTime(m.start, zone)}`,
-      body: makeNotesBody(s, m, { now: now(), reads: data }),
+      body: makeNotesBody(s, m, { now: now(), reads: data, knowledge: knowledge() }),
       submit: 'Make notes', variant: 'magic', size: 'lg',
       // The dialog closes with the click: the progress line shows at once (a preview). Native's
       // answer brings the toast, or the problem's toast with the way on.
       onSubmit: f => {
-        const options = formOptions(f);
+        const options = formOptions(f, id);
         if (!options.templateId) throw new Error('Choose a note template.');
         const name = (s.noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
         guarded(id, () => makeNotes(id, options)).then(queued => {
@@ -840,6 +977,73 @@ export function createMeetingsController({
         return toast(`Saved ${el.dataset.file} to your Downloads`, 'success');
       }
       case 'meeting-transcripts-on': return transcriptsOn();
+      // Knowledge (`obsidian`)
+      case 'meeting-kn-open': {
+        const vaultId = el.dataset.vault || '';
+        const pagePath = pagePathOf(vaultId, el.dataset.path || '', id);
+        const rest = vaultId ? `${encodeURIComponent(vaultId)}/pages${pagePath ? `/${encodeURIComponent(pagePath)}` : ''}` : '';
+        return openPlugin('knowledge', rest);
+      }
+      case 'meeting-kn-save': {
+        const m = item(id);
+        const vaultId = el.dataset.vault || kn.defaultVaultId || kn.vaults[0]?.id;
+        if (!m || !vaultId) return undefined;
+        const replace = el.dataset.replace === '1';
+        const transcriptMode = snap().settings?.meetings?.knowledgeTranscriptMode || 'raw_link';
+        const compileTopics = !!snap().settings?.meetings?.knowledgeCompileTopics;
+        try {
+          const res = await pluginCall('save_minutes', {
+            call: callIdOf(m),
+            vaults: [vaultId],
+            replace,
+            anyway: true,
+            transcriptMode,
+            compileTopics,
+          });
+          await loadKnowledge(m, { force: true });
+          const notePath = res?.path || res?.saved?.[0]?.path || kn.byMeeting[id]?.saved?.at(-1)?.path || '';
+          const pagePath = pagePathOf(vaultId, notePath, id);
+          const vName = vaultNameOf(vaultId);
+          const kept = res?.state === 'kept' || res?.saved?.[0]?.state === 'kept';
+          await render();
+          return toast(
+            kept
+              ? `Kept your edits in ${vName} — use Re-sync to replace`
+              : (replace ? `Re-synced notes & transcript to ${vName}` : `Saved to ${vName}`),
+            kept ? 'info' : 'success',
+            {
+              label: 'Open',
+              run: () => openPlugin('knowledge', `${encodeURIComponent(vaultId)}/pages${pagePath ? `/${encodeURIComponent(pagePath)}` : ''}`),
+            },
+          );
+        } catch (err) {
+          return toast(err?.message || 'Couldn’t save to Knowledge.', 'error');
+        }
+      }
+      case 'meeting-kn-queue': {
+        const m = item(id);
+        const vaultId = el.dataset.vault;
+        if (!m || !vaultId) return undefined;
+        await mutate('meeting_set', { meetingId: id, knowledgeVault: vaultId });
+        await pluginCall('queue_call', {
+          call: callRefOf(m),
+          vaultId,
+          vaults: [vaultId],
+          transcriptMode: snap().settings?.meetings?.knowledgeTranscriptMode || 'raw_link',
+        }).catch(() => null);
+        await loadKnowledge(m, { force: true });
+        await render();
+        return toast(`Will sync “${titleOf(id)}” to ${vaultNameOf(vaultId)} when notes finish`, 'success');
+      }
+      case 'meeting-kn-skip': {
+        const m = item(id);
+        if (!m) return undefined;
+        await mutate('meeting_set', { meetingId: id, knowledgeVault: 'off' });
+        await pluginCall('queue_call', { call: callRefOf(m), mode: 'skip' }).catch(() => null);
+        await loadKnowledge(m, { force: true });
+        await render();
+        return toast(`Won’t sync “${titleOf(id)}” to Knowledge`, 'info');
+      }
       // Documents
       case 'doc-view':
         view.docView[id] = docId;
@@ -926,7 +1130,8 @@ export function createMeetingsController({
     if (el.name === 'template') {
       if (el.checked) kept.templateId = el.value;
     } else if (el.name === 'wishes') kept.wishes = String(el.value ?? '');
-    else if (el.name === 'findTasks' || el.name === 'remember') kept[el.name] = !!el.checked;
+    else if (el.name === 'findTasks' || el.name === 'remember' || el.name === 'knowledgeSync' || el.name === 'knowledgeCompileTopics') kept[el.name] = !!el.checked;
+    else if (el.name === 'knowledgeVault') kept.knowledgeVault = String(el.value ?? '');
     return true;
   }
 
@@ -941,7 +1146,7 @@ export function createMeetingsController({
     if (form.dataset.form === 'meeting-notes') {
       // What the view state kept wins over the form's fields (a render may have rebuilt them).
       const kept = v().makeForm?.[id] || {};
-      const options = { ...formOptions(f), ...kept };
+      const options = formOptions(f, id, kept);
       // The progress line shows with the click (a preview); native's answer brings the toast.
       const queued = await guarded(id, () => makeNotes(id, options));
       const name = (snap().noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
@@ -955,5 +1160,5 @@ export function createMeetingsController({
     return undefined;
   }
 
-  return { open, handle, input, submit, key, load, follow, data, glossary, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open, handle, input, submit, key, load, follow, data, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

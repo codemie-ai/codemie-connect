@@ -1629,6 +1629,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
                     auto_notes: auto,
                     on,
                     order,
+                    ..Default::default()
                 })
                 .unwrap(),
             )
@@ -2220,4 +2221,182 @@ async fn plugins_hear_transcribed_then_minutes_written() {
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[1]["rewritten"], true);
     assert_ne!(told[1]["revision"], told[0]["revision"]);
+}
+
+#[tokio::test]
+async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() {
+    use crate::workspace::plugin_data::tests::Heard;
+    use crate::workspace::plugin_data::PluginCaller;
+    use futures_util::future::BoxFuture;
+    use std::sync::Mutex;
+
+    struct RecordedPluginCalls {
+        calls: Mutex<Vec<(String, String, Value)>>,
+        next_state: Mutex<&'static str>,
+    }
+    impl Default for RecordedPluginCalls {
+        fn default() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                next_state: Mutex::new("saved"),
+            }
+        }
+    }
+    impl PluginCaller for RecordedPluginCalls {
+        fn call_plugin(
+            &self,
+            plugin: &str,
+            command: &str,
+            args: Value,
+        ) -> BoxFuture<'static, std::result::Result<Value, String>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((plugin.into(), command.into(), args.clone()));
+            let state = *self.next_state.lock().unwrap();
+            if args["vaults"] == json!([]) {
+                return Box::pin(async { Ok(json!({"saved": []})) });
+            }
+            Box::pin(async move {
+                Ok(json!({
+                    "state": state,
+                    "path": "knowledge/notes/sync.md",
+                    "saved": [{"state": state, "path": "knowledge/notes/sync.md"}],
+                }))
+            })
+        }
+    }
+
+    let n = notes_env(vec![
+        outcome("# Sync\n\n## Summary\n\nRun 1.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 2.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 3.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 4.\n", json!([])),
+        outcome("# Sync\n\n## Summary\n\nRun 5.\n", json!([])),
+    ]);
+    let e = &n.e;
+    let recorded = Arc::new(RecordedPluginCalls::default());
+    let heard = Arc::new(Heard::default());
+    e.core.set_plugin_caller(recorded.clone());
+    e.core.set_event_sink(heard.clone());
+
+    let dir = downloaded(e, "m1").await;
+
+    // 1. Unconfigured Knowledge (`PluginDefault`) does not call `save_minutes` directly; plugins still hear `minutes_written`.
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert!(recorded.calls.lock().unwrap().is_empty());
+    assert_eq!(heard.of("minutes_written").len(), 1);
+
+    // 2. Explicit per-run knowledgeVault passes `replace: false` and `setChoice: true` even when main notes already exist.
+    make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({
+            "knowledgeVault": "ai-twin-knowledge",
+            "knowledgeTranscriptMode": "raw_link",
+            "knowledgeCompileTopics": true,
+        }),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "obsidian");
+        assert_eq!(calls[0].1, "save_minutes");
+        assert_eq!(calls[0].2["vaults"], json!(["ai-twin-knowledge"]));
+        assert_eq!(calls[0].2["replace"], false);
+        assert_eq!(calls[0].2["setChoice"], true);
+        assert_eq!(calls[0].2["transcriptMode"], "raw_link");
+        assert_eq!(calls[0].2["compileTopics"], true);
+    }
+    assert!(text(&dir.join("run.log"))
+        .contains("Knowledge: saved to ai-twin-knowledge (knowledge/notes/sync.md)"));
+
+    // 3. Rule with knowledgeVault routes matching meetings with `replace: false` + `setChoice: true`, and logs `kept` hand-edited notes.
+    *recorded.next_state.lock().unwrap() = "kept";
+    let saved_rule = op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({
+            "field": "title",
+            "value": "Philips",
+            "template": "meeting-notes",
+            "autoNotes": true,
+            "knowledgeVault": "client-vault",
+            "on": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let rule_id = saved_rule["id"].as_str().unwrap().to_string();
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1].2["vaults"], json!(["client-vault"]));
+        assert_eq!(calls[1].2["replace"], false);
+        assert_eq!(calls[1].2["setChoice"], true);
+    }
+    let log = text(&dir.join("run.log"));
+    assert!(
+        log.contains("Knowledge: kept hand-edited note in client-vault (knowledge/notes/sync.md)"),
+        "{log}"
+    );
+
+    // 4. Explicit "off" on `meeting_notes` records `choice = "none"` (`vaults: []`, `setChoice: true`) before `minutes_written`.
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"defaultKnowledgeVault": "ai-twin-knowledge"}}),
+    )
+    .await
+    .unwrap();
+    make_notes(e, "m1", "meeting-notes", json!({"knowledgeVault": "off"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[2].0, "obsidian");
+        assert_eq!(calls[2].1, "save_minutes");
+        assert_eq!(
+            calls[2].2,
+            json!({"call": FOLDER, "vaults": [], "setChoice": true})
+        );
+    }
+
+    // 5. Explicit "off" on matching rule also records `choice = "none"` (`vaults: []`, `setChoice: true`).
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({
+            "id": rule_id,
+            "knowledgeVault": "off",
+        }),
+    )
+    .await
+    .unwrap();
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    {
+        let calls = recorded.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert_eq!(
+            calls[3].2,
+            json!({"call": FOLDER, "vaults": [], "setChoice": true})
+        );
+    }
+    assert_eq!(heard.of("minutes_written").len(), 5);
 }

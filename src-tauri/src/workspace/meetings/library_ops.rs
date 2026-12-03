@@ -337,6 +337,13 @@ impl Core {
         )? {
             rule.auto_notes = on;
         }
+        if let Some(v) = d.get("knowledgeVault") {
+            rule.knowledge_vault = super::model::valid_knowledge_vault(
+                v,
+                "knowledgeVault",
+                "Choose a Knowledge vault.",
+            )?;
+        }
         if let Some(on) = bool_field(d, "on", "Turn the rule on or off.")? {
             rule.on = on;
         }

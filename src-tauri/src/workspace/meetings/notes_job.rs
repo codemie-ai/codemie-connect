@@ -227,6 +227,26 @@ struct Plan {
     workspace: String,
 }
 
+/// What happens with Knowledge (`obsidian`) after `save_notes` drops all workspace locks.
+enum KnowledgeSync {
+    None,
+    PluginDefault {
+        had_main: bool,
+    },
+    Skip {
+        folder: String,
+        had_main: bool,
+    },
+    Save {
+        folder: String,
+        dir: PathBuf,
+        had_main: bool,
+        vault_id: String,
+        transcript_mode: Option<String>,
+        compile_topics: Option<bool>,
+    },
+}
+
 impl Core {
     /// `meeting_notes`: notes for a meeting with one template (see the module docs).
     pub(in crate::workspace) async fn run_meeting_notes(&self, job: &Job) -> Result<String> {
@@ -481,7 +501,7 @@ impl Core {
             .and_then(|o| o.model.clone())
             .or(requested)
             .or_else(|| profile.default_model.clone());
-        self.save_notes(
+        let (done, kn_sync) = self.save_notes(
             job,
             c,
             id,
@@ -494,7 +514,9 @@ impl Core {
                 model,
                 log,
             },
-        )
+        )?;
+        self.finish_knowledge_sync(id, kn_sync).await;
+        Ok(done)
     }
 
     /// Writes a run's document, `meta.json` and tasks, stores the meeting with the job's success
@@ -508,7 +530,7 @@ impl Core {
         id: &str,
         plan: &Plan,
         done: Finished,
-    ) -> std::result::Result<String, Failure> {
+    ) -> std::result::Result<(String, KnowledgeSync), Failure> {
         let t = &plan.template;
         let Finished {
             out,
@@ -670,12 +692,140 @@ impl Core {
                 );
             }
         }
+        let kn_sync = if change.file == "notes.md" {
+            let folder = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let all_rules: Vec<Rule> = r
+                .local_records(&plan.workspace, rules::KIND)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(rules::from_record)
+                .collect();
+            let rule_vault = event
+                .as_ref()
+                .and_then(|ev| rules::first(&all_rules, &ev.data))
+                .and_then(|rule| rule.knowledge_vault.as_deref());
+            let target = stored.payload["knowledgeVault"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.knowledge_vault.as_deref().filter(|s| !s.is_empty()))
+                .or_else(|| rule_vault.filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    settings
+                        .meetings
+                        .default_knowledge_vault
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                });
+            match target {
+                Some("off") => KnowledgeSync::Skip { folder, had_main },
+                Some(vault_id) => {
+                    let transcript_mode = stored.payload["knowledgeTranscriptMode"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .or_else(|| settings.meetings.knowledge_transcript_mode.clone());
+                    let compile_topics = stored.payload["knowledgeCompileTopics"]
+                        .as_bool()
+                        .or(settings.meetings.knowledge_compile_topics);
+                    KnowledgeSync::Save {
+                        folder,
+                        dir: dir.clone(),
+                        had_main,
+                        vault_id: vault_id.to_string(),
+                        transcript_mode,
+                        compile_topics,
+                    }
+                }
+                None => KnowledgeSync::PluginDefault { had_main },
+            }
+        } else {
+            KnowledgeSync::None
+        };
         drop(r);
         self.emit("workspace:changed");
-        if change.file == "notes.md" {
-            self.tell_minutes_written(id, had_main);
+        Ok(("Notes ready".into(), kn_sync))
+    }
+
+    /// Runs Knowledge (`obsidian`) sync after `save_notes` has dropped both `repo()` and
+    /// `meeting_lock()` guards, so `obsidian`'s `ctx.echo.read('source', ...)` callback into
+    /// `Core` can never deadlock.
+    async fn finish_knowledge_sync(&self, id: &str, sync: KnowledgeSync) {
+        match sync {
+            KnowledgeSync::None => {}
+            KnowledgeSync::PluginDefault { had_main } => {
+                self.tell_minutes_written(id, had_main);
+            }
+            KnowledgeSync::Skip { folder, had_main } => {
+                if !folder.is_empty() {
+                    let _ = self
+                        .call_plugin(
+                            "obsidian",
+                            "save_minutes",
+                            json!({
+                                "call": folder,
+                                "vaults": [],
+                                "setChoice": true,
+                            }),
+                        )
+                        .await;
+                }
+                self.tell_minutes_written(id, had_main);
+            }
+            KnowledgeSync::Save {
+                folder,
+                dir,
+                had_main,
+                vault_id,
+                transcript_mode,
+                compile_topics,
+            } => {
+                if !folder.is_empty() {
+                    let mut args = json!({
+                        "call": folder,
+                        "vaults": [vault_id],
+                        "anyway": true,
+                        "replace": false,
+                        "setChoice": true,
+                    });
+                    if let Some(tm) = transcript_mode {
+                        args["transcriptMode"] = json!(tm);
+                    }
+                    if let Some(ct) = compile_topics {
+                        args["compileTopics"] = json!(ct);
+                    }
+                    match self.call_plugin("obsidian", "save_minutes", args).await {
+                        Some(Ok(res)) => {
+                            let kept = res["state"].as_str() == Some("kept")
+                                || res["saved"][0]["state"].as_str() == Some("kept");
+                            let path = res["path"]
+                                .as_str()
+                                .or_else(|| res["saved"][0]["path"].as_str())
+                                .unwrap_or("saved");
+                            let line = if kept {
+                                format!("Knowledge: kept hand-edited note in {vault_id} ({path})")
+                            } else {
+                                format!("Knowledge: saved to {vault_id} ({path})")
+                            };
+                            let _w = self.meeting_lock();
+                            append_run_log(&dir, &[line]);
+                        }
+                        Some(Err(err)) if !err.starts_with("not_found:") => {
+                            log::warn!("meetings: Knowledge sync to {vault_id} failed: {err}");
+                            let _w = self.meeting_lock();
+                            append_run_log(
+                                &dir,
+                                &[format!("Knowledge: could not save to {vault_id} ({err})")],
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                self.tell_minutes_written(id, had_main);
+            }
         }
-        Ok("Notes ready".into())
     }
 
     /// A failed run: the meeting keeps why (`notes_error`) and is `failed` while it has no
@@ -742,6 +892,11 @@ impl Core {
                 find_tasks: job.payload["findTasks"] != false,
                 workspace_id: plan.workspace.clone(),
                 job_id: job.id.clone(),
+                knowledge_vault: job.payload["knowledgeVault"].as_str().map(String::from),
+                knowledge_transcript_mode: job.payload["knowledgeTranscriptMode"]
+                    .as_str()
+                    .map(String::from),
+                knowledge_compile_topics: job.payload["knowledgeCompileTopics"].as_bool(),
             });
             store(&mut r, c, &source, &m)
         });
@@ -774,6 +929,18 @@ impl Core {
                         let policy = r.policy(Some(&p.workspace_id), Some(&c.id))?;
                         let extract = p.find_tasks && t.extract_tasks;
                         let steps = steps_for(false, &t.name, extract, folder_name(&m).as_deref());
+                        let mut payload = json!({"meetingId": id, "title": m.title, "templateId": t.id,
+                            "notesKey": key, "wishes": p.wishes, "findTasks": p.find_tasks,
+                            "auto": false, "step": null, "steps": steps});
+                        if let Some(kv) = p.knowledge_vault {
+                            payload["knowledgeVault"] = json!(kv);
+                        }
+                        if let Some(tm) = p.knowledge_transcript_mode {
+                            payload["knowledgeTranscriptMode"] = json!(tm);
+                        }
+                        if let Some(ct) = p.knowledge_compile_topics {
+                            payload["knowledgeCompileTopics"] = json!(ct);
+                        }
                         r.enqueue(&new_job(
                             "meeting_notes",
                             format!("meeting_notes:after-save:{}", p.job_id),
@@ -781,9 +948,7 @@ impl Core {
                             Some(c.id.clone()),
                             now(),
                             policy,
-                            json!({"meetingId": id, "title": m.title, "templateId": t.id,
-                                "notesKey": key, "wishes": p.wishes, "findTasks": p.find_tasks,
-                                "auto": false, "step": null, "steps": steps}),
+                            payload,
                         ))?;
                     }
                 }

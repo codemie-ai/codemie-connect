@@ -8,7 +8,7 @@ use crate::ai::profiles::{AccountInfo, AiProfile, ModelChoice, ProfileKind, Prof
 use crate::ai::stream::{AiError, RunOutcome, Usage};
 use crate::plugins::services::signin::SignInSource;
 use crate::plugins::services::FolderPicker;
-use crate::workspace::models::{Connection, Record};
+use crate::workspace::models::Connection;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::ai::fake::{FakeRunner, Gate};
 pub use crate::plugins::services::http::{Client as HttpClient, Recorded};
 pub use crate::workspace::analytics::cli::{FakeAnalyticsCli, FakeCall};
+pub use crate::workspace::models::{Operation, Record, Request};
 pub use crate::workspace::Core;
 
 /// A ready Claude Code profile on the user's own subscription.
@@ -251,4 +252,17 @@ pub fn saved_meeting(
 /// `minutes_written`, as after a notes run.
 pub fn minutes_written(core: &Core, id: &str, rewritten: bool) {
     core.tell_minutes_written(id, rewritten);
+}
+
+/// Claims and runs every due job on `core`, one at a time, as the background loop does.
+pub async fn run_jobs(core: &Arc<Core>) {
+    loop {
+        let now = crate::workspace::models::now();
+        let job = {
+            let mut r = core.repo().unwrap();
+            r.claim_ready(now, true).unwrap()
+        };
+        let Some(job) = job else { break };
+        core.clone().run_claimed_job(job).await;
+    }
 }

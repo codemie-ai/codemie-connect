@@ -444,8 +444,11 @@ export function createPluginsController({ request, render, openModal, toast, ins
 
   /** Asks for agreement to `lines` (all of them ticked) and runs `agree(keys)`. */
   function consent({ title, subtitle, lines, fresh = [], submit, intro, agree }) {
+    const footerExtra = lines.length > 1
+      ? `<label class="ws-check ws-consent-all"><input type="checkbox" data-consent-all aria-label="Agree to all ${lines.length} permissions"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span data-consent-count>Agree to all (0 of ${lines.length})</span></span></label>`
+      : '';
     const dialog = openModal({
-      title, subtitle, size: 'md', submit, guard: true, initialFocus: 'cancel',
+      title, subtitle, size: 'md', submit, guard: true, initialFocus: 'cancel', footerExtra,
       body: consentBody(lines, { fresh, intro }),
       onSubmit: async f => {
         const keys = agreement(lines, f.getAll('agree'));
@@ -454,7 +457,24 @@ export function createPluginsController({ request, render, openModal, toast, ins
       },
     });
     const go = dialog.querySelector('.ws-modal-footer [type=submit]');
-    const sync = () => { go.disabled = !agreement(lines, [...dialog.querySelectorAll('[name=agree]:checked')].map(b => b.value)); };
+    const allBox = dialog.querySelector('[data-consent-all]');
+    const countEl = dialog.querySelector('[data-consent-count]');
+    const sync = ev => {
+      const boxes = [...dialog.querySelectorAll('[name=agree]')];
+      if (ev?.target === allBox && allBox) {
+        for (const b of boxes) b.checked = !!allBox.checked;
+      }
+      const ticked = boxes.filter(b => b.checked).map(b => b.value);
+      const ok = !!agreement(lines, ticked);
+      if (go) go.disabled = !ok;
+      if (allBox) {
+        allBox.checked = ok;
+        allBox.indeterminate = ticked.length > 0 && !ok;
+      }
+      if (countEl) {
+        countEl.textContent = ok ? `All ${lines.length} agreed` : `Agree to all (${ticked.length} of ${lines.length})`;
+      }
+    };
     dialog.addEventListener('change', sync);
     sync();
     return dialog;

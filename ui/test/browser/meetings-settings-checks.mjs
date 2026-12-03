@@ -347,4 +347,29 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await context.close().catch(() => {});
     }
   }
+
+  // Knowledge (`obsidian` 1.3.0) in Settings › Meetings: default vault on Transcripts and per-rule Knowledge vault.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/settings/meetings-transcripts', meetings: true, tasks: true });
+    await check('settings Meetings Knowledge sync: default vault on Transcripts and per-rule Knowledge vault', async () => {
+      await page.evaluate(() => window.__enableObsidianMock());
+      await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
+      await tab(page, 'meetings-transcripts');
+      await page.waitForSelector('select[data-key="defaultKnowledgeVault"]');
+      await page.selectOption('select[data-key="defaultKnowledgeVault"]', 'my-ai-twin');
+      await waitCall(page, 'settings_update', 'd => d.meetings?.defaultKnowledgeVault === "my-ai-twin"');
+      await noOverflow(page, 'transcripts Knowledge sync card');
+      await shot(page, 'dark-1440-settings-meetings-kn-transcripts');
+
+      await tab(page, 'meetings-rules');
+      await page.waitForSelector('.ws-ms-rule[data-rule="r-philips"] select[data-k="knowledgeVault"]');
+      await page.selectOption('.ws-ms-rule[data-rule="r-philips"] select[data-k="knowledgeVault"]', 'client-engagements');
+      await waitCall(page, 'meeting_rule_save', 'd => d.id === "r-philips" && d.knowledgeVault === "client-engagements"');
+      await page.waitForSelector('.ws-ms-rule[data-rule="r-philips"] .ws-kn-rule-badge:has-text("Client Engagements")');
+      await noOverflow(page, 'rules Knowledge vault selector');
+      await shot(page, 'dark-1440-settings-meetings-kn-rules');
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  }
 }
