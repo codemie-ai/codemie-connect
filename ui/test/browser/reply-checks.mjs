@@ -2188,4 +2188,37 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
     });
     await context.close().catch(() => {});
   }
+
+  // R38: a Send made with the mouse ends in the reply box, as a submit from the box does (R25):
+  // Default's Review & send for both channels, and Compact's Outlook confirm. The Send button is
+  // disabled while the send starts (the double-send guard), so the dialog had nothing to give focus
+  // back to and it fell to the page body. On Cancel too; and still once only.
+  for (const [view, channel] of [['default', 'chat'], ['default', 'mail'], ['compact', 'mail']]) {
+    const { id } = REPLIES[channel];
+    const { page, context, errors } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? COMPACT : null });
+    await check(`reply R38 (${view}, ${channel}): a clicked Send ends with focus in the reply box`, async () => {
+      const dialog = view === 'compact' ? CONFIRM : REVIEW;
+      // Read once the closed dialog has left the page (its close event gives focus back).
+      const focused = async () => {
+        await page.waitForSelector('.ws-modal', { state: 'detached' });
+        return page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      };
+      await openRow(page, settled, view, id);
+      await page.fill('#reply-body', BODY);
+      await page.click(view === 'compact' ? '[data-action="reply-send"]' : REVIEW_SEND);
+      await page.waitForSelector(dialog);
+      await cancelDialog(page);
+      assert(await focused() === 'reply-body', `focus after Cancel: ${await focused()}`);
+      await page.click(view === 'compact' ? '[data-action="reply-send"]' : REVIEW_SEND);
+      await page.waitForSelector(dialog);
+      await submitDialog(page);
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      assert(await focused() === 'reply-body', `focus after Send: ${await focused()}`);
+      await settled(page);
+      assert(await focused() === 'reply-body', `focus after the next draw: ${await focused()}`);
+      assert(await sent(page, calls) === 1, `sent ${await sent(page, calls)} times`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

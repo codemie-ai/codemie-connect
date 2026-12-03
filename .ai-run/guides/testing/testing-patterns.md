@@ -66,7 +66,7 @@ ui/test/
   browser/menu-bar-checks.mjs     its Menu bar card, seen marks and menu-row routing, M1–M8
   browser/ai-routes-checks.mjs    Settings › AI's rows, fallbacks and statuses, R1–R8
   browser/voice-checks.mjs        Settings › Your voice, the skill import and a draft's voice and facts, V1–V13
-  browser/reply-checks.mjs        replies in both views, the send guard and kept text, R1–R37
+  browser/reply-checks.mjs        replies in both views, the send guard and kept text, R1–R38
   browser/parity-checks.mjs, browser/parity-allowed.mjs   Default compared with the original app, and its allowed differences
   browser/ask-checks.mjs          Ask (the field, ⌘K, the page, states, actions, history) and quick capture, Q1–Q14
 ```

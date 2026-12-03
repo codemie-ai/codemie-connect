@@ -163,8 +163,11 @@ export const COMMIT_GUARD_MS = 400;
  * `initialFocus: 'cancel'` and `guard`, and a capturing keydown closes the dialog as Cancel would
  * on Enter anywhere inside it, rather than letting it reach the form's submit. Space on a
  * focused submit button is unaffected and still submits.
+ *
+ * Closing gives focus back to what had it at opening; `returnFocus()` names where it goes instead
+ * when that was the page body or is gone (a reply's Send, disabled while it runs: the reply box).
  */
-export function openModal({ title, subtitle = '', body = '', submit = 'Save', cancel = 'Cancel', onSubmit, size = 'md', variant = 'primary', workspaceId, onClose, footerExtra = '', initialFocus = 'auto', guard = false, returnCancels = false }) {
+export function openModal({ title, subtitle = '', body = '', submit = 'Save', cancel = 'Cancel', onSubmit, size = 'md', variant = 'primary', workspaceId, onClose, footerExtra = '', initialFocus = 'auto', guard = false, returnCancels = false, returnFocus }) {
   if (returnCancels) { initialFocus = 'cancel'; guard = true; }
   const restore = document.activeElement;
   const dialog = document.createElement('dialog');
@@ -189,7 +192,10 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
-    restore?.focus?.({ preventScroll: true });
+    // `returnFocus()` takes focus when nothing could hold it at opening (the page body, as when the
+    // control that opened the dialog was disabled for its action) or that control is gone.
+    const back = restore && restore !== document.body && restore.isConnected ? restore : returnFocus?.() || restore;
+    back?.focus?.({ preventScroll: true });
     onClose?.();
     closeHook?.();
   }, { once: true });

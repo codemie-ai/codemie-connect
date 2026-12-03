@@ -2652,7 +2652,7 @@ function newEventDialog() {
 }
 
 /** Review & send, or a new event's review. `onSent` runs once native answered the confirm. */
-function reviewAction(result, { onSent } = {}) {
+function reviewAction(result, { onSent, returnFocus } = {}) {
   const review = result.review || {};
   const people = review.recipients || review.attendees || [];
   openModal({
@@ -2669,6 +2669,7 @@ function reviewAction(result, { onSent } = {}) {
     submit: review.start ? 'Create event' : 'Send reply',
     workspaceId: result.workspaceId,
     returnCancels: true,
+    returnFocus,
     onSubmit: async () => {
       const r = await mutate('action_confirm', { actionId: result.actionId, nonce: result.nonce });
       onSent?.();
@@ -3317,10 +3318,15 @@ async function sendReply(id, body, started = replyGate.start()) {
   return replySender.send(m, body, started);
 }
 
-/** Review & send for a reply. After it, the text and its saved draft stay; only Restore goes. */
+/** The reply box of `m`'s conversation, while it is on screen. */
+const replyBoxOf = m => root.querySelector(`form[data-form="reply"][data-key="${CSS.escape(draftKeyOf(m))}"] #reply-body`);
+
+/** Review & send for a reply. After it, the text and its saved draft stay; only Restore goes.
+ *  Closed after a clicked Send (disabled meanwhile), focus goes to the reply box. */
 function reviewReply(result, m) {
   const key = draftKeyOf(m);
   reviewAction(result, {
+    returnFocus: () => replyBoxOf(m),
     onSent: () => {
       if (state.drafts[key]) state.drafts[key].restore = null;
       // Focus back in the reply box holds the next draw, so the button goes now.
@@ -3345,6 +3351,7 @@ function mailConfirm(result, m, { onSend }) {
     size: 'sm',
     returnCancels: true,
     workspaceId: result.workspaceId,
+    returnFocus: () => replyBoxOf(m),
     onSubmit: async (_form, dialog) => {
       const outcome = await onSend().catch(err => {
         if (err?.code === 'review_expired') throw new Error('This confirm expired. Click Send again.');
