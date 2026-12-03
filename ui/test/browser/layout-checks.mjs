@@ -26,8 +26,15 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   /** Waits until more than `n` layout saves have been recorded. */
   const savedAfter = (page, n) => page.waitForFunction(n => window.__bridgeCalls.filter(([op]) => op === 'layout_save').length > n, n);
   const itemOf = (save, id) => save.today.items.find(i => i.id === id);
+  /** The first `selector`'s box, measured in the page in one step once it is drawn. The app draws
+   *  again after a reload (boot's later renders) and after a save (the snapshot refresh), so a
+   *  locator's boundingBox(), which finds the element and then measures it, can measure one a
+   *  redraw just removed and answer null. */
   const box = async (page, selector) => {
-    const b = await page.locator(selector).first().boundingBox();
+    const b = await page.waitForFunction(sel => {
+      const r = document.querySelector(sel)?.getBoundingClientRect();
+      return r && (r.width || r.height) ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+    }, selector).then(h => h.jsonValue(), () => null);
     if (!b) throw new Error(`${selector} is not on the page`);
     return b;
   };
@@ -1086,6 +1093,9 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
         await page.addInitScript(t => { window.__askThreads = { 'ask-7f2c': t }; }, actionThread());
         await page.reload();
         await page.waitForSelector('[data-ask-turn="turn-1"] .ws-ask-actions');
+        // The page draws again once boot reads the rest (the sidebar and the turn are replaced):
+        // the elements used below are the last draw's.
+        await settled(page);
         const seen = await page.evaluate(() => ({
           cites: [...document.querySelectorAll('[data-ask-turn="turn-1"] button.ws-ask-cite[data-action="ask-cite"]')].map(b => b.dataset.askCite).join(','),
           plain: [...document.querySelectorAll('[data-ask-turn="turn-1"] span.ws-ask-cite')].map(x => x.textContent).join('|'),
