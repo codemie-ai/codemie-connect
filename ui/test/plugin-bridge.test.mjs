@@ -1096,18 +1096,6 @@ test('the_window_tells_frames_the_meeting_shows_their_slots_and_lays_a_sheet_ove
   assert.equal(w.shim.state.call, null);
 });
 
-test('minutesPlugins lists frames whose client declared call.minutes, installed and on', async () => {
-  const w = await helloLoaded();
-  assert.deepEqual(w.host.minutesPlugins(), [], 'hello\'s client registers no call.minutes slot');
-  w.shim.ctx.slots.add('call.minutes', { id: 'm', render: () => '<p>x</p>' });
-  w.shim.ctx.render();
-  await settle(20);
-  assert.deepEqual(w.host.minutesPlugins(), [{ id: 'hello', name: 'Hello' }]);
-  // Turned off: its frame goes, and so does the listing.
-  w.host.sync([{ ...HELLO_INSTALLED, enabled: false }]);
-  assert.deepEqual(w.host.minutesPlugins(), []);
-});
-
 test('the_schema_takes_a_call_its_slots_and_a_sheet_only_as_named', () => {
   const where = { view: 'calls', section: '', route: '' };
   const ok = m => checkFromWindow({ v: V, id: 0, kind: 'event', ...m });

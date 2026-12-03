@@ -62,7 +62,8 @@ function peopleStack(p, mc) {
 function sectionsMenu(p, mc, slots) {
   const { m } = mc;
   const id = { 'data-id': m.id };
-  const view = mc.docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main;
+  // The document Notes shows (none while it shows a plugin's minutes, which can't be deleted).
+  const view = mc.minutes.some(x => x.id === p.v.docView?.[m.id]) ? null : mc.docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main;
   // A plugin's ⋯ items for this meeting (`call.menu`), each run in its own page.
   const fromPlugins = slots.flatMap(x => x.menu.map((label, i) => [label, 'plugin-call-menu', { 'data-plugin-id': x.plugin, 'data-index': String(i) }, 'puzzle']));
   return menu(`meeting-${m.id}`, dotsSummary('More for this meeting'), [
@@ -141,29 +142,30 @@ export function meetingSections(s, ctx = {}) {
 }
 
 /** Compact's tabs for the meeting's four sections, as Default's section tabs name them, with the
- *  tasks to review counted on Tasks. */
-function sectionTabs(mc, pane) {
+ *  tasks to review counted on Tasks: drawn in the meeting section's own strip, in place of its
+ *  one section tab ("Meeting"), so the strip keeps its ‹ › and ⋯ and there is one row of tabs.
+ *  `body` is the id of the section's body, which the tab shown labels. */
+function sectionTabs(mc, pane, body) {
   const n = hasTranscript(mc.m) ? mc.review.length : 0;
-  const tabs = MEETING_SECTIONS.map(section => {
+  const html = MEETING_SECTIONS.map(section => {
     const t = MEETING_SECTIONS_DOCK.tabs[`mtg-${section}`];
     const on = section === pane;
     const count = section === 'tasks' && n ? `<span class="ws-tab-count">${e(n)}</span>` : '';
-    return `<button type="button" class="ws-mtg-sec-tab" role="tab" id="mtg-sec-tab-${section}" data-action="meeting-tab" data-tab="${section}" aria-selected="${on}" tabindex="${on ? 0 : -1}"${on ? ' aria-controls="mtg-sec-body"' : ''}>${icon(t.icon)}<span>${e(t.title)}</span>${count}</button>`;
+    return `<button type="button" class="ws-mtg-sec-tab" role="tab" id="mtg-sec-tab-${section}" data-action="meeting-tab" data-tab="${section}" aria-selected="${on}" tabindex="${on ? 0 : -1}"${on ? ` aria-controls="${e(body)}"` : ''}>${icon(t.icon)}<span>${e(t.title)}</span>${count}</button>`;
   }).join('');
-  return `<div class="ws-mtg-sec-tabs" role="tablist" aria-label="Meeting sections">${tabs}</div>`;
+  return { html, label: 'Meeting sections', labelledby: `mtg-sec-tab-${pane}` };
 }
 
-/** Compact's meeting section: the banners and the header, the four tabs, and the one shown
- *  (`state.meetings.pane`, Notes when none is chosen), as Default draws it in its section. */
-function meetingSection(p, mc, banners) {
-  if (!mc) return `<section class="ws-mtg-meeting-section">${banners ? `<div class="ws-mtg-top">${banners}</div>` : ''}${sectionBody(p, null, 'notes', true)}</section>`;
-  const pane = MEETING_SECTIONS.includes(p.v.pane) ? p.v.pane : 'notes';
-  p.tasksShown = pane === 'tasks';
-  return `<section class="ws-mtg-meeting-section" data-meeting="${e(mc.m.id)}" data-pane="${pane}"><div class="ws-mtg-top">${banners}${sectionsHeader(p, mc, { knowledge: true })}</div>${sectionTabs(mc, pane)}<div class="ws-mtg-sec-body" role="tabpanel" id="mtg-sec-body" aria-labelledby="mtg-sec-tab-${pane}">${sectionBody(p, mc, pane, true)}</div></section>`;
+/** Compact's meeting section: the tab shown (`state.meetings.pane`, Notes when none is chosen),
+ *  as Default draws it in its section. */
+function meetingSection(p, mc, pane) {
+  if (!mc) return `<section class="ws-mtg-meeting-section">${sectionBody(p, null, 'notes', true)}</section>`;
+  return `<section class="ws-mtg-meeting-section" data-meeting="${e(mc.m.id)}" data-pane="${pane}">${sectionBody(p, mc, pane, true)}</section>`;
 }
 
 /** Compact's Meetings page in its two sections (the list and the meeting) as `ctx.dock`
- *  (`{layouts, locked}`) has them, or as designed. */
+ *  (`{layouts, locked}`) has them, or as designed. As in Default, the banners and the header sit
+ *  above the meeting section's strip, which holds the four tabs while the meeting is alone in it. */
 export function meetings(s, ctx = {}) {
   const p = pageOf(s, { ...ctx, taskLabel: ctx.taskTarget?.label || ctx.taskLabel });
   // Only the active provider's tasks, as in Default.
@@ -173,7 +175,18 @@ export function meetings(s, ctx = {}) {
   const layout = ctx.dock?.layouts?.meetings || normalizeDock(MEETINGS_DOCK, null);
   p.listHidden = !!paneOf(layout, 'mtg-list')?.collapsed;
   const mc = selected ? meetingContext(p, selected) : null;
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, mc, ctx.banners || '')), { locked: !!ctx.dock?.locked });
+  const pane = MEETING_SECTIONS.includes(p.v.pane) ? p.v.pane : 'notes';
+  p.tasksShown = pane === 'tasks';
+  // The meeting's own section, alone in its page section: there the four tabs replace its tab.
+  const alone = x => !x.collapsed && x.tabs.length === 1 && x.tabs[0] === 'mtg-meeting';
+  const banners = ctx.banners || '';
+  const top = layout.panes.find(alone) || layout.panes.find(x => !x.collapsed && x.tabs.includes('mtg-meeting')) || layout.panes.find(x => !x.collapsed);
+  const header = `${banners}${mc && top?.tabs.includes('mtg-meeting') ? sectionsHeader(p, mc, { knowledge: true }) : ''}`;
+  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, mc, pane)), {
+    locked: !!ctx.dock?.locked,
+    before: x => (x.id === top?.id && header ? `<div class="ws-mtg-top">${header}</div>` : ''),
+    tabs: (x, body) => (mc && alone(x) ? sectionTabs(mc, pane, body) : null),
+  });
 }
 
 /** The Meetings sections `view` draws: Compact's, or the original ones. */

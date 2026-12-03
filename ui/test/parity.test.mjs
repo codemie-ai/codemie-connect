@@ -129,7 +129,7 @@ test('each allowance has its own id, quotes § 9 and names real screens', () => 
 test('a box picker finds the rows its allowance moves, and no other row of the original', () => {
   const records = baselineRecords(JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8')));
   // How many rows with a box each picker takes in every record of its screens.
-  const counts = { 'make-notes-run-with': 4, 'meetings-search-field': 18, 'settings-voice-page': 19, 'menu-pages-card': 17, 'task-home-card': 21, 'open-meeting-card': 19, 'today-automation-tasks': 12 };
+  const counts = { 'make-notes-run-with': 4, 'meetings-search-field': 18, 'settings-voice-page': 19, 'menu-pages-card': 17, 'task-home-card': 21, 'today-automation-tasks': 12 };
   assert.deepEqual(ALLOWED.filter(a => a.boxes !== undefined).map(a => a.id).sort(), Object.keys(counts).sort());
   for (const a of ALLOWED.filter(x => x.boxes !== undefined)) {
     for (const [key, rows] of Object.entries(records).filter(([k]) => a.screens.includes(k.split('@')[0]))) {
@@ -218,20 +218,15 @@ test('the Make notes card’s link to Settings › AI is allowed on the meeting 
   assert.match(rule.reason, /“new Settings pages, cards and switches”.*“The Ask row in Settings › AI stays”/);
 });
 
-test('“Used in Compact view.” is allowed in this run’s open-a-meeting card and on a template’s pin item only', () => {
+test('Note templates is the original’s again: the open-a-meeting card and the pin item are not allowed', () => {
   const key = 'settings-meetings-templates@1440/dark';
   const was = original()[key];
   const line = { ...row('Used in Compact view.', null), tag: 'p', role: '', name: '', action: '' };
   const pin = name => ({ ...row(name, null), tag: 'button', role: 'button', action: 'meetings-settings-pin', text: '' });
   const run = (a, b) => compareRecords({ [key]: a }, { [key]: b }, ALLOWED).failures;
-  assert.deepEqual(run(was, [...renamed(was), line, pin('Pin as a summary tab Used in Compact view.')]), []);
-  // The original's side never has them, another tag or text isn't the line, and another action isn't the pin.
-  assert.equal(run([...was, line], renamed(was)).length, 1);
-  assert.equal(run(was, [...renamed(was), { ...line, text: 'Used in Default view.' }]).length, 1);
-  assert.equal(run(was, [...renamed(was), { ...line, tag: 'button', role: 'button', name: 'Used in Compact view.' }]).length, 1);
-  assert.equal(run(was, [...renamed(was), { ...pin('Pin as a summary tab Used in Compact view.'), action: 'meetings-settings-tpl-edit' }]).length, 1);
-  const other = 'settings-meetings-rules@1440/dark';
-  assert.equal(compareRecords({ [other]: original()[other] }, { [other]: [...renamed(original()[other]), line] }, ALLOWED).failures.length, 1, 'only on Note templates');
+  assert.deepEqual(run(was, renamed(was)), []);
+  assert.equal(run(was, [...renamed(was), line]).length, 1);
+  assert.equal(run(was, [...renamed(was), pin('Pin as a summary tab Used in Compact view.')]).length, 1);
 });
 
 test('the Menu bar card may have the design’s final texts (§ 4), and not the ones they replace', () => {

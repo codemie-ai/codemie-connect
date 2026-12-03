@@ -436,7 +436,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
   // Settings and Automations say "Not available"; on again: all four use it. Nothing the user
   // chose is rewritten: the only changing requests are the two set_enabled.
   const RETRO = 'plugin.team-kit.retro';
-  const LOST = 'Team kit is off. Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. 1 pinned tab is hidden. “Formal meeting summary” will skip its runs.';
+  const LOST = 'Team kit is off. Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. “Formal meeting summary” will skip its runs.';
   const usesRetro = s => {
     s.settings.meetings = { ...(s.settings.meetings || {}), defaultTemplate: RETRO, summaryTabs: [RETRO] };
     s.records.push({ id: 'r-retro', kind: 'meeting_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r-retro', updatedAt: 1, data: { field: 'title', value: 'retro', template: RETRO, autoNotes: false, on: true, order: 9 } });
@@ -485,7 +485,6 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.waitForSelector('select[aria-label="Default template"]');
       assert(await selectedValue('select[aria-label="Default template"]') === RETRO, 'the default is kept');
       assert(await selectedText('select[aria-label="Default template"]') === 'Not available. Using Meeting notes.', 'the default says so');
-      assert(await page.locator(`.ws-ms-pins li[data-pin="${RETRO}"]`).count() === 0, 'the pin is hidden');
       await shot(page, `plugins-${tag}-template-missing-default`);
       await tab('meetings-rules');
       await page.waitForSelector(ruleSelect);
@@ -506,10 +505,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await on.waitFor();
       assert((await on.innerText()).trim() === 'Team kit is on.', await on.innerText());
       await tab('meetings-templates');
-      // The pins show in Default only: Compact hides them (spec 2026-12-03 § 1).
-      if (view === 'compact') await page.waitForFunction(() => document.querySelector('select[aria-label="Default template"]')?.selectedOptions[0]?.textContent === 'Retro notes');
-      else await page.waitForSelector(`.ws-ms-pins li[data-pin="${RETRO}"]`);
-      assert(await page.locator('.ws-ms-pins').count() === (view === 'compact' ? 0 : 1), `${view}: the pins`);
+      await page.waitForFunction(() => document.querySelector('select[aria-label="Default template"]')?.selectedOptions[0]?.textContent === 'Retro notes');
       assert(await selectedText('select[aria-label="Default template"]') === 'Retro notes', 'the default uses it');
       await tab('meetings-rules');
       await page.waitForSelector(ruleSelect);

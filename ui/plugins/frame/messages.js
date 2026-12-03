@@ -20,11 +20,13 @@
 //                 {type: 'slots', call, header, menu, minutes, lines, minutesSlot}   the text of
 //                                       its `call.*` slots for the meeting the window shows (`call`: its
 //                                       folder; '' when none): `minutes` and `lines` are the
-//                                       `call.minutes` items with their lines kept (Compact) and
-//                                       each as one line (Default), each list without its empty
-//                                       ones, so their entries needn't match up;
+//                                       `call.minutes` items with their lines kept (the plugin's
+//                                       minutes, a document in Notes' picker) and each as one line
+//                                       (the run line while notes are made), each list without its
+//                                       empty ones, so their entries needn't match up;
 //                                       `minutesSlot`: it declared `call.minutes` (regardless of
-//                                       `call`), for the meetings page's pinned tabs
+//                                       `call`); the window doesn't read it now (the summary-tab
+//                                       pins it served are gone), but the message keeps the field
 //                 {type: 'sheet', open}   its sheet opened or closed (the window lays the frame over
 //                                       itself while a page that isn't on screen shows one)
 //   contribution  {activities: [{id, label, badge}], sections: [{id, label, badge, settings?, at?}],

@@ -130,7 +130,7 @@ export function settings(s, ctx) {
   const msView = meetingsTab ? state.meetingsSettings || newMeetingsSettingsView() : null;
   const ms = meetingsTab ? meetingsSettingsHeader(tab, s, msView) : null;
   const content = plugins ? plugins.content : tab.startsWith('cm-') ? (codemie?.panel(tab) ?? '')
-    : meetingsTab ? (tab === 'meetings-tasks' ? taskProviderCards(s, ctx) : '') + meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), plugins: ctx.minutesPlugins || [], knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
+    : meetingsTab ? (tab === 'meetings-tasks' ? taskProviderCards(s, ctx) : '') + meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
   const label = plugins ? plugins.label : ms?.label || tabs.find(([, id]) => id === tab)?.[2] || 'Settings';
   const description = plugins ? plugins.description : ms ? ms.description : view === 'default' && DEFAULT_DESCRIPTIONS[tab] || TAB_DESCRIPTIONS[tab];
   const path = ctx.plugins?.path;

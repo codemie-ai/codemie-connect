@@ -596,8 +596,6 @@ async function render() {
     menu: { ...settingsMenu(), folded: foldedGroups(), query: state.settingsQuery },
     layout: layoutContext(),
     codemieCard: codemie.todayCard(),
-    // Settings › Meetings › Note templates: the summary plugins "Pin a summary" may offer.
-    minutesPlugins: pluginHost?.minutesPlugins?.() || [],
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
   };
   if (state.route === 'inbox') ensureSelection(s);
@@ -2568,8 +2566,8 @@ const meetingsUi = store && createMeetingsController({
   syncHash: () => { if (state.route === 'meetings') history.replaceState(null, '', routeHash()); },
   ensureClaudeChoice,
   moveTask: (id, status, options) => tasksUi.move(id, status, options),
-  // "Add N to …" goes to the active provider; Undo is one `task_withdraw` (design §10).
-  taskTarget: activeTaskTarget({ snap, moveTask: (id, status, o) => tasksUi.move(id, status, o), withdraw: ids => mutate('task_withdraw', { ids }) }),
+  // "Add N to …" goes to the active provider (design §10).
+  taskTarget: activeTaskTarget({ snap, moveTask: (id, status, o) => tasksUi.move(id, status, o) }),
   connect: capabilities => connectMicrosoft(capabilities),
   showEvent: async id => {
     const ev = getRecord('event', id);
@@ -2613,7 +2611,6 @@ const meetingsSettingsUi = store && createMeetingsSettingsController({
   makeNotes: (id, options) => meetingsUi.makeNotes(id, options),
   guarded: (id, run) => meetingsUi.guarded(id, run),
   glossaryChanged: () => meetingsUi.forgetGlossary(),
-  plugins: () => pluginHost?.minutesPlugins?.() || [],
   openMeeting: async (id, tab, ref) => {
     await meetingsUi.open(id, tab);
     if (ref) await meetingsUi.handle('meeting-goto-line', { dataset: { id, t: ref } });
@@ -2629,8 +2626,8 @@ function openMeetingFolder(folder) {
   return openMeeting(m.id).catch(fail);
 }
 
-/** Opens a meeting on the Meetings page (`#/meetings/<id>/<pane>`; with no pane, Default's Notes
- *  as in the original, and in Compact the "Open a meeting on" setting's; `line`: a transcript line). */
+/** Opens a meeting on the Meetings page (`#/meetings/<id>/<pane>`; with no pane, Notes in both
+ *  views, as in the original; `line`: a transcript line). */
 function openMeeting(id, pane, line = null) {
   return meetingsUi.openMeeting(id, pane, line);
 }

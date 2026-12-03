@@ -51,7 +51,7 @@ export const WIDTHS = [1000, 1440, 1680];
 
 const MTG = `#/meetings/${SEED_IDS.readyMeeting}/notes`;
 /** Compact's tab for a meeting section (Default draws Default's meeting in its section). */
-const SEC_TAB = tab => `.ws-mtg-sec-tabs [role="tab"][data-tab="${tab}"]`;
+const SEC_TAB = tab => `.ws-mtg-sec-tab[data-tab="${tab}"]`;
 const crow = id => `.ws-crow-body[data-message-id="${id}"]`;
 const read = id => `.ws-read[data-message-id="${id}"]`;
 const bar = sel => `${sel} .ws-reply-bar`;
@@ -228,13 +228,13 @@ const MORE = [
     view: 'compact', theme: 'light', width: 1000,
     checks: [
       { name: 'the four tabs', selector: '.ws-mtg-sec-tab', count: 4 },
-      { name: 'the notes under the tabs', selector: '.ws-mtg-sec-body', below: '.ws-mtg-sec-tabs' },
+      { name: 'the notes under the tabs', selector: '.ws-mtg-meeting-section', below: '.ws-mtg-sec-tab' },
       { name: 'no action items column', selector: '.ws-mtg-items', absent: true },
     ],
     covers: ['mv3.narrow'],
   },
   {
-    id: 'T46', step: [3], title: 'Compact hides the old strip’s choices in Settings › Note templates', route: '#/settings/meetings-templates',
+    id: 'T46', step: [3], title: 'Compact’s Settings › Note templates: no "When you open a meeting" or pins', route: '#/settings/meetings-templates',
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
       { name: 'no "When you open a meeting" card', selector: '.ws-card:has([data-action="meetings-settings-open-on"])', absent: true },
@@ -242,16 +242,22 @@ const MORE = [
       { name: 'no "Pin as a summary tab"', selector: '[data-action="meetings-settings-pin"]', absent: true },
       { name: 'the template cards', selector: '.ws-ms-tpl-card', min: 2 },
     ],
-    covers: ['mv3.settings-compact'],
+    covers: ['mv3.settings-removed'],
   },
   {
-    id: 'T47', step: [3], title: 'A meeting’s Files tab', route: `#/meetings/${SEED_IDS.readyMeeting}/files`,
+    id: 'T47', step: [3], title: 'A plugin’s minutes as a document in Notes’ picker', route: MTG,
     view: 'compact', theme: 'light', width: 1440,
+    action: [until('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="plugin:digest"]'), click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="plugin:digest"]'),
+      { name: 'untilText', arg: { selector: '.ws-mtg-minutes', text: 'three decisions' } }, menu('details.ws-mtg-doc-picker')],
+    // Notes shows the meeting's own notes again for the stops after this one.
+    after: click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="meeting-notes"]'),
     checks: [
-      { name: 'the Files tab is shown', selector: `${SEC_TAB('files')}[aria-selected="true"]`, count: 1 },
-      { name: 'the original transcript', selector: '.ws-mtg-file', text: 'transcript.vtt' },
+      { name: 'Digest in the picker, under From plugins', selector: '.ws-mtg-doc-picker .ws-menu-panel', text: ['From plugins', 'Digest'], order: true },
+      { name: 'the picker names it', selector: '.ws-mtg-doc-pick-name', exact: 'Digest' },
+      { name: 'its minutes, as text', selector: '.ws-mtg-minutes .ws-md', text: 'three decisions and two follow-ups' },
+      { name: 'no document tools for it', selector: '.ws-mtg-doctools [data-action="doc-edit"]', absent: true },
     ],
-    covers: ['mv3.files-tab'],
+    covers: ['mv3.plugin-minutes'],
   },
   {
     id: 'T48', step: [3], title: 'An old link: /summary opens Notes', route: `#/meetings/${SEED_IDS.readyMeeting}/summary`,
@@ -1204,7 +1210,8 @@ export const STOPS = [
     view: 'compact', theme: 'light', width: 1440,
     checks: [
       { name: 'Notes is the tab shown', selector: `${SEC_TAB('notes')}[aria-selected="true"]`, count: 1 },
-      { name: 'Notes, Transcript, Tasks and Files', selector: '.ws-mtg-sec-tabs', text: ['Notes', 'Transcript', 'Tasks', 'Files'], order: true },
+      { name: 'Notes, Transcript, Tasks and Files', selector: '.ws-pane-tabs[aria-label="Meeting sections"]', text: ['Notes', 'Transcript', 'Tasks', 'Files'], order: true },
+      { name: 'one row of tabs: no "Meeting" section tab', selector: '[data-tab="mtg-meeting"]', absent: true },
       { name: 'the notes', selector: '.ws-mtg-detail[data-panel="notes"] .ws-mtg-docpage .ws-md' },
       { name: 'the list, its own section', selector: '.ws-mtg-row', min: 2 },
       { name: 'no strip, summary tabs or action items column', selector: '.ws-mtg-strip, .ws-mtg-tabs, .ws-mtg-items', absent: true },
@@ -1254,17 +1261,15 @@ export const STOPS = [
     covers: ['mv3.list-needs-you'],
   },
   {
-    id: 'T19', step: [3, 5], title: 'Settings › Note templates: opening a meeting and the templates', route: '#/settings/meetings-templates',
-    view: 'default', theme: 'light', width: 1440, scroll: '.ws-card:has([data-action="meetings-settings-open-on"])',
+    id: 'T19', step: [3, 5], title: 'Settings › Note templates: the templates, and no "When you open a meeting"', route: '#/settings/meetings-templates',
+    view: 'default', theme: 'light', width: 1440,
     checks: [
-      { name: '"When you open a meeting"', selector: '#workspace-main', text: 'When you open a meeting' },
-      { name: 'Summary, Transcript, Notes', selector: '[data-action="meetings-settings-open-on"]', count: 3 },
-      { name: 'Summary is chosen', selector: '[data-action="meetings-settings-open-on"][data-v="summary"][aria-pressed="true"]', count: 1 },
-      { name: 'the action items switch', selector: '#workspace-main', text: 'Show action items beside the summary' },
-      { name: 'the pinned list', selector: '.ws-ms-pins', text: ['Formal summary', 'Short summary'], order: true },
+      { name: 'no "When you open a meeting" card', selector: '.ws-card:has([data-action="meetings-settings-open-on"])', absent: true },
+      { name: 'no pinned list or Pin a summary ▾', selector: '.ws-ms-pins, details[data-menu="ms-pin-add"]', absent: true },
+      { name: 'the default template', selector: 'select[aria-label="Default template"]', count: 1 },
       { name: 'a Formal summary template card', selector: '.ws-ms-tpl-card[data-template="formal-summary"]', count: 1 },
     ],
-    covers: ['mv3.settings-open-on', 'ct5.formal-template'],
+    covers: ['mv3.settings-removed', 'ct5.formal-template'],
   },
 
   // ---------------------------------------------------------------- step 4 (tasks-provider-checks.mjs, tasks-dates-checks.mjs, settings-tasks-checks.mjs)

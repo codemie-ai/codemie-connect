@@ -61,29 +61,29 @@ function used({ templates = [note('meeting-notes', 'builtin'), note(RETRO), note
   };
 }
 
-test('usesOf counts the default, rules, pins and summary automations that use those ids, and never a meeting’s own choice', () => {
+test('usesOf counts the default, rules and summary automations that use those ids, and never a meeting’s own choice', () => {
   const s = used();
-  assert.deepEqual(usesOf(s, [RETRO]), { default: true, rules: 1, pins: 1, automations: ['Weekly summary'] });
-  assert.deepEqual(usesOf(s, [RETRO, PLAN]), { default: true, rules: 2, pins: 2, automations: ['Weekly summary', 'Client summary'] });
-  assert.deepEqual(usesOf(s, [PLAN]), { default: false, rules: 1, pins: 1, automations: ['Client summary'] });
+  assert.deepEqual(usesOf(s, [RETRO]), { default: true, rules: 1, automations: ['Weekly summary'] });
+  assert.deepEqual(usesOf(s, [RETRO, PLAN]), { default: true, rules: 2, automations: ['Weekly summary', 'Client summary'] });
+  assert.deepEqual(usesOf(s, [PLAN]), { default: false, rules: 1, automations: ['Client summary'] });
   // Nothing uses it: only a meeting chose it.
   const meetingOnly = { ...s, settings: { meetings: {} }, records: [meetingRec('plugin.crew.only')] };
-  assert.deepEqual(usesOf(meetingOnly, ['plugin.crew.only']), { default: false, rules: 0, pins: 0, automations: [] });
-  assert.deepEqual(usesOf(s, []), { default: false, rules: 0, pins: 0, automations: [] });
-  assert.deepEqual(usesOf(null, [RETRO]), { default: false, rules: 0, pins: 0, automations: [] });
+  assert.deepEqual(usesOf(meetingOnly, ['plugin.crew.only']), { default: false, rules: 0, automations: [] });
+  assert.deepEqual(usesOf(s, []), { default: false, rules: 0, automations: [] });
+  assert.deepEqual(usesOf(null, [RETRO]), { default: false, rules: 0, automations: [] });
 });
 
 test('lostUses counts only the plugin note templates the new snapshot lost', () => {
   const before = used();
   const off = { ...before, noteTemplates: before.noteTemplates.filter(t => t.id !== RETRO) };
-  assert.deepEqual(lostUses(before, off), { default: true, rules: 1, pins: 1, automations: ['Weekly summary'] });
+  assert.deepEqual(lostUses(before, off), { default: true, rules: 1, automations: ['Weekly summary'] });
   // Still there: nothing lost.
-  assert.deepEqual(lostUses(before, before), { default: false, rules: 0, pins: 0, automations: [] });
+  assert.deepEqual(lostUses(before, before), { default: false, rules: 0, automations: [] });
   // A built-in or a user template going is not a plugin change.
   const custom = used({ templates: [note('meeting-notes', 'builtin'), note('tpl-mine', 'custom'), note(RETRO)] });
   custom.settings.meetings.defaultTemplate = 'tpl-mine';
-  assert.deepEqual(lostUses(custom, { ...custom, noteTemplates: custom.noteTemplates.filter(t => t.id !== 'tpl-mine') }), { default: false, rules: 0, pins: 0, automations: [] });
-  assert.deepEqual(lostUses(null, null), { default: false, rules: 0, pins: 0, automations: [] });
+  assert.deepEqual(lostUses(custom, { ...custom, noteTemplates: custom.noteTemplates.filter(t => t.id !== 'tpl-mine') }), { default: false, rules: 0, automations: [] });
+  assert.deepEqual(lostUses(null, null), { default: false, rules: 0, automations: [] });
 });
 
 test('missing and back: the choices are the same objects and all use the template again', () => {
@@ -94,23 +94,21 @@ test('missing and back: the choices are the same objects and all use the templat
   assert.equal(off.settings, before.settings);
   assert.equal(off.records, before.records);
   const on = { ...off, noteTemplates: before.noteTemplates };
-  assert.deepEqual(lostUses(off, on), { default: false, rules: 0, pins: 0, automations: [] });
-  assert.deepEqual(usesOf(on, [RETRO, PLAN]), { default: true, rules: 2, pins: 2, automations: ['Weekly summary', 'Client summary'] });
+  assert.deepEqual(lostUses(off, on), { default: false, rules: 0, automations: [] });
+  assert.deepEqual(usesOf(on, [RETRO, PLAN]), { default: true, rules: 2, automations: ['Weekly summary', 'Client summary'] });
   assert.equal(on.settings, before.settings);
   assert.equal(on.records, before.records);
 });
 
 test('usesText says each affected choice and what happens now; nothing when nothing is affected', () => {
-  const none = { default: false, rules: 0, pins: 0, automations: [] };
+  const none = { default: false, rules: 0, automations: [] };
   assert.equal(usesText(none), '');
   assert.equal(usesText({ ...none, default: true }), 'Your default template isn’t available, so Connect uses Meeting notes.');
   assert.equal(usesText({ ...none, rules: 1 }), '1 rule uses your default template.');
   assert.equal(usesText({ ...none, rules: 2 }), '2 rules use your default template.');
-  assert.equal(usesText({ ...none, pins: 1 }), '1 pinned tab is hidden.');
-  assert.equal(usesText({ ...none, pins: 2 }), '2 pinned tabs are hidden.');
   assert.equal(usesText({ ...none, automations: ['Weekly summary'] }), '“Weekly summary” will skip its runs.');
   assert.equal(usesText({ ...none, automations: ['Weekly summary', 'Client summary'] }), '“Weekly summary” and “Client summary” will skip their runs.');
   assert.equal(usesText({ ...none, automations: ['A', 'B', 'C'] }), '“A”, “B” and “C” will skip their runs.');
-  assert.equal(usesText({ default: true, rules: 2, pins: 1, automations: ['Weekly summary'] }),
-    'Your default template isn’t available, so Connect uses Meeting notes. 2 rules use your default template. 1 pinned tab is hidden. “Weekly summary” will skip its runs.');
+  assert.equal(usesText({ default: true, rules: 2, automations: ['Weekly summary'] }),
+    'Your default template isn’t available, so Connect uses Meeting notes. 2 rules use your default template. “Weekly summary” will skip its runs.');
 });

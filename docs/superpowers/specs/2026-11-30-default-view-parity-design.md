@@ -180,6 +180,8 @@ With default settings, these may differ from the original:
 - Return cancelling the review dialog, a safety fix already on this branch (§ 7).
 - the "Run with" control in the Make notes form's side column, closed, with its status chip (`make-notes-run-with`), because Compact and Default use the same control (2026-12-03-run-with-picker-design.md, approved by the user's delegation);
 - the "Run with" control in the Draft options popover, closed and open, drawn in Default too (the popover is shared by both views; same design, same approval). The `parity` set does not record an open popover, so this is checked by the `reply` set (R39).
+- a plugin's minutes (its `call.minutes` text) as a document in the Notes section's document picker, after the meeting's own documents, in both views (2026-12-03-compact-meetings-inbox-today-design.md § 1, the user's ruling in Task 1's fix round). The `parity` screens load no plugin, so it needs no entry in `parity-allowed.mjs` (one nothing needs fails the run); the `meetings-view` set checks it (V9).
+- the "When you open a meeting" card and the templates' "Pin as a summary tab" item, removed from Settings › Note templates in both views (same ruling): nothing reads `openOn`, `actionItems` or `summaryTabs` any more, which stay stored. This returns that screen to the original, so its earlier allowances (`open-meeting-card`, `template-pins`) are gone.
 
 Nothing else on an existing screen may differ. If implementation turns up another visible difference, Default goes back to the original. If that would undo a fix, the difference is reported to the user and added to this list. Hidden menu pages are opt-in and work in both views.
 

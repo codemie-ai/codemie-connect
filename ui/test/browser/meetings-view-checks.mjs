@@ -1,11 +1,13 @@
 // Browser checks of Compact's meeting view (spec docs/superpowers/specs/2026-12-03-compact-meetings-inbox-today-design.md
 // § 1, which replaced 2026-11-23-meetings-view-design.md's strip), run by workspace-e2e.mjs with its
 // MOCKED native bridge: Compact keeps its two sections (the list and the meeting) and draws
-// Default's meeting in the second — the header, the Notes, Transcript, Tasks and Files tabs with
-// Default's document tools, smaller text — with no strip, summary tabs or action items column;
-// old links open the tab they name, the stored v1 layout is read once, an edit's typed text
-// survives a redraw and a view change, and nothing is sent or written without a click. Compact
-// only (Default draws the original sections: meetings-default-checks.mjs). Both themes and
+// Default's meeting in the second — the header, then the Notes, Transcript, Tasks and Files tabs
+// in the section's one strip (with its ‹ › and ⋯), Default's document tools, smaller text — with
+// no strip, summary tabs or action items column; old links open the tab they name, the stored v1
+// layout is read once, a plugin's minutes are a document in Notes' picker (V9, in both views),
+// an edit's typed text survives a redraw and a view change, and nothing is sent or written
+// without a click. Compact only otherwise (Default draws the original sections:
+// meetings-default-checks.mjs). Both themes and
 // 1000/1440/1680 px for V1; the rest run once each. It proves the window's side, never native
 // Graph, folders or Claude.
 import { CLIP_SELECTORS, FIXED_NOW } from './compact-checks.mjs';
@@ -15,7 +17,7 @@ const row = id => `.ws-mtg-row[data-id="${id}"]`;
 /** The meeting's ⋯, in its header. */
 const meetingMenu = id => `.ws-mtg-head [data-menu="meeting-${id}"]`;
 /** Compact's tab for a meeting section. */
-const tab = pane => `.ws-mtg-sec-tabs [role="tab"][data-tab="${pane}"]`;
+const tab = pane => `.ws-mtg-sec-tab[data-tab="${pane}"]`;
 
 /** Elements matching CLIP_SELECTORS, plus the meeting view's own, that clip their content
  *  (compact-checks.mjs's noClip, with the tabs and the document tools). */
@@ -92,9 +94,16 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await check(`meetings-view V1: ${theme} compact ${width}`, async () => {
         await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
         // Default's meeting: the four tabs, Notes shown, and its document tools.
-        const tabs = await page.locator('.ws-mtg-sec-tabs [role="tab"]').allInnerTexts();
+        const tabs = await page.locator('.ws-mtg-sec-tab').allInnerTexts();
         assert(tabs.map(t => t.replace(/\d+$/, '').trim()).join('|') === 'Notes|Transcript|Tasks|Files', `tabs: ${tabs.join('|')}`);
         assert(await page.locator(`${tab('notes')}[aria-selected="true"]`).count() === 1, 'Notes is shown');
+        // One row of tabs: the four sit in the meeting section's strip, with its ‹ › and ⋯, in
+        // place of its own "Meeting" tab.
+        const rows = await page.evaluate(() => {
+          const pane = document.querySelector('.ws-mtg-meeting-section').closest('.ws-pane');
+          return { lists: pane.querySelectorAll('[role="tablist"]').length, meetingTab: pane.querySelectorAll('[data-tab="mtg-meeting"]').length, tools: !!pane.querySelector('.ws-pane-strip .ws-mtg-sec-tab') && !!pane.querySelector('.ws-pane-strip [data-action="dock-collapse"]') && !!pane.querySelector('.ws-pane-strip .ws-dock-menu') };
+        });
+        assert(rows.lists === 1 && rows.meetingTab === 0 && rows.tools, `one tab row: ${JSON.stringify(rows)}`);
         for (const sel of ['.ws-mtg-doc-picker > summary', '.ws-mtg-doctools [data-action="meeting-make-notes"]', '.ws-mtg-doctools [data-action="doc-edit"]', '.ws-mtg-doctools [data-menu^="doc-mtg-philips-"] > summary']) {
           assert(await page.locator(sel).count() === 1, `Default's document tools: ${sel}`);
         }
@@ -273,6 +282,45 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await context.close().catch(() => {});
   }
 
+  // ---------------------------------------------------------------- V9: a plugin's minutes in Notes' picker, both views
+  for (const view of ['compact', 'default']) {
+    const { page, context, errors } = await openAny({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900, settings: { view } });
+    const seen = [];
+    page.on('request', req => { if (/e\.test/.test(req.url())) seen.push(req.url()); });
+    await check(`meetings-view V9 (${view}): a plugin’s minutes are a document in Notes’ picker, as escaped text only`, async () => {
+      await page.waitForSelector('.ws-mtg-doc-pick-sum');
+      await page.evaluate(() => {
+        window.__minutes = {
+          pluginId: 'pod', name: 'Podervianskyi',
+          minutes: ['## Настрій\n<script>window.__ran=1</script><img src=x onerror="window.__xss=1"> [l](https://e.test) <b>bold</b>'],
+          lines: ['Настрій'],
+        };
+      });
+      await page.evaluate(() => window.__workspace.render());
+      await settled(page);
+      const item = '.ws-mtg-doc-picker [data-action="doc-view"][data-doc="plugin:pod"]';
+      await page.waitForSelector(item, { state: 'attached' });
+      await page.click('.ws-mtg-doc-picker > summary');
+      assert(/From plugins[\s\S]*Podervianskyi/.test(await page.locator('.ws-mtg-doc-picker .ws-menu-panel').textContent()), 'under From plugins');
+      await page.click(item);
+      await page.waitForSelector('.ws-mtg-minutes .ws-md h3:has-text("Настрій")');
+      assert(await page.locator('.ws-mtg-doc-pick-name').innerText() === 'Podervianskyi', 'the picker names it');
+      assert(await page.evaluate(() => window.__xss) === undefined && await page.evaluate(() => window.__ran) === undefined, 'nothing of it ran');
+      assert(await page.locator('.ws-mtg-minutes a[href], .ws-mtg-minutes img').count() === 0, 'no link or image');
+      assert(/&lt;b&gt;bold&lt;\/b&gt;/.test(await page.content()), 'raw HTML is escaped text');
+      assert(await page.locator('.ws-mtg-doctools [data-action="doc-edit"], .ws-mtg-head [data-action="doc-delete"]').count() === 0, 'no edit or delete for it');
+      await noOverflow(page, assert, `${view} plugin minutes`);
+      await shot(page, `meetings-view-plugin-minutes-${view}`);
+      // The meeting's own notes again from the picker.
+      await page.click('.ws-mtg-doc-picker > summary');
+      await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="meeting-notes"]');
+      await page.waitForSelector('.ws-mtg-docpage[data-doc="meeting-notes"] .ws-md h3');
+      assert(seen.length === 0, `a remote request was made: ${seen.join(', ')}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   // ---------------------------------------------------------------- V10: an edit survives a redraw and a view change
   {
     const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900 });
@@ -289,7 +337,7 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
       await page.waitForSelector('#workspace-app[data-view="default"] #meeting-doc-editor');
       assert(await page.inputValue('#meeting-doc-editor') === mine, 'in Default');
       await page.evaluate(() => window.__workspace.store.mutate('settings_update', { view: 'compact' }));
-      await page.waitForSelector('#workspace-app[data-view="compact"] .ws-mtg-sec-tabs #mtg-sec-tab-notes[aria-selected="true"]');
+      await page.waitForSelector('#workspace-app[data-view="compact"] #mtg-sec-tab-notes[aria-selected="true"]');
       await page.waitForSelector('#meeting-doc-editor');
       assert(await page.inputValue('#meeting-doc-editor') === mine, 'back in Compact');
       assert((await calls(page, 'meeting_doc')).length === 0, 'nothing saved');

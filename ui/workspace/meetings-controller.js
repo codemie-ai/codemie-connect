@@ -68,7 +68,7 @@ export function createMeetingsController({
   view = () => viewOf(snap().settings),
   // The Tasks section's Accept and Accept all (spec "The task target"): Connect's own board by default; app.js passes `activeTaskTarget`,
   // the active provider's.
-  taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }), undo: async () => ({ done: [], failed: [] }) },
+  taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }) },
 }) {
   const v = () => state.meetings;
   /** Whether the page is Default's: the original sections. */
@@ -526,12 +526,12 @@ export function createMeetingsController({
       return true;
     }
     // ←/→ on Compact's tabs: the meeting's section before or after, as on Default's section tabs.
-    if (!sections() && ['ArrowLeft', 'ArrowRight'].includes(ev.key) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.target?.closest?.('.ws-mtg-sec-tabs [role=tab]')) {
+    if (!sections() && ['ArrowLeft', 'ArrowRight'].includes(ev.key) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.target?.closest?.('.ws-mtg-sec-tab')) {
       ev.preventDefault?.();
-      const at = Math.max(0, MEETING_SECTIONS.indexOf(ev.target.closest('.ws-mtg-sec-tabs [role=tab]').dataset.tab));
+      const at = Math.max(0, MEETING_SECTIONS.indexOf(ev.target.closest('.ws-mtg-sec-tab').dataset.tab));
       v().pane = MEETING_SECTIONS[(at + (ev.key === 'ArrowRight' ? 1 : -1) + MEETING_SECTIONS.length) % MEETING_SECTIONS.length];
       await rerender();
-      focus(`.ws-mtg-sec-tabs [data-tab="${quoted(v().pane)}"]`);
+      focus(`.ws-mtg-sec-tab[data-tab="${quoted(v().pane)}"]`);
       return true;
     }
     // "/" focuses the search field (not while typing somewhere).
@@ -1127,7 +1127,7 @@ export function createMeetingsController({
         view.pane = MEETING_SECTIONS.includes(el.dataset.tab) ? el.dataset.tab : 'notes';
         if (sections()) showTab(view.pane);
         await rerender();
-        return focus(sections() ? `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${quoted(view.pane)}"]` : `.ws-mtg-sec-tabs [data-tab="${quoted(view.pane)}"]`);
+        return focus(sections() ? `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${quoted(view.pane)}"]` : `.ws-mtg-sec-tab[data-tab="${quoted(view.pane)}"]`);
       }
       case 'meeting-tasks-accept': return acceptAll(id);
       case 'meeting-list-toggle': {

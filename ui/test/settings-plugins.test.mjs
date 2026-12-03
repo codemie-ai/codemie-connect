@@ -621,7 +621,7 @@ function crewSnapshot(templates = ['meeting-notes', RETRO, PLAN]) {
     ],
   };
 }
-const LOST_RETRO = 'Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. 1 pinned tab is hidden. “Weekly summary” will skip its runs.';
+const LOST_RETRO = 'Your default template isn’t available, so Connect uses Meeting notes. 1 rule uses your default template. “Weekly summary” will skip its runs.';
 
 /** The controller with Crew kit installed. `after` is the snapshot `refresh()` brings once a
  *  change is answered (null: it fails); `answers` overrides plugin requests. */
@@ -705,7 +705,7 @@ test('Remove’s confirmation says what all of the plugin’s note templates aff
   await h.c.load();
   await h.c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
   const modal = h.calls.modals.at(-1);
-  assert.match(modal.body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. 1 pinned tab is hidden\. “Weekly summary” and “Client summary” will skip their runs\./);
+  assert.match(modal.body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. “Weekly summary” and “Client summary” will skip their runs\./);
   assert.ok(!h.calls.requests.some(([op]) => op === 'remove'), 'nothing sent yet');
   await modal.onSubmit({ has: () => false });
   assert.deepEqual(h.calls.requests.find(([op]) => op === 'remove')[1], { id: 'crew', deleteData: false });
@@ -737,6 +737,6 @@ test('Remove’s confirmation counts the templates of a plugin that is off, from
   });
   await c.load();
   await c.handle('plugin-remove', { dataset: { pluginId: 'crew' } });
-  assert.match(h.calls.modals.at(-1).body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. 1 pinned tab is hidden\. “Weekly summary” and “Client summary” will skip their runs\./);
+  assert.match(h.calls.modals.at(-1).body, /Your default template isn’t available, so Connect uses Meeting notes\. 1 rule uses your default template\. “Weekly summary” and “Client summary” will skip their runs\./);
   assert.ok(!h.calls.requests.some(([op]) => op === 'remove'), 'nothing sent before confirming');
 });

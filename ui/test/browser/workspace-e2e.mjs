@@ -75,7 +75,7 @@ const server = createServer(async (req, res) => {
     }
     // meetings-view-checks.mjs V9: a mock plugin frame hook, beside the existing plugin mocks
     // above. No synthetic frame actually declares `call.minutes` for this check, so the served
-    // copy of the real host.js is wrapped to answer `callSlots()`/`minutesPlugins()` from a plain
+    // copy of the real host.js is wrapped to answer `callSlots()` from a plain
     // page global, `window.__minutes = {pluginId, name, minutes, lines}`, as if a plugin's frame had
     // declared that slot. The real module on disk (and every other import of it, including the
     // node:test suite) is untouched; only what this server hands the browser for this one path is.
@@ -88,7 +88,6 @@ const server = createServer(async (req, res) => {
 export function createPluginHost(opts) {
   const api = __realCreatePluginHost(opts);
   const realCallSlots = api.callSlots;
-  const realMinutesPlugins = api.minutesPlugins;
   const realSetCall = api.setCall;
   // callSlots() only answers slots whose \`call\` names the meeting shown (view-meetings.js
   // \`slotsOf\`): remember the latest one setCall() was given, so the injected slot can match it.
@@ -98,11 +97,6 @@ export function createPluginHost(opts) {
     const base = realCallSlots ? realCallSlots() : [];
     const extra = typeof window === 'undefined' ? null : window.__minutes;
     return extra && lastCall ? [...base, { plugin: extra.pluginId, pluginName: extra.name, call: lastCall.name, header: [], menu: [], minutes: extra.minutes || [], lines: extra.lines || [] }] : base;
-  };
-  api.minutesPlugins = () => {
-    const base = realMinutesPlugins ? realMinutesPlugins() : [];
-    const extra = typeof window === 'undefined' ? null : window.__minutes;
-    return extra ? [...base, { id: extra.pluginId, name: extra.name }] : base;
   };
   return api;
 }

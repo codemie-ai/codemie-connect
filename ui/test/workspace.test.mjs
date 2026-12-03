@@ -23,7 +23,7 @@ import { controlSelector, soleMatch } from '../workspace/ui.js';
 import { tasksPage } from '../workspace/view-tasks.js';
 import { dueInfo, newTasksView, quickDates } from '../workspace/tasks-model.js';
 import { makeNotesBody, markMatch, shownCall } from '../workspace/view-meetings.js';
-import { meetings } from '../workspace/view-meeting-sections.js';
+import { meetingSections, meetings } from '../workspace/view-meeting-sections.js';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
@@ -1614,8 +1614,8 @@ const reads = (overrides = {}) => id => ({
 const meetingsCtx = (view = {}, extra = {}) => ({ state: { meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() }, now: MEET_NOW, banners: '', reads: reads(), ...extra });
 /** One list row, from its button to the next. */
 const rowOf = (html, id) => html.match(new RegExp(`<button type="button" class="ws-mtg-row[^"]*"[^>]*data-id="${id}"[^]*?</button>`))?.[0] || '';
-/** The meeting: its section, holding the header, the four tabs and the one shown. */
-const detailOf = html => html.match(/<section class="ws-mtg-meeting-section"[^]*$/)?.[0] || '';
+/** The meeting: its header, the strip with the four tabs, and the section shown. */
+const detailOf = html => html.match(/(?:<div class="ws-mtg-top">|<section class="ws-mtg-meeting-section")[^]*$/)?.[0] || '';
 const headOf = html => html.match(/<header class="ws-mtg-head"[^]*?<\/header>/)?.[0] || '';
 /** The meeting's ⋯ menu, in the header. */
 const meetingMenuOf = (html, id) => html.match(new RegExp(`<details class="ws-menu[^"]*" data-menu="meeting-${id}"[^]*?</details>`))?.[0] || '';
@@ -1806,8 +1806,11 @@ test('meeting: the title once, the people as faces, Default’s four tabs and No
   assert.match(stack, /% talking/);
   // A person's tasks open the Tasks tab.
   assert.match(stack, /data-action="meeting-tab" data-tab="tasks">\d+ tasks?</);
-  // One Meeting section holding Notes, Transcript, Tasks and Files as tabs; no strip.
-  assert.match(html, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/);
+  // One row of tabs: Notes, Transcript, Tasks and Files in the meeting section's own strip, in
+  // place of its "Meeting" tab, with its ‹ › and ⋯ kept; no strip under the header.
+  assert.doesNotMatch(html, /data-tab="mtg-meeting"/);
+  assert.equal((html.match(/role="tablist"/g) || []).length, 2, 'the list’s tabs and the meeting’s');
+  assert.match(html, /<div class="ws-pane-strip">\s*<div class="ws-pane-tabs" role="tablist" data-section-tab="mtg-meeting" aria-label="Meeting sections"><button type="button" class="ws-mtg-sec-tab"[^]*?<\/div>\s*<div class="ws-pane-tools">[^]*?data-action="dock-collapse"[^]*?ws-dock-menu/);
   assert.deepEqual([...detail.matchAll(/class="ws-mtg-sec-tab" role="tab"[^>]*aria-selected="(true|false)"[^>]*>[^]*?<span>([^<]+)<\/span>/g)].map(m => [m[2], m[1]]), [['Notes', 'true'], ['Transcript', 'false'], ['Tasks', 'false'], ['Files', 'false']]);
   assert.doesNotMatch(detail, /ws-mtg-strip|ws-mtg-tabs|ws-mtg-items|meeting-copy-tab|ws-mtg-with/);
   // ⋯ in the header; Review 2 tasks while Tasks isn't shown.
@@ -2247,6 +2250,32 @@ test('notes: one toolbar, no document chips, no One/Side by side switch', () => 
   assert.equal((busy.match(/Making Short summary/g) || []).length, 1);
   assert.match(busy, /class="ws-mtg-runline"[^]*?Making Short summary/);
   assert.match(busy, /<div class="ws-mtg-docpage"/);
+});
+
+test('a plugin’s minutes are a document in Notes’ picker, drawn as escaped text, the same in both views', () => {
+  const s = meetingsSnapshot();
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  const call = rec.data.folder.split('/').pop();
+  const callSlots = [{ plugin: 'digest', pluginName: 'Digest', call, header: [], menu: [], minutes: ['## Mood\n[x](https://e.test) <b>hi</b> <img src=x onerror=alert(1)>', 'Second item'], lines: [] }];
+  for (const draw of [meetings, meetingSections]) {
+    // The picker lists it after the meeting's documents, under From plugins.
+    const notes = (draw(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' }, { callSlots })));
+    const picker = notes.match(/<details class="ws-menu[^"]*ws-mtg-doc-picker[^"]*"[^]*?<\/details>/)?.[0] || '';
+    assert.deepEqual(menuLabels(picker).slice(-6), ['Short summary', '—', '#From plugins', 'Digest', '—', 'Compare side by side'], draw.name);
+    assert.match(picker, /data-action="doc-view" data-id="mtg-philips" data-doc="plugin:digest"/);
+    // Picked: its text as a page, escaped, with no link, image or document tools.
+    const shown = (draw(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes', docView: { 'mtg-philips': 'plugin:digest' } }, { callSlots })));
+    const page = shown.match(/<div class="ws-mtg-docpage ws-mtg-minutes" data-doc="plugin:digest">[^]*?<\/div>/)?.[0] || '';
+    assert.match(page, /<article class="ws-md"><h[23]>Mood<\/h[23]>/, draw.name);
+    assert.match(page, /&lt;b&gt;hi&lt;\/b&gt;/);
+    assert.match(page, /Second item/);
+    assert.doesNotMatch(page, /<a |<img|<b>/);
+    assert.match(page, /Minutes from the Digest plugin/);
+    assert.match(shown, /class="ws-mtg-doc-pick-name">Digest</);
+    assert.doesNotMatch(shown, /data-action="doc-(edit|delete|version|copy)"/);
+    // Without minutes for this meeting, nothing changes.
+    assert.doesNotMatch((draw(s, meetingsCtx({ selected: 'mtg-philips', pane: 'notes' }, { callSlots: [{ ...callSlots[0], call: 'another-folder' }] }))), /From plugins|plugin:digest/);
+  }
 });
 
 test('notes: the document reads as a page', () => {

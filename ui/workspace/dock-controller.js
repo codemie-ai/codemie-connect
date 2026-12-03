@@ -251,8 +251,10 @@ export function attachDock(doc, {
       const name = T[p.active].title;
       if (p.collapsed) return p === src ? null : { type: 'merge', pane: p.id, zone: r, label: `Add to ${name}` };
       const strip = el.closest('.ws-pane-strip');
-      if (strip) {
-        const tabs = [...paneNode.querySelectorAll('.ws-dock-tab')];
+      const tabs = strip ? [...paneNode.querySelectorAll('.ws-dock-tab')] : [];
+      // A section that draws its own tabs (Compact's meeting) has no section tab to drop beside:
+      // over its strip a tab joins it, as over its body.
+      if (strip && tabs.length) {
         let index = tabs.findIndex(t => { const tr = t.getBoundingClientRect(); return at.clientX < tr.left + tr.width / 2; });
         if (index < 0) index = tabs.length;
         const ref = (tabs[index] || tabs.at(-1)).getBoundingClientRect();

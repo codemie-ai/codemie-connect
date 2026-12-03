@@ -496,7 +496,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       await page.waitForSelector('.ws-toast:has-text("Transcript opened beside Notes")');
       await page.waitForSelector('.ws-mtg-detail[data-panel="notes"] .ws-md h3');
       await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-      const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
+      const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab, [data-section-tab]')].map(t => t.dataset.tab || t.dataset.sectionTab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
       let row = await panes();
       assert(row.length === 3 && row[1].tabs.includes('mtg-notes') && row[2].tabs.join() === 'mtg-transcript', `sections ${JSON.stringify(row)}`);
       const header = await page.evaluate(sel => {
@@ -600,15 +600,15 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
     await check('layout E7 (Compact): page sections: the meeting’s Notes tab, the list resizes and collapses, the header and tabs stay in view, kept and Reset', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
       await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);
-      const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
+      const panes = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab, [data-section-tab]')].map(t => t.dataset.tab || t.dataset.sectionTab), width: Math.round(p.getBoundingClientRect().width), collapsed: p.classList.contains('ws-pane-collapsed') })), dock);
       let row = await panes();
       assert(row.length === 2 && row[0].tabs.join() === 'mtg-list' && row[1].tabs.join() === 'mtg-meeting', `sections ${JSON.stringify(row)}`);
       // The header and the tabs sit at the top of the meeting's section, above the tab shown.
       const strip = () => page.evaluate(sel => {
-        const section = document.querySelector(`${sel} .ws-mtg-meeting-section`);
-        const pane = section.closest('.ws-pane').getBoundingClientRect();
+        const section = document.querySelector(`${sel} .ws-mtg-meeting-section`).closest('.ws-pane');
+        const pane = section.getBoundingClientRect();
         const head = section.querySelector('.ws-mtg-head').getBoundingClientRect();
-        const bar = section.querySelector('.ws-mtg-sec-tabs').getBoundingClientRect();
+        const bar = section.querySelector('.ws-pane-strip:has(.ws-mtg-sec-tab)').getBoundingClientRect();
         const body = section.querySelector('.ws-mtg-detail').getBoundingClientRect();
         return { top: Math.round(bar.top), inView: head.top >= pane.top && bar.bottom <= body.top + 1 && bar.bottom <= pane.bottom };
       }, dock);
@@ -648,7 +648,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
       const reloaded = await panes();
       assert(JSON.stringify(reloaded) === JSON.stringify(row), `after reload ${JSON.stringify(reloaded)} (before ${JSON.stringify(row)})`);
       assert(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2')) === stored, 'the stored layout changed on reload');
-      const menu = `${dock} > .ws-pane:has(.ws-dock-tab[data-tab="mtg-meeting"]) .ws-dock-menu`;
+      const menu = `${dock} > .ws-pane:has([data-section-tab="mtg-meeting"]) .ws-dock-menu`;
       await page.click(`${menu} > summary`);
       await page.click(`${menu} [data-action="dock-reset"]`);
       await page.waitForSelector('.ws-toast:has-text("Meetings is back to its original layout")');
@@ -1297,7 +1297,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
   const V2 = 'codemie.layout.meetings.v2';
   const mdock = '.ws-dock[data-page="meetings"]';
   const kept = (page, key) => page.evaluate(k => localStorage.getItem(k), key);
-  const mpanes = page => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab')].map(t => t.dataset.tab), collapsed: p.classList.contains('ws-pane-collapsed') })), mdock);
+  const mpanes = page => page.evaluate(sel => [...document.querySelectorAll(`${sel} > .ws-pane`)].map(p => ({ tabs: [...p.querySelectorAll('.ws-dock-tab, .ws-pane-rail-tab, [data-section-tab]')].map(t => t.dataset.tab || t.dataset.sectionTab), collapsed: p.classList.contains('ws-pane-collapsed') })), mdock);
   const toView = async (page, view) => {
     await page.evaluate(v => window.__workspace.store.mutate('settings_update', { view: v }), view);
     await page.waitForSelector(view === 'compact' ? `${mdock} .ws-mtg-meeting-section` : `${mdock} .ws-dock-tab[data-tab="mtg-notes"]`);

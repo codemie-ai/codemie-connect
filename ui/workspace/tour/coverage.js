@@ -80,7 +80,7 @@ export const FEATURES = [
   { id: 'd2.reply-form', step: 2, text: 'Default Inbox: the reader’s actions, and the reply form with Draft with AI, Save draft and Review & send', spec: `${PARITY} § 7`, status: 'built' },
 
   // step 3: Meetings default view
-  { id: 'mv3.default-meeting', step: 3, text: 'Compact: A meeting draws Default’s meeting in its section: Notes, Transcript, Tasks and Files, Notes first, no strip, summary tabs or action items column', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.default-meeting', step: 3, text: 'Compact: A meeting draws Default’s meeting in its section: Notes, Transcript, Tasks and Files in its one tab row, Notes first, no strip, summary tabs or action items column', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.doc-tools', step: 3, text: 'Compact: Notes has Default’s document tools: the picker, New summary, Edit and ⋯', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.header-more', step: 3, text: 'Compact: The header’s ⋯ is Default’s', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.transcript-tab', step: 3, text: 'Compact: The Transcript tab', spec: COMPACT_MEETINGS, status: 'built' },
@@ -89,10 +89,9 @@ export const FEATURES = [
   { id: 'mv3.smaller', step: 3, text: 'Compact: The meeting is smaller: the title 20 px, the notes 13 px, the tabs 12 px', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.review-tasks', step: 3, text: 'Compact: "Review N tasks" opens the Tasks tab', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.narrow', step: 3, text: 'Compact: At 1000 the header and the four tabs fit the meeting’s section', spec: COMPACT_MEETINGS, status: 'built' },
-  { id: 'mv3.settings-compact', step: 3, text: 'Compact: Settings › Note templates hides "When you open a meeting" and the pins', spec: COMPACT_MEETINGS, status: 'built' },
-  { id: 'mv3.files-tab', step: 3, text: 'Compact: The Files tab', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.settings-removed', step: 3, text: 'Settings › Note templates has no "When you open a meeting" card and no pins, in both views', spec: COMPACT_MEETINGS, status: 'built' },
+  { id: 'mv3.plugin-minutes', step: 3, text: 'A plugin’s minutes as a document in Notes’ picker, as text, in both views', spec: COMPACT_MEETINGS, status: 'built' },
   { id: 'mv3.deep-links', step: 3, text: 'Compact: Old links (/summary, /tasks) open their tabs', spec: COMPACT_MEETINGS, status: 'built' },
-  { id: 'mv3.settings-open-on', step: 3, text: 'Settings: "When you open a meeting", the action items switch and the pinned list', spec: MEETINGS, status: 'built' },
   { id: 'd3.meeting-sections', step: 3, text: 'Default Meetings: the Notes, Transcript, Tasks and Files sections, with no strip, summary tabs or action items column', spec: `${PARITY} § 5`, status: 'built' },
 
   // step 4: Task provider and the Todoist plugin

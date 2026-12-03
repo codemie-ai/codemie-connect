@@ -36,8 +36,8 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
    *  four tabs, and the line with when and the people end inside it. */
   const headerFits = async (page, what) => {
     const fit = await page.evaluate(() => {
-      const top = document.querySelector('.ws-dock[data-page="meetings"] .ws-mtg-meeting-section');
-      const pane = top.closest('.ws-pane').getBoundingClientRect();
+      const top = document.querySelector('.ws-dock[data-page="meetings"] .ws-mtg-meeting-section').closest('.ws-pane');
+      const pane = top.getBoundingClientRect();
       const out = el => { const r = el.getBoundingClientRect(); return r.left < pane.left || r.right > pane.right - 1; };
       const name = el => el.textContent.trim() || el.querySelector('[aria-label]')?.getAttribute('aria-label') || el.tagName;
       const actions = [...top.querySelectorAll('.ws-mtg-head-title .ws-actions > *, .ws-mtg-sec-tab')];
@@ -75,7 +75,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
   const meetingMenu = '.ws-mtg-head .ws-menu[data-menu^="meeting-"]';
   /** Shows the meeting's tab `pane` (Notes, Transcript, Tasks, Files); the hash ends with it. */
   const openPane = async (page, pane) => {
-    if (!(await hash(page)).endsWith(`/${pane}`)) await page.click(`.ws-mtg-sec-tabs [role="tab"][data-tab="${pane}"]`);
+    if (!(await hash(page)).endsWith(`/${pane}`)) await page.click(`.ws-mtg-sec-tab[data-tab="${pane}"]`);
     await page.waitForFunction(p => location.hash.endsWith(`/${p}`), pane);
     await settled(page);
   };
@@ -134,7 +134,7 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
         // summary tabs, no action items column, and no page section per tab.
         await select(page, 'mtg-philips');
         await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
-        assert((await page.locator('.ws-mtg-sec-tabs [role="tab"]').allInnerTexts()).map(t => t.replace(/\d+$/, '').trim()).join('|') === 'Notes|Transcript|Tasks|Files', 'the four tabs');
+        assert((await page.locator('.ws-mtg-sec-tab').allInnerTexts()).map(t => t.replace(/\d+$/, '').trim()).join('|') === 'Notes|Transcript|Tasks|Files', 'the four tabs');
         assert(await page.locator('.ws-mtg-strip, .ws-mtg-tabs, .ws-mtg-items, [data-tab="mtg-notes"], [data-tab="mtg-transcript"]').count() === 0, 'no strip, column or section per tab');
         await page.click('.ws-mtg-doctools [data-action="doc-copy"]');
         await page.waitForFunction(() => /TL;DR/.test(window.__copied || ''));

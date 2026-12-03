@@ -115,17 +115,12 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.waitForSelector('.ws-ms-tpl-card[data-template="meeting-notes"]');
         assert(await page.locator('.ws-ms-tpl-card').count() === 3, 'the three built-ins');
         assert(/default/i.test(await page.locator('.ws-ms-tpl-card[data-template="meeting-notes"] .ws-ms-tpl-badges').innerText()), 'Meeting notes is the default');
-        // The choices only Compact's Meetings page uses say so: the card, and Pin in a template's menu.
-        assert(await page.locator('.ws-card:has(h2:has-text("When you open a meeting")) .ws-card-body > p.ws-ms-view-note').innerText() === 'Used in Compact view.', 'the card says which view uses it');
+        // No "When you open a meeting" card and no Pin item: nothing reads those settings now.
+        assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"], .ws-ms-pins').count() === 0, 'no open-a-meeting card');
         const tplMenu = '.ws-ms-tpl-card[data-template="meeting-notes"] details[data-menu="ms-tpl-meeting-notes"]';
         await page.click(`${tplMenu} > summary`);
-        const pin = page.locator(`${tplMenu} .ws-menu-item:has(.ws-menu-hint)`);
-        assert(await pin.count() === 1 && /^(Pin as a summary tab|Unpin from summary tabs)\s*Used in Compact view\.$/.test((await pin.innerText()).trim()), `the pin item: ${await pin.allInnerTexts()}`);
-        const lines = await pin.evaluate(el => { const [label, hint] = [el.querySelector('span'), el.querySelector('.ws-menu-hint')].map(x => x.getBoundingClientRect()); const item = el.getBoundingClientRect(); return { under: hint.top >= label.top + 10, inside: hint.bottom <= item.bottom + 1 && hint.right <= item.right + 1 }; });
-        assert(lines.under && lines.inside, `the line sits under the label, inside the item: ${JSON.stringify(lines)}`);
-        // Found and scrolled in one step: the read that Keep original .vtt's save asks for above can
-        // redraw the page up to 300 ms later, between Playwright's two. The menu stays open in it.
-        await page.evaluate(sel => document.querySelector(sel).scrollIntoView({ block: 'nearest' }), `${tplMenu}[open] .ws-menu-item:has(.ws-menu-hint)`);
+        assert(await page.locator(`${tplMenu} [data-action="meetings-settings-pin"], ${tplMenu} [data-action="meetings-settings-unpin"]`).count() === 0, 'no Pin item');
+        await page.evaluate(sel => document.querySelector(sel).scrollIntoView({ block: 'nearest' }), `${tplMenu}[open] .ws-menu-panel`);
         await noOverflow(page, 'templates');
         await shot(page, `${tag}-settings-meetings-template-menu`);
         await page.click(`${tplMenu} > summary`);
@@ -202,43 +197,7 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.waitForSelector('.ws-ms-tpl-card:has-text("Client recap") .ws-badge-info');
         await noOverflow(page, 'templates of every kind');
         await shot(page, `${tag}-settings-meetings-templates-all`);
-        const skillId = await page.locator('.ws-ms-tpl-card:has-text("Interview review")').getAttribute('data-template');
         const recapId = await page.locator('.ws-ms-tpl-card:has-text("Client recap")').getAttribute('data-template');
-        // "When you open a meeting": pin Short summary, then Meeting notes, from a template's ⋯;
-        // Move up puts Meeting notes first; Open a meeting on → Transcript.
-        await page.click('.ws-ms-tpl-card[data-template="short-summary"] .ws-menu > summary');
-        await page.click('.ws-ms-tpl-card[data-template="short-summary"] [data-action="meetings-settings-pin"]');
-        await waitCall(page, 'settings_update', "d => JSON.stringify(d.meetings?.summaryTabs) === JSON.stringify(['short-summary'])");
-        await page.waitForSelector('.ws-ms-pins li[data-pin="short-summary"]');
-        await page.click('.ws-ms-tpl-card[data-template="meeting-notes"] .ws-menu > summary');
-        await page.click('.ws-ms-tpl-card[data-template="meeting-notes"] [data-action="meetings-settings-pin"]');
-        await waitCall(page, 'settings_update', "d => JSON.stringify(d.meetings?.summaryTabs) === JSON.stringify(['short-summary','meeting-notes'])");
-        await page.waitForSelector('.ws-ms-pins li[data-pin="meeting-notes"]');
-        await page.click('.ws-ms-pins li[data-pin="meeting-notes"] [data-action="meetings-settings-pin-move"][data-d="-1"]');
-        await waitCall(page, 'settings_update', "d => JSON.stringify(d.meetings?.summaryTabs) === JSON.stringify(['meeting-notes','short-summary'])");
-        await page.waitForFunction(() => [...document.querySelectorAll('.ws-ms-pins li')].map(li => li.dataset.pin).join() === 'meeting-notes,short-summary');
-        await page.click('[data-action="meetings-settings-open-on"][data-v="transcript"]');
-        await waitCall(page, 'settings_update', "d => d.meetings?.openOn === 'transcript'");
-        await page.waitForSelector('[data-action="meetings-settings-open-on"][data-v="transcript"][aria-pressed="true"]');
-        await noOverflow(page, 'the open-a-meeting card');
-        await shot(page, `${tag}-settings-meetings-open`);
-        // Pin the other two templates to reach four: "Pin a summary" disables, for a mouse
-        // (aria-disabled + pointer-events:none) and for the keyboard (tabindex="-1", and Enter/
-        // Space on it blocked outright even while focused).
-        await page.click(`.ws-ms-tpl-card[data-template="${skillId}"] .ws-menu > summary`);
-        await page.click(`.ws-ms-tpl-card[data-template="${skillId}"] [data-action="meetings-settings-pin"]`);
-        await waitCall(page, 'settings_update', 'd => (d.meetings?.summaryTabs || []).length === 3');
-        await page.click(`.ws-ms-tpl-card[data-template="${recapId}"] .ws-menu > summary`);
-        await page.click(`.ws-ms-tpl-card[data-template="${recapId}"] [data-action="meetings-settings-pin"]`);
-        await waitCall(page, 'settings_update', 'd => (d.meetings?.summaryTabs || []).length === 4');
-        await page.waitForSelector('[data-menu="ms-pin-add"] > summary[aria-disabled="true"][tabindex="-1"]');
-        await page.focus('[data-menu="ms-pin-add"] > summary');
-        await page.keyboard.press('Enter');
-        await page.waitForTimeout(150);
-        assert(await page.locator('[data-menu="ms-pin-add"][open]').count() === 0, 'Enter must not open the disabled menu');
-        await page.keyboard.press(' ');
-        await page.waitForTimeout(150);
-        assert(await page.locator('[data-menu="ms-pin-add"][open]').count() === 0, 'Space must not open the disabled menu');
         const mine = recapId;
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] .ws-menu > summary`);
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] [data-action="meetings-settings-tpl-delete"]`);
@@ -416,17 +375,17 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
     const tag = `${view}-${theme}-${width}`;
     const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/meetings-templates', meetings: true, settings: { view }, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK, EVIL]; } });
     const card = `.ws-ms-tpl-card[data-template="${FEEDBACK.id}"]`;
-    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy, Make default and Pin${view === 'compact' ? ' (Default only: Compact hides the pins)' : ''}`, async () => {
+    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy and Make default`, async () => {
       await page.waitForSelector(card);
       const groups = await page.locator('.ws-ms-group-title').evaluateAll(els => els.map(h => h.firstChild.textContent));
       assert(groups.at(-1) === 'From plugins', groups.join());
       assert(await page.locator(`${card}:has-text("From People templates")`).count() === 1, 'the card names its plugin');
-      // ⋯: View, Edit a copy, Make default, Pin (Default only); no Edit, Reset or Delete.
+      // ⋯: View, Edit a copy, Make default; no Edit, Reset, Delete or Pin.
       await page.click(`${card} .ws-menu > summary`);
       const items = await page.locator(`${card} .ws-menu-item`).evaluateAll(els => els.map(b => b.dataset.action));
-      assert(items.join() === `meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default${view === 'compact' ? '' : ',meetings-settings-pin'}`, items.join());
-      // Compact hides the old strip's choices: no "When you open a meeting" card.
-      assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"]').count() === (view === 'compact' ? 0 : 2), `${view}: the open-a-meeting card`);
+      assert(items.join() === 'meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default', items.join());
+      // No "When you open a meeting" card in either view.
+      assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"]').count() === 0, `${view}: the open-a-meeting card`);
       await page.keyboard.press('Escape');
       // View from the card's button: read-only, the way back in the header, focus on Edit a copy.
       await page.click(`${card} .ws-ms-tpl-open`);
@@ -453,19 +412,12 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await page.click('[data-action="meetings-settings-tpl-close"]');
       await page.waitForSelector(card);
       assert(await page.locator('.ws-ms-tpl-card:has-text("Feedback (copy)")').count() === 1, 'the copy is one of yours');
-      // Make default and Pin from the ⋯.
+      // Make default from the ⋯.
       await settled(page);
       await page.click(`${card} .ws-menu > summary`);
       await page.click(`${card} [data-action="meetings-settings-tpl-default"]`);
       await waitCall(page, 'settings_update', `d => d.meetings?.defaultTemplate === ${JSON.stringify(FEEDBACK.id)}`);
       await page.waitForSelector(`${card} .ws-badge:has-text("Default")`);
-      if (view !== 'compact') {
-        await settled(page);
-        await page.click(`${card} .ws-menu > summary`);
-        await page.click(`${card} [data-action="meetings-settings-pin"]`);
-        await waitCall(page, 'settings_update', `d => (d.meetings?.summaryTabs || []).includes(${JSON.stringify(FEEDBACK.id)})`);
-        await page.waitForSelector(`.ws-ms-pins li[data-pin="${FEEDBACK.id}"]:has-text("Feedback")`);
-      }
       await noOverflow(page, 'Note templates with plugin templates');
       await shot(page, `${tag}-settings-meetings-plugin-templates`);
     });

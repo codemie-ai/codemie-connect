@@ -160,19 +160,19 @@ test('Compact: a tab, Review and ←/→ show a section and focus its tab; the h
   const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips', pane: 'notes' } });
   await ctl.handle('meeting-tab', control({ tab: 'transcript' }));
   assert.equal(state.meetings.pane, 'transcript');
-  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tabs [data-tab="transcript"]');
+  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tab[data-tab="transcript"]');
   // The header's Review N tasks is the same action, to Tasks.
   await ctl.handle('meeting-tab', control({ tab: 'tasks' }));
   assert.equal(state.meetings.pane, 'tasks');
   // ←/→ on a tab go round the four.
-  const key = (k, tab) => ({ key: k, preventDefault() {}, target: { closest: sel => (sel.includes('.ws-mtg-sec-tabs') ? { dataset: { tab } } : null) } });
+  const key = (k, tab) => ({ key: k, preventDefault() {}, target: { closest: sel => (sel.includes('.ws-mtg-sec-tab') ? { dataset: { tab } } : null) } });
   assert.equal(await ctl.key(key('ArrowRight', 'tasks')), true);
   assert.equal(state.meetings.pane, 'files');
   await ctl.key(key('ArrowRight', 'files'));
   assert.equal(state.meetings.pane, 'notes');
   await ctl.key(key('ArrowLeft', 'notes'));
   assert.equal(state.meetings.pane, 'files');
-  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tabs [data-tab="files"]');
+  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tab[data-tab="files"]');
   // Escape is no way back to a summary any more.
   assert.equal(await ctl.key({ key: 'Escape', preventDefault() {}, target: { closest: () => null } }), false);
   assert.equal(state.meetings.pane, 'files');
@@ -234,12 +234,12 @@ function bothViews(s, view) {
     return i < 0 || j < i ? '' : html.slice(i + from.length, j);
   };
   return {
-    head: [between(compact, '<div class="ws-mtg-top">', '</div><div class="ws-mtg-sec-tabs"'), between(def, '<div class="ws-mtg-top">', '</div><div class="ws-pane-strip">')],
-    body: [upTo(compact, `aria-labelledby="mtg-sec-tab-${view.pane}">`, '</div></section>'), upTo(sectionOf(def, defLayout.panes[1].id), `aria-labelledby="dock-meetings-tab-mtg-${view.pane}">`, '</div>\n  </section>')],
+    head: [between(compact, '<div class="ws-mtg-top">', '</div><div class="ws-pane-strip">'), between(def, '<div class="ws-mtg-top">', '</div><div class="ws-pane-strip">')],
+    body: [upTo(compact, `data-pane="${view.pane}">`, '</section></div>\n  </section>'), upTo(sectionOf(def, defLayout.panes[1].id), `aria-labelledby="dock-meetings-tab-mtg-${view.pane}">`, '</div>\n  </section>')],
   };
 }
 
-test('Compact keeps its two sections and draws Default’s meeting in the second: the same header, the four as tabs, the same sections', () => {
+test('Compact keeps its two sections and draws Default’s meeting in the second: the same header, the four tabs in its one strip, the same sections', () => {
   // Two sections: the list (pinned to Today) and the meeting; the layout is kept under v2.
   assert.equal(MEETINGS_DOCK.version, 2);
   assert.deepEqual(MEETINGS_DOCK.initial, [['mtg-list'], ['mtg-meeting']]);
@@ -253,7 +253,12 @@ test('Compact keeps its two sections and draws Default’s meeting in the second
   const html = page(s, { selected: 'mtg-philips' }, layout);
   assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, 'one header');
   const section = sectionOf(html, meeting.id);
-  assert.match(section, /<div class="ws-pane-body"[^>]*><section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="notes"><div class="ws-mtg-top"><div class="ws-mtg-meeting"[^>]*>\s*<header class="ws-mtg-head">[^]*?<h2>Philips CodeMie conversations syncup<\/h2>[^]*?<\/div><div class="ws-mtg-sec-tabs" role="tablist" aria-label="Meeting sections">/);
+  // As in Default: the header above the section's strip, the strip holding the four tabs in place
+  // of the section's own "Meeting" tab, with its ‹ › and ⋯; one row of tabs.
+  assert.match(section, /^<section class="ws-pane"[^>]*><div class="ws-mtg-top"><div class="ws-mtg-meeting"[^>]*>\s*<header class="ws-mtg-head">[^]*?<h2>Philips CodeMie conversations syncup<\/h2>[^]*?<\/div><div class="ws-pane-strip">\s*<div class="ws-pane-tabs" role="tablist" data-section-tab="mtg-meeting" aria-label="Meeting sections"><button type="button" class="ws-mtg-sec-tab"[^]*?<\/div>\s*<div class="ws-pane-tools">[^]*?data-action="dock-collapse"[^]*?ws-dock-menu[^]*?<div class="ws-pane-body" role="tabpanel" id="(dock-meetings-[^"]+-body)" aria-labelledby="mtg-sec-tab-notes"><section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="notes">/);
+  assert.equal((section.match(/role="tablist"/g) || []).length, 1, 'one row of tabs');
+  assert.doesNotMatch(section, /data-tab="mtg-meeting"/);
+  assert.match(section, /id="mtg-sec-tab-notes" data-action="meeting-tab" data-tab="notes" aria-selected="true" tabindex="0" aria-controls="dock-meetings-p2-body"/);
   // The tabs: Notes, Transcript, Tasks and Files, with the tasks to review counted on Tasks.
   const tabs = [...section.matchAll(/<button type="button" class="ws-mtg-sec-tab" role="tab"[^>]*data-tab="(\w+)" aria-selected="(\w+)"[^>]*>[^]*?<span>([^<]*)<\/span>/g)].map(m => [m[1], m[2], m[3]]);
   assert.deepEqual(tabs, [['notes', 'true', 'Notes'], ['transcript', 'false', 'Transcript'], ['tasks', 'false', 'Tasks'], ['files', 'false', 'Files']]);
@@ -262,7 +267,7 @@ test('Compact keeps its two sections and draws Default’s meeting in the second
   assert.match(section, /<div class="ws-mtg-doctools">[^]*data-action="meeting-make-notes"[^]*New summary[^]*data-action="doc-edit"[^]*data-menu="doc-mtg-philips-/);
   // No strip, no summary tabs and no action items column.
   assert.doesNotMatch(html, /ws-mtg-strip|ws-mtg-tabs|ws-mtg-items|meeting-summary-tab|meeting-back|meeting-pane"/);
-  assert.doesNotMatch(sectionOf(html, list.id), /ws-mtg-head|ws-mtg-sec-tabs/);
+  assert.doesNotMatch(sectionOf(html, list.id), /ws-mtg-head|ws-mtg-sec-tab/);
   // Each section as Default draws it: the same header, the same body.
   for (const pane of ['notes', 'transcript', 'tasks', 'files']) {
     const { head, body } = bothViews(s, { selected: 'mtg-philips', pane });
@@ -270,12 +275,16 @@ test('Compact keeps its two sections and draws Default’s meeting in the second
     assert.equal(head[0], head[1], `${pane}: the header`);
     assert.equal(body[0], body[1], `${pane}: the section`);
   }
-  // The list collapsed: the header stays in the meeting section.
+  // The list collapsed: the header and the tabs stay in the meeting section.
   const folded = page(s, { selected: 'mtg-philips' }, setCollapsed(layout, MEETINGS_DOCK, 'mtg-list', true).layout);
-  assert.match(sectionOf(folded, meeting.id), /<section class="ws-mtg-meeting-section"[^>]*>[^]*?<header class="ws-mtg-head">[^]*?<div class="ws-mtg-sec-tabs"/);
+  assert.match(sectionOf(folded, meeting.id), /<header class="ws-mtg-head">[^]*?<button type="button" class="ws-mtg-sec-tab"/);
+  // The list and the meeting in one section: its section tabs, as for any page section.
+  const merged = page(s, { selected: 'mtg-philips' }, moveTab(layout, MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: meeting.id }).layout);
+  assert.match(merged, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/);
+  assert.doesNotMatch(merged, /class="ws-mtg-sec-tab"/);
   // Banners sit at the top of the meeting section, above the header.
   const banner = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips' }, tasks: newTasksView() }, now: NOW, banners: '<div class="ws-banner">Offline</div>', reads, dock: { layouts: { meetings: layout }, locked: false } });
-  assert.match(sectionOf(banner, meeting.id), /<section class="ws-mtg-meeting-section"[^>]*><div class="ws-mtg-top"><div class="ws-banner">Offline<\/div><div class="ws-mtg-meeting"/);
+  assert.match(sectionOf(banner, meeting.id), /^<section class="ws-pane"[^>]*><div class="ws-mtg-top"><div class="ws-banner">Offline<\/div><div class="ws-mtg-meeting"/);
 });
 
 test('before a transcript the meeting’s tab explains why, with the tasks, as Default does', () => {
@@ -794,7 +803,7 @@ test('"+n more" keeps the people list open', async () => {
 // ---------------------------------------------------------------- the task target
 
 test('the task target’s label is the one the page draws', () => {
-  const { ctl } = harness({ taskTarget: { label: 'Todoist', add: async () => ({ done: [], failed: [] }), undo: async () => ({ done: [], failed: [] }) } });
+  const { ctl } = harness({ taskTarget: { label: 'Todoist', add: async () => ({ done: [], failed: [] }) } });
   assert.equal(ctl.taskLabel(), 'Todoist');
   assert.equal(harness().ctl.taskLabel(), 'Tasks');
 });
@@ -1083,7 +1092,7 @@ for (const provider of ['Local', 'Todoist']) {
 
   test(`Default with ${provider}: Accept sends one task to the task target; a failure keeps it in To review and says why`, async () => {
     const added = [];
-    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; }, undo: async () => ({ done: [], failed: [] }) };
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; } };
     const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
     await ctl.acceptTask('task-endpoint');
     assert.deepEqual(added, [['task-endpoint']]);
@@ -1106,7 +1115,7 @@ for (const provider of ['Local', 'Todoist']) {
     const shown = taskRecord(s, 'task-endpoint');
     s.records.push({ ...shown, id: 'task-elsewhere', data: { ...shown.data, ...(other ? { provider: other } : { provider: undefined }), status: 'review' } });
     const added = [];
-    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; }, undo: async () => ({ done: [], failed: [] }) };
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; } };
     const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-sprint', pane: 'tasks' } });
     await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
     assert.deepEqual(added, [['task-endpoint', 'task-pilot-list']], 'one call, with every task to review of the active provider');
@@ -1135,7 +1144,7 @@ for (const provider of ['Local', 'Todoist']) {
     const added = [];
     const waiting = [];
     const finish = () => waiting.splice(0).forEach(done => done());
-    const taskTarget = { label, add: ids => { added.push(ids); return new Promise(resolve => { waiting.push(() => resolve({ done: ids, failed: [] })); }); }, undo: async () => ({ done: [], failed: [] }) };
+    const taskTarget = { label, add: ids => { added.push(ids); return new Promise(resolve => { waiting.push(() => resolve({ done: ids, failed: [] })); }); } };
     const { ctl } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
     const first = ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
     await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
@@ -1163,7 +1172,6 @@ test('Default: Accept all with the real task target moves each shown task once, 
       if (id === 'task-pilot-list') throw new Error('Couldn’t save this task.');
       taskRecord(s, id).data.status = status;
     },
-    withdraw: async () => ({}),
   });
   const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
   await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));

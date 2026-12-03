@@ -9,7 +9,7 @@ import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
-import { docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
+import { callOfMeeting, docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
 import { fromPlugin } from './plugin-templates-model.js';
 import { pickedProvider, runWithField } from './run-with.js';
 
@@ -42,8 +42,18 @@ export const dotsSummary = (title, extra = '') => `<summary class="ws-btn ws-btn
 
 // ---------------------------------------------------------------- a meeting's context
 
+/** A plugin's minutes for meeting `m` (its `call.minutes` items, from `p.callSlots`), each as a
+ *  document Notes can show after the meeting's own: `{id: 'plugin:<id>', name, text}`. */
+function minutesOf(p, m) {
+  const call = callOfMeeting(m);
+  if (!call || !Array.isArray(p.callSlots)) return [];
+  return p.callSlots.filter(x => x.call === call.name && Array.isArray(x.minutes) && x.minutes.length)
+    .map(x => ({ id: `plugin:${x.plugin}`, name: x.pluginName || x.plugin, text: x.minutes.join('\n\n') }));
+}
+
 /** Everything a meeting's views need, computed once: its event or record data `d`, record data
- *  `r`, template choice, documents, tasks, people, and what has been read of its folder. */
+ *  `r`, template choice, documents, plugins' minutes, tasks, people, and what has been read of
+ *  its folder. */
 export function meetingContext(p, m) {
   const d = m.ev?.data || m.rec?.data || {};
   const r = m.rec?.data || {};
@@ -54,6 +64,7 @@ export function meetingContext(p, m) {
   const pendingTpl = r.pendingNotes?.templateId ? templatesOf(p.s).find(t => t.id === r.pendingNotes.templateId) || null : null;
   return {
     m, d, r, docs, tasks, data,
+    minutes: minutesOf(p, m),
     // Why the last save from Teams failed, and why the last notes run did: each has its own way on.
     saveError: errors.save, notesError: errors.notes,
     // The template of the notes asked for while the save failed: made after the transcript.
@@ -321,15 +332,19 @@ function docCard(p, mc, doc, side) {
 /** The one toolbar over the notes: the document picker (each document, Side by side), New
  *  summary, the version select, the Side by side toggle, then the document's own tools. */
 function docToolbar(p, mc, view, compare, x) {
-  const { m, r, docs } = mc;
+  const { m, r, docs, minutes } = mc;
   const n = docs.length;
-  const summary = `<summary class="ws-mtg-doc-pick-sum" style="--tpl:${tplColor(x.t)}" title="This meeting’s documents"><span class="ws-tpl-dot"></span><span class="ws-mtg-doc-pick-name">${compare ? 'Side by side' : e(view.name)}</span>${n > 1 && !compare ? `<small>${docs.indexOf(view) + 1} of ${n}</small>` : ''}${icon('chevron-down')}</summary>`;
+  // A plugin's minutes shown (`x` null): its name, no count, and none of a document's tools.
+  const minute = !x;
+  const summary = `<summary class="ws-mtg-doc-pick-sum" style="--tpl:${tplColor(x?.t)}" title="This meeting’s documents"><span class="ws-tpl-dot"></span><span class="ws-mtg-doc-pick-name">${compare ? 'Side by side' : e(view.name)}</span>${n > 1 && !compare && !minute ? `<small>${docs.indexOf(view) + 1} of ${n}</small>` : ''}${icon('chevron-down')}</summary>`;
   const picker = menu(`docs-${m.id}`, summary, [
     ['#', 'Documents'],
     ...docs.map(doc => [`${doc.name}${doc.id === r.main ? ' (main)' : ''}`, 'doc-view', { 'data-id': m.id, 'data-doc': doc.id, 'aria-checked': String(!compare && doc.id === view.id) }, null]),
+    ...(minutes.length ? ['-', ['#', 'From plugins'], ...minutes.map(x2 => [x2.name, 'doc-view', { 'data-id': m.id, 'data-doc': x2.id, 'aria-checked': String(!compare && x2.id === view.id) }, 'puzzle'])] : []),
     n > 1 ? '-' : null,
     n > 1 ? [compare ? 'Show one at a time' : 'Compare side by side', 'meeting-compare', { 'data-v': compare ? '0' : '1' }, 'board'] : null,
   ], { right: false, cls: 'ws-mtg-doc-picker' });
+  if (minute) return `<div class="ws-mtg-doctools">${picker}${button('New summary', { action: 'meeting-make-notes', iconName: 'plus', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}<span class="ws-spacer"></span></div>`;
   const side = n > 1 ? button('', { action: 'meeting-compare', iconName: 'board', variant: 'ghost', size: 'sm', title: compare ? 'Show one at a time' : 'Side by side', attrs: { 'data-v': compare ? '0' : '1', 'aria-pressed': String(compare) } }) : '';
   const another = button('New summary', { action: 'meeting-make-notes', iconName: 'plus', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } });
   return `<div class="ws-mtg-doctools">${picker}${another}<span class="ws-spacer"></span>${compare ? '' : x.vSelect}${side}${compare ? '' : x.tools}</div>`;
@@ -351,6 +366,13 @@ export function notesTab(p, mc) {
       <div class="ws-card-body">${makeNotesForm(p, mc, { kept: p.v.makeForm?.[m.id] || null, tab: true })}</div>
       <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc, p.ai, p.v.makeForm?.[m.id]?.runWith, 'notes-run')}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
     </form>`;
+  }
+  // A plugin's minutes picked in the document picker: drawn as text (Markdown, escaped first, so
+  // no markup or link of the plugin's), with no versions, edit or delete: Connect doesn't keep them.
+  const minute = mc.minutes.find(x => x.id === p.v.docView?.[m.id]);
+  if (minute) {
+    return `${failedBanner}${docToolbar(p, mc, minute, false, null)}
+    <div class="ws-mtg-docpage ws-mtg-minutes" data-doc="${e(minute.id)}"><article class="ws-md">${renderMarkdown(minute.text)}</article><p class="ws-mtg-docfoot">${e(`Minutes from the ${minute.name} plugin · not saved in the meeting folder`)}</p></div>`;
   }
   const view = docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main || docs[0];
   const compare = !!p.v.compare && docs.length > 1;
