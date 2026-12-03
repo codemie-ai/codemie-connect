@@ -142,7 +142,34 @@ const FILES = [
 ];
 const PATTERNS = [['echo', 'Date, time and title', 'Same as Echo — sorts by time, unique to the second'], ['date-title', 'Date and title', 'Shorter; a number is added for a second meeting that day'], ['title-date', 'Title, then date', 'Groups a recurring meeting together']];
 
-function transcriptsPanel(s, { v, auth = {}, now }) {
+function knowledgeSettingsCard(m, v, knowledgeVaults) {
+  const available = (knowledgeVaults || []).filter(kv => kv && kv.available !== false);
+  if (!available.length && !m.defaultKnowledgeVault) return '';
+  const vaultOpts = [
+    ['off', 'Off — only when selected'],
+    ...available.map(kv => [kv.id, kv.schema === 'twin@2' ? `${kv.name} (Twin v2 — notes + raw_inbox transcript)` : kv.name]),
+  ];
+  const txOpts = [
+    ['raw_link', 'raw_inbox/teams/ (.vtt) + raw: frontmatter link'],
+    ['inline', 'Inline inside the note'],
+    ['none', 'Notes only (skip transcript)'],
+  ];
+  return card({
+    title: 'Knowledge sync', iconName: 'knowledge',
+    body: `${row(v, 'defaultKnowledgeVault', {
+      title: 'Default Knowledge vault for automatic notes',
+      text: 'When automatic notes finish, save the Markdown note to knowledge/notes/, the verbatim Teams .vtt to raw_inbox/teams/, and update INDEX.md & Registers.',
+      control: choose('defaultKnowledgeVault', vaultOpts, m.defaultKnowledgeVault || 'off', 'Default Knowledge vault for automatic notes'),
+    })}
+    ${row(v, 'knowledgeTranscriptMode', {
+      title: 'Transcript format in Knowledge',
+      text: 'How the meeting transcript accompanies the saved note in Twin v2 vaults.',
+      control: choose('knowledgeTranscriptMode', txOpts, m.knowledgeTranscriptMode || 'raw_link', 'Transcript format in Knowledge'),
+    })}`,
+  });
+}
+
+function transcriptsPanel(s, { v, auth = {}, now, knowledgeVaults = [] }) {
   const m = s.settings.meetings || {};
   const c = s.connection;
   const access = transcriptAccess(s);
@@ -190,7 +217,7 @@ function transcriptsPanel(s, { v, auth = {}, now }) {
         ${FILES.map(([name, what, key]) => `<div class="ws-ms-file-row"><code>${e(name)}</code><span>${e(what)}</span>${key ? set(key, m[key] !== false, key === 'keepVtt' ? 'Keep original .vtt' : 'Keep earlier versions') : '<small class="ws-muted">always</small>'}</div>${key ? fieldError(v, `meetings.${key}`) : ''}`).join('')}
       </div>`,
   });
-  return transcripts + folders;
+  return transcripts + knowledgeSettingsCard(m, v, knowledgeVaults) + folders;
 }
 
 // ---------------------------------------------------------------- note templates
@@ -334,7 +361,23 @@ export function tryableMeetings(s, now = Date.now()) {
 const FIELD_LABELS = Object.entries(RULE_FIELDS).map(([value, label]) => [value, label[0].toUpperCase() + label.slice(1)]);
 const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. philips', people: 'e.g. 2' };
 
-function ruleRow(s, r, i, list, { v, items }) {
+function ruleRow(s, r, i, list, { v, items, knowledgeVaults = [] }) {
+  const availableKn = (knowledgeVaults || []).filter(kv => kv && kv.available !== false);
+  const showKn = availableKn.length > 0 || !!r.knowledgeVault;
+  const knKnown = !r.knowledgeVault || r.knowledgeVault === 'off' || availableKn.some(kv => kv.id === r.knowledgeVault);
+  const knOptions = [
+    ['', 'Use default'],
+    ['off', 'Don’t add to Knowledge'],
+    ...availableKn.map(kv => [kv.id, kv.name]),
+    ...(knKnown ? [] : [[r.knowledgeVault, r.knowledgeVault]]),
+  ];
+  const knTargetName = r.knowledgeVault && r.knowledgeVault !== 'off'
+    ? (availableKn.find(kv => kv.id === r.knowledgeVault)?.name || r.knowledgeVault)
+    : '';
+  const knSelect = showKn
+    ? `<span class="ws-ms-rule-kn"><span class="ws-ms-rule-word">Knowledge</span>${select(knOptions, r.knowledgeVault || '', { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'knowledgeVault', 'aria-label': `Rule ${i + 1}: Knowledge vault` })}</span>`
+    : '';
+  const knBadge = knTargetName ? `<span class="ws-kn-rule-badge">→ ${e(knTargetName)}</span>` : '';
   const hits = r.value ? items.filter(m => ruleMatches(r, m.ev.data)) : [];
   const taken = hits.filter(m => firstRule(list, m.ev.data)?.id !== r.id).length;
   const titles = [...new Set(hits.map(m => m.title))];
@@ -351,9 +394,10 @@ function ruleRow(s, r, i, list, { v, items }) {
         <input class="ws-input ws-ms-rule-value" data-commit="meetings-settings-rule-value" data-id="${e(r.id)}" value="${e(v.drafts?.[`rule.${r.id}.value`] ?? r.value)}" maxlength="200" placeholder="${e(PLACEHOLDERS[r.field] || '')}"${r.field === 'people' ? ' inputmode="numeric"' : ''} aria-label="Rule ${i + 1}: value" autocomplete="off" spellcheck="false">
         <span class="ws-ms-rule-word">use</span>
         ${templateSelect(s, r.template, 'Not available. Using your default template.', { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'template', 'aria-label': `Rule ${i + 1}: template` })}
+        ${knSelect}
       </div>
-      ${fieldError(v, `rule.${r.id}.value`)}${fieldError(v, `rule.${r.id}.field`)}${fieldError(v, `rule.${r.id}.template`)}
-      <div class="ws-ms-rule-opts">${checkbox({ action: 'meetings-settings-rule-flag', checked: !!r.autoNotes, label: 'Make notes automatically', attrs: { ...id, 'data-k': 'autoNotes' } })}<small class="ws-muted">${e(note)}</small></div>
+      ${fieldError(v, `rule.${r.id}.value`)}${fieldError(v, `rule.${r.id}.field`)}${fieldError(v, `rule.${r.id}.template`)}${fieldError(v, `rule.${r.id}.knowledgeVault`)}
+      <div class="ws-ms-rule-opts">${checkbox({ action: 'meetings-settings-rule-flag', checked: !!r.autoNotes, label: 'Make notes automatically', attrs: { ...id, 'data-k': 'autoNotes' } })}${knBadge}<small class="ws-muted">${e(note)}</small></div>
     </div>
     <div class="ws-ms-rule-act">
       ${button('', { action: 'meetings-settings-rule-move', iconName: 'chevron-up', variant: 'ghost', size: 'sm', title: 'Move up', disabled: i === 0, attrs: { ...id, 'data-d': '-1' } })}
@@ -365,10 +409,10 @@ function ruleRow(s, r, i, list, { v, items }) {
 }
 
 function rulesPanel(s, ctx) {
-  const { v, now } = ctx;
+  const { v, now, knowledgeVaults = [] } = ctx;
   const list = sortedRules(s);
   const items = meetingItems(s, now).filter(m => m.ev && m.online);
-  const rows = list.map((r, i) => ruleRow(s, r, i, list, { v, items })).join('');
+  const rows = list.map((r, i) => ruleRow(s, r, i, list, { v, items, knowledgeVaults })).join('');
   const rules = subCard({
     title: 'Rules', iconName: 'automations', sub: 'The first rule that matches wins. A template you pick for one meeting always beats a rule.',
     body: `<div class="ws-ms-rules">${rows || emptyState({ iconName: 'automations', title: 'No rules', text: 'Every meeting uses your default template.' })}</div>
@@ -380,7 +424,7 @@ function rulesPanel(s, ctx) {
     body: `<div class="ws-ms-rule-test">
       <label class="ws-field"><span class="ws-field-label">Title</span><input class="ws-input" data-ms-input="test-title" value="${e(t.title)}" placeholder="e.g. Daily stand-up" autocomplete="off"></label>
       <label class="ws-field"><span class="ws-field-label">People</span><input class="ws-input" type="number" min="1" max="500" data-ms-input="test-people" value="${e(t.people)}"></label>
-      ${ruleTestResult(s, t)}
+      ${ruleTestResult(s, t, knowledgeVaults)}
     </div>`,
   });
   return rules + tester;
@@ -438,11 +482,18 @@ function tasksPanel(s, { v }) {
 
 const PANELS = { 'meetings-transcripts': transcriptsPanel, 'meetings-templates': templatesPanel, 'meetings-rules': rulesPanel, 'meetings-glossary': glossaryPanel, 'meetings-tasks': tasksPanel };
 
-/** One Settings › Meetings tab. `ctx`: `{v, auth, now, plugins}` (`plugins` the summary plugins
- *  installed and on, `[{id, name}]`, for the "When you open a meeting" card). */
+/** One Settings › Meetings tab. `ctx`: `{v, auth, now, plugins, knowledgeVaults}` (`plugins` the
+ *  summary plugins installed and on, `[{id, name}]`, for the "When you open a meeting" card;
+ *  `knowledgeVaults` the Knowledge plugin's vaults for the default vault and per-rule vault). */
 export function meetingsSettingsPanel(tab, s, ctx = {}) {
   const panel = PANELS[tab] || transcriptsPanel;
-  return panel(s, { v: ctx.v || newMeetingsSettingsView(), auth: ctx.auth || {}, now: ctx.now ?? Date.now(), plugins: ctx.plugins || [] });
+  return panel(s, {
+    v: ctx.v || newMeetingsSettingsView(),
+    auth: ctx.auth || {},
+    now: ctx.now ?? Date.now(),
+    plugins: ctx.plugins || [],
+    knowledgeVaults: Array.isArray(ctx.knowledgeVaults) ? ctx.knowledgeVaults : [],
+  });
 }
 
 /** The header of a Meetings tab: its actions, or, in the template editor or View, the way back

@@ -193,6 +193,9 @@ pub struct MeetingRecord {
     pub template: Option<String>,
     /// Make notes as soon as the transcript is saved (Task 3).
     pub auto: Option<bool>,
+    /// Target Knowledge vault (`"<vaultId>"` or `"off"` to skip) chosen for this meeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_vault: Option<String>,
     pub docs: Vec<Doc>,
     /// The id of the main document (Task 3).
     pub main: Option<String>,
@@ -226,6 +229,12 @@ pub struct PendingNotes {
     /// queued after the save.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<RunChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_vault: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_transcript_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_compile_topics: Option<bool>,
 }
 
 impl MeetingRecord {
@@ -284,6 +293,12 @@ pub struct MeetingSettings {
     pub action_items: bool,
     /// Template or plugin ids pinned as summary tabs (up to 4).
     pub summary_tabs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_knowledge_vault: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_transcript_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_compile_topics: Option<bool>,
 }
 impl Default for MeetingSettings {
     fn default() -> Self {
@@ -311,6 +326,9 @@ impl Default for MeetingSettings {
             open_on: "summary".into(),
             action_items: true,
             summary_tabs: Vec::new(),
+            default_knowledge_vault: None,
+            knowledge_transcript_mode: None,
+            knowledge_compile_topics: None,
         }
     }
 }
@@ -366,6 +384,45 @@ fn path(v: &Value, field: &str, message: &str) -> Result<Option<String>> {
         return Err(invalid(field, message));
     }
     Ok(Some(s.to_string()))
+}
+
+/// Validates a Knowledge vault id (`"<vaultId>"` or `"off"`; `None` for empty or null).
+pub(crate) fn valid_knowledge_vault(
+    v: &Value,
+    field: &str,
+    message: &str,
+) -> Result<Option<String>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let s = v.as_str().ok_or_else(|| invalid(field, message))?.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if s.chars().count() > 100 || s.contains(['/', '\\', '\0']) || s.chars().any(char::is_control) {
+        return Err(invalid(field, message));
+    }
+    Ok(Some(s.to_string()))
+}
+
+/// Validates a Knowledge transcript mode (`"raw_link"`, `"inline"`, `"none"`; `None` for empty/null).
+pub(crate) fn valid_knowledge_transcript_mode(
+    v: &Value,
+    field: &str,
+    message: &str,
+) -> Result<Option<String>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let s = v.as_str().ok_or_else(|| invalid(field, message))?.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if matches!(s, "raw_link" | "inline" | "none") {
+        Ok(Some(s.to_string()))
+    } else {
+        Err(invalid(field, message))
+    }
 }
 
 impl MeetingSettings {
@@ -510,6 +567,24 @@ impl MeetingSettings {
                         return Err(invalid(key, "Pin up to 4 summaries."));
                     }
                     next.summary_tabs = tabs;
+                }
+                "defaultKnowledgeVault" => {
+                    next.default_knowledge_vault =
+                        valid_knowledge_vault(v, key, "Choose a Knowledge vault.")?
+                }
+                "knowledgeTranscriptMode" => {
+                    next.knowledge_transcript_mode = valid_knowledge_transcript_mode(
+                        v,
+                        key,
+                        "Choose how transcripts are saved to Knowledge.",
+                    )?
+                }
+                "knowledgeCompileTopics" => {
+                    next.knowledge_compile_topics = if v.is_null() {
+                        None
+                    } else {
+                        Some(flag(v, key)?)
+                    }
                 }
                 _ => return Err(invalid(key, "Unknown meeting setting.")),
             }
@@ -702,7 +777,7 @@ mod tests {
                 find_tasks: false,
                 workspace_id: "personal".into(),
                 job_id: "j1".into(),
-                run: None,
+                ..Default::default()
             }),
             ..Default::default()
         };

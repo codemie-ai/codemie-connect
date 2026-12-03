@@ -25,6 +25,17 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// Async command hook into `PluginManager::call` (registered via a `Weak<PluginManager>` so `Core`
+/// and `PluginManager` never form an `Arc` cycle).
+pub trait PluginCaller: Send + Sync {
+    fn call_plugin(
+        &self,
+        plugin: &str,
+        command: &str,
+        args: Value,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>>;
+}
+
 /// A meeting is told this long before it starts.
 const MEETING_SOON: i64 = 10 * 60;
 
@@ -117,6 +128,22 @@ impl Core {
         }
     }
 
+    pub(crate) fn set_plugin_caller(&self, caller: Arc<dyn PluginCaller>) {
+        if self.plugin_caller.set(caller).is_err() {
+            log::warn!("plugins: the plugin caller was set already");
+        }
+    }
+
+    pub(super) async fn call_plugin(
+        &self,
+        plugin: &str,
+        command: &str,
+        args: Value,
+    ) -> Option<std::result::Result<Value, String>> {
+        let caller = self.plugin_caller.get()?.clone();
+        Some(caller.call_plugin(plugin, command, args).await)
+    }
+
     pub(super) fn tell(&self, event: &str, payload: Value) {
         if let Some(sink) = self.events.get() {
             sink.emit(event, payload);
@@ -175,20 +202,31 @@ impl Core {
         self.ai_cancel.child_token()
     }
 
-    /// The messages and meetings plugins may read: exactly what the active workspace shows
-    /// (its selected sources of the account it is bound to).
-    pub(crate) fn plugin_sources(&self) -> Result<Vec<Record>> {
-        let snapshot = self.repo()?.snapshot()?;
-        Ok(snapshot
-            .records
+    /// The records of `kinds` that the active workspace shows, queried directly by kind without
+    /// loading or projecting the whole workspace snapshot.
+    pub(crate) fn plugin_visible_records(&self, kinds: &[&str]) -> Result<Vec<Record>> {
+        let r = self.repo()?;
+        let scope = r.snapshot_scope()?;
+        r.visible_records_of_kinds(&scope, kinds)
+    }
+
+    /// The account-bound source records of `kinds` (`message`, `event`) that the active workspace
+    /// shows.
+    pub(crate) fn plugin_sources_of(&self, kinds: &[&str]) -> Result<Vec<Record>> {
+        Ok(self
+            .plugin_visible_records(kinds)?
             .into_iter()
-            .filter(|r| r.connection_id.is_some() && matches!(r.kind.as_str(), "message" | "event"))
+            .filter(|r| r.connection_id.is_some())
             .collect())
     }
 
-    /// `ctx.profiles()`: Connect's AI profiles and the default.
-    pub(crate) async fn plugin_profiles(&self) -> Value {
-        let profiles = self.profiles.profiles().await;
+    /// The messages and meetings plugins may read: exactly what the active workspace shows
+    /// (its selected sources of the account it is bound to).
+    pub(crate) fn plugin_sources(&self) -> Result<Vec<Record>> {
+        self.plugin_sources_of(&["message", "event"])
+    }
+
+    fn format_plugin_profiles(&self, profiles: &[crate::ai::profiles::AiProfile]) -> Value {
         let default = self
             .repo()
             .and_then(|r| r.settings())
@@ -198,6 +236,25 @@ impl Core {
             "default": default,
             "profiles": profiles.iter().map(|p| json!({"id": p.id, "name": p.label})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Synchronous fast-path for `ctx.profiles()` when `ProfileCache` holds fresh or test-pinned
+    /// profiles (`None` when a CLI subprocess probe is needed).
+    pub(crate) fn plugin_profiles_immediate(&self) -> Option<Value> {
+        let profiles = self.profiles.immediate()?;
+        Some(self.format_plugin_profiles(&profiles))
+    }
+
+    /// Fast non-blocking seed for `ctx.profiles()` (`default` from workspace settings before CLI
+    /// probes finish).
+    pub(crate) fn plugin_profiles_seed(&self) -> Value {
+        self.format_plugin_profiles(&[])
+    }
+
+    /// `ctx.profiles()`: Connect's AI profiles and the default.
+    pub(crate) async fn plugin_profiles(&self) -> Value {
+        let profiles = self.profiles.profiles().await;
+        self.format_plugin_profiles(&profiles)
     }
 
     /// A plugin's Claude run: tool-free (DESIGN 6.2) on the plugin's row when the user set a
@@ -326,7 +383,7 @@ impl Core {
         if !self.heard("meeting_soon") {
             return;
         }
-        let Ok(sources) = self.plugin_sources() else {
+        let Ok(events) = self.plugin_sources_of(&["event"]) else {
             return;
         };
         let mut told = self
@@ -334,7 +391,7 @@ impl Core {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         told.retain(|_, start| *start > now - 3600);
-        for r in sources.iter().filter(|r| r.kind == "event") {
+        for r in &events {
             let start = r.data["start"].as_str().map(graph::timestamp).unwrap_or(0);
             let soon = start > now && start <= now + MEETING_SOON;
             if !soon || r.data["cancelled"] == true || told.contains_key(&r.id) {
@@ -682,5 +739,63 @@ pub(crate) mod tests {
             assert_eq!(r.data["plugin"], "knowledge");
             assert_eq!(r.data["refId"], "plugin:knowledge");
         }
+    }
+
+    #[test]
+    fn plugin_reads_query_targeted_kinds_instead_of_full_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        seed(&core);
+        let t = now();
+        let meeting_dir = dir.path().join("Meetings/2026-11-18_093000-atlas");
+        std::fs::create_dir_all(&meeting_dir).unwrap();
+        std::fs::write(meeting_dir.join("notes.md"), "## Summary\n\nShip in May.\n").unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&source(
+                "m1",
+                "message",
+                "mail:inbox",
+                t,
+                json!({"channel": "mail", "title": "Atlas", "text": "Hi"}),
+            ))
+            .unwrap();
+            r.put_record(&source(
+                "ev1",
+                "event",
+                "calendar:cal-1",
+                t,
+                json!({"title": "Atlas sync", "start": rfc3339(t + 180), "end": rfc3339(t + 1980)}),
+            ))
+            .unwrap();
+            r.put_record(&source(
+                "ev1",
+                "meeting",
+                "calendar:cal-1",
+                t,
+                json!({
+                    "title": "Atlas sync",
+                    "start": rfc3339(t + 180),
+                    "end": rfc3339(t + 1980),
+                    "folder": meeting_dir.display().to_string(),
+                }),
+            ))
+            .unwrap();
+            // Deeply nested JSON passes SQLite's trigger check while tripping serde_json's
+            // 128-level recursion limit if `commitment` rows are decoded (as `snapshot()` does).
+            let deep = format!("{}{}", "[".repeat(160), "]".repeat(160));
+            r.db_for_tests()
+                .execute(
+                    "INSERT INTO records(id,kind,connection_id,workspace_id,source,revision,updated_at,body) VALUES('bad-task','commitment','','personal','local','v1',?1,?2)",
+                    rusqlite::params![t, deep],
+                )
+                .unwrap();
+            assert!(r.snapshot().is_err());
+        }
+        let sources = core.plugin_sources().unwrap();
+        assert_eq!(sources.len(), 2);
+        let calls = core.plugin_calls(&json!({"limit": 20})).unwrap();
+        assert_eq!(calls.as_array().unwrap().len(), 1);
+        assert_eq!(calls[0]["title"], "Atlas sync");
     }
 }

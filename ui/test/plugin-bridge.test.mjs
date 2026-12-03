@@ -1163,11 +1163,19 @@ test('echo_in_a_plugins_own_words_reads_connect_and_a_users_notes_stay_as_writte
   const table = renameTable([
     'Each vault is a folder of Markdown you own; Echo changes nothing in it until you save something.',
     "Claude Code opens in Echo's panel with this vault as its project — its",
+    'Edited in Echo',
+    'New in Echo',
+    'From Echo',
+    "from Echo's people",
     'What Echo read',
     'Echo',
     'not about Echo at all, no phrase',
     42,
   ]);
+  assert.equal(renameHost('Edited in Echo', table), 'Edited in Connect');
+  assert.equal(renameHost('New in Echo', table), 'New in Connect');
+  assert.equal(renameHost('From Echo', table), 'From Connect');
+  assert.equal(renameHost("3 person pages from Echo's people", table), "3 person pages from Connect's people");
   // A phrase of the plugin's own, inside a longer text: changed there only.
   assert.equal(
     renameHost('Each vault is a folder of Markdown you own; Echo changes nothing in it until you save something.', table),

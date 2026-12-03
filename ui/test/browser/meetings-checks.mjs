@@ -830,6 +830,48 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
   }
   await runWithChecks({ open: openAny, check, assert, shot, settled, OUT, calls, lastCall, noOverflow });
   await meetingSectionsChecks({ open: openAny, check, assert, shot, settled, OUT });
+
+  // Knowledge (`obsidian` 1.3.0) sync on Meetings: pre-notes queue & Make notes card, ready pill
+  // popover, saving notes + raw_inbox transcript, and opening the normalized page route in Knowledge.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings', meetings: true, tasks: true });
+    await check('meetings Knowledge sync: pre-notes queue, Make notes card, ready pill save & Open deep link', async () => {
+      await page.evaluate(() => window.__enableObsidianMock());
+      await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
+      await select(page, 'mtg-roadmap', 'all', 'notes');
+      await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill');
+      // Pre-notes Make notes form shows the Knowledge sync card with Twin v2 vault options.
+      await page.waitForSelector('.ws-make-kn-card [name="knowledgeSync"]');
+      const makeVaultText = await page.locator('.ws-make-kn-card [name="knowledgeVault"]').innerText();
+      assert(makeVaultText.includes('My AI Twin') && makeVaultText.includes('Client Engagements'), makeVaultText);
+      await noOverflow(page, 'meetings Make notes Knowledge card');
+      await shot(page, 'dark-1440-meetings-make-notes-knowledge');
+
+      // Ready meeting: Add to Knowledge popover → Save notes & transcript → In My AI Twin → Open in Knowledge.
+      await select(page, 'mtg-philips', 'all', 'notes');
+      await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill-ready:has-text("Add to Knowledge")');
+      await page.click('.ws-kn-menu > summary.ws-kn-pill-ready');
+      await page.waitForSelector('.ws-kn-menu[open] .ws-kn-pop [data-action="meeting-kn-save"][data-vault="my-ai-twin"]');
+      await shot(page, 'dark-1440-meetings-kn-popover');
+      await page.click('.ws-kn-menu[open] [data-action="meeting-kn-save"][data-vault="my-ai-twin"]');
+      await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill-saved:has-text("In My AI Twin")');
+      await page.waitForSelector('.ws-kn-banner:has-text("Saved in My AI Twin")');
+      const knCalls = await page.evaluate(() => window.__pluginCalls.filter(c => c.id === 'obsidian' && c.command === 'save_minutes'));
+      assert(knCalls.length === 1 && knCalls[0].args?.transcriptMode === 'raw_link', JSON.stringify(knCalls));
+      await noOverflow(page, 'meetings saved Knowledge banner');
+      await shot(page, 'dark-1440-meetings-kn-saved');
+
+      // Clicking Open in Knowledge strips `knowledge/` (`pagesDir`) so the plugin frame gets `notes/...`.
+      await page.click('.ws-kn-banner [data-action="meeting-kn-open"]');
+      await page.waitForFunction(() => location.hash.startsWith('#/p/obsidian/knowledge/my-ai-twin/pages/notes%2F'));
+      const knFrame = page.frameLocator('iframe[data-plugin-frame="obsidian"]');
+      await knFrame.locator('#kn-route').waitFor();
+      const gotRoute = await knFrame.locator('#kn-route').innerText();
+      assert(gotRoute.startsWith('my-ai-twin/pages/notes%2F') && !gotRoute.includes('knowledge'), gotRoute);
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  }
 }
 
 /** "Run with" on the Make notes form (2026-12-03-run-with-picker), M-RW1–M-RW3, in both views: the

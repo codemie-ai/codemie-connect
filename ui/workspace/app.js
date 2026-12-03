@@ -598,6 +598,7 @@ async function render() {
     codemieCard: codemie.todayCard(),
     // Settings › Meetings › Note templates: the summary plugins "Pin a summary" may offer.
     minutesPlugins: pluginHost?.minutesPlugins?.() || [],
+    knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
   };
   if (state.route === 'inbox') ensureSelection(s);
   if (state.route === 'today') followTodayRow(s);
@@ -619,7 +620,7 @@ async function render() {
         : state.route === 'automations' ? automations(s, ctx)
           : state.route === 'analytics' ? analyticsView(state.analytics, { ...analyticsUi.viewData(), banners: ctx.banners, profileNames: state.ai.profiles })
           : state.route === 'tasks' ? tasksPage(s, ctx)
-          : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
+          : state.route === 'meetings' ? (ctx.view === 'default' ? meetingSections : meetings)(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [], taskLabel: meetingsUi.taskLabel(), taskTarget: { label: meetingsUi.taskLabel() } })
           : state.route === 'plugin' ? pluginPageHtml()
           : state.route === 'ask' ? askPage(state, s, askUi?.thread(), { wide: (state.ask.wide = askWide()), now: Date.now(), profiles: state.ai.profiles, ai: state.ai })
             : settings(s, ctx);
@@ -1078,6 +1079,8 @@ const pluginsUi = createPluginsController({
     switchRemovedProviderToLocal(active, stillIs)
       ?.then(() => toast(`${removedName || 'That plugin'} was removed, so tasks are back in Connect.`, 'info'))
       .catch(fail);
+    meetingsUi?.forgetKnowledge();
+    meetingsSettingsUi?.forgetKnowledge();
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
@@ -2582,6 +2585,8 @@ const meetingsUi = store && createMeetingsController({
   },
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
+  pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
+  openPlugin: (activity, rest = '') => routePlugin('obsidian', activity, rest),
   dock: dockFor('meetings'),
   view: viewOnScreen,
   runFor,
@@ -2595,6 +2600,7 @@ const meetingsSettingsUi = store && createMeetingsSettingsController({
   state, store, snap, mutate, render, route, openModal, confirmModal, toast,
   // The glossary saved as it is typed: no re-render under the caret (the store's update waits too).
   save: (op, data) => store.mutate(op, data),
+  pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
   patch: (selector, html) => {
     const el = root.querySelector(selector);
     if (el) el.outerHTML = html;
@@ -3577,6 +3583,8 @@ document.addEventListener('change', async ev => {
     } else if (el.dataset?.change && inApp) {
       // Fields that save when they change (the task drawer's title, due date and notes).
       await handle(el.dataset.change, el);
+    } else if (el.dataset?.make && inApp) {
+      meetingsUi?.input(el);
     }
   } catch (err) {
     fail(err);
@@ -4509,6 +4517,8 @@ async function boot() {
     const report = await smoke.runMarketSmoke({
       invoke, market: marketSmoke, runId: flags.plugin_run_id, host: pluginHost, calls: smokeCalls,
       refreshInstalled: async () => { await pluginsUi.loadInstalled(); return state.installedPlugins; },
+      reloadPluginsUi: () => pluginsUi.load(),
+      uiInstall: true,
       go: hash => goHash(hash),
       frameOf: id => document.querySelector(`iframe[data-plugin-frame="${CSS.escape(id)}"]`),
     });

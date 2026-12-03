@@ -47,9 +47,9 @@ impl Core {
     /// The synced messages of `channel` (`mail`, `chat`) the active workspace shows.
     fn plugin_messages(&self, channel: &str) -> Result<Vec<Record>> {
         Ok(self
-            .plugin_sources()?
+            .plugin_sources_of(&["message"])?
             .into_iter()
-            .filter(|r| r.kind == "message" && r.data["channel"] == channel)
+            .filter(|r| r.data["channel"] == channel)
             .collect())
     }
 

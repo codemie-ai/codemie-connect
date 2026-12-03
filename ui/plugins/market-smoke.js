@@ -63,7 +63,7 @@ const visible = el => !!el && !el.hidden && (() => {
  * `calls` what `recordCalls` keeps of the frames' commands.
  */
 export async function runMarketSmoke({
-  invoke, market, runId, host, refreshInstalled, go, frameOf, calls = [],
+  invoke, market, runId, host, refreshInstalled, reloadPluginsUi, uiInstall = false, go, frameOf, calls = [],
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
   settleMs = 2500, loadTimeoutMs = 60000, frameTimeoutMs = 20000,
 }) {
@@ -81,10 +81,50 @@ export async function runMarketSmoke({
       }
       try {
         const d = await invoke('plugins_request', { op: 'inspect', data: { market: m.name, id: offer.id } });
-        await invoke('plugins_request', {
-          op: 'install',
-          data: { market: m.name, id: offer.id, agreed: (d.sheet || []).map(l => l.key), sheetHash: d.sheetHash },
-        });
+        if (uiInstall && typeof document !== 'undefined' && Array.isArray(d.sheet) && d.sheet.length >= 5) {
+          await go('#/settings/plugins');
+          await reloadPluginsUi?.();
+          const openBtn = await until(() => document.querySelector(`.ws-offer[data-plugin-id="${CSS.escape(offer.id)}"][data-market="${CSS.escape(m.name)}"] .ws-offer-open`) || document.querySelector(`.ws-offer[data-plugin-id="${CSS.escape(offer.id)}"] .ws-offer-open`), 5000, wait, 100);
+          if (!openBtn) throw new Error(`missing offer button in Settings › Plugins for ${offer.id}`);
+          openBtn.click();
+          const installBtn = await until(() => document.querySelector(`[data-action="plugin-install"][data-plugin-id="${CSS.escape(offer.id)}"]`), 5000, wait, 100);
+          if (!installBtn) throw new Error(`missing Install button on detail card for ${offer.id}`);
+          installBtn.click();
+          const consentList = await until(() => document.querySelector('.ws-modal[open] #plugin-consent'), 5000, wait, 100);
+          if (!consentList) throw new Error(`consent modal did not open for ${offer.id}`);
+          const body = document.querySelector('.ws-modal[open] .ws-modal-body');
+          const olClipped = consentList.scrollHeight - consentList.clientHeight;
+          if (olClipped > 2) throw new Error(`#plugin-consent clipped by ${olClipped}px in WKWebView`);
+          const overflow = body.scrollHeight - body.clientHeight;
+          if (overflow > 0) {
+            body.scrollTop = body.scrollHeight;
+            await wait(60);
+            if (body.scrollTop <= 0) throw new Error(`.ws-modal-body failed to scroll in WKWebView (overflow=${overflow})`);
+            const br = body.getBoundingClientRect();
+            const lr = consentList.lastElementChild.getBoundingClientRect();
+            if (lr.bottom > br.bottom + 3) throw new Error(`last permission line still clipped after scroll (${lr.bottom} > ${br.bottom})`);
+          }
+          const boxes = [...consentList.querySelectorAll('[name="agree"]')];
+          const submitBtn = document.querySelector('.ws-modal[open] .ws-modal-footer [type="submit"]');
+          if (!submitBtn.disabled) throw new Error('Install button must start disabled before ticking lines');
+          for (const box of boxes) {
+            if (!box.checked) box.click();
+          }
+          if (submitBtn.disabled) throw new Error('Install button stayed disabled after ticking all lines');
+          await wait(400);
+          submitBtn.click();
+          const closed = await until(() => !document.querySelector('.ws-modal[open]'), 10000, wait, 100);
+          if (!closed) {
+            const errText = document.querySelector('.ws-modal[open] .ws-modal-error')?.textContent || 'modal stayed open';
+            throw new Error(`UI consent install failed: ${errText}`);
+          }
+          entry.consentModal = { lines: boxes.length, olClipped, overflow, scrolled: true, installedViaModal: true };
+        } else {
+          await invoke('plugins_request', {
+            op: 'install',
+            data: { market: m.name, id: offer.id, agreed: (d.sheet || []).map(l => l.key), sheetHash: d.sheetHash },
+          });
+        }
         entry.install = 'installed';
       } catch (e) {
         entry.install = `failed: ${message(e)}`;

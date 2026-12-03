@@ -58,11 +58,13 @@
     return parse(wire)
   }
 
-  // What only Echo has (PLUGIN-ENGINE.md §4.5 and §10), with the members each has there. `ctx`
-  // leaves them out (rule 3: `undefined` to every presence test), but notes when the last member
-  // a plugin touched was one of them (`touched`, `ctx.<name>`; any other member clears it). A
-  // TypeError that follows from it, a property read from it or a call of it, is then told as what
-  // it is: an Echo-only API used without a check, so the plugin needs a change to run here.
+  // What only Echo has (PLUGIN-ENGINE.md §4.5 and §10, including Echo 0.10.7's `expose`,
+  // `plugins`, `speech` and `files`), with the members each has there. `ctx` leaves them out
+  // (rule 3: `undefined` to every presence test so guarded callers like `obsidian`'s `publish()`
+  // skip them cleanly), while noting when the last member a plugin touched was one of them
+  // (`touched`, `ctx.<name>`; any other member clears it). An unguarded TypeError that follows
+  // from it (such as `telegram`'s top-level `ctx.sessions.clearChannel()`) is then reported as an
+  // Echo-only `unsupported` error naming the surface.
   const ECHO_ONLY = {
     __proto__: null,
     sessions: ['skills', 'read', 'channel', 'clearChannel'],
@@ -73,13 +75,19 @@
     slots: ['list', 'add'],
     channel: [],
     knowledge: [],
+    expose: [],
+    plugins: ['call', 'list'],
+    speech: ['transcribe', 'speak'],
+    files: ['text'],
   }
   const ECHO_ONLY_CLAUDE = { __proto__: null, hasPlugin: [], installPlugin: [] }
   let touched = ''
   const noting = (target, prefix, absent) =>
     new ProxyType(target, {
       get: (t, key, receiver) => {
-        if (typeof key === 'string') touched = key in absent && !hasOwn(t, key) ? prefix + key : ''
+        if (typeof key === 'string') {
+          touched = key in absent && !hasOwn(t, key) ? prefix + key : ''
+        }
         return reflectGet(t, key, receiver)
       },
     })
@@ -132,8 +140,10 @@
   }
 
   // Each service takes its arguments as one JSON array, in the order the plugin gave them.
-  const direct = (name) => (...args) => read(bridge.host(name, stringify(args)))
-  const deferred = (name) => (...args) => then(bridge.hostAsync(name, stringify(args)), read)
+  const encodeArgs = (args) => (args.length === 0 ? '[]' : stringify(args))
+  const direct = (name) => (...args) => read(bridge.host(name, encodeArgs(args)))
+  const deferred = (name) => (...args) => then(bridge.hostAsync(name, encodeArgs(args)), read)
+  const sendLog = direct('log')
   const fn = (what, f) => {
     if (typeof f !== 'function') throw new TypeErrorType(`${what} needs a function`)
     return f
@@ -191,7 +201,7 @@
     id: bridge.id,
     host: about,
     terminal: false,
-    log: (...parts) => direct('log')(parts.map(text).join(' ')),
+    log: (...parts) => sendLog(parts.map(text).join(' ')),
 
     command: (name, f) => {
       commands.set(Str(name), fn('ctx.command', f))

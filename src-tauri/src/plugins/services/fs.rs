@@ -431,6 +431,11 @@ impl WalkOpts {
     }
 }
 
+/// Heavy dependency and build folders left out of non-hidden walks and searches.
+fn skipped_dir(name: &str) -> bool {
+    matches!(name, "node_modules" | "target" | "__pycache__")
+}
+
 /// Visits the files under `start` (inside `base`) as `o` says, in path order, with their path
 /// relative to `base` (`/`-separated) and their metadata, until `visit` says stop. A folder that
 /// became a link since it was listed isn't read.
@@ -440,9 +445,23 @@ pub(crate) fn walk_files(
     o: &WalkOpts,
     mut visit: impl FnMut(&str, &Path, &std::fs::Metadata) -> bool,
 ) {
-    let mut stack = vec![start.to_path_buf()];
+    if !std::fs::symlink_metadata(base).is_ok_and(|m| m.file_type().is_dir())
+        || !std::fs::symlink_metadata(start).is_ok_and(|m| m.file_type().is_dir())
+    {
+        return;
+    }
+    let (Ok(base), Ok(start)) = (dunce::canonicalize(base), dunce::canonicalize(start)) else {
+        return;
+    };
+    if !start.starts_with(&base) {
+        return;
+    }
+    let mut stack = vec![start];
     while let Some(dir) = stack.pop() {
-        if !dunce::canonicalize(&dir).is_ok_and(|real| real.starts_with(base)) {
+        // `start` is canonical inside `base`, and every child pushed onto `stack` was checked with
+        // `file_type()` (`lstat`, never following links); re-checking `symlink_metadata` catches a
+        // folder swapped for a link since it was listed without a full-path `realpath` per folder.
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -452,9 +471,13 @@ pub(crate) fn walk_files(
         entries.sort_by_key(|e| e.file_name());
         let mut dirs = Vec::new();
         for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
             let Ok(t) = e.file_type() else { continue };
-            if t.is_symlink() || (!o.hidden && name.starts_with('.')) {
+            if t.is_symlink() {
+                continue;
+            }
+            let file_name = e.file_name();
+            let name = file_name.to_string_lossy();
+            if !o.hidden && (name.starts_with('.') || (t.is_dir() && skipped_dir(&name))) {
                 continue;
             }
             let path = e.path();
@@ -465,8 +488,13 @@ pub(crate) fn walk_files(
             if !t.is_file() || !o.takes(&path) {
                 continue;
             }
-            let Ok(meta) = e.metadata() else { continue };
-            let rel = path.strip_prefix(base).unwrap_or(&path);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let rel = path.strip_prefix(&base).unwrap_or(&path);
             if !visit(&rel.to_string_lossy().replace('\\', "/"), &path, &meta) {
                 return;
             }
@@ -1076,5 +1104,68 @@ mod tests {
         for bad in ["", "../sh", "a b", "/bin/sh", ".hidden"] {
             assert!(which(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn walk_and_search_skip_dependency_and_build_dirs_unless_hidden_and_never_follow_symlinks() {
+        let env = Env::new();
+        let root = granted(&env, json!({"folders": {}}));
+        let r = Path::new(&root);
+        for rel in [
+            "article/tokenomics/node_modules/pkg/README.md",
+            "target/debug/build-notes.md",
+            "scripts/__pycache__/cached.md",
+        ] {
+            let f = r.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "heavy_dep_marker\n").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            let outside = env.dir.path().join("outside-secret");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("leak.md"), "heavy_dep_marker\n").unwrap();
+            std::os::unix::fs::symlink(&outside, r.join("notes/escape_dir")).unwrap();
+            std::os::unix::fs::symlink(outside.join("leak.md"), r.join("notes/escape.md")).unwrap();
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let walked = rt
+            .block_on(env.call_async("vaults", "fs.walk", json!([root, {"ext": ["md"]}])))
+            .unwrap();
+        let paths: Vec<&str> = walked
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["notes/a.md"], "{paths:?}");
+
+        let hits = rt
+            .block_on(env.call_async("vaults", "fs.search", json!([root, "heavy_dep_marker", {}])))
+            .unwrap();
+        assert_eq!(hits, json!([]), "{hits}");
+
+        let with_hidden = rt
+            .block_on(env.call_async(
+                "vaults",
+                "fs.walk",
+                json!([root, {"ext": ["md"], "hidden": true}]),
+            ))
+            .unwrap();
+        let hidden_paths: Vec<&str> = with_hidden
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert!(hidden_paths.contains(&"article/tokenomics/node_modules/pkg/README.md"));
+        assert!(hidden_paths.contains(&"target/debug/build-notes.md"));
+        assert!(hidden_paths.contains(&"scripts/__pycache__/cached.md"));
+        assert!(
+            hidden_paths
+                .iter()
+                .all(|p| !p.contains("escape") && !p.contains("leak")),
+            "symlinks remain skipped even when hidden=true: {hidden_paths:?}"
+        );
     }
 }

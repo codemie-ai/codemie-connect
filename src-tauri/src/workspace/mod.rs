@@ -146,6 +146,8 @@ pub struct Core {
     /// (`Core::voice_reloaded`); tests read it.
     #[cfg(test)]
     pub(crate) voice_reloads: AtomicUsize,
+    /// Async command caller into `PluginManager` (weakly bound, lock-free).
+    plugin_caller: std::sync::OnceLock<Arc<dyn plugin_data::PluginCaller>>,
     /// The meetings plugins were told of (`meeting_soon`), with their start.
     meetings_told: Mutex<std::collections::HashMap<String, i64>>,
     /// Held by one writer of meeting records and transcript files at a time
@@ -328,6 +330,7 @@ impl Core {
             voice_epoch: AtomicUsize::new(0),
             #[cfg(test)]
             voice_reloads: AtomicUsize::new(0),
+            plugin_caller: std::sync::OnceLock::new(),
             meetings_told: Default::default(),
             meeting_writes: Default::default(),
             plugin_templates: Default::default(),

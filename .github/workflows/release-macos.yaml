@@ -148,12 +148,12 @@ jobs:
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLEID }}
-          APPLE_PASSWORD: ${{ secrets.APPLEIDPASS }}
-          APPLE_TEAM_ID: ${{ secrets.APPLETEAMID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           missing=0
-          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_API_KEY_P8; do
             if [ -z "${!var}" ]; then
               echo "::error::Required secret '${var}' is missing or empty in environment 'release'." >&2
               missing=1
@@ -193,46 +193,21 @@ jobs:
       - name: Notarize and Staple DMG
         id: notarize
         env:
-          APPLE_ID: ${{ secrets.APPLEID }}
-          APPLE_PASSWORD: ${{ secrets.APPLEIDPASS }}
-          APPLE_TEAM_ID: ${{ secrets.APPLETEAMID }}
-        run: |
-          set -eo pipefail
-          DMG_PATH=$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)
-          echo "Notarizing ${DMG_PATH}..."
-          AUTH="--apple-id ${APPLE_ID} --password ${APPLE_PASSWORD} --team-id ${APPLE_TEAM_ID}"
-          xcrun notarytool submit "${DMG_PATH}" ${AUTH} --wait 2>&1 | tee notarytool.log
-          UUID=$(awk '/id: / { print $2; exit; }' notarytool.log)
-          if [[ -n "${UUID}" ]]; then
-            echo "Fetching notarization log for ${UUID}..."
-            xcrun notarytool log "${UUID}" ${AUTH} || true
-          fi
-          echo "Stapling ticket to DMG..."
-          xcrun stapler staple "${DMG_PATH}"
-          xcrun stapler validate "${DMG_PATH}"
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: .github/scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
         continue-on-error: true
 
       - name: Notarize and Staple DMG (retry)
         if: steps.notarize.outcome == 'failure'
         env:
-          APPLE_ID: ${{ secrets.APPLEID }}
-          APPLE_PASSWORD: ${{ secrets.APPLEIDPASS }}
-          APPLE_TEAM_ID: ${{ secrets.APPLETEAMID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
-          set -eo pipefail
           sleep 30
-          DMG_PATH=$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)
-          echo "Retrying notarization for ${DMG_PATH}..."
-          AUTH="--apple-id ${APPLE_ID} --password ${APPLE_PASSWORD} --team-id ${APPLE_TEAM_ID}"
-          xcrun notarytool submit "${DMG_PATH}" ${AUTH} --wait 2>&1 | tee notarytool.log
-          UUID=$(awk '/id: / { print $2; exit; }' notarytool.log)
-          if [[ -n "${UUID}" ]]; then
-            echo "Fetching notarization log for ${UUID}..."
-            xcrun notarytool log "${UUID}" ${AUTH} || true
-          fi
-          echo "Stapling ticket to DMG..."
-          xcrun stapler staple "${DMG_PATH}"
-          xcrun stapler validate "${DMG_PATH}"
+          .github/scripts/notarize-dmg.sh "$(ls -1 src-tauri/target/release/bundle/dmg/*.dmg | head -n1)"
 
       - name: Generate Checksums
         working-directory: src-tauri/target/release/bundle/dmg

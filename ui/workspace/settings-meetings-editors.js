@@ -9,7 +9,7 @@ import { avatar, button, checkbox, emptyState, spinner, toggle } from './ui.js';
 import { agoLabel, formatDate } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { columnName } from './tasks-model.js';
-import { parseGlossary, parseTags, resolveTemplate, ruleText, rulesOf, templatesOf } from './meetings-model.js';
+import { parseGlossary, parseTags, resolveKnowledgeTarget, resolveTemplate, ruleText, rulesOf, templatesOf } from './meetings-model.js';
 import { plural, tplColor, tplIcon } from './view-meeting-tabs.js';
 import { fromPlugin, isPluginTemplate } from './plugin-templates-model.js';
 
@@ -335,11 +335,16 @@ function testEvent(s, { title, people }) {
 }
 
 /** Which template a meeting with this title and this many people would get, and why. */
-export function ruleTestResult(s, test) {
+export function ruleTestResult(s, test, knowledgeVaults = []) {
   const rules = sortedRules(s);
-  const r = resolveTemplate(testEvent(s, test), null, s, rules);
+  const ev = testEvent(s, test);
+  const r = resolveTemplate(ev, null, s, rules);
   const reason = r.why === 'rule' ? `Rule ${rules.findIndex(x => x.id === r.rule) + 1}: ${ruleText(r.ruleRecord)}` : 'No rule matches — your default template';
-  return `<div class="ws-ms-test-result" style="--tpl:${tplColor(r.template)}" role="status" aria-live="polite"><span class="ws-tpl-dot"></span><div><strong>${e(r.template.name)}</strong><small>${e(`${reason}${r.auto ? ' · notes made automatically' : ''}`)}</small></div></div>`;
+  const kn = resolveKnowledgeTarget({ ev: { data: ev }, rec: { data: {} } }, s, rules);
+  const knLabel = kn.mode === 'sync'
+    ? ` · → ${(knowledgeVaults.find(v => v.id === kn.vaultId)?.name || kn.vaultId)}`
+    : kn.mode === 'skip' && kn.source === 'rule' ? ' · skips Knowledge' : '';
+  return `<div class="ws-ms-test-result" style="--tpl:${tplColor(r.template)}" role="status" aria-live="polite"><span class="ws-tpl-dot"></span><div><strong>${e(r.template.name)}</strong><small>${e(`${reason}${r.auto ? ' · notes made automatically' : ''}${knLabel}`)}</small></div></div>`;
 }
 
 export { tplIcon };

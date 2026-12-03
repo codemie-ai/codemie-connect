@@ -638,6 +638,16 @@ impl ProfileCache {
             .map(|c| c.profiles.clone())
     }
 
+    /// Profiles available right now without spawning CLI subprocesses: pinned test profiles (when
+    /// no slow CLI probe is simulated) or a fresh cached result; `None` when a CLI probe must run.
+    pub fn immediate(&self) -> Option<Vec<AiProfile>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(p) = &self.fixed {
+            return self.fixed_delay.is_zero().then(|| p.clone());
+        }
+        self.fresh()
+    }
+
     pub async fn profiles(&self) -> Vec<AiProfile> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(p) = &self.fixed {
@@ -832,9 +842,11 @@ mod tests {
 
         // Second call is served from the cache; invalidate forces a re-probe.
         let calls = fake.calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(cache.immediate().is_some());
         cache.profiles().await;
         assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
         cache.invalidate();
+        assert!(cache.immediate().is_none());
         cache.profiles().await;
         assert!(fake.calls.load(std::sync::atomic::Ordering::SeqCst) > calls);
 

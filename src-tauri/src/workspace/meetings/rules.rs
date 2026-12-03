@@ -26,6 +26,8 @@ pub struct Rule {
     pub value: String,
     pub template: String,
     pub auto_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_vault: Option<String>,
     pub on: bool,
     pub order: i64,
 }
@@ -38,6 +40,7 @@ impl Default for Rule {
             value: String::new(),
             template: String::new(),
             auto_notes: false,
+            knowledge_vault: None,
             on: true,
             order: 0,
         }

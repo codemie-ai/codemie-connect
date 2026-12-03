@@ -9,7 +9,7 @@ use crate::ai::profiles::{AccountInfo, AiProfile, ModelChoice, ProfileKind, Prof
 use crate::ai::stream::{AiError, RunOutcome, Usage};
 use crate::plugins::services::signin::SignInSource;
 use crate::plugins::services::FolderPicker;
-use crate::workspace::models::{Connection, Record};
+use crate::workspace::models::Connection;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::ai::fake::{FakeRunner, Gate};
 pub use crate::plugins::services::http::{Client as HttpClient, Recorded};
 pub use crate::workspace::analytics::cli::{FakeAnalyticsCli, FakeCall};
+pub use crate::workspace::models::{Operation, Record, Request};
 pub use crate::workspace::Core;
 
 /// A ready Claude Code profile on the user's own subscription.

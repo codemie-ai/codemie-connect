@@ -73,6 +73,32 @@ impl Core {
             "Choose whether it is one of many.",
         )?;
         let run = requested_run(&req.data)?;
+        let knowledge_vault = req
+            .data
+            .get("knowledgeVault")
+            .map(|v| valid_knowledge_vault(v, "knowledgeVault", "Choose a Knowledge vault."))
+            .transpose()?
+            .flatten();
+        let knowledge_transcript_mode = req
+            .data
+            .get("knowledgeTranscriptMode")
+            .or_else(|| req.data.get("knowledgeTranscript"))
+            .map(|v| {
+                valid_knowledge_transcript_mode(
+                    v,
+                    "knowledgeTranscriptMode",
+                    "Choose how transcripts are saved to Knowledge.",
+                )
+            })
+            .transpose()?
+            .flatten();
+        let knowledge_compile_topics = match req.data.get("knowledgeCompileTopics") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_bool()
+                    .ok_or_else(|| invalid("Choose whether to compile topic pages."))?,
+            ),
+        };
         let event = t.event.as_ref();
         let m = match t.meeting.clone() {
             Some(m) => m,
@@ -106,12 +132,27 @@ impl Core {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
         }
         let key = format!("{}:{}", t.id, template.id);
-        if let Some(running) = r.jobs()?.into_iter().find(|j| {
+        if let Some(mut running) = r.jobs()?.into_iter().find(|j| {
             j.kind == "meeting_notes"
                 && j.workspace_id.as_deref() == Some(&t.w.id)
                 && j.payload["notesKey"] == key.as_str()
                 && matches!(j.state.as_str(), "queued" | "running")
         }) {
+            if knowledge_vault.is_some()
+                || knowledge_transcript_mode.is_some()
+                || knowledge_compile_topics.is_some()
+            {
+                if let Some(ref kv) = knowledge_vault {
+                    running.payload["knowledgeVault"] = json!(kv);
+                }
+                if let Some(ref tm) = knowledge_transcript_mode {
+                    running.payload["knowledgeTranscriptMode"] = json!(tm);
+                }
+                if let Some(ct) = knowledge_compile_topics {
+                    running.payload["knowledgeCompileTopics"] = json!(ct);
+                }
+                let _ = r.save_job(&running);
+            }
             return Ok(json!({"queued": true, "jobId": running.id}));
         }
         if remember {
@@ -128,6 +169,7 @@ impl Core {
                 value: m.title.trim().chars().take(rules::VALUE_MAX).collect(),
                 template: template.id.clone(),
                 auto_notes: false,
+                knowledge_vault: knowledge_vault.clone().filter(|v| v != "off"),
                 on: true,
                 order: first - 1,
             };
@@ -151,6 +193,15 @@ impl Core {
             "batch": batch, "step": null, "steps": steps});
         if let Some(run) = run {
             payload["run"] = json!(run);
+        }
+        if let Some(kv) = knowledge_vault {
+            payload["knowledgeVault"] = json!(kv);
+        }
+        if let Some(tm) = knowledge_transcript_mode {
+            payload["knowledgeTranscriptMode"] = json!(tm);
+        }
+        if let Some(ct) = knowledge_compile_topics {
+            payload["knowledgeCompileTopics"] = json!(ct);
         }
         let job = new_job(
             "meeting_notes",
@@ -196,6 +247,10 @@ impl Core {
                         .ok_or_else(|| invalid("Turn automatic notes on or off."))?,
                 ),
             };
+        }
+        if let Some(v) = req.data.get("knowledgeVault") {
+            m.knowledge_vault =
+                valid_knowledge_vault(v, "knowledgeVault", "Choose a Knowledge vault.")?;
         }
         store(&mut r, &t.c, &source, &m)?;
         // The person is in this meeting: its notes are seen (menu-bar design §2).

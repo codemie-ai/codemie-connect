@@ -277,9 +277,9 @@ function withMeeting(snapshot, id, next) {
 /** notes_ops.rs `meeting_set`: the meeting's template and its automatic-notes switch; null goes
  *  back to the rule or setting. */
 export const previewMeetingSet = (snapshot, data) => withMeeting(snapshot, data?.meetingId, d => {
-  for (const key of ['template', 'auto']) {
+  for (const key of ['template', 'auto', 'knowledgeVault']) {
     if (!Object.hasOwn(data, key)) continue;
-    if (data[key] === null) delete d[key];
+    if (data[key] === null || data[key] === '') delete d[key];
     else d[key] = data[key];
   }
   return d;
@@ -565,6 +565,43 @@ export function resolveTemplate(event, record, s, rules = rulesOf(s)) {
   const auto = asked ? r.auto : mode === 'all' || (mode === 'rules' && !!rule?.autoNotes);
   const reason = why === 'meeting' ? 'Chosen for this meeting' : why === 'rule' ? `Rule: ${ruleText(rule)}` : 'Your default template';
   return { template, id: template.id, why, rule: why === 'rule' ? rule.id : null, ruleRecord: why === 'rule' ? rule : null, auto, asked, reason };
+}
+
+/**
+ * Resolves where a meeting's notes will sync in Knowledge (`obsidian`), following native
+ * precedence: queued plugin override > per-meeting `knowledgeVault` > first matching rule's
+ * `knowledgeVault` > `settings.meetings.defaultKnowledgeVault` > plugin `auto` vault.
+ */
+export function resolveKnowledgeTarget(m, s, rules = rulesOf(s), callKn = null) {
+  const d = dataOf(m?.ev) || dataOf(m?.rec) || {};
+  const r = dataOf(m?.rec) || {};
+  const settings = s?.settings?.meetings || {};
+  const rule = firstRule(rules, d);
+  const q = callKn?.queued;
+  if (q?.mode === 'skip') return { mode: 'skip', vaultId: null, source: 'queued', rule: null };
+  if ((q?.mode === 'arm' || (!q?.mode && q?.vaultId)) && q.vaultId) {
+    return { mode: 'sync', vaultId: String(q.vaultId), source: 'queued', rule: null };
+  }
+  if (typeof r.knowledgeVault === 'string' && r.knowledgeVault) {
+    return r.knowledgeVault === 'off'
+      ? { mode: 'skip', vaultId: null, source: 'meeting', rule: null }
+      : { mode: 'sync', vaultId: r.knowledgeVault, source: 'meeting', rule: null };
+  }
+  if (typeof rule?.knowledgeVault === 'string' && rule.knowledgeVault) {
+    return rule.knowledgeVault === 'off'
+      ? { mode: 'skip', vaultId: null, source: 'rule', rule }
+      : { mode: 'sync', vaultId: rule.knowledgeVault, source: 'rule', rule };
+  }
+  if (typeof settings.defaultKnowledgeVault === 'string' && settings.defaultKnowledgeVault) {
+    return settings.defaultKnowledgeVault === 'off'
+      ? { mode: 'skip', vaultId: null, source: 'default', rule: null }
+      : { mode: 'sync', vaultId: settings.defaultKnowledgeVault, source: 'default', rule: null };
+  }
+  const vaults = Array.isArray(callKn?.vaults) ? callKn.vaults : [];
+  const defId = callKn?.defaultVaultId;
+  const autoVault = vaults.find(v => v.id === defId && (v.minutesMode === 'auto' || v.mode === 'auto'));
+  if (autoVault) return { mode: 'sync', vaultId: autoVault.id, source: 'plugin', rule: null };
+  return { mode: 'none', vaultId: null, source: 'none', rule: null };
 }
 
 // ---------------------------------------------------------------- glossary and tags (glossary.rs)

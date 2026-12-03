@@ -20,9 +20,9 @@ function knowledgeCss() {
   return null;
 }
 
-test('the skin is for Knowledge 1.0.x to 1.2.x only (its knowledge.css is the same)', () => {
-  for (const v of ['1.0.1', '1.0.17', '1.1.0', '1.1.4', '1.2.1']) assert.equal(skinFor('obsidian', v), 'skins/obsidian.css', v);
-  for (const [id, v] of [['obsidian', '1.3.0'], ['obsidian', '2.0.0'], ['obsidian', ''], ['github', '1.0.1'], ['obsidian', '1.0.1-beta']]) {
+test('the skin is for Knowledge 1.0.x to 1.3.x only (its knowledge.css is the same)', () => {
+  for (const v of ['1.0.1', '1.0.17', '1.1.0', '1.1.4', '1.2.1', '1.3.0', '1.3.1']) assert.equal(skinFor('obsidian', v), 'skins/obsidian.css', v);
+  for (const [id, v] of [['obsidian', '1.4.0'], ['obsidian', '2.0.0'], ['obsidian', ''], ['github', '1.0.1'], ['obsidian', '1.0.1-beta']]) {
     assert.equal(skinFor(id, v), null, `${id} ${v}`);
   }
 });

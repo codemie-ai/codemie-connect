@@ -109,6 +109,7 @@ const ICONS = {
   split: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/>',
   max: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   min: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+  knowledge: '<path d="M12 2.8 3.5 12 12 21.2 20.5 12z"/><path d="M12 7.5 16.5 12 12 16.5 7.5 12z"/>',
 };
 
 const FILLED = new Set(['dots', 'play']);

@@ -527,6 +527,74 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     });
     await context.close().catch(() => {});
   }
+
+  // Long 9-line permission sheet (`Knowledge` 1.3.0 from folder marketplace): `.ws-modal-body`
+  // never clips `#plugin-consent`, scrolls via real mouse wheel events, updates the footer count,
+  // supports "Agree to all", and enables Install once all 9 lines are ticked.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1280, height: 760, hash: '#/settings/plugins' });
+    await check('plugins: 9-line Knowledge consent modal scrolls via mouse wheel and installs from folder', async () => {
+      await page.waitForSelector('[data-action="market-add"]');
+      await page.click('[data-action="market-add"]');
+      await page.waitForSelector(`${dialog} #market-source`);
+      await page.click(`${dialog} [data-action="market-pick"]`);
+      await page.waitForFunction(() => document.querySelector('#market-source')?.value === '/Users/qa/Plugins/acme-market');
+      await page.click(submit);
+      await page.waitForSelector('.ws-offer[data-plugin-id="obsidian"]');
+      await page.click('.ws-offer[data-plugin-id="obsidian"] .ws-offer-open');
+      await page.waitForSelector('#plugin-sheet');
+      await page.click('[data-action="plugin-install"][data-plugin-id="obsidian"]');
+      await page.waitForSelector(`${dialog} #plugin-consent`);
+
+      const metricsBefore = await page.evaluate(() => {
+        const body = document.querySelector('.ws-modal[open] .ws-modal-body');
+        const ol = document.querySelector('.ws-modal[open] #plugin-consent');
+        const r = body.getBoundingClientRect();
+        return {
+          lines: ol.querySelectorAll('.ws-sheet-line').length,
+          olClipped: ol.scrollHeight - ol.clientHeight,
+          bodyOverflow: body.scrollHeight - body.clientHeight,
+          cx: Math.round(r.left + r.width / 2),
+          cy: Math.round(r.top + r.height / 2),
+        };
+      });
+      assert(metricsBefore.lines === 9, `expected 9 lines: ${JSON.stringify(metricsBefore)}`);
+      assert(metricsBefore.olClipped <= 1, `#plugin-consent clipped its lines: ${JSON.stringify(metricsBefore)}`);
+      assert(metricsBefore.bodyOverflow > 80, `.ws-modal-body must overflow on 760px viewport: ${JSON.stringify(metricsBefore)}`);
+      assert(await page.locator(submit).isDisabled(), 'Install starts disabled');
+      assert((await page.locator(`${dialog} [data-consent-count]`).innerText()).includes('0 of 9'), 'shows 0 of 9 count');
+
+      // Real mouse wheel scrolling inside `.ws-modal-body` reaches the 9th permission line.
+      await page.mouse.move(metricsBefore.cx, metricsBefore.cy);
+      await page.mouse.wheel(0, 600);
+      await page.waitForFunction(() => {
+        const body = document.querySelector('.ws-modal[open] .ws-modal-body');
+        const last = document.querySelector('.ws-modal[open] #plugin-consent .ws-sheet-line:last-child');
+        if (!body || !last || body.scrollTop <= 0) return false;
+        const br = body.getBoundingClientRect();
+        const lr = last.getBoundingClientRect();
+        return lr.bottom <= br.bottom + 2 && lr.top >= br.top;
+      });
+      // Click the 9th checkbox without `{ force: true }` — proves it is genuinely scrolled into view.
+      await page.locator(`${dialog} #plugin-consent .ws-sheet-line:last-child .ws-sheet-tick`).click();
+      assert((await page.locator(`${dialog} [data-consent-count]`).innerText()).includes('1 of 9'), 'updates to 1 of 9');
+      assert(await page.locator(submit).isDisabled(), 'Install still disabled at 1 of 9');
+
+      // Agree to all in the sticky footer checks all 9 lines and enables Install.
+      await page.locator(`${dialog} .ws-consent-all`).click();
+      assert((await page.locator(`${dialog} [data-consent-count]`).innerText()) === 'All 9 agreed', 'All 9 agreed');
+      assert(await page.locator(`${dialog} [name=agree]:checked`).count() === 9, 'all 9 checkboxes checked');
+      assert(!(await page.locator(submit).isDisabled()), 'Install enabled once all 9 agreed');
+      await shot(page, 'plugins-dark-1280-knowledge-consent-scrolled');
+
+      await page.waitForTimeout(450);
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */

@@ -65,7 +65,15 @@ pub fn read(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError>
             Ok(json!({"terms": all}))
         }
         "people" => Ok(people(&sources(s)?)),
-        "sources" => Ok(list(&sources(s)?, at(args, 1))),
+        "sources" => {
+            let opts = at(args, 1);
+            let kinds: &[&str] = match opts["kind"].as_str().unwrap_or("") {
+                "meeting" => &["event"],
+                "mail" | "channel" => &["message"],
+                _ => &["message", "event"],
+            };
+            Ok(list(&sources_of(s, kinds)?, opts))
+        }
         "source" if text(args, 1, "a source's id")?.starts_with("call:") => {
             let id = text(args, 1, "a source's id")?;
             s.core()?.plugin_call_source(id, at(args, 2)).map_err(|e| {
@@ -89,8 +97,12 @@ pub fn read(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError>
 }
 
 fn sources(s: &Services) -> Result<Vec<Record>, HostError> {
+    sources_of(s, &["message", "event"])
+}
+
+fn sources_of(s: &Services, kinds: &[&str]) -> Result<Vec<Record>, HostError> {
     s.core()?
-        .plugin_sources()
+        .plugin_sources_of(kinds)
         .map_err(|e| HostError::new(ErrorCode::PluginError, e.message))
 }
 
