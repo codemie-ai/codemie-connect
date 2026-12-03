@@ -939,3 +939,21 @@ test('the menu’s Ask field never sends run, even with a pick on the page box',
   assert.equal(askStarts(calls).length, 1);
   assert.equal('run' in askStarts(calls)[0], false);
 });
+
+test('the Ask box’s pick lasts while that box stays open: New chat, another chat or another page drops it', async () => {
+  const { ctl, state } = runHarness();
+  const pick = () => ({ open: true, profile: 'codemie:prod', model: 'm1', use: 'once' });
+  state.ask.runWith = pick();
+  ctl.moved({ route: 'ask', threadId: 'ask-1' }, { route: 'ask', threadId: 'ask-1' });
+  assert.deepEqual(state.ask.runWith, pick(), 'the same chat keeps it');
+  ctl.moved({ route: 'ask', threadId: null }, { route: 'ask', threadId: undefined });
+  assert.deepEqual(state.ask.runWith, pick(), 'the new-question box keeps it');
+  ctl.moved({ route: 'ask', threadId: 'ask-1' }, { route: 'ask', threadId: 'ask-2' });
+  assert.equal(state.ask.runWith, null, 'another chat');
+  state.ask.runWith = pick();
+  ctl.moved({ route: 'ask', threadId: null }, { route: 'inbox', threadId: null });
+  assert.equal(state.ask.runWith, null, 'another page');
+  state.ask.runWith = pick();
+  await ctl.handle('ask-new', { dataset: {} });
+  assert.equal(state.ask.runWith, null, 'New chat');
+});

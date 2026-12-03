@@ -288,6 +288,13 @@ export function createAskController({ state, snap, mutate, query = async () => n
     if (last) focus(`[data-ask-turn="${last.id}"] .ws-ask-q`);
   }
 
+  /** The window moved from `prev` to `next` (`{route, threadId}`): the box's "Run with" pick is
+   *  kept only while the same box stays open (the Ask page, on the same chat or new question). */
+  function moved(prev, next) {
+    if (prev?.route === 'ask' && next?.route === 'ask' && (prev.threadId || null) === (next.threadId || null)) return;
+    ask().runWith = null;
+  }
+
   /** The page opened on a thread (app.js, after the route drew it): read it, then focus its newest
    *  turn's heading. */
   async function openThread() {
@@ -463,6 +470,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
       case 'ask-history': return goAsk(`#/ask/${encodeURIComponent(el?.dataset?.askThread || '')}`);
       case 'ask-new':
         ask().pageError = '';
+        ask().runWith = null;
         await goAsk('#/ask');
         return focus('#ask-follow-up');
       case 'ask-delete': return remove(el?.dataset?.askThread);
@@ -562,5 +570,5 @@ export function createAskController({ state, snap, mutate, query = async () => n
     }
   }
 
-  return { focusField, submitField, submitPage, openPage, input, opened, closed, key, handle, thread, refresh, openThread, stop, back, pageInput, seen, track };
+  return { focusField, submitField, submitPage, openPage, input, opened, closed, key, handle, thread, refresh, openThread, stop, back, pageInput, seen, track, moved };
 }

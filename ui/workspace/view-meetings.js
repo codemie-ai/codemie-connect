@@ -380,7 +380,7 @@ export function runLine(p, mc) {
     const total = Math.max(1, run.total);
     const pct = Math.round(((run.index + 0.5) / total) * 100);
     const name = (p.s.noteTemplates || []).find(t => t.id === run.templateId)?.name || tpl.template.name;
-    return `<div class="ws-mtg-runline" aria-live="polite">${icon('sparkles')}<strong>Making ${e(name)}</strong><small>${e(runText(run))}… · step ${run.index + 1} of ${total}</small><span class="ws-runbar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;
+    return `<div class="ws-mtg-runline" aria-live="polite">${icon('sparkles')}<strong>Making ${e(name)}</strong><small>${e(runText(run))}… · step ${run.index + 1} of ${total}${run.chosen ? ' · chosen' : ''}</small><span class="ws-runbar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;
   }
   if (run && run.kind === 'transcript_download') {
     return `<div class="ws-mtg-runline" aria-live="polite">${icon('download')}<strong>Saving the transcript</strong><small>Getting it from Teams…</small><span class="ws-runbar ws-runbar-busy" role="progressbar" aria-label="Saving the transcript"><span></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;

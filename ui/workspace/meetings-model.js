@@ -231,6 +231,8 @@ function runInfo(job) {
   return {
     id: job.id, kind: job.kind, state: job.state, step, steps, index: Math.max(0, steps.indexOf(step)), total: steps.length,
     templateId: p.templateId || null, auto: p.auto === true,
+    // Started with a "Run with" pick for this time (`payload.run`): its line says "chosen".
+    chosen: !!p.run,
   };
 }
 

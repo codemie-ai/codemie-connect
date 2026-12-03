@@ -11,6 +11,7 @@ import {
 import { draftJob, latestDraft, draftKeyOf, decisions, conversation } from '../workspace/selectors.js';
 import { REBASE_SAFE } from '../workspace/store.js';
 import { inbox } from '../workspace/view-inbox.js';
+import { runningRow } from '../workspace/view-reply-parts.js';
 import { today } from '../workspace/view-today.js';
 import { formatDateTime, formatTime } from '../workspace/format.js';
 import { buildSnapshot, aiStatus, contractFixtures } from './fixtures/workspace-fixture.mjs';
@@ -532,4 +533,13 @@ test('draftRequest carries run only when given', () => {
   const m = message(s, 'm-reply-1');
   assert.equal('run' in draftRequest(m, defaultOptions('mail')), false);
   assert.deepEqual(draftRequest(m, defaultOptions('mail'), '', { profile: 'codemie:prod', model: '' }).run, { profile: 'codemie:prod', model: '' });
+});
+
+test('a draft started with a "Run with" pick (payload.run) says "chosen" in its running label and row', () => {
+  const job = { id: 'j-run', state: 'running', payload: { startedAt: nowSec - 60, profile: 'codemie:prod', model: 'claude-haiku-4-5', run: { profile: 'codemie:prod', model: 'claude-haiku-4-5' } } };
+  assert.equal(runningLabel(job, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku 4.5 · chosen…');
+  assert.equal(runningLabel({ ...job, payload: { ...job.payload, run: undefined } }, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku 4.5…', 'a route run says nothing more');
+  assert.equal(runningLabel({ ...job, payload: { ...job.payload, startedAt: nowSec - 3 } }, { nowMs: NOW }).label, 'Starting CodeMie · chosen…', 'also while CodeMie starts');
+  assert.match(runningRow(job), /data-chosen[^>]*data-state="running"[^]*Drafting with CodeMie · Haiku 4\.5 · chosen…/);
+  assert.doesNotMatch(runningRow({ ...job, payload: { ...job.payload, run: undefined } }), /data-chosen/);
 });

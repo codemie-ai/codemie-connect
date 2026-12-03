@@ -2684,3 +2684,13 @@ test('the Notes pane’s Make notes form draws "Run with" in its side column fro
   assert.match(open, /All meeting notes/);
   assert.match(open, /name="wishes"[^>]*>Only the decisions<\/textarea>/);
 });
+
+test('notes started with a "Run with" pick (payload.run) say "chosen" on the running line', () => {
+  const s = snapshot();
+  const job = run => ({ ...meetingContract().job, id: 'job-rw', kind: 'meeting_notes', state: 'running', payload: { meetingId: 'mtg-roadmap', templateId: 'meeting-notes', steps: ['Writing notes with Meeting notes', 'Saving'], step: 'Writing notes with Meeting notes', ...(run ? { run } : {}) } });
+  s.jobs.push(job({ profile: 'codemie:prod' }));
+  const html = page(s, { selected: 'mtg-roadmap', pane: 'summary' }, normalizeDock(MEETINGS_DOCK, null));
+  assert.match(html, /class="ws-mtg-runline"[^]*?Writing notes with Meeting notes… · step 1 of 2 · chosen<\/small>/);
+  s.jobs = s.jobs.filter(j => j.id !== 'job-rw').concat(job(null));
+  assert.doesNotMatch(page(s, { selected: 'mtg-roadmap', pane: 'summary' }, normalizeDock(MEETINGS_DOCK, null)), /· chosen/);
+});

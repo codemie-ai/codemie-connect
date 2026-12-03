@@ -530,6 +530,8 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     ...(analytics ? analyticsOps() : {}),
     ai_settings_save: d => {
       calls.push(['ai_settings_save', d]);
+      // `window.__aiSaveRefuse` (a message) refuses the next save once, as a disk error would.
+      if (window.__aiSaveRefuse) { const message = window.__aiSaveRefuse; window.__aiSaveRefuse = null; fail('storage', message); }
       const known = id => ai.profiles.some(p => p.id === id);
       if (d.defaultProfile && !known(d.defaultProfile)) fail('validation', 'Choose one of the listed profiles.');
       ai.settings = { defaultProfile: d.defaultProfile || null, defaultModel: d.defaultModel || null, defaultFallback: d.defaultFallback || null, routes: d.routes || {}, plugins: d.plugins || {} };
@@ -813,7 +815,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     const tpl = s.noteTemplates.find(t => t.id === d.templateId);
     const inTeams = m.data.state === 'available';
     const steps = [...(inTeams ? ['Getting the transcript from Teams'] : []), `Writing notes with ${tpl.name}`, ...(d.findTasks !== false && tpl.extractTasks ? ['Finding tasks'] : []), `Saving to ${folderName(m)}`];
-    const j = { ...JSON.parse(JSON.stringify(notesJob)), id: crypto.randomUUID(), key: d.auto ? `meeting_notes:auto:${m.id}` : `meeting_notes:${crypto.randomUUID()}`, state: 'queued', dueAt: now(), connectionId: s.connection.id, result: null, payload: { meetingId: m.id, title: m.data.title, templateId: tpl.id, notesKey: `${m.id}:${tpl.id}`, wishes: d.wishes || '', findTasks: d.findTasks !== false, auto: !!d.auto, batch: !!d.batch, step: null, steps } };
+    const j = { ...JSON.parse(JSON.stringify(notesJob)), id: crypto.randomUUID(), key: d.auto ? `meeting_notes:auto:${m.id}` : `meeting_notes:${crypto.randomUUID()}`, state: 'queued', dueAt: now(), connectionId: s.connection.id, result: null, payload: { meetingId: m.id, title: m.data.title, templateId: tpl.id, notesKey: `${m.id}:${tpl.id}`, wishes: d.wishes || '', findTasks: d.findTasks !== false, auto: !!d.auto, batch: !!d.batch, step: null, steps, ...(d.run ? { run: d.run } : {}) } };
     s.jobs.unshift(j);
     const plan = window.__notesPlan || { outcome: 'ok', stepMs: 500 };
     let at = 0;
@@ -1001,7 +1003,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   Object.assign(ops, {
     meeting_notes: d => {
       calls.push(['meeting_notes', clone(d)]);
-      checkRun(d);
+      const run = checkRun(d);
       const m = ensureMeeting(d.meetingId);
       if (!saved(m.data.state) && !(m.data.state === 'available' && m.data.transcriptIds?.length)) fail('not_found', 'This meeting has no transcript yet.');
       if (saved(m.data.state) && folders[m.id]?.missing) fail('folder_missing', 'The meeting folder was moved or deleted. Download the transcript again.');
@@ -1015,7 +1017,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
         s.records.push({ id: `${crypto.randomUUID()}-rule`, kind: 'meeting_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: { field: 'title', value: m.data.title, template: tpl.id, autoNotes: false, on: true, order: -1 } });
         m.data.template = null;
       }
-      return { queued: true, jobId: startNotes(m, { templateId: tpl.id, wishes: d.wishes, findTasks: d.findTasks, batch: d.batch }).id };
+      return { queued: true, jobId: startNotes(m, { templateId: tpl.id, wishes: d.wishes, findTasks: d.findTasks, batch: d.batch, run }).id };
     },
     meeting_set: d => {
       calls.push(['meeting_set', clone(d)]);
@@ -1257,7 +1259,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     // `validation`, `needs_choice`), once.
     ask_start: d => {
       calls.push(['ask_start', clone(d)]);
-      checkRun(d);
+      const run = checkRun(d);
       const refusal = window.__askRefuse;
       if (refusal && (!refusal.op || refusal.op === 'ask_start')) {
         window.__askRefuse = null;
@@ -1283,7 +1285,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
       threads[threadId] = t;
       const summary = { id: threadId, title: [...t.turns[0].question].slice(0, 80).join(''), updatedAt: t.updatedAt, turns: t.turns.length, last: 'running' };
       s.ask = { ...(s.ask || { inMenu: true }), threads: [summary, ...(s.ask?.threads || []).filter(x => x.id !== threadId)], running: [{ threadId, turnId, jobId, startedAt: now() }, ...runs] };
-      s.jobs.unshift({ id: jobId, kind: 'ask', key: `ask:${threadId}`, state: 'running', dueAt: now(), attempts: 1, connectionId: null, workspaceId: 'personal', policy: {}, payload: { threadId, turnId, purpose: 'ask', profile: 'claude', model: null, runModel: 'claude-sonnet-4-5', startedAt: now() }, result: null });
+      s.jobs.unshift({ id: jobId, kind: 'ask', key: `ask:${threadId}`, state: 'running', dueAt: now(), attempts: 1, connectionId: null, workspaceId: 'personal', policy: {}, payload: { threadId, turnId, purpose: 'ask', profile: run?.profile || 'claude', model: run?.model || null, runModel: 'claude-sonnet-4-5', startedAt: now(), ...(run ? { run } : {}) }, result: null });
       return { threadId, turnId, jobId };
     },
     // `ask_read` answers `window.__askThreads[id]` (a check's own threads), else ask-thread.json

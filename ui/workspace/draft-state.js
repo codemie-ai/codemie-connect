@@ -129,7 +129,8 @@ export function runningLabel(job, { nowMs = Date.now(), verb = 'Drafting' } = {}
   const seconds = Math.max(0, Math.floor(nowMs / 1000 - p.startedAt));
   const starting = isCodeMie(p.profile) && seconds < CODEMIE_STARTUP_SECONDS;
   const model = modelLabel(p.runModel || p.model);
-  const label = starting ? 'Starting CodeMie…' : `${verb} with ${[profileName(p.profile), model].filter(Boolean).join(' · ')}…`;
+  // A run started with a "Run with" pick for this time (`payload.run`) says "chosen".
+  const label = starting ? `Starting CodeMie${p.run ? ' · chosen' : ''}…` : `${verb} with ${[profileName(p.profile), model, p.run ? 'chosen' : ''].filter(Boolean).join(' · ')}…`;
   return { text: `${label} ${seconds} s`, label, seconds, starting };
 }
 

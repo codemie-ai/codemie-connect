@@ -1031,7 +1031,7 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
     if (model !== undefined) await page.selectOption(`${RUN} select[data-field="model"]`, model);
   };
   /** Asks from the page box and stops the answer; the `ask_start` it sent. */
-  const askNow = async (page, question, { stop = true } = {}) => {
+  const askNow = async (page, question, { stop = true, running = null } = {}) => {
     const n = await count(page, 'ask_start');
     await page.fill('#ask-follow-up', question);
     await page.click('[data-action="ask-follow-up"]');
@@ -1039,6 +1039,7 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
     const sent = (await calls(page, 'ask_start')).at(-1);
     if (stop) {
       await page.waitForSelector('[data-action="ask-stop"]');
+      if (running) await running();
       await page.click('[data-action="ask-stop"]');
       await page.waitForSelector('[data-action="ask-stop"]', { state: 'detached' });
       await page.click('[data-action="ask-new"]');
@@ -1057,7 +1058,8 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
       assert(await page.inputValue('#ask-follow-up') === 'When is the QBR?', 'opening it keeps the question');
       await noOverflow(page, assert, 'the Ask box with Run with open');
       await shot(page, `run-with-ask-${view}`);
-      const once = await askNow(page, 'When is the QBR?');
+      // While it answers, its line says the run was chosen for this time.
+      const once = await askNow(page, 'When is the QBR?', { running: () => page.waitForFunction(() => /^Answering with .* · chosen · \d+ s$/.test(document.querySelector('[data-ask-tick]')?.textContent || ''), null, { timeout: 4000 }) });
       assert(JSON.stringify(once.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }), JSON.stringify(once));
       assert(squash(await text(page, `${RUN} [data-action="run-with-toggle"]`)) === 'Run with: Claude Code · Profile default', 'the next box starts on the route');
       const next = await askNow(page, 'And the week after?');

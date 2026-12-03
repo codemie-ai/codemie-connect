@@ -21,6 +21,18 @@ const MEETINGS_SEARCH = '§ 9: “Nothing else on an existing screen may differ.
 // by the user's delegation: "Compact and Default use the same control"): the Make notes form's side
 // column gains the closed control and its status chip. Reported and added to § 9's list, as § 9 asks.
 const RUN_WITH = '§ 9: “Nothing else on an existing screen may differ.”';
+/** This run's "Run with" button, and its status chip only: a status word in the row right after
+ *  that button (rows are compared in page order), so the same word anywhere else is not dropped. */
+const RUN_WITH_STATUS = ['Working', 'Using fallback', 'Not working', 'Choose a profile'];
+function runWithRows() {
+  let afterToggle = false;
+  return (row, side) => {
+    if (side !== 'now') return false;
+    const hit = row.action === 'run-with-toggle' || (afterToggle && !row.name && RUN_WITH_STATUS.includes(row.text));
+    afterToggle = row.action === 'run-with-toggle';
+    return hit;
+  };
+}
 
 const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
   'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
@@ -78,7 +90,7 @@ export const ALLOWED = [
     id: 'make-notes-run-with', // the Make notes form's "Run with" control, closed: its button and status chip
     reason: RUN_WITH,
     screens: ['meeting-no-notes'],
-    drop: added(does('run-with-toggle'), says('Working', 'Using fallback', 'Not working', 'Choose a profile')),
+    drop: runWithRows(),
     // The side column grows by it: the form, its template list beside it, and the footer with Make notes move down or grow.
     boxes: any(
       row => row.tag === 'form' && row.action === 'meeting-notes',

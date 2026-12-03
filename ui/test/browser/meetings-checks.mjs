@@ -6,6 +6,7 @@
 // themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen. It proves the window's
 // side, never native Graph, folders or Claude.
 import { meetingSectionsChecks } from './meetings-default-checks.mjs';
+import { aiStatus } from '../fixtures/workspace-fixture.mjs';
 
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
@@ -851,6 +852,25 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
     await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > k, n);
     return lastCall(page, 'meeting_notes');
   };
+  // M-RW0: opened straight on Meetings, the control shows the route once `ai_status` lands, with no
+  // other render (no click, no refresh): never "Choose a profile".
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view: 'compact' } });
+    await check('meetings M-RW0: opened on Meetings, Run with shows the route, not "Choose a profile", and follows a profile change on focus', async () => {
+      await page.waitForSelector(field('mtg-roadmap'));
+      const toggle = `${field('mtg-roadmap')} [data-action="run-with-toggle"]`;
+      const shows = (want, what) => page.waitForFunction(([sel, w]) => document.querySelector(sel)?.textContent.trim().startsWith(w), [toggle, want], { timeout: 4000 })
+        .catch(async () => { throw new Error(`${what}: the closed label stayed ${JSON.stringify((await page.locator(toggle).innerText()).trim())}`); });
+      await shows('Run with: Claude Code · Profile default', 'on open');
+      // Claude Code goes away while Connect is in the background (this route has no fallback):
+      // back in focus, the control redraws as Not working, as Inbox's Draft with AI redraws.
+      await page.evaluate(profiles => window.__setAiProfiles(profiles), aiStatus('codemie_only').profiles);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await shows('Run with: Not working', 'after focus');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
   for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
     const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view } });
     await check(`meetings M-RW1 (${view}): This time sends run once, keeps the wishes, never saves Settings › AI`, async () => {
@@ -874,7 +894,11 @@ async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, l
       await noOverflow(page, 'Make notes with Run with open');
       await page.locator(`${field('mtg-roadmap')} .ws-run-with-use`).scrollIntoViewIfNeeded();
       await shot(page, `run-with-make-notes-${view}`);
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 1500 }; });
       const sent = await sendNotes(page, 'mtg-roadmap');
+      // While it runs, its line says the run was chosen for this time.
+      await page.waitForSelector('.ws-mtg-runline:has-text("· chosen")', { timeout: 4000 });
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
       assert(JSON.stringify(sent.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }) && sent.wishes === 'Only the decisions', JSON.stringify(sent));
       // The next Make notes, on another meeting: the route again, no run.
       await go(page, 'mtg-release');

@@ -126,3 +126,12 @@ test('runPlan: This time is the run; All is a save of only that route; no profil
   assert.deepEqual(others, settings.routes, 'only routes.meeting changes');
   assert.equal(save.defaultProfile, settings.defaultProfile);
 });
+
+test('the open control’s status line shows only when the run would not work as picked', () => {
+  const working = runChoice(settings, profiles, 'mail_draft', { profile: 'codemie:prod', model: 'm1' }, ch(settings));
+  assert.doesNotMatch(runWithControl(working, { id: 'r', open: true, jobLabel: 'mail drafts', allLabel: 'All mail drafts' }), /data-run-with-status/, 'working: the label already says it');
+  const s = { defaultProfile: 'codemie:down', defaultFallback: 'claude', routes: {} };
+  const fallback = runChoice(s, profiles, 'mail_draft', {}, ch(s));
+  assert.ok(fallback.statusText);
+  assert.match(runWithControl(fallback, { id: 'r', open: true, jobLabel: 'mail drafts', allLabel: 'All mail drafts' }), new RegExp(`data-run-with-status>${fallback.statusText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 20)}`));
+});

@@ -178,6 +178,7 @@ With default settings, these may differ from the original:
 - error messages and fixes;
 - the Automations page, its editor and Today's automations card, which keep this branch's version in both views, including Morning briefing in place of Morning brief (the user's ruling);
 - Return cancelling the review dialog, a safety fix already on this branch (§ 7).
+- the "Run with" control in the Make notes form's side column, closed, with its status chip (`make-notes-run-with`), because Compact and Default use the same control (2026-12-03-run-with-picker-design.md, approved by the user's delegation).
 
 Nothing else on an existing screen may differ. If implementation turns up another visible difference, Default goes back to the original. If that would undo a fix, the difference is reported to the user and added to this list. Hidden menu pages are opt-in and work in both views.
 

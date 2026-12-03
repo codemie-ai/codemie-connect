@@ -411,3 +411,16 @@ test('the Ask page box has "Run with" under it, from state.ask.runWith; opening 
   // The follow-up box of a thread has it too.
   assert.match(askPage(state(), snapshot(), thread(), { now: NOW, ai }), /data-run-with-field="ask-run"/);
 });
+
+test('an answer started with a "Run with" pick (payload.run) says "chosen" on its answering line', () => {
+  const s = snapshot('running');
+  s.jobs = [{ id: 'job-9', kind: 'ask', state: 'running', payload: { threadId: 'ask-7f2c', turnId: 'turn-2', profile: 'claude', startedAt: 1795000401, run: { profile: 'claude' } } }];
+  const turn = { id: 'turn-2', at: 1795000390, question: 'When is the QBR?', about: null, state: 'running', answer: null, cites: [], actions: [], searched: null, cut: false, took: null, profile: null, model: null, fellBackFrom: null, error: null, jobId: 'job-9' };
+  const html = turnBlock(turn, opts(s, { running: true }));
+  assert.match(html, /data-ask-profile="Claude Code" data-ask-chosen>/);
+  assert.match(html, /<span data-ask-tick aria-hidden="true">Answering with Claude Code · chosen · 9 s<\/span>/);
+  assert.equal(answeringLine('Claude Code', 9, true), 'Answering with Claude Code · chosen · 9 s');
+  assert.equal(answeringLine('', 9, true), 'Answering · chosen · 9 s');
+  s.jobs[0].payload.run = undefined;
+  assert.doesNotMatch(turnBlock(turn, opts(s, { running: true })), /chosen/);
+});

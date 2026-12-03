@@ -38,8 +38,9 @@ export function profileLabel(id, profiles = []) {
   return id;
 }
 
-/** "Answering with Claude Code · 9 s" (or "Answering · 9 s" with no profile known). */
-export const answeringLine = (profile, seconds) => (profile ? `Answering with ${profile} · ${seconds} s` : `Answering · ${seconds} s`);
+/** "Answering with Claude Code · 9 s" (or "Answering · 9 s" with no profile known); `chosen`, an
+ *  answer started with a "Run with" pick for this time (`payload.run`): "… Claude Code · chosen · 9 s". */
+export const answeringLine = (profile, seconds, chosen = false) => (profile ? `Answering with ${profile}${chosen ? ' · chosen' : ''} · ${seconds} s` : `Answering${chosen ? ' · chosen' : ''} · ${seconds} s`);
 
 /**
  * What the window's one live status says next (ask-capture § Accessibility). `prev` is what it
@@ -156,9 +157,10 @@ function runningBlock(turn, { snap, now, profiles, ai, run }) {
   const id = job?.payload?.profile || turn.profile || ai?.chosen?.ask?.profile || '';
   const profile = profileLabel(id, profiles);
   const secs = Math.max(0, Math.floor(now / 1000 - since));
-  const line = answeringLine(profile, secs);
+  const chosen = !!job?.payload?.run;
+  const line = answeringLine(profile, secs, chosen);
   return `<div class="ws-ask-running">
-      <p class="ws-ask-status" data-ask-run="${e(turn.id)}" data-ask-since="${since}" data-ask-profile="${e(profile)}"><span class="ws-ask-spin" aria-hidden="true"></span><span data-ask-tick aria-hidden="true">${e(line)}</span></p>
+      <p class="ws-ask-status" data-ask-run="${e(turn.id)}" data-ask-since="${since}" data-ask-profile="${e(profile)}"${chosen ? ' data-ask-chosen' : ''}><span class="ws-ask-spin" aria-hidden="true"></span><span data-ask-tick aria-hidden="true">${e(line)}</span></p>
     </div>`;
 }
 

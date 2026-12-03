@@ -2276,8 +2276,13 @@ async function runWithReplyChecks({ open, check, assert, shot, settled, calls })
       assert(fits, 'the popover stays in the window with the control open');
       await page.waitForTimeout(150);
       await shot(page, `run-with-draft-options-${view}`);
+      await plan(page, { outcome: 'hold' });
       const once = await draftNow(page, calls);
       assert(JSON.stringify(once.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }) && once.instructions === 'Say Thursday works', JSON.stringify(once));
+      // While it runs, the running label says the run was chosen for this time.
+      await page.waitForFunction(() => /· chosen…$/.test(document.querySelector('.ws-draft-running [data-draft-label]')?.textContent || ''), null, { timeout: 4000 });
+      await page.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
+      await plan(page, { outcome: 'ok', ms: 300 });
       await page.waitForSelector('.ws-draft-provenance', { timeout: 4000 });
       // The next draft: the route again.
       await openOptions(page);
@@ -2299,11 +2304,21 @@ async function runWithReplyChecks({ open, check, assert, shot, settled, calls })
       // All chat drafts: saved as the route, then drafted without run.
       await page.selectOption(`${RUN} select[data-field="model"]`, '');
       await page.click(`${RUN} label.ws-ms-radio-card:has(input[value="all"])`);
+      // The save failing: the popover opens again with the typed instructions, the reason under
+      // the control, and nothing is drafted.
+      const drafts = (await calls(page, 'ai_draft')).length;
+      await page.evaluate(() => { window.__aiSaveRefuse = 'Connect couldn’t save Settings › AI. Try again.'; });
+      await page.click('#draft-options [data-action="ai-draft"]');
+      await page.waitForSelector(`${RUN} .ws-run-with-error`, { timeout: 4000 });
+      assert((await text(page, `${RUN} .ws-run-with-error`)).trim() === 'Connect couldn’t save Settings › AI. Try again.', 'the save’s reason');
+      assert(await page.inputValue('#draft-instructions') === 'Keep it brief', 'the instructions survive a failed save');
+      assert((await calls(page, 'ai_draft')).length === drafts, 'drafted after a failed save');
       const all = await draftNow(page, calls);
       assert(!('run' in all), JSON.stringify(all));
       const saves = await calls(page, 'ai_settings_save');
-      assert(saves.length === 1 && saves[0].routes.chat_draft?.profile === 'codemie:prod' && !saves[0].routes.chat_draft.model && saves[0].defaultProfile === 'claude', JSON.stringify(saves));
-      assert(JSON.stringify(Object.keys(saves[0].routes).sort()) === JSON.stringify(['chat_draft', 'mail_draft', 'summary', 'triage']), JSON.stringify(saves[0].routes));
+      const saved = saves.at(-1);
+      assert(saves.length === 2 && saved.routes.chat_draft?.profile === 'codemie:prod' && !saved.routes.chat_draft.model && saved.defaultProfile === 'claude', JSON.stringify(saves));
+      assert(JSON.stringify(Object.keys(saved.routes).sort()) === JSON.stringify(['chat_draft', 'mail_draft', 'summary', 'triage']), JSON.stringify(saved.routes));
       if (view === 'compact') {
         await page.waitForFunction(() => !document.querySelector('.ws-draft-running'), null, { timeout: 4000 });
         await page.fill('#reply-body', '');

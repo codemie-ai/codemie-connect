@@ -84,7 +84,7 @@ export function runWithControl(choice, { id, open = false, jobLabel, allLabel } 
       <p class="ws-muted ws-hint">Harness: Claude Code</p>
       <label><span class="ws-field-label">Profile</span>${select(choice.profileOptions, choice.profile, { ...attrs('profile'), 'aria-label': `Profile for ${jobLabel}` })}</label>
       <label><span class="ws-field-label">Model</span>${select(choice.modelOptions, choice.model, { ...attrs('model'), 'aria-label': `Model for ${jobLabel}`, disabled: !choice.profile })}</label>
-      <p class="ws-muted ws-hint" data-run-with-status>${e(choice.statusText || '')}</p>
+      ${choice.status !== 'working' && choice.statusText ? `<p class="ws-muted ws-hint" data-run-with-status>${e(choice.statusText)}</p>` : ''}
       <fieldset class="ws-run-with-use"><legend class="ws-field-label">Use for:</legend>${radio('once', 'This time')}${radio('all', allLabel)}</fieldset>
     </div>
   </div>`;

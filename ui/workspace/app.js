@@ -946,6 +946,7 @@ async function route(name, tab, pluginPath = null) {
   // With Ask off its page is closed: the first visible page opens instead, and the link's thread goes.
   const allowed = allowedRoute(name, snap());
   if (allowed !== name) tab = undefined;
+  const was = { route: state.route, threadId: state.ask.threadId };
   state.route = ROUTES.includes(allowed) ? allowed : 'today';
   // A page opened is a move: an answer the Meetings page still waits for takes nobody back.
   meetingsUi.moved();
@@ -956,6 +957,8 @@ async function route(name, tab, pluginPath = null) {
   // Leaving for another page forgets where ⌘K came from (the Ask page keeps it for its Back,
   // which reads it before it leaves).
   else Object.assign(state.ask, { focusBack: null, backFocus: null });
+  // The Ask box's "Run with" pick lasts while that box stays open: another chat or page drops it.
+  askUi?.moved(was, { route: state.route, threadId: state.ask.threadId });
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
   state.pluginPath = onPluginsTab ? pluginPath : null;
   state.pluginPage = null;
@@ -1389,7 +1392,7 @@ function readClaude({ now = false, detect = false } = {}) {
     if (state.ai.status === 'loading') return;
     const changed = JSON.stringify([state.ai.profiles, state.ai.settings]) !== JSON.stringify([status.profiles, status.settings]);
     Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings, chosen: status.chosen || {} });
-    if (changed && ['inbox', 'today', 'automations', 'ask'].includes(state.route) && !modalOpen() && !editing() && !state.draftPopover) render();
+    if (changed && ['inbox', 'today', 'automations', 'ask', 'meetings'].includes(state.route) && !modalOpen() && !editing() && !state.draftPopover) render();
   }).catch(() => { /* drafts stay offered; Settings › AI explains problems */ }).finally(() => { claudeRead = null; });
   return plan.detect;
 }
@@ -1800,7 +1803,7 @@ function draftTick() {
   root.querySelectorAll('.ws-draft-running[data-started]').forEach(row => {
     const startedAt = Number(row.dataset.started);
     if (!startedAt) return;
-    const { label, seconds } = runningLabel({ state: row.dataset.state, payload: { startedAt, profile: row.dataset.profile, model: row.dataset.model || null } }, { verb: row.dataset.verb || 'Drafting' });
+    const { label, seconds } = runningLabel({ state: row.dataset.state, payload: { startedAt, profile: row.dataset.profile, model: row.dataset.model || null, run: row.hasAttribute('data-chosen') || undefined } }, { verb: row.dataset.verb || 'Drafting' });
     const text = row.querySelector('[data-draft-label]');
     const time = row.querySelector('[data-draft-seconds]');
     if (text && text.textContent !== label) text.textContent = label;
@@ -2356,7 +2359,7 @@ setInterval(() => {
   if (state.route === 'ask') {
     const now = Date.now() / 1000;
     for (const el of root.querySelectorAll('[data-ask-since]')) {
-      const line = answeringLine(el.dataset.askProfile, Math.max(0, Math.floor(now - Number(el.dataset.askSince))));
+      const line = answeringLine(el.dataset.askProfile, Math.max(0, Math.floor(now - Number(el.dataset.askSince))), el.hasAttribute('data-ask-chosen'));
       const tick = el.querySelector('[data-ask-tick]');
       if (tick && tick.textContent !== line) tick.textContent = line;
     }
@@ -3156,17 +3159,25 @@ async function handle(action, el, ev) {
       const m = getRecord('message', pop.id);
       setLocalPref(optionsKey(m?.data.channel), JSON.stringify(pop.options));
       closeDraftPopover(false);
-      // "Run with": "This time" goes with this draft only; a refusal of it (`field: "run"`)
-      // opens the popover again as it was, the refusal under the control.
+      // "Run with": "This time" goes with this draft only. Its pick failing (the "All" save, or
+      // native's refusal of it, `field: "run"`) opens the popover again as it was, typed
+      // instructions and all, the reason under the control.
+      const reopen = async err => {
+        state.draftPopover = { ...pop, runWith: { ...pop.runWith, open: true, error: err?.message || String(err) } };
+        await render();
+        document.querySelector('#draft-options [data-action="run-with-toggle"]')?.focus();
+      };
+      let run = null;
       try {
-        const run = pop.runWith?.profile ? await runFor(pop.runWith, draftPurpose(m)) : null;
+        run = pop.runWith?.profile ? await runFor(pop.runWith, draftPurpose(m)) : null;
+      } catch (err) {
+        return reopen(err);
+      }
+      try {
         await startDraft(m, pop.options, pop.instructions, run && m ? draftRequest(m, pop.options, pop.instructions, run) : null);
       } catch (err) {
         if (err?.field !== 'run') throw err;
-        state.draftPopover = { ...pop, runWith: { ...pop.runWith, open: true, error: err.message || String(err) } };
-        await render();
-        document.querySelector('#draft-options [data-action="run-with-toggle"]')?.focus();
-        return;
+        return reopen(err);
       }
       fitTodayRow();
       document.getElementById('reply-body')?.focus({ preventScroll: true });

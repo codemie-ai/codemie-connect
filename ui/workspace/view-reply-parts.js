@@ -92,7 +92,7 @@ export function draftPrivacy(m, state) {
 export function runningRow(job, { verb = 'Drafting', hint = 'You can keep writing.' } = {}) {
   const p = job.payload || {};
   const { label, seconds } = runningLabel(job, { verb });
-  return `<div class="ws-draft-running" data-verb="${e(verb)}" data-started="${e(p.startedAt || '')}" data-profile="${e(p.profile || '')}" data-model="${e(p.runModel || p.model || '')}" data-state="${e(job.state)}">
+  return `<div class="ws-draft-running" data-verb="${e(verb)}" data-started="${e(p.startedAt || '')}" data-profile="${e(p.profile || '')}" data-model="${e(p.runModel || p.model || '')}"${p.run ? ' data-chosen' : ''} data-state="${e(job.state)}">
       <span class="ws-draft-pulse" aria-hidden="true">${icon('spark')}</span>
       <span class="ws-draft-running-label" role="status"><span data-draft-label>${e(label)}</span> <span class="ws-draft-seconds" data-draft-seconds aria-hidden="true">${seconds ? `${seconds} s` : ''}</span></span>
       ${hint ? `<span class="ws-draft-running-hint">${e(hint)}</span>` : ''}
