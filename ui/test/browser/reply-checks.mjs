@@ -2190,10 +2190,11 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
   }
 
   // R38: a Send made with the mouse ends in the reply box, as a submit from the box does (R25):
-  // Default's Review & send for both channels, and Compact's Outlook confirm. The Send button is
-  // disabled while the send starts (the double-send guard), so the dialog had nothing to give focus
-  // back to and it fell to the page body. On Cancel too; and still once only.
-  for (const [view, channel] of [['default', 'chat'], ['default', 'mail'], ['compact', 'mail']]) {
+  // Default's Review & send for both channels, Compact's Outlook confirm, and Compact's Teams Send
+  // (no dialog). The Send button is disabled while the send starts (the double-send guard), so the
+  // dialog had nothing to give focus back to and it fell to the page body. On Cancel too; and still
+  // once only.
+  for (const [view, channel] of [['default', 'chat'], ['default', 'mail'], ['compact', 'mail'], ['compact', 'chat']]) {
     const { id } = REPLIES[channel];
     const { page, context, errors } = await open({ hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? COMPACT : null });
     await check(`reply R38 (${view}, ${channel}): a clicked Send ends with focus in the reply box`, async () => {
@@ -2205,6 +2206,17 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       };
       await openRow(page, settled, view, id);
       await page.fill('#reply-body', BODY);
+      if (view === 'compact' && channel === 'chat') {
+        // Sent in the click: no dialog, and the emptied box leaves Send disabled.
+        await page.click('[data-action="reply-send"]');
+        await page.waitForSelector(`.ws-reply-status:has-text("Sent to ${REPLIES.chat.to}")`, { timeout: 4000 });
+        assert(await focused() === 'reply-body', `focus after Send: ${await focused()}`);
+        await settled(page);
+        assert(await focused() === 'reply-body', `focus after the next draw: ${await focused()}`);
+        assert(await sent(page, calls) === 1, `sent ${await sent(page, calls)} times`);
+        assert(errors.length === 0, errors.join(' | '));
+        return;
+      }
       await page.click(view === 'compact' ? '[data-action="reply-send"]' : REVIEW_SEND);
       await page.waitForSelector(dialog);
       await cancelDialog(page);

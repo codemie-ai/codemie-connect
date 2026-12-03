@@ -194,8 +194,11 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     dialog.remove();
     // `returnFocus()` takes focus when nothing could hold it at opening (the page body, as when the
     // control that opened the dialog was disabled for its action) or that control is gone.
+    // Only focus the dialog's removal left on the page body is given back: focus put somewhere
+    // else between the close and this event (which can come a frame later) stays there.
+    const lost = !document.activeElement || document.activeElement === document.body;
     const back = restore && restore !== document.body && restore.isConnected ? restore : returnFocus?.() || restore;
-    back?.focus?.({ preventScroll: true });
+    if (lost) back?.focus?.({ preventScroll: true });
     onClose?.();
     closeHook?.();
   }, { once: true });

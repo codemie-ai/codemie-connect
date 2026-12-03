@@ -3067,7 +3067,13 @@ async function handle(action, el, ev) {
     // Compact's primary Send, as a click or ⌘↩ (`submitForm('reply')`).
     case 'reply-send': {
       const form = el.closest('form[data-form="reply"]');
-      return form ? submitForm(form) : undefined;
+      if (!form) return undefined;
+      const key = form.dataset.key;
+      await submitForm(form);
+      // A Teams send has no dialog to give focus back, and Send was disabled meanwhile (the
+      // double-send guard): it ends in the reply box, as the dialogs' sends do.
+      if (!modalOpen() && (!document.activeElement || document.activeElement === document.body)) root.querySelector(`form[data-form="reply"][data-key="${CSS.escape(key)}"] #reply-body`)?.focus({ preventScroll: true });
+      return undefined;
     }
     case 'ai-draft-pick': {
       const pop = state.draftPopover;
