@@ -24,19 +24,6 @@ fn cache() -> &'static PhraseCache {
     CACHE.get_or_init(Default::default)
 }
 
-/// The host-only entry script named by `echo-plugin.json` (`manifest.main`), when it is distinct
-/// from `manifest.client` so scanning UI phrases skips the backend QuickJS bundle.
-fn host_only_main(dir: &Path) -> Option<PathBuf> {
-    let raw = std::fs::read(dir.join(super::manifest::MANIFEST_FILE)).ok()?;
-    let m: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-    let main = m["main"].as_str()?.trim_start_matches("./");
-    if main.is_empty() {
-        return None;
-    }
-    let client = m["client"].as_str().map(|c| c.trim_start_matches("./"));
-    (client != Some(main)).then(|| dir.join(main))
-}
-
 fn mtime_nanos(meta: &std::fs::Metadata) -> u128 {
     meta.modified()
         .ok()
@@ -44,11 +31,11 @@ fn mtime_nanos(meta: &std::fs::Metadata) -> u128 {
         .map_or(0, |d| d.as_nanos())
 }
 
-/// Each distinct phrase around an "Echo" in the UI `.js` / `.mjs` files of a plugin's package.
+/// Each distinct phrase around an "Echo" in the `.js` / `.mjs` scripts of a plugin's package
+/// (both host and client scripts, since host commands return UI labels and error sentences).
 pub fn echo_phrases(dir: &Path) -> Vec<String> {
-    let skip = host_only_main(dir);
     let mut files = Vec::new();
-    collect(dir, 0, skip.as_deref(), &mut files);
+    collect(dir, 0, &mut files);
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files.truncate(MAX_FILES);
 
@@ -84,7 +71,7 @@ pub fn echo_phrases(dir: &Path) -> Vec<String> {
     out
 }
 
-fn collect(dir: &Path, depth: usize, skip: Option<&Path>, out: &mut Vec<FileStamp>) {
+fn collect(dir: &Path, depth: usize, out: &mut Vec<FileStamp>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -94,14 +81,11 @@ fn collect(dir: &Path, depth: usize, skip: Option<&Path>, out: &mut Vec<FileStam
             continue;
         }
         let path = e.path();
-        if skip.is_some_and(|s| s == path) {
-            continue;
-        }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         if meta.is_dir() && depth < 4 {
-            collect(&path, depth + 1, skip, out);
+            collect(&path, depth + 1, out);
         } else if meta.is_file()
             && meta.len() <= MAX_FILE_BYTES
             && (name.ends_with(".js") || name.ends_with(".mjs"))
@@ -224,16 +208,16 @@ const e = el.dataset.echo || 'Echo'
     }
 
     #[test]
-    fn manifest_main_script_is_skipped_and_ui_phrases_remain_fresh_on_edit() {
+    fn manifest_main_and_ui_scripts_are_included_and_cached_until_edit() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("echo-plugin.json"),
-            r#"{"id":"obsidian","name":"Knowledge","version":"1.3.0","main":"main.js","client":"client.js"}"#,
+            r#"{"id":"obsidian","name":"Knowledge","version":"1.3.1","main":"main.js","client":"client.js"}"#,
         )
         .unwrap();
         std::fs::write(
             dir.path().join("main.js"),
-            "export function apply(ctx) { ctx.log('Echo host-only diagnostic') }",
+            "export function apply(ctx) { return { who: 'Edited in Echo', fresh: 'New in Echo', people: 'From Echo' } }",
         )
         .unwrap();
         std::fs::write(
@@ -248,14 +232,26 @@ const e = el.dataset.echo || 'Echo'
         .unwrap();
         assert_eq!(
             echo_phrases(dir.path()),
-            ["Open in Echo", "Ask in Echo's panel"]
+            [
+                "Open in Echo",
+                "Edited in Echo",
+                "New in Echo",
+                "From Echo",
+                "Ask in Echo's panel",
+            ]
         );
         // Repeat call hits the in-memory cache and returns identical phrases.
         assert_eq!(
             echo_phrases(dir.path()),
-            ["Open in Echo", "Ask in Echo's panel"]
+            [
+                "Open in Echo",
+                "Edited in Echo",
+                "New in Echo",
+                "From Echo",
+                "Ask in Echo's panel",
+            ]
         );
-        // Changing a UI script invalidates the fingerprint and picks up the new phrase.
+        // Changing any script invalidates the fingerprint and picks up the new phrase.
         std::fs::write(
             dir.path().join("view.js"),
             "export const hint = `Saved by Echo automatically`",
@@ -263,7 +259,13 @@ const e = el.dataset.echo || 'Echo'
         .unwrap();
         assert_eq!(
             echo_phrases(dir.path()),
-            ["Open in Echo", "Saved by Echo automatically"]
+            [
+                "Open in Echo",
+                "Edited in Echo",
+                "New in Echo",
+                "From Echo",
+                "Saved by Echo automatically",
+            ]
         );
     }
 }

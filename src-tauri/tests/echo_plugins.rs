@@ -1669,7 +1669,7 @@ async fn meetings_make_notes_and_rules_sync_teams_vtt_and_notes_into_twin_v2_vau
         .call(
             "obsidian",
             "new_vault",
-            json!({"name": "TwinVault", "git": false, "minutes": "off"}),
+            json!({"name": "TwinVault", "git": true, "minutes": "off"}),
         )
         .await
         .unwrap();
@@ -1829,6 +1829,70 @@ async fn meetings_make_notes_and_rules_sync_teams_vtt_and_notes_into_twin_v2_vau
         questions_md.contains("Should archived meetings re-compile topics?"),
         "{questions_md}"
     );
+
+    // Home What's new in Connect names Connect (never Echo): New in Connect on a newly saved
+    // meeting note, Edited in Connect after editing it, and Connect's own commit subjects.
+    let phrases = app_lib::plugins::phrases::echo_phrases(&dir.join("obsidian"));
+    for must in ["Edited in Echo", "New in Echo", "From Echo"] {
+        assert!(
+            phrases.iter().any(|p| p == must),
+            "missing {must:?} in {phrases:?}"
+        );
+    }
+    let note_page = note_rel.strip_prefix("knowledge/").unwrap_or(note_rel);
+    let page_cur = manager
+        .call(
+            "obsidian",
+            "page",
+            json!({"id": vault_id, "path": note_page}),
+        )
+        .await
+        .unwrap();
+    manager
+        .call(
+            "obsidian",
+            "save_page",
+            json!({
+                "id": vault_id,
+                "path": note_page,
+                "text": format!("{}\nFollow-up edit.\n", page_cur["text"].as_str().unwrap()),
+                "base": page_cur["base"],
+            }),
+        )
+        .await
+        .unwrap();
+    let home = manager
+        .call("obsidian", "home", json!({"id": vault_id}))
+        .await
+        .unwrap();
+    let rows = home["whats_new"]["rows"].as_array().unwrap();
+    let note_rows: Vec<&Value> = rows.iter().filter(|r| r["path"] == note_page).collect();
+    assert_eq!(note_rows.len(), 2, "{rows:?}");
+    assert_eq!(note_rows[0]["kind"], "edit");
+    assert_eq!(note_rows[0]["who"], "Edited in Connect");
+    assert_eq!(note_rows[1]["kind"], "new");
+    assert_eq!(note_rows[1]["who"], "New in Connect");
+    for r in rows {
+        assert!(
+            !r["who"].as_str().unwrap_or("").contains("Echo"),
+            "unexpected Echo badge in Connect: {r}"
+        );
+    }
+    let subjects = std::process::Command::new("git")
+        .args(["log", "--format=%s"])
+        .current_dir(&vault_dir)
+        .output()
+        .unwrap();
+    let subjects = String::from_utf8_lossy(&subjects.stdout);
+    assert!(
+        subjects.contains("Connect: minutes of \"Architecture Review\""),
+        "{subjects}"
+    );
+    assert!(
+        subjects.contains("Start the vault from Connect's twin starter"),
+        "{subjects}"
+    );
+    assert!(!subjects.contains("Echo:"), "{subjects}");
 }
 
 #[tokio::test]
