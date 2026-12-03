@@ -38,7 +38,7 @@ export const FEATURES = [
   { id: 'c1.view-setting', step: 1, text: 'Settings › Appearance › View switches between Compact and Default', spec: COMPACT, status: 'built' },
   { id: 'c1.compact-sizes', step: 1, text: 'Compact uses the compact size tokens', spec: COMPACT, status: 'built' },
   { id: 'c1.default-unchanged', step: 1, text: 'Default keeps the list and the reading pane', spec: COMPACT, status: 'built' },
-  { id: 'c1.compact-inbox', step: 1, text: 'Compact Inbox: one list of one-line rows, no reading pane', spec: COMPACT, status: 'built' },
+  { id: 'c1.compact-inbox', step: 1, text: 'Compact Inbox: one list of two-line rows, no reading pane', spec: COMPACT, status: 'built' },
   { id: 'c1.open-in-place', step: 1, text: 'Compact Inbox rows open in place, with the thread and the reply box', spec: COMPACT, status: 'built' },
   { id: 'c1.compact-today', step: 1, text: 'Compact Today: the date and summary line, no avatar, no greeting', spec: COMPACT, status: 'built' },
   { id: 'c1.today-menu', step: 1, text: 'Compact: Today’s toolbar lives in one ⋯ menu', spec: COMPACT, status: 'built' },

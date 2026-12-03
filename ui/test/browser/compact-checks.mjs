@@ -345,6 +345,34 @@ async function c5(view, page, { open, assert, shot, calls, settled }) {
 
 /** C6: the Compact Inbox's rows open in place, selected and open kept apart (spec "Compact
  *  Inbox", Review Focus 1 and 4). `page` is already on the Inbox in Compact at 1440. */
+/** Two-line Inbox rows: line 2 is the last message; a long, emoji or right-to-left text stays on one
+ *  line with an ellipsis, and the age stays visible, at 1000px. */
+async function c6Lines(page, { assert, shot, settled, width }) {
+  await settled(page);
+  if (width === 1440) await shot(page, 'compact-inbox-two-lines');
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.ws-inbox-row-compact')].map(r => {
+    const last = r.querySelector('.ws-crow-last'), time = r.querySelector('time'), box = r.getBoundingClientRect();
+    return { id: r.dataset.id, last: !!last, lastH: last ? last.getBoundingClientRect().height : 0, lineH: last ? parseFloat(getComputedStyle(last).lineHeight) || 0 : 0,
+      timeIn: !!time && time.getBoundingClientRect().right <= box.right + 0.5 && time.getBoundingClientRect().left >= box.left };
+  }));
+  assert(rows.length >= 4, `rows: ${rows.length}`);
+  assert(rows.every(x => x.last), 'a row has no second line');
+  assert(rows.every(x => x.lastH < x.lineH * 1.5 + 1 && x.lastH > 0), `a second line wraps: ${JSON.stringify(rows)}`);
+  assert(rows.every(x => x.timeIn), `an age left its row: ${JSON.stringify(rows)}`);
+  // Long, emoji and right-to-left texts, put into the first row's second line.
+  const probe = await page.evaluate(() => {
+    const last = document.querySelector('.ws-inbox-row-compact .ws-crow-last');
+    const row = last.closest('.ws-inbox-row-compact'), time = row.querySelector('time');
+    const out = [];
+    for (const t of ['Taylor: ' + 'very long text '.repeat(40), '👩‍💻🚀 '.repeat(60), 'مرحبا بالعالم هذا نص طويل جدا '.repeat(20)]) {
+      last.textContent = t;
+      out.push({ h: last.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(last).lineHeight) || 0, clip: last.scrollWidth > last.clientWidth, timeIn: time.getBoundingClientRect().right <= row.getBoundingClientRect().right + 0.5 });
+    }
+    return out;
+  });
+  assert(probe.every(x => x.h < x.lh * 1.5 + 1 && x.clip && x.timeIn), `long line: ${JSON.stringify(probe)}`);
+}
+
 async function c6(theme, page, { open, assert, shot, calls, settled }) {
   const rows = () => page.evaluate(() => [...document.querySelectorAll('.ws-inbox-row')].map(r => ({ id: r.dataset.id, open: r.getAttribute('aria-expanded') === 'true', selected: r.classList.contains('ws-selected') })));
   const openIds = async () => (await rows()).filter(r => r.open).map(r => r.id);
@@ -780,6 +808,12 @@ export async function compactChecks({ open, check, assert, shot, settled, calls,
   for (const theme of ['dark', 'light']) {
     const { page, context } = await open({ theme, width: 1440, height: 900, now: FIXED_NOW, settings: { view: 'compact' }, hash: '#/inbox' });
     await check(`compact C6 (${theme}): Inbox rows open in place`, () => c6(theme, page, { open, assert, shot, calls, settled }));
+    await context.close().catch(() => {});
+  }
+
+  for (const width of [1440, 1000]) {
+    const { page, context } = await open({ theme: 'dark', width, height: 900, now: FIXED_NOW, settings: { view: 'compact' }, hash: '#/inbox' });
+    await check(`compact C6b (${width}): Inbox rows show the last message on a second line`, () => c6Lines(page, { assert, shot, settled, width }));
     await context.close().catch(() => {});
   }
 

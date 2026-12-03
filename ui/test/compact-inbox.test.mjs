@@ -174,3 +174,33 @@ test('Default Inbox keeps the dock and the reading pane', () => {
   assert.match(html, /role="listbox"/);
   assert.doesNotMatch(html, /ws-inbox-compact|ws-crow/);
 });
+
+// Two-line rows (spec 2026-12-03 § 2): header, then "<Sender>: <last text>".
+const crowOf = (html, id) => html.match(new RegExp(`data-id="${id}"[^]*?</button>`))?.[0] || '';
+
+test('Compact row: a group chat names the chat, says Teams chat, and prefixes the last sender', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const row = crowOf(inbox(s, ctx()), 'c-reply-2');
+  assert.match(row, /<strong class="ws-crow-from">Release crew<\/strong>/);
+  assert.match(row, /ws-crow-title"><span class="ws-ellipsis">Teams chat<\/span>/);
+  assert.match(row, /<span class="ws-crow-last">Priya [^:<]*: @Taylor can you approve the release checklist\?<\/span>/);
+  assert.match(row, /<\/span>\s*<span class="ws-crow-last">/, 'line 2 follows line 1');
+  assert.match(row, /<time[^>]*>[^<]+<\/time>\s*<\/span>/, 'the age ends line 1');
+});
+
+test('Compact row: a 1:1 chat and a mail drop the prefix when the sender is the header name', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const html = inbox(s, ctx());
+  assert.match(crowOf(html, 'c-reply-1'), /<strong class="ws-crow-from">Jordan Lee<\/strong>[^]*?<span class="ws-crow-last">Can you share the calendar layout notes before our 1:1\?<\/span>/);
+  const mailRow = crowOf(html, 'm-reply-1');
+  assert.match(mailRow, /<span class="ws-crow-last">Could you review the roadmap draft/);
+  assert.match(mailRow, /Review: Q4 workspace roadmap/);
+});
+
+test('Compact row: the critical chip shows on line 1, and text is escaped', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  assert.match(crowOf(inbox(s, ctx({ lane: 'critical' })), 'm-critical'), /ws-crow-title[^]*?ws-badge-error[^]*?<\/span>\s*<time/);
+  const xss = crowOf(inbox(s, ctx({ lane: 'fyi' })), 'm-xss');
+  assert.match(xss, /<span class="ws-crow-last">&lt;script&gt;/);
+  assert.doesNotMatch(xss, /<script|<img/);
+});

@@ -1081,7 +1081,7 @@ export const STOPS = [
     id: 'T04', step: [1], title: 'Inbox in Compact: one list, rows closed', route: '#/inbox',
     view: 'compact', theme: 'dark', width: 1440,
     checks: [
-      { name: 'one-line rows', selector: '.ws-inbox-row-compact', min: 2 },
+      { name: 'two-line rows', selector: '.ws-inbox-row-compact .ws-crow-last', min: 2 },
       { name: 'no reading pane', selector: '.ws-reader', absent: true },
       { name: 'no row open', selector: '.ws-inbox-row[aria-expanded="true"]', absent: true },
       { name: 'Compact nav button height (compact C3)', selector: '.ws-nav button[data-route="inbox"]', css: ['height', '28px'] },

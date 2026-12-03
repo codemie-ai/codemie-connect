@@ -1126,7 +1126,9 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-crow+.ws-crow{margin-top:1px}
 .ws-crow-open{border:1px solid var(--ws-border);border-radius:var(--ws-r-row);background:var(--ws-card-2);margin:4px 0}
 .ws-crow-open>.ws-inbox-row-compact{border-color:transparent;border-bottom-left-radius:0;border-bottom-right-radius:0}
-.ws-inbox-row-compact{align-items:center;gap:8px;min-height:32px;box-sizing:border-box;padding:var(--ws-row-pad);padding-left:16px;border-radius:var(--ws-r-row);font-size:var(--ws-fs-body-sm)}
+.ws-inbox-row-compact{flex-direction:column;align-items:stretch;gap:2px;min-height:32px;box-sizing:border-box;padding:var(--ws-row-pad);padding-left:16px;border-radius:var(--ws-r-row);font-size:var(--ws-fs-body-sm)}
+.ws-inbox-row-compact .ws-crow-line{display:flex;align-items:center;gap:8px;min-width:0}
+.ws-inbox-row-compact .ws-crow-last{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted);font-size:var(--ws-fs-meta);unicode-bidi:plaintext}
 .ws-inbox-row-compact .ws-crow-from{flex:0 1 auto;max-width:180px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .ws-inbox-row-compact .ws-crow-title{display:flex;align-items:center;gap:6px;flex:1 1 0;min-width:0;color:var(--ws-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-inbox-row-compact.ws-unread .ws-crow-from,.ws-inbox-row-compact.ws-unread .ws-crow-title{font-weight:700;color:var(--ws-text)}

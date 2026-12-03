@@ -130,12 +130,22 @@ function compactRow(s, m, zone, state, { isSelected, isOpen, count = 0, drafting
     d.flagged ? mark('flag', 'Flagged') : '',
   ].join('');
   const body = `crow-${m.id}`;
+  // Line 1 names the chat (or the mail's sender); line 2 is "<Sender>: <last text>", the sender left
+  // out when it is the header name.
+  const chat = d.channel === 'chat';
+  const sender = d.isMine ? 'You' : d.from || 'Unknown sender';
+  const header = chat ? messageTitle(m, s) : sender;
+  const text = String(d.text || '').replace(/\s+/g, ' ').trim();
+  const last = text ? (sender === header ? text : `${sender}: ${text}`) : '';
   return `<div class="ws-crow${isOpen ? ' ws-crow-open' : ''}" role="listitem"><button type="button" class="ws-inbox-row ws-inbox-row-compact${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}"${isSelected ? ' aria-current="true"' : ''}>
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
-    <strong class="ws-crow-from">${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>
-    <span class="ws-crow-title">${d.importance === 'high' ? `<span class="ws-imp" title="High importance">!</span>` : ''}<span class="ws-ellipsis">${e(listTitle(m, s))}</span>${marks}</span>
+    <span class="ws-crow-line">
+    <strong class="ws-crow-from">${e(header)}</strong>
+    <span class="ws-crow-title">${chat ? '<span class="ws-ellipsis">Teams chat</span>' : `${d.importance === 'high' ? `<span class="ws-imp" title="High importance">!</span>` : ''}<span class="ws-ellipsis">${e(listTitle(m, s))}</span>`}${d.lane === 'critical' ? badge('Critical', 'error') : ''}${marks}</span>
     ${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}
     <time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time>
+    </span>
+    ${last ? `<span class="ws-crow-last">${e(last)}</span>` : ''}
   </button>${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
 }
 
