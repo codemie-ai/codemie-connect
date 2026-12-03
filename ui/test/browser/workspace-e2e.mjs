@@ -2754,6 +2754,8 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-attention [data-action="draft-reply"]');
     assert(await page.locator('.ws-attention [data-action="draft-reply"]').count() === await page.locator('.ws-attention .ws-msg-row').count(), 'one action per row');
     const action = page.locator('.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
+    // The row's actions take the pointer only while it is over the row: there first, as a person's.
+    await page.hover('.ws-attention .ws-msg-row[data-id="c-reply-2"]', { position: { x: 20, y: 20 } });
     await action.hover();
     // The pill fades in and its label slides open (a render under the pointer restarts both): wait
     // for the label rather than a fixed time.

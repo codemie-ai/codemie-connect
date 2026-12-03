@@ -44,6 +44,12 @@ const openRow = async (page, settled, view, id) => {
   await settled(page);
   await page.waitForSelector(view === 'compact' ? `.ws-crow-body[data-message-id="${id}"] .ws-reply-bar` : `.ws-read[data-message-id="${id}"] .ws-reply-actions`);
 };
+/** Clicks a Today row's action (Reply inline, Reply, Draft reply): they take the pointer only
+ *  while their row is hovered or focused, so the pointer goes to the row first, as a person's does. */
+const rowAction = async (page, selector) => {
+  await page.locator(selector).locator('xpath=ancestor::div[contains(@class,"ws-msg-head")]').hover({ position: { x: 20, y: 20 } });
+  await page.click(selector);
+};
 /** Today's open "Needs your reply" row body. */
 const TODAY_ROW = id => `.ws-attention .ws-crow-body[data-message-id="${id}"]`;
 
@@ -707,7 +713,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       await plan(page, { outcome: 'hold' });
       await page.waitForSelector('.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
       const before = (await calls(page, 'action_prepare')).length;
-      await page.click('.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
+      await rowAction(page, '.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
       await page.waitForSelector(`${TODAY_ROW('c-reply-2')} .ws-draft-running`);
       assert(await page.evaluate(() => location.hash) === '#/today', 'Draft reply left Today');
       await page.waitForTimeout(300);
@@ -728,7 +734,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
       assert((await calls(page, 'ai_draft')).length === 0, 'the click started a draft');
       await page.evaluate(() => window.__workspace.route('today'));
       await plan(page, { outcome: 'hold' });
-      await page.click('.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
+      await rowAction(page, '.ws-attention [data-action="draft-reply"][data-id="c-reply-2"]');
       await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-running');
       assert(await page.evaluate(() => location.hash) === '#/inbox', 'Draft reply did not open Inbox');
       assert((await lastCall(page, 'ai_draft')).sourceId === 'c-reply-2' && (await calls(page, 'ai_draft')).length === 1, JSON.stringify(await calls(page, 'ai_draft')));
@@ -2240,6 +2246,7 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
 
   await runWithReplyChecks({ open, check, assert, shot, settled, calls });
   await todayRowActionChecks({ open, check, assert, shot, calls });
+  await doubleClickSendChecks({ open, check, assert, settled, calls });
 }
 
 async function runWithReplyChecks({ open, check, assert, shot, settled, calls }) {
@@ -2393,7 +2400,7 @@ async function todayRowActionChecks({ open, check, assert, shot, calls }) {
       }
 
       // Reply inline: in place, the thread and the view's form; typed text stays per conversation.
-      await page.click(INLINE('c-reply-1'));
+      await rowAction(page, INLINE('c-reply-1'));
       await page.waitForSelector(`${TODAY_ROW('c-reply-1')} ${FORM}`);
       assert(await page.evaluate(() => location.hash) === '#/today', 'Reply inline left Today');
       assert(await page.locator(`${INLINE('c-reply-1')}[aria-expanded="true"]`).count() === 1, 'Reply inline is not marked open');
@@ -2407,13 +2414,13 @@ async function todayRowActionChecks({ open, check, assert, shot, calls }) {
       await shot(page, `reply-today-inline-${view}`);
       await page.click('#reply-body');
       await page.keyboard.type('Inline words');
-      await page.click(INLINE('m-reply-1'));
+      await rowAction(page, INLINE('m-reply-1'));
       await page.waitForSelector(`${TODAY_ROW('m-reply-1')} ${FORM}`);
       assert(await page.locator('.ws-attention .ws-crow-body').count() === 1, 'two rows open');
       assert(await page.inputValue('#reply-body') === '', 'the text shows in another conversation');
-      await page.click(INLINE('m-reply-1'));
+      await rowAction(page, INLINE('m-reply-1'));
       await page.waitForSelector('.ws-attention .ws-crow-body', { state: 'detached' });
-      await page.click(INLINE('c-reply-1'));
+      await rowAction(page, INLINE('c-reply-1'));
       await page.waitForSelector(`${TODAY_ROW('c-reply-1')} ${FORM}`);
       assert(await page.inputValue('#reply-body') === 'Inline words', `the box holds ${await page.inputValue('#reply-body')}`);
 
@@ -2436,11 +2443,45 @@ async function todayRowActionChecks({ open, check, assert, shot, calls }) {
       assert(await page.evaluate(sel => document.activeElement?.id === 'reply-body' && !!document.activeElement.closest(sel), TODAY_ROW('c-reply-1')), `focus is on ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}`);
 
       // Reply: the message in Inbox, with its reply box focused.
-      await page.click(REPLY('m-reply-1'));
+      await rowAction(page, REPLY('m-reply-1'));
       await page.waitForSelector(view === 'default' ? '.ws-read[data-message-id="m-reply-1"] .ws-reply-actions' : '.ws-crow-body[data-message-id="m-reply-1"] .ws-reply-bar');
       assert(await page.evaluate(() => location.hash) === '#/inbox', 'Reply did not open Inbox');
       await page.waitForFunction(() => document.activeElement?.id === 'reply-body', null, { timeout: 2000 }).catch(() => {});
       assert(await page.evaluate(() => document.activeElement?.id === 'reply-body'), 'the reply box is not focused');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+}
+
+async function doubleClickSendChecks({ open, check, assert, settled, calls }) {
+  // R41: a double-click on the button that opens a send's dialog (Default's Review & send in Inbox
+  // and in Today's open row, Compact's Send… for a mail) leaves exactly one dialog open: the
+  // second click lands on the dialog's backdrop as it opens and must not cancel it. Its Send then
+  // sends exactly once.
+  const cases = [
+    { name: 'Default Inbox', view: 'default', hash: '#/inbox', dialog: REVIEW, button: REVIEW_SEND, id: 'c-reply-1' },
+    { name: 'Default Today row', view: 'default', hash: '#/today', dialog: REVIEW, button: `${TODAY_ROW('c-reply-1')} ${REVIEW_SEND}`, id: 'c-reply-1' },
+    { name: 'Compact mail confirm', view: 'compact', hash: '#/inbox', dialog: CONFIRM, button: '[data-action="reply-send"]', id: 'm-reply-1' },
+  ];
+  for (const c of cases) {
+    const { page, context, errors } = await open({ hash: c.hash, enable: ['chat_send', 'mail_send'], settings: c.view === 'compact' ? COMPACT : {} });
+    await check(`reply R41 (${c.name}): a double-click opens one dialog that stays, and its Send sends once`, async () => {
+      if (c.hash === '#/today') {
+        await rowAction(page, `.ws-attention [data-action="attention-reply-inline"][data-id="${c.id}"]`);
+        await page.waitForSelector(`${TODAY_ROW(c.id)} form[data-review]`);
+      } else await openRow(page, settled, c.view, c.id);
+      await page.click('#reply-body');
+      await page.keyboard.type(BODY);
+      await page.dblclick(c.button);
+      await page.waitForTimeout(800);
+      const open = await page.locator('.ws-modal[open]').count();
+      assert(open === 1 && await page.locator(c.dialog).count() === 1, `${open} dialogs open after a double-click, ${await count(page, calls, 'action_prepare')} prepares`);
+      assert(await count(page, calls, 'action_prepare') === 1, `${await count(page, calls, 'action_prepare')} prepares`);
+      await submitDialog(page);
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await page.waitForTimeout(400);
+      assert(await sent(page, calls) === 1, `${await sent(page, calls)} sends`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

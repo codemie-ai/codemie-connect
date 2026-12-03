@@ -1479,6 +1479,7 @@ export async function layoutChecks({ open: openPlain, check, assert, shot, settl
         }
         for (let i = 1; i < geo.buttons.length; i++) assert(geo.buttons[i].left >= geo.buttons[i - 1].right, 'the actions overlap');
         await shot(page, `layout-e15-row-actions-${view}-${width}`);
+        await page.hover(row, { position: { x: 20, y: 20 } });
         await page.click('.ws-attention [data-action="attention-reply-inline"][data-id="m-reply-1"]');
         await page.waitForSelector('.ws-attention .ws-msg-open #reply-body');
         const over = await page.evaluate(() => {

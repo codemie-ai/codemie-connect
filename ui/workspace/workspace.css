@@ -850,12 +850,15 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-attention .ws-msg-item.ws-has-action .ws-msg-title{margin-right:0}
 .ws-attention .ws-msg-preview{font-size:13px;line-height:24px}
 /* The draft pill sits on the preview's line only (24 px, like the line), clear of the name's line. */
-.ws-attention .ws-row-actions{bottom:9px;opacity:0;transition:opacity .12s ease}
+.ws-attention .ws-row-actions{bottom:9px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .ws-attention :is(.ws-row-action,.ws-row-btn){height:24px;line-height:22px}
 .ws-attention .ws-row-action{min-width:24px}
 /* Shown while the row's line is hovered or holds focus, and while its row is open; always reachable by Tab. */
-.ws-attention .ws-msg-head:is(:hover,:focus-within) .ws-row-actions,.ws-attention .ws-msg-open .ws-row-actions{opacity:1}
-@media (hover:none){.ws-attention .ws-row-actions{opacity:1}}
+.ws-attention .ws-msg-head:is(:hover,:focus-within) .ws-row-actions,.ws-attention .ws-msg-open .ws-row-actions{opacity:1;pointer-events:auto}
+@media (hover:none){.ws-attention .ws-row-actions{opacity:1;pointer-events:auto}}
+/* The open row's preview ends in an ellipsis before the actions, which stay shown over it. */
+.ws-attention .ws-msg-open .ws-msg-preview{margin-right:228px}
+@container ws-tile (max-width:519px){.ws-attention .ws-msg-open .ws-msg-preview{margin-right:96px}}
 .ws-todo-list{display:grid}
 .ws-todo{display:flex;align-items:flex-start;gap:10px;padding:9px 4px;border-bottom:1px solid var(--ws-border)}
 .ws-todo:last-child{border-bottom:0}

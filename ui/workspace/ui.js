@@ -157,7 +157,8 @@ export const COMMIT_GUARD_MS = 400;
  * For a dialog that commits something hard to undo (a restart, a deletion): `initialFocus:
  * 'cancel'` focuses Cancel, so Enter never commits by default, and `guard` ignores a submit within
  * `COMMIT_GUARD_MS` of opening or of `dialog.arm()` (a step change) and a held-down Enter, so a
- * double click or a repeated key can't commit.
+ * double click or a repeated key can't commit. In that time it also ignores a press on its
+ * backdrop, so the double click that opened it can't cancel it either.
  *
  * `returnCancels` is for a dialog Return must never confirm (the mail send review): it implies
  * `initialFocus: 'cancel'` and `guard`, and a capturing keydown closes the dialog as Cancel would
@@ -188,7 +189,11 @@ export function openModal({ title, subtitle = '', body = '', submit = 'Save', ca
     requestClose().catch(err => toast(err.message || String(err), 'error'));
   });
   dialog.addEventListener('mousedown', ev => {
-    if (ev.target === dialog) requestClose().catch(() => {});
+    if (ev.target !== dialog) return;
+    // A guarded dialog ignores its backdrop just after opening: the second click of a double-click
+    // on what opened it lands there and would cancel it.
+    if (guard && performance.now() - dialog.armedAt < COMMIT_GUARD_MS) return;
+    requestClose().catch(() => {});
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
