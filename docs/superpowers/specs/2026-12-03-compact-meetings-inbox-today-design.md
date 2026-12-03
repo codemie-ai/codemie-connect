@@ -47,15 +47,21 @@ The user wants Compact Inbox rows "not only header, but 1 liner … with last wr
 - **Unchanged:** rows still open in place, and opening a row closes the one open before. Default's Inbox doesn't change.
 - **Today was checked:** Today's "Needs your reply" rows already have a header plus a one-line preview in both views, so they need no new row shape.
 
-## 3. Reply in place on Today, in both views **[user]**
+## 3. Reply or Reply inline, on Today, in both views **[user]**
 
-The user asked for an "ability to reply inline on both views default and compact, not redirect".
+The user asked for an "ability to reply inline on both views default and compact, not redirect". They then added: "add reply inline option on today where reply is. so that user can choose either inline or current flow".
 
-- **Default's "Needs your reply" rows open in place, as Compact's do.** Opening one shows the last messages of the thread, then the reply composer, without leaving Today. A click on the row again closes it. Only one row is open at a time.
-- **Default's in-place row uses Default's own reply form** (Save draft, Review & send) **[call]**. Compact keeps its composer.
-- **The row's "Draft reply"** opens the row in place and starts the draft there, instead of going to Inbox.
-- **"Open in Inbox"** stays in the row's ⋯ for anyone who wants the full message.
-- **Typed text** is kept per conversation, as it is in Inbox. The send guards are unchanged: Review & send, mail confirm, and no double send.
+- **A click on a row keeps the current flow.** Default opens the message in Inbox; Compact opens the row in place.
+- **Two new actions on each row**, beside "Draft reply", in both views. They appear on hover and on keyboard focus, and are always reachable by Tab.
+  - **"Reply inline"** opens the row in place on Today. It shows the last messages of the thread, then the reply composer:
+    - Default uses its own reply form (Save draft, Review & send). **[call]**
+    - Compact uses its composer.
+
+    A second click on "Reply inline", or on the open row, closes it. One row is open at a time.
+  - **"Reply"** goes to the message in Inbox with its reply box: the current flow, in both views. The names "Reply" and "Reply inline" are the user's (2026-12-03).
+- **"Draft reply" is unchanged:** it follows the row's current flow.
+- **Typed text** is kept per conversation, as in Inbox. The send guards are unchanged: Review & send, mail confirm, and no double send.
+- **Default's only new difference:** the two row actions, and the in-place row once "Reply inline" is used. Nothing changes until the person picks "Reply inline".
 
 ## Non-goals
 

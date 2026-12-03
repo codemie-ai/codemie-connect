@@ -96,28 +96,52 @@
 - [ ] **Step 4: Run the gates:** `npm test`, and the browser sets `compact`, `parity`, `reply` and `layout`
 - [ ] **Step 5: Commit:** `feat(inbox): Compact rows show the last message on a second line`
 
-### Task 3: Reply in place on Today in Default
+### Task 3: Today rows: "Reply inline" in place, or "Reply", in both views
 
 **Files:**
-- Modify: `ui/workspace/view-today.js` (`messageRow`: the `opens` branch for Default), the handlers for `attention-open` and `draft-reply` on Today in `ui/workspace/app.js`, and the in-place row (`openRow`), so that Default renders Default's reply form
-- Also: `ui/test/browser/parity-allowed.mjs` (one allowance), `docs/superpowers/specs/2026-11-30-default-view-parity-design.md` (§ "Needs your reply" in Default, and the § 9 list), and tour stop T85, whose title and checks say the rows don't open in place
+- Modify: `ui/workspace/view-today.js` (`messageRow`: two row actions beside "Draft reply"; the in-place block for Default), the Today handlers in `ui/workspace/app.js` (a new `today-reply-inline` action that reuses the `attention-open` path, and `open-message` for "Reply"), and the in-place row (`openRow`), so that Default renders Default's reply form
+- Also: `ui/test/browser/parity-allowed.mjs` (one allowance for the row actions and the in-place row), `docs/superpowers/specs/2026-11-30-default-view-parity-design.md` (§ "Needs your reply" in Default, and the § 9 list), and tour stop T85 (its title and checks) plus one new stop showing "Reply inline" open in Default
 - Test: the Today unit tests, and `ui/test/browser/reply-checks.mjs` and `layout-checks.mjs` (the Today blocks)
 
 **Interfaces:**
 - Consumes: the existing `attention-open`, `openRow(…, { today: true })`, and Default's reply form from `view-reply-default.js`.
 
-- [ ] **Step 1: Write the failing tests**
-  - In Default, a click on a "Needs your reply" row opens it in place. There is no route change to Inbox. It shows the thread and Default's reply form, with Save draft and Review & send.
-  - A second click closes it.
-  - Opening another row closes the first and keeps the first one's typed text.
-  - "Draft reply" opens the row in place and starts the draft, with exactly one `ai_draft`.
-  - Review & send sends once.
-  - "Open in Inbox" in the row's ⋯ goes to Inbox.
-  - Compact Today is unchanged.
+- [ ] **Step 1: Write the failing tests.** In both views:
+  - **A row click keeps the current flow:** Default goes to Inbox; Compact opens in place.
+  - **The two actions:** each row has "Reply inline" and "Reply" as buttons with those accessible names, reachable by Tab.
+  - **"Reply inline":**
+    - It opens the row in place with no route change, showing the thread and the view's composer. Default's has Save draft and Review & send.
+    - A second click closes it.
+    - Opening another row closes the first and keeps its typed text.
+    - Review & send sends once.
+  - **"Reply"** goes to the message in Inbox.
+  - **"Draft reply"** behaves as before.
 - [ ] **Step 2: Run them to see them fail**
-- [ ] **Step 3: Implement.** Add the one parity allowance, and update T85 and the parity design text.
+- [ ] **Step 3: Implement.** Add the one parity allowance, and update T85, the parity design text and the new tour stop.
 - [ ] **Step 4: Run the gates and the tour:**
   - `npm test`
   - the browser sets `reply`, `layout`, `compact` and `parity`
   - `make tour`
-- [ ] **Step 5: Commit:** `feat(today): reply in place on Today in Default too`
+- [ ] **Step 5: Commit:** `feat(today): Reply inline, or Reply in Inbox, on every row in both views`
+
+### Task 4: A quieter "Run with" (the user's screenshot feedback)
+
+**Files:**
+- Modify: `ui/workspace/run-with.js` (the closed label and the status), the places that place it (`view-ask.js` box, `view-reply-parts.js` Draft options, `view-meeting-tabs.js` Make notes), and `ui/workspace/workspace.css`
+- Test: `ui/test/run-with.test.mjs`, `view-ask.test.mjs`, and the ask, reply and meetings browser checks that read the label
+
+- [ ] **Step 1: Write the failing tests.**
+  - **Closed label:** a ghost chip in meta size. "Run with" is muted, and the choice is in normal weight (not bold), e.g. "CodeMie · cdme".
+  - **No "Profile default":** the closed label never contains "Profile default". A picked model shows after the profile.
+  - **Status:**
+    - It is a dot with an accessible name and a title of "Working", "Using fallback" or "Not working". The visible pill appears only for "Not working" and "Choose a profile".
+    - The dot's colour comes from the existing success, warning and error tokens.
+  - **In Ask:** the chip is inside `form.ws-ask-page-box`, left of the send/Stop button. The busy reason and the privacy line below the box are centred.
+  - **In Draft options and Make notes:** the chip is left-aligned with the form's labels.
+- [ ] **Step 2: Run them to see them fail**
+- [ ] **Step 3: Implement.** Keep the open control (Harness, Profile, Model, Use for) as it is.
+- [ ] **Step 4: Run the gates:**
+  - `npm test`
+  - the browser sets `ask`, `reply`, `meetings` and `parity`
+  - `make tour`. Stops T91–T93 are updated to the new label.
+- [ ] **Step 5: Commit:** `style(ai): a quieter Run with chip, status as a dot, inside the Ask box`
