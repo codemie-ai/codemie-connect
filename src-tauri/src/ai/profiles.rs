@@ -1,8 +1,8 @@
 //! AI profile detection (DESIGN 6.1): the native Claude Code subscription plus one
 //! profile per CodeMie CLI profile, each with a state the UI can explain.
 use super::discover::find_program_in;
-use crate::commands::runner::NO_UPDATE_CHECK;
 use crate::commands::codemie_config::{self, ProfileSummary};
+use crate::commands::runner::NO_UPDATE_CHECK;
 use serde::Serialize;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -515,7 +515,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("probe");
-        std::fs::write(&p, "#!/bin/sh\nprintf '%s' \"$CODEMIE_UPDATE_CHECK_INTERVAL\"\n").unwrap();
+        std::fs::write(
+            &p,
+            "#!/bin/sh\nprintf '%s' \"$CODEMIE_UPDATE_CHECK_INTERVAL\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let out = SystemProbe.run(&p, &[]).await.unwrap();
         assert_eq!(out.stdout, "999999999999");
