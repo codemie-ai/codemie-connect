@@ -13,7 +13,7 @@ import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { addDaysToKey, dayKey } from './format.js';
 import { actionControl, BUSY, runningFor, unseen } from './ask-model.js';
-import { runWithField } from './run-with.js';
+import { pickedProvider, runWithField } from './run-with.js';
 
 const NAV_NAMES = { today: 'Today', inbox: 'Inbox', calendar: 'Calendar', meetings: 'Meetings', tasks: 'Tasks', automations: 'Automations', analytics: 'Analytics', settings: 'Settings' };
 /** The failures a profile's own state explains (Settings › AI fixes them). */
@@ -281,12 +281,18 @@ function box(state, snap, followUp, ai) {
     </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}${runWithField(ai, 'ask', state?.ask?.runWith, 'ask-run')}`;
 }
 
-function privacyLine(snap) {
+/** Where Ask's questions go: the box's "This time" pick, else the profile Ask uses. */
+export function askDestination(ai, pick) {
+  const who = pickedProvider(ai, pick);
+  return who ? `${e(who)}, chosen under Run with` : 'the AI profile Ask uses (Settings › AI)';
+}
+
+function privacyLine(snap, ai, pick) {
   const provider = voiceProvider(snap);
   const reads = provider
     ? `your tasks, calendar, mail and Teams previews, meeting notes, and facts from ${provider} when your voice is on`
     : 'your tasks, calendar, mail and Teams previews, and meeting notes';
-  return `<p class="ws-ask-fine">${e(`Answers use what Connect has on this Mac: ${reads}. Only what fits each question goes to the AI profile Ask uses (Settings › AI). Ask never sends or changes anything; you choose each action.`)}</p>`;
+  return `<p class="ws-ask-fine">${e(`Answers use what Connect has on this Mac: ${reads}. Only what fits each question goes to `)}<span data-run-dest="ask-run">${askDestination(ai, pick)}</span>${e('. Ask never sends or changes anything; you choose each action.')}</p>`;
 }
 
 /**
@@ -317,6 +323,6 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
     ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span>${summaryMark(snap, current, seen)}</summary><div class="ws-menu-panel"><nav aria-label="Chats">${historyBody(snap, current, now, seen)}</nav></div></details>`
     : '';
   const head = `<div class="ws-ask-pane-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><h2 class="ws-ask-pane-title">Ask</h2><span class="ws-spacer"></span>${menu}${!wide && current ? newChatButton : ''}</div>`;
-  const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp, ai)}${privacyLine(snap)}</div></div>`;
+  const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp, ai)}${privacyLine(snap, ai, state?.ask?.runWith)}</div></div>`;
   return `<section class="ws-ask-page" aria-label="Ask"><h1 class="ws-sr">Ask</h1>${wide ? history : ''}${pane}</section>`;
 }

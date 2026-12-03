@@ -456,6 +456,16 @@ test('Make notes shows From <plugin> on each plugin template and offers its full
   assert.doesNotMatch(html.replace(option, ''), /From People templates/);
 });
 
+test('the Make notes privacy note names the "This time" pick, and the route otherwise', () => {
+  const s = pluginSnapshot();
+  const ai = { profiles: [{ id: 'codemie:prod', label: 'CodeMie · prod' }], settings: {}, chosen: {} };
+  const mc = mcOf(s, 'mtg-roadmap');
+  const dialog = pick => makeNotesForm({ ...page(s), ai }, mc, { runId: 'notes-run-dialog', runPick: pick });
+  assert.match(dialog(null), /<span data-run-dest="notes-run-dialog" data-folder="[^"]*">The transcript goes only to the Claude chosen for Meeting notes in <button[^>]*>Settings › AI<\/button>\. Saved in/);
+  assert.match(dialog({ profile: 'codemie:prod', use: 'once' }), /The transcript goes only to CodeMie · prod, chosen under Run with\. Saved in/);
+  assert.match(dialog({ profile: 'codemie:prod', use: 'all' }), /the Claude chosen for Meeting notes in/, 'All saves the route, which the note then names');
+});
+
 test('a plugin template’s HTML appears as text in the template menu, Make notes and documents', () => {
   const s = pluginSnapshot({ evil: true });
   const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');

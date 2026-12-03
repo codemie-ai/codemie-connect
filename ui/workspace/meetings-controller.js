@@ -67,7 +67,7 @@ export function createMeetingsController({
   // The Make notes form's "Run with" pick: `runFor(pick, purpose)` is the request's `run` (null
   // for none; "All meeting notes" saves the route first), `showRun(id)` draws the control `id`
   // again from its pick (the dialog's, which a render doesn't reach).
-  runFor = async () => null, showRun = () => {},
+  runFor = async () => null, showRun = () => {}, readClaude = () => {},
   dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
   view = () => viewOf(snap().settings),
   // The action items column's "Add N to Tasks" and Undo, and Default's Accept and Accept all
@@ -704,6 +704,8 @@ export function createMeetingsController({
     const docs = m.rec?.data?.docs || [];
     // The dialog's "Run with" pick, kept while it is open: a new dialog starts on the route.
     const holder = (v().makeDialog = { meetingId: id, runWith: {} });
+    // A cold open (the Calendar card) hasn't read the profiles yet; the control redraws when they land.
+    readClaude();
     const dialog = openModal({
       title: docs.length ? 'Another summary' : 'Make notes',
       subtitle: `${m.title} · ${formatDate(m.start, zone, { weekday: 'short', month: 'short', day: 'numeric' })}, ${formatTime(m.start, zone)}`,

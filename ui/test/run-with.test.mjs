@@ -135,3 +135,11 @@ test('the open control’s status line shows only when the run would not work as
   assert.ok(fallback.statusText);
   assert.match(runWithControl(fallback, { id: 'r', open: true, jobLabel: 'mail drafts', allLabel: 'All mail drafts' }), new RegExp(`data-run-with-status>${fallback.statusText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 20)}`));
 });
+
+test('"All" is disabled while the profile is "Default for <job>"', () => {
+  const draw = pick => runWithControl(runChoice(settings, profiles, 'mail_draft', pick, ch(settings)), { id: 'r', open: true, jobLabel: 'mail drafts', allLabel: 'All mail drafts' });
+  const all = html => html.match(/<input[^>]*value="all"[^>]*>/)[0];
+  assert.match(all(draw({})), /\bdisabled\b/);
+  assert.doesNotMatch(all(draw({ profile: 'claude' })), /\bdisabled\b/);
+  assert.doesNotMatch(draw({}).match(/<input[^>]*value="once"[^>]*>/)[0], /\bdisabled\b/);
+});

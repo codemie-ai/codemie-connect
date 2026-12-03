@@ -71,7 +71,8 @@ import { clickRow, enterRow, escRow, nextAfter, followOpen, retrySource } from '
 import { captureBar, captureOn, isCaptureKey, newCaptureView } from './capture-model.js';
 import { createCaptureController } from './capture-controller.js';
 import { askInMenu, isAskKey, isStopKey, newAskView, runningFor } from './ask-model.js';
-import { askPage, answeringLine, nextAskStatus } from './view-ask.js';
+import { notesNoteHtml } from './view-meeting-tabs.js';
+import { askPage, answeringLine, askDestination, nextAskStatus } from './view-ask.js';
 import { createAskController } from './ask-controller.js';
 
 const ROUTES = HASH_ROUTES;
@@ -1393,6 +1394,8 @@ function readClaude({ now = false, detect = false } = {}) {
     const changed = JSON.stringify([state.ai.profiles, state.ai.settings]) !== JSON.stringify([status.profiles, status.settings]);
     Object.assign(state.ai, { status: 'ready', profiles: status.profiles, settings: status.settings, chosen: status.chosen || {} });
     if (changed && ['inbox', 'today', 'automations', 'ask', 'meetings'].includes(state.route) && !modalOpen() && !editing() && !state.draftPopover) render();
+    // The Make notes dialog is not drawn by a render: its control and note follow the profiles.
+    else if (changed && state.meetings.makeDialog && modalOpen()) showRunWith('notes-run-dialog');
   }).catch(() => { /* drafts stay offered; Settings › AI explains problems */ }).finally(() => { claudeRead = null; });
   return plan.detect;
 }
@@ -1536,6 +1539,10 @@ function showRunWith(id, focusSel = null) {
     if (privacy && m) privacy.innerHTML = draftPrivacy(m, state);
     placeDraftPopover();
   }
+  // Where the job's text goes follows the pick (Make notes and Ask say it in their privacy line).
+  const dest = document.querySelector(`[data-run-dest="${CSS.escape(id)}"]`);
+  if (dest && id === 'ask-run') dest.innerHTML = askDestination(state.ai, place.holder.runWith);
+  else if (dest) dest.innerHTML = notesNoteHtml(state.ai, place.holder.runWith, dest.dataset.folder);
   if (focusSel) document.querySelector(`[data-run-with-field="${CSS.escape(id)}"] ${focusSel}`)?.focus();
 }
 
@@ -2579,6 +2586,7 @@ const meetingsUi = store && createMeetingsController({
   view: viewOnScreen,
   runFor,
   showRun: id => showRunWith(id),
+  readClaude: () => readClaude(),
 });
 
 // ---------------------------------------------------------------- Settings › Meetings

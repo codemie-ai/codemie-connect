@@ -12,7 +12,7 @@ import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } fro
 import { docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
 import { fromPlugin } from './plugin-templates-model.js';
 import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
-import { runWithField } from './run-with.js';
+import { pickedProvider, runWithField } from './run-with.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -193,16 +193,24 @@ export function makeNotesForm(p, mc, { kept = null, tab = false, runId = 'notes-
         ${remember}
       </div>
       ${runWithField(p.ai, 'meeting', tab ? kept?.runWith : runPick, runId)}
-      ${tab ? '' : privacyNote(mc)}
+      ${tab ? '' : privacyNote(mc, p.ai, runPick, runId)}
     </div>
   </div>`;
 }
 
+/** The note's sentences: where the transcript goes (the "This time" pick's profile, else the Claude
+ *  chosen for Meeting notes) and where the result is saved. `folder` is the folder's name or ''. */
+export function notesNoteHtml(ai, pick, folder) {
+  const who = pickedProvider(ai, pick);
+  const to = who ? `${e(who)}, chosen under Run with` : 'the Claude chosen for Meeting notes in <button type="button" class="ws-link ws-mtg-linkbtn" data-action="ai-open-settings">Settings › AI</button>';
+  return `The transcript goes only to ${to}.${folder ? ` Saved in <code>${e(folder)}</code>.` : ' Saved in the meeting’s folder.'}`;
+}
+
 /** Where the transcript goes and where the result is saved: one quiet line (the Notes tab
- *  puts it in the card's footer, beside Make notes). */
-function privacyNote(mc) {
+ *  puts it in the card's footer, beside Make notes). `data-run-dest` is what "Run with" redraws. */
+function privacyNote(mc, ai, pick, runId) {
   const folder = folderName(mc);
-  return `<p class="ws-mtg-privacy">${icon('shield')}<span>The transcript goes only to the Claude chosen for Meeting notes in <button type="button" class="ws-link ws-mtg-linkbtn" data-action="ai-open-settings">Settings › AI</button>.${folder ? ` Saved in <code>${e(folder)}</code>.` : ' Saved in the meeting’s folder.'}</span></p>`;
+  return `<p class="ws-mtg-privacy">${icon('shield')}<span data-run-dest="${e(runId)}" data-folder="${e(folder || '')}">${notesNoteHtml(ai, pick, folder)}</span></p>`;
 }
 
 // ---------------------------------------------------------------- notes
@@ -309,7 +317,7 @@ export function notesTab(p, mc) {
     return `${failedBanner}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
       <header class="ws-card-header"><div class="ws-mtg-card-head"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('sparkles')}</span>Make notes from this transcript</h2><p>${e(intro)}</p></div></header>
       <div class="ws-card-body">${makeNotesForm(p, mc, { kept: p.v.makeForm?.[m.id] || null, tab: true })}</div>
-      <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc)}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
+      <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc, p.ai, p.v.makeForm?.[m.id]?.runWith, 'notes-run')}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
     </form>`;
   }
   const view = docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main || docs[0];

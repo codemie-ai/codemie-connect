@@ -5,6 +5,7 @@
 import { escapeHtml as e } from './store.js';
 import { badge, button, select } from './ui.js';
 import { isNative, nextAiSettings, routeState } from './settings-ai.js';
+import { providerLabel } from './draft-state.js';
 
 /** Job words for "Default for <job>" and the "All …" use-for choice, by purpose. */
 export const RUN_JOBS = {
@@ -65,6 +66,11 @@ export function runChoice(settings = {}, profiles = [], purpose, pick = {}, chos
   };
 }
 
+/** Who a "This time" pick sends to ("CodeMie · prod"), or '' when there is none (the route runs). */
+export function pickedProvider(ai, pick) {
+  return pick?.profile && pick.use !== 'all' ? providerLabel(pick.profile, ai?.profiles || []) : '';
+}
+
 /** `settings.ai` with the pick saved as the job's route ("All of that kind"); only `routes[purpose]` changes. */
 export function routeSave(settings, purpose, pick = {}) {
   const profile = nextAiSettings(settings, [], { field: 'profile', purpose, value: pick.profile || '' });
@@ -78,14 +84,14 @@ export function runWithControl(choice, { id, open = false, jobLabel, allLabel } 
   const head = `<div class="ws-run-with-head">${toggle}${chip}</div>`;
   if (!open) return `<div class="ws-run-with" data-run-with="${e(id)}">${head}</div>`;
   const attrs = field => ({ 'data-action': 'run-with-pick', 'data-run-with-id': id, 'data-field': field });
-  const radio = (value, text) => `<label class="ws-ms-radio-card"><input type="radio" name="${e(id)}-use" value="${e(value)}" data-action="run-with-pick" data-run-with-id="${e(id)}" data-field="use"${choice.use === value ? ' checked' : ''}><span><strong>${e(text)}</strong></span></label>`;
+  const radio = (value, text, off = false) => `<label class="ws-ms-radio-card"><input type="radio" name="${e(id)}-use" value="${e(value)}" data-action="run-with-pick" data-run-with-id="${e(id)}" data-field="use"${choice.use === value ? ' checked' : ''}${off ? ' disabled' : ''}><span><strong>${e(text)}</strong></span></label>`;
   return `<div class="ws-run-with" data-run-with="${e(id)}">${head}
     <div class="ws-run-with-panel" id="${e(id)}-panel">
       <p class="ws-muted ws-hint">Harness: Claude Code</p>
       <label><span class="ws-field-label">Profile</span>${select(choice.profileOptions, choice.profile, { ...attrs('profile'), 'aria-label': `Profile for ${jobLabel}` })}</label>
       <label><span class="ws-field-label">Model</span>${select(choice.modelOptions, choice.model, { ...attrs('model'), 'aria-label': `Model for ${jobLabel}`, disabled: !choice.profile })}</label>
       ${choice.status !== 'working' && choice.statusText ? `<p class="ws-muted ws-hint" data-run-with-status>${e(choice.statusText)}</p>` : ''}
-      <fieldset class="ws-run-with-use"><legend class="ws-field-label">Use for:</legend>${radio('once', 'This time')}${radio('all', allLabel)}</fieldset>
+      <fieldset class="ws-run-with-use"><legend class="ws-field-label">Use for:</legend>${radio('once', 'This time')}${radio('all', allLabel, !choice.profile)}</fieldset>
     </div>
   </div>`;
 }

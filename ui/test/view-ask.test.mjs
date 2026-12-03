@@ -296,11 +296,19 @@ test('each turn is an article labelled by its question; the page region is label
   assert.match(askPage(state(), snapshot(), { missing: true }, { now: NOW }), /That conversation is gone\. Ask again\./);
 });
 
+test('the privacy line names the box’s "This time" pick', () => {
+  const ai = { status: 'ready', profiles: PROFILES, settings: {}, chosen: {} };
+  const html = askPage(state({ runWith: { profile: 'codemie:prod', use: 'once' } }), snapshot(), thread(), { now: NOW, profiles: PROFILES, ai });
+  assert.match(html, /<p class="ws-ask-fine">[^<]*goes to <span data-run-dest="ask-run">CodeMie · prod, chosen under Run with<\/span>\. Ask never sends/);
+  const route = askPage(state(), snapshot(), thread(), { now: NOW, profiles: PROFILES, ai });
+  assert.match(route, /goes to <span data-run-dest="ask-run">the AI profile Ask uses \(Settings › AI\)<\/span>\./);
+});
+
 test('the privacy line is verbatim with the provider name, and without facts when the voice is off', () => {
   const on = withVoice(snapshot(), 'ready');
-  assert.match(askPage(state(), on, thread(), { now: NOW }), /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, meeting notes, and facts from Knowledge when your voice is on\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
+  assert.match(askPage(state(), on, thread(), { now: NOW }), /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, meeting notes, and facts from Knowledge when your voice is on\. Only what fits each question goes to <span data-run-dest="ask-run">the AI profile Ask uses \(Settings › AI\)<\/span>\. Ask never sends or changes anything; you choose each action\.<\/p>/);
   const off = askPage(state(), withVoice(snapshot(), 'off'), thread(), { now: NOW });
-  assert.match(off, /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, and meeting notes\. Only what fits each question goes to the AI profile Ask uses \(Settings › AI\)\. Ask never sends or changes anything; you choose each action\.<\/p>/);
+  assert.match(off, /<p class="ws-ask-fine">Answers use what Connect has on this Mac: your tasks, calendar, mail and Teams previews, and meeting notes\. Only what fits each question goes to <span data-run-dest="ask-run">the AI profile Ask uses \(Settings › AI\)<\/span>\. Ask never sends or changes anything; you choose each action\.<\/p>/);
 });
 
 test('answer, question, label and searched text are escaped; markdown links are not followed', () => {

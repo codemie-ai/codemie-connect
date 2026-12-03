@@ -536,10 +536,11 @@ test('draftRequest carries run only when given', () => {
 });
 
 test('a draft started with a "Run with" pick (payload.run) says "chosen" in its running label and row', () => {
-  const job = { id: 'j-run', state: 'running', payload: { startedAt: nowSec - 60, profile: 'codemie:prod', model: 'claude-haiku-4-5', run: { profile: 'codemie:prod', model: 'claude-haiku-4-5' } } };
-  assert.equal(runningLabel(job, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku 4.5 · chosen…');
-  assert.equal(runningLabel({ ...job, payload: { ...job.payload, run: undefined } }, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku 4.5…', 'a route run says nothing more');
+  // The job is the one native writes (job-ai-draft-chosen.json), made running.
+  const job = { ...contractFixtures().jobChosen, state: 'running', payload: { ...contractFixtures().jobChosen.payload, startedAt: nowSec - 60 } };
+  assert.equal(runningLabel(job, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku · chosen…');
+  assert.equal(runningLabel({ ...job, payload: { ...job.payload, run: undefined } }, { nowMs: NOW }).label, 'Drafting with CodeMie · Haiku…', 'a route run says nothing more');
   assert.equal(runningLabel({ ...job, payload: { ...job.payload, startedAt: nowSec - 3 } }, { nowMs: NOW }).label, 'Starting CodeMie · chosen…', 'also while CodeMie starts');
-  assert.match(runningRow(job), /data-chosen[^>]*data-state="running"[^]*Drafting with CodeMie · Haiku 4\.5 · chosen…/);
+  assert.match(runningRow(job), /data-chosen[^>]*data-state="running"[^]*Drafting with CodeMie · Haiku · chosen…/);
   assert.doesNotMatch(runningRow({ ...job, payload: { ...job.payload, run: undefined } }), /data-chosen/);
 });
