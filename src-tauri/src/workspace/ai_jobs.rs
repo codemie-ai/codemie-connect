@@ -2743,6 +2743,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_replayed_draft_with_run_answers_its_stored_result_without_a_new_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        budget_thread(&core, None);
+        let req = draft_request(
+            &core,
+            json!({"sourceId": "m3", "run": {"profile": "codemie:prod"}}),
+        );
+        let queued = core.request(req.clone()).await.unwrap();
+        drop(core);
+        // Reopened while that profile is no longer detected.
+        let core = test_core(dir.path(), fake.clone(), vec![ready().remove(0)]);
+        let replayed = core.request(req).await.unwrap();
+        assert_eq!(replayed, queued);
+        let fresh = core
+            .request(draft_request(
+                &core,
+                json!({"sourceId": "m1", "run": {"profile": "codemie:prod"}}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(fresh.field.as_deref(), Some("run"));
+    }
+
+    #[tokio::test]
     async fn run_never_changes_settings() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));

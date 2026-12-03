@@ -1,4 +1,5 @@
 //! The meeting record, its settings and the small types the meetings code shares.
+use crate::workspace::ai::RunChoice;
 use crate::workspace::models::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -221,6 +222,10 @@ pub struct PendingNotes {
     pub find_tasks: bool,
     pub workspace_id: String,
     pub job_id: String,
+    /// The profile and model the person chose for these notes (`run`), kept for the job
+    /// queued after the save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunChoice>,
 }
 
 impl MeetingRecord {
@@ -697,6 +702,7 @@ mod tests {
                 find_tasks: false,
                 workspace_id: "personal".into(),
                 job_id: "j1".into(),
+                run: None,
             }),
             ..Default::default()
         };

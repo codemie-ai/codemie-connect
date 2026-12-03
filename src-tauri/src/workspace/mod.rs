@@ -1150,11 +1150,13 @@ impl Core {
         // Detection may probe the CLIs for many seconds; it must finish before the
         // mutation lock is taken so it never blocks other writes.
         // A job's own `run` (`ai_draft`, `meeting_notes`, `ask_start`) is checked against the
-        // detected profiles here, before anything is written.
+        // detected profiles here, before anything is written. A replay of an operation id that
+        // already succeeded isn't checked again: it answers its stored result below.
         let runs_chosen = matches!(
             req.op,
             Operation::AiDraft | Operation::MeetingNotes | Operation::AskStart
-        ) && !req.data["run"].is_null();
+        ) && !req.data["run"].is_null()
+            && !matches!(self.repo()?.peek_request(&req), Ok(false));
         let detected = if req.op == Operation::AiSettingsSave || runs_chosen {
             self.profiles.profiles().await
         } else {

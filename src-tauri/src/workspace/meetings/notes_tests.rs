@@ -2114,6 +2114,38 @@ async fn notes_asked_for_while_a_save_fails_follow_the_next_save_once() {
 }
 
 #[tokio::test]
+async fn notes_kept_while_a_save_fails_keep_their_run() {
+    let n = notes_env(vec![outcome("# Decisions", json!([]))]);
+    let e = &n.e;
+    let at = found_but_not_saved(e, "throttled").await;
+    make_notes(
+        e,
+        "m1",
+        "short-summary",
+        json!({"run": {"profile": "codemie:prod", "model": "haiku"}}),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    let pending = meeting(&e.core, "m1").pending_notes.unwrap();
+    assert_eq!(pending.run.as_ref().unwrap().profile, "codemie:prod");
+    e.graph.answer_text(&content_url(ONLINE, "t1"), VTT);
+    super::round::meetings_round_at(&e.core, at + 600).unwrap();
+    let ran = run_jobs_ahead(&e.core, 600).await;
+    let notes: Vec<&Job> = ran.iter().filter(|j| j.kind == "meeting_notes").collect();
+    assert_eq!(notes.len(), 1, "{ran:#?}");
+    assert_eq!(notes[0].state, "succeeded", "{:?}", notes[0]);
+    assert_eq!(
+        notes[0].payload["run"],
+        json!({"profile": "codemie:prod", "model": "haiku"})
+    );
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].profile_id, "codemie:prod");
+    assert_eq!(calls[0].model.as_deref(), Some("haiku"));
+}
+
+#[tokio::test]
 async fn a_permanent_save_failure_shows_and_keeps_no_hidden_notes() {
     let n = notes_env(vec![outcome("# Automatic", json!([]))]);
     let e = &n.e;

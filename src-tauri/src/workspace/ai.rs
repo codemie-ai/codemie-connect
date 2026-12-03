@@ -229,7 +229,7 @@ pub(super) fn pinned(
 /// A profile and model chosen for one job where it starts (`run` of `ai_draft`,
 /// `meeting_notes` and `ask_start`). No model is the profile's default. Kept in the job's
 /// payload as `run` and laid over the job's row when it runs; Settings › AI never changes.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RunChoice {
     pub profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

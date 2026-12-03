@@ -798,6 +798,7 @@ impl Core {
                 find_tasks: job.payload["findTasks"] != false,
                 workspace_id: plan.workspace.clone(),
                 job_id: job.id.clone(),
+                run: run_of(&job.payload),
             });
             store(&mut r, c, &source, &m)
         });
@@ -830,6 +831,13 @@ impl Core {
                         let policy = r.policy(Some(&p.workspace_id), Some(&c.id))?;
                         let extract = p.find_tasks && t.extract_tasks;
                         let steps = steps_for(false, &t.name, extract, folder_name(&m).as_deref());
+                        let mut payload = json!({"meetingId": id, "title": m.title,
+                            "templateId": t.id, "notesKey": key, "wishes": p.wishes,
+                            "findTasks": p.find_tasks, "auto": false, "step": null,
+                            "steps": steps});
+                        if let Some(run) = &p.run {
+                            payload["run"] = json!(run);
+                        }
                         r.enqueue(&new_job(
                             "meeting_notes",
                             format!("meeting_notes:after-save:{}", p.job_id),
@@ -837,9 +845,7 @@ impl Core {
                             Some(c.id.clone()),
                             now(),
                             policy,
-                            json!({"meetingId": id, "title": m.title, "templateId": t.id,
-                                "notesKey": key, "wishes": p.wishes, "findTasks": p.find_tasks,
-                                "auto": false, "step": null, "steps": steps}),
+                            payload,
                         ))?;
                     }
                 }

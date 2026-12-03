@@ -1313,6 +1313,8 @@ mod tests {
             .collect();
         chosen.sort();
         assert_eq!(chosen, [false, true, true]);
+        let threads = || store::list(&e.core.repo().unwrap()).unwrap().len();
+        let (jobs_before, threads_before) = (jobs(&e.core).len(), threads());
         let refused = ask(
             &e.core,
             json!({"question": "When?", "run": {"profile": "claude", "model": "opus"}}),
@@ -1320,6 +1322,8 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(refused.field.as_deref(), Some("run"));
+        assert_eq!(jobs(&e.core).len(), jobs_before, "no job");
+        assert_eq!(threads(), threads_before, "no thread");
     }
 
     #[tokio::test]
