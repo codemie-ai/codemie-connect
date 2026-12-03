@@ -56,14 +56,19 @@ export function pickOption(options, field, value) {
   return field === 'intent' ? { ...options, intent: value, includeFreeTimes: value === 'propose_times' } : { ...options, [field]: value };
 }
 
-/** The `ai_draft` request for a message. */
-export function draftRequest(message, options, instructions = '') {
+/** The `ai_draft` request for a message; `run` (Draft options' "Run with" for this time only)
+ *  goes with it when given. */
+export function draftRequest(message, options, instructions = '', run = null) {
   const o = sanitizeOptions(options, message.data.channel);
   const request = { sourceId: message.id, intent: o.intent, tone: o.tone, length: o.length, includeFreeTimes: o.includeFreeTimes };
   const text = String(instructions || '').trim().slice(0, MAX_INSTRUCTIONS);
   if (text) request.instructions = text;
+  if (run) request.run = run;
   return request;
 }
+
+/** The route row a message's draft runs on. */
+export const draftPurpose = message => (message?.data?.channel === 'chat' ? 'chat_draft' : 'mail_draft');
 
 /** The `ai_draft` request for a "change this" ask: the draft request plus the text to revise. */
 export function changeRequest(message, options, instructions, text) {

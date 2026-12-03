@@ -12,7 +12,8 @@ import { MEETING_SECTIONS_DOCK, meetingsDockOf, meetingsLegacyOf } from '../work
 import { WIDGETS } from '../workspace/view-today.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { activeTaskTarget, providerTaskTarget } from '../workspace/task-target.js';
-import { buildSnapshot, withMeetings, meetingContract, meetingFolders } from './fixtures/workspace-fixture.mjs';
+import { buildSnapshot, withMeetings, meetingContract, meetingFolders, aiStatus } from './fixtures/workspace-fixture.mjs';
+import { runPlan } from '../workspace/run-with.js';
 
 const NOW = Date.UTC(2026, 10, 18, 15, 20);
 const snapshot = () => withMeetings(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
@@ -63,7 +64,7 @@ function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
  *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
  *  `setMode` changes it, as app.js does before it calls `changeView`. */
-function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, mode = 'compact' } = {}) {
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, mode = 'compact', runFor, showRun } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -90,6 +91,8 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTar
     ...(dock ? { dock } : {}),
     ...(timer ? { timer } : {}),
     ...(taskTarget ? { taskTarget } : {}),
+    ...(runFor ? { runFor } : {}),
+    ...(showRun ? { showRun } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
   return { ctl, state, calls, s, record, setMode: next => { mode = next; } };
@@ -2571,4 +2574,113 @@ test('Make notes with a plugin template shows From <plugin> and sends its full i
   assert.match(dialog.body, /value="plugin\.people\.feedback"[^]*?From People templates/);
   await dialog.onSubmit(form({ template: 'plugin.people.feedback' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-roadmap', templateId: 'plugin.people.feedback', wishes: '', findTasks: false, remember: false }]);
+});
+
+// ---------------------------------------------------------------- Run with (2026-12-03-run-with-picker)
+
+/** A harness whose `runFor` is app.js's (runPlan over `state.ai`; a save recorded and kept). */
+function runHarness(opts = {}) {
+  const saves = [];
+  const shown = [];
+  const ai = { status: 'ready', ...aiStatus('both') };
+  const h = harness({
+    ...opts,
+    runFor: async (pick, purpose) => {
+      const plan = runPlan(ai, purpose, pick);
+      if (plan.save) { saves.push(plan.save); ai.settings = plan.save; }
+      return plan.run || null;
+    },
+    showRun: id => shown.push(id),
+  });
+  h.state.ai = ai;
+  return { ...h, saves, shown, ai };
+}
+const notesCalls = calls => calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d);
+const PANE = { dataset: { form: 'meeting-notes', id: 'mtg-roadmap' } };
+
+test('the Notes pane’s Make notes: "This time" sends run once, the next one none, and Settings › AI is never saved', async () => {
+  const { ctl, state, calls, saves } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  state.meetings.makeForm = { 'mtg-roadmap': { wishes: 'Only the decisions', runWith: { open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.deepEqual(notesCalls(calls)[0], { meetingId: 'mtg-roadmap', templateId: 'meeting-notes', wishes: 'Only the decisions', findTasks: true, remember: false, run: { profile: 'codemie:prod', model: 'claude-haiku-4-5' } });
+  assert.equal(state.meetings.makeForm['mtg-roadmap'], undefined, 'the pick goes with the form');
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.equal('run' in notesCalls(calls)[1], false);
+  assert.equal(saves.length, 0);
+});
+
+test('"All meeting notes" saves only routes.meeting, then makes notes without run', async () => {
+  const { ctl, state, calls, saves } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  const before = JSON.parse(JSON.stringify(state.ai.settings));
+  state.meetings.makeForm = { 'mtg-roadmap': { runWith: { profile: 'codemie:prod', model: '', use: 'all' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.equal(saves.length, 1);
+  assert.deepEqual(saves[0].routes.meeting, { profile: 'codemie:prod' });
+  const { meeting, ...rest } = saves[0].routes;
+  // Settings › AI's own save writes the other rows without their empty fields: the same rows.
+  const bare = routes => Object.fromEntries(Object.entries(routes).map(([k, r]) => [k, Object.fromEntries(Object.entries(r).filter(([, x]) => x != null))]));
+  assert.deepEqual(bare(rest), bare(before.routes), 'only routes.meeting changes');
+  assert.equal(saves[0].defaultProfile, before.defaultProfile);
+  assert.equal('run' in notesCalls(calls)[0], false);
+});
+
+test('a native refusal of the pick shows under the control and keeps what was typed', async () => {
+  const refusal = Object.assign(new Error('That model is not offered by this profile.'), { code: 'validation', field: 'run' });
+  const { ctl, state, calls } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' }, answers: { meeting_notes: refusal } });
+  state.meetings.makeForm = { 'mtg-roadmap': { wishes: 'Keep me', runWith: { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  const kept = state.meetings.makeForm['mtg-roadmap'];
+  assert.equal(kept.wishes, 'Keep me');
+  assert.deepEqual(kept.runWith, { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once', open: true, error: 'That model is not offered by this profile.' });
+  assert.equal(calls.toasts.length, 0, 'not a toast: it is inline');
+});
+
+test('the Make notes dialog’s pick: drawn in the dialog, sent once, a refusal keeps the dialog open under the control', async () => {
+  const { ctl, state, calls, shown } = runHarness();
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const dialog = calls.modals.at(-1);
+  assert.match(dialog.body, /data-run-with-field="notes-run-dialog"/);
+  assert.match(dialog.body, /Run with: Claude Code · Profile default/);
+  state.meetings.makeDialog.runWith = { profile: 'codemie:prod', model: '', use: 'once' };
+  assert.notEqual(await dialog.onSubmit(form({ template: 'meeting-notes' })), false, 'queued: the dialog closes');
+  assert.deepEqual(notesCalls(calls)[0].run, { profile: 'codemie:prod', model: '' });
+  // Opened again: it starts on the route.
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const again = calls.modals.at(-1);
+  await again.onSubmit(form({ template: 'meeting-notes' }));
+  assert.equal('run' in notesCalls(calls)[1], false);
+  // Refused: the dialog stays open, the refusal drawn under its control.
+  const refused = runHarness({ answers: { meeting_notes: Object.assign(new Error('That model is not offered by this profile.'), { code: 'validation', field: 'run' }) } });
+  await refused.ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  refused.state.meetings.makeDialog.runWith = { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' };
+  assert.equal(await refused.calls.modals.at(-1).onSubmit(form({ template: 'meeting-notes' })), false);
+  assert.equal(refused.state.meetings.makeDialog.runWith.error, 'That model is not offered by this profile.');
+  assert.deepEqual(refused.shown, ['notes-run-dialog']);
+  assert.deepEqual(shown, []);
+});
+
+test('Make notes for N sends no run, whatever a form holds', async () => {
+  const { ctl, state, calls } = runHarness({ view: { selected: 'mtg-philips' } });
+  state.meetings.makeForm = { 'mtg-roadmap': { runWith: { profile: 'codemie:prod', model: '', use: 'once' } } };
+  await ctl.handle('meeting-make-all', control());
+  const made = notesCalls(calls);
+  assert.ok(made.length >= 2);
+  for (const d of made) {
+    assert.equal(d.batch, true);
+    assert.equal('run' in d, false);
+  }
+});
+
+test('the Notes pane’s Make notes form draws "Run with" in its side column from makeForm, keeping the wishes', () => {
+  const s = snapshot();
+  const ai = { status: 'ready', ...aiStatus('both') };
+  const draw = makeForm => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-roadmap', pane: 'notes', makeForm }, tasks: newTasksView(), ai }, now: NOW, banners: '', reads, dock: { layouts: { meetings: normalizeDock(MEETINGS_DOCK, null) }, locked: false } });
+  const closed = draw({});
+  assert.match(closed, /class="ws-mtg-form-side"[^]*data-run-with-field="notes-run"/);
+  assert.match(closed, /Run with: Claude Code · Profile default/);
+  const open = draw({ 'mtg-roadmap': { wishes: 'Only the decisions', runWith: { open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5' } } });
+  assert.match(open, /id="notes-run-panel"/);
+  assert.match(open, /Run with: CodeMie · prod · /);
+  assert.match(open, /All meeting notes/);
+  assert.match(open, /name="wishes"[^>]*>Only the decisions<\/textarea>/);
 });

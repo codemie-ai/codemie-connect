@@ -89,3 +89,34 @@ export function runWithControl(choice, { id, open = false, jobLabel, allLabel } 
     </div>
   </div>`;
 }
+
+/**
+ * The control as a place draws it, from that place's pick (`{profile, model, use, open, error}`,
+ * kept in its own view state): the control, and a native `field: "run"` refusal under it.
+ * `ai` is `state.ai` (`settings`, `profiles` and `ai_status`'s `chosen`).
+ */
+export function runWithField(ai, purpose, pick, id) {
+  const jobs = RUN_JOBS[purpose] || { job: purpose, all: `All ${purpose}` };
+  const p = pick || {};
+  const choice = runChoice(ai?.settings || {}, ai?.profiles || [], purpose, p, ai?.chosen || {});
+  const error = p.error ? `<p class="ws-field-error ws-run-with-error" role="alert">${e(p.error)}</p>` : '';
+  return `<div class="ws-run-with-field" data-run-with-field="${e(id)}">${runWithControl(choice, { id, open: !!p.open, jobLabel: jobs.job, allLabel: jobs.all })}${error}</div>`;
+}
+
+/** A pick after one change in the open control (`field` profile, model or use): another profile
+ *  starts on its default model, and any change clears a refusal. */
+export function nextPick(pick, field, value) {
+  const p = { ...(pick || {}), error: '' };
+  if (field === 'profile') return { ...p, profile: String(value || ''), model: '' };
+  if (field === 'model') return { ...p, model: String(value || '') };
+  if (field === 'use') return { ...p, use: value === 'all' ? 'all' : 'once' };
+  return p;
+}
+
+/** What a start does with a pick: `{run}` for "This time", `{save}` (the next `settings.ai`) for
+ *  "All", nothing for no pick ("Default for <job>" runs on the route as it is). */
+export function runPlan(ai, purpose, pick) {
+  if (!pick?.profile) return {};
+  if (pick.use === 'all') return { save: routeSave(ai?.settings || {}, purpose, pick) };
+  return { run: runChoice(ai?.settings || {}, ai?.profiles || [], purpose, pick, ai?.chosen || {}).run };
+}

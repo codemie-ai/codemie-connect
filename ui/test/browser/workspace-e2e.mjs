@@ -267,6 +267,18 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   const active = wid => s.workspaces.find(w => w.id === (wid || s.settings.activeWorkspace));
   const find = (kind, id) => s.records.find(r => r.kind === kind && r.id === id);
   const fail = (code, message, cls) => { throw cls ? { code, message, class: cls } : { code, message }; };
+  // ai.rs `check_run`: a request's `run` ("Run with" for this time) names a detected profile and a
+  // model it offers, or none, before anything is written; else a `validation` error on `run`.
+  // `window.__runWithdrawn` lists models detection stopped offering after the window read them.
+  const checkRun = d => {
+    if (d.run == null) return null;
+    const refuse = message => { throw { code: 'validation', message, field: 'run' }; };
+    const p = ai.profiles.find(x => x.id === d.run.profile);
+    if (!p) refuse('Choose one of the listed profiles.');
+    const model = d.run.model || '';
+    if (model && (!(p.models || []).some(x => x.id === model) || (window.__runWithdrawn || []).includes(model))) refuse('That model is not offered by this profile.');
+    return { profile: p.id, ...(model ? { model } : {}) };
+  };
   // A refused field, as WorkspaceError carries it (`field`), so the UI can show it there.
   const refuse = (field, message) => { throw { code: 'validation', message, field }; };
   // Settings › Meetings: the built-in templates as native has them, the glossary and tag texts in
@@ -556,17 +568,18 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     // in `window.__draftPlan`; `hold` keeps it running until `window.__finishDraft(plan)`.
     ai_draft: d => {
       calls.push(['ai_draft', d]);
+      const run = checkRun(d);
       const m = find('message', d.sourceId);
       const chat = m.data.channel === 'chat';
       const purpose = chat ? 'chat_draft' : 'mail_draft';
-      const route = ai.settings.routes?.[purpose] || {};
-      const profile = route.profile || ai.settings.defaultProfile;
+      const route = run ? { model: run.model || null } : ai.settings.routes?.[purpose] || {};
+      const profile = run?.profile || route.profile || ai.settings.defaultProfile;
       if (!profile) fail('needs_choice', 'Choose which Claude should write for you.', 'needs_choice');
       const key = chat ? `chat:${m.data.conversationId || m.source}` : m.id;
       const busy = s.jobs.find(j => j.kind === 'ai_draft' && j.payload.draftKey === key && ['queued', 'running'].includes(j.state));
       if (busy) return { queued: true, jobId: busy.id };
       const { errorClass, errorCode, ...base } = clone(jobTemplate);
-      const job = { ...base, id: crypto.randomUUID(), key: `ai_draft:${crypto.randomUUID()}`, state: 'queued', dueAt: now(), connectionId: s.connection.id, result: null, payload: { request: { ...d }, channel: m.data.channel, conversationKey: key, draftKey: key, purpose } };
+      const job = { ...base, id: crypto.randomUUID(), key: `ai_draft:${crypto.randomUUID()}`, state: 'queued', dueAt: now(), connectionId: s.connection.id, result: null, payload: { request: { ...d }, channel: m.data.channel, conversationKey: key, draftKey: key, purpose, ...(run ? { run } : {}) } };
       s.jobs.unshift(job);
       const plan = window.__draftPlan || { outcome: 'ok', ms: 1200 };
       const update = () => { s.revision++; emit('workspace:changed'); };
@@ -988,12 +1001,13 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
   Object.assign(ops, {
     meeting_notes: d => {
       calls.push(['meeting_notes', clone(d)]);
+      checkRun(d);
       const m = ensureMeeting(d.meetingId);
       if (!saved(m.data.state) && !(m.data.state === 'available' && m.data.transcriptIds?.length)) fail('not_found', 'This meeting has no transcript yet.');
       if (saved(m.data.state) && folders[m.id]?.missing) fail('folder_missing', 'The meeting folder was moved or deleted. Download the transcript again.');
       const tpl = s.noteTemplates.find(t => t.id === d.templateId);
       if (!tpl) fail('validation', 'Choose a note template.');
-      const profile = ai.settings.routes?.meeting?.profile || ai.settings.defaultProfile;
+      const profile = d.run?.profile || ai.settings.routes?.meeting?.profile || ai.settings.defaultProfile;
       if (!profile) fail('needs_choice', 'Choose which Claude should write for you.', 'needs_choice');
       const busy = s.jobs.find(j => j.kind === 'meeting_notes' && j.payload.notesKey === `${m.id}:${tpl.id}` && ['queued', 'running'].includes(j.state));
       if (busy) return { queued: true, jobId: busy.id };
@@ -1243,6 +1257,7 @@ function installBridge(chooseAll, { snapshot, connected, ai: aiInit, usage, test
     // `validation`, `needs_choice`), once.
     ask_start: d => {
       calls.push(['ask_start', clone(d)]);
+      checkRun(d);
       const refusal = window.__askRefuse;
       if (refusal && (!refusal.op || refusal.op === 'ask_start')) {
         window.__askRefuse = null;

@@ -13,6 +13,7 @@ import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { addDaysToKey, dayKey } from './format.js';
 import { actionControl, BUSY, runningFor, unseen } from './ask-model.js';
+import { runWithField } from './run-with.js';
 
 const NAV_NAMES = { today: 'Today', inbox: 'Inbox', calendar: 'Calendar', meetings: 'Meetings', tasks: 'Tasks', automations: 'Automations', analytics: 'Analytics', settings: 'Settings' };
 /** The failures a profile's own state explains (Settings › AI fixes them). */
@@ -263,8 +264,8 @@ function backLabel(from) {
 }
 
 /** The box: disabled with Stop while the open chat's own answer runs; answers running in other
- *  chats leave it alone. */
-function box(state, snap, followUp) {
+ *  chats leave it alone. Under it, the "Run with" control, from the pick `state.ask.runWith`. */
+function box(state, snap, followUp, ai) {
   const running = runningFor(snap, state?.ask?.threadId);
   const busy = !!running;
   const label = followUp ? 'Ask a follow-up' : 'Ask Connect';
@@ -275,7 +276,7 @@ function box(state, snap, followUp) {
   return `<form class="ws-ask-page-box" role="search" aria-label="${label}" novalidate>
       <input id="ask-follow-up" class="ws-input" type="text" value="${e(state?.ask?.pageText || '')}" placeholder="${followUp ? 'Ask a follow-up…' : 'Ask…'}" maxlength="2000" autocomplete="off" aria-label="${label}"${busy ? ' disabled aria-describedby="ask-box-why"' : ''}>
       ${action}
-    </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}`;
+    </form>${busy ? `<p class="ws-ask-why" id="ask-box-why">${e(BUSY)}</p>` : ''}${error}${runWithField(ai, 'ask', state?.ask?.runWith, 'ask-run')}`;
 }
 
 function privacyLine(snap) {
@@ -314,6 +315,6 @@ export function askPage(state, snap, thread, { wide = false, now = Date.now(), p
     ? `<details class="ws-menu ws-menu-right ws-ask-hmenu" data-menu="ask-history"><summary class="ws-btn ws-btn-secondary" aria-label="Chats">Chats <span aria-hidden="true">▾</span>${summaryMark(snap, current, seen)}</summary><div class="ws-menu-panel"><nav aria-label="Chats">${historyBody(snap, current, now, seen)}</nav></div></details>`
     : '';
   const head = `<div class="ws-ask-pane-head"><button type="button" class="ws-ask-back" data-action="ask-back">← Back to ${e(backLabel(ask.from))}</button><h2 class="ws-ask-pane-title">Ask</h2><span class="ws-spacer"></span>${menu}${!wide && current ? newChatButton : ''}</div>`;
-  const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp)}${privacyLine(snap)}</div></div>`;
+  const pane = `<div class="ws-ask-pane ws-pane">${head}<div class="ws-ask-scroll"><div class="ws-ask-col">${col}</div></div><div class="ws-ask-dock">${box(state, snap, followUp, ai)}${privacyLine(snap)}</div></div>`;
   return `<section class="ws-ask-page" aria-label="Ask"><h1 class="ws-sr">Ask</h1>${wide ? history : ''}${pane}</section>`;
 }

@@ -129,7 +129,7 @@ test('each allowance has its own id, quotes § 9 and names real screens', () => 
 test('a box picker finds the rows its allowance moves, and no other row of the original', () => {
   const records = baselineRecords(JSON.parse(readFileSync(new URL('./fixtures/default-parity.json', import.meta.url), 'utf8')));
   // How many rows with a box each picker takes in every record of its screens.
-  const counts = { 'meetings-search-field': 18, 'settings-voice-page': 19, 'menu-pages-card': 17, 'task-home-card': 21, 'open-meeting-card': 19, 'today-automation-tasks': 12 };
+  const counts = { 'make-notes-run-with': 4, 'meetings-search-field': 18, 'settings-voice-page': 19, 'menu-pages-card': 17, 'task-home-card': 21, 'open-meeting-card': 19, 'today-automation-tasks': 12 };
   assert.deepEqual(ALLOWED.filter(a => a.boxes !== undefined).map(a => a.id).sort(), Object.keys(counts).sort());
   for (const a of ALLOWED.filter(x => x.boxes !== undefined)) {
     for (const [key, rows] of Object.entries(records).filter(([k]) => a.screens.includes(k.split('@')[0]))) {

@@ -392,3 +392,22 @@ test('the closed Chats summary draws one mark: the spinner for another chat answ
   const none = summary(askPage(state({ threadId: null, seen: { 'ask-7f2c': 2, 'ask-3a9e': 1, 'ask-51bd': 1 } }), snapshot(), null, { wide: false, now: NOW }));
   assert.doesNotMatch(none, /ws-ask-hmark/);
 });
+
+// ---------------------------------------------------------------- Run with (2026-12-03-run-with-picker)
+
+test('the Ask page box has "Run with" under it, from state.ask.runWith; opening it keeps the question', () => {
+  const ai = { status: 'ready', profiles: [{ id: 'claude', label: 'Claude Code', state: 'ready', kind: { type: 'native' }, models: [{ id: 'opus', label: 'Opus' }] }], settings: { defaultProfile: 'claude', routes: {} }, chosen: { ask: { profile: 'claude', model: null, fallback: null } } };
+  const closed = askPage(state({ threadId: null, pageText: 'When is the QBR?' }), snapshot(), null, { now: NOW, ai });
+  assert.match(closed, /<\/form>[^]*data-run-with-field="ask-run"/, 'under the box');
+  assert.match(closed, /Run with: Claude Code · Profile default/);
+  assert.doesNotMatch(closed, /id="ask-run-panel"/);
+  const open = askPage(state({ threadId: null, pageText: 'When is the QBR?', runWith: { open: true, profile: 'claude', model: 'opus' } }), snapshot(), null, { now: NOW, ai });
+  assert.match(open, /id="ask-run-panel"/);
+  assert.match(open, /Run with: Claude Code · Opus/);
+  assert.match(open, /All Ask answers/);
+  assert.match(open, /value="When is the QBR\?"/);
+  const refused = askPage(state({ threadId: null, runWith: { open: true, profile: 'claude', error: 'That model is not offered by this profile.' } }), snapshot(), null, { now: NOW, ai });
+  assert.match(refused, /data-run-with-field="ask-run"[^]*role="alert">That model is not offered by this profile\./);
+  // The follow-up box of a thread has it too.
+  assert.match(askPage(state(), snapshot(), thread(), { now: NOW, ai }), /data-run-with-field="ask-run"/);
+});

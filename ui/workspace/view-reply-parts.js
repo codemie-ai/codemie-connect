@@ -7,8 +7,9 @@ import { avatar, button, checkbox, textArea } from './ui.js';
 import { draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob } from './selectors.js';
 import { formatDateTime } from './format.js';
 import {
-  INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, voiceContextLines, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
+  INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, voiceContextLines, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel, draftPurpose,
 } from './draft-state.js';
+import { runWithField } from './run-with.js';
 import { summaryOffered } from './summary-state.js';
 
 export const SNOOZE = [['3h', 'Later today'], ['tomorrow', 'Tomorrow, 09:00'], ['monday', 'Next Monday, 09:00'], ['week', 'In a week']];
@@ -56,12 +57,11 @@ export function summaryOffer(s, m, state, { thread, unavailable }) {
 
 const chips = (field, choices, current) => `<div class="ws-draft-chips" role="group" aria-labelledby="draft-${field}-label">${choices.map(([value, label]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-pick" data-draft-${field}="${value}" aria-pressed="${value === current}">${e(label)}</button>`).join('')}</div>`;
 
-/** The options popover, anchored to Draft with AI or Compact's ⋯ (placed by the controller). */
+/** The options popover, anchored to Draft with AI or Compact's ⋯ (placed by the controller).
+ *  Its "Run with" control is drawn from the pick `state.draftPopover.runWith`. */
 export function draftPopover(m, state) {
   const pop = state.draftPopover;
   const o = pop.options;
-  const profile = state.ai?.settings?.routes?.[m.data.channel === 'chat' ? 'chat_draft' : 'mail_draft']?.profile || state.ai?.settings?.defaultProfile;
-  const provider = providerLabel(profile, state.ai?.profiles);
   const count = (pop.instructions || '').length;
   return `<div class="ws-draft-pop" id="draft-options" role="dialog" aria-labelledby="draft-options-title" data-id="${e(m.id)}">
     <div class="ws-draft-pop-head"><strong id="draft-options-title">${icon('spark')}Draft with AI</strong><span>${m.data.channel === 'chat' ? 'Teams reply' : 'Outlook reply'}</span></div>
@@ -75,11 +75,18 @@ export function draftPopover(m, state) {
       <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">Instructions</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
       ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 2, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
     </div>
+    ${runWithField(state.ai, draftPurpose(m), pop.runWith, 'draft-run')}
     <div class="ws-draft-pop-foot">
-      <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
+      <span class="ws-draft-privacy" id="draft-privacy">${draftPrivacy(m, state)}</span>
       <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
     </div>
   </div>`;
+}
+
+/** Who the popover's draft goes to: the "Run with" pick's profile, else the route's. */
+export function draftPrivacy(m, state) {
+  const profile = state.draftPopover?.runWith?.profile || state.ai?.settings?.routes?.[draftPurpose(m)]?.profile || state.ai?.settings?.defaultProfile;
+  return `${icon('lock')}Sent only to ${e(providerLabel(profile, state.ai?.profiles))} to write this draft.`;
 }
 
 export function runningRow(job, { verb = 'Drafting', hint = 'You can keep writing.' } = {}) {

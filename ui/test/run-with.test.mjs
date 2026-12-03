@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runChoice, runWithControl, routeSave } from '../workspace/run-with.js';
+import { nextPick, runChoice, runPlan, runWithControl, runWithField, routeSave } from '../workspace/run-with.js';
 import { nextAiSettings } from '../workspace/settings-ai.js';
 import { chooseAll } from './fixtures/workspace-fixture.mjs';
 
@@ -87,4 +87,42 @@ test('a not-ready pick keeps the route fallback; run per mode', () => {
   assert.deepEqual(self.run, { profile: 'codemie:prod', model: '' });
   assert.equal(runChoice(s, profiles, 'mail_draft', { profile: 'codemie:prod', use: 'all' }, ch(s)).run, null);
   assert.equal(runChoice(s, profiles, 'mail_draft', {}, ch(s)).run, null);
+});
+
+// ---------------------------------------------------------------- a place's pick (Task 3)
+
+test('runWithField draws the control from a pick, with a native refusal under it', () => {
+  const ai = { settings, profiles, chosen: ch(settings) };
+  const closed = runWithField(ai, 'meeting', null, 'notes-run');
+  assert.match(closed, /data-run-with-field="notes-run"/);
+  assert.match(closed, /Run with: Claude Code · Profile default/);
+  assert.doesNotMatch(closed, /id="notes-run-panel"/);
+  const open = runWithField(ai, 'meeting', { open: true, profile: 'codemie:prod', model: 'm1', error: 'That model is not offered by this profile.' }, 'notes-run');
+  assert.match(open, /id="notes-run-panel"/);
+  assert.match(open, /All meeting notes/);
+  assert.match(open, /aria-label="Profile for meeting notes"/);
+  assert.match(open, /role="alert">That model is not offered by this profile\.<\/p><\/div>$/);
+  // No `ai_status` read yet: the control still draws.
+  assert.match(runWithField(undefined, 'ask', {}, 'ask-run'), /Run with: Choose a profile/);
+});
+
+test('nextPick: another profile starts on its default model; any change clears a refusal', () => {
+  const p = { profile: 'claude', model: 'opus', use: 'once', open: true, error: 'x' };
+  assert.deepEqual(nextPick(p, 'profile', 'codemie:prod'), { profile: 'codemie:prod', model: '', use: 'once', open: true, error: '' });
+  assert.deepEqual(nextPick(p, 'model', 'sonnet'), { ...p, model: 'sonnet', error: '' });
+  assert.equal(nextPick(p, 'use', 'all').use, 'all');
+  assert.equal(nextPick(p, 'use', 'bogus').use, 'once');
+});
+
+test('runPlan: This time is the run; All is a save of only that route; no profile is nothing', () => {
+  const ai = { settings, profiles, chosen: ch(settings) };
+  assert.deepEqual(runPlan(ai, 'meeting', {}), {});
+  assert.deepEqual(runPlan(ai, 'meeting', { use: 'all' }), {}, '"Default for meeting notes" with All saves nothing');
+  assert.deepEqual(runPlan(ai, 'meeting', { profile: 'codemie:prod', model: 'm1', use: 'once' }), { run: { profile: 'codemie:prod', model: 'm1' } });
+  const { save, run } = runPlan(ai, 'meeting', { profile: 'codemie:prod', model: 'm1', use: 'all' });
+  assert.equal(run, undefined);
+  assert.deepEqual(save.routes.meeting, { profile: 'codemie:prod', model: 'm1' });
+  const { meeting, ...others } = save.routes;
+  assert.deepEqual(others, settings.routes, 'only routes.meeting changes');
+  assert.equal(save.defaultProfile, settings.defaultProfile);
 });

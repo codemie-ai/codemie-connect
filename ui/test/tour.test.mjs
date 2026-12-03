@@ -124,8 +124,8 @@ test('every browser feature names a check file that exists', () => {
   }
 });
 
-test('stops are T01..T90 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
-  const ids = Array.from({ length: 90 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
+test('stops are T01..T93 in order (removing the Todoist plugin, T61, runs last), widths in {1000,1440,1680}, views and themes both used for steps 1–5 and 7–9', () => {
+  const ids = Array.from({ length: 93 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`);
   // T61 removes the Todoist plugin and leaves it removed, so it runs after every stop that needs
   // Todoist (step 9's quick capture adds to it): last, the others in id order.
   assert.deepEqual(STOPS.map(s => s.id), [...ids.filter(id => id !== 'T61'), 'T61']);
@@ -243,6 +243,39 @@ test('T88–T90 fail in their before when what they check is already on screen',
     const [r] = (await h.run()).stops;
     assert.equal(r.pass, false, id);
     assert.ok(absent.some(sel => (r.error || '').includes('shown')), `${id}: ${r.error}`);
+  }
+});
+
+// ---------------------------------------------------------------- Run with (T91–T93)
+
+const RUN_WITH_STOPS = ['T91', 'T92', 'T93'];
+
+test('T91–T93 show "Run with" in Draft options, Make notes and the Ask box, each with its own coverage row', () => {
+  const three = RUN_WITH_STOPS.map(id => STOPS.find(s => s.id === id));
+  assert.ok(three.every(Boolean), 'all three stops exist');
+  for (const s of three) {
+    assert.equal(s.covers.length, 1, s.id);
+    const row = FEATURES.find(f => f.id === s.covers[0]);
+    assert.equal(row.status, 'built', s.id);
+    assert.match(row.spec, /2026-12-03-run-with-picker-design\.md § /, s.id);
+    assert.equal(STOPS.filter(x => x.covers.includes(row.id)).length, 1, `${row.id} is its stop's own`);
+  }
+  assert.deepEqual([...new Set(three.map(s => s.view))].sort(), ['compact', 'default']);
+  const said = s => JSON.stringify(s.checks);
+  assert.ok(three.every(s => said(s).includes('Harness: Claude Code') && said(s).includes('Profile default') && said(s).includes('This time')), 'the exact copy');
+  assert.deepEqual(three.map(s => ['All chat drafts', 'All meeting notes', 'All Ask answers'].find(x => said(s).includes(x))), ['All chat drafts', 'All meeting notes', 'All Ask answers']);
+});
+
+test('T91–T93 open the control and only look: no start, no save, nothing allowed', () => {
+  for (const id of RUN_WITH_STOPS) {
+    const s = STOPS.find(x => x.id === id);
+    assert.equal(s.allow, undefined, `${id} allows nothing`);
+    const clicked = [s.action, s.after].flat().filter(a => a?.name === 'click').map(a => a.arg);
+    assert.ok(clicked.every(sel => /data-action="(run-with-toggle|ai-draft-options|ai-draft-cancel)"/.test(sel)), `${id}: ${clicked}`);
+    for (const op of ['ai_settings_save']) assert.ok(s.checks.some(c => c.op === op && c.count === 0), `${id} checks no ${op}`);
+    const [go] = s.before;
+    assert.equal(go.name, 'go', id);
+    assert.notEqual(go.arg, s.route, `${id} starts on another route`);
   }
 });
 
@@ -1051,7 +1084,7 @@ test('ask-cite and ask-go pass the deny-list; ask-delete and ask-clear do not', 
 
 test('step 9 stops route to the seeded Ask threads and never ask', () => {
   const ask = STOPS.filter(s => s.step.includes(9));
-  assert.deepEqual(ask.map(s => s.id), [...Array.from({ length: 13 }, (_, i) => `T${71 + i}`), 'T87']);
+  assert.deepEqual(ask.map(s => s.id), [...Array.from({ length: 13 }, (_, i) => `T${71 + i}`), 'T87', 'T93']);
   for (const id of ['askDone', 'askFailed', 'askQueued']) assert.ok(ask.some(s => s.route === `#/ask/${SEED_IDS[id]}`), id);
   // No action clicks a control that asks, drafts or stops, or mutates an op that does.
   const actions = ask.flatMap(s => [s.before, s.action, s.next?.action, s.after].flat().filter(Boolean));

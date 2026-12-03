@@ -36,6 +36,7 @@ export const SEED_IDS = {
   voiceMail: 'm-reply-2',
   critical: 'm-critical',
   readyMeeting: 'mtg-philips',
+  notesFormMeeting: 'mtg-roadmap',
   checkWithTask: 'task-marek',
   triageRun: 'run-triage',
   fallbackRun: 'run-triage',
@@ -945,6 +946,71 @@ const TEMPLATE_STOPS = [
   },
 ];
 
+/** "Run with" where a job starts (docs/superpowers/specs/2026-12-03-run-with-picker-design.md):
+ *  the control in Draft options, the Make notes form's side column and the Ask page box. Each
+ *  starts where its control isn't open, opens it with its own toggle and only looks: no draft,
+ *  notes or answer starts and nothing is saved (reply-checks.mjs R39, meetings-checks.mjs M-RW1–3
+ *  and ask-checks.mjs Q15 send and save on the mock). */
+const RUN_WITH_DRAFT = '#draft-options [data-run-with-field="draft-run"]';
+const RUN_WITH_NOTES = `form[data-form="meeting-notes"][data-id="${SEED_IDS.notesFormMeeting}"] [data-run-with-field="notes-run"]`;
+const RUN_WITH_ASK = '.ws-ask-dock [data-run-with-field="ask-run"]';
+/** The open control's parts, `all` its "All <kind>" choice. */
+const runWithOpen = (scope, panel, kind, all) => [
+  { name: '"Run with: …" and its status chip', selector: `${scope} .ws-run-with-head`, text: 'Run with: ' },
+  { name: '"Harness: Claude Code"', selector: `#${panel}`, text: 'Harness: Claude Code' },
+  { name: `Profile: "Default for ${kind}" first`, selector: `#${panel} select[data-field="profile"]`, text: `Default for ${kind}` },
+  { name: 'Model: "Profile default"', selector: `#${panel} select[data-field="model"]`, text: 'Profile default' },
+  { name: `"Use for:", "This time", "${all}"`, selector: `#${panel} .ws-run-with-use`, text: ['Use for:', 'This time', all], order: true },
+  { name: '"This time" is chosen', selector: `#${panel} input[data-field="use"][value="once"]:checked`, any: true, count: 1 },
+  { name: 'nothing saved to Settings › AI', op: 'ai_settings_save', count: 0 },
+];
+const RUN_WITH_STOPS = [
+  {
+    id: 'T91', step: [2], title: 'Draft options: "Run with" open, for this time or all chat drafts', route: '#/inbox',
+    view: 'compact', theme: 'light', width: 1440, scroll: '#draft-options',
+    before: [{ name: 'go', arg: '#/today' }, expect({ name: 'no Draft options open', selector: '#draft-options', absent: true })],
+    action: [{ name: 'openMore', arg: `reply:${SEED_IDS.teams1to1}` }, click(`${crow(SEED_IDS.teams1to1)} [data-action="ai-draft-options"]`), until('#draft-options'),
+      click(`${RUN_WITH_DRAFT} [data-action="run-with-toggle"]`), until('#draft-run-panel'), { name: 'wait', arg: 300 }],
+    after: click('#draft-options [data-action="ai-draft-cancel"]'),
+    checks: [
+      { name: 'Draft options with its control', selector: RUN_WITH_DRAFT, count: 1 },
+      ...runWithOpen(RUN_WITH_DRAFT, 'draft-run-panel', 'chat drafts', 'All chat drafts'),
+      { name: 'the instructions box is still there', selector: '#draft-options #draft-instructions', count: 1 },
+      { name: 'no draft started', op: 'ai_draft', count: 0 },
+    ],
+    covers: ['rw2.draft-options'],
+  },
+  {
+    id: 'T92', step: [3], title: 'Make notes: "Run with" in the form’s side column', route: `#/meetings/${SEED_IDS.notesFormMeeting}/notes`,
+    view: 'default', theme: 'dark', width: 1680, scroll: RUN_WITH_NOTES,
+    before: [{ name: 'go', arg: `#/meetings/${SEED_IDS.readyMeeting}/notes` }, expect({ name: 'no Make notes form with the control', selector: RUN_WITH_NOTES, absent: true })],
+    action: [click(`${RUN_WITH_NOTES} [data-action="run-with-toggle"]`), until('#notes-run-panel'), { name: 'wait', arg: 300 }],
+    after: click(`${RUN_WITH_NOTES} [data-action="run-with-toggle"]`),
+    checks: [
+      { name: 'the control in the form’s side column', selector: `.ws-mtg-form-side ${RUN_WITH_NOTES.split(' ').pop()}`, count: 1 },
+      ...runWithOpen(RUN_WITH_NOTES, 'notes-run-panel', 'meeting notes', 'All meeting notes'),
+      { name: 'the wishes box is still there', selector: `form[data-form="meeting-notes"][data-id="${SEED_IDS.notesFormMeeting}"] textarea[name="wishes"]`, count: 1 },
+      { name: 'no notes started', op: 'meeting_notes', count: 0 },
+    ],
+    covers: ['rw3.make-notes'],
+  },
+  {
+    id: 'T93', step: [9], title: 'The Ask page box: "Run with" under it', route: '#/ask',
+    view: 'compact', theme: 'dark', width: 1000, scroll: RUN_WITH_ASK,
+    before: [{ name: 'go', arg: '#/today' }, expect({ name: 'no Ask box control open', selector: RUN_WITH_ASK, absent: true })],
+    action: [click(`${RUN_WITH_ASK} [data-action="run-with-toggle"]`), until('#ask-run-panel'), { name: 'wait', arg: 300 }],
+    after: click(`${RUN_WITH_ASK} [data-action="run-with-toggle"]`),
+    checks: [
+      { name: 'the control under the box', selector: RUN_WITH_ASK, count: 1 },
+      { name: 'the box comes first', selector: '.ws-ask-page-box', before: RUN_WITH_ASK },
+      ...runWithOpen(RUN_WITH_ASK, 'ask-run-panel', 'Ask answers', 'All Ask answers'),
+      { name: 'the menu’s Ask field has no control', selector: '.ws-ask-field [data-run-with-field]', absent: true },
+      { name: 'nothing asked', op: 'ask_start', count: 0 },
+    ],
+    covers: ['rw9.ask-box'],
+  },
+];
+
 /** Step 4, last: removing the Todoist plugin (settings-tasks-checks.mjs). It leaves Todoist
  *  removed, so it runs after every other stop, step 9's quick capture into Todoist included. */
 const REMOVING_TODOIST = {
@@ -1377,5 +1443,6 @@ export const STOPS = [
   ...ASK_STOPS,
   ...DEFAULT_STOPS,
   ...TEMPLATE_STOPS,
+  ...RUN_WITH_STOPS,
   REMOVING_TODOIST,
 ];

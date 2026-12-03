@@ -109,6 +109,8 @@ export const SEED_IDS = {
   voiceMail: 'm-reply-2',
   critical: 'm-critical',
   readyMeeting: 'mtg-philips',
+  // A saved transcript with no notes yet: its Notes pane shows the Make notes form (T92).
+  notesFormMeeting: 'mtg-roadmap',
   checkWithTask: 'task-marek',
   triageRun: 'run-triage',
   fallbackRun: 'run-triage',

@@ -2237,4 +2237,88 @@ export async function replyChecks({ open, check, assert, shot, settled, calls, O
     });
     await context.close().catch(() => {});
   }
+
+  await runWithReplyChecks({ open, check, assert, shot, settled, calls });
+}
+
+async function runWithReplyChecks({ open, check, assert, shot, settled, calls }) {
+  // R39 (2026-12-03-run-with-picker): Draft options' "Run with", in both views. Closed it reads the
+  // Teams draft route; opening it keeps the typed instructions; This time goes with one draft and
+  // never saves Settings › AI; a refused model shows under the control with the popover open
+  // again; All chat drafts saves only routes.chat_draft (Settings › AI then shows it) and drafts
+  // without run; the ✦ quick draft link never sends run.
+  const RUN = '#draft-options [data-run-with-field="draft-run"]';
+  const pickRun = async (page, profile, model) => {
+    if (!(await page.locator(`${RUN} .ws-run-with-panel`).count())) await page.click(`${RUN} [data-action="run-with-toggle"]`);
+    await page.selectOption(`${RUN} select[data-field="profile"]`, profile);
+    if (model !== undefined) await page.selectOption(`${RUN} select[data-field="model"]`, model);
+  };
+  const draftNow = async (page, calls) => {
+    const n = (await calls(page, 'ai_draft')).length;
+    await page.click('#draft-options [data-action="ai-draft"]');
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'ai_draft').length > k, n);
+    return lastCall(page, 'ai_draft');
+  };
+  for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/inbox', enable: ['chat_send', 'mail_send'], settings: view === 'compact' ? COMPACT : null });
+    await check(`reply R39 (${view}): Draft options’ Run with: This time once, a refusal inline, All chat drafts saved, the ✦ link with no run`, async () => {
+      await plan(page, { outcome: 'ok', ms: 300 });
+      await openRow(page, settled, view, 'c-reply-1');
+      await openOptions(page);
+      const label = (await text(page, `${RUN} [data-action="run-with-toggle"]`)).trim();
+      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      assert(await page.locator(`${RUN} .ws-run-with-panel`).count() === 0, 'closed until asked for');
+      await page.fill('#draft-instructions', 'Say Thursday works');
+      await pickRun(page, 'codemie:prod', 'claude-haiku-4-5');
+      assert(await page.inputValue('#draft-instructions') === 'Say Thursday works', 'opening it keeps the instructions');
+      assert(/Sent only to CodeMie · prod/.test(await text(page, '#draft-privacy')), 'the privacy line names the picked profile');
+      const fits = await page.evaluate(() => { const r = document.getElementById('draft-options').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; });
+      assert(fits, 'the popover stays in the window with the control open');
+      await page.waitForTimeout(150);
+      await shot(page, `run-with-draft-options-${view}`);
+      const once = await draftNow(page, calls);
+      assert(JSON.stringify(once.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }) && once.instructions === 'Say Thursday works', JSON.stringify(once));
+      await page.waitForSelector('.ws-draft-provenance', { timeout: 4000 });
+      // The next draft: the route again.
+      await openOptions(page);
+      assert((await text(page, `${RUN} [data-action="run-with-toggle"]`)).trim() === 'Run with: Claude Code · Profile default', 'the next popover starts on the route');
+      const next = await draftNow(page, calls);
+      assert(!('run' in next), JSON.stringify(next));
+      assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');
+      await page.waitForFunction(() => !document.querySelector('.ws-draft-running'), null, { timeout: 4000 });
+      // Refused: the popover opens again as it was, the refusal under the control.
+      await openOptions(page);
+      await page.fill('#draft-instructions', 'Keep it brief');
+      await pickRun(page, 'codemie:prod', 'claude-sonnet-4-5');
+      await page.evaluate(() => { window.__runWithdrawn = ['claude-sonnet-4-5']; });
+      await page.click('#draft-options [data-action="ai-draft"]');
+      await page.waitForSelector(`${RUN} .ws-run-with-error`, { timeout: 4000 });
+      assert((await text(page, `${RUN} .ws-run-with-error`)).trim() === 'That model is not offered by this profile.', 'the refusal reads native’s');
+      assert(await page.inputValue('#draft-instructions') === 'Keep it brief', 'the instructions stay');
+      await page.evaluate(() => { window.__runWithdrawn = []; });
+      // All chat drafts: saved as the route, then drafted without run.
+      await page.selectOption(`${RUN} select[data-field="model"]`, '');
+      await page.click(`${RUN} label.ws-ms-radio-card:has(input[value="all"])`);
+      const all = await draftNow(page, calls);
+      assert(!('run' in all), JSON.stringify(all));
+      const saves = await calls(page, 'ai_settings_save');
+      assert(saves.length === 1 && saves[0].routes.chat_draft?.profile === 'codemie:prod' && !saves[0].routes.chat_draft.model && saves[0].defaultProfile === 'claude', JSON.stringify(saves));
+      assert(JSON.stringify(Object.keys(saves[0].routes).sort()) === JSON.stringify(['chat_draft', 'mail_draft', 'summary', 'triage']), JSON.stringify(saves[0].routes));
+      if (view === 'compact') {
+        await page.waitForFunction(() => !document.querySelector('.ws-draft-running'), null, { timeout: 4000 });
+        await page.fill('#reply-body', '');
+        await settled(page);
+        const n = (await calls(page, 'ai_draft')).length;
+        await page.click('.ws-reply-hint [data-action="ai-draft-quick"]');
+        await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'ai_draft').length > k, n);
+        assert(!('run' in await lastCall(page, 'ai_draft')), 'the ✦ link sent run');
+      }
+      await page.evaluate(() => window.__workspace.route('settings', 'ai'));
+      await settled(page);
+      await page.waitForSelector('select[data-action="ai-route"][data-route="chat_draft"][data-field="profile"]');
+      assert(await page.inputValue('select[data-action="ai-route"][data-route="chat_draft"][data-field="profile"]') === 'codemie:prod', 'Settings › AI shows the new row');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

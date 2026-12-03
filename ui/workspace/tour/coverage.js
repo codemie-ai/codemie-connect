@@ -24,6 +24,7 @@ const ASK = 'docs/superpowers/specs/2026-11-26-ask-capture-design.md';
 const ASK_CHECKS = 'ui/test/browser/ask-checks.mjs';
 const PARITY = 'docs/superpowers/specs/2026-11-30-default-view-parity-design.md';
 const PLUGIN_TEMPLATES = 'docs/superpowers/specs/2026-12-01-plugin-templates-design.md';
+const RUN_WITH = 'docs/superpowers/specs/2026-12-03-run-with-picker-design.md';
 
 export const FEATURES = [
   // step 0: the Connect marketplace
@@ -267,4 +268,8 @@ export const FEATURES = [
   { id: 'pt0.plugin-page', step: 0, text: 'A plugin’s page lists its templates with their types, what each reads and delivers and Read, links to Automations › Templates and Note templates, and a plugin with no code says "This plugin has no code and asks for no permissions."', spec: `${PLUGIN_TEMPLATES} § 4`, status: 'built' },
   { id: 'pt3.note-templates', step: 3, text: 'Settings › Note templates: a plugin’s note template under "From plugins", badged "From <plugin>", with View and Edit a copy, never Edit, Reset or Delete', spec: `${PLUGIN_TEMPLATES} § 5`, status: 'built' },
   { id: 'pt5.automation-gallery', step: 5, text: 'Automations › Templates: a plugin’s automation templates after the 8 built-in ones, each "From <plugin>"', spec: `${PLUGIN_TEMPLATES} § 5`, status: 'built' },
+  // "Run with" where a job starts
+  { id: 'rw2.draft-options', step: 2, text: 'Draft options: "Run with" reads the route, and opens to Profile ("Default for chat drafts" first), Model ("Profile default"), "Harness: Claude Code" and Use for "This time" or "All chat drafts"', spec: `${RUN_WITH} § Goals`, status: 'built' },
+  { id: 'rw3.make-notes', step: 3, text: 'Make notes: "Run with" in the form’s side column, opening to "Default for meeting notes", "Profile default", the harness line and "All meeting notes"', spec: `${RUN_WITH} § Goals`, status: 'built' },
+  { id: 'rw9.ask-box', step: 9, text: 'The Ask page box: "Run with" under it, opening to "Default for Ask answers" and "All Ask answers"; the menu’s Ask field has none', spec: `${RUN_WITH} § Goals`, status: 'built' },
 ];

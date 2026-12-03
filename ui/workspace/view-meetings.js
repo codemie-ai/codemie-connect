@@ -77,6 +77,8 @@ export function pageOf(s, ctx = {}) {
     columnOn: settings.actionItems !== false,
     plugins: Array.isArray(ctx.minutesPlugins) ? ctx.minutesPlugins : [],
     taskLabel: ctx.taskLabel || 'Tasks',
+    // Settings › AI as read (`state.ai`), for the Make notes form's "Run with" control.
+    ai: ctx.ai || ctx.state?.ai || null,
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
   };
@@ -637,8 +639,8 @@ export function todayMeetingsCard(s, now = Date.now(), { needsMe = false, hidden
 
 /** The Make notes dialog's body for a meeting (an item of `meetingItems`). */
 export function makeNotesBody(s, m, ctx = {}) {
-  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items });
-  return `<div class="ws-mtg-make-dialog">${m.state === 'available' ? `<p class="ws-mtg-make-intro">${icon('download')}<span>Connect gets the transcript from Teams first, then writes the notes.</span></p>` : ''}${makeNotesForm(p, meetingContext(p, m))}</div>`;
+  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items, ai: ctx.ai });
+  return `<div class="ws-mtg-make-dialog">${m.state === 'available' ? `<p class="ws-mtg-make-intro">${icon('download')}<span>Connect gets the transcript from Teams first, then writes the notes.</span></p>` : ''}${makeNotesForm(p, meetingContext(p, m), { runId: ctx.runId || 'notes-run-dialog', runPick: ctx.runPick || null })}</div>`;
 }
 
 /** The Import dialog's body: which meeting (`m` preselected) and the file. */

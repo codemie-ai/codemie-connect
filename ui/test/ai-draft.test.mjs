@@ -502,3 +502,34 @@ test('today_draft_reply_opens_inbox_and_starts_draft', () => {
   assert.deepEqual(draftRequest(message(s, 'c-reply-1'), remembered), { sourceId: 'c-reply-1', intent: 'propose_times', tone: 'friendly', length: 'short', includeFreeTimes: true });
   assert.deepEqual(draftRequest(message(s, 'm-reply-1'), defaultOptions('mail'), '  Mention Friday '), { sourceId: 'm-reply-1', intent: 'reply', tone: 'neutral', length: 'medium', includeFreeTimes: false, instructions: 'Mention Friday' });
 });
+
+// ---------------------------------------------------------------- Run with (2026-12-03-run-with-picker)
+
+test('Draft options draws "Run with" from the popover’s pick and keeps the typed instructions', () => {
+  const s = snapshot();
+  const opts = defaultOptions('chat');
+  const pop = runWith => ({ key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: 'Say Thursday works', ...(runWith ? { runWith } : {}) });
+  for (const draw of [compact, view]) {
+    const closed = draw(s, { draftPopover: pop() });
+    assert.match(closed, /data-run-with-field="draft-run"/);
+    assert.match(closed, /Run with: Claude Code · Profile default/, 'a Teams draft shows the chat_draft route');
+    assert.doesNotMatch(closed, /id="draft-run-panel"/);
+    const open = draw(s, { draftPopover: pop({ open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' }) });
+    assert.match(open, /id="draft-run-panel"/);
+    assert.match(open, /Default for chat drafts/);
+    assert.match(open, /All chat drafts/);
+    assert.match(open, /<textarea[^>]*id="draft-instructions"[^>]*>Say Thursday works<\/textarea>/, 'opening it keeps the instructions');
+    assert.match(open, /Sent only to CodeMie · prod to write this draft\./, 'the privacy line names the picked profile');
+    const refused = draw(s, { draftPopover: pop({ open: true, profile: 'claude', error: 'That model is not offered by this profile.' }) });
+    assert.match(refused, /data-run-with-field="draft-run"[^]*role="alert">That model is not offered by this profile\./);
+  }
+  // The ✦ quick draft link has no control.
+  assert.doesNotMatch(compact(s), /data-run-with/);
+});
+
+test('draftRequest carries run only when given', () => {
+  const s = snapshot();
+  const m = message(s, 'm-reply-1');
+  assert.equal('run' in draftRequest(m, defaultOptions('mail')), false);
+  assert.deepEqual(draftRequest(m, defaultOptions('mail'), '', { profile: 'codemie:prod', model: '' }).run, { profile: 'codemie:prod', model: '' });
+});

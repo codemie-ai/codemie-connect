@@ -16,10 +16,11 @@ import { activateTab, dockStore, setCollapsed, visibleTabs } from './dock-model.
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
 import { inbox, filteredMessages, snoozeUntil, changeLine, replyStatusHtml, INBOX_DOCK } from './view-inbox.js';
-import { draftChecks } from './view-reply-parts.js';
+import { draftChecks, draftPrivacy } from './view-reply-parts.js';
+import { nextPick, runPlan, runWithField } from './run-with.js';
 import { sendTarget, primaryAction, confirmLines, sendKeyAllowed } from './reply-model.js';
 import {
-  optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
+  optionsKey, readOptions, pickOption, draftRequest, draftPurpose, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   startChange, changeRequest,
 } from './draft-state.js';
 import { settings, settingsTabFor, settingsGroups, SETTINGS_MENU } from './view-settings.js';
@@ -604,7 +605,7 @@ async function render() {
   if (state.route === 'meetings') meetingsUi.ensureSelection();
   if (state.route === 'automations') automationsUi.follow();
   if (['meetings', 'automations'].includes(state.route) && location.hash !== routeHash()) history.replaceState(null, '', routeHash());
-  if (['inbox', 'today', 'automations', 'ask'].includes(state.route)) readClaude();
+  if (['inbox', 'today', 'automations', 'ask', 'meetings'].includes(state.route)) readClaude();
   // The open Ask thread is read again when the snapshot moved for it (drawn when it lands).
   if (state.route === 'ask') askUi?.refresh().catch(fail);
   // The open chat's settled answer is seen before its row draws (no dot on the chat on screen).
@@ -1493,6 +1494,62 @@ function rememberDraftBaseline(s) {
   replyText.drawn(key, box);
 }
 
+// ---------------------------------------------------------------- "Run with" (where a job starts)
+
+/** What a start sends for its "Run with" pick: "This time" is the request's `run`; "All <kind>"
+ *  saves the pick as the route through Settings › AI's own save, then starts without `run`. */
+async function runFor(pick, purpose) {
+  const plan = runPlan(state.ai, purpose, pick);
+  if (plan.save) await saveAiSettings(plan.save);
+  return plan.run || null;
+}
+
+/** The "Run with" control `el` belongs to: its id, the view state that keeps its pick beside the
+ *  place's own values (the Draft options popover, the Notes pane's Make notes form, the Make notes
+ *  dialog, the Ask page box), and the route row it starts. */
+function runWithPlace(el) {
+  const id = el?.dataset?.runWithId;
+  if (id === 'draft-run' && state.draftPopover) return { id, holder: state.draftPopover, purpose: draftPurpose(getRecord('message', state.draftPopover.id)) };
+  if (id === 'notes-run') {
+    const meetingId = el.closest('form[data-form="meeting-notes"]')?.dataset.id;
+    if (!meetingId) return null;
+    const forms = (state.meetings.makeForm ||= {});
+    return { id, holder: (forms[meetingId] ||= {}), purpose: 'meeting' };
+  }
+  if (id === 'notes-run-dialog' && state.meetings.makeDialog) return { id, holder: state.meetings.makeDialog, purpose: 'meeting' };
+  if (id === 'ask-run') return { id, holder: state.ask, purpose: 'ask' };
+  return null;
+}
+
+/** Draws control `id` again from its pick, in place: what is typed around it stays as it is. */
+function showRunWith(id, focusSel = null) {
+  const field = document.querySelector(`[data-run-with-field="${CSS.escape(id)}"]`);
+  const place = field && runWithPlace(field.querySelector('[data-run-with-id]'));
+  if (!place) return;
+  field.outerHTML = runWithField(state.ai, place.purpose, place.holder.runWith, id);
+  if (id === 'draft-run') {
+    const privacy = document.getElementById('draft-privacy');
+    const m = getRecord('message', state.draftPopover.id);
+    if (privacy && m) privacy.innerHTML = draftPrivacy(m, state);
+    placeDraftPopover();
+  }
+  if (focusSel) document.querySelector(`[data-run-with-field="${CSS.escape(id)}"] ${focusSel}`)?.focus();
+}
+
+/** Opens or closes the control, or takes one change of its Profile, Model or Use for. */
+function runWithChange(action, el) {
+  const place = runWithPlace(el);
+  if (!place) return;
+  const pick = place.holder.runWith || {};
+  if (action === 'run-with-toggle') {
+    place.holder.runWith = { ...pick, open: !pick.open };
+    return showRunWith(place.id, '[data-action="run-with-toggle"]');
+  }
+  const fieldName = el.dataset.field;
+  place.holder.runWith = nextPick(pick, fieldName, el.value);
+  return showRunWith(place.id, fieldName === 'use' ? `input[data-field="use"][value="${place.holder.runWith.use}"]` : `[data-field="${fieldName}"]`);
+}
+
 /** A change request ended without filling the box (stopped, failed and dismissed, the chooser
  *  closed, another draft asked for): its result can no longer offer a Restore. */
 function endChange(key) {
@@ -2185,6 +2242,7 @@ const askUi = store && createAskController({
   go: hash => goHash(hash), toast, withClaudeChoice, fail, announce,
   confirm: options => confirmModal(options),
   storage: (() => { try { return localStorage; } catch { return null; } })(),
+  runFor,
   hash: () => location.hash,
   hiddenCalendars: () => [...hiddenCalendars()],
   openCapture: options => openCapture(options),
@@ -2516,6 +2574,8 @@ const meetingsUi = store && createMeetingsController({
   summaryInputs: () => ({ slots: pluginHost?.callSlots() || [], plugins: pluginHost?.minutesPlugins?.() || [] }),
   dock: dockFor('meetings'),
   view: viewOnScreen,
+  runFor,
+  showRun: id => showRunWith(id),
 });
 
 // ---------------------------------------------------------------- Settings › Meetings
@@ -2781,6 +2841,9 @@ async function handle(action, el, ev) {
   if (action.startsWith('dock-')) return dockUi.handle(action, el, ev);
   // Data location works from the recovery page too, where there is no snapshot.
   if (action.startsWith('data-')) return storageAction(action, el);
+  // "Run with" where a job starts (Draft options, Make notes, the Ask page box), ahead of the
+  // automations' own `run-*` actions.
+  if (action === 'run-with-toggle' || action === 'run-with-pick') return runWithChange(action, el);
   if (action.startsWith('automation') || action.startsWith('run-')) return automationsUi.handle(action, el);
   if (action.startsWith('analytics-')) return analyticsUi.handle(action, el);
   // Today's task rows, and the tasks a run made, open the task on the Tasks page; one no longer
@@ -3093,7 +3156,18 @@ async function handle(action, el, ev) {
       const m = getRecord('message', pop.id);
       setLocalPref(optionsKey(m?.data.channel), JSON.stringify(pop.options));
       closeDraftPopover(false);
-      await startDraft(m, pop.options, pop.instructions);
+      // "Run with": "This time" goes with this draft only; a refusal of it (`field: "run"`)
+      // opens the popover again as it was, the refusal under the control.
+      try {
+        const run = pop.runWith?.profile ? await runFor(pop.runWith, draftPurpose(m)) : null;
+        await startDraft(m, pop.options, pop.instructions, run && m ? draftRequest(m, pop.options, pop.instructions, run) : null);
+      } catch (err) {
+        if (err?.field !== 'run') throw err;
+        state.draftPopover = { ...pop, runWith: { ...pop.runWith, open: true, error: err.message || String(err) } };
+        await render();
+        document.querySelector('#draft-options [data-action="run-with-toggle"]')?.focus();
+        return;
+      }
       fitTodayRow();
       document.getElementById('reply-body')?.focus({ preventScroll: true });
       return;
@@ -3479,7 +3553,7 @@ document.addEventListener('change', async ev => {
   const inApp = !!el.closest?.('#workspace-app');
   try {
     if (el.closest?.('#workspace-app,.ws-modal,#cm-sheet-host') && await codemie.change(el)) return;
-    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && el.closest('#workspace-app,.ws-modal')) {
+    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT' || (el.type === 'radio' && el.dataset.action === 'run-with-pick')) && el.closest('#workspace-app,.ws-modal')) {
       await handle(el.dataset.action, el);
     } else if (el.dataset?.change && inApp) {
       // Fields that save when they change (the task drawer's title, due date and notes).
@@ -3697,7 +3771,7 @@ document.addEventListener('keydown', ev => {
     ev.preventDefault();
     pop.querySelector('[data-action="ai-draft"]')?.click();
   } else if (ev.key === 'Tab') {
-    const focusable = [...pop.querySelectorAll('button:not(:disabled),textarea,input')].filter(x => x.offsetParent !== null);
+    const focusable = [...pop.querySelectorAll('button:not(:disabled),textarea,input,select:not(:disabled)')].filter(x => x.offsetParent !== null);
     const first = focusable[0];
     const last = focusable.at(-1);
     if (!pop.contains(document.activeElement)) {

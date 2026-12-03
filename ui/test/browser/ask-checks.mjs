@@ -1015,4 +1015,85 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
     });
     await context.close().catch(() => {});
   }
+  await runWithAskChecks({ open, check, assert, shot, settled, calls });
+}
+
+/** Q15 (2026-12-03-run-with-picker): the Ask page box's "Run with", in both views. Closed it reads
+ *  the Ask route; opening it keeps the question; This time goes with one question and never saves
+ *  Settings › AI; a refused model shows under the control; All Ask answers saves only routes.ask
+ *  (Settings › AI then shows it) and asks without run; the menu's field never sends run. Each
+ *  answer is stopped before the next, so no chat is busy. */
+async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
+  const RUN = '[data-run-with-field="ask-run"]';
+  const pickRun = async (page, profile, model) => {
+    if (!(await page.locator(`${RUN} .ws-run-with-panel`).count())) await page.click(`${RUN} [data-action="run-with-toggle"]`);
+    await page.selectOption(`${RUN} select[data-field="profile"]`, profile);
+    if (model !== undefined) await page.selectOption(`${RUN} select[data-field="model"]`, model);
+  };
+  /** Asks from the page box and stops the answer; the `ask_start` it sent. */
+  const askNow = async (page, question, { stop = true } = {}) => {
+    const n = await count(page, 'ask_start');
+    await page.fill('#ask-follow-up', question);
+    await page.click('[data-action="ask-follow-up"]');
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'ask_start').length > k, n);
+    const sent = (await calls(page, 'ask_start')).at(-1);
+    if (stop) {
+      await page.waitForSelector('[data-action="ask-stop"]');
+      await page.click('[data-action="ask-stop"]');
+      await page.waitForSelector('[data-action="ask-stop"]', { state: 'detached' });
+      await page.click('[data-action="ask-new"]');
+      await settled(page);
+    }
+    return sent;
+  };
+  for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/ask', ask: 'idle', settings: viewSettings(view) });
+    await check(`ask Q15 (${view}): the Ask box’s Run with: This time once, a refusal inline, All Ask answers saved, the menu field with no run`, async () => {
+      await page.waitForSelector(RUN);
+      const label = squash(await text(page, `${RUN} [data-action="run-with-toggle"]`));
+      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      await page.fill('#ask-follow-up', 'When is the QBR?');
+      await pickRun(page, 'codemie:prod', 'claude-haiku-4-5');
+      assert(await page.inputValue('#ask-follow-up') === 'When is the QBR?', 'opening it keeps the question');
+      await noOverflow(page, assert, 'the Ask box with Run with open');
+      await shot(page, `run-with-ask-${view}`);
+      const once = await askNow(page, 'When is the QBR?');
+      assert(JSON.stringify(once.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }), JSON.stringify(once));
+      assert(squash(await text(page, `${RUN} [data-action="run-with-toggle"]`)) === 'Run with: Claude Code · Profile default', 'the next box starts on the route');
+      const next = await askNow(page, 'And the week after?');
+      assert(!('run' in next), JSON.stringify(next));
+      assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');
+      // Refused: under the control, the question kept, no page error.
+      await pickRun(page, 'codemie:prod', 'claude-sonnet-4-5');
+      await page.evaluate(() => { window.__runWithdrawn = ['claude-sonnet-4-5']; });
+      await askNow(page, 'Anything due Friday?', { stop: false });
+      await page.waitForSelector(`${RUN} .ws-run-with-error`);
+      assert(squash(await text(page, `${RUN} .ws-run-with-error`)) === 'That model is not offered by this profile.', 'the refusal reads native’s');
+      assert(await page.inputValue('#ask-follow-up') === 'Anything due Friday?', 'the question stays');
+      assert(await page.locator('.ws-ask-dock .ws-ask-error').count() === 0, 'not a page error');
+      await page.evaluate(() => { window.__runWithdrawn = []; });
+      // All Ask answers: saved as the route, then asked without run.
+      await page.selectOption(`${RUN} select[data-field="model"]`, '');
+      await page.click(`${RUN} label.ws-ms-radio-card:has(input[value="all"])`);
+      const all = await askNow(page, 'Anything due Friday?');
+      assert(!('run' in all), JSON.stringify(all));
+      const saves = await calls(page, 'ai_settings_save');
+      assert(saves.length === 1 && saves[0].routes.ask?.profile === 'codemie:prod' && !saves[0].routes.ask.model && saves[0].defaultProfile === 'claude', JSON.stringify(saves));
+      assert(JSON.stringify(Object.keys(saves[0].routes).sort()) === JSON.stringify(['ask', 'mail_draft', 'summary', 'triage']), JSON.stringify(saves[0].routes));
+      // The menu's field: no control, no run.
+      assert(await page.locator('.ws-ask-field [data-run-with-field]').count() === 0, 'the menu field has a control');
+      const n = await count(page, 'ask_start');
+      await page.keyboard.press('Meta+KeyK');
+      await page.keyboard.type('Who owes me a reply?');
+      await page.keyboard.press('Enter');
+      await waitCount(page, 'ask_start', n + 1);
+      assert(!('run' in (await calls(page, 'ask_start')).at(-1)), 'the menu field sent run');
+      await page.evaluate(() => window.__workspace.route('settings', 'ai'));
+      await settled(page);
+      await page.waitForSelector('select[data-action="ai-route"][data-route="ask"][data-field="profile"]');
+      assert(await page.inputValue('select[data-action="ai-route"][data-route="ask"][data-field="profile"]') === 'codemie:prod', 'Settings › AI shows the new row');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }

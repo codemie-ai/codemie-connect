@@ -3964,3 +3964,22 @@ html[data-view="compact"] .ws-ask-turn{gap:8px}
 .ws-capture-x:hover{color:var(--ws-text);background:var(--ws-raised)}
 .ws-capture-error{grid-area:error;margin:0;color:var(--ws-red);font-size:var(--ws-fs-secondary)}
 .ws-capture-error[hidden]{display:none}
+
+/* "Run with" where a job starts (run-with.js): Draft options, the Make notes form's side column
+   and the Ask page box. Closed: one quiet line, the route and its status chip; open: Profile,
+   Model, the harness line and Use for. */
+.ws-run-with-field{display:grid;gap:4px;min-width:0}
+.ws-run-with{display:grid;gap:8px;min-width:0}
+.ws-run-with-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.ws-run-with-head .ws-btn{max-width:100%;min-width:0;justify-content:flex-start;padding-left:6px;padding-right:6px}
+.ws-run-with-head .ws-btn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-run-with-head .ws-btn[aria-expanded="true"] .ws-icon:last-child{transform:rotate(180deg)}
+.ws-run-with-panel{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-run-with-panel>label{display:grid;gap:4px;min-width:0}
+.ws-run-with-panel .ws-hint{margin:0}
+.ws-run-with-use{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;margin:0;padding:0;border:0;min-width:0}
+.ws-run-with-use legend{grid-column:1/-1;padding:0;margin-bottom:2px}
+.ws-run-with-use .ws-ms-radio-card{padding:6px 10px}
+.ws-run-with-error{margin:0}
+.ws-ask-dock .ws-run-with-field{max-width:720px;margin:6px auto 0}
+html[data-view="compact"] .ws-run-with-panel{padding:8px 10px}

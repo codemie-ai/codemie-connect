@@ -43,8 +43,10 @@ export const SEEN_KEY = 'codemie.ask.seen';
  * `announce(text)` says a short line in the window's polite live region; `confirm(options)` the
  * window's `confirmModal`; `fail(err)` the window's error path; `storage` the browser storage
  * (`{getItem, setItem}`) the seen answers are kept in, null for none (no dots).
+ * `runFor(pick, purpose)` is the page box's "Run with" pick (`state.ask.runWith`) as the
+ * request's `run`: null for none, and for "All Ask answers", which it saves as the route first.
  */
-export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null }) {
+export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null, runFor = async () => null }) {
   state.ask ||= newAskView();
   const ask = () => state.ask;
   // The answers seen on this device. Nothing kept yet, or a value that isn't ours: the chats
@@ -142,7 +144,7 @@ export function createAskController({ state, snap, mutate, query = async () => n
     } catch (err) {
       const code = err?.code || err?.class;
       if (code === 'needs_choice') return null;
-      if (code === 'validation' || code === 'busy' || code === 'busy_limit') onRefused(err.message || String(err));
+      if (code === 'validation' || code === 'busy' || code === 'busy_limit') onRefused(err.message || String(err), err);
       else fail(err);
       return null;
     }
@@ -189,9 +191,26 @@ export function createAskController({ state, snap, mutate, query = async () => n
       return null;
     }
     ask().pageError = '';
-    const result = await start({ question, ...(threadId ? { threadId } : {}) }, message => { ask().pageError = message; render(); });
+    // The box's "Run with" pick: "This time" goes with this question only; a refusal of it
+    // (`field: "run"`) shows under the control, which opens.
+    const pick = ask().runWith;
+    if (pick?.error) ask().runWith = { ...pick, error: '' };
+    const refused = (message, err) => {
+      if (err?.field === 'run' && pick) ask().runWith = { ...pick, open: true, error: message };
+      else ask().pageError = message;
+      render();
+    };
+    let run = null;
+    try {
+      run = pick?.profile ? await runFor(pick, 'ask') : null;
+    } catch (err) {
+      fail(err);
+      return null;
+    }
+    const result = await start({ question, ...(threadId ? { threadId } : {}), ...(run ? { run } : {}) }, refused);
     if (!result?.threadId) return null;
     ask().pageText = '';
+    ask().runWith = null;
     await goAsk(`#/ask/${encodeURIComponent(result.threadId)}`);
     return result;
   }

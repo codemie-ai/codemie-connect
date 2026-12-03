@@ -12,6 +12,7 @@ import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, taskStatus } fro
 import { docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
 import { fromPlugin } from './plugin-templates-model.js';
 import { defaultTicks, itemsOf, ownerLine } from './meeting-view-model.js';
+import { runWithField } from './run-with.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -159,8 +160,10 @@ export function explainer(p, mc) {
  *  documents already, the first template without one is picked), what to focus on, tasks,
  *  remembering the choice, and where the result goes. On the Notes pane (`kept`, the view
  *  state's `makeForm[meetingId]`) it shows what was chosen and typed, and its fields carry
- *  `data-make` so each change is kept there: a background render never resets it. */
-export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
+ *  `data-make` so each change is kept there: a background render never resets it. Its side
+ *  column holds the "Run with" control (`runId`), drawn from the pick kept beside the form's
+ *  values: the Notes pane's in `kept.runWith`, the dialog's in `runPick`. */
+export function makeNotesForm(p, mc, { kept = null, tab = false, runId = 'notes-run', runPick = null } = {}) {
   const all = templatesOf(p.s);
   const current = mc.tpl.template;
   const has = new Map(mc.docs.map(doc => [doc.template || doc.id, doc]));
@@ -189,6 +192,7 @@ export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
         <label class="ws-check"><input type="checkbox" name="findTasks"${findTasks ? ' checked' : ''}${make}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Find tasks and owners</span><small>${review ? 'New ones land in To review; ones already found are kept.' : 'They go straight to To do; ones already found are kept.'}</small></span></label>
         ${remember}
       </div>
+      ${runWithField(p.ai, 'meeting', tab ? kept?.runWith : runPick, runId)}
       ${tab ? '' : privacyNote(mc)}
     </div>
   </div>`;

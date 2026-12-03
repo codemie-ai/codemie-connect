@@ -24,6 +24,8 @@ import { shownTab, summaryTabs } from './meeting-view-model.js';
 import { viewOf } from './view-mode.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
+/** The "Run with" control of the Make notes dialog (the Notes pane's is `notes-run`). */
+const DIALOG_RUN = 'notes-run-dialog';
 const GLOSSARY_FOR_MS = 60_000;
 /** How long Copy reads "Copied". */
 const COPIED_MS = 1500;
@@ -62,6 +64,10 @@ export function createMeetingsController({
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
   summaryInputs = () => ({ slots: [], plugins: [] }), timer = (fn, ms) => setTimeout(fn, ms),
+  // The Make notes form's "Run with" pick: `runFor(pick, purpose)` is the request's `run` (null
+  // for none; "All meeting notes" saves the route first), `showRun(id)` draws the control `id`
+  // again from its pick (the dialog's, which a render doesn't reach).
+  runFor = async () => null, showRun = () => {},
   dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
   view = () => viewOf(snap().settings),
   // The action items column's "Add N to Tasks" and Undo, and Default's Accept and Accept all
@@ -656,9 +662,31 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, run = null }) {
     if (!templateId) throw new Error('Choose a note template.');
-    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}) }));
+    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...(run ? { run } : {}) }));
+  }
+
+  /** Make notes from a form whose "Run with" pick `holder.runWith` holds: "This time" sends it
+   *  as `run`, "All meeting notes" saves the route first. A native refusal of the pick
+   *  (`field: "run"`) shows under the control, which opens; any other shows its next step.
+   *  True when queued. */
+  async function makeWithRun(id, options, holder, runId) {
+    if (holder?.runWith?.error) holder.runWith = { ...holder.runWith, error: '' };
+    try {
+      const run = holder?.runWith?.profile ? await runFor(holder.runWith, 'meeting') : null;
+      await makeNotes(id, { ...options, run });
+      return true;
+    } catch (err) {
+      if (err?.field !== 'run' || !holder) {
+        problem(err, id);
+        return false;
+      }
+      holder.runWith = { ...holder.runWith, open: true, error: err.message || String(err) };
+      if (runId === DIALOG_RUN) showRun(runId);
+      else await render();
+      return false;
+    }
   }
 
   const formOptions = f => ({
@@ -674,21 +702,30 @@ export function createMeetingsController({
     const s = snap();
     const zone = s.settings.timeZone;
     const docs = m.rec?.data?.docs || [];
+    // The dialog's "Run with" pick, kept while it is open: a new dialog starts on the route.
+    const holder = (v().makeDialog = { meetingId: id, runWith: {} });
     const dialog = openModal({
       title: docs.length ? 'Another summary' : 'Make notes',
       subtitle: `${m.title} · ${formatDate(m.start, zone, { weekday: 'short', month: 'short', day: 'numeric' })}, ${formatTime(m.start, zone)}`,
-      body: makeNotesBody(s, m, { now: now(), reads: data }),
+      body: makeNotesBody(s, m, { now: now(), reads: data, ai: state.ai, runId: DIALOG_RUN, runPick: holder.runWith }),
       submit: 'Make notes', variant: 'magic', size: 'lg',
       // The dialog closes with the click: the progress line shows at once (a preview). Native's
-      // answer brings the toast, or the problem's toast with the way on.
+      // answer brings the toast, or the problem's toast with the way on. With a "Run with" pick
+      // it waits for native: a refusal of the pick stays in the dialog, under the control.
       onSubmit: f => {
         const options = formOptions(f);
         if (!options.templateId) throw new Error('Choose a note template.');
         const name = (s.noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
-        guarded(id, () => makeNotes(id, options)).then(queued => {
+        const done = queued => {
           if (queued) toast(docs.length ? `Making “${name}” next to your notes` : `Making ${name} for “${m.title}”`, 'success');
-        });
+          return queued;
+        };
+        // Kept open (false) only for a refusal of the pick, shown under its control.
+        if (holder.runWith?.profile) return makeWithRun(id, options, holder, DIALOG_RUN).then(queued => (done(queued) || !holder.runWith?.error ? undefined : false));
+        guarded(id, () => makeNotes(id, options)).then(done);
+        return undefined;
       },
+      onClose: () => { if (v().makeDialog === holder) v().makeDialog = null; },
     });
     dialog?.classList?.add('ws-mtg-make-modal');
     return dialog;
@@ -1366,9 +1403,10 @@ export function createMeetingsController({
     if (form.dataset.form === 'meeting-notes') {
       // What the view state kept wins over the form's fields (a render may have rebuilt them).
       const kept = v().makeForm?.[id] || {};
-      const options = { ...formOptions(f), ...kept };
+      const { runWith, ...chosen } = kept;
+      const options = { ...formOptions(f), ...chosen };
       // The progress line shows with the click (a preview); native's answer brings the toast.
-      const queued = await guarded(id, () => makeNotes(id, options));
+      const queued = await makeWithRun(id, options, v().makeForm?.[id] || null, 'notes-run');
       const name = (snap().noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
       if (queued) {
         // Still on this meeting: its last add keeps its Undo.

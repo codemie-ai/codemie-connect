@@ -17,6 +17,11 @@ const AUTOMATIONS = '§ 9: “the Automations page, its editor and Today\'s auto
 // goes. Reported and added to § 9's list, as § 9 asks.
 const MEETINGS_SEARCH = '§ 9: “Nothing else on an existing screen may differ.”';
 
+// "Run with" where a job starts (docs/superpowers/specs/2026-12-03-run-with-picker-design.md, approved
+// by the user's delegation: "Compact and Default use the same control"): the Make notes form's side
+// column gains the closed control and its status chip. Reported and added to § 9's list, as § 9 asks.
+const RUN_WITH = '§ 9: “Nothing else on an existing screen may differ.”';
+
 const SETTINGS = ['general', 'ai', 'microsoft', 'appearance', 'layout', 'notifications', 'queues', 'privacy', 'plugins',
   'meetings-transcripts', 'meetings-templates', 'meetings-rules', 'meetings-glossary', 'meetings-tasks',
   'cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health', 'activity', 'updates'].map(tab => `settings-${tab}`);
@@ -67,6 +72,19 @@ export const ALLOWED = [
       row => row.tag === 'header' && row.name === 'Meetings',
       row => row.tag === 'section' && row.name === 'Needs you',
       does('meeting-needs-fold'), does('meeting-make-all'), does('meeting-day-fold'), does('meeting-select'),
+    ),
+  },
+  {
+    id: 'make-notes-run-with', // the Make notes form's "Run with" control, closed: its button and status chip
+    reason: RUN_WITH,
+    screens: ['meeting-no-notes'],
+    drop: added(does('run-with-toggle'), says('Working', 'Using fallback', 'Not working', 'Choose a profile')),
+    // The side column grows by it: the form, its template list beside it, and the footer with Make notes move down or grow.
+    boxes: any(
+      row => row.tag === 'form' && row.action === 'meeting-notes',
+      row => row.tag === 'fieldset' && row.name.startsWith('Meeting notes'),
+      row => row.tag === 'footer' && !row.name,
+      row => row.tag === 'button' && row.name === 'Make notes' && !row.action,
     ),
   },
   {

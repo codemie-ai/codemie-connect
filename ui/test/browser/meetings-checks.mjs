@@ -827,5 +827,127 @@ export async function meetingChecks({ open: openAny, check, assert, shot, settle
     });
     await context.close().catch(() => {});
   }
+  await runWithChecks({ open: openAny, check, assert, shot, settled, OUT, calls, lastCall, noOverflow });
   await meetingSectionsChecks({ open: openAny, check, assert, shot, settled, OUT });
+}
+
+/** "Run with" on the Make notes form (2026-12-03-run-with-picker), M-RW1–M-RW3, in both views: the
+ *  route as the closed label; This time sent once and never saved; All meeting notes saved as the
+ *  meeting route only (Settings › AI then shows it); a native refusal of the pick under the
+ *  control; the dialog's own control; Make notes for N with no run. */
+async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, lastCall, noOverflow }) {
+  const form = id => `form[data-form="meeting-notes"][data-id="${id}"]`;
+  const field = id => `${form(id)} [data-run-with-field="notes-run"]`;
+  /** Opens meeting `id` on its Notes, as a link does (the window reads its hash only at start). */
+  const go = async (page, id) => { await page.evaluate(m => window.__workspace.meetingsUi.open(m, 'notes'), id); await settled(page); };
+  const pickRun = async (page, scope, profile, model) => {
+    if (!(await page.locator(`${scope} .ws-run-with-panel`).count())) await page.click(`${scope} [data-action="run-with-toggle"]`);
+    await page.selectOption(`${scope} select[data-field="profile"]`, profile);
+    if (model !== undefined) await page.selectOption(`${scope} select[data-field="model"]`, model);
+  };
+  const sendNotes = async (page, id) => {
+    const n = (await calls(page, 'meeting_notes')).length;
+    await page.click(`${form(id)} button[type=submit]`);
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > k, n);
+    return lastCall(page, 'meeting_notes');
+  };
+  for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view } });
+    await check(`meetings M-RW1 (${view}): This time sends run once, keeps the wishes, never saves Settings › AI`, async () => {
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
+      await page.waitForSelector(field('mtg-roadmap'));
+      const label = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
+      assert(label === 'Run with: Claude Code · Profile default', `closed label: ${label}`);
+      assert(await page.locator(`${field('mtg-roadmap')} .ws-run-with-panel`).count() === 0, 'closed until asked for');
+      await page.fill(`${form('mtg-roadmap')} textarea[name="wishes"]`, 'Only the decisions');
+      await pickRun(page, field('mtg-roadmap'), 'codemie:prod', 'claude-haiku-4-5');
+      assert(await page.inputValue(`${form('mtg-roadmap')} textarea[name="wishes"]`) === 'Only the decisions', 'opening it keeps the wishes');
+      // Closed and opened again (and a store refresh between): the pick is still there.
+      await page.click(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`);
+      await page.evaluate(() => window.__refresh());
+      await settled(page);
+      const picked = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
+      assert(/^Run with: CodeMie · prod · /.test(picked), `the picked label: ${picked}`);
+      await page.click(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`);
+      assert(await page.inputValue(`${field('mtg-roadmap')} select[data-field="model"]`) === 'claude-haiku-4-5', 'the pick is kept');
+      assert(await page.inputValue(`${form('mtg-roadmap')} textarea[name="wishes"]`) === 'Only the decisions', 'and the wishes');
+      await noOverflow(page, 'Make notes with Run with open');
+      await page.locator(`${field('mtg-roadmap')} .ws-run-with-use`).scrollIntoViewIfNeeded();
+      await shot(page, `run-with-make-notes-${view}`);
+      const sent = await sendNotes(page, 'mtg-roadmap');
+      assert(JSON.stringify(sent.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }) && sent.wishes === 'Only the decisions', JSON.stringify(sent));
+      // The next Make notes, on another meeting: the route again, no run.
+      await go(page, 'mtg-release');
+      await page.waitForTimeout(1500); await page.waitForSelector(field('mtg-release'));
+      assert((await page.locator(`${field('mtg-release')} [data-action="run-with-toggle"]`).innerText()).trim() === 'Run with: Claude Code · Profile default', 'the next form starts on the route');
+      const next = await sendNotes(page, 'mtg-release');
+      assert(!('run' in next), JSON.stringify(next));
+      assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await check(`meetings M-RW2 (${view}): a refused model shows under the control; All meeting notes saves the meeting route only, then Settings › AI shows it`, async () => {
+      await go(page, 'mtg-vendor');
+      await page.waitForSelector(field('mtg-vendor'));
+      await page.fill(`${form('mtg-vendor')} textarea[name="wishes"]`, 'Keep it short');
+      await pickRun(page, field('mtg-vendor'), 'codemie:prod', 'claude-sonnet-4-5');
+      await page.evaluate(() => { window.__runWithdrawn = ['claude-sonnet-4-5']; });
+      const n = (await calls(page, 'meeting_notes')).length;
+      await page.click(`${form('mtg-vendor')} button[type=submit]`);
+      await page.waitForSelector(`${field('mtg-vendor')} .ws-run-with-error`);
+      const why = (await page.locator(`${field('mtg-vendor')} .ws-run-with-error`).innerText()).trim();
+      assert(why === 'That model is not offered by this profile.', `inline: ${why}`);
+      assert((await calls(page, 'meeting_notes')).length === n + 1, 'tried once');
+      assert(await page.inputValue(`${form('mtg-vendor')} textarea[name="wishes"]`) === 'Keep it short', 'the wishes stay');
+      assert(await page.locator('.ws-toast:has-text("not offered")').count() === 0, 'not a toast');
+      await page.evaluate(() => { window.__runWithdrawn = []; });
+      await page.selectOption(`${field('mtg-vendor')} select[data-field="model"]`, '');
+      await page.click(`${field('mtg-vendor')} label.ws-ms-radio-card:has(input[value="all"])`);
+      assert(await page.locator(`${field('mtg-vendor')} .ws-run-with-error`).count() === 0, 'a change clears the refusal');
+      const sent = await sendNotes(page, 'mtg-vendor');
+      assert(!('run' in sent), `All sends no run: ${JSON.stringify(sent)}`);
+      const saves = await calls(page, 'ai_settings_save');
+      assert(saves.length === 1, `saves: ${saves.length}`);
+      const meeting = saves[0].routes.meeting;
+      assert(meeting?.profile === 'codemie:prod' && !meeting.model, JSON.stringify(saves[0].routes));
+      const { meeting: _m, ...others } = saves[0].routes;
+      assert(JSON.stringify(Object.keys(others).sort()) === JSON.stringify(['mail_draft', 'summary', 'triage']), `other rows: ${JSON.stringify(others)}`);
+      assert(saves[0].defaultProfile === 'claude', 'the default is kept');
+      await page.evaluate(() => window.__workspace.route('settings', 'ai'));
+      await settled(page);
+      await page.waitForSelector('select[data-action="ai-route"][data-route="meeting"][data-field="profile"]');
+      assert(await page.inputValue('select[data-action="ai-route"][data-route="meeting"][data-field="profile"]') === 'codemie:prod', 'Settings › AI shows the new row');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // M-RW3: the Make notes dialog has its own control and sends its pick once; Make notes for N
+  // sends no run, whatever the Notes pane's form holds.
+  const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view: 'compact' } });
+  await check('meetings M-RW3: the Make notes dialog’s Run with, and Make notes for N with no run', async () => {
+    await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
+    await page.waitForSelector(field('mtg-roadmap'));
+    await pickRun(page, field('mtg-roadmap'), 'codemie:prod', 'claude-haiku-4-5');
+    const n = (await calls(page, 'meeting_notes')).length;
+    await page.click('[data-action="meeting-make-all"]');
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > k + 1, n);
+    await settled(page);
+    const batch = (await calls(page, 'meeting_notes')).slice(n);
+    assert(batch.length >= 2 && batch.every(d => d.batch === true && !('run' in d)), JSON.stringify(batch));
+    // The dialog (Another summary on the Philips sync).
+    await go(page, 'mtg-philips');
+    await page.click('[data-action="meeting-make-notes"][data-id="mtg-philips"]:visible');
+    const dlg = '.ws-modal[open] [data-run-with-field="notes-run-dialog"]';
+    await page.waitForSelector(dlg);
+    await pickRun(page, dlg, 'codemie:prod', '');
+    const k = (await calls(page, 'meeting_notes')).length;
+    await page.click('.ws-modal[open] .ws-modal-footer button[type=submit]');
+    await page.waitForFunction(x => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > x, k);
+    const sent = await lastCall(page, 'meeting_notes');
+    assert(JSON.stringify(sent.run) === JSON.stringify({ profile: 'codemie:prod', model: '' }) && sent.meetingId === 'mtg-philips', JSON.stringify(sent));
+    await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+    assert((await calls(page, 'ai_settings_save')).length === 0, 'saved Settings › AI');
+    assert(errors.length === 0, errors.join(' | '));
+  });
+  await context.close().catch(() => {});
 }

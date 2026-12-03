@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAskController } from '../workspace/ask-controller.js';
 import { askField, citeTarget, unseen } from '../workspace/ask-model.js';
+import { runPlan } from '../workspace/run-with.js';
 import { createCaptureController } from '../workspace/capture-controller.js';
 import { captureBar } from '../workspace/capture-model.js';
 import { askThread, buildSnapshot, withAsk } from './fixtures/workspace-fixture.mjs';
@@ -865,4 +866,76 @@ test('rendering a thread sends nothing', async () => {
   assert.deepEqual(h.calls.mutate, [], 'no mutate on open');
   assert.ok(h.calls.query.every(([op]) => op === 'ask_read'), 'only ask_read');
   assert.equal(h.calls.opened.length + h.calls.toasts.length, 0);
+});
+
+// ---------------------------------------------------------------- Run with (2026-12-03-run-with-picker)
+
+/** The page box's controller with `runFor` as app.js builds it (runPlan over `ai`; a save is
+ *  recorded as `ai_settings_save`). `refuse` makes the next `ask_start` throw it. */
+function runHarness({ refuse = null } = {}) {
+  const calls = { mutate: [], saves: [], render: 0, failed: [] };
+  const ai = { settings: { defaultProfile: 'claude', routes: {} }, profiles: [{ id: 'claude', label: 'Claude Code', state: 'ready', models: [{ id: 'opus', label: 'Opus' }] }, { id: 'codemie:prod', label: 'prod', state: 'ready', models: [{ id: 'm1', label: 'M1' }] }], chosen: {} };
+  let refusal = refuse;
+  const state = { route: 'ask', ai };
+  const ctl = createAskController({
+    state,
+    snap: () => snapshot(),
+    mutate: async (op, data) => {
+      calls.mutate.push([op, data]);
+      if (refusal) { const err = refusal; refusal = null; throw err; }
+      return { threadId: 'ask-new1', turnId: 'turn-1', jobId: 'job-1' };
+    },
+    render: () => { calls.render++; },
+    hiddenCalendars: () => new Set(),
+    fail: err => calls.failed.push(err),
+    runFor: async (pick, purpose) => {
+      const plan = runPlan(ai, purpose, pick);
+      if (plan.save) { calls.saves.push(plan.save); ai.settings = plan.save; }
+      return plan.run || null;
+    },
+  });
+  return { ctl, state, calls, ai };
+}
+const askStarts = calls => calls.mutate.filter(([op]) => op === 'ask_start').map(([, d]) => d);
+
+test('the Ask box’s "This time" sends run once; the next question sends none; Settings › AI is never saved', async () => {
+  const { ctl, state, calls } = runHarness();
+  state.ask.runWith = { open: true, profile: 'codemie:prod', model: 'm1', use: 'once' };
+  await ctl.submitPage('When is the QBR?');
+  assert.deepEqual(askStarts(calls)[0].run, { profile: 'codemie:prod', model: 'm1' });
+  assert.equal(state.ask.runWith, null, 'nothing is remembered across starts');
+  await ctl.submitPage('And the next one?');
+  assert.equal('run' in askStarts(calls)[1], false);
+  assert.equal(calls.saves.length, 0);
+});
+
+test('the Ask box’s "All Ask answers" saves only routes.ask, then asks without run', async () => {
+  const { ctl, state, calls } = runHarness();
+  state.ask.runWith = { profile: 'codemie:prod', model: 'm1', use: 'all' };
+  await ctl.submitPage('When is the QBR?');
+  assert.equal(calls.saves.length, 1);
+  assert.deepEqual(calls.saves[0].routes, { ask: { profile: 'codemie:prod', model: 'm1' } });
+  assert.equal(calls.saves[0].defaultProfile, 'claude');
+  assert.equal('run' in askStarts(calls)[0], false);
+  assert.equal(state.ask.runWith, null);
+});
+
+test('a native refusal of the pick shows under the control, keeps the question, and is not a page error', async () => {
+  const { ctl, state, calls } = runHarness({ refuse: { code: 'validation', field: 'run', message: 'That model is not offered by this profile.' } });
+  state.ask.pageText = 'When is the QBR?';
+  state.ask.runWith = { profile: 'claude', model: 'opus', use: 'once' };
+  assert.equal(await ctl.submitPage('When is the QBR?'), null);
+  assert.deepEqual(state.ask.runWith, { profile: 'claude', model: 'opus', use: 'once', open: true, error: 'That model is not offered by this profile.' });
+  assert.equal(state.ask.pageError, '');
+  assert.equal(state.ask.pageText, 'When is the QBR?');
+  assert.equal(calls.failed.length, 0);
+});
+
+test('the menu’s Ask field never sends run, even with a pick on the page box', async () => {
+  const { ctl, state, calls } = runHarness();
+  state.ask.runWith = { profile: 'codemie:prod', model: 'm1', use: 'once' };
+  ctl.input('what did I promise?');
+  await ctl.submitField();
+  assert.equal(askStarts(calls).length, 1);
+  assert.equal('run' in askStarts(calls)[0], false);
 });
