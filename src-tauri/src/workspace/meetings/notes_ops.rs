@@ -10,7 +10,8 @@ use super::record::*;
 use super::rules::{self, Rule};
 use super::templates::{self, Template};
 use crate::ai::stream::{AiError, ErrorClass};
-use crate::workspace::{ai::chosen_profile, graph, menu_bar, models::*, new_job, Core};
+use crate::workspace::ai::{chosen_profile, requested_run};
+use crate::workspace::{graph, menu_bar, models::*, new_job, Core};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -35,9 +36,10 @@ impl Core {
         }
     }
 
-    /// `meeting_notes {meetingId, templateId, wishes?, findTasks?, remember?}`: queues notes
-    /// with one template; while a run of the same template for the meeting is waiting or
-    /// running, that job is returned. A meeting whose transcript is still in Teams has it saved
+    /// `meeting_notes {meetingId, templateId, wishes?, findTasks?, remember?, run?}`: queues
+    /// notes with one template (on `run`'s profile and model when given, checked before the
+    /// lock); while a run of the same template for the meeting is waiting or running, that
+    /// job is returned. A meeting whose transcript is still in Teams has it saved
     /// first. `remember` makes the meeting's title a rule (first in the list) for the template.
     fn queue_notes(&self, req: &Request) -> Result<Value> {
         let t = self.target(req)?;
@@ -70,6 +72,7 @@ impl Core {
             false,
             "Choose whether it is one of many.",
         )?;
+        let run = requested_run(&req.data)?;
         let event = t.event.as_ref();
         let m = match t.meeting.clone() {
             Some(m) => m,
@@ -99,7 +102,7 @@ impl Core {
         let template = templates::find(&all, template_id)
             .cloned()
             .ok_or_else(|| invalid("Choose a note template."))?;
-        if chosen_profile(&settings.ai, Purpose::Meeting).is_none() {
+        if run.is_none() && chosen_profile(&settings.ai, Purpose::Meeting).is_none() {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
         }
         let key = format!("{}:{}", t.id, template.id);
@@ -143,6 +146,12 @@ impl Core {
             extract,
             folder_name(&m).as_deref(),
         );
+        let mut payload = json!({"meetingId": t.id, "title": m.title, "templateId": template.id,
+            "notesKey": key, "wishes": wishes, "findTasks": find_tasks, "auto": false,
+            "batch": batch, "step": null, "steps": steps});
+        if let Some(run) = run {
+            payload["run"] = json!(run);
+        }
         let job = new_job(
             "meeting_notes",
             format!(
@@ -153,9 +162,7 @@ impl Core {
             Some(t.c.id.clone()),
             now(),
             policy,
-            json!({"meetingId": t.id, "title": m.title, "templateId": template.id,
-                "notesKey": key, "wishes": wishes, "findTasks": find_tasks, "auto": false,
-                "batch": batch, "step": null, "steps": steps}),
+            payload,
         );
         r.enqueue(&job)?;
         Ok(json!({"queued": true, "jobId": job.id}))

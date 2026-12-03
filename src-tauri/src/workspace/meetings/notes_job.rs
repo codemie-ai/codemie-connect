@@ -15,7 +15,7 @@ use super::templates::{self, Template};
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
 use crate::workspace::{
-    ai::{wire_name, RouteKey},
+    ai::{run_of, wire_name},
     ai_jobs::stored_job,
     graph,
     models::*,
@@ -397,7 +397,7 @@ impl Core {
         };
         self.note_step(job, steps, &format!("Writing notes with {}", t.name))?;
         let resolved = self
-            .resolve_key(&RouteKey::Purpose(Purpose::Meeting))
+            .resolve_run(Purpose::Meeting, run_of(&job.payload).as_ref())
             .await?;
         let run = self.start_run(job, &resolved.profile, &resolved.model)?;
         let s = &settings.meetings;

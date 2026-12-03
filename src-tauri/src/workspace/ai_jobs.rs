@@ -1,7 +1,7 @@
 //! The reply-draft and thread-summary jobs (DESIGN 6.3-6.5): queueing them, reading the
 //! conversation, running Claude on the purpose's route, and storing the draft or summary.
 use super::{
-    ai::{chosen_profile, wire_name, Resolved, RouteKey},
+    ai::{chosen_profile, requested_run, run_of, wire_name, Resolved, RouteKey, RunChoice},
     graph,
     models::*,
     new_job,
@@ -225,22 +225,29 @@ pub(super) fn body_text(answer: &Value) -> Option<String> {
 }
 
 impl Core {
-    /// `ai_draft {sourceId, intent, tone, length, instructions?, includeFreeTimes}`: queues a
-    /// reply draft to `sourceId`, one per Outlook message and one per Teams chat; while one is
-    /// queued or running for the same message (or chat) that job is returned instead. Fails
-    /// with `needs_choice` while no Claude is chosen for the channel.
+    /// `ai_draft {sourceId, intent, tone, length, instructions?, includeFreeTimes, run?}`:
+    /// queues a reply draft to `sourceId`, one per Outlook message and one per Teams chat;
+    /// while one is queued or running for the same message (or chat) that job is returned
+    /// instead. Fails with `needs_choice` while no Claude is chosen for the channel and no
+    /// `run` names one (`run` was checked against the profiles before the lock).
     pub(super) fn queue_ai_draft(&self, req: &Request) -> Result<Value> {
         let opts = DraftOptions::from_request(&req.data)?;
         let request = serde_json::to_value(&opts).unwrap_or_else(|_| json!({}));
-        self.queue_ai_job(req, AiJob::Draft, request)
+        self.queue_ai_job(req, AiJob::Draft, request, requested_run(&req.data)?)
     }
 
     /// `ai_summarize {sourceId}`: queues a summary of the conversation of `sourceId`.
     pub(super) fn queue_ai_summary(&self, req: &Request) -> Result<Value> {
-        self.queue_ai_job(req, AiJob::Summary, json!({}))
+        self.queue_ai_job(req, AiJob::Summary, json!({}), None)
     }
 
-    fn queue_ai_job(&self, req: &Request, what: AiJob, mut request: Value) -> Result<Value> {
+    fn queue_ai_job(
+        &self,
+        req: &Request,
+        what: AiJob,
+        mut request: Value,
+        run: Option<RunChoice>,
+    ) -> Result<Value> {
         let (w, c) = self.active_workspace(req, true)?;
         let c = c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
         let rid = required(&req.data, "sourceId", 2000)?;
@@ -263,7 +270,7 @@ impl Core {
             return Err(invalid("Choose a message someone sent you."));
         }
         let purpose = what.purpose(channel);
-        if chosen_profile(&r.settings()?.ai, purpose).is_none() {
+        if run.is_none() && chosen_profile(&r.settings()?.ai, purpose).is_none() {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
         }
         let conversation_key = prompts::conversation_key(&source);
@@ -283,6 +290,9 @@ impl Core {
         let mut payload = json!({"request": request, "conversationKey": conversation_key,
             "channel": source.data["channel"], "purpose": purpose});
         payload[what.key_field()] = key.into();
+        if let Some(run) = run {
+            payload["run"] = json!(run);
+        }
         let policy = r.policy(Some(&w.id), Some(&c.id))?;
         let job = new_job(
             what.kind(),
@@ -309,7 +319,9 @@ impl Core {
         let channel = Channel::of(&source)
             .ok_or_else(|| invalid("Choose an Outlook message or a Teams chat."))?;
         let purpose = channel.draft_purpose();
-        let resolved = self.resolve_key(&RouteKey::Purpose(purpose)).await?;
+        let resolved = self
+            .resolve_run(purpose, run_of(&job.payload).as_ref())
+            .await?;
         let draft_id = format!("ai:{}", draft_key(&source));
         let run = self.start_run(job, &resolved.profile, &resolved.model)?;
         let window = prompts::draft_window(&*self.repo()?, &w, &c, &source)?;
@@ -635,7 +647,13 @@ impl Core {
         if run.cancel.is_cancelled() {
             return (None, Err(AiError::new(ErrorClass::Cancelled)), spec, None);
         }
-        let ledger = LedgerEntry::open(self, spec.clone(), ref_id, resolved.fell_back_from.clone());
+        let ledger = LedgerEntry::open(
+            self,
+            spec.clone(),
+            ref_id,
+            resolved.fell_back_from.clone(),
+            resolved.chosen,
+        );
         // Each reported model carries its attempt, so a model the first attempt reported
         // never lands on the job after the retry has named the fallback.
         let attempt = std::sync::Arc::new(AtomicUsize::new(0));
@@ -757,17 +775,25 @@ struct LedgerEntry<'a> {
     spec: RunSpec,
     ref_id: String,
     fallback_from: Option<String>,
+    chosen: bool,
     started: Instant,
     open: bool,
 }
 
 impl<'a> LedgerEntry<'a> {
-    fn open(core: &'a Core, spec: RunSpec, ref_id: &str, fallback_from: Option<String>) -> Self {
+    fn open(
+        core: &'a Core,
+        spec: RunSpec,
+        ref_id: &str,
+        fallback_from: Option<String>,
+        chosen: bool,
+    ) -> Self {
         Self {
             core,
             spec,
             ref_id: ref_id.to_string(),
             fallback_from,
+            chosen,
             started: Instant::now(),
             open: true,
         }
@@ -790,6 +816,7 @@ impl<'a> LedgerEntry<'a> {
             elapsed,
             Some(&self.ref_id),
             fallback_from.as_deref(),
+            self.chosen,
         );
     }
 }
@@ -806,6 +833,7 @@ impl Drop for LedgerEntry<'_> {
                 elapsed,
                 Some(&self.ref_id),
                 self.fallback_from.as_deref(),
+                self.chosen,
             );
         }
     }
@@ -2514,6 +2542,236 @@ mod tests {
         assert!(blocks[2].contains("The one from Monday. Can you…"));
         assert!(blocks[2].contains(" partial=\"true\""));
         assert_eq!(summary.data["provenance"]["partialText"], true);
+    }
+
+    /// A draft asked for with `run`: queued and run on its own engine.
+    async fn draft_with_run(
+        profiles: Vec<crate::ai::profiles::AiProfile>,
+        script: Vec<std::result::Result<RunOutcome, AiError>>,
+        run: Value,
+    ) -> (tempfile::TempDir, Arc<Core>, Arc<FakeRunner>, Job) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(script));
+        let core = test_core(dir.path(), fake.clone(), profiles);
+        seed(&core);
+        budget_thread(&core, None);
+        let mut data = json!({"sourceId": "m3"});
+        if !run.is_null() {
+            data["run"] = run;
+        }
+        let queued = core.request(draft_request(&core, data)).await.unwrap();
+        run_jobs(&core).await;
+        let done = job(&core, &queued["jobId"]);
+        (dir, core, fake, done)
+    }
+
+    #[tokio::test]
+    async fn a_draft_with_run_uses_that_profile_and_model() {
+        let (_dir, core, fake, done) = draft_with_run(
+            ready(),
+            vec![Ok(draft_answer())],
+            json!({"profile": "codemie:prod", "model": "haiku"}),
+        )
+        .await;
+        assert_eq!(done.state, "succeeded", "{done:?}");
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].profile_id, "codemie:prod");
+        assert_eq!(calls[0].model.as_deref(), Some("haiku"));
+        assert_eq!(
+            done.payload["run"],
+            json!({"profile": "codemie:prod", "model": "haiku"})
+        );
+        let runs = ai_runs(&core);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].data["profile"], "codemie:prod");
+        assert_eq!(runs[0].data["chosen"], true);
+        assert_eq!(runs[0].data["fallbackFrom"], Value::Null);
+    }
+
+    /// A finished draft job asked for with `run`, which the window's tests read. Writes
+    /// `job-ai-draft-chosen.json`.
+    #[tokio::test]
+    async fn contract_fixtures_a_chosen_draft_job() {
+        let (_dir, _core, _fake, done) = draft_with_run(
+            ready(),
+            vec![Ok(draft_answer())],
+            json!({"profile": "codemie:prod", "model": "haiku"}),
+        )
+        .await;
+        let mut v = serde_json::to_value(done).unwrap();
+        v["id"] = "job-1".into();
+        v["key"] = "ai_draft:op-1".into();
+        v["dueAt"] = 1_795_000_400.into();
+        v["payload"]["startedAt"] = 1_795_000_401.into();
+        if v["leaseUntil"].is_i64() {
+            v["leaseUntil"] = 1_795_000_700.into();
+        }
+        crate::plugins::testkit::contract_fixture("job-ai-draft-chosen.json", &v);
+    }
+
+    #[tokio::test]
+    async fn a_draft_with_run_and_no_model_uses_the_profile_default() {
+        for run in [
+            json!({"profile": "codemie:prod"}),
+            json!({"profile": "codemie:prod", "model": ""}),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+            let core = test_core(dir.path(), fake.clone(), ready());
+            seed(&core);
+            {
+                // The route's own model is not carried onto another profile.
+                let mut r = core.repo().unwrap();
+                let mut s = r.settings().unwrap();
+                s.ai.default_model = Some("sonnet".into());
+                r.settings_update(&s).unwrap();
+            }
+            budget_thread(&core, None);
+            core.request(draft_request(&core, json!({"sourceId": "m3", "run": run})))
+                .await
+                .unwrap();
+            run_jobs(&core).await;
+            let calls = fake.calls();
+            assert_eq!(calls[0].profile_id, "codemie:prod", "{run}");
+            assert_eq!(calls[0].model, None, "{run}");
+        }
+    }
+
+    #[tokio::test]
+    async fn run_with_an_unknown_profile_is_refused_on_field_run_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        budget_thread(&core, None);
+        let revision = core.repo().unwrap().revision().unwrap();
+        for run in [
+            json!({"profile": "codemie:gone"}),
+            json!({"profile": ""}),
+            json!({"model": "haiku"}),
+            json!("claude"),
+        ] {
+            let e = core
+                .request(draft_request(&core, json!({"sourceId": "m3", "run": run})))
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, "validation", "{run}");
+            assert_eq!(e.field.as_deref(), Some("run"), "{run}");
+        }
+        assert!(core.repo().unwrap().jobs().unwrap().is_empty());
+        assert_eq!(core.repo().unwrap().revision().unwrap(), revision);
+    }
+
+    #[tokio::test]
+    async fn run_with_a_model_the_profile_does_not_offer_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        budget_thread(&core, None);
+        for run in [
+            json!({"profile": "claude", "model": "opus"}),
+            json!({"profile": "claude", "model": 4}),
+        ] {
+            let e = core
+                .request(draft_request(&core, json!({"sourceId": "m3", "run": run})))
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, "validation", "{run}");
+            assert_eq!(e.field.as_deref(), Some("run"), "{run}");
+        }
+        assert!(core.repo().unwrap().jobs().unwrap().is_empty());
+    }
+
+    // The name keeps the ledger's field, `fallbackFrom`.
+    #[allow(non_snake_case)]
+    #[tokio::test]
+    async fn a_chosen_profile_not_ready_at_run_time_falls_back_by_the_row_and_records_fallbackFrom_and_chosen(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let mut profiles = ready();
+        profiles[1].state = crate::ai::profiles::ProfileState::NeedsLogin;
+        let core = test_core(dir.path(), fake.clone(), profiles);
+        seed(&core);
+        with_fallback(&core, "claude");
+        budget_thread(&core, None);
+        let queued = core
+            .request(draft_request(
+                &core,
+                json!({"sourceId": "m3", "run": {"profile": "codemie:prod", "model": "haiku"}}),
+            ))
+            .await
+            .unwrap();
+        run_jobs(&core).await;
+        assert_eq!(job(&core, &queued["jobId"]).state, "succeeded");
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "the unready profile is never run");
+        assert_eq!(calls[0].profile_id, "claude");
+        assert_eq!(calls[0].model, None, "the fallback's own default");
+        let runs = ai_runs(&core);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].data["fallbackFrom"], "codemie:prod");
+        assert_eq!(runs[0].data["chosen"], true);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_profile_that_fails_retries_on_the_row_fallback_and_both_entries_say_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            failure(ErrorClass::NeedsLogin, "CodeMie is not signed in."),
+            Ok(draft_answer()),
+        ]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        with_fallback(&core, "claude");
+        budget_thread(&core, None);
+        core.request(draft_request(
+            &core,
+            json!({"sourceId": "m3", "run": {"profile": "codemie:prod"}}),
+        ))
+        .await
+        .unwrap();
+        run_jobs(&core).await;
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].profile_id, "claude");
+        let runs = ai_runs(&core);
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().all(|r| r.data["chosen"] == true), "{runs:?}");
+    }
+
+    #[tokio::test]
+    async fn run_never_changes_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let core = test_core(dir.path(), fake.clone(), ready());
+        seed(&core);
+        with_fallback(&core, "codemie:prod");
+        budget_thread(&core, None);
+        let settings = || serde_json::to_string(&core.repo().unwrap().settings().unwrap()).unwrap();
+        let before = settings();
+        core.request(draft_request(
+            &core,
+            json!({"sourceId": "m3", "run": {"profile": "codemie:prod", "model": "sonnet"}}),
+        ))
+        .await
+        .unwrap();
+        run_jobs(&core).await;
+        assert_eq!(fake.calls()[0].profile_id, "codemie:prod");
+        assert_eq!(settings(), before);
+    }
+
+    #[tokio::test]
+    async fn no_run_resolves_by_the_route_as_before() {
+        let (_dir, core, fake, done) =
+            draft_with_run(ready(), vec![Ok(draft_answer())], Value::Null).await;
+        assert_eq!(done.state, "succeeded");
+        assert_eq!(fake.calls()[0].profile_id, "claude");
+        assert!(done.payload.get("run").is_none(), "{}", done.payload);
+        let runs = ai_runs(&core);
+        assert!(runs[0].data.get("chosen").is_none(), "{}", runs[0].data);
     }
 
     /// The draft, summary and failed-job shapes the UI (Tasks 8-9) builds against.

@@ -321,6 +321,59 @@ async fn queue_notes_twice_returns_the_running_job() {
 }
 
 #[tokio::test]
+async fn meeting_notes_with_run_uses_that_profile_and_model() {
+    let n = notes_env(vec![
+        outcome("# Chosen", json!([])),
+        outcome("# Route", json!([])),
+    ]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    let refused = make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({"run": {"profile": "codemie:prod", "model": "opus"}}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "validation");
+    assert_eq!(refused.field.as_deref(), Some("run"));
+    assert!(notes_jobs(&e.core).is_empty(), "nothing is queued");
+    let queued = make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({"run": {"profile": "codemie:prod", "model": "haiku"}}),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    let done = job_by_id(&e.core, queued["jobId"].as_str().unwrap());
+    assert_eq!(done.state, "succeeded", "{done:?}");
+    assert_eq!(
+        done.payload["run"],
+        json!({"profile": "codemie:prod", "model": "haiku"})
+    );
+    // The next run, asked for without one, uses the route again.
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].profile_id, "codemie:prod");
+    assert_eq!(calls[0].model.as_deref(), Some("haiku"));
+    assert_eq!(calls[1].profile_id, "claude");
+    let runs = e.core.repo().unwrap().records_of_kind("ai_run").unwrap();
+    let chosen: Vec<_> = runs
+        .iter()
+        .filter(|r| r.data["chosen"] == true)
+        .map(|r| r.data["profile"].clone())
+        .collect();
+    assert_eq!(chosen, [json!("codemie:prod")]);
+}
+
+#[tokio::test]
 async fn notes_same_template_after_success_queues_again() {
     let n = notes_env(vec![
         outcome("# Version one", json!([])),

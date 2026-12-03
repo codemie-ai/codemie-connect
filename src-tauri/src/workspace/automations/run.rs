@@ -110,23 +110,8 @@ impl RunLog {
 
 /// The automation's own profile and model when it pins them, else its row's (DESIGN §3
 /// "Automations"). The row's own fallback applies either way: the pin has none of its own.
-fn pinned(mut ai: AiSettings, pin: &Pin, row: Purpose) -> AiSettings {
-    let profile = pin.profile.clone().filter(|p| !p.is_empty());
-    let model = pin.model.clone().filter(|m| !m.is_empty());
-    if profile.is_some() {
-        let fallback = ai.routes.get(&row).and_then(|r| r.fallback.clone());
-        ai.routes.insert(
-            row,
-            Route {
-                profile,
-                model,
-                fallback,
-            },
-        );
-    } else if model.is_some() {
-        ai.routes.entry(row).or_default().model = model;
-    }
-    ai
+fn pinned(ai: AiSettings, pin: &Pin, row: Purpose) -> AiSettings {
+    crate::workspace::ai::pinned(ai, pin.profile.as_deref(), pin.model.as_deref(), row)
 }
 
 /// Whether the run needs the signed-in Microsoft account: it reads the calendar, the Inbox or

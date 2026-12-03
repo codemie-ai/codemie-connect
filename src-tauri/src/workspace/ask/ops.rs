@@ -19,7 +19,7 @@ use super::context::{self, MeetingDigest, Records};
 use super::store::{self, RefItem, Thread, Turn, TurnError, TurnState};
 use crate::ai::command::RunSpec;
 use crate::ai::stream::{AiError, ErrorClass};
-use crate::workspace::ai::{chosen_profile, wire_name, RouteKey};
+use crate::workspace::ai::{chosen_profile, requested_run, run_of, wire_name};
 use crate::workspace::ai_jobs::stored_job;
 use crate::workspace::meetings::{model::MeetingRecord, templates};
 use crate::workspace::models::{
@@ -308,6 +308,7 @@ impl Core {
             return Err(e);
         }
         let hidden = hidden_calendars(&req.data);
+        let run = requested_run(&req.data)?;
         let mut r = self.repo()?;
         let answering: Vec<Job> = r
             .jobs()?
@@ -341,12 +342,21 @@ impl Core {
             },
         };
         let settings = r.settings()?;
-        let Some(profile) = chosen_profile(&settings.ai, Purpose::Ask) else {
+        let routed = chosen_profile(&settings.ai, Purpose::Ask);
+        let Some(profile) = run.as_ref().map(|c| c.profile.clone()).or(routed) else {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
         };
         let about = about_of(&r, &w.id, w.connection_id.as_deref(), &req.data["about"]);
         let turn_id = format!("turn-{}", thread.turns.len() + 1);
         let key = format!("{KIND}:{}", thread.id);
+        let mut payload = json!({
+            "threadId": thread.id, "turnId": turn_id, "purpose": wire_name(Purpose::Ask),
+            "profile": profile, "model": null, "runModel": null, "startedAt": at,
+            "hiddenCalendars": hidden,
+        });
+        if let Some(run) = run {
+            payload["run"] = json!(run);
+        }
         let job = new_job(
             KIND,
             key.clone(),
@@ -354,11 +364,7 @@ impl Core {
             None,
             at,
             r.policy(Some(&w.id), None)?,
-            json!({
-                "threadId": thread.id, "turnId": turn_id, "purpose": wire_name(Purpose::Ask),
-                "profile": profile, "model": null, "runModel": null, "startedAt": at,
-                "hiddenCalendars": hidden,
-            }),
+            payload,
         );
         thread.turns.push(Turn {
             id: turn_id.clone(),
@@ -585,7 +591,9 @@ impl Core {
         turn_id: &str,
         ran: &mut Ran,
     ) -> Result<Checked> {
-        let resolved = self.resolve_key(&RouteKey::Purpose(Purpose::Ask)).await?;
+        let resolved = self
+            .resolve_run(Purpose::Ask, run_of(&job.payload).as_ref())
+            .await?;
         ran.profile = Some(resolved.profile.id.clone());
         ran.model = resolved.model.clone();
         ran.fell_back_from = resolved.fell_back_from.clone();
@@ -1249,6 +1257,69 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].data["purpose"], "ask");
         assert_eq!(runs[0].data["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn ask_start_with_run_uses_that_profile_and_a_follow_up_its_own() {
+        let e = env(vec![Ok(cited()), Ok(cited()), Ok(cited())]);
+        let first = ask(
+            &e.core,
+            json!({"question": "When is the Atlas budget due?",
+                "run": {"profile": "codemie:prod", "model": "haiku"}}),
+        )
+        .await
+        .unwrap();
+        let queued = job(&e.core, &first["jobId"]);
+        assert_eq!(queued.payload["profile"], "codemie:prod");
+        assert_eq!(
+            queued.payload["run"],
+            json!({"profile": "codemie:prod", "model": "haiku"})
+        );
+        run_jobs(&e.core).await;
+        // A follow-up with its own choice, then one with none: the route again.
+        ask(
+            &e.core,
+            json!({"threadId": first["threadId"], "question": "And the agenda?",
+                "run": {"profile": "codemie:prod"}}),
+        )
+        .await
+        .unwrap();
+        run_jobs(&e.core).await;
+        ask(
+            &e.core,
+            json!({"threadId": first["threadId"], "question": "Anything else?"}),
+        )
+        .await
+        .unwrap();
+        run_jobs(&e.core).await;
+        let calls = e.fake.calls();
+        let used: Vec<_> = calls
+            .iter()
+            .map(|c| (c.profile_id.as_str(), c.model.as_deref()))
+            .collect();
+        assert_eq!(
+            used,
+            [
+                ("codemie:prod", Some("haiku")),
+                ("codemie:prod", None),
+                ("claude", None)
+            ]
+        );
+        let t = thread_of(&e.core, first["threadId"].as_str().unwrap()).unwrap();
+        assert_eq!(t.turns[0].profile.as_deref(), Some("codemie:prod"));
+        let mut chosen: Vec<_> = ai_runs(&e.core)
+            .iter()
+            .map(|r| r.data["chosen"] == true)
+            .collect();
+        chosen.sort();
+        assert_eq!(chosen, [false, true, true]);
+        let refused = ask(
+            &e.core,
+            json!({"question": "When?", "run": {"profile": "claude", "model": "opus"}}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.field.as_deref(), Some("run"));
     }
 
     #[tokio::test]

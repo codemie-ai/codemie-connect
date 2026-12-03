@@ -5,7 +5,7 @@ use super::{models::*, Core};
 use crate::ai::command::RunSpec;
 use crate::ai::profiles::{AiProfile, ProfileState};
 use crate::ai::stream::{AiError, ErrorClass, RunEvent, RunOutcome};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +66,9 @@ pub struct Resolved {
     /// use before the run started (`fell_back_from.is_some()`). A fixed class code, never a
     /// message: a caller that wants to say why (the Run log) maps it to its own copy.
     pub(super) pre_run_reason: Option<ErrorClass>,
+    /// The profile was chosen for this one job (`run`), not taken from its row: its ledger
+    /// entries say `chosen`.
+    pub(super) chosen: bool,
 }
 
 impl Resolved {
@@ -170,6 +173,7 @@ fn resolve_chosen(c: Chosen, profiles: &[AiProfile]) -> std::result::Result<Reso
                     fallback,
                     fell_back_from: None,
                     pre_run_reason: None,
+                    chosen: false,
                 })
             }
             Some(e) => e,
@@ -188,9 +192,101 @@ fn resolve_chosen(c: Chosen, profiles: &[AiProfile]) -> std::result::Result<Reso
             fallback: None,
             fell_back_from: Some(id),
             pre_run_reason: Some(class),
+            chosen: false,
         }),
         None => Err(error),
     }
+}
+
+/// The row with its profile and model replaced for one run (an automation's pin, a job's
+/// `run`). A profile brings its own model (none = the profile's default); a model alone
+/// replaces only the row's model. The row's own fallback applies either way: the overlay has
+/// none of its own.
+pub(super) fn pinned(
+    mut ai: AiSettings,
+    profile: Option<&str>,
+    model: Option<&str>,
+    row: Purpose,
+) -> AiSettings {
+    let profile = profile.filter(|p| !p.is_empty()).map(String::from);
+    let model = model.filter(|m| !m.is_empty()).map(String::from);
+    if profile.is_some() {
+        let fallback = ai.routes.get(&row).and_then(|r| r.fallback.clone());
+        ai.routes.insert(
+            row,
+            Route {
+                profile,
+                model,
+                fallback,
+            },
+        );
+    } else if model.is_some() {
+        ai.routes.entry(row).or_default().model = model;
+    }
+    ai
+}
+
+/// A profile and model chosen for one job where it starts (`run` of `ai_draft`,
+/// `meeting_notes` and `ask_start`). No model is the profile's default. Kept in the job's
+/// payload as `run` and laid over the job's row when it runs; Settings › AI never changes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RunChoice {
+    pub profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+const RUN_PROFILE: &str = "Choose one of the listed profiles.";
+
+fn run_invalid(message: &str) -> WorkspaceError {
+    let mut e = invalid(message);
+    e.field = Some("run".into());
+    e
+}
+
+/// The request's `run` as given: `None` when it has none. A malformed one is a `validation`
+/// error on the field `run`.
+pub(super) fn requested_run(data: &Value) -> Result<Option<RunChoice>> {
+    let run = match data.get("run") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(run) => run,
+    };
+    let profile = run["profile"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| run_invalid(RUN_PROFILE))?;
+    let model = match &run["model"] {
+        Value::Null => None,
+        Value::String(m) => Some(m.trim()).filter(|m| !m.is_empty()),
+        _ => return Err(run_invalid(NOT_OFFERED)),
+    };
+    Ok(Some(RunChoice {
+        profile: profile.into(),
+        model: model.map(String::from),
+    }))
+}
+
+/// Refuses a request's `run` whose profile isn't detected or whose model that profile doesn't
+/// offer, before anything is written. A profile that exists but isn't ready is accepted: the
+/// run falls back by its row, as a route does.
+pub(super) fn check_run(data: &Value, profiles: &[AiProfile]) -> Result<()> {
+    let Some(run) = requested_run(data)? else {
+        return Ok(());
+    };
+    let profile = profiles
+        .iter()
+        .find(|p| p.id == run.profile)
+        .ok_or_else(|| run_invalid(RUN_PROFILE))?;
+    match run.model {
+        Some(m) if !offers_model(profile, &m) => Err(run_invalid(NOT_OFFERED)),
+        _ => Ok(()),
+    }
+}
+
+/// The `run` a job was queued with, `None` for one that runs on its row.
+pub(super) fn run_of(payload: &Value) -> Option<RunChoice> {
+    serde_json::from_value(payload.get("run")?.clone()).ok()
 }
 
 /// The profile id `purpose` is routed to, `None` until the user has chosen one.
@@ -500,6 +596,35 @@ impl Core {
         resolve(&settings.ai, &self.profiles.profiles().await, key)
     }
 
+    /// [`Self::resolve_key`] for `purpose` with a job's `run` laid over its row, keeping the
+    /// row's fallback ([`pinned`]). Without one it is the row's own resolution.
+    pub(super) async fn resolve_run(
+        &self,
+        purpose: Purpose,
+        run: Option<&RunChoice>,
+    ) -> std::result::Result<Resolved, AiError> {
+        let Some(run) = run else {
+            return self.resolve_key(&RouteKey::Purpose(purpose)).await;
+        };
+        let settings = self
+            .repo()
+            .and_then(|r| r.settings())
+            .map_err(|_| AiError::new(ErrorClass::Failed))?;
+        let ai = pinned(
+            settings.ai,
+            Some(&run.profile),
+            run.model.as_deref(),
+            purpose,
+        );
+        let mut resolved = resolve(
+            &ai,
+            &self.profiles.profiles().await,
+            &RouteKey::Purpose(purpose),
+        )?;
+        resolved.chosen = true;
+        Ok(resolved)
+    }
+
     /// Runs `spec` (built on `r.profile` and `r.model`) once. When that run fails with a class
     /// that says the profile can't run, a ready fallback was not used yet and the run is not
     /// in a folder (whose edits may already be made), the failed
@@ -570,6 +695,9 @@ impl Core {
         let spent = error.and_then(|e| e.spent.as_deref());
         let mut record = self.ai_run_record(&spec, spent, error, started.elapsed(), ref_id);
         record.data["fallbackFrom"] = json!(r.fallback_from(&spec));
+        if r.chosen {
+            record.data["chosen"] = true.into();
+        }
         decorate(&mut record);
         self.put_ai_run(&record);
         log::info!(
@@ -606,11 +734,14 @@ impl Core {
             elapsed,
             ref_id,
             None,
+            false,
         );
     }
 
     /// The ledger entry of one run: `error` sets the status, and whatever the run reported
     /// (`outcome`) is kept even when its answer could not be used, so its cost still counts.
+    /// `chosen` marks a run on a job's own `run`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_run(
         &self,
         spec: &RunSpec,
@@ -619,9 +750,13 @@ impl Core {
         elapsed: Duration,
         ref_id: Option<&str>,
         fallback_from: Option<&str>,
+        chosen: bool,
     ) {
         let mut record = self.ai_run_record(spec, outcome, error, elapsed, ref_id);
         record.data["fallbackFrom"] = json!(fallback_from);
+        if chosen {
+            record.data["chosen"] = true.into();
+        }
         self.put_ai_run(&record);
     }
 

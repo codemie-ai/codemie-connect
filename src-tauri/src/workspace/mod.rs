@@ -1149,11 +1149,20 @@ impl Core {
         }
         // Detection may probe the CLIs for many seconds; it must finish before the
         // mutation lock is taken so it never blocks other writes.
-        let detected = if req.op == Operation::AiSettingsSave {
+        // A job's own `run` (`ai_draft`, `meeting_notes`, `ask_start`) is checked against the
+        // detected profiles here, before anything is written.
+        let runs_chosen = matches!(
+            req.op,
+            Operation::AiDraft | Operation::MeetingNotes | Operation::AskStart
+        ) && !req.data["run"].is_null();
+        let detected = if req.op == Operation::AiSettingsSave || runs_chosen {
             self.profiles.profiles().await
         } else {
             Vec::new()
         };
+        if runs_chosen {
+            ai::check_run(&req.data, &detected)?;
+        }
         // A voice edit goes through the provider (up to 10 s), also before the lock; the locked
         // part writes its answer into Connect's copy. A replay of an operation id that already
         // succeeded answers its stored result, and a stale request is refused, before anything
