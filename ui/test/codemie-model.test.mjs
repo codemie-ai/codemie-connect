@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  emptyCodemie, agentStatus, appState, setupProgress, attention, tabDots, firstStep, shouldAutoOpen,
+  emptyCodemie, agentStatus, appState, cliBelowMinimum, MIN_CLI, setupProgress, attention, tabDots, firstStep, shouldAutoOpen,
 } from '../workspace/codemie/model.js';
 import { parseProxyStatus } from '../workspace/codemie/parse.js';
 
@@ -144,4 +144,39 @@ test('a_closed_setup_card_takes_its_dot_away', () => {
   const cm = cmWith();
   assert.ok(tabDots(cm, {}).has('cm-overview'));
   assert.ok(!tabDots(cm, { setupDismissed: true }).has('cm-overview'));
+});
+
+test('clients_answer_overrides_the_file_check', () => {
+  const cm = cmWith({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
+  cm.apps[0].configured = true;
+  cm.clients = { 'claude-desktop': false };
+  assert.equal(appState(cm, 'claude-desktop'), 'not_set');
+  cm.clients = { 'claude-desktop': true };
+  assert.equal(appState(cm, 'claude-desktop'), 'connected');
+});
+
+test('old_cli_falls_back_to_file_check', () => {
+  const cm = cmWith({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
+  cm.apps[0].configured = true;
+  assert.equal(cm.clients, null);
+  assert.equal(appState(cm, 'claude-desktop'), 'connected');
+});
+
+test('cli_below_minimum_needs_attention', () => {
+  assert.equal(MIN_CLI, '0.17.2');
+  const old = cmWith();
+  old.runtime.version = '0.16.9';
+  assert.equal(cliBelowMinimum(old), true);
+  const item = attention(old).find((a) => a.key === 'cli-old');
+  assert.ok(item);
+  assert.equal(item.dismissKey, undefined);
+  assert.equal(item.title, 'CodeMie CLI 0.16.9 is too old');
+  assert.deepEqual(item.action, { label: 'Update', action: 'cm-cli-update' });
+  assert.ok(attention(old, new Set(['cli-old'])).some((a) => a.key === 'cli-old'));
+  for (const v of ['0.17.2', '0.18.0', null]) {
+    const cm = cmWith();
+    cm.runtime.version = v;
+    assert.equal(cliBelowMinimum(cm), false);
+    assert.ok(!attention(cm).some((a) => a.key === 'cli-old'));
+  }
 });

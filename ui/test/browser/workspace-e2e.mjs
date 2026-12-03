@@ -96,8 +96,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       case 'run_capture': {
         const c = args.cmd;
         if (c.startsWith('codemie list')) return { code: 0, stdout: agentList(), stderr: '' };
-        if (c.startsWith('codemie --version')) return { code: 0, stdout: '0.16.3\n', stderr: '' };
+        if (c.startsWith('codemie --version')) return { code: 0, stdout: '0.17.5\n', stderr: '' };
         if (c.startsWith('codemie proxy status')) return { code: 0, stdout: JSON.stringify(cm.apps['claude-desktop'] ? { status: 'healthy', apiKey: 'gk-mock', port: 4001, profile: 'prod' } : { status: 'stopped' }), stderr: '' };
+        if (c.startsWith('codemie proxy clients')) return { code: 0, stdout: JSON.stringify({ clients: ['claude-desktop', 'vscode', 'vscode-claude-code', 'codex-desktop'].map(id => ({ id, kind: 'app', label: id, flag: `--${id}`, connected: id === 'claude-desktop' && !!cm.apps['claude-desktop'], configLocation: '/mock', analytics: false })) }), stderr: '' };
         if (c.startsWith('codemie proxy connect')) { cm.apps['claude-desktop'] = true; return { code: 0, stdout: '✓ Claude Desktop connected', stderr: '' }; }
         return { code: 0, stdout: '', stderr: '' };
       }

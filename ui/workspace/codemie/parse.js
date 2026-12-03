@@ -21,6 +21,31 @@ export function failureMessage(lines, verb = 'This') {
   return last ? last.trim() : 'The command stopped without saying why.';
 }
 
+// `codemie proxy clients --json` ids → the ids of catalog.js APPS. Insiders builds and `omp` have no row.
+const CLIENT_APP = {
+  'claude-desktop': 'claude-desktop',
+  vscode: 'vscode-copilot',
+  'vscode-claude-code': 'vscode-claude',
+  'codex-desktop': 'codex-desktop',
+};
+
+/**
+ * `codemie proxy clients --json` → `{ [appId]: connected }` for the four apps Connect lists, or
+ * null when the output has no `clients` list (a CLI older than 0.17.0 says "unknown command").
+ */
+export function parseProxyClients(stdout) {
+  const text = String(stdout ?? '');
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < start) return null;
+  let json;
+  try { json = JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  if (!Array.isArray(json?.clients)) return null;
+  const out = {};
+  for (const c of json.clients) if (CLIENT_APP[c?.id]) out[CLIENT_APP[c.id]] = c.connected === true;
+  return out;
+}
+
 const STOPPED = Object.freeze({ state: 'stopped', port: null, profile: null });
 
 /**

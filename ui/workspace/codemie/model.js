@@ -14,6 +14,8 @@ export function emptyCodemie() {
     agents: undefined, // undefined = not read yet, null = the read failed
     gateway: { state: 'unknown', port: null, profile: null },
     apps: [],
+    // { [appId]: connected } from `codemie proxy clients --json`; null = not read, or a CLI older than 0.17.
+    clients: null,
     health: null,
     org: null,
     busy: {},
@@ -30,11 +32,29 @@ export function agentStatus(agent, busy = false) {
   return 'ok';
 }
 
+/** The oldest CLI the CodeMie server accepts (it answers 426 below this). */
+export const MIN_CLI = '0.17.2';
+
+const versionParts = (v) => String(v).split('-')[0].split('.').map((n) => Number(n) || 0);
+
+/** True when the running CLI is older than MIN_CLI. An unknown version is not "too old". */
+export function cliBelowMinimum(cm) {
+  const v = cm.runtime?.version;
+  if (!v) return false;
+  const have = versionParts(v);
+  const need = versionParts(MIN_CLI);
+  for (let i = 0; i < 3; i++) if ((have[i] || 0) !== need[i]) return (have[i] || 0) < need[i];
+  return false;
+}
+
+/** Is the app pointed at CodeMie: the CLI's answer when it gave one, else the file check. */
+export const isConfigured = (cm, app) => cm.clients?.[app.id] ?? !!app.configured;
+
 /** Configured apps follow the gateway: they answer only while it runs. */
 export function appState(cm, id) {
   const app = (cm.apps || []).find((a) => a.id === id);
   if (!app?.installed) return 'not_installed';
-  if (!app.configured) return 'not_set';
+  if (!isConfigured(cm, app)) return 'not_set';
   return cm.gateway?.state === 'running' ? 'connected' : 'disconnected';
 }
 
@@ -76,6 +96,14 @@ function allAttention(cm) {
       action: { label: 'Set up again', action: 'cm-setup-open' },
     });
   }
+  if (cliBelowMinimum(cm)) {
+    out.push({
+      key: 'cli-old',
+      title: `CodeMie CLI ${cm.runtime.version} is too old`,
+      text: 'The CodeMie server accepts 0.17.2 or later, so sign-in, coding agents and connected apps fail until it is updated.',
+      action: { label: 'Update', action: 'cm-cli-update' },
+    });
+  }
   const active = cm.config?.active;
   if (active && cm.auth?.state === 'not_signed_in' && cm.profiles.some((p) => p.name === active)) {
     out.push({
@@ -95,7 +123,7 @@ function allAttention(cm) {
       action: { label: 'Update', action: 'cm-agent-update', id: a.command },
     });
   }
-  const configured = APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.installed && x.configured));
+  const configured = APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.installed && isConfigured(cm, x)));
   if (configured.length && cm.gateway?.state !== 'running' && cm.gateway?.state !== 'unknown') {
     const names = unique(configured.map((a) => a.name.split(' — ')[0])).join(' and ');
     out.push({

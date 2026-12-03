@@ -191,7 +191,7 @@ test('installed_agent_offers_update_and_terminal', () => {
 
 const appRowOf = (html, id) => html.split('data-app=').find((c) => c.startsWith(`"${id}"`));
 
-test('disconnect_only_where_cli_supports', () => {
+test('disconnect_is_offered_for_every_connected_app', () => {
   const cm = cmState({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
   cm.apps = [
     { id: 'claude-desktop', installed: true, configured: true },
@@ -200,8 +200,7 @@ test('disconnect_only_where_cli_supports', () => {
     { id: 'codex-desktop', installed: true, configured: true },
   ];
   const html = appsPanel(cm, {});
-  assert.doesNotMatch(appRowOf(html, 'claude-desktop'), /cm-app-disconnect/);
-  assert.match(appRowOf(html, 'claude-desktop'), /remove CodeMie in Claude Desktop’s settings/);
+  assert.match(appRowOf(html, 'claude-desktop'), /data-action="cm-app-disconnect"/);
   assert.match(appRowOf(html, 'codex-desktop'), /data-action="cm-app-disconnect"/);
   assert.match(appRowOf(html, 'vscode-copilot'), /data-action="cm-open-download"/);
 });
@@ -243,12 +242,12 @@ test('cli_card_says_what_it_is_doing_and_stays_open_through_a_render', () => {
 
 test('cli_card_offers_check_again_while_an_older_copy_runs_first', () => {
   const cm = cmState();
-  const message = 'CodeMie 0.17.2 was installed, but Connect and Terminal still run 0.17.1 from your npm link to /Users/taylor/src/codemie-code.';
-  Object.assign(cm.runtime, { ownCli: { version: '0.17.1' }, version: '0.17.1', latest: '0.17.2', shadowed: { version: '0.17.1', message, output: '⚠ older' } });
+  const message = 'CodeMie 0.17.6 was installed, but Connect and Terminal still run 0.17.5 from your npm link to /Users/taylor/src/codemie-code.';
+  Object.assign(cm.runtime, { ownCli: { version: '0.17.5' }, version: '0.17.5', latest: '0.17.6', shadowed: { version: '0.17.5', message, output: '⚠ older' } });
   cm.errors.cli = { message, output: '⚠ older' };
   const html = overviewPanel(cm, {}, {});
-  assert.match(html, /Connect still runs CodeMie 0\.17\.1/);
+  assert.match(html, /Connect still runs CodeMie 0\.17\.5/);
   assert.equal(html.split('your npm link to').length - 1, 1, 'the reason shows once');
   assert.match(html, /data-action="cm-cli-check"[^>]*>[^]*?Check again/);
-  assert.doesNotMatch(html, /Install 0\.17\.2 now|data-action="cm-cli-update"/);
+  assert.doesNotMatch(html, /Install 0\.17\.6 now|data-action="cm-cli-update"/);
 });

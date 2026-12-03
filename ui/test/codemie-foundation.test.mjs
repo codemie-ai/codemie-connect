@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeCodemieUrl, DEFAULT_CODEMIE_URL, isEpamUrl } from '../workspace/codemie/url.js';
 import { assertSafe, cliCommands, SAFE } from '../workspace/codemie/cli.js';
+import { parseProxyClients } from '../workspace/codemie/parse.js';
 import { createRunLog, redact } from '../workspace/codemie/run-log.js';
 import { AGENT_INFO, APPS, PROVIDERS, BUILTIN_AGENT, SUBSCRIPTION_MODELS } from '../workspace/codemie/catalog.js';
 
@@ -35,7 +36,10 @@ test('assert_safe_refuses_shell_text', () => {
 test('commands_close_stdin_per_platform', () => {
   assert.equal(cliCommands('macos').switchProfile('prod'), 'codemie profile switch prod < /dev/null');
   assert.equal(cliCommands('windows').proxyStatus, 'codemie proxy status --json < NUL');
-  assert.equal(cliCommands('macos').proxyConnect(['--claude-desktop', '--vscode'], 'prod'), 'codemie proxy connect --claude-desktop --vscode --profile prod --silent < /dev/null');
+  assert.equal(cliCommands('macos').proxyConnect(['--claude-desktop', '--vscode'], 'prod'), 'codemie proxy connect --claude-desktop --vscode --profile prod --yes < /dev/null');
+  assert.doesNotMatch(cliCommands('macos').proxyConnect(['--vscode'], 'prod'), /--silent/);
+  assert.equal(cliCommands('macos').proxyClients, 'codemie proxy clients --json < /dev/null');
+  assert.equal(cliCommands('windows').proxyClients, 'codemie proxy clients --json < NUL');
   assert.equal(cliCommands('macos').install('claude'), 'codemie install claude');
   assert.equal(cliCommands('macos').login('https://codemie.acme.com'), 'codemie profile login --url https://codemie.acme.com');
   assert.equal(cliCommands('macos').deleteProfile('old'), 'codemie profile delete old -y < /dev/null');
@@ -80,10 +84,35 @@ test('run_log_notifies_subscribers', () => {
 
 test('catalog_matches_cli_vocabulary', () => {
   assert.equal(BUILTIN_AGENT, 'codemie-code');
-  assert.deepEqual(APPS.filter(a => a.disconnectFlag).map(a => a.id), ['codex-desktop']);
+  assert.ok(APPS.every(a => a.disconnectFlag), 'CLI 0.17 can undo every app');
+  assert.deepEqual(APPS.map(a => a.disconnectFlag), ['--claude-desktop', '--vscode', '--vscode-claude-code', '--codex-desktop']);
   assert.deepEqual(PROVIDERS.map(p => p[0]), ['ai-run-sso', 'litellm', 'bedrock', 'ollama', 'anthropic-subscription', 'moonshot-subscription']);
   assert.ok(AGENT_INFO.claude.recommended && AGENT_INFO.claude.featured);
   assert.ok(AGENT_INFO['kimi-acp'].editor);
   assert.ok(!AGENT_INFO.gemini.providers.includes('bedrock'));
   assert.deepEqual(SUBSCRIPTION_MODELS['moonshot-subscription'], ['kimi-k2']);
+});
+
+// Synthetic output shaped like `codemie proxy clients --json` (CLI 0.17).
+const CLIENTS = JSON.stringify({ clients: [
+  { id: 'claude-desktop', kind: 'app', label: 'Claude Desktop', flag: '--claude-desktop', connected: true, configLocation: '/path/a', analytics: false, found: true },
+  { id: 'vscode-claude-code', kind: 'app', label: 'VS Code Claude Code', flag: '--vscode-claude-code', connected: false, configLocation: '/path/b', analytics: false, found: true },
+  { id: 'vscode-claude-code-insiders', kind: 'app', label: 'Insiders Claude Code', flag: '--vscode-claude-code-insiders', connected: true, configLocation: '/path/c', analytics: false },
+  { id: 'codex-desktop', kind: 'app', label: 'Codex', flag: '--codex-desktop', connected: true, configLocation: '/path/d', analytics: false, found: true },
+  { id: 'vscode', kind: 'app', label: 'VS Code', flag: '--vscode', connected: false, configLocation: '/path/e', analytics: false, note: 'not set' },
+  { id: 'vscode-insiders', kind: 'app', label: 'VS Code Insiders', flag: '--vscode-insiders', connected: true, configLocation: '/path/f', analytics: false },
+  { id: 'omp', kind: 'app', label: 'OMP', flag: '--omp', connected: true, configLocation: '/path/g', analytics: false },
+  { id: 'analytics-x', kind: 'analytics', label: 'Analytics', flag: '--x', connected: true, configLocation: '/path/h', analytics: true },
+] });
+
+test('parse_proxy_clients_maps_the_four_apps', () => {
+  assert.deepEqual(parseProxyClients(`some banner\n${CLIENTS}\n`), {
+    'claude-desktop': true, 'vscode-copilot': false, 'vscode-claude': false, 'codex-desktop': true,
+  });
+});
+
+test('parse_proxy_clients_returns_null_without_a_clients_list', () => {
+  assert.equal(parseProxyClients("error: unknown command 'clients'"), null);
+  assert.equal(parseProxyClients('{"status":"healthy"}'), null);
+  assert.equal(parseProxyClients(''), null);
 });

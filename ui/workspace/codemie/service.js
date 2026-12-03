@@ -14,7 +14,7 @@ import { findLoginError } from '../../signin-parse.js';
 import { cliCommands, assertSafe } from './cli.js';
 import { APPS } from './catalog.js';
 import { emptyCodemie } from './model.js';
-import { parseProxyStatus, failureMessage } from './parse.js';
+import { parseProxyStatus, parseProxyClients, failureMessage } from './parse.js';
 
 const RELOAD_MS = 5000;
 const VERSION = /(\d+\.\d+\.\d+(?:-[\w.]+)?)/;
@@ -129,8 +129,12 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   async function refreshGateway() {
-    const r = await run(cmd.proxyStatus, { check: false });
+    const [r, c] = await Promise.all([
+      run(cmd.proxyStatus, { check: false }),
+      run(cmd.proxyClients, { check: false }),
+    ]);
     cm.gateway = r.code === 0 ? parseProxyStatus(r.output) : { state: 'stopped', port: null, profile: null };
+    cm.clients = c.code === 0 ? parseProxyClients(c.output) : null;
     notify();
     return cm.gateway;
   }

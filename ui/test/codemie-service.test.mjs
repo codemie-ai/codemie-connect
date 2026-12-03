@@ -76,7 +76,8 @@ test('load_reads_everything_once', async () => {
   await h.svc.load();
   assert.deepEqual(names(h.calls).sort(), [
     'check_profile_status', 'codemie_app_states', 'read_codemie_profiles',
-    'run_capture:codemie list', 'run_capture:codemie proxy status --json', 'run_capture:codemie update --check',
+    'run_capture:codemie list', 'run_capture:codemie proxy clients --json', 'run_capture:codemie proxy status --json',
+    'run_capture:codemie update --check',
   ]);
   assert.equal(h.svc.state.loaded, true);
   assert.deepEqual(h.svc.state.agents.map((a) => [a.command, a.installed]), [['codemie-code', true], ['claude', true], ['gemini', false]]);
@@ -88,6 +89,23 @@ test('load_reads_everything_once', async () => {
   h.advance(2000);
   await h.svc.load();
   assert.ok(h.calls.length > 0, 'reads again after 5 s');
+});
+
+test('gateway_refresh_reads_status_and_clients_together', async () => {
+  const started = [];
+  const release = [];
+  const gate = (cmd, stdout) => { started.push(cmd); return new Promise((r) => release.push(() => r({ code: 0, stdout, stderr: '' }))); };
+  const h = harness({ capture: {
+    'codemie proxy status': (cmd) => gate(cmd, '{"status":"healthy","port":4001,"profile":"prod"}'),
+    'codemie proxy clients': (cmd) => gate(cmd, '{"clients":[{"id":"claude-desktop","connected":true}]}'),
+  } });
+  const done = h.svc.refreshGateway();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(started.length, 2, 'both captures start before either resolves');
+  release.forEach((fn) => fn());
+  await done;
+  assert.equal(h.svc.state.gateway.state, 'running');
+  assert.equal(h.svc.state.clients['claude-desktop'], true);
 });
 
 // Review finding 4b: a forced reload (after an install) must not return a read that started before it.
@@ -200,8 +218,10 @@ test('connect_apps_sends_every_flag_once', async () => {
   await h.svc.connectApps(['claude-desktop', 'codex-desktop'], 'prod');
   const connect = h.calls.filter((c) => c.name === 'run_capture' && c.args.cmd.startsWith('codemie proxy connect'));
   assert.equal(connect.length, 1);
-  assert.match(connect[0].args.cmd, /--claude-desktop --codex-desktop --profile prod --silent/);
-  await assert.rejects(() => h.svc.disconnectApp('claude-desktop'));
+  assert.match(connect[0].args.cmd, /--claude-desktop --codex-desktop --profile prod --yes/);
+  assert.doesNotMatch(connect[0].args.cmd, /--silent/);
+  await h.svc.disconnectApp('claude-desktop');
+  assert.ok(h.calls.some((c) => c.name === 'run_capture' && c.args.cmd.startsWith('codemie proxy disconnect --claude-desktop')));
 });
 
 test('doctor_marks_agents_below_minimum', async () => {

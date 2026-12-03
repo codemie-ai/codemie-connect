@@ -114,13 +114,13 @@ export function agentDisplay(row) {
   return { name, maker: 'CodeMie', mono, color, short: row.description || '', desc: row.description || '', providers: null, launcher: launcherFor(row.command) };
 }
 
-/** Apps the CodeMie gateway can point at. `disconnectFlag` only where CLI 0.16.3 can undo it. */
+/** Apps the CodeMie gateway can point at. CLI 0.17 can undo all four with `proxy disconnect <flag>`. */
 export const APPS = [
-  { id: 'claude-desktop', name: 'Claude Desktop', connectFlag: '--claude-desktop', disconnectFlag: null, icon: 'monitor',
+  { id: 'claude-desktop', name: 'Claude Desktop', connectFlag: '--claude-desktop', disconnectFlag: '--claude-desktop', icon: 'monitor',
     text: 'Chat and Cowork in Claude Desktop answer with your CodeMie models.' },
-  { id: 'vscode-copilot', name: 'VS Code — GitHub Copilot Chat', connectFlag: '--vscode', disconnectFlag: null, icon: 'chat',
+  { id: 'vscode-copilot', name: 'VS Code — GitHub Copilot Chat', connectFlag: '--vscode', disconnectFlag: '--vscode', icon: 'chat',
     text: 'CodeMie models appear in Copilot Chat’s model picker.' },
-  { id: 'vscode-claude', name: 'VS Code — Claude Code extension', connectFlag: '--vscode-claude-code', disconnectFlag: null, icon: 'terminal',
+  { id: 'vscode-claude', name: 'VS Code — Claude Code extension', connectFlag: '--vscode-claude-code', disconnectFlag: '--vscode-claude-code', icon: 'terminal',
     text: 'The Claude Code extension in VS Code uses CodeMie.' },
   { id: 'codex-desktop', name: 'Codex app', connectFlag: '--codex-desktop', disconnectFlag: '--codex-desktop', icon: 'monitor',
     text: 'The Codex desktop app uses your CodeMie models.' },
