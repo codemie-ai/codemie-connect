@@ -2968,7 +2968,9 @@ function showUpdateStatus(text) {
 }
 
 /** Downloads and installs the newest Connect, then restarts. Rust refuses first when this copy
- *  isn't signed or CodeMie tools are installing, and holds `installer_busy` while it works. */
+ *  isn't signed, the update runs already or CodeMie tools are installing, and holds its own flag
+ *  while it works. A CodeMie install started meanwhile ends before the restart: Rust says so
+ *  with a `message` instead of a percent. */
 async function installAppUpdate() {
   // Never a second download beside the first, and never `updateBusy` cleared under it.
   if (state.updateBusy) return;
@@ -2978,6 +2980,7 @@ async function installAppUpdate() {
   try {
     const bridge = await import('../runner-bridge.js');
     await bridge.updater.downloadAndInstall(crypto.randomUUID(), p => {
+      if (typeof p?.message === 'string') return showUpdateStatus(p.message);
       const percent = Math.max(0, Math.min(100, Math.floor(Number(p?.percent) || 0)));
       showUpdateStatus(percent >= 100 ? 'Installing…' : `Downloading ${version} · ${percent}%`);
     });

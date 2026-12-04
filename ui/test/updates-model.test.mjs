@@ -165,14 +165,21 @@ test('versions_compare_in_semver_order', () => {
 });
 
 test('a_failed_check_says_why_per_source_and_when_it_tries_again', () => {
+  // Rust's sentences, one per source (updates/mod.rs `RELEASES`, `NPM`): no period added twice.
   const failed = view({
     failures: 1,
-    app: { ...view().app, error: "Couldn't check GitHub for a new Connect: timed out" },
-    cli: { ...view().cli, error: "Couldn't check npm for a new CodeMie CLI: offline." },
-    lastError: "Couldn't check GitHub for a new Connect: timed out Couldn't check npm for a new CodeMie CLI: offline.",
+    app: { ...view().app, error: "Couldn't reach the CodeMie Connect release page in time." },
+    cli: { ...view().cli, error: "Couldn't reach npm to check the CodeMie CLI." },
+    lastError: "Couldn't reach the CodeMie Connect release page in time. Couldn't reach npm to check the CodeMie CLI.",
     nextCheckAt: SEC + 14 * 60 + 1,
   });
-  assert.equal(failureText(failed, NOW), "Couldn't check GitHub for a new Connect: timed out. Couldn't check npm for a new CodeMie CLI: offline. Connect tries again in 15 minutes.");
+  assert.equal(failureText(failed, NOW), "Couldn't reach the CodeMie Connect release page in time. Couldn't reach npm to check the CodeMie CLI. Connect tries again in 15 minutes.");
+  // The same sentence from both sources (a panicked round) is said once.
+  const stopped = "Connect's update check stopped unexpectedly. It tries again later.";
+  assert.equal(
+    failureText(view({ failures: 1, app: { ...view().app, error: stopped }, cli: { ...view().cli, error: stopped }, lastError: stopped, nextCheckAt: SEC + 60 }), NOW),
+    `${stopped} Connect tries again in 1 minute.`,
+  );
   // Without a source's sentence, the joined error; one minute at least.
   assert.equal(failureText(view({ failures: 2, lastError: 'no network', nextCheckAt: SEC - 5 }), NOW), "Couldn't check: no network. Connect tries again in 1 minute.");
   assert.equal(failureText(view(), NOW), '');

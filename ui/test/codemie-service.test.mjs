@@ -533,13 +533,13 @@ test('own_cli_check_uses_updates_check', async () => {
   assert.deepEqual(h.calls.filter((c) => c.name === 'updates_check').map((c) => c.args), [{ force: true }]);
   assert.ok(!names(h.calls).some((n) => /self-update|--version/.test(n)), 'no CLI process for a check');
   assert.deepEqual([h.svc.state.runtime.latest, h.svc.state.runtime.checkedAt], ['0.17.6', 1_800_000_200_000]);
-  answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, cliError: 'Couldn’t check npm for a new CodeMie CLI: offline' });
-  await assert.rejects(() => h.svc.checkCli(), /npm for a new CodeMie CLI: offline/);
-  assert.match(h.svc.state.errors.cli.message, /offline/);
+  answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, cliError: "Couldn't reach npm to check the CodeMie CLI." });
+  await assert.rejects(() => h.svc.checkCli(), /^Error: Couldn't reach npm to check the CodeMie CLI\.$/);
+  assert.equal(h.svc.state.errors.cli.message, "Couldn't reach npm to check the CodeMie CLI.");
 });
 
 test('cli_check_succeeds_when_only_connect_failed', async () => {
-  const appError = 'Couldn’t check GitHub for a new Connect: offline';
+  const appError = "Couldn't reach the CodeMie Connect release page.";
   const h = harness({ direct: { updates_check: updatesView({ current: '0.17.5', latest: '0.17.6', own: true, cliCheckedAt: 1_800_000_300, appError }) } });
   ownCli(h, '0.17.5', null);
   await h.svc.checkCli();

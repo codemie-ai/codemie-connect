@@ -669,8 +669,9 @@ async function runUpdateApp() {
 
   const id = `app-update-${Date.now()}`;
   try {
-    await bridge.updater.downloadAndInstall(id, ({ percent }) => {
-      bannerRunBtn.textContent = `Downloading… ${percent}%`;
+    await bridge.updater.downloadAndInstall(id, ({ percent, message }) => {
+      // `message`: installed, waiting for a CodeMie install to finish before the restart.
+      bannerRunBtn.textContent = message || `Downloading… ${percent}%`;
     });
 
     bannerRunBtn.textContent = 'Installer running…';

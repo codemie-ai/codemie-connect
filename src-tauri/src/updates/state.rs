@@ -166,8 +166,20 @@ pub fn record(f: &mut UpdatesFile, at: i64, answers: &Answers) {
 }
 
 /// The saved state as a launch at `started_at` starts from it: what failed in an earlier run of
-/// Connect is history, so the backoff starts at 15 minutes again and no old error shows.
+/// Connect is history, so the backoff starts at 15 minutes again and no old error shows. A check
+/// time after the launch came from a clock that ran ahead: it is dropped, so it can't put the
+/// next check off until then.
 pub fn for_launch(mut f: UpdatesFile, started_at: i64) -> UpdatesFile {
+    for at in [
+        &mut f.attempted_at,
+        &mut f.checked_at,
+        &mut f.app.checked_at,
+        &mut f.cli.checked_at,
+    ] {
+        if at.is_some_and(|t| t > started_at) {
+            *at = None;
+        }
+    }
     if f.attempted_at.is_none_or(|at| at < started_at) {
         f.failures = 0;
         f.last_error = None;
@@ -295,8 +307,26 @@ mod tests {
         record(&mut f, LAUNCH + 30, &answers(false, false));
         assert_eq!(f.failures, 1);
         assert_eq!(next_check_at(&f, LAUNCH), LAUNCH + 30 + 15 * 60);
-        // Failures of this launch carry on.
-        assert_eq!(for_launch(failed(LAUNCH + 30, 2), LAUNCH).failures, 2);
+    }
+
+    #[test]
+    fn check_times_after_the_launch_are_dropped() {
+        // Only a clock that ran ahead in an earlier run leaves them: the first check is 30 s
+        // after launch, not a year after that clock's check.
+        let year = 365 * 24 * 3600;
+        let mut ahead = failed(LAUNCH + year, 2);
+        ahead.checked_at = Some(LAUNCH + year);
+        ahead.app.checked_at = Some(LAUNCH + year);
+        ahead.cli.checked_at = Some(LAUNCH + year);
+        let f = for_launch(ahead, LAUNCH);
+        assert_eq!((f.attempted_at, f.checked_at), (None, None));
+        assert_eq!((f.app.checked_at, f.cli.checked_at), (None, None));
+        assert_eq!((f.failures, f.last_error.as_deref()), (0, None));
+        assert_eq!(next_check_at(&f, LAUNCH), LAUNCH + 30);
+        // Times before the launch stay.
+        let f = for_launch(checked(LAUNCH - 60), LAUNCH);
+        assert_eq!(f.attempted_at, Some(LAUNCH - 60));
+        assert_eq!(f.checked_at, Some(LAUNCH - 60));
     }
 
     #[test]

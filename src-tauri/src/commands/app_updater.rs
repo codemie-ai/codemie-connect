@@ -9,6 +9,24 @@ use crate::error::{CmdResult, InstallerError};
 
 /// Connect's own update refuses with these (spec §6.6), before it downloads anything.
 const BUSY: &str = "Connect is installing CodeMie tools. Update when that finishes.";
+/// … with this when it runs already (a second press, from any page) …
+const ALREADY: &str = "Connect is already installing this update.";
+/// … with this when the release is no newer than the running copy …
+fn up_to_date(current: &str) -> String {
+    format!("CodeMie Connect {current} is already up to date.")
+}
+/// … and says this while the new app waits for a CodeMie operation the window started meanwhile.
+const WAITING: &str = "Installed. Connect restarts when the CodeMie install finishes.";
+
+/// Connect's own update holds this from before it reads the manifest until it fails, or until
+/// Connect quits once the new app is in place. `download_and_install` is its one writer. Process-
+/// wide, so it holds on the recovery page too, where no workspace opened.
+static UPDATE_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Connect's own update runs: downloading, swapping, or waiting to restart.
+pub(crate) fn update_held() -> bool {
+    UPDATE_HELD.load(Ordering::SeqCst)
+}
 /// … and with this when the new app isn't signed by the running app's team.
 const TEAM_MISMATCH: &str =
     "The downloaded app isn't signed by the same team as this one, so Connect didn't install it.";
@@ -343,10 +361,18 @@ fn parse_manifest(text: &str, platform: &str) -> CmdResult<(String, String, Opti
     Ok((manifest.version, entry.url.clone(), notes))
 }
 
-pub(crate) async fn fetch_manifest(
-    client: &Client,
-    url: &str,
-) -> CmdResult<(String, String, Option<String>)> {
+/// The release manifest's text as the server sent it; the update checks read it this way, so a
+/// timeout stays a timeout.
+pub(crate) async fn manifest_text(client: &Client, url: &str) -> reqwest::Result<String> {
+    client.get(url).send().await?.text().await
+}
+
+/// `parse_manifest` for this platform.
+pub(crate) fn read_manifest(text: &str) -> CmdResult<(String, String, Option<String>)> {
+    parse_manifest(text, platform_key())
+}
+
+async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String, Option<String>)> {
     let failed = |what: &str, e: reqwest::Error| {
         let why = if e.is_timeout() {
             "it timed out".to_string()
@@ -363,7 +389,7 @@ pub(crate) async fn fetch_manifest(
         .text()
         .await
         .map_err(|e| failed("read", e))?;
-    parse_manifest(&text, platform_key())
+    read_manifest(&text)
 }
 
 /// Time limits for the update's network calls; tests lower them.
@@ -398,9 +424,11 @@ pub(crate) fn manifest_client(limits: &Limits) -> CmdResult<Client> {
 }
 
 /// The client for the installer: no limit on the whole download, which `download` times per piece.
+/// https only, a redirect included; tests serve theirs over http on this machine.
 fn download_client(limits: &Limits) -> CmdResult<Client> {
     Client::builder()
         .connect_timeout(limits.connect)
+        .https_only(!cfg!(test))
         .build()
         .map_err(|e| {
             InstallerError::Other(format!("Connect couldn't set up its network client ({e})."))
@@ -572,27 +600,34 @@ pub async fn check_for_update(
 
 /// What decides, before anything is downloaded, whether this copy may update itself now.
 pub(crate) struct Gate<'a> {
-    /// `Core.installer_busy`: setup or a CLI install runs. The update holds it from the download
-    /// until Connect quits, so neither starts under it and quitting asks first.
-    pub busy: &'a AtomicBool,
+    /// The update's own hold (`UPDATE_HELD` in the app), which only the update writes. The
+    /// schedule's CLI install doesn't start while it is held, and Connect doesn't quit until the
+    /// new app is in place (`crate::workspace::exit_allowed`).
+    pub update: &'a AtomicBool,
+    /// `Core.installer_busy`: the window runs setup or a CodeMie install. Only read here.
+    pub window: &'a AtomicBool,
+    /// `Updates::cli_installing`: the schedule installs Connect's CLI copy. Only read here.
+    pub scheduled: &'a AtomicBool,
     /// `Core.quitting_for_update`: set once the new app is in place, so Connect may quit while
-    /// the update still holds `busy` (`crate::workspace::exit_allowed`).
+    /// the update still holds `update`.
     pub quitting: &'a AtomicBool,
     /// `installable` for this copy.
     pub installable: bool,
+    /// The version that runs: only a newer release is installed.
+    pub current: &'a str,
     /// The newest release the last check found, which the refusal names.
     pub latest: Option<String>,
 }
 
-/// Holds `installer_busy` for the update; lets it go when dropped unless `kept`.
+/// Holds the update's flag; lets it go when dropped unless `kept`.
 struct Hold<'a>(Option<&'a AtomicBool>);
 
 impl<'a> Hold<'a> {
-    /// Takes it in one step, so no install starts between the look and the take.
-    fn take(busy: &'a AtomicBool) -> Option<Self> {
-        busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+    /// Takes it in one step, so a second update finds it taken.
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .ok()
-            .map(|_| Self(Some(busy)))
+            .map(|_| Self(Some(flag)))
     }
 
     /// Connect quits holding it.
@@ -603,17 +638,18 @@ impl<'a> Hold<'a> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        if let Some(busy) = self.0 {
-            busy.store(false, Ordering::SeqCst);
+        if let Some(flag) = self.0 {
+            flag.store(false, Ordering::SeqCst);
         }
     }
 }
 
 /// Connect's own update up to the swap. Refuses first, asking nothing of the network, when this
-/// copy isn't installable or CodeMie tools are installing; then reads the manifest, downloads
-/// this platform's installer into `dir` and hands it to `install` (off the async runtime). A
-/// failure lets `busy` go and removes the installer; success keeps it and sets `quitting`, so
-/// Connect can quit to finish the update.
+/// copy isn't installable, the update runs already or CodeMie tools are installing; then reads
+/// the manifest, refuses a release no newer than `current`, downloads this platform's installer
+/// into `dir` and hands it to `install` (off the async runtime). A failure lets `update` go and
+/// removes the installer; success keeps it and sets `quitting`, so Connect can quit to finish the
+/// update. It never writes the window's or the schedule's flag.
 async fn update_app(
     gate: Gate<'_>,
     limits: &Limits,
@@ -626,8 +662,17 @@ async fn update_app(
         let version = gate.latest.as_deref().unwrap_or("the new version");
         return Err(InstallerError::Other(unsigned(version)));
     }
-    let hold = Hold::take(gate.busy).ok_or_else(|| InstallerError::Other(BUSY.into()))?;
+    // Its own hold first, in one step; then the others. The schedule takes its flag before it
+    // reads this one, so the update and the schedule's install never both start.
+    let hold = Hold::take(gate.update).ok_or_else(|| InstallerError::Other(ALREADY.into()))?;
+    if gate.window.load(Ordering::SeqCst) || gate.scheduled.load(Ordering::SeqCst) {
+        return Err(InstallerError::Other(BUSY.into()));
+    }
     let (version, url, _) = fetch_manifest(&manifest_client(limits)?, manifest_url).await?;
+    // A manifest rolled back or pointed elsewhere never installs an older or the same build.
+    if !is_newer_version(gate.current, &version) {
+        return Err(InstallerError::Other(up_to_date(gate.current)));
+    }
     eprintln!("[app-updater] Downloading {version} from {url}");
     let installer = download(&download_client(limits)?, &url, dir, limits, progress).await?;
     let path = installer.clone();
@@ -643,6 +688,25 @@ async fn update_app(
     Ok(())
 }
 
+/// After the swap: waits while the window or the schedule runs a CodeMie operation, which
+/// quitting would end, calling `waiting` once if it has to. The window's operations end within
+/// their time limit (`runner::STREAM_LIMIT`), so the wait does too.
+async fn wait_until_free(
+    window: &AtomicBool,
+    scheduled: &AtomicBool,
+    poll: Duration,
+    waiting: impl FnOnce(),
+) {
+    let busy = || window.load(Ordering::SeqCst) || scheduled.load(Ordering::SeqCst);
+    if !busy() {
+        return;
+    }
+    waiting();
+    while busy() {
+        tokio::time::sleep(poll).await;
+    }
+}
+
 #[tauri::command]
 pub async fn download_and_install(
     call: tauri::ipc::Request<'_>,
@@ -654,17 +718,21 @@ pub async fn download_and_install(
     let core = app
         .try_state::<crate::workspace::WorkspaceState>()
         .and_then(|w| w.core.clone());
-    // No workspace opened: nothing CodeMie runs, nothing to hold, and nothing stops the quit.
+    // No workspace opened (the recovery page): no window operation to wait for, and nothing
+    // stops the quit.
     let (free, quits) = (AtomicBool::new(false), AtomicBool::new(false));
-    let busy = core.as_ref().map_or(&free, |core| &core.installer_busy);
+    let window = core.as_ref().map_or(&free, |core| &core.installer_busy);
     let quitting = core
         .as_ref()
         .map_or(&quits, |core| &core.quitting_for_update);
     let team = updates.team();
     let gate = Gate {
-        busy,
+        update: &UPDATE_HELD,
+        window,
+        scheduled: updates.cli_installing(),
         quitting,
         installable: updates.installable(),
+        current: APP_VERSION,
         latest: updates.view().app.latest,
     };
     let progress = |percent: u8| {
@@ -690,6 +758,21 @@ pub async fn download_and_install(
         return Err(e);
     }
 
+    // The new app is in place. A CodeMie operation the window started during the download ends
+    // first (quitting would stop it); the update's row says why Connect hasn't restarted yet.
+    wait_until_free(
+        window,
+        updates.cli_installing(),
+        Duration::from_millis(250),
+        || {
+            let _ = app.emit(
+                "engine:update-progress",
+                serde_json::json!({ "id": id, "message": WAITING }),
+            );
+        },
+    )
+    .await;
+
     // Give the installer a moment to start
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -701,7 +784,7 @@ pub async fn download_and_install(
 }
 
 /// Called after `download_and_install` succeeded, which set `quitting_for_update`, so the quit
-/// handler lets this exit through while the update still holds `installer_busy`.
+/// handler lets this exit through while the update still holds its flag.
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
     eprintln!("[app-updater] Exiting app to let installer take over");
@@ -994,21 +1077,55 @@ mod tests {
 
     /// A swap that records the installer it got, and answers `answer`.
     fn swap(answer: CmdResult<()>) -> (Swapped, impl FnOnce(PathBuf) -> CmdResult<()> + Send) {
+        swap_doing(move || answer)
+    }
+
+    /// A swap that records the installer it got, then does `then` (what happens meanwhile) and
+    /// answers what it answers.
+    fn swap_doing(
+        then: impl FnOnce() -> CmdResult<()> + Send,
+    ) -> (Swapped, impl FnOnce(PathBuf) -> CmdResult<()> + Send) {
         let swapped = Swapped::default();
         let into = swapped.clone();
         (swapped, move |installer: PathBuf| {
             let bytes = std::fs::read(&installer).unwrap_or_default();
             into.lock().unwrap().push((installer, bytes));
-            answer
+            then()
         })
     }
 
-    fn gate<'a>(busy: &'a AtomicBool, quitting: &'a AtomicBool, installable: bool) -> Gate<'a> {
-        Gate {
-            busy,
-            quitting,
-            installable,
-            latest: Some("3.1.0".into()),
+    /// The three holders' flags, each with its one writer in the app (the update's
+    /// `UPDATE_HELD`, the window's `installer_busy`, the schedule's `cli_installing`), and
+    /// `quitting_for_update`. Never the app's own: tests run side by side.
+    #[derive(Default)]
+    struct Flags {
+        update: Arc<AtomicBool>,
+        window: Arc<AtomicBool>,
+        scheduled: Arc<AtomicBool>,
+        quitting: Arc<AtomicBool>,
+    }
+
+    impl Flags {
+        fn gate(&self, installable: bool) -> Gate<'_> {
+            Gate {
+                update: &self.update,
+                window: &self.window,
+                scheduled: &self.scheduled,
+                quitting: &self.quitting,
+                installable,
+                current: "3.0.0",
+                latest: Some("3.1.0".into()),
+            }
+        }
+
+        /// What the quit and close handlers decide now.
+        fn may_exit(&self) -> bool {
+            crate::workspace::exit_allowed(crate::workspace::Holds {
+                window: self.window.load(SeqCst),
+                scheduled: self.scheduled.load(SeqCst),
+                update: self.update.load(SeqCst),
+                quitting: self.quitting.load(SeqCst),
+            })
         }
     }
 
@@ -1016,10 +1133,10 @@ mod tests {
     async fn install_refuses_when_not_installable() {
         let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
         let dir = tempfile::tempdir().unwrap();
-        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        let flags = Flags::default();
         let (swapped, install) = swap(Ok(()));
         let err = update_app(
-            gate(&busy, &quitting, false),
+            flags.gate(false),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -1035,19 +1152,63 @@ mod tests {
         assert_eq!(hits.load(SeqCst), 0, "nothing was asked of the network");
         assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
         assert!(files_in(dir.path()).is_empty());
-        assert!(!busy.load(SeqCst));
-        assert!(!quitting.load(SeqCst));
+        assert!(!flags.update.load(SeqCst));
+        assert!(!flags.quitting.load(SeqCst));
     }
 
     #[tokio::test]
-    async fn install_refuses_while_busy() {
+    async fn install_refuses_while_codemie_tools_install() {
         let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
         let dir = tempfile::tempdir().unwrap();
-        // Setup or a CLI install holds it.
-        let (busy, quitting) = (AtomicBool::new(true), AtomicBool::new(false));
+        // Setup or a CLI install in the window; the schedule's CLI install.
+        for holder in ["window", "scheduled"] {
+            let flags = Flags::default();
+            let held = if holder == "window" {
+                &flags.window
+            } else {
+                &flags.scheduled
+            };
+            held.store(true, SeqCst);
+            let (swapped, install) = swap(Ok(()));
+            let err = update_app(
+                flags.gate(true),
+                &Limits::default(),
+                &format!("{base}/manifest.json"),
+                dir.path(),
+                |_| {},
+                install,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.to_string(), BUSY, "{holder}");
+            assert_eq!(hits.load(SeqCst), 0, "nothing was asked of the network");
+            assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
+            assert!(files_in(dir.path()).is_empty());
+            assert!(
+                !flags.update.load(SeqCst),
+                "{holder}: the update let its hold go"
+            );
+            assert!(
+                held.load(SeqCst),
+                "{holder}: the install that holds it keeps it"
+            );
+            assert!(
+                !flags.may_exit(),
+                "{holder}: the install still keeps Connect open"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_update_is_refused_while_one_runs() {
+        let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let flags = Flags::default();
+        // The first press downloads.
+        flags.update.store(true, SeqCst);
         let (swapped, install) = swap(Ok(()));
         let err = update_app(
-            gate(&busy, &quitting, true),
+            flags.gate(true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -1058,43 +1219,100 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Connect is installing CodeMie tools. Update when that finishes."
+            "Connect is already installing this update."
         );
         assert_eq!(hits.load(SeqCst), 0, "nothing was asked of the network");
         assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
-        assert!(files_in(dir.path()).is_empty());
-        assert!(busy.load(SeqCst), "the install that holds it keeps it");
-        assert!(
-            !crate::workspace::exit_allowed(busy.load(SeqCst), quitting.load(SeqCst)),
-            "the install still keeps Connect open"
-        );
-    }
-
-    #[test]
-    fn exit_waits_for_an_install_but_not_for_an_installed_update() {
-        use crate::workspace::exit_allowed;
-        assert!(exit_allowed(false, false));
-        assert!(
-            !exit_allowed(true, false),
-            "setup or a CLI install keeps Connect open"
-        );
-        assert!(
-            exit_allowed(true, true),
-            "an installed update quits holding installer_busy"
-        );
-        assert!(exit_allowed(false, true));
+        assert!(flags.update.load(SeqCst), "the first keeps its hold");
+        assert!(!flags.may_exit(), "the first still keeps Connect open");
     }
 
     #[tokio::test]
-    async fn a_finished_update_lets_connect_quit_still_holding_busy() {
+    async fn install_refuses_a_release_no_newer_than_this_copy() {
+        let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
+        let dir = tempfile::tempdir().unwrap();
+        // The release serves 3.1.0: the same build, then an older one than what runs.
+        for (n, current) in ["3.1.0", "3.2.0"].into_iter().enumerate() {
+            let flags = Flags::default();
+            let (swapped, install) = swap(Ok(()));
+            let err = update_app(
+                Gate {
+                    current,
+                    ..flags.gate(true)
+                },
+                &Limits::default(),
+                &format!("{base}/manifest.json"),
+                dir.path(),
+                |_| {},
+                install,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("CodeMie Connect {current} is already up to date.")
+            );
+            assert_eq!(hits.load(SeqCst), n + 1, "only the manifest was read");
+            assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
+            assert!(files_in(dir.path()).is_empty(), "nothing was downloaded");
+            assert!(!flags.update.load(SeqCst));
+            assert!(!flags.quitting.load(SeqCst));
+        }
+    }
+
+    #[test]
+    fn exit_waits_for_codemie_and_for_an_update_until_its_app_is_in_place() {
+        use crate::workspace::{exit_allowed, Holds};
+        let free = Holds::default();
+        assert!(exit_allowed(free));
+        assert!(
+            !exit_allowed(Holds {
+                window: true,
+                ..free
+            }),
+            "setup or a CLI install in the window keeps Connect open"
+        );
+        assert!(
+            !exit_allowed(Holds {
+                scheduled: true,
+                ..free
+            }),
+            "the schedule's CLI install keeps Connect open"
+        );
+        assert!(
+            !exit_allowed(Holds {
+                update: true,
+                ..free
+            }),
+            "an update that downloads or swaps keeps Connect open"
+        );
+        let installed = Holds {
+            update: true,
+            quitting: true,
+            ..free
+        };
+        assert!(exit_allowed(installed), "an installed update quits");
+        // The update's own quit never ends a CodeMie operation.
+        assert!(!exit_allowed(Holds {
+            window: true,
+            ..installed
+        }));
+        assert!(!exit_allowed(Holds {
+            scheduled: true,
+            ..installed
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_finished_update_lets_connect_quit_still_holding_its_flag() {
         let body = vec![9u8; 200 * 1024];
         let (base, _) = release(Installer::Sized(body.clone())).await;
         let dir = tempfile::tempdir().unwrap();
-        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        let flags = Flags::default();
         let (swapped, install) = swap(Ok(()));
         let mut seen = Vec::new();
         update_app(
-            gate(&busy, &quitting, true),
+            flags.gate(true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -1107,18 +1325,22 @@ mod tests {
         assert_eq!(swapped.len(), 1);
         assert_eq!(swapped[0].1, body, "the swap got the whole installer");
         assert_eq!(seen.last(), Some(&100));
-        assert!(busy.load(SeqCst), "no install starts before Connect quits");
-        assert!(quitting.load(SeqCst));
         assert!(
-            crate::workspace::exit_allowed(busy.load(SeqCst), quitting.load(SeqCst)),
-            "Connect may quit to finish the update"
+            flags.update.load(SeqCst),
+            "no schedule install starts before Connect quits"
         );
+        assert!(flags.quitting.load(SeqCst));
+        assert!(
+            !flags.window.load(SeqCst) && !flags.scheduled.load(SeqCst),
+            "the update writes only its own flag"
+        );
+        assert!(flags.may_exit(), "Connect may quit to finish the update");
 
         // A swap that refuses lets it go, leaves no installer behind and doesn't quit.
-        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
+        let flags = Flags::default();
         let (_, install) = swap(Err(InstallerError::Other(TEAM_MISMATCH.into())));
         let err = update_app(
-            gate(&busy, &quitting, true),
+            flags.gate(true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -1128,9 +1350,137 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.to_string(), TEAM_MISMATCH);
-        assert!(!busy.load(SeqCst));
-        assert!(!quitting.load(SeqCst));
+        assert!(!flags.update.load(SeqCst));
+        assert!(!flags.quitting.load(SeqCst));
         assert_eq!(files_in(dir.path()).len(), 1, "only the first one's");
+    }
+
+    #[tokio::test]
+    async fn a_window_operation_ending_mid_update_keeps_the_updates_hold() {
+        let (base, _) = release(Installer::Sized(vec![3; 64 * 1024])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let flags = Flags::default();
+        // Mid-update, the window runs a CodeMie operation and ends it, as
+        // `workspace_installer_busy(true)` then `(false)` do.
+        let (window, update) = (flags.window.clone(), flags.update.clone());
+        let during = Arc::new(Mutex::new(None));
+        let saw = during.clone();
+        let (_, install) = swap_doing(move || {
+            window.store(true, SeqCst);
+            window.store(false, SeqCst);
+            *saw.lock().unwrap() = Some(update.load(SeqCst));
+            Ok(())
+        });
+        update_app(
+            flags.gate(true),
+            &Limits::default(),
+            &format!("{base}/manifest.json"),
+            dir.path(),
+            |_| {},
+            install,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *during.lock().unwrap(),
+            Some(true),
+            "the window's write left the update's hold"
+        );
+        assert!(flags.update.load(SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_leaves_the_windows_hold() {
+        let (base, _) = release(Installer::Sized(vec![3; 64 * 1024])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let flags = Flags::default();
+        // A CodeMie install the window starts during the download; then the swap refuses.
+        let window = flags.window.clone();
+        let (_, install) = swap_doing(move || {
+            window.store(true, SeqCst);
+            Err(InstallerError::Other(TEAM_MISMATCH.into()))
+        });
+        let err = update_app(
+            flags.gate(true),
+            &Limits::default(),
+            &format!("{base}/manifest.json"),
+            dir.path(),
+            |_| {},
+            install,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), TEAM_MISMATCH);
+        assert!(!flags.update.load(SeqCst), "the update let its own go");
+        assert!(
+            flags.window.load(SeqCst),
+            "the window's install still holds"
+        );
+        assert!(!flags.may_exit(), "quitting still asks first");
+    }
+
+    #[tokio::test]
+    async fn the_updates_quit_waits_for_a_window_operation_to_end() {
+        let (base, _) = release(Installer::Sized(vec![3; 64 * 1024])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let flags = Flags::default();
+        // A CodeMie install the window started during the download still runs at the swap.
+        let window = flags.window.clone();
+        let (_, install) = swap_doing(move || {
+            window.store(true, SeqCst);
+            Ok(())
+        });
+        update_app(
+            flags.gate(true),
+            &Limits::default(),
+            &format!("{base}/manifest.json"),
+            dir.path(),
+            |_| {},
+            install,
+        )
+        .await
+        .unwrap();
+        assert!(flags.quitting.load(SeqCst));
+        assert!(
+            !flags.may_exit(),
+            "the update's quit would end the window's install"
+        );
+
+        let told = AtomicUsize::new(0);
+        let window = flags.window.clone();
+        let ends = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            window.store(false, SeqCst);
+        });
+        wait_until_free(
+            &flags.window,
+            &flags.scheduled,
+            Duration::from_millis(10),
+            || {
+                told.fetch_add(1, SeqCst);
+            },
+        )
+        .await;
+        assert!(
+            !flags.window.load(SeqCst),
+            "it waited for the install to end"
+        );
+        assert_eq!(told.load(SeqCst), 1, "the row heard why, once");
+        assert!(flags.may_exit(), "then Connect quits to restart");
+        ends.await.unwrap();
+
+        // Nothing running: it restarts at once, saying nothing.
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_until_free(
+                &flags.window,
+                &flags.scheduled,
+                Duration::from_secs(60),
+                || panic!("nothing to wait for"),
+            ),
+        )
+        .await
+        .expect("no wait");
     }
 
     #[test]

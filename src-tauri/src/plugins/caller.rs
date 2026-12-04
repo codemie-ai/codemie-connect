@@ -354,8 +354,8 @@ mod tests {
                 "{name}"
             );
         }
-        // Connect's own update holds `installer_busy` and reads the update schedule; its check
-        // runs one.
+        // Connect's own update reads the window's and the schedule's busy flags and the update
+        // schedule; its check runs one.
         let app_updater = include_str!("../commands/app_updater.rs");
         for name in ["download_and_install", "check_for_update"] {
             assert_eq!(

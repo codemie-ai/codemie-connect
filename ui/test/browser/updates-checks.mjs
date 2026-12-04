@@ -2,8 +2,8 @@
 // `updates_status` answers with the updates-status contract fixture (times moved to now) and the
 // `updates` scenario's fields over it, `updates_check` and `updates_defer` keep what they change,
 // `check_for_update` offers `updates.app.latest` when it isn't the running 2.2.0 (the legacy
-// installer page still asks), and `download_and_install` waits for `__updateProgress(percent)` and
-// `__updateFail(sentence)`. It proves the window's side (Inbox → Decisions, the bell, Settings →
+// installer page still asks), and `download_and_install` waits for `__updateProgress(percent)`,
+// `__updateWaiting(message)` and `__updateFail(sentence)`. It proves the window's side (Inbox → Decisions, the bell, Settings →
 // Updates, What's new once, the progress text, the refusals' sentences), never the schedule, the
 // download, the signature check or the swap, which Rust's tests cover.
 
@@ -11,7 +11,9 @@ const TITLE = "What's new in CodeMie Connect 2.2.0";
 const NOTES = '## Faster settings\n- **Check now** always checks.\n- Updates show their progress, as of [10:30].\n\n<img src="x" onerror="window.__injected = 1">';
 const BUSY = 'Connect is installing CodeMie tools. Update when that finishes.';
 const UNSIGNED = "This copy of Connect isn't signed, so it can't update itself. Download 2.3.0 from the releases page.";
-const GITHUB = "Couldn't check GitHub for a new Connect: error sending request";
+// Rust's sentence for the release page (updates/mod.rs `RELEASES`).
+const GITHUB = "Couldn't reach the CodeMie Connect release page.";
+const WAITING = 'Installed. Connect restarts when the CodeMie install finishes.';
 const CHECKED = /· Checked (just now|\d+ min ago)$/;
 const DAY = 24 * 60 * 60;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -101,7 +103,7 @@ export async function updateChecks({ open, check, assert, shot }) {
       assert(await row(page).innerText() === BUSY, `the row says ${await row(page).innerText()}`);
       assert(await page.locator(`.ws-toast:has-text("${BUSY}")`).count() === 1, 'no toast says why');
       assert(await page.locator('button[data-action=update-install]:not([disabled])').count() === 1, 'Install does not come back');
-      // `installer_busy` is Rust's to hold while it updates: the window never sets it, so it never clears setup's.
+      // The update holds its own flag in Rust: the window never sets `installer_busy` for it, so it never clears setup's.
       const busyCalls = await page.evaluate(() => window.__bridgeCalls.filter(([op]) => op === 'workspace_installer_busy'));
       assert(busyCalls.length === 0, `the window set installer_busy: ${JSON.stringify(busyCalls)}`);
       assert(errors.length === 0, errors.join(' | '));
@@ -201,7 +203,7 @@ export async function updateChecks({ open, check, assert, shot }) {
       await page.click('button[data-action=update-check]');
       await rowSays(page, 'CodeMie Connect', 'Connect tries again in');
       const text = await row(page).innerText();
-      assert(text === `${GITHUB}. Connect tries again in 15 minutes.`, `the row says ${text}`);
+      assert(text === `${GITHUB} Connect tries again in 15 minutes.`, `the row says ${text}`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await failing.context.close().catch(() => {});
@@ -243,6 +245,19 @@ export async function updateChecks({ open, check, assert, shot }) {
       assert(downloads.length === 1, `download_and_install was called ${downloads.length} times`);
       assert(await page.locator('button[data-action=update-install][disabled]').count() === 1, 'Install can be pressed while it downloads');
       assert(await page.locator('button[data-action=update-check][disabled]').count() === 1, 'Check now can be pressed while it downloads');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+
+    await check(`${theme} updates: installed, the restart waits for a CodeMie install and says so`, async () => {
+      const { page, errors } = fromInbox;
+      await page.evaluate(() => window.__updateProgress(100));
+      await rowSays(page, 'CodeMie Connect', '^Installing…$');
+      // Rust heard a CodeMie install the window started during the download: it ends first.
+      await page.evaluate(text => window.__updateWaiting(text), WAITING);
+      await rowSays(page, 'CodeMie Connect', `^${WAITING}$`);
+      await page.click('.ws-bell');
+      await page.waitForSelector(`.ws-decision[data-update-key="update:app"]:has-text("${WAITING}")`);
+      assert(await page.locator('.ws-decision[data-update-key="update:app"] button[data-action=update-install]').count() === 0, 'Update… while it waits to restart');
       assert(errors.length === 0, errors.join(' | '));
     });
     await fromInbox.context.close().catch(() => {});

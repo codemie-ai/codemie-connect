@@ -147,9 +147,11 @@ pub fn run() {
             // Version checks for Connect and the CodeMie CLI on their own schedule. Managed even
             // without a workspace, so `updates_status` always answers; `updates.json` stays in
             // the default folder, never in a data folder the person chose.
+            // The schedule's CLI install waits while the window runs a CodeMie operation or
+            // Connect's own update runs.
             let busy: updates::Busy = match core.clone() {
-                Some(core) => Arc::new(move || core.installer_busy.load(Ordering::Relaxed)),
-                None => Arc::new(|| false),
+                Some(core) => Arc::new(move || core.installer_busy.load(Ordering::SeqCst) || commands::app_updater::update_held()),
+                None => Arc::new(commands::app_updater::update_held),
             };
             app.manage(updates::Updates::start(
                 app.handle(),
@@ -315,7 +317,8 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested{api,..}=event {
                 if let Some(state)=app.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{
-                    // `exit_allowed`: an install holds Connect open; an installed update lets it quit.
+                    // `exit_allowed`: a CodeMie operation or a running update holds Connect open; an
+                    // installed update lets it quit once nothing else runs.
                     if !core.may_exit(){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
                     else{core.stop_background();}
                 }}

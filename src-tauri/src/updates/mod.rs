@@ -7,13 +7,14 @@
 pub mod state;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use tauri::{AppHandle, Emitter};
 
-use crate::commands::app_updater::{fetch_manifest, is_newer_version};
+use crate::commands::app_updater::{is_newer_version, manifest_text, read_manifest};
 use crate::error::CmdResult;
 use crate::workspace::models::{Result, Settings, WorkspaceError};
 use crate::workspace::schedules;
@@ -26,7 +27,8 @@ const FILE_NAME: &str = "updates.json";
 const TICK: i64 = 60;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Whether something CodeMie runs (setup, an install) that the CLI copy must not move under.
+/// Whether something runs that the CLI copy must not move under: a CodeMie operation in the
+/// window (setup, an install) or Connect's own update.
 pub type Busy = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Installs this version of Connect's own CLI copy; answers the version that runs then.
 pub type Install = Arc<dyn Fn(String) -> BoxFuture<'static, CmdResult<String>> + Send + Sync>;
@@ -85,6 +87,8 @@ struct Inner {
     deps: UpdateDeps,
     /// `deps.team`'s answer, once read.
     team: std::sync::OnceLock<Option<String>>,
+    /// The schedule installs Connect's CLI copy; `install_if_due` is its one writer.
+    cli_installing: AtomicBool,
     state: Mutex<State>,
     /// How many rounds have ended; a caller waits for the one that covers its request.
     ended: tokio::sync::watch::Sender<u64>,
@@ -149,6 +153,7 @@ impl Updates {
             started_at,
             deps,
             team: std::sync::OnceLock::new(),
+            cli_installing: AtomicBool::new(false),
             state: Mutex::new(State {
                 file,
                 ..State::default()
@@ -176,6 +181,12 @@ impl Updates {
     /// This copy can install a release of itself: signed by a team, on macOS.
     pub fn installable(&self) -> bool {
         crate::commands::app_updater::installable(self.team().as_deref())
+    }
+
+    /// Set while the schedule installs Connect's CLI copy. Only read outside this module: Connect's
+    /// own update refuses and quitting waits while it is.
+    pub fn cli_installing(&self) -> &AtomicBool {
+        &self.0.cli_installing
     }
 
     /// Checks when `force`d or due and answers the state once that check, and the CLI install it
@@ -359,8 +370,14 @@ impl Updates {
     }
 
     /// Moves Connect's own CLI copy to the version the last check found, unless something CodeMie
-    /// runs: then a later tick tries again.
+    /// runs or Connect updates itself: then a later tick tries again. `cli_installing` is held
+    /// from before `busy` is read until the install ends, so Connect's own update, which takes
+    /// its flag before it reads this one, never starts beside it.
     async fn install_if_due(&self) {
+        if self.0.state.lock().unwrap().install.is_none() {
+            return;
+        }
+        let _installing = Holding::new(&self.0.cli_installing);
         if (self.0.deps.busy)() {
             return;
         }
@@ -423,6 +440,22 @@ impl Updates {
     async fn settled(&self) {
         let round = self.0.state.lock().unwrap().started;
         self.ended(round).await;
+    }
+}
+
+/// Holds a flag until dropped, a panic included.
+struct Holding<'a>(&'a AtomicBool);
+
+impl<'a> Holding<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -525,37 +558,61 @@ fn is_update_key(key: &str) -> bool {
     })
 }
 
+/// Where a check reads, and the one sentence the window shows when it couldn't: in general, or
+/// when it took too long.
+struct Source {
+    failed: &'static str,
+    late: &'static str,
+}
+
+const RELEASES: Source = Source {
+    failed: "Couldn't reach the CodeMie Connect release page.",
+    late: "Couldn't reach the CodeMie Connect release page in time.",
+};
+const NPM: Source = Source {
+    failed: "Couldn't reach npm to check the CodeMie CLI.",
+    late: "Couldn't reach npm in time to check the CodeMie CLI.",
+};
+
+impl Source {
+    /// The sentence for the window; what went wrong (an address in it) goes to the log only.
+    fn unreached(&self, timed_out: bool, why: &dyn std::fmt::Display) -> String {
+        let sentence = if timed_out { self.late } else { self.failed };
+        log::warn!("{sentence} {why}");
+        sentence.to_string()
+    }
+}
+
 /// Connect's newest release, this platform's installer and the release notes, from the manifest
-/// on GitHub; an error is a sentence naming GitHub.
+/// on GitHub; an error is `RELEASES`' sentence.
 async fn app_latest(
     http: &Http,
     url: &str,
 ) -> std::result::Result<(String, String, Option<String>), String> {
-    let failed =
-        |e: &dyn std::fmt::Display| format!("Couldn't check GitHub for a new Connect: {e}");
-    let http = http.as_ref().map_err(|e| failed(e))?;
-    fetch_manifest(http, url).await.map_err(|e| failed(&e))
+    let http = http.as_ref().map_err(|e| RELEASES.unreached(false, e))?;
+    let text = manifest_text(http, url)
+        .await
+        .map_err(|e| RELEASES.unreached(e.is_timeout(), &e))?;
+    read_manifest(&text).map_err(|e| RELEASES.unreached(false, &e))
 }
 
-/// The CLI's latest version on npm; an error is a sentence naming npm.
+/// The CLI's latest version on npm; an error is `NPM`'s sentence.
 async fn registry_latest(http: &Http, url: &str) -> std::result::Result<String, String> {
-    let failed =
-        |e: &dyn std::fmt::Display| format!("Couldn't check npm for a new CodeMie CLI: {e}");
-    let http = http.as_ref().map_err(|e| failed(e))?;
+    let http = http.as_ref().map_err(|e| NPM.unreached(false, e))?;
     let answer: serde_json::Value = http
         .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| failed(&e))?
+        .map_err(|e| NPM.unreached(e.is_timeout(), &e))?
         .json()
         .await
-        .map_err(|e| failed(&e))?;
+        .map_err(|e| NPM.unreached(e.is_timeout(), &e))?;
     answer["version"]
         .as_str()
         .filter(|v| semver::Version::parse(v).is_ok())
         .map(str::to_string)
-        .ok_or_else(|| failed(&"its answer named no version."))
+        .ok_or_else(|| NPM.unreached(false, &"its answer named no version."))
 }
 
 /// The version of the CLI on PATH, through the time-limited runner; `None` when it doesn't answer.
@@ -748,19 +805,20 @@ mod tests {
         let updates = open(dir.path(), deps(OFFLINE, false, &fake));
         let view = updates.check(true).await;
         assert_eq!(view.failures, 1);
-        let error = view.last_error.clone().expect("a reason");
-        // A sentence per source, naming it.
-        assert!(
-            error.contains("Couldn't check GitHub for a new Connect")
-                && error.contains("Couldn't check npm for a new CodeMie CLI"),
-            "{error}"
+        // One plain sentence per source, naming it; what reqwest said (the address in it) stays
+        // in the log.
+        assert_eq!(
+            view.app.error.as_deref(),
+            Some("Couldn't reach the CodeMie Connect release page.")
         );
-        assert!(view
-            .app
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("GitHub")));
-        assert!(view.cli.error.as_deref().is_some_and(|e| e.contains("npm")));
+        assert_eq!(
+            view.cli.error.as_deref(),
+            Some("Couldn't reach npm to check the CodeMie CLI.")
+        );
+        assert_eq!(
+            view.last_error.as_deref(),
+            Some("Couldn't reach the CodeMie Connect release page. Couldn't reach npm to check the CodeMie CLI.")
+        );
         assert_eq!(view.checked_at, None);
         let attempted = view.attempted_at.expect("attempted");
         assert_eq!(view.next_check_at, attempted + 900);
@@ -1034,13 +1092,121 @@ mod tests {
         assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
         assert!(view.cli.checked_at.is_some());
         assert_eq!(view.cli.error, None);
-        assert!(view
-            .app
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("GitHub")));
+        assert_eq!(
+            view.app.error.as_deref(),
+            Some("Couldn't reach the CodeMie Connect release page.")
+        );
         assert_eq!((view.failures, view.checked_at), (1, None));
         assert_eq!(fake.installs(), ["0.17.6"], "npm answered");
+    }
+
+    #[tokio::test]
+    async fn a_source_that_answers_too_late_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::from_secs(2)).await;
+        let mut d = deps(&base, true, &Arc::default());
+        d.http = Ok(reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap());
+        let view = open(dir.path(), d).check(true).await;
+        assert_eq!(
+            view.app.error.as_deref(),
+            Some("Couldn't reach the CodeMie Connect release page in time.")
+        );
+        assert_eq!(
+            view.cli.error.as_deref(),
+            Some("Couldn't reach npm in time to check the CodeMie CLI.")
+        );
+    }
+
+    #[test]
+    fn a_check_time_from_a_clock_that_ran_ahead_doesnt_stop_the_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = 1_800_000_000;
+        let ahead = launch + 365 * 24 * 3600;
+        // An earlier run checked while the Mac's clock was a year ahead.
+        let saved = UpdatesFile {
+            app: state::AppVersions {
+                latest: Some("3.1.0".into()),
+                checked_at: Some(ahead),
+                ..Default::default()
+            },
+            cli: state::CliVersions {
+                latest: Some("0.17.6".into()),
+                checked_at: Some(ahead),
+                ..Default::default()
+            },
+            checked_at: Some(ahead),
+            attempted_at: Some(ahead),
+            failures: 2,
+            last_error: Some("Couldn't reach npm to check the CodeMie CLI.".into()),
+            ..Default::default()
+        };
+        state::save(&dir.path().join("updates.json"), &saved).unwrap();
+        let updates = Updates::open(
+            None,
+            dir.path(),
+            deps(OFFLINE, false, &Arc::default()),
+            launch,
+            "3.0.0",
+        );
+        let view = updates.view();
+        assert_eq!(view.next_check_at, launch + 30, "30 s after launch");
+        assert_eq!((view.attempted_at, view.checked_at), (None, None));
+        assert_eq!((view.app.checked_at, view.cli.checked_at), (None, None));
+        assert_eq!((view.failures, view.last_error), (0, None));
+        // What was learned stays.
+        assert_eq!(view.app.latest.as_deref(), Some("3.1.0"));
+        assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
+    }
+
+    #[tokio::test]
+    async fn the_cli_install_holds_its_own_flag_and_waits_for_connects_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let mut d = deps(&base, false, &fake);
+        // `busy` as the app wires it: the window's CodeMie operation, or Connect's own update.
+        let (window, update) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let (w, u) = (window.clone(), update.clone());
+        d.busy = Arc::new(move || w.load(SeqCst) || u.load(SeqCst));
+        // What the schedule's own flag said while its install ran.
+        let me: Arc<Mutex<Option<Updates>>> = Arc::default();
+        let during: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (handle, seen) = (me.clone(), during.clone());
+        d.install = Arc::new(
+            move |version: String| -> BoxFuture<'static, CmdResult<String>> {
+                let flag = handle
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|u| u.cli_installing().load(SeqCst));
+                seen.lock().unwrap().extend(flag);
+                Box::pin(async move { Ok(version) })
+            },
+        );
+        let updates = open(dir.path(), d);
+        *me.lock().unwrap() = Some(updates.clone());
+
+        updates.check(true).await;
+        assert!(
+            during.lock().unwrap().is_empty(),
+            "not under Connect's update"
+        );
+        assert!(!updates.cli_installing().load(SeqCst), "let go unused");
+
+        update.store(false, SeqCst);
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert_eq!(*during.lock().unwrap(), [true], "held while it installs");
+        assert!(!updates.cli_installing().load(SeqCst), "let go after it");
+        assert_eq!(updates.view().cli.current.as_deref(), Some("0.17.6"));
+        me.lock().unwrap().take();
     }
 
     #[tokio::test]
@@ -1249,7 +1415,7 @@ mod tests {
             )]
             .into(),
         };
-        state::save(&dir.path().join("updates.json"), &file).unwrap();
+        // Launched 1000 s before that check: the state as this run of Connect has it.
         let updates = Updates::open(
             None,
             dir.path(),
@@ -1257,6 +1423,7 @@ mod tests {
             checked - 1000,
             "3.0.0",
         );
+        updates.0.state.lock().unwrap().file = file;
         let value = serde_json::to_value(updates.view()).unwrap();
         assert!(value.get("notified").is_none(), "the window never sees it");
         crate::plugins::testkit::contract_fixture("updates-status.json", &value);

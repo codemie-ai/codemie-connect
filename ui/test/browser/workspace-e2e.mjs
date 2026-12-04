@@ -1273,11 +1273,13 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         if (cmd === 'check_for_update') return updates?.app?.latest && updates.app.latest !== '2.2.0' ? updates.app.latest : null;
         if (cmd === 'workspace_installer_busy') { calls.push(['workspace_installer_busy', args]); return null; }
         // Connect's own update: `__updateProgress(percent)` sends what Rust sends as it downloads,
+        // `__updateWaiting(message)` what it sends while the restart waits for a CodeMie install,
         // `__updateFail(sentence)` ends it as a refusal does (Rust's errors are plain strings).
         if (cmd === 'download_and_install') {
           calls.push(['download_and_install', args]);
           return new Promise((resolve, reject) => {
             window.__updateProgress = percent => window.__emitNative('engine:update-progress', { id: args.id, percent });
+            window.__updateWaiting = message => window.__emitNative('engine:update-progress', { id: args.id, message });
             window.__updateFail = reject;
           });
         }
