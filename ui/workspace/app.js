@@ -571,7 +571,9 @@ async function render() {
   // selection, undo history and IME composition survive the re-render around it.
   const keepReply = reply && (document.activeElement === reply || unsavedReply) ? reply : null;
   const focused = document.activeElement;
-  const refocus = focused && focused !== document.body && root.contains(focused) ? controlSelector(focused) : null;
+  // A control disabled for its action (Review & send while it sends) no longer holds focus, though
+  // the engine may report it until the next frame: its redrawn copy is not focused.
+  const refocus = focused && focused !== document.body && !focused.disabled && root.contains(focused) ? controlSelector(focused) : null;
   // A field typed in keeps its caret (and selection) when the render puts focus back on it.
   const caret = refocus && typeof focused.selectionStart === 'number' ? { value: focused.value, range: [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] } : null;
   heldRender = false;
