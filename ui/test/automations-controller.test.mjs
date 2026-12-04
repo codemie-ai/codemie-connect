@@ -309,6 +309,51 @@ test('Approve & send sends the edited lines; a stale thread opens the inspector 
   assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-roadmap-budget', action: 'approve_send', editedMessages: ['Hi Priya,\n\nLet’s review the Q4 cap first.\n\nBest,\nTaylor'], replyAll: true }]);
 });
 
+test('Approve & send claimed as dispatching returns at once and settles when snapshotChanged lands', async () => {
+  const { inspect, digest } = twinContract();
+  const { ctl, state, calls, snapshot } = hubHarness({
+    answers: { twin_event_inspect: inspect, twin_digest: digest },
+    onMutate: (_op, data) => ({ resolved: false, state: 'dispatching', status: 'dispatching', approvalId: data.approvalId }),
+  });
+  const ui = state.automations;
+  ctl.input({ dataset: { keep: 'approval:ap-release-chan:0' }, value: 'We can lock Thursday 18:00 UTC once SRE confirms.' });
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan' }));
+  assert.match(calls.toasts.at(-1)[0], /^Sending to Engineering · Release/);
+  assert.equal(ui.text['approval:ap-release-chan:0'], 'We can lock Thursday 18:00 UTC once SRE confirms.', 'edit stays until background send finishes');
+
+  // While still `dispatching` in the snapshot, nothing settles yet.
+  const dispatchingSnap = {
+    ...snapshot,
+    records: snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 1, data: { ...r.data, status: 'dispatching', dispatchedAt: Math.floor(Date.now() / 1000) } } : r)),
+  };
+  ctl.snapshotChanged(dispatchingSnap);
+  assert.equal(calls.toasts.filter(([, tone]) => tone === 'success').length, 0);
+
+  // Background live check catches a newer message and restores `pending` with `lastError`: opens the inspector with Send anyway.
+  const movedSnap = {
+    ...snapshot,
+    records: snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 2, data: { ...r.data, status: 'pending', lastError: { code: 'conflict', message: STALE } } } : r)),
+  };
+  ctl.snapshotChanged(movedSnap);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.errors['approval:ap-release-chan']?.force, true);
+  assert.equal(ui.inspector?.answer, inspect);
+
+  // Send anyway claims `dispatching` again, then settles as `sent` -> toast + edit cleared.
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan', force: 'true' }));
+  const sentSnap = {
+    ...snapshot,
+    records: [
+      ...snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 3, data: { ...r.data, status: 'sent' } } : r)),
+      { id: 'act-sent-1', kind: 'twin_activity', updatedAt: Math.floor(Date.now() / 1000), data: { approvalId: 'ap-release-chan', outcome: 'approved_sent' } },
+    ],
+  };
+  ctl.snapshotChanged(sentSnap);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(calls.toasts.at(-1)[0], /^Sent to Engineering · Release\./);
+  assert.equal(ui.text['approval:ap-release-chan:0'], undefined);
+});
+
 test('an approval Microsoft won’t send yet asks for consent; dismiss and draft-only resolve it', async () => {
   const { ctl, state, calls } = hubHarness({
     onMutate: (op, data) => {

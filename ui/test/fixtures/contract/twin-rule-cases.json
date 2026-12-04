@@ -75,15 +75,34 @@
       }
     },
     {
-      "expected": "dm-sender-name",
+      "expected": "fallback-dm",
       "message": {
         "connectionId": "conn-1",
         "data": {
           "channel": "chat",
           "chatType": "oneOnOne",
-          "from": "robin HALE"
+          "from": "robin HALE",
+          "fromId": "aad-user-impersonator"
         },
-        "id": "dm-robin",
+        "id": "dm-robin-name-only",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:other",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "dm-sender-id",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "oneOnOne",
+          "from": "Robin (Renamed)",
+          "fromId": "AAD-USER-ROBIN"
+        },
+        "id": "dm-robin-id",
         "kind": "message",
         "revision": "1",
         "source": "chat:19:other",
@@ -599,6 +618,7 @@
       "connectionId": "conn-1",
       "data": {
         "id": "dm-sender-name",
+        "label": "Robin Hale",
         "mode": "draft",
         "targetKind": "dm",
         "targetRef": "Robin Hale"
@@ -608,6 +628,22 @@
       "revision": "1",
       "source": "local",
       "updatedAt": 130,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "dm-sender-id",
+        "label": "Robin Hale",
+        "mode": "draft",
+        "targetKind": "dm",
+        "targetRef": "aad-user-robin"
+      },
+      "id": "dm-sender-id",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 135,
       "workspaceId": "personal"
     },
     {

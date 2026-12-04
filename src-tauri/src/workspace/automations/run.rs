@@ -707,8 +707,10 @@ pub(crate) fn stage_vault_note_safely(
 impl Core {
     /// Executes a claimed `automation_run` job. Every run that is not stopped leaves a run
     /// record: `ok` with its output and deliveries, `skipped` with the reason, or `failed`
-    /// with the error and no output. A stopped run (Stop, delete, quit) leaves none.
+    /// with the error and no output. A stopped run (Stop, delete, quit) leaves none, unless its
+    /// post has already gone out.
     pub(in crate::workspace) async fn run_automation(&self, job: &Job) -> Result<String> {
+        let _claim_guard = self.track_active_claim(&job.id, job.attempts);
         let a = {
             let r = self.repo()?;
             r.check_claim(&job.id, job.attempts)?;
@@ -721,18 +723,42 @@ impl Core {
             })?
         };
         let mut log = RunLog::new(job, &a);
-        match self.attempt(job, &a, &mut log).await {
-            Err(mut e) if e.code != "cancelled" => {
-                if self.began_posting(job) {
-                    e.message = format!(
-                        "{} The post may already be out: check the conversation before running it again.",
-                        e.message
-                    );
+        let renew_ms = self
+            .claim_renew_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(50);
+        let renew_every = Duration::from_millis(renew_ms);
+        let outcome = {
+            let fut = self.attempt(job, &a, &mut log);
+            tokio::pin!(fut);
+            let mut pulse =
+                tokio::time::interval_at(tokio::time::Instant::now() + renew_every, renew_every);
+            loop {
+                tokio::select! {
+                    res = &mut fut => break res,
+                    _ = pulse.tick() => {
+                        if let Ok(mut r) = self.repo() {
+                            let _ = r.renew_claim(&job.id, job.attempts, 300);
+                        }
+                    }
                 }
-                self.record_failure(&log, &e);
+            }
+        };
+        match outcome {
+            Err(mut e) => {
+                let began = self.began_posting(job);
+                if e.code != "cancelled" || began {
+                    if began {
+                        e.message = format!(
+                            "{} The post may already be out: check the conversation before running it again.",
+                            e.message
+                        );
+                    }
+                    self.record_failure(&log, &e);
+                }
                 Err(e)
             }
-            result => result,
+            Ok(v) => Ok(v),
         }
     }
 
@@ -752,7 +778,9 @@ impl Core {
                 .unwrap_or_default();
             let autopilot = load_autopilot_settings(&r, PERSONAL)?;
             let account = if reads_microsoft(a, &log.trigger) {
-                Some(signed_in(&r, &w)?)
+                let mut c = signed_in(&r, &w)?;
+                c.job_fence = Some((job.id.clone(), job.attempts));
+                Some(c)
             } else {
                 None
             };
@@ -786,14 +814,6 @@ impl Core {
         let wants_draft = (a.deliver.draft_reply || wants_reply_action)
             && a.replies_to_message()
             && message.is_some();
-        let texts = match (&account, message) {
-            (Some(c), Some(s)) if a.read.trigger_conversation || wants_draft => {
-                let window = prompts::draft_window(&*self.repo()?, &w, c, s)?;
-                self.full_mail_texts(c, &window, &started.cancel, MAIL_READ_DEADLINE)
-                    .await?
-            }
-            _ => FullTexts::new(),
-        };
         // A run about a message, meeting or task reads it in full; any other reads only what
         // is new since the automation's last run.
         let about_source = log.trigger["sourceId"].is_string();
@@ -817,6 +837,27 @@ impl Core {
                     .await?
             }
             _ => Vec::new(),
+        };
+        let chat_picture_count: usize = chats.iter().map(|chat| chat.pictures.len()).sum();
+        let (texts, trigger_pictures) = match (&account, message) {
+            (Some(c), Some(s)) if a.read.trigger_conversation || wants_draft => {
+                let window = prompts::draft_window(&*self.repo()?, &w, c, s)?;
+                let mut texts = self
+                    .full_mail_texts(c, &window, &started.cancel, MAIL_READ_DEADLINE)
+                    .await?;
+                let pics = self
+                    .conversation_pictures_from(
+                        c,
+                        &window,
+                        &s.id,
+                        &mut texts,
+                        &started.cancel,
+                        chat_picture_count + 1,
+                    )
+                    .await;
+                (texts, pics)
+            }
+            _ => (FullTexts::new(), Vec::new()),
         };
         let zone = self.repo()?.settings()?.time_zone;
         let reading = Reading {
@@ -942,6 +983,7 @@ impl Core {
                 chats
                     .iter()
                     .flat_map(|chat| chat.pictures.clone())
+                    .chain(trigger_pictures)
                     .collect(),
                 &built.input,
             ),
@@ -1049,11 +1091,15 @@ impl Core {
             None
         };
         let mut r = self.repo()?;
-        // Without its claim (Stop, delete, quit) the run stores nothing. After a post, access
-        // or the account changing only keeps its tasks, draft and notification from being made.
+        // Without its claim (Stop, delete, quit) the run stores nothing — EXCEPT once a post went
+        // out (`reply_sent`), where the sent message must always leave its run record and coverage
+        // (unless the automation itself was deleted).
         let local = match check_run_guards(&r, job, &w, account.as_ref()) {
             Ok(()) => true,
-            Err(e) if reply_sent && r.check_claim(&job.id, job.attempts).is_ok() => {
+            Err(e) if reply_sent => {
+                if r.record("automation", &a.id, None, Some(PERSONAL)).is_err() {
+                    return Err(e);
+                }
                 warnings.push(format!(
                     "{} The post went out; no tasks or notification were made.",
                     e.message
@@ -1185,6 +1231,10 @@ impl Core {
         if !warnings.is_empty() {
             record.data["warning"] = warnings.join(" ").into();
         }
+        if reply_sent && r.check_claim(&job.id, job.attempts).is_err() {
+            r.commit_sent_automation_run(job, &record, DONE)?;
+            return Ok(DONE.into());
+        }
         let current = stored_job(&r, job)?;
         r.commit_automation_run(
             &current,
@@ -1293,8 +1343,8 @@ impl Core {
     fn began_posting(&self, job: &Job) -> bool {
         self.repo()
             .ok()
-            .and_then(|r| r.jobs().ok())
-            .and_then(|jobs| jobs.into_iter().find(|j| j.id == job.id))
+            .and_then(|r| r.jobs_by_id(&[job.id.as_str()]).ok())
+            .and_then(|jobs| jobs.into_iter().next())
             .is_some_and(|j| j.payload["dispatchStartedAt"].is_i64())
     }
 
@@ -4306,13 +4356,19 @@ mod tests {
             approvals[0].data["dispatchTarget"]
         );
 
-        core.request(mutation(
-            &core,
-            Operation::TwinApprovalResolve,
-            json!({"approvalId": approvals[0].id, "action": "approve_send"}),
-        ))
-        .await
-        .unwrap();
+        let ap_id = approvals[0].id.clone();
+        let claimed = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": ap_id, "action": "approve_send"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(claimed["state"], "dispatching");
+        while core.twin_sends.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let posts = core.sent_graph_posts();
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].url, TEAM_POST);
@@ -4556,6 +4612,9 @@ mod tests {
         ))
         .await
         .unwrap();
+        while core.twin_sends.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(core.sent_graph_posts().len(), 1);
         assert_eq!(core.sent_graph_posts()[0].url, TEAM_POST);
     }
@@ -4588,5 +4647,63 @@ mod tests {
         let run = &runs(&core)[0];
         assert!(!delivered(run).contains(&"tasks_created".to_string()));
         assert!(run.data.get("createdTaskIds").is_none());
+    }
+
+    #[tokio::test]
+    async fn long_run_renews_its_claim_and_saves_sent_post_even_if_claim_expires_after_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, gate) = FakeRunner::gated(vec![Ok(team_answer())]);
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), Arc::new(fake), ready(), graph.clone());
+        seed_sending(&core).await;
+        core.claim_renew_ms
+            .store(50, std::sync::atomic::Ordering::Relaxed);
+        save(&core, team_post("auto_confident")).await;
+        graph.answer(TEAM_CHECK, json!({"value": []}));
+        let jid = run_now(&core, "auto-post").await;
+
+        let mut claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
+        assert_eq!(claimed.id, jid);
+        // Force a nearly-expired lease before starting; heartbeat renewal must extend it.
+        claimed.lease_until = Some(now() + 1);
+        core.repo().unwrap().save_job(&claimed).unwrap();
+
+        // Also expire the lease right after the outbound POST succeeds so `commit_sent_automation_run`
+        // is exercised on an already-sent post whose claim lapsed.
+        let jid_for_hook = jid.clone();
+        graph.after_post(move |core_hook, posts| {
+            if posts == 1 {
+                let mut r = core_hook.repo().unwrap();
+                let mut j = r.jobs_by_id(&[jid_for_hook.as_str()]).unwrap().remove(0);
+                j.lease_until = Some(0);
+                r.save_job(&j).unwrap();
+            }
+        });
+
+        let started = gate.started.notified();
+        let c_run = core.clone();
+        let handle = tokio::spawn(async move { c_run.run_automation(&claimed).await });
+        started.await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let renewed = job(&core, &jid);
+        assert!(
+            renewed.lease_until.unwrap_or(0) >= now() + 200,
+            "lease must be renewed while running: {:?}",
+            renewed.lease_until
+        );
+        gate.release.notify_one();
+        let out = handle.await.unwrap().unwrap();
+        assert_eq!(out, super::DONE);
+        assert_eq!(core.sent_graph_posts().len(), 1);
+        let saved_runs = runs(&core);
+        assert_eq!(
+            saved_runs.len(),
+            1,
+            "sent post must always save its run record"
+        );
+        assert_eq!(saved_runs[0].data["status"], "ok");
+        assert!(delivered(&saved_runs[0]).contains(&"reply_sent".to_string()));
+        assert!(saved_runs[0].data["coverage"].is_object());
+        assert_eq!(job(&core, &jid).state, "succeeded");
     }
 }

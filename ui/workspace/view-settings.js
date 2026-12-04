@@ -170,6 +170,8 @@ const WRITE_CAPS = [
   ['calendar_write', 'Create calendar events', 'Schedule events from Connect. You review every event before it is created.', 'calendar'],
   ['mail_send', 'Reply in Outlook', 'Send Outlook replies you wrote and reviewed in Connect.', 'mail'],
   ['chat_send', 'Reply in Teams', 'Reply in existing Teams chats after review.', 'chat'],
+  ['channels', 'Read Teams channels', 'List joined Teams and channels and read watched channel threads (Team.ReadBasic.All, Channel.ReadBasic.All, ChannelMessage.Read.All).', 'users'],
+  ['channel_send', 'Reply in Teams channels', 'Reply in Teams channel threads (Channel.ReadBasic.All, ChannelMessage.Send).', 'users'],
 ];
 
 function microsoftPanel(s, auth) {

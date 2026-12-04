@@ -13,9 +13,9 @@ const num = value => (typeof value === 'number' && Number.isFinite(value) ? valu
 
 const createdAt = r => Number(r?.data?.createdAt) || Number(r?.updatedAt) || 0;
 
-/** Twin replies held for a decision (`twin_approval` still pending), newest first. */
+/** Twin replies held for a decision (`twin_approval` pending or actively dispatching), newest first. */
 export const pendingApprovals = s => records(s, 'twin_approval')
-  .filter(r => (r.data?.status ?? 'pending') === 'pending')
+  .filter(r => ['pending', 'dispatching'].includes(r.data?.status ?? 'pending'))
   .sort((a, b) => createdAt(b) - createdAt(a));
 
 /** Approved replies whose sending stopped part-way (`unknown_outcome`: Connect quit or a write
@@ -163,17 +163,18 @@ function conversationPair(raw) {
   return pairOf(rest.slice(0, i).trim(), after.slice(0, j).trim());
 }
 
-/** The sender's addresses and names, lower case (`extract_sender_emails_and_names`). */
+/** The sender's addresses and Microsoft user ids, lower case (`extract_sender_emails_and_names` + `extract_sender_ids`). */
 function senders(d) {
   const emails = [];
-  const names = [];
+  const ids = [];
   const email = value => {
     const v = str(value).trim().replace(/^[<>]+|[<>]+$/g, '').trim().toLowerCase();
     if (v.includes('@') && !v.startsWith('@') && !emails.includes(v)) emails.push(v);
   };
-  const name = value => {
-    const v = str(value).trim().toLowerCase();
-    if (v && !names.includes(v)) names.push(v);
+  const userId = value => {
+    const raw = str(value).trim();
+    const v = (/^user:/i.test(raw) ? raw.slice(5).trim() : raw).toLowerCase();
+    if (v && !ids.includes(v)) ids.push(v);
   };
   email(d.fromAddress);
   email(d.senderEmail);
@@ -184,16 +185,13 @@ function senders(d) {
     const lt = t.indexOf('<');
     const gt = t.lastIndexOf('>');
     if (lt >= 0 && lt < gt) {
-      name(t.slice(0, lt).trim().replace(/^"+|"+$/g, ''));
       email(t.slice(lt + 1, gt));
     } else if (t.includes('@') && !t.includes(' ')) email(t);
-    else name(t);
   }
-  name(d.senderName);
-  name(d.fromName);
-  name(d.from?.emailAddress?.name);
-  name(d.from?.user?.displayName);
-  return { emails, names };
+  userId(d.fromId);
+  userId(d.senderId);
+  userId(d.from?.user?.id);
+  return { emails, ids };
 }
 
 /** Where a message was said (`inspect_message`): a channel, mail, a group chat or a DM. */
@@ -233,9 +231,9 @@ function domainOf(ref) {
 
 /**
  * The enabled rule native applies to `message`, from `rules` as `commRules` gives them; null for
- * none. In order: the channel, the chat id, the sender's address (or a Teams sender's name), the mail domain, then the
- * fallback for any other 1:1 chat. A channel post never falls back. An enabled rule in `off` mode
- * still wins its tier.
+ * none. In order: the channel, the chat id, the sender's address (or Microsoft user id for DMs;
+ * display names never match), the mail domain, then the fallback for any other 1:1 chat. A channel
+ * post never falls back. An enabled rule in `off` mode still wins its tier.
  */
 export function matchRule(rules, message) {
   if (!message) return null;
@@ -253,9 +251,10 @@ export function matchRule(rules, message) {
   const bySender = on.find(r => {
     if (!((r.targetKind === 'mail' && m.isMail) || (r.targetKind === 'dm' && m.dmLike))) return false;
     const target = lower(r.targetRef);
-    if (!target || target === '*' || target.startsWith('@') || target.startsWith('*@')) return false;
-    // Mail matches the address only: its display name is whatever the sender typed.
-    return m.emails.includes(target) || (r.targetKind !== 'mail' && m.names.includes(target));
+    if (!target || target === '*' || target.startsWith('@') || target.startsWith('*@')
+      || target.startsWith('chat:') || target.startsWith('group:') || target.startsWith('channel:')) return false;
+    const uid = target.startsWith('user:') ? target.slice(5).trim() : target;
+    return m.emails.includes(target) || (r.targetKind === 'dm' && !!uid && m.ids.includes(uid));
   });
   if (bySender) return bySender;
   const byDomain = m.isMail && on.find(r => {

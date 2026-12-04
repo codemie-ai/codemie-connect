@@ -381,8 +381,68 @@ pub fn asks_something(message: &Record) -> bool {
         || REQUEST_VERB_CUES.iter().any(|cue| text.contains(cue))
 }
 
-fn has_large_recipient_list_or_mailing_list(message: &Record) -> bool {
-    mailing_list_indicators(&message.data) || large_recipient_list(&message.data)
+/// Why an incoming mail message must be skipped altogether (0 replies, 0 holds) under RFC 3834 /
+/// auto-responder loop-prevention rules (`Auto-Submitted`, `Precedence: bulk|list|junk|auto_reply`,
+/// `X-Auto-Response-Suppress`, `X-Autoreply` / `X-Autorespond`).
+pub(super) fn auto_submitted_or_bulk_reason(data: &Value) -> Option<&'static str> {
+    let classify = |name: &str, raw_val: &str| -> Option<&'static str> {
+        let val = raw_val.trim().to_ascii_lowercase();
+        if val.is_empty() {
+            return None;
+        }
+        match name {
+            "auto-submitted" => {
+                let primary = val.split(';').next().unwrap_or("").trim();
+                (!primary.is_empty() && primary != "no").then_some("Auto-submitted message")
+            }
+            "precedence" => matches!(
+                val.as_str(),
+                "bulk" | "list" | "junk" | "auto_reply" | "auto-reply"
+            )
+            .then_some("Bulk or list Precedence header"),
+            "x-auto-response-suppress" => val
+                .split(',')
+                .map(str::trim)
+                .any(|tok| !tok.is_empty() && tok != "none")
+                .then_some("Auto-response suppressed"),
+            "x-autoreply" | "x-autorespond" => {
+                (!matches!(val.as_str(), "no" | "false" | "0")).then_some("Auto-submitted message")
+            }
+            _ => None,
+        }
+    };
+
+    if let Some(headers) = data["headers"].as_object() {
+        for (k, v) in headers {
+            let kl = k.trim().to_ascii_lowercase();
+            if let Some(reason) = classify(&kl, v.as_str().unwrap_or("")) {
+                return Some(reason);
+            }
+        }
+    }
+    if let Some(hdr_arr) = data["internetMessageHeaders"].as_array() {
+        for hdr in hdr_arr {
+            let name = hdr["name"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let val = hdr["value"].as_str().unwrap_or("");
+            if let Some(reason) = classify(&name, val) {
+                return Some(reason);
+            }
+        }
+    }
+    None
+}
+
+/// Why a live Graph mail trigger (`internetMessageHeaders`) is an automatic or bulk message that
+/// must never be answered.
+pub(super) fn live_mail_skip_reason(live: &Value) -> Option<&'static str> {
+    let data = json!({
+        "internetMessageHeaders": live["internetMessageHeaders"].clone(),
+    });
+    auto_submitted_or_bulk_reason(&data)
 }
 
 /// Why a mail reply must wait for approval, judged on the trigger message as Microsoft has it
@@ -403,7 +463,7 @@ pub(super) fn live_mail_hold_reason(live: &Value) -> Option<&'static str> {
     }
 }
 
-/// `List-Id`, `List-Unsubscribe`, `List-Post` or `Precedence: bulk|list` (or a flag saying so).
+/// `List-Id`, `List-Unsubscribe`, or `List-Post` (or a flag saying so).
 fn mailing_list_indicators(data: &Value) -> bool {
     if data["isMailingList"] == true
         || data["mailingList"] == true
@@ -424,9 +484,6 @@ fn mailing_list_indicators(data: &Value) -> bool {
             {
                 return true;
             }
-            if kl == "precedence" && matches!(vs.as_str(), "list" | "bulk") {
-                return true;
-            }
         }
     }
     if let Some(hdr_arr) = data["internetMessageHeaders"].as_array() {
@@ -440,9 +497,6 @@ fn mailing_list_indicators(data: &Value) -> bool {
             if matches!(name.as_str(), "list-id" | "list-unsubscribe" | "list-post")
                 && !val.is_empty()
             {
-                return true;
-            }
-            if name == "precedence" && matches!(val.as_str(), "list" | "bulk") {
                 return true;
             }
         }
@@ -496,6 +550,39 @@ pub fn loop_guard(recent_auto_sends: &[i64], now_ts: i64) -> Option<String> {
         .then(|| "Loop guard: 2 auto-replies sent in last 15m".to_string())
 }
 
+/// Account-wide rate cap across all rules: holds when Connect already auto-sent `max_per_hour`
+/// replies in the last hour or `max_per_day` replies in the last 24 hours.
+pub fn global_auto_send_cap(
+    all_auto_sends: &[i64],
+    now_ts: i64,
+    max_per_hour: usize,
+    max_per_day: usize,
+) -> Option<String> {
+    let hour_start = now_ts.saturating_sub(3_600);
+    let hour_count = all_auto_sends
+        .iter()
+        .copied()
+        .filter(|&ts| ts >= hour_start && ts <= now_ts)
+        .count();
+    if hour_count >= max_per_hour {
+        return Some(format!(
+            "Hourly auto-reply cap reached ({max_per_hour}/h across all rules)"
+        ));
+    }
+    let day_start = now_ts.saturating_sub(86_400);
+    let day_count = all_auto_sends
+        .iter()
+        .copied()
+        .filter(|&ts| ts >= day_start && ts <= now_ts)
+        .count();
+    if day_count >= max_per_day {
+        return Some(format!(
+            "Daily auto-reply cap reached ({max_per_day}/day across all rules)"
+        ));
+    }
+    None
+}
+
 /// Stage 1 deterministic pre-filter (0 LLM tokens).
 pub fn prefilter(message: &Record, recent_auto_sends: &[i64], now_ts: i64) -> PrefilterDecision {
     let data = &message.data;
@@ -519,6 +606,9 @@ pub fn prefilter(message: &Record, recent_auto_sends: &[i64], now_ts: i64) -> Pr
     }
     if is_automated_sender(message) {
         return PrefilterDecision::Skip("Automated sender".into());
+    }
+    if let Some(reason) = auto_submitted_or_bulk_reason(data) {
+        return PrefilterDecision::Skip(reason.into());
     }
 
     let text = data["text"].as_str().unwrap_or("");
@@ -544,7 +634,13 @@ pub fn prefilter(message: &Record, recent_auto_sends: &[i64], now_ts: i64) -> Pr
         return PrefilterDecision::ForceApproval(reason);
     }
 
-    if has_large_recipient_list_or_mailing_list(message) {
+    if mailing_list_indicators(data) {
+        return PrefilterDecision::ForceApproval(
+            "Mailing list: replies to a list always wait for approval".into(),
+        );
+    }
+
+    if large_recipient_list(data) {
         return PrefilterDecision::ForceApproval("Large recipient list (>8)".into());
     }
 
@@ -1352,8 +1448,86 @@ mod tests {
         );
         assert_eq!(
             prefilter(&dl_mail, &[], now),
-            PrefilterDecision::ForceApproval("Large recipient list (>8)".into())
+            PrefilterDecision::ForceApproval(
+                "Mailing list: replies to a list always wait for approval".into()
+            )
         );
+
+        // RFC 3834 Auto-Submitted, Precedence: bulk|list|junk|auto_reply, and X-Auto-Response-Suppress -> Skip
+        for (hdr_name, hdr_val, expected_reason) in [
+            ("Auto-Submitted", "auto-replied", "Auto-submitted message"),
+            (
+                "Auto-Submitted",
+                "auto-generated; owner-email=\"ops@acme.example\"",
+                "Auto-submitted message",
+            ),
+            ("Precedence", "bulk", "Bulk or list Precedence header"),
+            ("Precedence", "list", "Bulk or list Precedence header"),
+            ("Precedence", "junk", "Bulk or list Precedence header"),
+            ("Precedence", "auto_reply", "Bulk or list Precedence header"),
+            (
+                "X-Auto-Response-Suppress",
+                "All",
+                "Auto-response suppressed",
+            ),
+            (
+                "X-Auto-Response-Suppress",
+                "DR, OOF, AutoReply",
+                "Auto-response suppressed",
+            ),
+            ("X-Autoreply", "yes", "Auto-submitted message"),
+        ] {
+            let auto_mail = msg_record(
+                "m-auto",
+                "mail:inbox",
+                json!({
+                    "channel": "mail",
+                    "from": "Colleague",
+                    "fromAddress": "peer@acme.example",
+                    "internetMessageHeaders": [{"name": hdr_name, "value": hdr_val}],
+                    "title": "Out of office?",
+                    "text": "Can you reach me next week?",
+                    "isMine": false
+                }),
+            );
+            assert_eq!(
+                prefilter(&auto_mail, &[], now),
+                PrefilterDecision::Skip(expected_reason.into()),
+                "header {hdr_name}: {hdr_val}"
+            );
+        }
+
+        // Auto-Submitted: no and X-Auto-Response-Suppress: None are ordinary human mail -> Pass
+        let human_mail = msg_record(
+            "m-human",
+            "mail:inbox",
+            json!({
+                "channel": "mail",
+                "from": "Colleague",
+                "fromAddress": "peer@acme.example",
+                "internetMessageHeaders": [
+                    {"name": "Auto-Submitted", "value": "no"},
+                    {"name": "X-Auto-Response-Suppress", "value": "None"}
+                ],
+                "title": "Quick question",
+                "text": "Can we move standup?",
+                "isMine": false
+            }),
+        );
+        assert_eq!(prefilter(&human_mail, &[], now), PrefilterDecision::Pass);
+
+        // Global rate caps across all rules
+        let ten_in_hour: Vec<i64> = (0..10).map(|i| now - i * 120).collect();
+        assert_eq!(
+            global_auto_send_cap(&ten_in_hour, now, 10, 30),
+            Some("Hourly auto-reply cap reached (10/h across all rules)".into())
+        );
+        let thirty_in_day: Vec<i64> = (0..30).map(|i| now - 4_000 - i * 1_000).collect();
+        assert_eq!(
+            global_auto_send_cap(&thirty_in_day, now, 10, 30),
+            Some("Daily auto-reply cap reached (30/day across all rules)".into())
+        );
+        assert_eq!(global_auto_send_cap(&ten_in_hour[..9], now, 10, 30), None);
     }
 
     #[test]

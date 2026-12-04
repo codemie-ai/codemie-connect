@@ -26,8 +26,9 @@ use crate::workspace::twin::rules::{
 };
 use crate::workspace::twin::triage::{
     build_topic_relevance_prompt, check_relevance_deterministic, copied_only_mail,
-    live_mail_hold_reason, loop_guard, parse_topic_check_output, parse_topic_check_str, prefilter,
-    topic_check_schema, PrefilterDecision, RelevanceOutcome,
+    global_auto_send_cap, live_mail_hold_reason, live_mail_skip_reason, loop_guard,
+    parse_topic_check_output, parse_topic_check_str, prefilter, topic_check_schema,
+    PrefilterDecision, RelevanceOutcome,
 };
 use crate::workspace::twin::{
     JOB_TWIN_REPLY, KIND_COMM_RULE, KIND_TWIN_ACTIVITY, KIND_TWIN_APPROVAL, KIND_TWIN_SETTINGS,
@@ -446,6 +447,20 @@ fn recent_auto_sends_for_conv(r: &Repository, wid: &str, conv_id: &str) -> Resul
                 )
         })
         .map(|rec| rec.data["createdAt"].as_i64().unwrap_or(rec.updated_at))
+        .collect())
+}
+
+fn recent_auto_sends_for_workspace(r: &Repository, wid: &str, since_ts: i64) -> Result<Vec<i64>> {
+    Ok(r.local_records(wid, KIND_TWIN_ACTIVITY)?
+        .into_iter()
+        .filter(|rec| {
+            matches!(
+                rec.data["outcome"].as_str(),
+                Some("auto_sent" | "auto_sent_halted")
+            )
+        })
+        .map(|rec| rec.data["createdAt"].as_i64().unwrap_or(rec.updated_at))
+        .filter(|&ts| ts >= since_ts)
         .collect())
 }
 
@@ -1048,7 +1063,7 @@ impl DispatchSurface {
                 // Graph sorts a filtered message list only by a property the filter names
                 // first, so the filter opens with an always-true `receivedDateTime` clause.
                 graph::endpoint(&format!(
-                    "/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'{encoded_conv}'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview"
+                    "/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'{encoded_conv}'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft"
                 ))
             }
         }
@@ -1093,6 +1108,30 @@ impl DispatchSurface {
         }
     }
 
+    /// Outbound payload for an automatic reply (`gate_and_dispatch`). Marks outgoing mail as
+    /// automatic via RFC 3834 `Auto-Submitted: auto-replied` and Exchange `X-Auto-Response-Suppress: All`
+    /// under MAPI `PS_INTERNET_HEADERS`, preventing two auto-responders from looping.
+    pub(in crate::workspace) fn post_auto_body(&self, text: &str) -> Value {
+        match self {
+            Self::Chat { .. } | Self::Channel { .. } => self.post_body(text),
+            Self::Mail { .. } => json!({
+                "comment": text,
+                "message": {
+                    "singleValueExtendedProperties": [
+                        {
+                            "id": "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted",
+                            "value": "auto-replied"
+                        },
+                        {
+                            "id": "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress",
+                            "value": "All"
+                        }
+                    ]
+                }
+            }),
+        }
+    }
+
     fn to_target_json(&self) -> Value {
         match self {
             Self::Chat { chat_id } => json!({ "kind": "chat", "chatId": chat_id }),
@@ -1134,6 +1173,9 @@ pub(in crate::workspace) fn evaluate_live_graph_items(
     };
 
     for item in items {
+        if item["isDraft"] == true {
+            continue;
+        }
         if !item["messageType"].is_null() && item["messageType"] != "message" {
             continue;
         }
@@ -1783,9 +1825,12 @@ impl Core {
                 return Ok(0);
             }
 
-            let all_messages = r.provider_records(&c.id, "message")?;
-            let cached_ids: HashSet<String> = all_messages.iter().map(|m| m.id.clone()).collect();
+            let cached_flags = r.provider_message_flags(&c.id)?;
+            let cached_ids: HashSet<String> = cached_flags.into_iter().map(|(id, _)| id).collect();
             let mut state = load_sync_state(&r);
+            let before_initialized = state.initialized;
+            let before_account = state.account_id.clone();
+            let before_len = state.seen_messages.len();
             if state.account_id != c.id {
                 state = TwinSyncState {
                     account_id: c.id.clone(),
@@ -1794,31 +1839,37 @@ impl Core {
                 };
             }
             let known: HashSet<String> = state.seen_messages.iter().cloned().collect();
-            let mut new_msgs: Vec<Record> = all_messages
-                .iter()
-                .filter(|m| {
-                    !known.contains(&m.id)
-                        && record_selected(m, &w)
-                        && source_permitted(m, &c)
-                        && source_available(m)
-                })
-                .cloned()
-                .collect();
-            new_msgs.sort_by(|a, b| prompts::newest_order(a).cmp(&prompts::newest_order(b)));
+            let added_ids: Vec<String> = cached_ids.difference(&known).cloned().collect();
 
             state.seen_messages.retain(|mid| cached_ids.contains(mid));
-            for id_str in &cached_ids {
-                if !known.contains(id_str) {
-                    state.seen_messages.push(id_str.clone());
-                }
-            }
+            let retained_len = state.seen_messages.len();
+            state.seen_messages.extend(added_ids.iter().cloned());
             let first_round = !state.initialized;
             state.initialized = true;
-            save_sync_state(&mut r, &state)?;
+            let state_changed = first_round
+                || before_initialized != state.initialized
+                || before_account != state.account_id
+                || retained_len != before_len
+                || !added_ids.is_empty();
+            if state_changed {
+                save_sync_state(&mut r, &state)?;
+            }
 
-            if first_round || new_msgs.is_empty() {
+            if first_round || added_ids.is_empty() {
                 return Ok(0);
             }
+
+            let mut new_msgs: Vec<Record> = r
+                .provider_records_by_ids(&c.id, "message", &added_ids)?
+                .into_iter()
+                .filter(|m| {
+                    record_selected(m, &w) && source_permitted(m, &c) && source_available(m)
+                })
+                .collect();
+            if new_msgs.is_empty() {
+                return Ok(0);
+            }
+            new_msgs.sort_by(|a, b| prompts::newest_order(a).cmp(&prompts::newest_order(b)));
 
             let rules = load_comm_rules(&r, &w.id)?;
             if rules.is_empty() {
@@ -2141,6 +2192,18 @@ impl Core {
             job.payload["conversationId"].as_str().unwrap_or(""),
             Some(&source),
         );
+        // Mail sync omits `internetMessageHeaders`; check RFC 3834 / bulk headers before spending Claude tokens.
+        if is_mail_message(&source) {
+            if let Ok(surface) = resolve_dispatch_surface(&source) {
+                if let Some(url) = surface.mail_trigger_url() {
+                    if let Ok(live) = self.graph_reads.get(self, &c, &url).await {
+                        if live_mail_skip_reason(&live).is_some() {
+                            return Ok(TwinOutcome::Skipped);
+                        }
+                    }
+                }
+            }
+        }
         let purpose = if is_mail_message(&source) {
             Purpose::MailDraft
         } else {
@@ -2692,6 +2755,14 @@ impl Core {
             // `g.rule` carries the playbook's threshold folded in (`execute_twin_job`).
             let threshold = rule.confidence_threshold.max(g.rule.confidence_threshold);
             let recent_sends = recent_auto_sends_for_conv(&r, &g.w.id, g.conv_id)?;
+            let all_recent_sends =
+                recent_auto_sends_for_workspace(&r, &g.w.id, now_ts.saturating_sub(86_400))?;
+            let global_cap = global_auto_send_cap(
+                &all_recent_sends,
+                now_ts,
+                autopilot.hourly_auto_send_cap(),
+                autopilot.daily_auto_send_cap(),
+            );
             let stage1 = match g.target {
                 ReplyTarget::WorkflowPost => loop_guard(&recent_sends, now_ts),
                 // A skip ended above.
@@ -2703,6 +2774,8 @@ impl Core {
                 }
             };
             let reason = if let Some(reason) = stage1 {
+                Some(reason)
+            } else if let Some(reason) = global_cap {
                 Some(reason)
             } else if g.source.data["liveMinimal"] == true {
                 Some("Microsoft has not fully synced this message yet".into())
@@ -2746,15 +2819,33 @@ impl Core {
         if let Some(reason) = hold_reason {
             return self.hold_for_approval(g, output, &reason, now_ts);
         }
-        // A reply into a mailing list or a large group always waits for the user. Mail sync does
-        // not keep list headers, so they are read from Microsoft now; a failed read holds too.
+        // Automatic/bulk mail is skipped; mailing lists and large recipient lists wait for approval.
+        // Mail sync does not keep internet headers, so they are read from Microsoft now; a failed read holds too.
         if let Some(url) = g.surface.mail_trigger_url() {
-            let reason = match self.graph_reads.get(self, g.c, &url).await {
-                Ok(live) => live_mail_hold_reason(&live).map(str::to_string),
-                Err(_) => Some("Live Graph pre-send check unavailable".to_string()),
-            };
-            if let Some(reason) = reason {
-                return self.hold_for_approval(g, output, &reason, now());
+            match self.graph_reads.get(self, g.c, &url).await {
+                Ok(live) => {
+                    if let Some(skip_reason) = live_mail_skip_reason(&live) {
+                        if g.target != ReplyTarget::WorkflowPost {
+                            output.decision = "skip".into();
+                            output.messages.clear();
+                            output.why =
+                                format!("No reply needed: {}.", skip_reason.to_lowercase());
+                            return self.no_reply_needed(g, output, now());
+                        }
+                        return self.hold_for_approval(g, output, skip_reason, now());
+                    }
+                    if let Some(reason) = live_mail_hold_reason(&live) {
+                        return self.hold_for_approval(g, output, reason, now());
+                    }
+                }
+                Err(_) => {
+                    return self.hold_for_approval(
+                        g,
+                        output,
+                        "Live Graph pre-send check unavailable",
+                        now(),
+                    );
+                }
             }
         }
 
@@ -3031,7 +3122,7 @@ impl Core {
             }
 
             let op_id = deterministic_request_uuid(&g.job.id, idx);
-            let post_body = g.surface.post_body(line);
+            let post_body = g.surface.post_auto_body(line);
             match self
                 .graph_reads
                 .post(
@@ -4185,7 +4276,7 @@ mod tests {
         }));
         answer_mail_trigger(&graph, "mail-list-1", live);
         graph.answer(
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-list-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview",
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-list-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": []}),
         );
         let outcome = core.run_next_twin_job().await.unwrap();
@@ -4202,11 +4293,10 @@ mod tests {
     #[tokio::test]
     async fn mail_to_a_list_or_more_than_eight_people_is_held_and_a_small_group_sends() {
         let _clock = pin_now(TWIN_TEST_NOW);
-        // A list message: Microsoft has List-Id / Precedence headers the stored record lacks.
+        // A list message: Microsoft has List-Id headers the stored record lacks -> held for approval.
         let (outcome, posts, reason) = mail_reply_against(json!({
             "internetMessageHeaders": [
-                {"name": "List-Id", "value": "<platform-eng.lists.example.test>"},
-                {"name": "Precedence", "value": "list"}
+                {"name": "List-Id", "value": "<platform-eng.lists.example.test>"}
             ],
             "toRecipients": [mail_addr("Platform Eng", "platform-eng@lists.example.test")],
             "ccRecipients": [],
@@ -4215,6 +4305,28 @@ mod tests {
         assert_eq!(outcome, TwinOutcome::HeldForApproval);
         assert_eq!(posts, 0);
         assert!(reason.unwrap().starts_with("Mailing list"));
+
+        // RFC 3834 Auto-Submitted, Precedence: bulk/list, and X-Auto-Response-Suppress are skipped outright.
+        for (hdr_name, hdr_val) in [
+            ("Auto-Submitted", "auto-replied"),
+            ("Precedence", "bulk"),
+            ("Precedence", "list"),
+            ("X-Auto-Response-Suppress", "All"),
+        ] {
+            let (outcome, posts, reason) = mail_reply_against(json!({
+                "internetMessageHeaders": [{"name": hdr_name, "value": hdr_val}],
+                "toRecipients": [mail_addr("Taylor Reed", "taylor@example.test")],
+                "ccRecipients": [],
+            }))
+            .await;
+            assert_eq!(
+                outcome,
+                TwinOutcome::Skipped,
+                "header {hdr_name}: {hdr_val}"
+            );
+            assert_eq!(posts, 0);
+            assert_eq!(reason, None);
+        }
 
         // A distribution of 9 on To and Cc.
         let crowd: Vec<Value> = (1..=9)
@@ -4235,8 +4347,30 @@ mod tests {
         assert_eq!(posts, 0);
         assert_eq!(reason.as_deref(), Some("Large recipient list (>8)"));
 
-        // Three people, no list headers: it sends.
-        let (outcome, posts, reason) = mail_reply_against(plain_small_group_mail()).await;
+        // Three people, no list headers: it sends AND marks outgoing mail Auto-Submitted: auto-replied.
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(
+            &core,
+            "mail-list-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Hi Dana,\n\nConfirmed: Thursday 18:00 UTC.\n\nBest,\nTaylor"],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Confirmed freeze schedule.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        answer_mail_trigger(&graph, "mail-list-1", plain_small_group_mail());
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-list-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({"value": []}),
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
         assert_eq!(
             outcome,
             TwinOutcome::AutoSent {
@@ -4244,8 +4378,92 @@ mod tests {
                 halted_mid_burst: false
             }
         );
-        assert_eq!(posts, 1);
-        assert_eq!(reason, None);
+        let sent_posts = core.sent_graph_posts();
+        assert_eq!(sent_posts.len(), 1);
+        let ext_props = sent_posts[0].body["message"]["singleValueExtendedProperties"]
+            .as_array()
+            .expect("Auto-Submitted extended properties present");
+        assert!(ext_props.iter().any(|p| {
+            p["id"] == "String {00020386-0000-0000-C000-000000000046} Name Auto-Submitted"
+                && p["value"] == "auto-replied"
+        }));
+        assert!(ext_props.iter().any(|p| {
+            p["id"] == "String {00020386-0000-0000-C000-000000000046} Name X-Auto-Response-Suppress"
+                && p["value"] == "All"
+        }));
+    }
+
+    #[tokio::test]
+    async fn global_auto_reply_cap_across_all_rules_holds_once_hourly_limit_is_reached() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        {
+            let mut r = core.repo().unwrap();
+            let mut ap = load_autopilot_settings(&r, "personal").unwrap();
+            ap.max_auto_sends_per_hour = Some(2);
+            r.put_record(&Record {
+                id: "autopilot".into(),
+                kind: KIND_TWIN_SETTINGS.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: TWIN_TEST_NOW,
+                data: ap.to_value(),
+            })
+            .unwrap();
+            // Seed 2 auto_sent activities in *different* conversations within the last hour.
+            for (idx, conv) in ["chat:other-a", "chat:other-b"].iter().enumerate() {
+                r.put_record(&Record {
+                    id: format!("act-prior-{idx}"),
+                    kind: KIND_TWIN_ACTIVITY.into(),
+                    connection_id: None,
+                    workspace_id: Some("personal".into()),
+                    source: "local".into(),
+                    revision: id(),
+                    updated_at: TWIN_TEST_NOW - 300,
+                    data: json!({
+                        "conversationId": conv,
+                        "outcome": "auto_sent",
+                        "createdAt": TWIN_TEST_NOW - 300,
+                    }),
+                })
+                .unwrap();
+            }
+        }
+        seed_inbound_mail(
+            &core,
+            "mail-cap-1",
+            "Can you confirm the freeze window?",
+            1000,
+        );
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Confirmed."],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Confirmed freeze schedule.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        answer_mail_trigger(&graph, "mail-cap-1", plain_small_group_mail());
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-cap-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({"value": []}),
+        );
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(outcome, TwinOutcome::HeldForApproval);
+        assert_eq!(core.sent_graph_posts().len(), 0);
+        let approvals = core
+            .repo()
+            .unwrap()
+            .local_records("personal", KIND_TWIN_APPROVAL)
+            .unwrap();
+        assert_eq!(
+            approvals[0].data["holdReason"].as_str(),
+            Some("Hourly auto-reply cap reached (2/h across all rules)")
+        );
     }
 
     fn confident_send(text: &str) -> Value {
@@ -4326,7 +4544,7 @@ mod tests {
         runner.push_json(confident_send("Confirmed."));
         answer_mail_trigger(&graph, "mail-live-1", plain_small_group_mail());
         graph.answer(
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-live-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview",
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-live-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": [{
                 "id": "mail-live-2",
                 "receivedDateTime": "1970-01-01T00:16:55Z",
@@ -4372,7 +4590,7 @@ mod tests {
         runner.push_json(reply);
         answer_mail_trigger(&graph, "mail-exec-1", plain_small_group_mail());
         graph.answer(
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-exec-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview",
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-exec-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": []}),
         );
 
@@ -4529,7 +4747,7 @@ mod tests {
         // Microsoft would let it through: no list, three people.
         answer_mail_trigger(&graph, "mail-cc-1", plain_small_group_mail());
         graph.answer(
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-cc-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview",
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-cc-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": []}),
         );
 
@@ -4565,7 +4783,7 @@ mod tests {
         let url = surface.live_check_url();
         assert_eq!(
             url,
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv%27%271'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview"
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv%27%271'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft"
         );
         assert!(graph::validate_graph_url(&url).is_ok());
         assert_eq!(
@@ -4646,7 +4864,7 @@ mod tests {
 
         answer_mail_trigger(&graph, "prov-mail-grp-1", plain_small_group_mail());
         // First: user already replied via Outlook Sent -> AbortedUserReplied
-        let mail_check_url = "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-grp-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview";
+        let mail_check_url = "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-grp-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft";
         graph.sequence(
             mail_check_url,
             vec![
@@ -5416,6 +5634,97 @@ mod tests {
         // The pictures were read with Connect's own sign-in, only the one Teams hosts.
         assert!(graph.calls().iter().any(|u| u == shot));
         assert!(!graph.calls().iter().any(|u| u.contains("example.com")));
+    }
+
+    #[tokio::test]
+    async fn the_twin_looks_at_inline_cid_images_in_mail_even_when_has_attachments_is_false() {
+        let _clock = pin_now(TWIN_TEST_NOW);
+        let (_dir, core, runner, graph) = test_core_with_twin_rule(ActionMode::Auto);
+        seed_inbound_mail(&core, "mail-shot-1", "See the error screenshot below", 1000);
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages/mail-shot-1?$select=uniqueBody",
+            json!({
+                "uniqueBody": {
+                    "contentType": "html",
+                    "content": "<p>See <img src=\"cid:shot01@ex\"> and broken <img src=\"cid:missing@ex\"> please?</p>"
+                }
+            }),
+        );
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages/mail-shot-1/attachments?$select=id,name,contentType,size,isInline,contentId",
+            json!({
+                "value": [
+                    {
+                        "@odata.type": "#microsoft.graph.fileAttachment",
+                        "id": "att-shot-1",
+                        "name": "shot.png",
+                        "contentType": "image/png",
+                        "size": 16,
+                        "isInline": true,
+                        "contentId": "<shot01@ex>"
+                    }
+                ]
+            }),
+        );
+        let val_url =
+            "https://graph.microsoft.com/v1.0/me/messages/mail-shot-1/attachments/att-shot-1/$value";
+        graph.answer_bytes(val_url, b"\x89PNG\r\n\x1a\n0000");
+        answer_mail_trigger(
+            &graph,
+            "mail-shot-1",
+            json!({
+                "internetMessageHeaders": [],
+                "toRecipients": [mail_addr("Taylor", "taylor@example.test")],
+                "ccRecipients": []
+            }),
+        );
+        // Live check includes an unsent draft in Drafts (`isDraft: true`), which must be ignored.
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-shot-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
+            json!({
+                "value": [
+                    {
+                        "id": "draft-unsent-1",
+                        "isDraft": true,
+                        "receivedDateTime": "2026-12-03T12:00:10Z",
+                        "sentDateTime": null,
+                        "from": null,
+                        "subject": "Re: See the error screenshot below"
+                    }
+                ]
+            }),
+        );
+        runner.push_json(json!({
+            "decision": "send",
+            "messages": ["Hi Dana,\n\nThat screenshot shows an expired token.\n\nBest,\nTaylor"],
+            "confidence": 0.95,
+            "playbookUsed": "formal-stakeholders",
+            "language": "en",
+            "why": "Answered inline screenshot.",
+            "riskFlags": [],
+            "citations": []
+        }));
+        let outcome = core.run_next_twin_job().await.unwrap();
+        assert_eq!(
+            outcome,
+            TwinOutcome::AutoSent {
+                sent_lines: 1,
+                halted_mid_burst: false
+            }
+        );
+        let spec = &runner.calls()[0];
+        let given: Vec<(&str, &str)> = spec
+            .images
+            .iter()
+            .map(|i| (i.label.as_str(), i.media_type.as_str()))
+            .collect();
+        assert_eq!(given, [("[picture 1]", "image/png")]);
+        let messages = spec.input["messages"].to_string();
+        assert!(
+            messages.contains("See [picture 1] and broken [image] please?"),
+            "{messages}"
+        );
+        assert!(graph.calls().iter().any(|u| u == val_url));
     }
 
     fn plus_reply_json() -> Value {

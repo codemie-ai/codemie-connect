@@ -607,6 +607,24 @@ impl Repository {
         }
         self.visible_where(scope, " AND kind IN (SELECT kind FROM wanted_kinds)", false)
     }
+    /// [`visible_records_of_kinds`] restricted to rows with `updated_at >= since`.
+    pub fn visible_records_of_kinds_updated_since(
+        &self,
+        scope: &SnapshotScope,
+        kinds: &[&str],
+        since: i64,
+    ) -> Result<Vec<Record>> {
+        self.db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS wanted_kinds(kind TEXT NOT NULL); DELETE FROM wanted_kinds;")?;
+        let mut add = self.db.prepare("INSERT INTO wanted_kinds VALUES(?1)")?;
+        for k in kinds {
+            add.execute([k])?;
+        }
+        self.visible_where(
+            scope,
+            &format!(" AND updated_at>={since} AND kind IN (SELECT kind FROM wanted_kinds)"),
+            false,
+        )
+    }
     /// The messages a view sees of these conversations (`conversationId`, "" for none, as the
     /// Inbox projection groups them), as the snapshot holds them before the projection.
     pub fn visible_messages_of(
@@ -643,7 +661,7 @@ impl Repository {
         let active = &scope.active;
         let visible = scope.visible.as_ref();
         let cid = visible.map(|c| c.id.as_str()).unwrap_or("__unavailable__");
-        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind<>'automation_run'{wanted} ORDER BY updated_at DESC"))?;
+        let mut local_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id='' AND (workspace_id=?1 OR (workspace_id='' AND kind IN ('plugin_item','plugin_widget'))) AND kind NOT IN ('automation_run','automation_state','twin_state'){wanted} ORDER BY updated_at DESC"))?;
         let mut raw = local_stmt
             .query_map([&active.id], record_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -703,7 +721,7 @@ impl Repository {
         let revision = self.revision()?;
         let scope = self.snapshot_scope()?;
         let mut records = self.visible_records_in(&scope, None, true)?;
-        super::inbox::project(self, &scope.active, scope.visible.as_ref(), &mut records)?;
+        super::inbox::project_all(self, &scope.active, scope.visible.as_ref(), &mut records)?;
         super::ai_jobs::mark_stale_summaries(&mut records);
         let jobs = self.snapshot_jobs(&scope)?;
         let hash = scope_hash_of(&scope);
@@ -1095,6 +1113,43 @@ impl Repository {
             "UPDATE jobs SET state='succeeded',lease_until=NULL,body=?2 WHERE id=?1",
             params![job.id, encode(&done)?],
         )?;
+        prune_automation_runs(&tx, run.data["automationId"].as_str())?;
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Stores an automation run whose outbound post already went out even when the job's claim
+    /// expired or changed meanwhile, so a sent message never lacks its run record or coverage.
+    pub fn commit_sent_automation_run(
+        &mut self,
+        job: &Job,
+        run: &Record,
+        result: &str,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        put_record(&tx, run)?;
+        if let Some(raw) = tx
+            .query_row("SELECT body FROM jobs WHERE id=?1", [&job.id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            if let Ok(mut stored) = decode::<Job>(raw) {
+                if stored.attempts == job.attempts
+                    && matches!(stored.state.as_str(), "running" | "failed")
+                {
+                    stored.state = "succeeded".into();
+                    stored.lease_until = None;
+                    stored.result = Some(result.into());
+                    stored.error_class = None;
+                    stored.error_code = None;
+                    tx.execute(
+                        "UPDATE jobs SET state='succeeded',lease_until=NULL,body=?2 WHERE id=?1",
+                        params![job.id, encode(&stored)?],
+                    )?;
+                }
+            }
+        }
         prune_automation_runs(&tx, run.data["automationId"].as_str())?;
         bump(&tx)?;
         tx.commit()?;
@@ -1495,6 +1550,64 @@ impl Repository {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// Lightweight `(id, flagged)` summary of every cached message of `cid`, without decoding
+    /// full message JSON payloads.
+    pub fn provider_message_flags(&self, cid: &str) -> Result<Vec<(String, bool)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, COALESCE(json_extract(body,'$.flagged'),0)=1 FROM records WHERE connection_id=?1 AND kind='message' AND workspace_id=''",
+        )?;
+        let rows = stmt
+            .query_map([cid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// Fetches only the requested provider records by `ids`.
+    pub fn provider_records_by_ids(
+        &self,
+        cid: &str,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<Vec<Record>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind=?2 AND workspace_id='' AND id IN (SELECT value FROM json_each(?3)) ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![cid, kind, encode(&ids)?], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// Fetches all cached provider messages in `conversations` (`conversationId`, `""` for none).
+    pub fn provider_messages_of_conversations(
+        &self,
+        cid: &str,
+        conversations: &[String],
+    ) -> Result<Vec<Record>> {
+        if conversations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind='message' AND workspace_id='' AND COALESCE(json_extract(body,'$.conversationId'),'') IN (SELECT value FROM json_each(?2)) ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![cid, encode(&conversations)?], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+    /// All human `decision` overrides for `(cid, wid)`.
+    pub fn workspace_decisions(&self, cid: &str, wid: &str) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND kind='decision' ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![cid, wid], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
     pub fn account_workspace_records(&self, cid: &str, wid: &str) -> Result<Vec<Record>> {
         let workspace = self.workspace(wid)?;
         let mut stmt=self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action','decision') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))) ORDER BY updated_at DESC")?;
@@ -1592,12 +1705,20 @@ impl Repository {
             ));
         }
         if let Some((id, attempt)) = &c.job_fence {
-            self.check_claim(id, *attempt)?;
             let job = self
                 .jobs_by_id(&[id.as_str()])?
                 .into_iter()
                 .next()
                 .ok_or_else(|| WorkspaceError::new("cancelled", "Job no longer exists."))?;
+            if job.state != "running"
+                || job.attempts != *attempt
+                || job.lease_until.unwrap_or(0) < now()
+            {
+                return Err(WorkspaceError::new(
+                    "cancelled",
+                    "The job claim is no longer active.",
+                ));
+            }
             self.check_policy(
                 job.workspace_id.as_deref(),
                 job.connection_id.as_deref(),
@@ -1605,6 +1726,16 @@ impl Repository {
             )?;
         }
         Ok(())
+    }
+    /// Extends the lease of a running job owned by `(id, attempt)` if it has not been cancelled
+    /// or reclaimed.
+    pub fn renew_claim(&mut self, id: &str, attempt: i64, lease_secs: i64) -> Result<bool> {
+        let until = now() + lease_secs;
+        let updated = self.db.execute(
+            "UPDATE jobs SET lease_until=?2,body=json_set(body,'$.leaseUntil',?2) WHERE id=?1 AND state='running' AND json_extract(body,'$.attempts')=?3",
+            params![id, until, attempt],
+        )?;
+        Ok(updated > 0)
     }
     /// The workspace, account and source message of a claimed AI job, after checking that
     /// the claim is still held, access is unchanged and the source may still be read.

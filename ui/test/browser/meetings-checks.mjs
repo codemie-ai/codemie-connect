@@ -219,7 +219,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await noOverflow(page, 'make notes dialog');
         await dialogShot(page, `${tag}-make-notes-dialog`);
         await page.fill(`${dialog} textarea[name="wishes"]`, 'Focus on the release date');
-        await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 1600 }; });
+        await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 2400 }; });
         await page.click(submit);
         await page.waitForSelector(dialog, { state: 'detached' });
         const asked = await lastCall(page, 'meeting_notes');

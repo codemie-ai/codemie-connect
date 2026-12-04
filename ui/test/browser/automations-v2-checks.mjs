@@ -259,9 +259,22 @@ export async function automationsV2Checks({ open, check, assert, shot, settled, 
       // The mail kept its typed text through the redraw; untouched, the choice is native's.
       const choice = `${card('ap-roadmap-budget')} select[data-action="automation-reply-all"]`;
       assert(await page.locator(choice).inputValue() === 'sender', 'the choice native stored');
+      // A background send failure returns the approval to pending with plain wording and re-enables Approve & send.
+      await page.evaluate(() => {
+        window.__approvalOutcome = { status: 'pending', lastError: { code: 'offline', message: 'Microsoft could not send the reply. Check your network connection and try again.' } };
+      });
+      try {
+        await page.click(`${card('ap-roadmap-budget')} [data-action="approve-send"]`);
+        await page.waitForSelector('.ws-toast-error:has-text("Microsoft could not send the reply")');
+        await page.waitForSelector(`${card('ap-roadmap-budget')} [data-action="approve-send"]:not([disabled])`);
+        assert(/Microsoft could not send the reply/.test(await page.locator(card('ap-roadmap-budget')).innerText()), 'plain error shown on card');
+      } finally {
+        await page.evaluate(() => { delete window.__approvalOutcome; });
+      }
+      const afterFail = (await resolves()).length;
       await page.click(`${card('ap-roadmap-budget')} [data-action="approve-send"]`);
       await page.waitForSelector(card('ap-roadmap-budget'), { state: 'detached' });
-      sent = (await resolves()).slice(before + 1);
+      sent = (await resolves()).slice(afterFail);
       assert(sent.length === 1 && JSON.stringify(sent[0].editedMessages) === JSON.stringify([mailText]), JSON.stringify(sent));
       assert(!('replyAll' in sent[0]), `untouched: native decides: ${JSON.stringify(sent[0])}`);
       assert(errors.length === 0, errors.join(' | '));

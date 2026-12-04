@@ -20,6 +20,14 @@
     "/Users/taylor/work/codemie-wiki"
   ],
   "hasKbScript": false,
+  "managedFiles": [
+    "SKILL.md",
+    "context/about-me.md",
+    "context/projects-and-faqs.md",
+    "playbooks/close-teammates.md",
+    "playbooks/formal-stakeholders.md",
+    "playbooks/project-channels.md"
+  ],
   "mode": "standalone",
   "playbooks": [
     {

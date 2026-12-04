@@ -1,7 +1,7 @@
-//! Pictures in Teams messages, for Claude to look at. Connect downloads each one from Microsoft
-//! with its own sign-in (Claude never gets the token), keeps PNG, JPEG, GIF and WebP pictures up
-//! to [`MAX_PICTURE_BYTES`], and gives them to the run as images, each labelled "[picture N]"
-//! where its message shows it. Nothing downloaded is stored.
+//! Pictures in Teams and Outlook messages, for Claude to look at. Connect downloads each one from
+//! Microsoft with its own sign-in (Claude never gets the token), keeps PNG, JPEG, GIF and WebP
+//! pictures up to [`MAX_PICTURE_BYTES`], and gives them to the run as images, each labelled
+//! "[picture N]" where its message shows it. Nothing downloaded is stored.
 use super::{automations::chats, graph, models::*, prompts::FullTexts, Core};
 use crate::ai::command::RunImage;
 use serde_json::Value;
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_PICTURE_BYTES: usize = 3_500_000;
 /// Pictures of one message whose addresses the Inbox keeps.
 const MAX_STORED: usize = 4;
-/// Pictures a reply in a Teams conversation (a draft, the Twin) reads with it.
+/// Pictures a reply in a conversation (a draft, the Twin, or an automation) reads with it.
 pub const MAX_REPLY_PICTURES: usize = 4;
 
 /// The Teams message a picture must belong to: its Microsoft Graph path after `/v1.0`, as
@@ -81,6 +81,318 @@ pub fn hosted_picture_url(src: &str, home: &PictureHome) -> Option<String> {
         && !path[n + 2].is_empty()
         && path[n + 3] == "$value";
     fits.then_some(src)
+}
+
+/// The Graph list endpoint for inline attachments on an Outlook message (`provider_id`), selecting
+/// metadata only (never `contentBytes`). Note that Exchange Online leaves `hasAttachments` false
+/// when a message carries only inline `cid:` images.
+pub fn mail_inline_attachments_url(provider_id: &str) -> Option<String> {
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty() || provider_id == "." || provider_id == ".." {
+        return None;
+    }
+    let id: String = url::form_urlencoded::byte_serialize(provider_id.as_bytes()).collect();
+    Some(graph::endpoint(&format!(
+        "/me/messages/{id}/attachments?$select=id,name,contentType,size,isInline,contentId"
+    )))
+}
+
+/// The address of an inline attachment's raw bytes on Outlook message `provider_id`:
+/// `https://graph.microsoft.com/v1.0/me/messages/{provider_id}/attachments/{id}/$value`, with no
+/// query or fragment. Anything else (another message's attachment, another resource) is refused.
+pub fn mail_picture_url(src: &str, provider_id: &str) -> Option<String> {
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty() || provider_id == "." || provider_id == ".." {
+        return None;
+    }
+    let src = src.trim().replace("&amp;", "&");
+    let url = graph::validate_graph_url(&src).ok()?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let path = url
+        .path_segments()?
+        .map(unescape)
+        .collect::<Option<Vec<String>>>()?;
+    let fits = path.len() == 7
+        && path[0] == "v1.0"
+        && path[1] == "me"
+        && path[2] == "messages"
+        && path[3] == provider_id
+        && path[4] == "attachments"
+        && !path[5].is_empty()
+        && path[5] != "."
+        && path[5] != ".."
+        && path[6] == "$value";
+    fits.then_some(src)
+}
+
+/// Builds and validates the `/$value` endpoint for `attachment_id` on Outlook message `provider_id`.
+pub fn mail_attachment_value_url(provider_id: &str, attachment_id: &str) -> Option<String> {
+    let provider_id = provider_id.trim();
+    let attachment_id = attachment_id.trim();
+    if provider_id.is_empty() || attachment_id.is_empty() {
+        return None;
+    }
+    let msg: String = url::form_urlencoded::byte_serialize(provider_id.as_bytes()).collect();
+    let att: String = url::form_urlencoded::byte_serialize(attachment_id.as_bytes()).collect();
+    let candidate = graph::endpoint(&format!("/me/messages/{msg}/attachments/{att}/$value"));
+    mail_picture_url(&candidate, provider_id)
+}
+
+/// Normalizes a MIME `Content-ID` or `cid:` value (stripping `cid:`, `<...>`, and surrounding
+/// whitespace); `None` when empty or containing control/bracket characters.
+pub fn normalize_cid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("cid:") {
+        &trimmed[4..]
+    } else {
+        trimmed
+    };
+    let rest = rest
+        .trim()
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .trim_matches(|c| c == '<' || c == '>')
+        .trim()
+        .to_string();
+    let decoded = unescape(&rest).unwrap_or(rest);
+    let clean = decoded.trim_matches(|c| c == '<' || c == '>').trim();
+    if clean.is_empty()
+        || clean
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '[' | ']' | '<' | '>'))
+    {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+/// Finds the closing `>` of an HTML tag, ignoring `>` inside single- or double-quoted attributes.
+fn find_tag_close(after: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in after.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), c) if c == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Extracts an attribute's value from the inside of an HTML tag (`img src="cid:..."`).
+fn html_tag_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find(name) {
+        let idx = offset + rel;
+        let before_ok = idx == 0
+            || tag[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, '/' | '"' | '\''));
+        let after = &tag[idx + name.len()..];
+        let after_trim = after.trim_start();
+        if before_ok && after_trim.starts_with('=') {
+            let val = after_trim[1..].trim_start();
+            if let Some(quote) = val.chars().next().filter(|&q| q == '"' || q == '\'') {
+                let inner = &val[quote.len_utf8()..];
+                if let Some(end) = inner.find(quote) {
+                    return Some(inner[..end].to_string());
+                }
+            } else {
+                let end = val
+                    .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                    .unwrap_or(val.len());
+                if end > 0 {
+                    return Some(val[..end].to_string());
+                }
+            }
+        }
+        offset = idx + name.len();
+    }
+    None
+}
+
+/// Replaces `<img ... src="cid:..." ...>` tags in HTML mail bodies with `[cid:...]` placeholders
+/// before HTML tags are stripped (`graph::plain_html`), so inline images keep their position in text.
+pub fn mark_cid_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = find_tag_close(after) else {
+            out.push('<');
+            out.push_str(after);
+            return out;
+        };
+        let tag = &after[..close];
+        rest = &after[close + 1..];
+        let trimmed = tag.trim_start();
+        let is_img = trimmed.len() >= 3
+            && trimmed[..3].eq_ignore_ascii_case("img")
+            && trimmed[3..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_ascii_whitespace() || c == '/');
+        let is_emoji = html_tag_attr(tag, "itemtype").is_some_and(|t| t.contains("Emoji"));
+        if is_img && !is_emoji {
+            if let Some(src) = html_tag_attr(tag, "src") {
+                if src.trim_start().len() >= 4 && src.trim_start()[..4].eq_ignore_ascii_case("cid:")
+                {
+                    if let Some(cid) = normalize_cid(&src) {
+                        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                            out.push(' ');
+                        }
+                        out.push_str(&format!("[cid:{cid}]"));
+                        if rest
+                            .chars()
+                            .next()
+                            .is_some_and(|c| !c.is_whitespace() && c != '<')
+                        {
+                            out.push(' ');
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push('<');
+        out.push_str(tag);
+        out.push('>');
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Finds `[cid:...]` spans `(start_byte, end_byte_exclusive, normalized_cid)` in `text`.
+fn cid_spans(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + 5 < bytes.len() {
+        if bytes[i] == b'['
+            && text[i + 1..].len() >= 4
+            && text[i + 1..i + 5].eq_ignore_ascii_case("cid:")
+        {
+            if let Some(rel_end) = text[i + 5..].find(']') {
+                let end = i + 5 + rel_end + 1;
+                let raw = &text[i + 1..end - 1];
+                if let Some(cid) = normalize_cid(raw) {
+                    out.push((i, end, cid));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let step = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+    out
+}
+
+fn contains_cid_mark(text: &str) -> bool {
+    !cid_spans(text).is_empty()
+}
+
+/// Replaces the first `[cid:...]` matching `target_cid` (exact or case-insensitive) with
+/// `replacement`; returns `true` when replaced.
+fn replace_first_cid(text: &mut String, target_cid: &str, replacement: &str) -> bool {
+    let spans = cid_spans(text);
+    if let Some((start, end, _)) =
+        spans
+            .iter()
+            .find(|(_, _, cid)| cid == target_cid)
+            .or_else(|| {
+                spans
+                    .iter()
+                    .find(|(_, _, cid)| cid.eq_ignore_ascii_case(target_cid))
+            })
+    {
+        text.replace_range(*start..*end, replacement);
+        return true;
+    }
+    false
+}
+
+/// Replaces every remaining `[cid:...]` placeholder in `text` with `[image]`.
+fn replace_remaining_cids_with_image(text: &str) -> String {
+    let spans = cid_spans(text);
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for (start, end, _) in spans {
+        out.push_str(&text[last..start]);
+        out.push_str("[image]");
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// Allowed MIME declaration on an attachment metadata item before reading `/$value` (actual magic
+/// bytes are still verified by [`media_type`]).
+fn allowed_inline_content_type(ct: &str) -> bool {
+    let ct = ct.trim().to_ascii_lowercase();
+    ct.is_empty() || ct == "application/octet-stream" || ct.starts_with("image/")
+}
+
+/// Extracts inline picture `(url, Option<cid>)` candidates from `/me/messages/{id}/attachments`,
+/// ordered by their first `[cid:...]` appearance in `message_text` (then attachment list order).
+fn mail_inline_candidates(
+    page: &Value,
+    provider_id: &str,
+    message_text: &str,
+) -> Vec<(String, Option<String>)> {
+    let spans = cid_spans(message_text);
+    let mut raw: Vec<(usize, usize, String, Option<String>)> = Vec::new();
+    for (idx, att) in page["value"].as_array().into_iter().flatten().enumerate() {
+        let odata = att["@odata.type"].as_str().unwrap_or("");
+        if odata.eq_ignore_ascii_case("#microsoft.graph.itemAttachment")
+            || odata.eq_ignore_ascii_case("#microsoft.graph.referenceAttachment")
+        {
+            continue;
+        }
+        let cid = att["contentId"].as_str().and_then(normalize_cid);
+        let is_inline = att["isInline"] == true || cid.is_some();
+        if !is_inline {
+            continue;
+        }
+        if att["size"]
+            .as_u64()
+            .is_some_and(|sz| sz as usize > MAX_PICTURE_BYTES)
+        {
+            continue;
+        }
+        if !allowed_inline_content_type(att["contentType"].as_str().unwrap_or("")) {
+            continue;
+        }
+        let Some(att_id) = att["id"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let Some(url) = mail_attachment_value_url(provider_id, att_id) else {
+            continue;
+        };
+        let text_pos = cid
+            .as_deref()
+            .and_then(|target| {
+                spans
+                    .iter()
+                    .find(|(_, _, c)| c == target || c.eq_ignore_ascii_case(target))
+                    .map(|(start, _, _)| *start)
+            })
+            .unwrap_or(usize::MAX);
+        raw.push((text_pos, idx, url, cid));
+    }
+    raw.sort_by_key(|(pos, idx, _, _)| (*pos, *idx));
+    raw.into_iter().map(|(_, _, url, cid)| (url, cid)).collect()
 }
 
 /// A path segment with its `%XX` escapes decoded; `None` when one is malformed.
@@ -175,9 +487,9 @@ impl Core {
 
 impl Core {
     /// The newest pictures of the conversation a reply reads (the answered message's first), at
-    /// most [`MAX_REPLY_PICTURES`], numbered in reading order. Each message's labels go before
-    /// its text in `texts` ("[picture 1] [picture 2]" and a new line), so its <message> block
-    /// names them.
+    /// most [`MAX_REPLY_PICTURES`], numbered in reading order from `1`. Inline mail `[cid:...]`
+    /// placeholders are replaced in place by `[picture N]` (or `[image]` when unread); pictures
+    /// without a placeholder go before the message's text in `texts`.
     pub(in crate::workspace) async fn conversation_pictures(
         &self,
         c: &Connection,
@@ -186,53 +498,131 @@ impl Core {
         texts: &mut FullTexts,
         cancel: &CancellationToken,
     ) -> Vec<RunImage> {
+        self.conversation_pictures_from(c, window, answered, texts, cancel, 1)
+            .await
+    }
+
+    /// [`Self::conversation_pictures`] starting labels at `start_index` (so an automation run that
+    /// also carries chosen-chat pictures never reuses a `[picture N]` label).
+    pub(in crate::workspace) async fn conversation_pictures_from(
+        &self,
+        c: &Connection,
+        window: &[Record],
+        answered: &str,
+        texts: &mut FullTexts,
+        cancel: &CancellationToken,
+        start_index: usize,
+    ) -> Vec<RunImage> {
         let mut order: Vec<usize> = (0..window.len()).rev().collect();
         if let Some(i) = window.iter().position(|m| m.id == answered) {
             order.retain(|&j| j != i);
             order.insert(0, i);
         }
-        // (message, picture in it, address)
-        let mut found: Vec<(usize, usize, String)> = Vec::new();
+        // (message, picture in it, address, optional mail contentId)
+        let mut found: Vec<(usize, usize, String, Option<String>)> = Vec::new();
         for i in order {
-            let Some(home) = PictureHome::of(&window[i]) else {
-                continue;
-            };
-            let urls = window[i].data["pictures"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter_map(|src| hosted_picture_url(src, &home));
-            for (k, url) in urls.enumerate() {
-                if found.len() < MAX_REPLY_PICTURES {
-                    found.push((i, k, url));
+            if found.len() >= MAX_REPLY_PICTURES {
+                break;
+            }
+            if let Some(home) = PictureHome::of(&window[i]) {
+                let urls = window[i].data["pictures"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|src| hosted_picture_url(src, &home));
+                for (k, url) in urls.enumerate() {
+                    if found.len() < MAX_REPLY_PICTURES {
+                        found.push((i, k, url, None));
+                    }
+                }
+            } else if window[i].data["channel"] == "mail" && !cancel.is_cancelled() {
+                let Some(provider_id) = window[i].data["providerId"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                let current_text = texts
+                    .get(&window[i].id)
+                    .map(String::as_str)
+                    .unwrap_or_else(|| window[i].data["text"].as_str().unwrap_or(""));
+                let should_inspect = window[i].id == answered
+                    || contains_cid_mark(current_text)
+                    || current_text.trim().is_empty()
+                    || window[i].data["hasAttachments"] == true;
+                if !should_inspect {
+                    continue;
+                }
+                let Some(list_url) = mail_inline_attachments_url(provider_id) else {
+                    continue;
+                };
+                let listed = tokio::select! {
+                    _ = cancel.cancelled() => continue,
+                    res = self.graph_reads.get(self, c, &list_url) => res,
+                };
+                if let Ok(page) = listed {
+                    for (k, (url, cid)) in mail_inline_candidates(&page, provider_id, current_text)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if found.len() < MAX_REPLY_PICTURES {
+                            found.push((i, k, url, cid));
+                        }
+                    }
                 }
             }
         }
-        if found.is_empty() {
-            return Vec::new();
-        }
-        found.sort();
-        let urls: Vec<String> = found.iter().map(|f| f.2.clone()).collect();
-        let read = self.read_pictures(c, &urls, cancel).await;
+
+        found.sort_by_key(|a| (a.0, a.1));
         let mut images = Vec::new();
-        let mut labels: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (f, picture) in found.iter().zip(read) {
-            let Some(picture) = picture else { continue };
-            let image = run_image(images.len() + 1, picture);
-            labels.entry(f.0).or_default().push(image.label.clone());
-            images.push(image);
+        let mut placements: BTreeMap<usize, Vec<(Option<String>, String)>> = BTreeMap::new();
+        if !found.is_empty() {
+            let urls: Vec<String> = found.iter().map(|f| f.2.clone()).collect();
+            let read = self.read_pictures(c, &urls, cancel).await;
+            let base = start_index.max(1);
+            for (f, picture) in found.iter().zip(read) {
+                let Some(picture) = picture else { continue };
+                let image = run_image(base + images.len(), picture);
+                placements
+                    .entry(f.0)
+                    .or_default()
+                    .push((f.3.clone(), image.label.clone()));
+                images.push(image);
+            }
         }
-        for (i, names) in labels {
-            let m = &window[i];
-            let text = texts
+
+        for (i, m) in window.iter().enumerate() {
+            let assigned = placements.remove(&i).unwrap_or_default();
+            let existing = texts
                 .get(&m.id)
                 .cloned()
                 .unwrap_or_else(|| m.data["text"].as_str().unwrap_or("").to_string());
-            texts.insert(
-                m.id.clone(),
-                format!("{}\n{}", names.join(" "), text.trim()),
-            );
+            let has_leftover_cid = m.data["channel"] == "mail" && contains_cid_mark(&existing);
+            if assigned.is_empty() && !has_leftover_cid {
+                continue;
+            }
+            let mut text = existing;
+            let mut prepended = Vec::new();
+            for (cid_opt, label) in assigned {
+                let replaced = cid_opt
+                    .as_deref()
+                    .is_some_and(|cid| replace_first_cid(&mut text, cid, &label));
+                if !replaced {
+                    prepended.push(label);
+                }
+            }
+            if m.data["channel"] == "mail" {
+                text = replace_remaining_cids_with_image(&text);
+            }
+            let final_text = if prepended.is_empty() {
+                text
+            } else if text.trim().is_empty() {
+                prepended.join(" ")
+            } else {
+                format!("{}\n{}", prepended.join(" "), text.trim())
+            };
+            texts.insert(m.id.clone(), final_text);
         }
         images
     }
@@ -382,6 +772,87 @@ mod tests {
             )),
             Some(reply)
         );
-        assert_eq!(PictureHome::of(&stored("mail:inbox", json!({}))), None);
+        assert_eq!(
+            PictureHome::of(&stored("mail:inbox", json!({"providerId": "msg-1"}))),
+            None
+        );
+    }
+
+    #[test]
+    fn mail_inline_picture_urls_and_cid_markers_are_strictly_scoped_to_their_message() {
+        const G: &str = "https://graph.microsoft.com/v1.0";
+        let ok = |src: &str, msg: &str| mail_picture_url(src, msg).is_some();
+        assert_eq!(
+            mail_inline_attachments_url("AAMk=1/2").as_deref(),
+            Some("https://graph.microsoft.com/v1.0/me/messages/AAMk%3D1%2F2/attachments?$select=id,name,contentType,size,isInline,contentId")
+        );
+        let built = mail_attachment_value_url("AAMk=1/2", "att=9").unwrap();
+        assert!(ok(&built, "AAMk=1/2"));
+        assert!(!ok(&built, "AAMk=other"));
+
+        for refused in [
+            format!("{G}/me/messages/m1/attachments/a1/$value?x=1"),
+            format!("{G}/me/messages/m1/attachments/a1/$value#frag"),
+            format!("{G}/me/messages/m2/attachments/a1/$value"),
+            format!("{G}/me/messages/m1/attachments/../../m2/attachments/a1/$value"),
+            format!("{G}/me/messages/m1/attachments/%2e%2e/a1/$value"),
+            format!("{G}/me/messages/m1/attachments/a1"),
+            format!("{G}/me/photo/$value"),
+            "https://evil.example/v1.0/me/messages/m1/attachments/a1/$value".into(),
+        ] {
+            assert!(!ok(&refused, "m1"), "{refused}");
+        }
+
+        let html = r#"<p>Before <img alt="shot" src="cid:image001.png@01DB3C9A.111"> and <img src='CID:<chart@ex>'/> and <img src="https://evil.example/p.png"> after</p>"#;
+        let marked = graph::plain_html(&mark_cid_html(html));
+        assert!(
+            marked.contains("[cid:image001.png@01DB3C9A.111]"),
+            "{marked}"
+        );
+        assert!(marked.contains("[cid:chart@ex]"), "{marked}");
+        assert!(!marked.contains("evil.example"), "{marked}");
+
+        let page = json!({
+            "value": [
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "id": "second-in-text",
+                    "contentType": "image/png",
+                    "size": 1024,
+                    "isInline": true,
+                    "contentId": "<chart@ex>"
+                },
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "id": "first-in-text",
+                    "contentType": "image/jpeg",
+                    "size": 2048,
+                    "isInline": true,
+                    "contentId": "image001.png@01DB3C9A.111"
+                },
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "id": "regular-pdf",
+                    "contentType": "application/pdf",
+                    "size": 500,
+                    "isInline": false
+                },
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "id": "too-large",
+                    "contentType": "image/png",
+                    "size": MAX_PICTURE_BYTES + 1,
+                    "isInline": true,
+                    "contentId": "huge@ex"
+                }
+            ]
+        });
+        let candidates = mail_inline_candidates(&page, "m1", &marked);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            candidates[0].1.as_deref(),
+            Some("image001.png@01DB3C9A.111")
+        );
+        assert_eq!(candidates[1].1.as_deref(), Some("chart@ex"));
     }
 }
