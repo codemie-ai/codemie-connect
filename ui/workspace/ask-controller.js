@@ -46,7 +46,7 @@ export const SEEN_KEY = 'codemie.ask.seen';
  * `runFor(pick, purpose)` is the page box's "Run with" pick (`state.ask.runWith`) as the
  * request's `run`: null for none, and for "All Ask answers", which it saves as the route first.
  */
-export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null, runFor = async () => null }) {
+export function createAskController({ state, snap, mutate, query = async () => null, render = () => {}, go = async () => {}, toast = () => {}, withClaudeChoice = run => run(), focusBack = () => {}, focus = () => {}, fieldShown = () => true, hash = () => '', hiddenCalendars = () => [], openCapture = () => {}, openRecord = async () => {}, now = () => Date.now(), draftOptions = () => ({}), startDraft = null, announce = () => {}, confirm = () => {}, fail = () => {}, storage = null, runFor = async () => null, showRunWith = () => {} }) {
   state.ask ||= newAskView();
   const ask = () => state.ask;
   // The answers seen on this device. Nothing kept yet, or a value that isn't ours: the chats
@@ -399,7 +399,8 @@ export function createAskController({ state, snap, mutate, query = async () => n
 
   /** The field's own keys, from app.js's capture-phase listener for an event in the field.
    *  Enter asks (or opens the Recent row the arrows are on), ⇧Enter does nothing, Esc clears
-   *  the words then leaves, ↑ ↓ move through Recent. A key handled here goes no further (the
+   *  the words then leaves, ↑ ↓ move through Recent. In the Ask page's box, Esc first closes an
+   *  open Run with panel, focus back on its chip. A key handled here goes no further (the
    *  Inbox's Enter and ⌘↩ never see it). Returns whether it was. */
   function key(ev) {
     if (ev.isComposing || ev.keyCode === 229) return false;
@@ -408,6 +409,11 @@ export function createAskController({ state, snap, mutate, query = async () => n
       ev.stopPropagation();
       return true;
     };
+    if (ev.key === 'Escape' && ask().runWith?.open && ev.target?.closest?.('.ws-ask-page-box')) {
+      ask().runWith = { ...ask().runWith, open: false };
+      showRunWith('ask-run', '[data-action="run-with-toggle"]');
+      return handled();
+    }
     if (ev.target?.id === 'ask-follow-up') {
       if (ev.key === 'Escape') {
         if (ev.target.value) {

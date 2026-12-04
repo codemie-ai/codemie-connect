@@ -287,7 +287,7 @@ test('every close forgets where focus came from: Esc, Enter, a click away', asyn
  *  throws not_found; every other request is recorded and answered as native does. */
 function pageHarness({ askState = 'idle', threadId = 'ask-7f2c', threads = { 'ask-7f2c': askThread() }, from = '#/inbox', focusBack = '[data-id="m-priya"]', refuse = null, storage = null } = {}) {
   const s = withAsk(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), askState);
-  const calls = { mutate: [], query: [], go: [], focus: [], focusBack: [], render: 0, announce: [], confirm: [], failed: [] };
+  const calls = { mutate: [], query: [], go: [], focus: [], focusBack: [], render: 0, announce: [], confirm: [], failed: [], runWith: [] };
   const state = { route: 'ask', ask: { from, backFocus: focusBack, focusBack: null, threadId } };
   let refusal = refuse;
   let hash = threadId ? `#/ask/${threadId}` : '#/ask';
@@ -328,10 +328,37 @@ function pageHarness({ askState = 'idle', threadId = 'ask-7f2c', threads = { 'as
     confirm: o => calls.confirm.push(o),
     storage,
     fail: err => calls.failed.push(err),
+    showRunWith: (id, sel) => calls.runWith.push([id, sel, state.ask.runWith?.open]),
   });
   return { ctl, state, calls, s, threads };
 }
 const el = data => ({ dataset: data });
+
+test('Esc in the Ask box with the Run with panel open closes the panel and puts focus on its chip; closed, Esc does as before', async () => {
+  const inBox = over => ({ closest: sel => (sel === '.ws-ask-page-box' ? {} : null), ...over });
+  // Open: from the chip, a select in the panel, or the box's field (its words stay).
+  for (const target of [inBox({ dataset: { action: 'run-with-toggle' } }), inBox({ tagName: 'SELECT' }), inBox({ id: 'ask-follow-up', value: 'typed' })]) {
+    const h = pageHarness();
+    h.state.ask.runWith = { profile: 'p1', open: true };
+    h.state.ask.pageText = 'typed';
+    const ev = keyEvent({ key: 'Escape', target });
+    assert.equal(h.ctl.key(ev), true);
+    assert.ok(ev.defaultPrevented && ev.propagationStopped);
+    assert.deepEqual(h.state.ask.runWith, { profile: 'p1', open: false });
+    assert.deepEqual(h.calls.runWith, [['ask-run', '[data-action="run-with-toggle"]', false]]);
+    assert.equal(h.state.ask.pageText, 'typed');
+    await tick();
+    assert.deepEqual(h.calls.go, []);
+  }
+  // Closed: the field clears its words, then leaves; the chip's Esc is not the box's.
+  const h = pageHarness();
+  h.state.ask.runWith = { profile: 'p1', open: false };
+  h.ctl.pageInput('typed');
+  assert.equal(h.ctl.key(keyEvent({ key: 'Escape', target: inBox({ id: 'ask-follow-up', value: 'typed' }) })), true);
+  assert.equal(h.state.ask.pageText, '');
+  assert.equal(h.ctl.key(keyEvent({ key: 'Escape', target: inBox({ dataset: { action: 'run-with-toggle' } }) })), false);
+  assert.deepEqual(h.calls.runWith, []);
+});
 
 test('opening a thread reads it once with ask_read, draws it and focuses the newest turn\'s heading', async () => {
   const { ctl, calls } = pageHarness();

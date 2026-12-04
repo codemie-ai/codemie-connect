@@ -890,10 +890,11 @@ function moveRows({ selected, open }) {
   return render().then(() => root.querySelector('.ws-inbox-row.ws-selected')?.scrollIntoView({ block: 'nearest' }));
 }
 
-/** Before Done, Snooze or a lane move takes row `id` away in Compact: nothing stays open and the
- *  row after it (else before it) is selected next. */
+/** Before Done, Snooze or a lane move takes row `id` away in Compact: when it is the open or the
+ *  selected row, nothing stays open and the row after it (else before it) is selected next. A
+ *  row acted on from its own ⋯ while another is open leaves the open row and the selection. */
 function leaveRow(id) {
-  if (!compactView()) return;
+  if (!compactView() || (id !== state.openMessage && id !== state.selectedMessage)) return;
   state.selectAfter = nextAfter([...root.querySelectorAll('.ws-inbox-row[data-id]')].map(r => r.dataset.id), id);
   closeRow();
 }
@@ -2249,6 +2250,7 @@ const askUi = store && createAskController({
   confirm: options => confirmModal(options),
   storage: (() => { try { return localStorage; } catch { return null; } })(),
   runFor,
+  showRunWith: (id, focusSel) => showRunWith(id, focusSel),
   hash: () => location.hash,
   hiddenCalendars: () => [...hiddenCalendars()],
   openCapture: options => openCapture(options),
@@ -3863,11 +3865,12 @@ document.addEventListener('toggle', ev => {
   }
   // A menu inside another (a thread's ⋯ in the Ask page's History ▾) leaves the one around it open.
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu && !other.contains(menu)) other.removeAttribute('open');
-  if (menu.closest('.ws-reply-bar')) placeReplyMenu(menu);
+  if (menu.closest('.ws-reply-bar') || menu.matches('.ws-crow-more')) placeReplyMenu(menu);
 }, true);
 
-/** The reply's action line sits at the bottom of a scrolling pane: its menus open downwards, or
- *  upwards when only that way they fit in the pane. */
+/** The reply's action line sits at the bottom of a scrolling pane, and a Compact row's ⋯ may sit
+ *  at the bottom of the list: their menus open downwards, or upwards when only that way they fit
+ *  in the pane. */
 function placeReplyMenu(menu) {
   menu.classList.remove('ws-menu-up');
   const panel = menu.querySelector('.ws-menu-panel');

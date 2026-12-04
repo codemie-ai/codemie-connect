@@ -411,6 +411,58 @@ async function c6More(page, { assert, shot, settled }) {
   assert(await page.locator(`.ws-inbox-row-compact[data-id="${id}"]`).count() === 0, 'Done did not take the row off the lane');
   assert(await page.locator('.ws-inbox-row-compact').count() === before - 1, 'Done changed other rows');
   assert(await page.locator('.ws-inbox-row-compact[aria-expanded="true"]').count() === 0, 'a row opened');
+  // Done from a closed row's ⋯ while another row is open with a reply being typed: the open row
+  // stays open with its text, and the selection stays on it.
+  const a = page.locator('.ws-crow').first();
+  const aId = await a.locator('.ws-inbox-row-compact').getAttribute('data-id');
+  await a.locator('.ws-inbox-row-compact').click();
+  await settled(page);
+  const text = 'Thanks, I will check the numbers tonight.';
+  await page.locator('.ws-crow-body #reply-body').fill(text);
+  const b = page.locator('.ws-crow').nth(2);
+  const bId = await b.locator('.ws-inbox-row-compact').getAttribute('data-id');
+  await b.locator('.ws-crow-more > summary').click();
+  await b.locator('.ws-crow-more [data-action="message-archive"]').click();
+  await settled(page);
+  assert(await page.locator(`.ws-inbox-row-compact[data-id="${bId}"]`).count() === 0, 'Done from row B did not take it off the lane');
+  const openNow = await page.locator('.ws-inbox-row-compact[aria-expanded="true"]').evaluateAll(rs => rs.map(r => r.dataset.id));
+  assert(JSON.stringify(openNow) === JSON.stringify([aId]), `Done on row B changed the open row: ${JSON.stringify(openNow)} (A ${aId})`);
+  const kept = await page.locator('.ws-crow-body #reply-body').inputValue().catch(() => null);
+  assert(kept === text, `row A lost its reply text: ${JSON.stringify(kept)}`);
+  const sel = await page.locator('.ws-inbox-row.ws-selected').evaluateAll(rs => rs.map(r => r.dataset.id));
+  assert(JSON.stringify(sel) === JSON.stringify([aId]), `Done on row B moved the selection: ${JSON.stringify(sel)} (A ${aId})`);
+}
+
+/** The ⋯ of the last row opens upward when it would run past the list's visible box. */
+/** Eight more FYI rows (invented senders), so the list scrolls. */
+function moreFyi(snapshot) {
+  const base = snapshot.records.find(r => r.kind === 'message' && r.data.lane === 'fyi');
+  if (!base) return;
+  // `at` (seconds) an hour per row before the base's.
+  const earlier = (at, h) => at - h * 3600;
+  const names = ['Mira Holt', 'Owen Pike', 'Lina Sato', 'Theo Marsh', 'Ada Quinn', 'Ravi Bell', 'Nora Vance', 'Eli Stone'];
+  names.forEach((from, i) => snapshot.records.push({ ...base, id: `m-fyi-more-${i}`, revision: `r-fyi-more-${i}`,
+    data: { ...base.data, from, title: `Weekly notes ${i + 1}`, conversationId: `conv-fyi-more-${i}`, at: earlier(base.data.at, i + 1) } }));
+}
+
+/** C6d: the ⋯ of the list's last row, scrolled to the bottom of a short window, opens upward
+ *  inside the list's visible box. */
+async function c6MoreLast(page, { assert, shot, settled }) {
+  await page.click('.ws-lane[data-lane="fyi"]');
+  await settled(page);
+  const n = await page.locator('.ws-crow').count();
+  const scrolls = await page.evaluate(() => { const l = document.querySelector('.ws-inbox-items'); return l.scrollHeight > l.clientHeight; });
+  assert(n >= 8 && scrolls, `FYI has ${n} rows; the list scrolls: ${scrolls}`);
+  const last = page.locator('.ws-crow').last();
+  await last.scrollIntoViewIfNeeded();
+  await last.locator('.ws-crow-more > summary').click();
+  await settled(page);
+  const box = await last.evaluate(c => {
+    const p = c.querySelector('.ws-crow-more > .ws-menu-panel').getBoundingClientRect(), l = c.closest('.ws-inbox-items').getBoundingClientRect();
+    return { p: [p.top, p.bottom, p.height], l: [l.top, l.bottom], up: c.querySelector('.ws-crow-more').classList.contains('ws-menu-up') };
+  });
+  assert(box.p[2] > 0 && box.p[0] >= box.l[0] - 0.5 && box.p[1] <= box.l[1] + 0.5, `the last row's ⋯ runs outside the list: ${JSON.stringify(box)}`);
+  await shot(page, 'compact-inbox-last-row-menu');
 }
 
 async function c6(theme, page, { open, assert, shot, calls, settled }) {
@@ -851,10 +903,16 @@ export async function compactChecks({ open, check, assert, shot, settled, calls,
     await context.close().catch(() => {});
   }
 
+  {
+    const { page, context } = await open({ theme: 'dark', width: 1440, height: 600, now: FIXED_NOW, settings: { view: 'compact' }, hash: '#/inbox', patch: moreFyi });
+    await check('compact C6d: the last row’s ⋯ menu stays inside the list', () => c6MoreLast(page, { assert, shot, settled }));
+    await context.close().catch(() => {});
+  }
   for (const width of [1440, 1000]) {
     const { page, context } = await open({ theme: 'dark', width, height: 900, now: FIXED_NOW, settings: { view: 'compact' }, hash: '#/inbox' });
     await check(`compact C6b (${width}): Inbox rows show the last message on a second line`, () => c6Lines(page, { assert, shot, settled, width }));
     if (width === 1440) await check('compact C6c: the row ⋯ menu opens apart from the row, and Done works from it', () => c6More(page, { assert, shot, settled }));
+
     await context.close().catch(() => {});
   }
 

@@ -35,7 +35,12 @@ export function attachDock(doc, {
     }
     return next;
   };
-  const focusTab = (page, tab) => dockOf(page)?.querySelector(`.ws-dock-tab[data-tab="${cssEscape(tab)}"]`)?.focus();
+  /** Focuses section tab `tab` of `page`, or, when the strip draws its own tabs in its place
+   *  (Compact's meeting), the selected one of those. */
+  const focusTab = (page, tab) => {
+    const dock = dockOf(page);
+    (dock?.querySelector(`.ws-dock-tab[data-tab="${cssEscape(tab)}"]`) || dock?.querySelector(`[data-section-tab="${cssEscape(tab)}"] [aria-selected="true"]`))?.focus();
+  };
   /** What the live region says after divider `i` of `layout` moved. */
   const widthsSaid = (def, layout, i) => [layout.panes[i], layout.panes[i + 1]].map(p => `${titleOf(def, p)} ${p.collapsed ? 'collapsed' : `${Math.round(p.w)} pixels`}`).join(', ');
 

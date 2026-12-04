@@ -278,13 +278,42 @@ test('Compact keeps its two sections and draws Default’s meeting in the second
   // The list collapsed: the header and the tabs stay in the meeting section.
   const folded = page(s, { selected: 'mtg-philips' }, setCollapsed(layout, MEETINGS_DOCK, 'mtg-list', true).layout);
   assert.match(sectionOf(folded, meeting.id), /<header class="ws-mtg-head">[^]*?<button type="button" class="ws-mtg-sec-tab"/);
-  // The list and the meeting in one section: its section tabs, as for any page section.
+  // The list and the meeting in one section: its section tabs, as for any page section, and the
+  // four tabs at the top of the meeting, under them (see the next test).
   const merged = page(s, { selected: 'mtg-philips' }, moveTab(layout, MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: meeting.id }).layout);
   assert.match(merged, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/);
-  assert.doesNotMatch(merged, /class="ws-mtg-sec-tab"/);
   // Banners sit at the top of the meeting section, above the header.
   const banner = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips' }, tasks: newTasksView() }, now: NOW, banners: '<div class="ws-banner">Offline</div>', reads, dock: { layouts: { meetings: layout }, locked: false } });
   assert.match(sectionOf(banner, meeting.id), /^<section class="ws-pane"[^>]*><div class="ws-mtg-top"><div class="ws-banner">Offline<\/div><div class="ws-mtg-meeting"/);
+});
+
+test('Compact with the list merged into the meeting’s section: the four tabs at the top of the meeting, under the dock tabs', () => {
+  const s = snapshot();
+  const layout = normalizeDock(MEETINGS_DOCK, null);
+  const meeting = layout.panes[1];
+  const merged = activateTab(moveTab(layout, MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: meeting.id }).layout, 'mtg-meeting');
+  const shared = merged.panes.find(x => x.tabs.includes('mtg-meeting'));
+  assert.deepEqual([...shared.tabs].sort(), ['mtg-list', 'mtg-meeting']);
+  for (const pane of ['notes', 'transcript', 'tasks', 'files']) {
+    const html = page(s, { selected: 'mtg-philips', pane }, merged);
+    const section = sectionOf(html, shared.id);
+    // The strip keeps the dock tabs (Meetings | Meeting); the four tabs sit in their own tablist
+    // at the top of the meeting's content, before its body.
+    const strip = section.match(/<div class="ws-pane-tabs" role="tablist"[^>]*>[^]*?<\/div>\s*<div class="ws-pane-tools">/)?.[0] || '';
+    assert.match(strip, /data-action="dock-tab" data-page="meetings" data-tab="mtg-list"/, pane);
+    assert.match(strip, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/, pane);
+    assert.doesNotMatch(strip, /ws-mtg-sec-tab/, pane);
+    assert.match(section, new RegExp(`<section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="${pane}"><div class="ws-mtg-sec-row" role="tablist" aria-label="Meeting sections"><button type="button" class="ws-mtg-sec-tab"[^]*?</div><div class="ws-mtg-detail"[^>]*data-panel="${pane}"`), pane);
+    const tabs = [...section.matchAll(/<button type="button" class="ws-mtg-sec-tab" role="tab"[^>]*data-action="meeting-tab" data-tab="(\w+)" aria-selected="(\w+)"/g)].map(m => [m[1], m[2]]);
+    assert.deepEqual(tabs, ['notes', 'transcript', 'tasks', 'files'].map(t => [t, String(t === pane)]), pane);
+    assert.match(section, new RegExp(`id="mtg-sec-tab-${pane}" data-action="meeting-tab" data-tab="${pane}" aria-selected="true" tabindex="0" aria-controls="dock-meetings-${shared.id}-body"`), pane);
+    // One header, above the strip.
+    assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, pane);
+  }
+  // The list's tab shown: no meeting tabs.
+  assert.doesNotMatch(page(s, { selected: 'mtg-philips' }, activateTab(merged, 'mtg-list')), /class="ws-mtg-sec-tab"/);
+  // Alone in its section: the tabs stay in the strip and there is no row.
+  assert.doesNotMatch(page(s, { selected: 'mtg-philips' }, layout), /ws-mtg-sec-row/);
 });
 
 test('before a transcript the meeting’s tab explains why, with the tasks, as Default does', () => {

@@ -165,6 +165,56 @@ export async function meetingsViewChecks({ open: openAny, check, assert, shot, s
     await context.close().catch(() => {});
   }
 
+  // ---------------------------------------------------------------- V2b: the list merged into the meeting's section
+  {
+    const { page, context, errors } = await open({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900 });
+    await check('meetings-view V2b: the list dragged into the meeting’s section, the four tabs sit at the top of the meeting and reach Transcript and Files', async () => {
+      const dock = '.ws-dock[data-page="meetings"]';
+      await page.waitForSelector(`${dock} .ws-mtg-docpage .ws-md`);
+      // Drag the list's "Meetings" tab onto the middle of the meeting's body: Add to Meeting.
+      const from = await page.locator(`${dock} .ws-dock-tab[data-tab="mtg-list"]`).boundingBox();
+      const body = await page.locator(`${dock} .ws-pane:has(.ws-mtg-meeting-section) > .ws-pane-body`).boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(body.x + body.width / 2, body.y + body.height / 2, { steps: 12 });
+      await page.mouse.move(body.x + body.width / 2 + 4, body.y + body.height / 2, { steps: 2 });
+      await page.mouse.up();
+      await page.waitForFunction(sel => document.querySelectorAll(`${sel} > .ws-pane`).length === 1, dock);
+      await settled(page);
+      const stored = JSON.parse(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2')) || 'null');
+      assert(stored?.panes?.length === 1 && [...stored.panes[0].tabs].sort().join() === 'mtg-list,mtg-meeting', `merged layout: ${JSON.stringify(stored)}`);
+      // The meeting's dock tab: the strip holds Meetings | Meeting, the four tabs sit under it.
+      if (await page.locator(`${dock} .ws-dock-tab[data-tab="mtg-meeting"][aria-selected="true"]`).count() === 0) {
+        await page.click(`${dock} .ws-dock-tab[data-tab="mtg-meeting"]`);
+        await settled(page);
+      }
+      assert(await page.locator(`${dock} .ws-pane-strip .ws-mtg-sec-tab`).count() === 0, 'the four tabs are in the strip');
+      assert(await page.locator(`${dock} .ws-mtg-meeting-section > .ws-mtg-sec-row[role="tablist"] .ws-mtg-sec-tab`).count() === 4, 'no row of four tabs at the top of the meeting');
+      const geo = await page.evaluate(sel => {
+        const strip = document.querySelector(`${sel} .ws-pane-strip`).getBoundingClientRect(), row = document.querySelector(`${sel} .ws-mtg-sec-row`).getBoundingClientRect();
+        return { strip: strip.bottom, row: row.top };
+      }, dock);
+      assert(geo.row >= geo.strip - 0.5, `the tabs sit above the dock tabs: ${JSON.stringify(geo)}`);
+      await shot(page, 'meetings-view-merged');
+      await openTab(page, settled, 'transcript');
+      await page.waitForSelector('#meeting-line-3');
+      await openTab(page, settled, 'files');
+      await page.waitForSelector('.ws-mtg-file:has-text("transcript.vtt")');
+      // ←/→ from the focused tab.
+      await page.focus(tab('files'));
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => location.hash.endsWith('/notes'));
+      await page.waitForFunction(() => document.activeElement?.matches('.ws-mtg-sec-tab[data-tab="notes"]'));
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForFunction(() => location.hash.endsWith('/files'));
+      await page.waitForFunction(() => document.activeElement?.matches('.ws-mtg-sec-tab[data-tab="files"]'));
+      const clipped = await noClip(page);
+      assert(clipped.length === 0, `clipped: ${clipped.join(' | ')}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
   // ---------------------------------------------------------------- V3: Copy and New summary
   {
     const { page, context } = await open({ meetings: true, hash: '#/meetings/mtg-philips/notes', theme: 'dark', width: 1440, height: 900 });

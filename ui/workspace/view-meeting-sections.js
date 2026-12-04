@@ -157,15 +157,19 @@ function sectionTabs(mc, pane, body) {
 }
 
 /** Compact's meeting section: the tab shown (`state.meetings.pane`, Notes when none is chosen),
- *  as Default draws it in its section. */
-function meetingSection(p, mc, pane) {
+ *  as Default draws it in its section. `body` is the id of the section body when the meeting
+ *  shares its page section, where the strip holds the dock tabs: the four tabs then sit in a row
+ *  at the top of the meeting, under them. */
+function meetingSection(p, mc, pane, body = null) {
   if (!mc) return `<section class="ws-mtg-meeting-section">${sectionBody(p, null, 'notes', true)}</section>`;
-  return `<section class="ws-mtg-meeting-section" data-meeting="${e(mc.m.id)}" data-pane="${pane}">${sectionBody(p, mc, pane, true)}</section>`;
+  const row = body ? (t => `<div class="ws-mtg-sec-row" role="tablist" aria-label="${e(t.label)}">${t.html}</div>`)(sectionTabs(mc, pane, body)) : '';
+  return `<section class="ws-mtg-meeting-section" data-meeting="${e(mc.m.id)}" data-pane="${pane}">${row}${sectionBody(p, mc, pane, true)}</section>`;
 }
 
 /** Compact's Meetings page in its two sections (the list and the meeting) as `ctx.dock`
  *  (`{layouts, locked}`) has them, or as designed. As in Default, the banners and the header sit
- *  above the meeting section's strip, which holds the four tabs while the meeting is alone in it. */
+ *  above the meeting section's strip, which holds the four tabs while the meeting is alone in it
+ *  (in a row at the top of the meeting when the list shares its section). */
 export function meetings(s, ctx = {}) {
   const p = pageOf(s, { ...ctx, taskLabel: ctx.taskTarget?.label || ctx.taskLabel });
   // Only the active provider's tasks, as in Default.
@@ -182,7 +186,10 @@ export function meetings(s, ctx = {}) {
   const banners = ctx.banners || '';
   const top = layout.panes.find(alone) || layout.panes.find(x => !x.collapsed && x.tabs.includes('mtg-meeting')) || layout.panes.find(x => !x.collapsed);
   const header = `${banners}${mc && top?.tabs.includes('mtg-meeting') ? sectionsHeader(p, mc, { knowledge: true }) : ''}`;
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, mc, pane)), {
+  // The meeting sharing its page section (the list merged into it): its tabs go in a row.
+  const shared = layout.panes.find(x => !x.collapsed && x.tabs.includes('mtg-meeting') && !alone(x));
+  const body = shared ? `dock-meetings-${shared.id}-body` : null;
+  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : meetingSection(p, mc, pane, body)), {
     locked: !!ctx.dock?.locked,
     before: x => (x.id === top?.id && header ? `<div class="ws-mtg-top">${header}</div>` : ''),
     tabs: (x, body) => (mc && alone(x) ? sectionTabs(mc, pane, body) : null),

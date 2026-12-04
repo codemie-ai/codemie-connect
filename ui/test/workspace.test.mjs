@@ -1239,6 +1239,25 @@ test('the section menu moves a section, resets the page with Undo and keeps one 
   assert.deepEqual(saved.inbox.panes.map(p => [p.tabs[0], p.collapsed]), [['inbox-reader', true], ['inbox-list', false]], 'Undo brings the layout back');
 });
 
+test('expanding Compact’s meeting section from its rail focuses the selected tab its strip draws in place of the section tab', async () => {
+  const { MEETINGS_DOCK } = await import('../workspace/view-meetings.js');
+  const { setCollapsed } = await import('../workspace/dock-model.js');
+  const focused = [];
+  const tab = sel => ({ focus: () => focused.push(sel) });
+  // Compact draws the four tabs in the meeting's strip: no `.ws-dock-tab` for mtg-meeting.
+  const dockEl = { querySelector: sel => (sel === '[data-section-tab="mtg-meeting"] [aria-selected="true"]' ? tab(sel) : null) };
+  const doc = { addEventListener() {}, querySelector: sel => (sel === '.ws-dock[data-page="meetings"]' ? dockEl : null) };
+  const meeting = normalizeDock(MEETINGS_DOCK, null).panes[1];
+  const saved = { meetings: setCollapsed(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, meeting.id, true).layout };
+  const dock = attachDock(doc, {
+    defs: { meetings: MEETINGS_DOCK },
+    layouts: { get: page => saved[page], set: (page, layout) => { saved[page] = layout; } },
+    render: async () => {},
+  });
+  assert.equal(await dock.handle('dock-expand', { dataset: { page: 'meetings', pane: meeting.id, tab: 'mtg-meeting' } }), true);
+  assert.deepEqual(focused, ['[data-section-tab="mtg-meeting"] [aria-selected="true"]']);
+});
+
 test('locked: a double-click on a divider keeps the widths and says the layouts are locked', async () => {
   const saved = {};
   const on = {};

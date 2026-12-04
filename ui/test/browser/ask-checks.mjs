@@ -1016,6 +1016,7 @@ export async function askChecks({ open: openPlain, check, assert, shot, settled,
     await context.close().catch(() => {});
   }
   await runWithAskChecks({ open, check, assert, shot, settled, calls });
+  await runWithAskPanelChecks({ open, check, assert, shot, settled });
 }
 
 /** Q15 (2026-12-03-run-with-picker): the Ask page box's "Run with", in both views. Closed it reads
@@ -1098,6 +1099,54 @@ async function runWithAskChecks({ open, check, assert, shot, settled, calls }) {
       await settled(page);
       await page.waitForSelector('select[data-action="ai-route"][data-route="ask"][data-field="profile"]');
       assert(await page.inputValue('select[data-action="ai-route"][data-route="ask"][data-field="profile"]') === 'codemie:prod', 'Settings › AI shows the new row');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+}
+
+/** Q15b: opening the Ask box's Run with panel leaves Ask beside the field, on the chip's line;
+ *  Esc with the panel open closes it (the question kept, focus on the chip, still on Ask), and
+ *  with it closed Esc on the chip does nothing. */
+async function runWithAskPanelChecks({ open, check, assert, shot, settled }) {
+  const RUN = '[data-run-with-field="ask-run"]';
+  const TOGGLE = `${RUN} [data-action="run-with-toggle"]`;
+  const askBox = page => page.evaluate(sel => {
+    const r = el => { const b = document.querySelector(el).getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; };
+    return { ask: r('[data-action="ask-follow-up"]'), field: r('#ask-follow-up'), chip: r(sel) };
+  }, TOGGLE);
+  for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/ask', ask: 'idle', settings: viewSettings(view) });
+    await check(`ask Q15b (${view}): the open Run with panel keeps Ask beside the field; Esc closes the panel`, async () => {
+      await page.waitForSelector(RUN);
+      await page.fill('#ask-follow-up', 'When is the QBR?');
+      const closed = await askBox(page);
+      await page.click(TOGGLE);
+      await page.waitForSelector(`${RUN} .ws-run-with-panel`);
+      await settled(page);
+      const opened = await askBox(page);
+      // The box grows upward from the dock, so Ask is measured from the field.
+      const gap = b => b.ask.top - b.field.bottom;
+      assert(Math.abs(gap(opened) - gap(closed)) < 1, `Ask moved away from the field when the panel opened: ${gap(closed)} → ${gap(opened)}`);
+      // The chip stays on Ask's line (open, both sit at the top of the row: Ask is a few px
+      // taller than the chip, so their centres differ by half that).
+      const off = b => (b.chip.top + b.chip.bottom) / 2 - (b.ask.top + b.ask.bottom) / 2;
+      assert(Math.abs(off(opened) - off(closed)) <= 3, `the chip left Ask's line: ${off(closed)} → ${off(opened)}`);
+      await shot(page, `run-with-ask-open-${view}`);
+      // Esc from a select in the panel closes it; the question stays; focus on the chip.
+      await page.focus(`${RUN} select[data-field="profile"]`);
+      await page.keyboard.press('Escape');
+      await settled(page);
+      assert(await page.locator(`${RUN} .ws-run-with-panel`).count() === 0, 'Esc left the panel open');
+      assert(await page.evaluate(sel => document.activeElement === document.querySelector(sel), TOGGLE), 'focus is not on the chip');
+      assert(await page.getAttribute(TOGGLE, 'aria-expanded') === 'false', 'the chip still says expanded');
+      assert(await page.inputValue('#ask-follow-up') === 'When is the QBR?', 'the question went');
+      assert(/^#\/ask/.test(await page.evaluate(() => location.hash)), 'Esc left the Ask page');
+      // Closed: Esc on the chip keeps today's behaviour (nothing happens, still on Ask).
+      await page.keyboard.press('Escape');
+      await settled(page);
+      assert(/^#\/ask/.test(await page.evaluate(() => location.hash)), 'Esc on the closed chip left the Ask page');
+      assert(await page.locator(`${RUN} .ws-run-with-panel`).count() === 0, 'Esc on the closed chip opened the panel');
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

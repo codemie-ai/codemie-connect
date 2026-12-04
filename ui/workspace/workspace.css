@@ -1222,6 +1222,7 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-reply-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .ws-reply-bar .ws-menu-panel{min-width:220px}
 .ws-reply-bar .ws-menu-up>.ws-menu-panel{top:auto;bottom:calc(100% + 6px)}
+.ws-crow-more.ws-menu-up>.ws-menu-panel{top:auto;bottom:calc(100% + 6px)}
 .ws-reply-bar .ws-menu-item{width:100%;white-space:nowrap}
 .ws-reply-bar .ws-menu-item:disabled{opacity:.42;cursor:default;pointer-events:none}
 .ws-reply-status{margin-left:auto;font-size:var(--ws-fs-meta);color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -2646,6 +2647,9 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-sec-tab[aria-selected=true]{color:var(--ws-text)}
 .ws-mtg-sec-tab[aria-selected=true]::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--ws-accent)}
 .ws-mtg-sec-tab>.ws-icon{width:14px;height:14px}
+/* The same tabs in a row at the top of the meeting when the list shares its section (the strip
+   then holds the section tabs). */
+.ws-mtg-sec-row{display:flex;align-items:stretch;gap:2px;flex-shrink:0;height:36px;margin:0 0 12px;border-bottom:1px solid var(--ws-border);overflow-x:auto;scrollbar-width:none}
 .ws-runbar{display:block;flex:0 0 120px;height:3px;border-radius:2px;background:var(--ws-raised);overflow:hidden}
 .ws-runbar>span{display:block;height:100%;background:var(--ws-magic);transition:width .4s ease}
 .ws-runbar-busy>span{width:35%;animation:ws-mtg-slide 1.4s ease-in-out infinite}
@@ -3964,7 +3968,7 @@ html[data-view="compact"] .ws-ask-turn{gap:8px}
 .ws-run-with-dot[data-tone="warning"]{background:var(--ws-amber)}
 .ws-run-with-dot[data-tone="error"]{background:var(--ws-red)}
 .ws-ask-page-box .ws-run-with-field{grid-column:1;grid-row:2}
-.ws-ask-page-box .ws-ask-send,.ws-ask-page-box .ws-ask-stop{grid-column:2;grid-row:2}
+.ws-ask-page-box .ws-ask-send,.ws-ask-page-box .ws-ask-stop{grid-column:2;grid-row:2;align-self:start}
 html[data-view="compact"] .ws-run-with-panel{padding:8px 10px}
 
 /* ------------------------------------------------------------------ Meetings ↔ Knowledge */
