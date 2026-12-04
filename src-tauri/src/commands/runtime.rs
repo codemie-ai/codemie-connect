@@ -180,8 +180,9 @@ mod shared {
 /// once, marked validated, then switched in with two renames: the live folder aside to
 /// `.old-cli`, the new one in. A folder a process still uses can't be renamed, and Connect can
 /// stop between the renames, so a validated stage is kept until its switch lands, and `.old-cli`
-/// is only ever deleted next to a complete `cli`. Compiled everywhere so its tests run on every
-/// platform; only the Windows runtime uses it.
+/// is only ever deleted next to a complete `cli`. Switching only renames, so it is quick at
+/// launch too; `remove_leftovers` deletes what it left. Compiled everywhere so its tests run on
+/// every platform; only the Windows runtime uses it.
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod swap {
@@ -200,8 +201,19 @@ mod swap {
     const STAGE: &str = ".update-";
     /// Where the live CLI goes during a switch; it stays there while a process still uses it.
     const ASIDE: &str = ".old-cli";
-    /// Where an incomplete `cli` goes when `.old-cli` is put back.
-    const BROKEN: &str = ".broken-cli";
+    /// How the name of a folder in the runtime dir starts once nothing needs it: an incomplete
+    /// `cli` that `.old-cli` replaced, or a `.old-cli` an earlier switch left. `remove_leftovers`
+    /// deletes them.
+    const TRASH: &str = ".removing-";
+
+    /// A new name for a folder `remove_leftovers` deletes.
+    fn trash(dir: &Path) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        dir.join(format!("{TRASH}{}-{nanos}", std::process::id()))
+    }
 
     /// A rename; `retry` lets it wait out a virus scanner that holds the files (`rename_retry`).
     pub type Rename<'a> = &'a dyn Fn(&Path, &Path, bool) -> std::io::Result<()>;
@@ -257,7 +269,8 @@ mod swap {
     /// How a switch ended.
     #[derive(Debug, PartialEq)]
     pub enum Switch {
-        /// The new CLI runs now; its stage is gone.
+        /// The new CLI runs now. The old one in `.old-cli` and the emptied stage wait for
+        /// `remove_leftovers`.
         Done,
         /// The new CLI is still in its stage, validated, and why, for the log: the live one
         /// couldn't be moved (a process uses it), or the new one couldn't be moved in, and the
@@ -274,12 +287,8 @@ mod swap {
             return;
         }
         let _holding = Holding::new(switching);
-        if live.exists() {
-            let broken = dir.join(BROKEN);
-            let _ = std::fs::remove_dir_all(&broken);
-            if rename(&live, &broken, true).is_err() {
-                return;
-            }
+        if live.exists() && rename(&live, &trash(dir), true).is_err() {
+            return;
         }
         let _ = rename(&aside, &live, true);
     }
@@ -374,10 +383,11 @@ mod swap {
     }
 
     /// Switches the CLI in `dir` to the validated one in `stage`: the live folder aside, the new
-    /// one in, then both leftovers removed. The first rename is tried once: a folder a process
-    /// uses can't move, and the next attempt comes from a later tick, not from waiting here. If
-    /// the second fails, the old CLI goes back. Either way the stage stays for another attempt.
-    /// Holds `switching` from the first rename to the last, so quit and close wait for them.
+    /// one in. It only renames; `remove_leftovers` deletes the old CLI and the emptied stage. The
+    /// first rename is tried once: a folder a process uses can't move, and the next attempt
+    /// comes from a later tick, not from waiting here. If the second fails, the old CLI goes
+    /// back. Either way the stage stays for another attempt. Holds `switching` from the first
+    /// rename to the last, so quit and close wait for them.
     pub fn switch(dir: &Path, stage: &Path, rename: Rename, switching: &AtomicBool) -> Switch {
         recover(dir, rename, switching);
         let (live, aside, new) = (dir.join("cli"), dir.join(ASIDE), stage.join("cli"));
@@ -388,9 +398,16 @@ mod swap {
                 aside.display()
             ));
         }
-        // What is left aside now is a leftover.
-        let _ = std::fs::remove_dir_all(&aside);
-        let holding = Holding::new(switching);
+        // What is left aside now is a leftover: out of the way, for `remove_leftovers`.
+        if aside.exists() {
+            if let Err(e) = rename(&aside, &trash(dir), false) {
+                return Switch::Kept(format!(
+                    "moving the CLI an earlier update left out of the way failed at {}: {e}",
+                    aside.display()
+                ));
+            }
+        }
+        let _holding = Holding::new(switching);
         let moved_aside = live.exists();
         if moved_aside {
             if let Err(e) = rename(&live, &aside, false) {
@@ -413,18 +430,20 @@ mod swap {
                 live.display()
             ));
         }
-        drop(holding);
-        let _ = std::fs::remove_dir_all(&aside);
-        let _ = std::fs::remove_dir_all(stage);
         Switch::Done
     }
 
-    /// What updates left in and beside `dir`: `.old-cli` and `.broken-cli` once `cli` is
-    /// complete, and every stage but the one the next switch moves in.
+    /// What updates left in and beside `dir`: `.old-cli` once `cli` is complete, what a switch
+    /// put out of the way, and every stage but the one the next switch moves in.
     pub fn remove_leftovers(dir: &Path) {
         if complete(&dir.join("cli")) {
-            for name in [ASIDE, BROKEN] {
-                let _ = std::fs::remove_dir_all(dir.join(name));
+            let _ = std::fs::remove_dir_all(dir.join(ASIDE));
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with(TRASH) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
             }
         }
         let keep = pending(dir).map(|(stage, _)| stage);
@@ -440,7 +459,8 @@ mod swap {
 
     /// At launch, before anything uses the CLI: puts `.old-cli` back after a switch that stopped
     /// half-way, then switches to the stage an earlier switch couldn't move in. Answers that
-    /// stage's version and how its switch went; `None` when there was none.
+    /// stage's version and how its switch went; `None` when there was none. Only renames:
+    /// `remove_leftovers` deletes afterwards, off the main thread.
     pub fn at_launch(
         dir: &Path,
         rename: Rename,
@@ -551,6 +571,7 @@ mod swap {
             .unwrap();
             assert_eq!(switched, Switch::Done);
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            remove_leftovers(&dir);
             assert_eq!(names(t.path()), ["key"], "no stage left");
             assert_eq!(names(&dir), ["cli"], "no .old-cli left");
         }
@@ -630,6 +651,59 @@ mod swap {
             assert!(!switching.load(SeqCst));
         }
 
+        /// At launch the switch only renames: the old CLI and the emptied stage are deleted after,
+        /// off the main thread (`remove_leftovers`).
+        #[test]
+        fn a_launch_switch_only_renames_and_the_cleanup_deletes_after() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let new = stage(&dir, "0.18.0", true);
+            let (version, switched) = at_launch(&dir, &real, &HOLD).unwrap();
+            assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(version_in(&dir.join(ASIDE)).as_deref(), Some("0.17.5"));
+            assert!(new.exists(), "the stage is still there");
+            assert!(
+                at_launch(&dir, &real, &HOLD).is_none(),
+                "nothing left to switch"
+            );
+
+            remove_leftovers(&dir);
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(names(&dir), ["cli"]);
+            assert_eq!(names(t.path()), ["key"]);
+        }
+
+        /// An earlier switch's `.old-cli` is still there (Connect quit before the cleanup): the
+        /// launch moves it out of the way instead of deleting it.
+        #[test]
+        fn a_launch_switch_moves_an_earlier_old_cli_out_of_the_way() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let older = t.path().join("older");
+            cli(&older, "0.17.4");
+            std::fs::rename(older.join("cli"), dir.join(ASIDE)).unwrap();
+            std::fs::remove_dir(&older).unwrap();
+            stage(&dir, "0.18.0", true);
+            let (_, switched) = at_launch(&dir, &real, &HOLD).unwrap();
+            assert_eq!(switched, Switch::Done);
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(version_in(&dir.join(ASIDE)).as_deref(), Some("0.17.5"));
+            let trashed: Vec<_> = names(&dir)
+                .into_iter()
+                .filter(|n| n.starts_with(TRASH))
+                .collect();
+            assert_eq!(trashed.len(), 1, "0.17.4 moved, not deleted");
+            assert_eq!(
+                version_in(&dir.join(&trashed[0])).as_deref(),
+                Some("0.17.4")
+            );
+
+            remove_leftovers(&dir);
+            assert_eq!(names(&dir), ["cli"]);
+            assert_eq!(names(t.path()), ["key"]);
+        }
+
         /// A1: a process uses the CLI, so it can't be moved aside. The checked install is kept,
         /// and the next attempt only switches.
         #[test]
@@ -668,6 +742,7 @@ mod swap {
             // Free now: only the switch runs.
             assert_eq!(switch(&dir, &kept, &real, &HOLD), Switch::Done);
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            remove_leftovers(&dir);
             assert_eq!(names(t.path()), ["key"]);
             assert_eq!(names(&dir), ["cli"]);
         }
@@ -706,6 +781,7 @@ mod swap {
             let (version, switched) = at_launch(&dir, &real, &HOLD).expect("a switch to finish");
             assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            remove_leftovers(&dir);
             assert_eq!(names(t.path()), ["key"]);
             assert_eq!(names(&dir), ["cli"]);
         }
@@ -721,6 +797,7 @@ mod swap {
             let (version, switched) = at_launch(&dir, &real, &HOLD).unwrap();
             assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            remove_leftovers(&dir);
             assert!(!new.exists());
             assert_eq!(names(&dir), ["cli"]);
         }
@@ -763,7 +840,10 @@ mod swap {
 
             recover(&dir, &real, &HOLD);
             assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
-            assert!(dir.join(BROKEN).exists());
+            assert!(
+                names(&dir).iter().any(|n| n.starts_with(TRASH)),
+                "the incomplete one waits for the cleanup"
+            );
             remove_leftovers(&dir);
             assert_eq!(names(&dir), ["cli"]);
         }
@@ -2240,6 +2320,7 @@ mod win {
         };
         match switched {
             Switch::Done => {
+                swap::remove_leftovers(dir);
                 if let Ok(base) = runtime_base() {
                     remove_stale(&base, &runtime_key(&cfg));
                 }
