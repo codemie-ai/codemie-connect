@@ -72,6 +72,14 @@ test('cli_card_names_own_copy', () => {
   // A checkout ahead of npm (a linked dev build) is not offered the older release.
   own.runtime.latest = '0.17.4';
   assert.doesNotMatch(overviewPanel(own, {}, {}), /is available|Install 0\.17\.4/);
+  // Newer in semver order, as Decisions and Settings → Updates read it: a prerelease comes
+  // before its release, and 0.17.10 after 0.17.9.
+  Object.assign(own.runtime, { version: '0.18.0', ownCli: { version: '0.18.0' }, latest: '0.18.0-beta.1' });
+  assert.doesNotMatch(overviewPanel(own, {}, {}), /is available|Install 0\.18\.0-beta\.1/);
+  Object.assign(own.runtime, { version: '0.18.0-beta.1', ownCli: { version: '0.18.0-beta.1' }, latest: '0.18.0' });
+  assert.match(overviewPanel(own, {}, {}), /0\.18\.0-beta\.1, your npm copy · 0\.18\.0 is available/);
+  Object.assign(own.runtime, { version: '0.17.9', ownCli: { version: '0.17.9' }, latest: '0.17.10' });
+  assert.match(overviewPanel(own, {}, {}), /Install 0\.17\.10 now/);
 
   const bundled = cmState();
   assert.match(overviewPanel(bundled, {}, {}), /<p>0\.16\.3, kept up to date by Connect<\/p>/, 'never checked: no age');

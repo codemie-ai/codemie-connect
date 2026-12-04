@@ -6,6 +6,7 @@ import { icon } from '../icons.js';
 import { badge, button, card, select, settingRow, spinner } from '../ui.js';
 import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { appState, attention, agentStatus, isConfigured, setupProgress } from './model.js';
+import { isNewer } from '../updates-model.js';
 import { banner, code, logBlock, markupRow, plural } from './view-common.js';
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
@@ -111,8 +112,9 @@ function cliCard(cm) {
       : 'Setup stopped before it finished. The details are below and in the CodeMie log. Try again.';
     status = `<div class="cm-problem" style="margin-top:4px"><strong>${icon('alert')}CodeMie could not finish downloading</strong><p>${e(text)}</p><div class="ws-actions">${button('Try again', { action: 'cm-runtime-retry', variant: 'primary', iconName: 'refresh' })}</div>${logBlock('Prepare CodeMie', r.error, { always: true })}</div>`;
   }
-  // npm's latest is offered only when it is newer: a linked checkout can be ahead of it.
-  const latest = own && r.latest && version && r.latest.localeCompare(version, undefined, { numeric: true }) > 0 ? r.latest : null;
+  // npm's latest is offered only when it is newer (as Decisions and Settings → Updates read it): a
+  // linked checkout can be ahead of it.
+  const latest = own && isNewer(version, r.latest) ? r.latest : null;
   const checked = r.checkedAt ? agoLabel(r.checkedAt) : '';
   const versionText = own
     ? `${version ? `${version}, your` : 'Your'} npm copy${latest ? ` · ${latest} is available` : ''}`
