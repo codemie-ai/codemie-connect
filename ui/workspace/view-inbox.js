@@ -459,8 +459,10 @@ const UPDATE_BUTTONS = {
 // `installing`: how Connect's own install goes (`Downloading 2.3.0 · 42%`), shown in its row instead
 // of the buttons while it runs.
 function updateRow(item, installing = '') {
-  const buttons = item.key === 'update:app' && installing
-    ? `<span class="ws-muted" role="status">${e(installing)}</span>`
+  // How Connect's install, the CLI's or an agent's update goes, instead of the buttons while it runs.
+  const running = (item.key === 'update:app' && installing) || item.busy;
+  const buttons = running
+    ? `<span class="ws-muted" role="status">${e(running)}</span>`
     : item.actions.map((a, i) => {
       const [label, opts] = UPDATE_BUTTONS[a](item);
       return button(label, { variant: i === 0 ? 'primary' : 'secondary', size: 'sm', ...opts });

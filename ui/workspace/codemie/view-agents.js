@@ -8,7 +8,7 @@ import { BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { agentStatus } from './model.js';
 import { code, menu, plural, problem } from './view-common.js';
 
-const KIND = { install: ['Installing', 'was not installed', 'Nothing was installed and nothing was left behind.'], update: ['Updating', 'was not updated', ''], remove: ['Removing', 'was not removed', 'It is still installed.'] };
+export const KIND = { install: ['Installing', 'was not installed', 'Nothing was installed and nothing was left behind.'], update: ['Updating', 'was not updated', ''], remove: ['Removing', 'was not removed', 'It is still installed.'] };
 const activeProvider = (cm) => cm.profiles.find((p) => p.name === cm.config.active)?.provider || null;
 const logo = (d, size = 40) => `<span class="cm-agent-logo" style="background:${e(d.color)};width:${size}px;height:${size}px">${e(d.mono)}</span>`;
 

@@ -2,7 +2,7 @@
 // Rust keeps (`UpdatesView`, times in seconds) and the CodeMie state, never stored.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { updateItems, decisionCount, failureText, isNewer, laterUntil, newerApp, cliFacts } from '../workspace/updates-model.js';
+import { updateItems, decisionCount, failureText, isNewer, laterUntil, newerApp, cliFacts, agentUpdates, cliBusyText, updatesSignature } from '../workspace/updates-model.js';
 import { emptyCodemie, attention } from '../workspace/codemie/model.js';
 
 const NOW = 1_800_000_100_000;
@@ -19,9 +19,10 @@ function view(over = {}) {
   };
 }
 
-function cmWith({ version = '0.17.6', agents = [], shadowed = null } = {}) {
+function cmWith({ version = '0.17.6', agents = [], shadowed = null, profiles = [{ name: 'work', provider: 'ai-run-sso' }] } = {}) {
   const cm = emptyCodemie();
   cm.loaded = true;
+  cm.profiles = profiles;
   cm.runtime = { ...cm.runtime, state: 'ready', version, shadowed };
   cm.agents = [{ name: 'CodeMie Code', command: 'codemie-code', installed: true, version: '0.0.47', updateAvailable: false }, ...agents];
   return cm;
@@ -131,6 +132,47 @@ test('agent_updates_are_one_item_with_review_and_later', () => {
   assert.deepEqual(item.actions, ['review-agents', 'later']);
   assert.deepEqual(updateItems(view({ deferred: { 'update:agents': { until: SEC + 60 } } }), cmWith({ agents }), NOW), []);
   assert.equal(updateItems(view(), cmWith({ agents: agents.slice(0, 1) }), NOW)[0].title, '1 coding agent update');
+});
+
+test('agent_updates_wait_for_a_codemie_profile_but_a_too_old_agent_does_not', () => {
+  // Settings → Coding agents asks for a sign-in before it updates one, so Review would lead
+  // nowhere; a too-old agent's own Update button works signed out.
+  const agents = [agent('claude', 'Claude Code', { belowMinimum: true }), agent('gemini', 'Gemini CLI', { updateAvailable: true })];
+  assert.deepEqual(keys(updateItems(view(), cmWith({ agents, profiles: [] }), NOW)), ['agent-old:claude']);
+  assert.deepEqual(agentUpdates(cmWith({ agents, profiles: [] })), []);
+  assert.deepEqual(keys(updateItems(view(), cmWith({ agents }), NOW)), ['agent-old:claude', 'update:agents']);
+  assert.deepEqual(agentUpdates(cmWith({ agents })).map(a => a.command), ['claude', 'gemini']);
+});
+
+test('an_update_that_runs_shows_on_its_item_and_redraws_the_items', () => {
+  const cm = cmWith({ agents: [agent('claude', 'Claude Code', { belowMinimum: true })] });
+  const idle = updateItems(view(), cm, NOW);
+  assert.equal(idle[0].busy, undefined);
+  cm.busy = { claude: true, 'agent:claude': 'update' };
+  const busy = updateItems(view(), cm, NOW);
+  assert.equal(busy[0].busy, 'Updating Claude Code…');
+  assert.notEqual(updatesSignature(busy), updatesSignature(idle), 'Decisions redraws when it starts and ends');
+  // Removing it (from Coding agents) is not an update.
+  cm.busy = { claude: true, 'agent:claude': 'remove' };
+  assert.equal(updateItems(view(), cm, NOW)[0].busy, undefined);
+
+  // The person's npm copy: installing the newer version, or a check.
+  const own = view({ cli: { ...view().cli, own: true, current: '0.17.6', latest: '0.18.0' } });
+  const cli = cmWith();
+  const cliItem = () => updateItems(own, cli, NOW).find(i => i.key === 'update:cli');
+  cli.busy = { cli: 'install' };
+  assert.equal(cliItem().busy, 'Installing 0.18.0…');
+  assert.equal(cliBusyText(cli, cliFacts(own, cli)), 'Installing 0.18.0…');
+  cli.busy = { cli: true };
+  assert.equal(cliItem().busy, 'Checking…');
+  cli.busy = {};
+  assert.equal(cliItem().busy, undefined);
+  assert.equal(cliBusyText(cli, cliFacts(own, cli)), '');
+  // Connect's own copy below the minimum moves to the newer one in any round.
+  const managed = cmWith({ version: '0.17.0' });
+  managed.busy = { cli: true };
+  const below = view({ cli: { ...view().cli, current: '0.17.0', latest: '0.18.0' } });
+  assert.equal(updateItems(below, managed, NOW).find(i => i.key === 'update:cli').busy, 'Installing 0.18.0…');
 });
 
 test('below_minimum_items_lead_and_the_quiet_one_comes_last', () => {

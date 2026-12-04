@@ -15,7 +15,7 @@ import { todayCard as todayCardView } from './view-today.js';
 import { overviewPanel, startableAgents } from './view-overview.js';
 import { healthPanel } from './view-health.js';
 import { profilesPanel } from './view-profiles.js';
-import { agentsPanel } from './view-agents.js';
+import { agentsPanel, KIND as AGENT_KIND } from './view-agents.js';
 import { appsPanel } from './view-apps.js';
 
 const PREF = {
@@ -596,7 +596,15 @@ export function createCodemieController(deps) {
   const agentRow = (command) => (cm.agents || []).find((a) => a.command === command);
   const JOBS = { install: 'installAgent', update: 'updateAgent', remove: 'removeAgent' };
 
-  /** Install, update or remove one agent. A failure stays on the agent's row, not in a toast. */
+  /** A failure started where the page that shows it (Settings → `tab`) isn't open, as from Inbox →
+   *  Decisions, Today or Settings → Updates: a toast says so and leads there. */
+  function failedElsewhere(tab, message) {
+    if (state.route === 'settings' && state.settingsTab === tab) return;
+    toast(message, 'error', { label: 'Details', run: () => route('settings', tab) });
+  }
+
+  /** Install, update or remove one agent. A failure stays on the agent's row, and a toast says so
+   *  when Coding agents isn't open. */
   async function agentJob(command, kind) {
     const row = agentRow(command);
     if (!row || ui.agentKind[command]) return;
@@ -611,7 +619,10 @@ export function createCodemieController(deps) {
     } catch (err) {
       // Refused before anything ran (another agent is busy): nothing to show on the row.
       if (err?.cmd === undefined) toast(err?.message || String(err));
-      else ui.agentErrors[command] = { kind, message: err.message, cmd: err.cmd, output: err.output ?? '' };
+      else {
+        ui.agentErrors[command] = { kind, message: err.message, cmd: err.cmd, output: err.output ?? '' };
+        failedElsewhere('cm-agents', `${d.name} ${AGENT_KIND[kind][1]}. ${err.message}`);
+      }
     } finally {
       delete ui.agentKind[command];
       await render();
@@ -696,8 +707,10 @@ export function createCodemieController(deps) {
     const before = cm.runtime.version;
     try {
       await (update ? service.updateCli() : service.checkCli());
-    } catch {
-      return; // the CLI card shows what went wrong
+    } catch (err) {
+      // The CLI card shows what went wrong; a toast leads there from elsewhere.
+      failedElsewhere('cm-overview', `${update ? 'CodeMie was not updated.' : "Couldn't check for a CodeMie update."} ${err?.message || err}`);
+      return;
     }
     if (cm.runtime.version && cm.runtime.version !== before) toast(`CodeMie ${cm.runtime.version} is installed. Profiles and agents are kept.`, 'success');
     else if (!cm.runtime.ownCli || !cm.runtime.latest || cm.runtime.latest === cm.runtime.version) toast('CodeMie is up to date.');

@@ -51,14 +51,24 @@ export function cliFacts(updates, cm) {
 /** What the bell and the Decisions lane count: the items that ask for something. */
 export const decisionCount = items => items.filter(i => !i.quiet).length;
 
-/** What a page drew of the update items (keys, versions, quiet): a CodeMie change that moves it
- *  redraws the bell, Decisions and the Settings dot on any page. */
-export const updatesSignature = items => JSON.stringify(items.map(i => [i.key, i.version ?? null, !!i.quiet]));
+/** What a page drew of the update items (keys, versions, quiet, an update that runs): a CodeMie
+ *  change that moves it redraws the bell, Decisions and the Settings dot on any page. */
+export const updatesSignature = items => JSON.stringify(items.map(i => [i.key, i.version ?? null, !!i.quiet, i.busy ?? null]));
+
+/** What the CodeMie CLI's running job is (`busy.cli`), as its Decisions row and Settings → Updates
+ *  say it: the newer version going in (the person's copy updating, or Connect's own, which any check
+ *  round moves on), else a check. '' while nothing runs. `f`: `cliFacts`. */
+export function cliBusyText(cm, f) {
+  const busy = cm?.busy?.cli;
+  if (!busy) return '';
+  return f.latest && isNewer(f.version, f.latest) && (busy === 'install' || !f.own) ? `Installing ${f.latest}…` : 'Checking…';
+}
 
 /**
  * The update items, the ones a version below a minimum makes urgent first (they ignore "Later" and
  * cannot be skipped), the quiet "updated" note last:
- * `{ key, title, text, version?, actions, quiet? }`, `actions` from 'install', 'update-cli',
+ * `{ key, title, text, version?, actions, quiet?, busy? }`, `busy` saying how the CLI's or an
+ * agent's update goes while it runs, `actions` from 'install', 'update-cli',
  * 'check-cli' (an update went in, yet an older copy still runs first), 'update-agent',
  * 'review-agents', 'later' and 'skip'.
  */
@@ -87,10 +97,12 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
 
   const cli = u.cli || {};
   const f = cliFacts(u, cm);
+  const cliBusy = cliBusyText(cm, f);
+  const cliRuns = cliBusy ? { busy: cliBusy } : {};
   if (f.below) {
     // The Today banner's words and button.
     const old = cliOldNotice(f.version, f.shadowed);
-    urgent.push({ key: 'update:cli', title: old.title, text: old.text, version: f.latest || f.version, actions: [old.canUpdate ? 'update-cli' : 'check-cli'] });
+    urgent.push({ key: 'update:cli', title: old.title, text: old.text, version: f.latest || f.version, actions: [old.canUpdate ? 'update-cli' : 'check-cli'], ...cliRuns });
   } else if (f.newer && !hidden('update:cli', f.latest)) {
     offers.push({
       key: 'update:cli',
@@ -98,6 +110,7 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
       text: f.shadowed?.message || `You have ${f.version}, your npm copy. Profiles and agents are kept.`,
       version: f.latest,
       actions: [f.shadowed ? 'check-cli' : 'update-cli', 'later', 'skip'],
+      ...cliRuns,
     });
   }
   if (!cli.own && cli.current && Number.isFinite(cli.updatedAt) && nowMs < (cli.updatedAt + DAY) * 1000) {
@@ -113,9 +126,10 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
 
   const agents = (cm?.agents || []).filter(a => a.installed);
   for (const a of agents.filter(x => x.belowMinimum)) {
-    urgent.push({ key: `agent-old:${a.command}`, ...agentOldNotice(a), version: a.version || undefined, actions: ['update-agent'] });
+    const updating = cm.busy?.[`agent:${a.command}`] === 'update' ? { busy: `Updating ${a.name}…` } : {};
+    urgent.push({ key: `agent-old:${a.command}`, ...agentOldNotice(a), version: a.version || undefined, actions: ['update-agent'], ...updating });
   }
-  const updatable = agents.filter(a => a.command !== BUILTIN_AGENT && agentStatus(a) === 'update');
+  const updatable = agentsManaged(cm) ? agents.filter(a => a.command !== BUILTIN_AGENT && agentStatus(a) === 'update') : [];
   if (updatable.length && !hidden('update:agents')) {
     const n = updatable.length;
     const names = updatable.map(a => a.name);
@@ -129,9 +143,13 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
   return [...urgent, ...offers, ...quiet];
 }
 
+/** Whether Settings → Coding agents can change an agent: it asks for a sign-in (a CodeMie profile)
+ *  first, so agent updates are offered only after one. A too-old agent's own Update works before. */
+export const agentsManaged = cm => !!cm?.profiles?.length;
+
 /** Installed coding agents with a newer version, too old ones included, as Settings → Coding
- *  agents counts them. */
-export const agentUpdates = cm => (cm?.agents || []).filter(a => a.installed && a.command !== BUILTIN_AGENT && ['update', 'too_old'].includes(agentStatus(a)));
+ *  agents counts them; none before a CodeMie profile exists. */
+export const agentUpdates = cm => (agentsManaged(cm) ? cm.agents || [] : []).filter(a => a.installed && a.command !== BUILTIN_AGENT && ['update', 'too_old'].includes(agentStatus(a)));
 
 /** A copy no team signed (a dev build) can't update itself. */
 export const unsignedText = version => `This copy of Connect isn't signed, so it can't update itself. Download ${version} from the releases page.`;

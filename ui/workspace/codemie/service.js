@@ -130,10 +130,12 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
 
   const agentBusy = () => (cm.agents || []).some((a) => cm.busy[a.command]) || Object.keys(cm.busy).some((k) => k.startsWith('agent:'));
 
-  function agentOperation(name, fn) {
+  /** `kind` ('install', 'update' or 'remove') stays in `busy['agent:<name>']` while it runs: an
+   *  update shows on the agent's row in Inbox → Decisions. */
+  function agentOperation(name, kind, fn) {
     assertSafe('agent', name);
     if (agentBusy()) return Promise.reject(new Error('Another coding agent is still being worked on. Try again when it finishes.'));
-    cm.busy[`agent:${name}`] = true;
+    cm.busy[`agent:${name}`] = kind;
     return operation(name, fn).finally(() => { delete cm.busy[`agent:${name}`]; });
   }
 
@@ -401,7 +403,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   function installAgent(name) {
-    return agentOperation(name, async () => {
+    return agentOperation(name, 'install', async () => {
       notes.delete(name);
       try {
         await run(cmd.install(name), { stream: true, verb: 'Installing' });
@@ -412,7 +414,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   function updateAgent(name) {
-    return agentOperation(name, async () => {
+    return agentOperation(name, 'update', async () => {
       notes.delete(name);
       try {
         await run(cmd.update(name), { stream: true, verb: 'Updating' });
@@ -425,7 +427,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   function removeAgent(name) {
-    return agentOperation(name, async () => {
+    return agentOperation(name, 'remove', async () => {
       notes.delete(name);
       try {
         await run(cmd.uninstall(name), { stream: true, verb: 'Removing' });

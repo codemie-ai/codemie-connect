@@ -2170,6 +2170,21 @@ test('Settings → Updates offers What’s new beside Install with the offered v
   assert.doesNotMatch(shadowed, /data-action="cm-cli-update"/);
 });
 
+test('Settings → Updates counts coding agent updates once a CodeMie profile exists, as Coding agents does', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const page = cm => settings(s, { ...ctx({ settingsTab: 'updates', updates: updatesView(), appVersion: '2.2.0' }), updates: { items: [], cm } });
+  const cm = cmAt('0.17.5');
+  cm.agents = [{ name: 'Gemini CLI', command: 'codemie-gemini', installed: true, version: '0.1.0', updateAvailable: true }];
+  const out = page(cm);
+  assert.match(out, /Sign in to CodeMie to manage them/);
+  assert.match(out, /data-action="cm-setup-open"/);
+  assert.doesNotMatch(out, /1 update ·|<span>Review<\/span>/, 'no Review that leads to “Sign in first”');
+  cm.profiles = [{ name: 'work', provider: 'ai-run-sso' }];
+  const signedIn = page(cm);
+  assert.match(signedIn, /1 update/);
+  assert.match(signedIn, /data-tab="cm-agents"[^>]*><span>Review<\/span>/);
+});
+
 test('Decisions shows how Connect’s install goes instead of Update… while it runs', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const item = { key: 'update:app', title: 'CodeMie Connect 2.3.0 is available', text: 'Your workspace and tool configuration are kept.', version: '2.3.0', actions: ['install', 'later', 'skip'] };
@@ -2178,4 +2193,23 @@ test('Decisions shows how Connect’s install goes instead of Update… while it
   const busy = list('Downloading 2.3.0 · 42%');
   assert.match(busy, /data-update-key="update:app"[^]*?Downloading 2\.3\.0 · 42%/);
   assert.doesNotMatch(busy, /data-action="update-install"/, 'Update… while the install runs');
+});
+
+test('Decisions shows a coding agent or CLI update that runs instead of its Update button', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const agent = { key: 'agent-old:gemini', title: 'Gemini CLI needs an update', text: 'Gemini CLI 0.15.4 is older than CodeMie supports.', actions: ['update-agent'] };
+  const list = items => inboxSections(s, { ...ctx({ lane: 'decisions' }), updates: { items } })['inbox-list'];
+  assert.match(list([agent]), /data-action="cm-agent-update"/);
+  const busy = list([{ ...agent, busy: 'Updating Gemini CLI…' }, { key: 'update:cli', title: 'CodeMie CLI 0.18.0 is available', text: 'x', version: '0.18.0', actions: ['update-cli', 'later', 'skip'], busy: 'Installing 0.18.0…' }]);
+  assert.match(busy, /data-update-key="agent-old:gemini"[^]*?role="status"[^]*?Updating Gemini CLI…/);
+  assert.match(busy, /data-update-key="update:cli"[^]*?role="status"[^]*?Installing 0\.18\.0…/);
+  assert.doesNotMatch(busy, /data-action="cm-agent-update"|data-action="cm-cli-update"|data-action="update-later"/, 'no second start, no Later under it');
+});
+
+test('Settings → Updates says how a CodeMie CLI update goes while it runs', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const cm = cmAt('0.17.5');
+  cm.busy = { cli: true };
+  const out = settings(s, { ...ctx({ settingsTab: 'updates', updates: updatesView(), appVersion: '2.2.0' }), updates: { items: [], cm } });
+  assert.match(out, /CodeMie CLI[^]*?Checking…/);
 });

@@ -11,7 +11,7 @@ import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
 import { MOD_THEN_SHIFT } from './platform.js';
-import { agentUpdates, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
+import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
 export const SETTINGS_TABS = [
@@ -371,18 +371,22 @@ function updatesPanel(state, s, ctx) {
   });
   // The CodeMie CLI: Connect's own copy, which it keeps up to date, or the person's npm copy.
   const f = cliFacts(u, cm);
-  const cliText = !f.version ? 'Not read yet'
-    : f.shadowed?.message || `${f.version}, ${f.own ? `your npm copy${f.newer ? ` · ${f.latest} is available` : ''}` : 'kept up to date by Connect'}${f.below ? ` · ${cliOldNotice(f.version).short}` : ''}${checked(f.checkedAt)}`;
+  const cliText = cliBusyText(cm, f) || (!f.version ? 'Not read yet'
+    : f.shadowed?.message || `${f.version}, ${f.own ? `your npm copy${f.newer ? ` · ${f.latest} is available` : ''}` : 'kept up to date by Connect'}${f.below ? ` · ${cliOldNotice(f.version).short}` : ''}${checked(f.checkedAt)}`);
   const cliRow = settingRow({
     title: 'CodeMie CLI', text: cliText,
     control: f.shadowed ? button('Check again', { action: 'cm-cli-check', disabled: !!cm?.busy?.cli })
       : f.newer || f.below ? button('Update', { action: 'cm-cli-update', variant: 'primary', disabled: !!cm?.busy?.cli }) : '',
   });
-  // Coding agents: the updates Settings → CodeMie → Coding agents offers.
+  // Coding agents: the updates Settings → CodeMie → Coding agents offers, once it can (a profile).
   const n = agentUpdates(cm).length;
-  const agentsText = cm?.agents === undefined ? 'Not read yet' : cm.agents === null ? "Couldn't read the coding agents"
+  const managed = agentsManaged(cm);
+  const agentsText = !managed ? 'Sign in to CodeMie to manage them' : cm?.agents === undefined ? 'Not read yet' : cm.agents === null ? "Couldn't read the coding agents"
     : `${n ? `${n} update${n === 1 ? '' : 's'}` : 'All up to date'}${checked(cm.readAt?.agents)}`;
-  const agents = settingRow({ title: 'Coding agents', text: agentsText, control: n ? button('Review', { action: 'settings-tab', attrs: { 'data-tab': 'cm-agents' } }) : '' });
+  const agents = settingRow({
+    title: 'Coding agents', text: agentsText,
+    control: !managed ? button('Sign in', { action: 'cm-setup-open' }) : n ? button('Review', { action: 'settings-tab', attrs: { 'data-tab': 'cm-agents' } }) : '',
+  });
   return card({
     title: 'CodeMie Connect', iconName: 'spark',
     body: `<p>Your personal workspace for Today, Calendar and Inbox — plus CodeMie AI tools.</p>

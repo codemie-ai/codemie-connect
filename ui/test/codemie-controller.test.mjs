@@ -119,7 +119,7 @@ test('install_failure_without_output_keeps_state', async () => {
     installAgent: async () => { throw Object.assign(new Error('The command stopped without saying why.'), { cmd: 'codemie install gemini', output: '', code: 1 }); },
   });
   service.state.agents.push({ name: 'Gemini CLI', command: 'gemini', installed: false, version: null, description: '', updateAvailable: false });
-  const { c, toasts } = controllerHarness({ service });
+  const { c, toasts } = controllerHarness({ service, state: { route: 'settings', settingsTab: 'cm-agents' } });
   await c.handle('cm-agent-install', el({ id: 'gemini' }));
   const html = c.panel('cm-agents');
   const card = html.split('data-agent=').find((x) => x.startsWith('"gemini"'));
@@ -129,6 +129,39 @@ test('install_failure_without_output_keeps_state', async () => {
   assert.deepEqual(toasts, []);
   await c.handle('cm-agent-dismiss', el({ id: 'gemini' }));
   assert.doesNotMatch(c.panel('cm-agents'), /was not installed/);
+});
+
+test('an_update_that_fails_away_from_the_page_that_shows_it_says_so_with_a_way_there', async () => {
+  const service = fakeService({
+    updateAgent: async () => { throw Object.assign(new Error('Updating needs a connection.'), { cmd: 'codemie update gemini', output: 'x', code: 1 }); },
+    updateCli: async () => { throw new Error('No connection.'); },
+  });
+  service.state.agents.push({ name: 'Gemini CLI', command: 'gemini', installed: true, version: '0.15.4', description: '', updateAvailable: false, belowMinimum: true });
+  const state = { route: 'inbox', lane: 'decisions' };
+  const seen = [];
+  const routes = [];
+  const { c } = controllerHarness({ service, state, deps: { toast: (...t) => seen.push(t), route: async (...r) => { routes.push(r); } } });
+
+  // From Inbox → Decisions (or Today): a toast that leads to the agent's card.
+  await c.handle('cm-agent-update', el({ id: 'gemini' }));
+  assert.deepEqual(seen.map(([m, tone]) => [m, tone]), [['Gemini CLI was not updated. Updating needs a connection.', 'error']]);
+  assert.equal(seen[0][2].label, 'Details');
+  await seen[0][2].run();
+  assert.deepEqual(routes.at(-1), ['settings', 'cm-agents']);
+  // On Coding agents the card shows it, without a toast.
+  Object.assign(state, { route: 'settings', settingsTab: 'cm-agents' });
+  await c.handle('cm-agent-update', el({ id: 'gemini' }));
+  assert.equal(seen.length, 1);
+
+  // The CLI: from Settings → Updates (or Decisions), a toast that leads to its card.
+  Object.assign(state, { settingsTab: 'updates' });
+  await c.handle('cm-cli-update', el());
+  assert.deepEqual(seen.at(-1).slice(0, 2), ['CodeMie was not updated. No connection.', 'error']);
+  await seen.at(-1)[2].run();
+  assert.deepEqual(routes.at(-1), ['settings', 'cm-overview']);
+  Object.assign(state, { settingsTab: 'cm-overview' });
+  await c.handle('cm-cli-update', el());
+  assert.equal(seen.length, 2, 'the CLI card shows it');
 });
 
 test('remove_asks_first', async () => {

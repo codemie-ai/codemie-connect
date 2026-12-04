@@ -355,9 +355,18 @@ test('one_agent_action_at_a_time', async () => {
   // While the first install is in flight a second one is refused: two npm installs into one
   // prefix at once can leave both broken.
   assert.equal(h.svc.state.busy.gemini, true);
+  // What runs, for Inbox → Decisions: an update shows on the agent's row there, an install doesn't.
+  assert.equal(h.svc.state.busy['agent:gemini'], 'install');
   await assert.rejects(() => h.svc.installAgent('codex'), /still being worked on/);
   await first;
   assert.equal(h.svc.state.busy.gemini, undefined);
+  assert.equal(h.svc.state.busy['agent:gemini'], undefined);
+  const update = h.svc.updateAgent('gemini');
+  assert.equal(h.svc.state.busy['agent:gemini'], 'update');
+  await update.catch(() => {});
+  const remove = h.svc.removeAgent('gemini');
+  assert.equal(h.svc.state.busy['agent:gemini'], 'remove');
+  await remove.catch(() => {});
 });
 
 test('runtime_failure_is_retryable', async () => {
