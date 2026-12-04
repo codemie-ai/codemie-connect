@@ -233,3 +233,13 @@ test('Compact row: a ⋯ menu sits outside the row button, named for the row, wi
   assert.match(crow, /ws-crow-more[^]*?data-action="message-archive" data-id="c-reply-2"[^]*?data-action="commitment" data-id="c-reply-2"/);
   assert.equal([...html.matchAll(/data-menu="row-more-/g)].length, [...html.matchAll(/data-action="select-message"/g)].length, 'one menu per row');
 });
+
+test('Compact row: an open row has only its reply ⋯; the row ⋯ is drawn on closed rows', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const html = inbox(s, ctx({ selectedMessage: 'c-reply-1', openMessage: 'c-reply-1' }));
+  const rows = [...html.matchAll(/data-action="select-message"/g)].length;
+  assert.ok(rows > 1, 'fixture has several rows');
+  assert.equal([...html.matchAll(/data-menu="row-more-/g)].length, rows - 1, 'the open row has no row ⋯');
+  assert.equal(html.includes('data-menu="row-more-c-reply-1"'), false, 'no row ⋯ on the open row');
+  assert.equal([...html.matchAll(/data-menu="reply-more"/g)].length, 1, 'the open row keeps its reply ⋯');
+});

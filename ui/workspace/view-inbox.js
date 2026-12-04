@@ -147,7 +147,7 @@ function compactRow(s, m, zone, state, { isSelected, isOpen, count = 0, drafting
     <time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time>
     </span>
     ${last ? `<span class="ws-crow-last">${e(last)}</span>` : ''}
-  </button><details class="ws-menu ws-menu-right ws-crow-more" data-menu="row-more-${e(m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions for ${e(header)}" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${moreItems(s, m, state, { rowMenu: true })}</div></details>${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
+  </button>${isOpen ? '' : `<details class="ws-menu ws-menu-right ws-crow-more" data-menu="row-more-${e(m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions for ${e(header)}" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${moreItems(s, m, state, { rowMenu: true })}</div></details>`}${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
 }
 
 /**

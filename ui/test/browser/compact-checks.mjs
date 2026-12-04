@@ -373,11 +373,11 @@ async function c6Lines(page, { assert, shot, settled, width }) {
   assert(probe.every(x => x.h < x.lh * 1.5 + 1 && x.clip && x.timeIn), `long line: ${JSON.stringify(probe)}`);
 }
 
-/** The row's own ⋯: beside the age without overlap (also on the open row), keyboard reachable, opens
+/** The row's own ⋯ (closed rows only; an open row keeps just its reply ⋯): beside the age without overlap, keyboard reachable, opens
  *  its menu without opening the row, and an item (Done) acts on that row. */
 async function c6More(page, { assert, shot, settled }) {
   await settled(page);
-  const geo = () => page.evaluate(() => [...document.querySelectorAll('.ws-crow')].map(c => {
+  const geo = () => page.evaluate(() => [...document.querySelectorAll('.ws-crow:not(.ws-crow-open)')].map(c => {
     const t = c.querySelector('.ws-inbox-row-compact time').getBoundingClientRect(), m = c.querySelector('.ws-crow-more > summary').getBoundingClientRect(), r = c.getBoundingClientRect();
     return { apart: t.right <= m.left + 0.5, inside: m.right <= r.right + 0.5 && m.width > 0, top: m.top - r.top };
   }));
@@ -395,14 +395,24 @@ async function c6More(page, { assert, shot, settled }) {
   assert(await first.locator('.ws-crow-more').evaluate(d => d.open), 'Enter did not open the menu');
   assert(await first.locator('.ws-inbox-row-compact').getAttribute('aria-expanded') === 'false', 'opening the menu opened the row');
   await shot(page, 'compact-inbox-row-menu');
-  // An open row keeps the same geometry.
+  // An open row has exactly one ⋯ menu (its reply ⋯), the other rows keep theirs; closing brings it back.
   await page.keyboard.press('Escape');
   await first.locator('.ws-inbox-row-compact').click();
   await settled(page);
+  const menus = () => page.evaluate(() => {
+    const o = document.querySelector('.ws-crow-open');
+    return { open: o ? o.querySelectorAll('details.ws-menu > summary[aria-label^="More actions"]').length : -1, openRow: o ? o.querySelectorAll('.ws-crow-more').length : -1, reply: o ? o.querySelectorAll('[data-menu="reply-more"]').length : -1,
+      closed: [...document.querySelectorAll('.ws-crow:not(.ws-crow-open)')].map(c => c.querySelectorAll('.ws-crow-more').length) };
+  });
+  let mn = await menus();
+  assert(mn.open === 1 && mn.openRow === 0 && mn.reply === 1, `an open row must show exactly its reply ⋯: ${JSON.stringify(mn)}`);
+  assert(mn.closed.length >= 3 && mn.closed.every(n => n === 1), `closed rows lost their ⋯: ${JSON.stringify(mn)}`);
   g = await geo();
-  assert(g.every(x => x.apart && x.inside), `the ⋯ collides on the open row: ${JSON.stringify(g)}`);
+  assert(g.length >= 3 && g.every(x => x.apart && x.inside), `the ⋯ collides on a closed row: ${JSON.stringify(g)}`);
   await first.locator('.ws-inbox-row-compact').click();
   await settled(page);
+  mn = await menus();
+  assert(mn.open === -1 && mn.closed.every(n => n === 1) && await first.locator('.ws-crow-more').count() === 1, `the row ⋯ did not come back on close: ${JSON.stringify(mn)}`);
   // Done from the menu acts on that row and does not open another.
   const before = await page.locator('.ws-inbox-row-compact').count();
   await first.locator('.ws-crow-more > summary').click();
