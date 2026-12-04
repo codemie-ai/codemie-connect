@@ -342,9 +342,13 @@ fn platform_key() -> &'static str {
 }
 
 /// The latest version, this platform's installer URL and the release notes (trimmed, at most
-/// 8 000 characters, `None` when blank). A manifest with a bad version or no entry for this
-/// platform offers no update.
-fn parse_manifest(text: &str, platform: &str) -> CmdResult<(String, String, Option<String>)> {
+/// 8 000 characters, `None` when blank). A manifest that can't be read or has a bad version is
+/// an error; one with no entry for this platform is `None`: that release has no installer here
+/// (the Windows one is built by hand, after the manifest), so there is no update for it.
+fn parse_manifest(
+    text: &str,
+    platform: &str,
+) -> CmdResult<Option<(String, String, Option<String>)>> {
     let manifest: Manifest = serde_json::from_str(text)
         .map_err(|e| InstallerError::Other(format!("Failed to parse manifest: {e}")))?;
     if !is_valid_version(&manifest.version) {
@@ -353,14 +357,14 @@ fn parse_manifest(text: &str, platform: &str) -> CmdResult<(String, String, Opti
             manifest.version
         )));
     }
-    let entry = manifest.platforms.get(platform).ok_or_else(|| {
-        InstallerError::Other(format!("No installer available for platform '{platform}'"))
-    })?;
+    let Some(entry) = manifest.platforms.get(platform) else {
+        return Ok(None);
+    };
     let notes = manifest
         .notes
         .map(|n| n.trim().chars().take(NOTES_LIMIT).collect::<String>())
         .filter(|n| !n.is_empty());
-    Ok((manifest.version, entry.url.clone(), notes))
+    Ok(Some((manifest.version, entry.url.clone(), notes)))
 }
 
 /// The release manifest's text as the server sent it; the update checks read it this way, so a
@@ -370,10 +374,11 @@ pub(crate) async fn manifest_text(client: &Client, url: &str) -> reqwest::Result
 }
 
 /// `parse_manifest` for this platform.
-pub(crate) fn read_manifest(text: &str) -> CmdResult<(String, String, Option<String>)> {
+pub(crate) fn read_manifest(text: &str) -> CmdResult<Option<(String, String, Option<String>)>> {
     parse_manifest(text, platform_key())
 }
 
+/// The release to install: the manifest's, refused when it has no installer for this platform.
 async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String, Option<String>)> {
     let failed = |what: &str, e: reqwest::Error| {
         let why = if e.is_timeout() {
@@ -391,7 +396,12 @@ async fn fetch_manifest(client: &Client, url: &str) -> CmdResult<(String, String
         .text()
         .await
         .map_err(|e| failed("read", e))?;
-    read_manifest(&text)
+    read_manifest(&text)?.ok_or_else(|| {
+        InstallerError::Other(format!(
+            "No installer available for platform '{}'",
+            platform_key()
+        ))
+    })
 }
 
 /// Time limits for the update's network calls; tests lower them.
@@ -874,10 +884,10 @@ mod tests {
 
     #[test]
     fn manifest_gives_the_version_and_this_platforms_installer() {
-        let (v, url, _) = parse_manifest(MANIFEST, "darwin-aarch64").unwrap();
+        let (v, url, _) = parse_manifest(MANIFEST, "darwin-aarch64").unwrap().unwrap();
         assert_eq!(v, "2.1.1");
         assert!(url.ends_with("/CodeMie-Connect-2.1.1-aarch64.dmg"));
-        let (_, url, _) = parse_manifest(MANIFEST, "windows-x86_64").unwrap();
+        let (_, url, _) = parse_manifest(MANIFEST, "windows-x86_64").unwrap().unwrap();
         assert!(url.ends_with("/CodeMie-Connect-2.1.1-x64-setup.exe"));
     }
 
@@ -890,27 +900,16 @@ mod tests {
                 1,
             )
         };
-        assert_eq!(parse_manifest(MANIFEST, "darwin-aarch64").unwrap().2, None);
-        let (v, _, notes) = parse_manifest(
-            &with("\n## Faster settings\n- Check now checks.\n  "),
-            "darwin-aarch64",
-        )
-        .unwrap();
-        assert_eq!(v, "2.1.1");
+        let notes = |text: &str| parse_manifest(text, "darwin-aarch64").unwrap().unwrap().2;
+        assert_eq!(notes(MANIFEST), None);
         assert_eq!(
-            notes.as_deref(),
+            notes(&with("\n## Faster settings\n- Check now checks.\n  ")).as_deref(),
             Some("## Faster settings\n- Check now checks.")
         );
         // Blank notes are no notes.
-        assert_eq!(
-            parse_manifest(&with(" \n\t"), "darwin-aarch64").unwrap().2,
-            None
-        );
+        assert_eq!(notes(&with(" \n\t")), None);
         // At most 8 000 characters, cut between characters.
-        let long = parse_manifest(&with(&"é".repeat(9000)), "darwin-aarch64")
-            .unwrap()
-            .2
-            .unwrap();
+        let long = notes(&with(&"é".repeat(9000))).unwrap();
         assert_eq!(long, "é".repeat(8000));
     }
 
@@ -1731,7 +1730,38 @@ mod tests {
 
     #[test]
     fn manifest_without_this_platform_offers_no_update() {
-        assert!(parse_manifest(MANIFEST, "darwin-x86_64").is_err());
+        // Read, with nothing for this platform: no update here, not an unreadable manifest.
+        assert!(matches!(
+            parse_manifest(MANIFEST, "darwin-x86_64"),
+            Ok(None)
+        ));
+    }
+
+    /// The install refuses a release with no installer for this platform, before downloading.
+    #[tokio::test]
+    async fn the_install_refuses_a_release_with_no_installer_here() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let body = r#"{"version":"9.0.0","platforms":{"linux-x86_64":{"url":"https://example.test/x"}}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            s.write_all(head.as_bytes()).await.unwrap();
+            s.write_all(body.as_bytes()).await.unwrap();
+        });
+        let err = fetch_manifest(&Client::new(), &format!("http://{addr}/manifest.json"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("No installer available for platform"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -115,8 +115,8 @@ impl UpdatesView {
 /// What one check learned from each source, or the sentence saying why it couldn't.
 pub struct Answers {
     /// Connect's newest release, this platform's installer and the release notes, from the
-    /// manifest on GitHub.
-    pub app: Result<(String, String, Option<String>), String>,
+    /// manifest on GitHub; `None` when that release has no installer for this platform.
+    pub app: Result<Option<(String, String, Option<String>)>, String>,
     /// The CLI's newest version on npm.
     pub cli: Result<String, String>,
     /// The CLI on PATH, when it answered.
@@ -129,11 +129,16 @@ pub struct Answers {
 pub fn record(f: &mut UpdatesFile, at: i64, answers: &Answers) {
     f.attempted_at = Some(at);
     match &answers.app {
-        Ok((latest, url, notes)) => {
-            f.app.latest = Some(latest.clone());
-            f.app.url = Some(url.clone());
+        Ok(release) => {
+            // A release with no installer for this platform is no update here: nothing to offer,
+            // and the check worked.
+            let (latest, url, notes) = release
+                .clone()
+                .map_or((None, None, None), |(l, u, n)| (Some(l), Some(u), n));
+            f.app.latest = latest;
+            f.app.url = url;
             // The notes are the latest release's: none when it has none.
-            f.app.notes = notes.clone();
+            f.app.notes = notes;
             f.app.checked_at = Some(at);
             f.app.error = None;
         }
@@ -278,11 +283,11 @@ mod tests {
     fn answers(app: bool, cli: bool) -> Answers {
         Answers {
             app: if app {
-                Ok((
+                Ok(Some((
                     "3.1.0".into(),
                     "https://example.test/3.1.0.dmg".into(),
                     Some("Faster settings.".into()),
-                ))
+                )))
             } else {
                 Err("GitHub: offline.".into())
             },
@@ -356,6 +361,26 @@ mod tests {
         record(&mut f, LAUNCH + 4530, &answers(true, true));
         assert_eq!((f.failures, f.checked_at), (0, Some(LAUNCH + 4530)));
         assert_eq!((f.last_error, f.cli.error), (None, None));
+    }
+
+    #[test]
+    fn a_release_with_no_installer_here_is_no_update_and_no_failure() {
+        // An earlier check found 3.1.0 for this platform; the newest release has no installer
+        // for it (the manifest was made before the Windows one was built).
+        let mut f = UpdatesFile::default();
+        record(&mut f, LAUNCH + 30, &answers(true, true));
+        let none_here = Answers {
+            app: Ok(None),
+            ..answers(true, true)
+        };
+        record(&mut f, LAUNCH + 60, &none_here);
+        assert_eq!(f.app.latest, None);
+        assert_eq!((f.app.url.as_deref(), f.app.notes.as_deref()), (None, None));
+        assert_eq!(f.app.checked_at, Some(LAUNCH + 60));
+        assert_eq!(f.app.error, None);
+        assert_eq!((f.failures, f.last_error.as_deref()), (0, None));
+        assert_eq!(f.checked_at, Some(LAUNCH + 60));
+        assert_eq!(next_check_at(&f, LAUNCH), LAUNCH + 60 + 6 * 3600);
     }
 
     #[test]

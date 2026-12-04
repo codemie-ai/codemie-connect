@@ -598,11 +598,12 @@ fn log_line(line: &str) {
 }
 
 /// Connect's newest release, this platform's installer and the release notes, from the manifest
-/// on GitHub; an error is `RELEASES`' sentence.
+/// on GitHub; `None` when that release has no installer for this platform; an error is
+/// `RELEASES`' sentence.
 async fn app_latest(
     http: &Http,
     url: &str,
-) -> std::result::Result<(String, String, Option<String>), String> {
+) -> std::result::Result<Option<(String, String, Option<String>)>, String> {
     let http = http.as_ref().map_err(|e| RELEASES.unreached(false, e))?;
     let text = manifest_text(http, url)
         .await
@@ -696,6 +697,11 @@ mod tests {
     /// Answers `/manifest.json` with the release manifest and anything else with the npm
     /// registry's answer, each after `delay`, on a local port. Counts the requests.
     async fn serve(delay: Duration) -> (String, Arc<AtomicUsize>) {
+        serve_manifest(delay, MANIFEST).await
+    }
+
+    /// `serve` with `manifest` as the release manifest.
+    async fn serve_manifest(delay: Duration, manifest: &'static str) -> (String, Arc<AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
@@ -706,10 +712,10 @@ mod tests {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = s.read(&mut buf).await.unwrap_or(0);
-                    let manifest = buf[..n].starts_with(b"GET /manifest.json");
+                    let wants_manifest = buf[..n].starts_with(b"GET /manifest.json");
                     counted.fetch_add(1, SeqCst);
                     tokio::time::sleep(delay).await;
-                    let body = if manifest { MANIFEST } else { REGISTRY };
+                    let body = if wants_manifest { manifest } else { REGISTRY };
                     let head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -1133,6 +1139,30 @@ mod tests {
         );
         assert_eq!((view.failures, view.checked_at), (1, None));
         assert_eq!(fake.installs(), ["0.17.6"], "npm answered");
+    }
+
+    /// The manifest lists no installer for this platform (made before the Windows installer was
+    /// built): no update here, which is a check that worked, not "couldn't reach".
+    #[tokio::test]
+    async fn a_release_without_this_platform_is_no_update_not_a_failure() {
+        const ELSEWHERE: &str =
+            r#"{"version":"3.1.0","platforms":{"linux-x86_64":{"url":"https://example.test/x"}}}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve_manifest(Duration::ZERO, ELSEWHERE).await;
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(&base, true, &fake));
+        let view = updates.check(true).await;
+        assert_eq!((view.failures, view.last_error.as_deref()), (0, None));
+        assert_eq!(view.app.error, None);
+        assert_eq!((view.app.latest, view.app.url), (None, None));
+        let at = view.checked_at.expect("the check worked");
+        assert_eq!(view.app.checked_at, Some(at));
+        assert_eq!(view.next_check_at, at + 6 * 3600, "no backoff");
+        assert!(
+            !fake.told().iter().any(|(key, _)| key == "update:app"),
+            "nobody hears of a release they can't install"
+        );
+        assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"), "npm still read");
     }
 
     #[tokio::test]
