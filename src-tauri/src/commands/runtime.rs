@@ -1320,15 +1320,24 @@ mod win {
     const CLI_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// `Command::output` that kills the child after `limit` and returns a
-    /// TimedOut error, so a hung child cannot hold INSTALL_LOCK forever.
+    /// TimedOut error, so a hung child cannot hold INSTALL_LOCK forever. The
+    /// child gets no console window: Connect is a GUI app, so a console program
+    /// it starts (node.exe running npm, its lifecycle scripts, the version
+    /// check) would otherwise open a visible one, even with its output piped.
     #[cfg(windows)]
     fn output_timeout(
         cmd: &mut std::process::Command,
         limit: Duration,
     ) -> std::io::Result<std::process::Output> {
         use std::io::Read;
+        use std::os::windows::process::CommandExt;
         use std::process::Stdio;
-        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
         fn drain<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
