@@ -37,6 +37,9 @@ export function createCodemieController(deps) {
     localPref, setLocalPref, store, invoke, canRender = () => true, editing = () => false, now = Date.now, ownTerminal = OWN_TERMINAL,
     // A Claude already ready on this Mac (Settings → Claude): Today then waits for setup to start.
     claudeReady = () => false,
+    // The update items moved since the page was drawn (the bell, Decisions and the Settings dot are
+    // on every page), and the app's guarded redraw for them.
+    updatesMoved = () => false, redrawUpdates = render,
   } = deps;
   const cm = service.state;
   // What the person is doing in these tabs; never derived from the CLI.
@@ -72,15 +75,17 @@ export function createCodemieController(deps) {
   const onToday = { card: null, banners: null };
   const visible = () => state.route === 'settings' || state.route === 'today';
   /** Service and run-log updates re-render at most every 250 ms, never under a field being typed in.
-   *  Today shows only the setup card and the notices, so it is redrawn only when they change. */
+   *  Today shows only the setup card and the notices, so it is redrawn only when they change; any
+   *  page is redrawn when the update items move. */
   function scheduleRender() {
-    if (renderTimer || !visible()) return;
+    if (renderTimer || !(visible() || updatesMoved())) return;
     renderTimer = setTimeout(() => {
       renderTimer = null;
       lastRender = now();
       if (!canRender() || editing()) return;
-      if (state.route === 'today' && cardHtml() === onToday.card && bannersHtml() === onToday.banners) return;
-      Promise.resolve(render()).catch(() => {});
+      const calm = !visible() || (state.route === 'today' && cardHtml() === onToday.card && bannersHtml() === onToday.banners);
+      if (!calm) Promise.resolve(render()).catch(() => {});
+      else if (updatesMoved()) Promise.resolve(redrawUpdates()).catch(() => {});
     }, Math.max(0, RENDER_EVERY_MS - (now() - lastRender)));
   }
 

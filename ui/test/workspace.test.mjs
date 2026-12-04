@@ -794,6 +794,17 @@ test('Today without Microsoft invites one sign-in and keeps local work', () => {
 
 const tileOf = (html, id) => html.match(new RegExp(`<section class="ws-card ws-tile[^"]*"[^>]*? data-tile="${id}"[^]*?</section>`))?.[0] || '';
 
+test('Today’s Decisions number counts an update that asks for something, as the bell does, and not a quiet one', () => {
+  const s = buildSnapshot(Date.now(), { connected: false });
+  const decided = n => new RegExp(`<strong>${n}</strong><span>Decisions</span>`);
+  const pending = decisions(s).length;
+  assert.match(tileOf(today(s, ctx()), 'focus'), decided(pending));
+  const offer = { key: 'update:app', title: 'CodeMie Connect 3.1.0 is available', text: '', version: '3.1.0', actions: ['install', 'later', 'skip'] };
+  const done = { key: 'update:cli-done', title: 'CodeMie CLI updated to 0.17.6', text: '', version: '0.17.6', actions: [], quiet: true };
+  assert.match(tileOf(today(s, { ...ctx(), updates: { items: [offer, done] } }), 'focus'), decided(pending + 1));
+  assert.match(tileOf(today(s, { ...ctx(), updates: { items: [done] } }), 'focus'), decided(pending));
+});
+
 test('Today draws tiles from the grid with their positions', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const html = today(s, ctx());

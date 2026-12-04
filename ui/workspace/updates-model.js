@@ -31,6 +31,10 @@ export function newerApp(updates) {
 /** What the bell and the Decisions lane count: the items that ask for something. */
 export const decisionCount = items => items.filter(i => !i.quiet).length;
 
+/** What a page drew of the update items (keys, versions, quiet): a CodeMie change that moves it
+ *  redraws the bell, Decisions and the Settings dot on any page. */
+export const updatesSignature = items => JSON.stringify(items.map(i => [i.key, i.version ?? null, !!i.quiet]));
+
 /**
  * The update items, the ones a version below a minimum makes urgent first (they ignore "Later" and
  * cannot be skipped), the quiet "updated" note last:

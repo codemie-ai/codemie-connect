@@ -2,7 +2,7 @@
 // codemie/controller.js; the legacy installer UI (ui/renderer.js) only serves smoke/probe mode
 // and the storage-recovery page.
 import { createStore, escapeHtml as e, refreshDelay } from './store.js';
-import { updateItems, decisionCount, laterUntil, newerApp } from './updates-model.js';
+import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } from './updates-model.js';
 import { icon } from './icons.js';
 import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
@@ -153,6 +153,10 @@ const codemie = createCodemieController({
   canRender: () => ready && !recovering && !modalOpen(),
   editing: () => editing() && !!document.activeElement?.closest('.ws-settings-content,#cm-sheet-host'),
   claudeReady: () => claudeProfileReady(),
+  // A CodeMie change that alone moves the update items (an agent update found, the CLI version)
+  // redraws the bell, Decisions and the Settings dot on any page.
+  updatesMoved: () => drawnUpdates !== null && updatesSignature(updatesNow()) !== drawnUpdates,
+  redrawUpdates: () => updatesChanged(),
 });
 codemie.busy = () => codemieSetup.running() || codemieService.busy();
 // Settings → Claude detects CodeMie profiles natively (cached for 30 s): a profile added, renamed,
@@ -264,18 +268,25 @@ function applyTheme(theme) {
 
 // ---------------------------------------------------------------- shell
 
-const shellMarkup = () => renderShell({
-  snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
-  terminals: terminalDock?.state(),
-  plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
-  settingsDot: codemie.settingsDot() || decisionCount(updatesNow()) > 0, updates: decisionCount(updatesNow()),
-  sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
-  meetingsHidden: state.meetings.hidden,
-});
+const shellMarkup = () => {
+  const updates = updatesNow();
+  // Every render draws the shell: what it drew of the update items, for `updatesMoved`.
+  drawnUpdates = updatesSignature(updates);
+  return renderShell({
+    snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
+    terminals: terminalDock?.state(),
+    plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
+    settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
+    sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
+    meetingsHidden: state.meetings.hidden,
+  });
+};
 
 /** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
  *  the CodeMie state. */
 const updatesNow = () => updateItems(state.updates, codemieService.state, Date.now());
+// The update items the last render drew (`updatesSignature`); null before the first.
+let drawnUpdates = null;
 
 function shell() {
   root.dataset.route = state.route;
@@ -3225,6 +3236,7 @@ async function boot() {
     const report = await runStatusSmoke({
       invoke, store: createStore(recordOps(watched, ops)), ops, mode: statusSmoke,
       runId: flags.status_run_id, since: flags.status_started_at, ai: () => state.ai, hidden: hiddenCalendars,
+      updates: () => decisionCount(updatesNow()),
       setup: async () => {
         const booted = await Promise.race([codemieBooted.then(() => true), new Promise(resolve => setTimeout(resolve, 120_000, false))]);
         const facts = setupFacts(codemie.service.state, setupBefore, codemie.prefs(), !!codemie.sheet());

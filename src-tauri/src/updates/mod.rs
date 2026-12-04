@@ -15,7 +15,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::commands::app_updater::{fetch_manifest, is_newer_version};
 use crate::error::CmdResult;
-use crate::workspace::models::{Result, WorkspaceError};
+use crate::workspace::models::{Result, Settings, WorkspaceError};
+use crate::workspace::schedules;
 use state::{next_check_at, should_notify, Deferral, UpdatesFile, UpdatesView};
 
 /// What the window hears after every change, with an `UpdatesView`.
@@ -483,8 +484,16 @@ fn notice(key: &str, version: &str) -> Option<Notice> {
     })
 }
 
-/// The app's `Notify`: while `enabled` (Settings → Notifications) it `show`s one notification per
-/// new version and answers whether it was shown. Otherwise nobody is told, so the version is not
+/// Whether an update notice may show at `at`: notifications on, no focus session and outside quiet
+/// hours, as for every other non-critical notification (the workspace's notification jobs).
+pub fn notices_allowed(s: &Settings, at: i64) -> bool {
+    s.notifications
+        && s.focus_until.is_none_or(|t| t <= at)
+        && !schedules::quiet(&s.time_zone, &s.quiet_start, &s.quiet_end, at)
+}
+
+/// The app's `Notify`: while `enabled` (`notices_allowed` now) it `show`s one notification per new
+/// version and answers whether it was shown. Otherwise nobody is told, so the version is not
 /// recorded and a later check tells it.
 pub fn notifier(
     enabled: impl Fn() -> bool + Send + Sync + 'static,
@@ -946,6 +955,71 @@ mod tests {
         on.store(true, SeqCst);
         updates.check(true).await;
         assert_eq!(shown.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn quiet_hours_and_focus_hold_the_notice_until_they_end() {
+        use crate::workspace::models::Settings;
+        let (base, _) = serve(Duration::ZERO).await;
+        let at = now();
+        let hhmm = |t: i64| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .unwrap()
+                .format("%H:%M")
+                .to_string()
+        };
+        // Quiet hours around now; then a focus session with quiet hours later; then neither.
+        let quiet = Settings {
+            notifications: true,
+            time_zone: "UTC".into(),
+            quiet_start: hhmm(at - 3600),
+            quiet_end: hhmm(at + 3600),
+            focus_until: None,
+            ..Default::default()
+        };
+        let focused = Settings {
+            quiet_start: hhmm(at + 3 * 3600),
+            quiet_end: hhmm(at + 4 * 3600),
+            focus_until: Some(at + 600),
+            ..quiet.clone()
+        };
+        let free = Settings {
+            focus_until: None,
+            ..focused.clone()
+        };
+        assert!(!notices_allowed(&quiet, at), "quiet hours");
+        assert!(!notices_allowed(&focused, at), "focus");
+        assert!(notices_allowed(&free, at));
+        let off = Settings {
+            notifications: false,
+            ..free.clone()
+        };
+        assert!(!notices_allowed(&off, at), "notifications off");
+
+        for held in [quiet, focused] {
+            let settings = Arc::new(Mutex::new(held));
+            let shown: Arc<Mutex<Vec<Notice>>> = Arc::default();
+            let mut d = deps(&base, true, &Arc::default());
+            let (read, seen) = (settings.clone(), shown.clone());
+            d.notify = notifier(
+                move || notices_allowed(&read.lock().unwrap(), now()),
+                move |n: &Notice| {
+                    seen.lock().unwrap().push(n.clone());
+                    true
+                },
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let updates = open(dir.path(), d);
+            updates.check(true).await;
+            assert!(shown.lock().unwrap().is_empty(), "shown while held");
+            assert!(state::load(&dir.path().join("updates.json"))
+                .notified
+                .is_empty());
+            // Once it ends, the next check tells both.
+            *settings.lock().unwrap() = free.clone();
+            updates.check(true).await;
+            assert_eq!(shown.lock().unwrap().len(), 2);
+        }
     }
 
     #[tokio::test]

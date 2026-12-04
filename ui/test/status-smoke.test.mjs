@@ -56,6 +56,8 @@ test('the counts are what Today and Inbox show, and carry no message text', () =
   assert.deepEqual(c.connection, { status: 'connected', capabilities: ['calendar', 'chats', 'mail'], lastSync: now - 90, syncError: false });
   const text = JSON.stringify(c);
   for (const secret of ['Priya', 'roadmap', 'Production alert', '@example.test', 'Taylor']) assert.ok(!text.includes(secret), secret);
+  // Update items that ask for something count as decisions, as the bell counts them.
+  assert.equal(counts(s, { nowMs: NOW, updates: 2 }).inbox.decisions, 2);
 });
 
 test('the setup sheet would open on a Mac with no CodeMie profile, once', () => {
@@ -266,8 +268,9 @@ test('a status run waits for the sync and the plugins and reports without the li
     return connect.invoke(cmd, args);
   };
   const ops = [];
-  const report = await runStatusSmoke({ invoke, store: createStore(recordOps(invoke, ops)), ops, mode: 'status', runId: 'run-2', since: now - 100, wait: async () => {} });
+  const report = await runStatusSmoke({ invoke, store: createStore(recordOps(invoke, ops)), ops, mode: 'status', runId: 'run-2', since: now - 100, wait: async () => {}, updates: () => 1 });
   assert.deepEqual(report.failed, []);
+  assert.equal(report.counts.inbox.decisions, 1, 'the update item the bell counts');
   assert.equal(report.live, null);
   assert.equal(polls, 3);
   assert.deepEqual(ops.filter(op => op !== 'snapshot'), [], 'a status run changes nothing');

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeService, controllerHarness } from './codemie-fakes.mjs';
 import { SETTINGS_TABS, LEGACY_TAB_REDIRECTS } from '../workspace/view-settings.js';
+import { updateItems, decisionCount, updatesSignature } from '../workspace/updates-model.js';
 
 const el = (data = {}, extra = {}) => ({ dataset: data, value: extra.value, closest: () => null, ...extra });
 
@@ -162,6 +163,39 @@ test('today_redraws_only_when_codemie_changes_what_today_shows', async () => {
   service.state.auth = { state: 'not_signed_in', detail: '' };
   await notify();
   assert.equal(renders, first + 1, 'a sign-in that expired did not reach Today');
+});
+
+test('the_bell_follows_an_update_item_the_codemie_state_alone_brings_on_every_page', async () => {
+  for (const route of ['today', 'inbox', 'calendar']) {
+    const listeners = [];
+    const service = fakeService({ subscribe: (fn) => { listeners.push(fn); return () => {}; } });
+    const items = () => updateItems(null, service.state, Date.now());
+    // As app.js does: every render draws the bell from the update items and keeps what it drew.
+    let drawn = null;
+    let bell = 0;
+    let renders = 0;
+    let c;
+    const draw = async () => {
+      renders++;
+      drawn = updatesSignature(items());
+      bell = decisionCount(items());
+      if (route === 'today') { c.todayCard(); c.banners('today'); }
+    };
+    ({ c } = controllerHarness({ service, state: { route }, render: draw, deps: { updatesMoved: () => drawn !== null && updatesSignature(items()) !== drawn, redrawUpdates: draw } }));
+    await draw();
+    renders = 0;
+    await c.boot();
+    const notify = async () => { listeners.forEach((fn) => fn()); await new Promise((r) => setTimeout(r, 300)); };
+    await notify();
+    assert.equal(renders, 0, `${route}: a read that changed nothing redrew the page`);
+    // `update --check` finds a newer Claude Code: only the update items change.
+    service.state.agents.find((a) => a.command === 'claude').updateAvailable = true;
+    await notify();
+    assert.equal(renders, 1, `${route}: the new update item was not drawn`);
+    assert.equal(bell, 1, `${route}: the bell says ${bell}`);
+    await notify();
+    assert.equal(renders, 1, `${route}: drawn again with nothing new`);
+  }
 });
 
 // Start coding: a coding agent opens in a tab of Connect's terminal (macOS), or the Terminal app.

@@ -60,15 +60,16 @@ export function firstSync(s, since) {
   return { state: newest?.state || 'succeeded', lastSync: c.lastSync ?? null, error: !!c.syncError };
 }
 
-/** What Today, Inbox and Automations count. */
-export function counts(s, { hidden = new Set(), nowMs = Date.now() } = {}) {
+/** What Today, Inbox and Automations count. `updates`: the update items that ask for something
+ *  (updates-model.js `decisionCount`), which Decisions counts as the bell does. */
+export function counts(s, { hidden = new Set(), nowMs = Date.now(), updates = 0 } = {}) {
   const messages = visibleMessages(s);
   const byLane = {};
   for (const [lane] of LANES) {
     if (lane === 'decisions') continue;
     byLane[lane] = collapseChats(messages.filter(m => m.data.lane === lane)).items.length;
   }
-  byLane.decisions = decisions(s).length;
+  byLane.decisions = decisions(s).length + updates;
   const attentionRows = attentionMessages(s);
   const m = todayModel(s, hidden, nowMs);
   const automations = records(s, 'automation');
@@ -157,7 +158,7 @@ const BOOT_BUDGET_MS = 1500;
  * views use; `hidden()` the hidden calendars.
  */
 export async function runStatusSmoke({
-  invoke, store, ops = [], mode, runId, since, setup = async () => null, ai = () => ({}), hidden = () => new Set(),
+  invoke, store, ops = [], mode, runId, since, setup = async () => null, ai = () => ({}), hidden = () => new Set(), updates = () => 0,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
   syncTimeoutMs = 180000, pluginsTimeoutMs = 120000, jobTimeoutMs = 360000,
 }) {
@@ -177,7 +178,7 @@ export async function runStatusSmoke({
     report.waited.pluginsMs = Date.now() - started;
     if (!facts) report.failed.push(`the plugin manager didn't settle within ${pluginsTimeoutMs / 1000} s`);
     await store.refresh();
-    report.counts = counts(snap(), { hidden: hidden() });
+    report.counts = counts(snap(), { hidden: hidden(), updates: updates() });
     report.setup = await setup();
     if (report.setup?.bootWaitMs > BOOT_BUDGET_MS) report.failed.push(`CodeMie took ${report.setup.bootWaitMs} ms to boot; the budget is ${BOOT_BUDGET_MS} ms`);
     if (mode === 'live') report.live = await live({ invoke, store, ops, snap, since, ai, wait, jobTimeoutMs, failed: report.failed });

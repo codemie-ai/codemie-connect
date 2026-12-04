@@ -159,12 +159,12 @@ pub fn run() {
                     install: Arc::new(|version: String| -> BoxFuture<'static, error::CmdResult<String>> {
                         Box::pin(async move { commands::runtime::install_cli_version(&version).await })
                     }),
-                    // One OS notification per new version while Settings → Notifications is on; a
-                    // click opens Inbox → Decisions.
+                    // One OS notification per new version while notifications are on, outside focus
+                    // and quiet hours; a click opens Inbox → Decisions.
                     notify: updates::notifier(
                         {
                             let core = core.clone();
-                            move || core.as_ref().and_then(|c| c.repo().ok()).and_then(|r| r.settings().ok()).is_some_and(|s| s.notifications)
+                            move || core.as_ref().and_then(|c| c.repo().ok()).and_then(|r| r.settings().ok()).is_some_and(|s| updates::notices_allowed(&s, workspace::models::now()))
                         },
                         {
                             use tauri_plugin_notification::NotificationExt;

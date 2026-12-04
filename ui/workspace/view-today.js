@@ -5,6 +5,7 @@ import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
 import { attentionMessages, records, active, connectionState, messageTitle, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
+import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
 import { automationResultsCard } from './view-automations.js';
 import { PLUGINS_CARD, parseLayoutId, pluginWidgetCard, pluginsCard, showPluginsCard } from './today-plugins.js';
@@ -146,7 +147,7 @@ export function today(s, ctx) {
   const t = todayOf(w, defs);
   const widgets = {
     brief: o => upNextCard(s, m, connected, o),
-    focus: o => glanceCard(s, m, connected, o),
+    focus: o => glanceCard(s, m, connected, o, decisionCount(ctx.updates?.items || [])),
     calendar: o => scheduleCard(s, m, connected, o),
     inbox: o => attentionCard(s, m, connected, ctx.state?.ai, o),
     commitments: o => commitmentsCard(s, m, o),
@@ -338,7 +339,8 @@ function upNextCard(s, m, connected, o) {
 
 // ---------------------------------------------------------------- Glance
 
-function glanceCard(s, m, connected, o) {
+// `updates`: the update items that ask for something, which Decisions counts as the bell does.
+function glanceCard(s, m, connected, o, updates = 0) {
   const now = Date.now() / 1000;
   const focusUntil = s.settings.focusUntil > now ? s.settings.focusUntil : null;
   const openCommitments = m.commitments.filter(c => ['todo', 'doing', 'waiting'].includes(taskStatus(c))).length;
@@ -355,7 +357,7 @@ function glanceCard(s, m, connected, o) {
     ? Object.keys(numbers).filter(k => o.stats.includes(k)).map(k => numbers[k]())
     : [
       stat(String(openCommitments), 'Open tasks', 'check-circle'),
-      stat(String(decisions(s).length), 'Decisions', 'shield'),
+      stat(String(decisions(s).length + updates), 'Decisions', 'shield'),
     ];
   const focus = !o.focus ? '' : focusUntil
     ? `<div class="ws-focus ws-focus-on"><div><strong data-countdown-end="${focusUntil * 1000}">${e(countdownLabel(focusUntil * 1000).replace('in ', ''))}</strong><span>Focus on · ordinary reminders are quiet</span></div>${button('End', { action: 'focus', attrs: { 'data-minutes': '0' } })}</div>`
