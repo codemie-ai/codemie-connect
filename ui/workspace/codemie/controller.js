@@ -597,10 +597,11 @@ export function createCodemieController(deps) {
   const JOBS = { install: 'installAgent', update: 'updateAgent', remove: 'removeAgent' };
 
   /** A failure started where the page that shows it (Settings → `tab`) isn't open, as from Inbox →
-   *  Decisions, Today or Settings → Updates: a toast says so and leads there. */
-  function failedElsewhere(tab, message) {
+   *  Decisions, Today or Settings → Updates: a toast says so and leads there, when that page can
+   *  show it (`details`). */
+  function failedElsewhere(tab, message, { details = true } = {}) {
     if (state.route === 'settings' && state.settingsTab === tab) return;
-    toast(message, 'error', { label: 'Details', run: () => route('settings', tab) });
+    toast(message, 'error', details ? { label: 'Details', run: () => route('settings', tab) } : undefined);
   }
 
   /** Install, update or remove one agent. A failure stays on the agent's row, and a toast says so
@@ -622,7 +623,8 @@ export function createCodemieController(deps) {
       else {
         ui.agentErrors[command] = { kind, message: err.message, cmd: err.cmd, output: err.output ?? '' };
         // One that went in behind another copy says so itself.
-        failedElsewhere('cm-agents', err.shadowed ? err.message : `${d.name} ${AGENT_KIND[kind][1]}. ${err.message}`);
+        // Signed out, Coding agents shows only "Sign in first", not the agent's card.
+        failedElsewhere('cm-agents', err.shadowed ? err.message : `${d.name} ${AGENT_KIND[kind][1]}. ${err.message}`, { details: !!cm.profiles?.length });
       }
     } finally {
       delete ui.agentKind[command];

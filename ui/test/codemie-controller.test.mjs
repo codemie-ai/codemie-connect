@@ -154,6 +154,13 @@ test('an_update_that_fails_away_from_the_page_that_shows_it_says_so_with_a_way_t
   await c.handle('cm-agent-update', el({ id: 'gemini' }));
   assert.deepEqual(seen.at(-1).slice(0, 2), [shadowed, 'error']);
   seen.pop();
+  // Signed out, Coding agents shows only "Sign in first": the message says it all, without Details.
+  const { profiles } = service.state;
+  service.state.profiles = [];
+  await c.handle('cm-agent-update', el({ id: 'gemini' }));
+  assert.deepEqual(seen.at(-1), [shadowed, 'error', undefined]);
+  seen.pop();
+  service.state.profiles = profiles;
   // On Coding agents the card shows it, without a toast.
   Object.assign(state, { route: 'settings', settingsTab: 'cm-agents' });
   await c.handle('cm-agent-update', el({ id: 'gemini' }));
