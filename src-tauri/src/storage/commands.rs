@@ -171,23 +171,33 @@ pub(crate) fn main_window_only(label: &str) -> Result<()> {
 }
 
 fn ensure_can_restart(state: &WorkspaceState) -> Result<()> {
-    if state
+    let window = state
         .core
         .as_ref()
-        .is_some_and(|c| c.installer_busy.load(Ordering::SeqCst))
-    {
-        return Err(WorkspaceError::new(
-            "busy",
-            "Setup is still running. Let it finish, then restart Connect.",
-        ));
+        .is_some_and(|c| c.installer_busy.load(Ordering::SeqCst));
+    match restart_refusal(
+        window,
+        crate::commands::app_updater::update_held(),
+        crate::commands::runtime::cli_switching(),
+    ) {
+        Some(why) => Err(WorkspaceError::new("busy", why)),
+        None => Ok(()),
     }
-    if crate::commands::app_updater::update_held() {
-        return Err(WorkspaceError::new(
-            "busy",
-            "Connect is installing its update and restarts when that finishes.",
-        ));
+}
+
+/// Why a data-folder change can't restart Connect now, if it can't: the window runs setup,
+/// Connect's own update runs, or off macOS the CLI switch's renames run, by the rule a quit
+/// follows (`workspace::switch_holds`).
+fn restart_refusal(window: bool, update: bool, switching: bool) -> Option<&'static str> {
+    if window {
+        Some("Setup is still running. Let it finish, then restart Connect.")
+    } else if update {
+        Some("Connect is installing its update and restarts when that finishes.")
+    } else if crate::workspace::switch_holds(switching) {
+        Some("Connect is switching to a new CodeMie CLI. Try again in a moment.")
+    } else {
+        None
     }
-    Ok(())
 }
 
 /// Runs file work on the blocking pool, off the main thread and the async workers.
@@ -742,6 +752,23 @@ mod tests {
         }
     }
     const ROOMY: Space = Space(100 * 1024 * 1024 * 1024);
+
+    /// A7: a CLI switch refuses a data-folder restart where it holds a quit: off macOS.
+    #[test]
+    fn a_restart_waits_for_setup_an_update_and_off_macos_a_cli_switch() {
+        assert_eq!(restart_refusal(false, false, false), None);
+        assert!(restart_refusal(true, false, false).is_some_and(|w| w.starts_with("Setup")));
+        assert!(restart_refusal(false, true, false).is_some_and(|w| w.contains("its update")));
+        assert_eq!(
+            restart_refusal(false, false, true).is_some(),
+            !cfg!(target_os = "macos"),
+            "the switch refuses where it holds a quit"
+        );
+        assert_eq!(
+            restart_refusal(false, false, true).is_some(),
+            crate::workspace::switch_holds(true)
+        );
+    }
 
     #[test]
     fn meetings_picker_opens_at_the_meetings_folder_or_the_nearest_one_there() {
