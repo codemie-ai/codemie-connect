@@ -2940,13 +2940,19 @@ async function installAppUpdate() {
   }
 }
 
+// Set at the end of boot: What's new is decided from then on.
+let whatsNewDue = false;
+
 /** After an update, once: the notes of the release that runs now, from the manifest the last
  *  check read ("What's new"). A version with no notes there shows nothing and isn't looked at
- *  again. Time references in the notes stay text (in a meeting's notes they open the transcript). */
+ *  again. Time references in the notes stay text (in a meeting's notes they open the transcript).
+ *  Nothing is decided before the update state is read (when `updates_status` failed at boot,
+ *  `updates:changed` brings it) or over another dialog; it is decided again with the next change. */
 function showWhatsNew() {
   const version = state.appVersion;
-  if (!version || localPref('codemie.app.whatsNewShown', null) === version) return;
-  const app = state.updates?.app;
+  if (!whatsNewDue || !version || !state.updates || modalOpen()) return;
+  if (localPref('codemie.app.whatsNewShown', null) === version) return;
+  const app = state.updates.app;
   const notes = app?.latest === version && typeof app.notes === 'string' ? app.notes.trim() : '';
   if (notes) {
     const html = renderMarkdown(notes).replace(/<button type="button" class="ws-md-ts"[^>]*>([^<]*)<\/button>/g, '$1');
@@ -3011,7 +3017,10 @@ async function boot() {
   let updatesHeard = false;
   await window.__TAURI__.event.listen('updates:changed', event => {
     updatesHeard = true;
-    if (event?.payload) state.updates = event.payload;
+    if (event?.payload) {
+      state.updates = event.payload;
+      showWhatsNew();
+    }
   });
   const updates = await invoke('updates_status').catch(() => null);
   if (!updatesHeard) state.updates = updates;
@@ -3191,6 +3200,7 @@ async function boot() {
     // Rust adds its view, writes the verdict and quits.
     return invoke('smoke_status_report', { report });
   }
+  whatsNewDue = true;
   showWhatsNew();
   if (shouldCheckForAppUpdate(localPref(`codemie.app.lastUpdateCheck.${state.appVersion}`, null))) checkAppUpdate().catch(() => {});
 }

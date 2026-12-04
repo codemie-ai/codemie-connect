@@ -204,9 +204,10 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if let Some(state) = window.try_state::<workspace::WorkspaceState>() {
                     if let Some(core) = &state.core {
-                        if core.installer_busy.load(std::sync::atomic::Ordering::Relaxed) {
+                        // An installed update closes the window as it quits, even with background on.
+                        if !core.may_exit() {
                             api.prevent_close(); core.emit("workspace:quit-request");
-                        } else if core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
+                        } else if !core.quitting_for_update.load(std::sync::atomic::Ordering::Relaxed) && core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
                             api.prevent_close(); let _ = window.hide();
                         }
                     }
@@ -303,7 +304,8 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested{api,..}=event {
                 if let Some(state)=app.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{
-                    if core.installer_busy.load(std::sync::atomic::Ordering::Relaxed){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
+                    // `exit_allowed`: an install holds Connect open; an installed update lets it quit.
+                    if !core.may_exit(){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
                     else{core.stop_background();}
                 }}
             }

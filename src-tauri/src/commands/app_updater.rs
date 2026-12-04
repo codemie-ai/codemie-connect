@@ -20,8 +20,24 @@ fn unsigned(version: &str) -> String {
 /// Release notes past this many characters are cut (as `generate-release-manifest.mjs` does).
 const NOTES_LIMIT: usize = 8000;
 
+// System tools by their full path: Connect puts user-writable folders first on its own PATH.
 #[cfg(target_os = "macos")]
 const CODESIGN: &str = "/usr/bin/codesign";
+#[cfg(target_os = "macos")]
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+#[cfg(target_os = "macos")]
+const DITTO: &str = "/usr/bin/ditto";
+
+/// The session log keeps why an update stopped; tests, which make up what they refuse, only
+/// print it.
+#[cfg(target_os = "macos")]
+fn log_line(line: &str) {
+    if cfg!(test) {
+        eprintln!("{line}");
+    } else {
+        crate::commands::logger::write_line(line, "stderr");
+    }
+}
 
 /// Launches the installer and lets the NSIS installer handle the rest (including uninstall).
 #[cfg(target_os = "windows")]
@@ -58,7 +74,7 @@ fn launch_installer(installer_path: &Path, team: Option<&str>) -> CmdResult<()> 
     Command::new("/bin/sh")
         .args([
             "-c",
-            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; open \"$2\"",
+            "while kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"",
             "sh",
         ])
         .arg(std::process::id().to_string())
@@ -74,13 +90,14 @@ fn app_bundle_of(exe: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Swaps `target` for the app in `dmg` only once that app passes `verify_same_team`.
+/// Swaps `target` for the app in `dmg` only once its copy passes `verify_same_team`.
 #[cfg(target_os = "macos")]
 fn install_app_from_dmg(dmg: &Path, target: &Path, team: &str) -> CmdResult<()> {
-    swap_in_app_from_dmg(dmg, target, |new_app| verify_same_team(new_app, team))
+    swap_in_app_from_dmg(dmg, target, |staged| verify_same_team(staged, team))
 }
 
-/// Mounts `dmg` read-only, lets `check` refuse the app in it, then replaces `target` with it.
+/// Mounts `dmg` read-only, copies the app in it next to `target`, lets `check` refuse that copy,
+/// then replaces `target` with it.
 #[cfg(target_os = "macos")]
 fn swap_in_app_from_dmg(
     dmg: &Path,
@@ -90,7 +107,7 @@ fn swap_in_app_from_dmg(
     let mount =
         std::env::temp_dir().join(format!("codemie-update-{}", uuid::Uuid::new_v4().simple()));
     run_tool(
-        Command::new("hdiutil")
+        Command::new(HDIUTIL)
             .args([
                 "attach",
                 "-nobrowse",
@@ -101,30 +118,60 @@ fn swap_in_app_from_dmg(
             .arg(&mount)
             .arg(dmg),
     )?;
-    let result = app_in(&mount).and_then(|new_app| {
-        check(&new_app)?;
-        replace_app_bundle(&new_app, target)
-    });
-    let _ = Command::new("hdiutil").arg("detach").arg(&mount).status();
+    let result = app_in(&mount).and_then(|new_app| replace_app_bundle(&new_app, target, check));
+    detach(&mount);
     result
 }
 
+/// Detaches the update's image; a volume still in use is forced off, and a failure is logged.
 #[cfg(target_os = "macos")]
-fn app_in(mount: &Path) -> CmdResult<PathBuf> {
-    std::fs::read_dir(mount)?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .find(|p| p.extension().is_some_and(|ext| ext == "app"))
-        .ok_or_else(|| InstallerError::Other("The update has no app in it".to_string()))
+fn detach(mount: &Path) {
+    if run_tool(Command::new(HDIUTIL).arg("detach").arg(mount)).is_ok() {
+        return;
+    }
+    if let Err(e) = run_tool(Command::new(HDIUTIL).args(["detach", "-force"]).arg(mount)) {
+        log_line(&format!(
+            "The update's image stays mounted at {}: {e}",
+            mount.display()
+        ));
+    }
 }
 
+/// The `.app` folder at the top of the mounted image. A link is refused: it could point anywhere.
 #[cfg(target_os = "macos")]
-fn replace_app_bundle(new_app: &Path, target: &Path) -> CmdResult<()> {
+fn app_in(mount: &Path) -> CmdResult<PathBuf> {
+    let app = std::fs::read_dir(mount)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|ext| ext == "app"))
+        .ok_or_else(|| InstallerError::Other("The update has no app in it".to_string()))?;
+    if !std::fs::symlink_metadata(&app)?.is_dir() {
+        return Err(InstallerError::Other(
+            "The update's app isn't a folder in the downloaded image, so Connect didn't install it."
+                .to_string(),
+        ));
+    }
+    Ok(app)
+}
+
+/// Copies `new_app` next to `target`, lets `check` refuse the copy (removed then), and swaps it in.
+/// The copy is what gets installed, so it is what's checked: the image can't change after that.
+#[cfg(target_os = "macos")]
+fn replace_app_bundle(
+    new_app: &Path,
+    target: &Path,
+    check: impl FnOnce(&Path) -> CmdResult<()>,
+) -> CmdResult<()> {
     // Copy next to the installed app first, so a failed copy leaves it untouched.
     let staged = target.with_extension("app-update");
     let old = target.with_extension("app-old");
     let _ = std::fs::remove_dir_all(&staged);
     let _ = std::fs::remove_dir_all(&old);
-    run_tool(Command::new("ditto").arg(new_app).arg(&staged))?;
+    if let Err(e) =
+        run_tool(Command::new(DITTO).arg(new_app).arg(&staged)).and_then(|()| check(&staged))
+    {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(e);
+    }
 
     std::fs::rename(target, &old)?;
     if let Err(e) = std::fs::rename(&staged, target) {
@@ -199,13 +246,7 @@ pub(crate) fn installable(team: Option<&str>) -> bool {
 #[cfg(target_os = "macos")]
 fn verify_same_team(new_app: &Path, team: &str) -> CmdResult<()> {
     let refuse = |why: &str| {
-        let line = format!("Update refused for {}: {why}", new_app.display());
-        // The session log keeps why; tests, which make up the apps they refuse, only print it.
-        if cfg!(test) {
-            eprintln!("{line}");
-        } else {
-            crate::commands::logger::write_line(&line, "stderr");
-        }
+        log_line(&format!("Update refused for {}: {why}", new_app.display()));
         Err(InstallerError::Other(TEAM_MISMATCH.to_string()))
     };
     if team.is_empty() || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -368,10 +409,40 @@ fn download_client(limits: &Limits) -> CmdResult<Client> {
 
 const STALLED: &str = "The update's download stalled. Check your connection and try again.";
 
+/// The installer comes over https only. `loopback_http` lets tests serve theirs over http on
+/// this machine; Connect passes `cfg!(test)`.
+fn allowed_download_url(url: &str, loopback_http: bool) -> bool {
+    match reqwest::Url::parse(url) {
+        Ok(url) if url.scheme() == "https" => true,
+        Ok(url) if url.scheme() == "http" => {
+            loopback_http && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        }
+        _ => false,
+    }
+}
+
+/// The installer's file name: the last part of `url`'s path with only `[A-Za-z0-9._-]` kept, so
+/// it can't leave the folder it is saved in; `installer` when nothing usable is left.
+fn installer_name(url: &str) -> String {
+    let last = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.path_segments()?.next_back().map(str::to_string))
+        .unwrap_or_default();
+    let name: String = last
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    if name.chars().all(|c| c == '.') {
+        "installer".to_string()
+    } else {
+        name
+    }
+}
+
 /// Streams `url` into a new file in `dir`, named after the installer, and answers its path. The
 /// whole percent is reported when it changes, and 100 at the end; with no length from the
 /// server, only the 100. The answer, and each piece after it, must come within `limits.chunk`.
-/// On any failure the file is removed.
+/// On any failure the file is removed. Only an https `url` is downloaded.
 async fn download(
     client: &Client,
     url: &str,
@@ -379,13 +450,16 @@ async fn download(
     limits: &Limits,
     progress: impl FnMut(u8),
 ) -> CmdResult<PathBuf> {
-    let name = url
-        .split('/')
-        .next_back()
-        .and_then(|last| last.split('?').next())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("installer");
-    let path = dir.join(format!("{}-{name}", uuid::Uuid::new_v4().simple()));
+    if !allowed_download_url(url, cfg!(test)) {
+        return Err(InstallerError::Other(
+            "The update's download address isn't https, so Connect didn't download it.".into(),
+        ));
+    }
+    let path = dir.join(format!(
+        "{}-{}",
+        uuid::Uuid::new_v4().simple(),
+        installer_name(url)
+    ));
     let result = stream_to(client, url, &path, limits, progress).await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&path).await;
@@ -498,6 +572,9 @@ pub(crate) struct Gate<'a> {
     /// `Core.installer_busy`: setup or a CLI install runs. The update holds it from the download
     /// until Connect quits, so neither starts under it and quitting asks first.
     pub busy: &'a AtomicBool,
+    /// `Core.quitting_for_update`: set once the new app is in place, so Connect may quit while
+    /// the update still holds `busy` (`crate::workspace::exit_allowed`).
+    pub quitting: &'a AtomicBool,
     /// `installable` for this copy.
     pub installable: bool,
     /// The newest release the last check found, which the refusal names.
@@ -532,7 +609,8 @@ impl Drop for Hold<'_> {
 /// Connect's own update up to the swap. Refuses first, asking nothing of the network, when this
 /// copy isn't installable or CodeMie tools are installing; then reads the manifest, downloads
 /// this platform's installer into `dir` and hands it to `install` (off the async runtime). A
-/// failure lets `busy` go and removes the installer.
+/// failure lets `busy` go and removes the installer; success keeps it and sets `quitting`, so
+/// Connect can quit to finish the update.
 async fn update_app(
     gate: Gate<'_>,
     limits: &Limits,
@@ -557,25 +635,32 @@ async fn update_app(
         let _ = tokio::fs::remove_file(&installer).await;
     }
     installed?;
+    gate.quitting.store(true, Ordering::SeqCst);
     hold.keep();
     Ok(())
 }
 
 #[tauri::command]
 pub async fn download_and_install(
+    call: tauri::ipc::Request<'_>,
     app: AppHandle,
     updates: State<'_, crate::updates::Updates>,
     id: String,
 ) -> CmdResult<()> {
+    crate::plugins::caller::require_main_frame(&call)?;
     let core = app
         .try_state::<crate::workspace::WorkspaceState>()
         .and_then(|w| w.core.clone());
-    // No workspace opened: nothing CodeMie runs, and nothing to hold.
-    let free = AtomicBool::new(false);
+    // No workspace opened: nothing CodeMie runs, nothing to hold, and nothing stops the quit.
+    let (free, quits) = (AtomicBool::new(false), AtomicBool::new(false));
     let busy = core.as_ref().map_or(&free, |core| &core.installer_busy);
+    let quitting = core
+        .as_ref()
+        .map_or(&quits, |core| &core.quitting_for_update);
     let team = updates.team();
     let gate = Gate {
         busy,
+        quitting,
         installable: updates.installable(),
         latest: updates.view().app.latest,
     };
@@ -612,6 +697,8 @@ pub async fn download_and_install(
     Ok(())
 }
 
+/// Called after `download_and_install` succeeded, which set `quitting_for_update`, so the quit
+/// handler lets this exit through while the update still holds `installer_busy`.
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
     eprintln!("[app-updater] Exiting app to let installer take over");
@@ -913,9 +1000,10 @@ mod tests {
         })
     }
 
-    fn gate(busy: &AtomicBool, installable: bool) -> Gate<'_> {
+    fn gate<'a>(busy: &'a AtomicBool, quitting: &'a AtomicBool, installable: bool) -> Gate<'a> {
         Gate {
             busy,
+            quitting,
             installable,
             latest: Some("3.1.0".into()),
         }
@@ -925,10 +1013,10 @@ mod tests {
     async fn install_refuses_when_not_installable() {
         let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
         let dir = tempfile::tempdir().unwrap();
-        let busy = AtomicBool::new(false);
+        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
         let (swapped, install) = swap(Ok(()));
         let err = update_app(
-            gate(&busy, false),
+            gate(&busy, &quitting, false),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -945,6 +1033,7 @@ mod tests {
         assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
         assert!(files_in(dir.path()).is_empty());
         assert!(!busy.load(SeqCst));
+        assert!(!quitting.load(SeqCst));
     }
 
     #[tokio::test]
@@ -952,10 +1041,10 @@ mod tests {
         let (base, hits) = release(Installer::Sized(vec![1; 1024])).await;
         let dir = tempfile::tempdir().unwrap();
         // Setup or a CLI install holds it.
-        let busy = AtomicBool::new(true);
+        let (busy, quitting) = (AtomicBool::new(true), AtomicBool::new(false));
         let (swapped, install) = swap(Ok(()));
         let err = update_app(
-            gate(&busy, true),
+            gate(&busy, &quitting, true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -972,18 +1061,37 @@ mod tests {
         assert!(swapped.lock().unwrap().is_empty(), "nothing was swapped");
         assert!(files_in(dir.path()).is_empty());
         assert!(busy.load(SeqCst), "the install that holds it keeps it");
+        assert!(
+            !crate::workspace::exit_allowed(busy.load(SeqCst), quitting.load(SeqCst)),
+            "the install still keeps Connect open"
+        );
+    }
+
+    #[test]
+    fn exit_waits_for_an_install_but_not_for_an_installed_update() {
+        use crate::workspace::exit_allowed;
+        assert!(exit_allowed(false, false));
+        assert!(
+            !exit_allowed(true, false),
+            "setup or a CLI install keeps Connect open"
+        );
+        assert!(
+            exit_allowed(true, true),
+            "an installed update quits holding installer_busy"
+        );
+        assert!(exit_allowed(false, true));
     }
 
     #[tokio::test]
-    async fn update_downloads_then_swaps_holding_busy_until_connect_quits() {
+    async fn a_finished_update_lets_connect_quit_still_holding_busy() {
         let body = vec![9u8; 200 * 1024];
         let (base, _) = release(Installer::Sized(body.clone())).await;
         let dir = tempfile::tempdir().unwrap();
-        let busy = AtomicBool::new(false);
+        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
         let (swapped, install) = swap(Ok(()));
         let mut seen = Vec::new();
         update_app(
-            gate(&busy, true),
+            gate(&busy, &quitting, true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -996,13 +1104,18 @@ mod tests {
         assert_eq!(swapped.len(), 1);
         assert_eq!(swapped[0].1, body, "the swap got the whole installer");
         assert_eq!(seen.last(), Some(&100));
-        assert!(busy.load(SeqCst), "held until Connect quits");
+        assert!(busy.load(SeqCst), "no install starts before Connect quits");
+        assert!(quitting.load(SeqCst));
+        assert!(
+            crate::workspace::exit_allowed(busy.load(SeqCst), quitting.load(SeqCst)),
+            "Connect may quit to finish the update"
+        );
 
-        // A swap that refuses lets it go and leaves no installer behind.
-        let busy = AtomicBool::new(false);
+        // A swap that refuses lets it go, leaves no installer behind and doesn't quit.
+        let (busy, quitting) = (AtomicBool::new(false), AtomicBool::new(false));
         let (_, install) = swap(Err(InstallerError::Other(TEAM_MISMATCH.into())));
         let err = update_app(
-            gate(&busy, true),
+            gate(&busy, &quitting, true),
             &Limits::default(),
             &format!("{base}/manifest.json"),
             dir.path(),
@@ -1013,7 +1126,73 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.to_string(), TEAM_MISMATCH);
         assert!(!busy.load(SeqCst));
+        assert!(!quitting.load(SeqCst));
         assert_eq!(files_in(dir.path()).len(), 1, "only the first one's");
+    }
+
+    #[test]
+    fn the_installer_is_named_inside_its_folder() {
+        for (url, want) in [
+            (
+                "https://example.test/v3.1.0/CodeMie-Connect-3.1.0-x64-setup.exe?sig=1#x",
+                "CodeMie-Connect-3.1.0-x64-setup.exe",
+            ),
+            // Encoded and raw backslashes, `..`, spaces and quotes never reach the file name.
+            (
+                "https://example.test/dl/..%5C..%5Cevil.exe",
+                "..5C..5Cevil.exe",
+            ),
+            ("https://example.test/dl\\..\\..\\evil.exe", "evil.exe"),
+            (
+                "https://example.test/dl/a%2F..%2Fb \"c\".dmg",
+                "a2F..2Fb2022c22.dmg",
+            ),
+            ("https://example.test/dl/..", "installer"),
+            ("https://example.test/", "installer"),
+            ("https://example.test/%2E%2E", "installer"),
+            ("not a url", "installer"),
+        ] {
+            let name = installer_name(url);
+            assert_eq!(name, want, "{url}");
+            assert!(!name.contains(['/', '\\']) && name != "..", "{url}");
+        }
+    }
+
+    #[test]
+    fn only_an_https_installer_is_downloaded() {
+        let https = "https://github.com/codemie-ai/codemie-connect/releases/download/v3.1.0/x.dmg";
+        assert!(allowed_download_url(https, false));
+        for url in [
+            "http://github.com/codemie-ai/codemie-connect/releases/download/v3.1.0/x.dmg",
+            // Connect itself never takes http, even from this machine.
+            "http://127.0.0.1:9/x.dmg",
+            "http://localhost:9/x.dmg",
+            "file:///tmp/x.dmg",
+            "ftp://example.test/x.dmg",
+            "x.dmg",
+        ] {
+            assert!(!allowed_download_url(url, false), "{url}");
+        }
+        // Tests serve their release over http on this machine, and nowhere else.
+        assert!(allowed_download_url("http://127.0.0.1:9/x.dmg", true));
+        assert!(!allowed_download_url("http://example.test/x.dmg", true));
+    }
+
+    #[tokio::test]
+    async fn an_http_installer_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits::default();
+        let err = download(
+            &download_client(&limits).unwrap(),
+            "http://example.test/CodeMie-Connect-3.1.0-aarch64.dmg",
+            dir.path(),
+            &limits,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("isn't https"), "{err}");
+        assert!(files_in(dir.path()).is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -1144,8 +1323,14 @@ mod tests {
         let src = dir.join("src");
         std::fs::create_dir_all(src.join("New.app/Contents")).unwrap();
         std::fs::write(src.join("New.app/Contents/version"), "new").unwrap();
+        image_and_installed_app(dir, &src)
+    }
+
+    /// `update.dmg` made from `src`, and the installed app, in `dir`.
+    #[cfg(target_os = "macos")]
+    fn image_and_installed_app(dir: &Path, src: &Path) -> (PathBuf, PathBuf) {
         let dmg = dir.join("update.dmg");
-        let created = Command::new("hdiutil")
+        let created = Command::new(HDIUTIL)
             .args([
                 "create",
                 "-quiet",
@@ -1155,7 +1340,7 @@ mod tests {
                 "Update",
                 "-srcfolder",
             ])
-            .arg(&src)
+            .arg(src)
             .arg(&dmg)
             .status()
             .unwrap();
@@ -1176,7 +1361,7 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         left.sort();
-        let mounted = Command::new("hdiutil").arg("info").output().unwrap();
+        let mounted = Command::new(HDIUTIL).arg("info").output().unwrap();
         let canonical = dmg.canonicalize().unwrap();
         let still = String::from_utf8_lossy(&mounted.stdout).contains(canonical.to_str().unwrap());
         (left, still)
@@ -1189,13 +1374,17 @@ mod tests {
         let (dmg, target) = dmg_and_installed_app(dir.path());
         let mut checked = None;
 
-        swap_in_app_from_dmg(&dmg, &target, |new_app| {
-            checked = new_app.file_name().map(|n| n.to_owned());
+        swap_in_app_from_dmg(&dmg, &target, |staged| {
+            let version = std::fs::read_to_string(staged.join("Contents/version")).unwrap();
+            checked = Some((staged.to_path_buf(), version));
             Ok(())
         })
         .unwrap();
 
-        assert_eq!(checked.as_deref(), Some(std::ffi::OsStr::new("New.app")));
+        // The check saw the copy that was then swapped in, not the image.
+        let (staged, version) = checked.unwrap();
+        assert_eq!(staged, dir.path().join("CodeMie Connect.app-update"));
+        assert_eq!(version, "new");
         let version = std::fs::read_to_string(target.join("Contents/version")).unwrap();
         assert_eq!(version, "new");
         assert!(!target.join("Contents/stale").exists());
@@ -1216,8 +1405,41 @@ mod tests {
         let version = std::fs::read_to_string(target.join("Contents/version")).unwrap();
         assert_eq!(version, "old", "the installed app is untouched");
         assert!(target.join("Contents/stale").exists());
+        // The refused copy is gone too.
         let (left, mounted) = left_behind(dir.path(), &dmg);
         assert_eq!(left, ["CodeMie Connect.app", "src", "update.dmg"]);
+        assert!(!mounted);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_linked_app_in_the_image_is_never_swapped_in() {
+        let dir = tempfile::tempdir().unwrap();
+        // The image's New.app only points at an app outside it.
+        let elsewhere = dir.path().join("elsewhere/New.app");
+        std::fs::create_dir_all(elsewhere.join("Contents")).unwrap();
+        std::fs::write(elsewhere.join("Contents/version"), "elsewhere").unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, src.join("New.app")).unwrap();
+        let (dmg, target) = image_and_installed_app(dir.path(), &src);
+        let mut checked = false;
+
+        let err = swap_in_app_from_dmg(&dmg, &target, |_| {
+            checked = true;
+            Ok(())
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains("isn't a folder"), "{err}");
+        assert!(!checked, "refused before anything was copied or checked");
+        let version = std::fs::read_to_string(target.join("Contents/version")).unwrap();
+        assert_eq!(version, "old", "the installed app is untouched");
+        let (left, mounted) = left_behind(dir.path(), &dmg);
+        assert_eq!(
+            left,
+            ["CodeMie Connect.app", "elsewhere", "src", "update.dmg"]
+        );
         assert!(!mounted);
     }
 }

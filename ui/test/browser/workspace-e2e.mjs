@@ -88,8 +88,10 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       case 'ensure_runtime': window.__emitNative('runtime:progress', { phase: 'cli', fraction: 1 }); return null;
       case 'update_cli': return null;
       // Connect's update schedule, shaped like the updates-status contract fixture; `updates`
-      // (updates-checks.mjs) puts its `app` fields and `installable` over it.
+      // (updates-checks.mjs) puts its `app` fields and `installable` over it, and with
+      // `statusFails` the status read fails.
       case 'updates_status': case 'updates_check': {
+        if (updates?.statusFails && cmd === 'updates_status') throw new Error('Connect could not read its update schedule.');
         const at = Math.floor(Date.now() / 1000);
         const view = { app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: at, error: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null, checkedAt: at, error: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
         if (updates) {

@@ -46,6 +46,27 @@ export async function updateChecks({ open, check, assert, shot }) {
       await newer.context.close().catch(() => {});
     });
 
+    await check(`${theme} updates: What's new waits for the update state when its read fails`, async () => {
+      // The status read fails at boot: nothing is decided, so 2.2.0's notes aren't lost.
+      const { page, context, errors } = await open({ theme, updates: { statusFails: true } });
+      await page.waitForTimeout(800);
+      assert(await page.locator('.ws-modal[open]').count() === 0, "What's new opened with no update state");
+      assert(await shown(page) === null, `the pref says ${await shown(page)}`);
+      // The next change brings the state, with 2.2.0's notes.
+      await page.evaluate(notes => window.__emitNative('updates:changed', { app: { current: '2.2.0', latest: '2.2.0', notes }, installable: true }), NOTES);
+      const sheet = page.locator('.ws-modal[open]').filter({ has: page.locator('h2', { hasText: TITLE }) });
+      await sheet.waitFor();
+      assert(await shown(page) === '2.2.0', `the pref says ${await shown(page)}`);
+      await sheet.locator('button[type=submit]').click();
+      await sheet.waitFor({ state: 'detached' });
+      // Another change doesn't open it again.
+      await page.evaluate(notes => window.__emitNative('updates:changed', { app: { current: '2.2.0', latest: '2.2.0', notes }, installable: true }), NOTES);
+      await page.waitForTimeout(300);
+      assert(await page.locator('.ws-modal[open]').count() === 0, "What's new opened a second time");
+      assert(errors.length === 0, errors.join(' | '));
+      await context.close().catch(() => {});
+    });
+
     const install = await open({ theme, hash: '#/settings/updates', updates: { app: { current: '2.2.0', latest: '2.3.0' } } });
     await check(`${theme} updates: Install shows the download's progress, then why it stopped`, async () => {
       const { page, errors } = install;

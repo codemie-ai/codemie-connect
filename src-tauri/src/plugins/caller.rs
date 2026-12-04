@@ -354,5 +354,11 @@ mod tests {
                 "{name}"
             );
         }
+        // Connect's own update holds `installer_busy` and reads the update schedule.
+        let app_updater = include_str!("../commands/app_updater.rs");
+        assert_eq!(
+            first_statement(app_updater, "download_and_install"),
+            "crate::plugins::caller::require_main_frame(&call)?;"
+        );
     }
 }

@@ -101,6 +101,9 @@ pub struct Core {
     mutations: tokio::sync::Mutex<()>,
     pub stop: AtomicBool,
     pub installer_busy: AtomicBool,
+    /// Set once Connect's own update has put the new app in place: Connect quits holding
+    /// `installer_busy`, so no install starts under the update (`exit_allowed`).
+    pub quitting_for_update: AtomicBool,
     /// Set by `quiesce` while the data folder changes: the loop claims nothing and Microsoft
     /// reads stop. Unlike `stop`, `resume` lifts it.
     hold: AtomicBool,
@@ -236,6 +239,7 @@ impl Core {
             mutations: Default::default(),
             stop: AtomicBool::new(false),
             installer_busy: AtomicBool::new(false),
+            quitting_for_update: AtomicBool::new(false),
             hold: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             loop_busy: AtomicBool::new(false),
@@ -366,6 +370,13 @@ impl Core {
         if let Some(lock) = &self.connect_lock {
             let _ = fs2::FileExt::unlock(lock);
         }
+    }
+    /// `exit_allowed` for this workspace now: what the quit and close handlers ask.
+    pub fn may_exit(&self) -> bool {
+        exit_allowed(
+            self.installer_busy.load(Ordering::Relaxed),
+            self.quitting_for_update.load(Ordering::Relaxed),
+        )
     }
     pub fn stop_background(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -2176,6 +2187,13 @@ pub async fn workspace_request(
         ))
     }
 }
+/// Whether Connect may quit or close its window now. Not while setup or a CLI install holds
+/// `installer_busy`, unless Connect's own update holds it and has put the new app in place
+/// (`quitting_for_update`): that update only finishes once Connect quits.
+pub fn exit_allowed(installer_busy: bool, quitting_for_update: bool) -> bool {
+    !installer_busy || quitting_for_update
+}
+
 #[tauri::command]
 pub fn workspace_installer_busy(state: tauri::State<'_, WorkspaceState>, busy: bool) {
     if let Some(c) = &state.core {
@@ -2207,7 +2225,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
             "quit" => {
                 if let Some(state) = app.try_state::<WorkspaceState>() {
                     if let Some(core) = &state.core {
-                        if core.installer_busy.load(Ordering::Relaxed) {
+                        if !core.may_exit() {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.set_focus();
