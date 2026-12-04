@@ -12,7 +12,10 @@ const PLATFORMS = {
   'windows-x86_64': [/^CodeMie-Connect-.+-x64-setup\.exe$/, /^CodeMie-Connect-.+-windows-amd64\.exe$/],
 };
 
-export function buildManifest({ tag, assetNames }) {
+// Connect's "What's new" shows the release notes; past this many characters they are cut.
+const NOTES_LIMIT = 8000;
+
+export function buildManifest({ tag, assetNames, body }) {
   const platforms = {};
   for (const [key, patterns] of Object.entries(PLATFORMS)) {
     for (const pattern of patterns) {
@@ -23,7 +26,11 @@ export function buildManifest({ tag, assetNames }) {
       }
     }
   }
-  return { version: tag.replace(/^v/, ''), platforms };
+  const manifest = { version: tag.replace(/^v/, ''), platforms };
+  // The release body, trimmed and cut between characters (never inside an emoji); none when blank.
+  const notes = [...String(body ?? '').trim()].slice(0, NOTES_LIMIT).join('');
+  if (notes) manifest.notes = notes;
+  return manifest;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -32,8 +39,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error('usage: generate-release-manifest.mjs <tag> [outFile]');
     process.exit(2);
   }
-  const { assets } = JSON.parse(execFileSync('gh', ['release', 'view', tag, '--json', 'assets'], { encoding: 'utf8' }));
-  const manifest = buildManifest({ tag, assetNames: assets.map((a) => a.name) });
+  const { assets, body } = JSON.parse(execFileSync('gh', ['release', 'view', tag, '--json', 'assets,body'], { encoding: 'utf8' }));
+  const manifest = buildManifest({ tag, assetNames: assets.map((a) => a.name), body });
   if (Object.keys(manifest.platforms).length === 0) {
     console.error(`no installer assets matched any platform for ${tag}; refusing to write ${outFile}`);
     process.exit(1);

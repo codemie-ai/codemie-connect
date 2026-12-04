@@ -15,6 +15,7 @@ import { meetingChecks } from './meetings-checks.mjs';
 import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
 import { layoutChecks } from './layout-checks.mjs';
 import { analyticsChecks } from './analytics-checks.mjs';
+import { updateChecks } from './updates-checks.mjs';
 
 const UI = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
@@ -64,7 +65,7 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null }) {
+function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, updates = null }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
@@ -86,10 +87,16 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       case 'runtime_ready': return true;
       case 'ensure_runtime': window.__emitNative('runtime:progress', { phase: 'cli', fraction: 1 }); return null;
       case 'update_cli': return null;
-      // Connect's update schedule, shaped like the updates-status contract fixture.
+      // Connect's update schedule, shaped like the updates-status contract fixture; `updates`
+      // (updates-checks.mjs) puts its `app` fields and `installable` over it.
       case 'updates_status': case 'updates_check': {
         const at = Math.floor(Date.now() / 1000);
-        return { app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: at, error: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null, checkedAt: at, error: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
+        const view = { app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: at, error: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null, checkedAt: at, error: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
+        if (updates) {
+          Object.assign(view.app, updates.app || {});
+          if ('installable' in updates) view.installable = updates.installable;
+        }
+        return view;
       }
       case 'check_handshake_state': return { global_found: false, global_version: null, bundled_takes_precedence: false };
       case 'codemie_org_defaults': return null;
@@ -1235,8 +1242,18 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const codemieResult = await codemieNative(cmd, args);
         if (codemieResult !== NOT_CODEMIE) return codemieResult;
         if (cmd === 'get_app_version') return '2.2.0';
-        if (cmd === 'check_for_update') return null;
-        if (cmd === 'workspace_installer_busy') return null;
+        // A check offers the `updates` scenario's release when it isn't the one that runs.
+        if (cmd === 'check_for_update') return updates?.app?.latest && updates.app.latest !== '2.2.0' ? updates.app.latest : null;
+        if (cmd === 'workspace_installer_busy') { calls.push(['workspace_installer_busy', args]); return null; }
+        // Connect's own update: `__updateProgress(percent)` sends what Rust sends as it downloads,
+        // `__updateFail(sentence)` ends it as a refusal does (Rust's errors are plain strings).
+        if (cmd === 'download_and_install') {
+          calls.push(['download_and_install', args]);
+          return new Promise((resolve, reject) => {
+            window.__updateProgress = percent => window.__emitNative('engine:update-progress', { id: args.id, percent });
+            window.__updateFail = reject;
+          });
+        }
         // Data folder (DESIGN 8): `unavailable` is a workspace that never opened; `__storageFail`
         // makes every later workspace call fail as when the drive goes away while Connect runs.
         if (cmd === 'storage_status') return clone(storage);
@@ -1299,7 +1316,8 @@ const results = [];
 let currentPage;
 const check = async (name, fn) => {
   try {
-    if (currentPage) for (let i = 0; i < 3 && await currentPage.locator('.ws-modal[open]').count(); i++) await currentPage.keyboard.press('Escape');
+    // A page a check closed itself has no dialog to close.
+    if (currentPage && !currentPage.isClosed()) for (let i = 0; i < 3 && await currentPage.locator('.ws-modal[open]').count(); i++) await currentPage.keyboard.press('Escape');
     await fn();
     results.push(['PASS', name]);
     console.log(`✔ ${name}`);
@@ -1352,7 +1370,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, updates = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1379,7 +1397,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
   const { testOk, testFail, draft, draftChat, jobFailed, summary } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics })})`);
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, updates })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
@@ -1396,9 +1414,10 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 /** What the mock recorded for native operation `op` (e.g. `layout_save`), oldest first. */
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
-// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`) runs those checks alone (they run last otherwise).
-if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics'].includes(process.env.WORKSPACE_E2E_ONLY)) {
+// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `updates`) runs those checks alone (they run last otherwise).
+if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'updates'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'analytics') await analyticsChecks({ open, check, assert, shot, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'updates') await updateChecks({ open, check, assert, shot });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'layout') await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
@@ -3193,6 +3212,9 @@ await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
 // Analytics: Overview, filters, the notice, Refresh and its progress, first open, failed days, an
 // old CLI and an empty Mac, sessions and the drawer, the App tab, and the looks in both themes.
 await analyticsChecks({ open, check, assert, shot, settled, OUT });
+
+// Connect's own update: What's new once after an update, the download's progress, the refusals.
+await updateChecks({ open, check, assert, shot });
 
 // Plugins (DESIGN 7.3, Tasks 23–24): add a marketplace, install the synthetic hello plugin, its
 // page and Settings section in their sandboxed frame, Today's plugin widgets, turn it off.

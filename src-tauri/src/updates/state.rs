@@ -114,8 +114,9 @@ impl UpdatesView {
 
 /// What one check learned from each source, or the sentence saying why it couldn't.
 pub struct Answers {
-    /// Connect's newest release and this platform's installer, from the manifest on GitHub.
-    pub app: Result<(String, String), String>,
+    /// Connect's newest release, this platform's installer and the release notes, from the
+    /// manifest on GitHub.
+    pub app: Result<(String, String, Option<String>), String>,
     /// The CLI's newest version on npm.
     pub cli: Result<String, String>,
     /// The CLI on PATH, when it answered.
@@ -128,9 +129,11 @@ pub struct Answers {
 pub fn record(f: &mut UpdatesFile, at: i64, answers: &Answers) {
     f.attempted_at = Some(at);
     match &answers.app {
-        Ok((latest, url)) => {
+        Ok((latest, url, notes)) => {
             f.app.latest = Some(latest.clone());
             f.app.url = Some(url.clone());
+            // The notes are the latest release's: none when it has none.
+            f.app.notes = notes.clone();
             f.app.checked_at = Some(at);
             f.app.error = None;
         }
@@ -263,7 +266,11 @@ mod tests {
     fn answers(app: bool, cli: bool) -> Answers {
         Answers {
             app: if app {
-                Ok(("3.1.0".into(), "https://example.test/3.1.0.dmg".into()))
+                Ok((
+                    "3.1.0".into(),
+                    "https://example.test/3.1.0.dmg".into(),
+                    Some("Faster settings.".into()),
+                ))
             } else {
                 Err("GitHub: offline.".into())
             },
@@ -308,6 +315,7 @@ mod tests {
         // The reverse, in the next round: each source keeps what it last learned.
         record(&mut f, LAUNCH + 930, &answers(true, false));
         assert_eq!(f.app.latest.as_deref(), Some("3.1.0"));
+        assert_eq!(f.app.notes.as_deref(), Some("Faster settings."));
         assert_eq!(f.app.checked_at, Some(LAUNCH + 930));
         assert_eq!(f.app.error, None);
         assert_eq!(f.cli.latest.as_deref(), Some("0.17.6"));

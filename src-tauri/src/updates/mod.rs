@@ -33,6 +33,8 @@ pub type Install = Arc<dyn Fn(String) -> BoxFuture<'static, CmdResult<String>> +
 pub type Notify = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 /// The client for the checks, or why there is none.
 pub type Http = std::result::Result<reqwest::Client, String>;
+/// The Team ID that signed the running app, `None` for an unsigned build (`codesign`, so slow).
+pub type Team = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// What the service needs from the app; tests set every field.
 pub struct UpdateDeps {
@@ -48,6 +50,8 @@ pub struct UpdateDeps {
     pub own_cli: bool,
     /// Prints the version of the CLI on PATH (`codemie --version`).
     pub version_cmd: String,
+    /// Read once per launch: whether this copy can install a release of itself.
+    pub team: Team,
 }
 
 /// The client for the checks: 10 s to connect, 30 s for the whole answer. One that can't be built
@@ -78,6 +82,8 @@ struct Inner {
     path: PathBuf,
     started_at: i64,
     deps: UpdateDeps,
+    /// `deps.team`'s answer, once read.
+    team: std::sync::OnceLock<Option<String>>,
     state: Mutex<State>,
     /// How many rounds have ended; a caller waits for the one that covers its request.
     ended: tokio::sync::watch::Sender<u64>,
@@ -106,6 +112,11 @@ impl Updates {
     /// Opens the state in `default_root` and, outside the smoke runs, starts the schedule.
     pub fn start(app: &AppHandle, default_root: &Path, deps: UpdateDeps) -> Self {
         let updates = Self::open(Some(app.clone()), default_root, deps, now(), APP_VERSION);
+        // `codesign` reads the team off the async runtime, long before the window asks.
+        let team = updates.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            team.team();
+        });
         let smoke = crate::commands::status_smoke::running().is_some()
             || crate::commands::smoke::run().is_some();
         if !smoke {
@@ -136,6 +147,7 @@ impl Updates {
             path,
             started_at,
             deps,
+            team: std::sync::OnceLock::new(),
             state: Mutex::new(State {
                 file,
                 ..State::default()
@@ -148,14 +160,21 @@ impl Updates {
 
     /// The state as the window shows it.
     pub fn view(&self) -> UpdatesView {
+        let installable = self.installable();
         let s = self.0.state.lock().unwrap();
-        self.view_of(&s)
+        let next = next_check_at(&s.file, self.0.started_at);
+        UpdatesView::of(&s.file, s.checking, next, installable)
     }
 
-    fn view_of(&self, s: &State) -> UpdatesView {
-        let next = next_check_at(&s.file, self.0.started_at);
-        // Every build offers the install until the signing check decides which can.
-        UpdatesView::of(&s.file, s.checking, next, true)
+    /// The Team ID that signed this copy of Connect, `None` when unsigned; read once per launch
+    /// (`start` reads it early, so the window doesn't wait for `codesign`).
+    pub fn team(&self) -> Option<String> {
+        self.0.team.get_or_init(|| (self.0.deps.team)()).clone()
+    }
+
+    /// This copy can install a release of itself: signed by a team, on macOS.
+    pub fn installable(&self) -> bool {
+        crate::commands::app_updater::installable(self.team().as_deref())
     }
 
     /// Checks when `force`d or due and answers the state once that check, and the CLI install it
@@ -462,9 +481,12 @@ fn is_update_key(key: &str) -> bool {
     })
 }
 
-/// Connect's newest release and this platform's installer, from the manifest on GitHub; an error
-/// is a sentence naming GitHub.
-async fn app_latest(http: &Http, url: &str) -> std::result::Result<(String, String), String> {
+/// Connect's newest release, this platform's installer and the release notes, from the manifest
+/// on GitHub; an error is a sentence naming GitHub.
+async fn app_latest(
+    http: &Http,
+    url: &str,
+) -> std::result::Result<(String, String, Option<String>), String> {
     let failed =
         |e: &dyn std::fmt::Display| format!("Couldn't check GitHub for a new Connect: {e}");
     let http = http.as_ref().map_err(|e| failed(e))?;
@@ -552,7 +574,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    const MANIFEST: &str = r#"{"version":"3.1.0","platforms":{"darwin-aarch64":{"url":"https://example.test/CodeMie-Connect-3.1.0-aarch64.dmg"},"windows-x86_64":{"url":"https://example.test/CodeMie-Connect-3.1.0-x64-setup.exe"}}}"#;
+    const MANIFEST: &str = r#"{"version":"3.1.0","notes":"Faster CodeMie settings.","platforms":{"darwin-aarch64":{"url":"https://example.test/CodeMie-Connect-3.1.0-aarch64.dmg"},"windows-x86_64":{"url":"https://example.test/CodeMie-Connect-3.1.0-x64-setup.exe"}}}"#;
     const REGISTRY: &str = r#"{"name":"@codemieai/code","version":"0.17.6"}"#;
     const OFFLINE: &str = "http://127.0.0.1:1";
 
@@ -633,6 +655,7 @@ mod tests {
                 .unwrap()),
             own_cli,
             version_cmd: "echo 0.17.5".into(),
+            team: Arc::new(|| Some("ABCDE12345".into())),
         }
     }
 
@@ -661,6 +684,7 @@ mod tests {
         assert_eq!(view.app.current.as_deref(), Some("3.0.0"));
         assert_eq!(view.app.latest.as_deref(), Some("3.1.0"));
         assert!(view.app.url.as_deref().is_some_and(|u| u.contains("3.1.0")));
+        assert_eq!(view.app.notes.as_deref(), Some("Faster CodeMie settings."));
         assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
         assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
         assert!(view.installable);
@@ -923,6 +947,29 @@ mod tests {
         let view = answer(updates.clone()).await;
         assert_eq!(hits.load(SeqCst), 4);
         assert!(!view.checking);
+    }
+
+    #[test]
+    fn installable_follows_the_signing_team_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let mut d = deps(OFFLINE, false, &Arc::default());
+        d.team = Arc::new(move || {
+            counted.fetch_add(1, SeqCst);
+            None
+        });
+        let updates = open(dir.path(), d);
+        // An unsigned copy (a dev build) can't install a release of itself on macOS.
+        assert_eq!(updates.view().installable, !cfg!(target_os = "macos"));
+        assert_eq!(updates.team(), None);
+        updates.view();
+        assert_eq!(reads.load(SeqCst), 1, "codesign runs once per launch");
+
+        let dir = tempfile::tempdir().unwrap();
+        let updates = open(dir.path(), deps(OFFLINE, false, &Arc::default()));
+        assert!(updates.view().installable);
+        assert_eq!(updates.team().as_deref(), Some("ABCDE12345"));
     }
 
     #[test]

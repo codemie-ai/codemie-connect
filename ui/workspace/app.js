@@ -20,6 +20,7 @@ import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
+import { renderMarkdown } from './markdown.js';
 import { trackPress } from './press.js';
 import { createCodemieService, prefCache } from './codemie/service.js';
 import { createCodemieController } from './codemie/controller.js';
@@ -88,6 +89,8 @@ const state = {
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
   lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   appVersion: '', latestVersion: null, updateStatus: '', updateBusy: false,
+  // Connect's update schedule (Rust `updates_status`, then `updates:changed`): null until read.
+  updates: null,
   ai: { status: 'idle', profiles: [], settings: { defaultProfile: null, routes: {} }, usage: null, error: '', tests: {}, testModels: {} },
   // Settings → General → Data location: the `data_location_get` answer (null until read).
   storage: { info: null, error: '', restarting: false },
@@ -2034,19 +2037,8 @@ async function handle(action, el, ev) {
     case 'update-check': return checkAppUpdate();
     case 'update-install': return confirmModal({
       title: 'Install update?', text: `Install CodeMie Connect ${state.latestVersion} and restart. Your workspace and tool configuration are kept.`, confirm: 'Update and restart',
-      onConfirm: async () => {
-        state.updateBusy = true;
-        await invoke('workspace_installer_busy', { busy: true });
-        try {
-          const bridge = await import('../runner-bridge.js');
-          await bridge.updater.downloadAndInstall(crypto.randomUUID(), p => { state.updateStatus = p.message || 'Downloading update…'; });
-          await invoke('workspace_installer_busy', { busy: false });
-          await bridge.updater.restartApp();
-        } finally {
-          state.updateBusy = false;
-          await invoke('workspace_installer_busy', { busy: false });
-        }
-      },
+      // The dialog closes and Settings → Updates shows how the download goes.
+      onConfirm: () => { installAppUpdate().catch(fail); },
     });
 
     // Microsoft
@@ -2921,6 +2913,48 @@ async function checkAppUpdate() {
   if (state.route === 'settings' && state.settingsTab === 'updates' && !modalOpen()) await render();
 }
 
+/** Says how Connect's own update goes in Settings → Updates' row. */
+function showUpdateStatus(text) {
+  state.updateStatus = text;
+  if (state.route === 'settings' && state.settingsTab === 'updates' && !modalOpen()) render().catch(fail);
+}
+
+/** Downloads and installs the newest Connect, then restarts. Rust refuses first when this copy
+ *  isn't signed or CodeMie tools are installing, and holds `installer_busy` while it works. */
+async function installAppUpdate() {
+  const version = state.latestVersion;
+  state.updateBusy = true;
+  showUpdateStatus(`Downloading ${version}…`);
+  try {
+    const bridge = await import('../runner-bridge.js');
+    await bridge.updater.downloadAndInstall(crypto.randomUUID(), p => {
+      const percent = Math.max(0, Math.min(100, Math.floor(Number(p?.percent) || 0)));
+      showUpdateStatus(percent >= 100 ? 'Installing…' : `Downloading ${version} · ${percent}%`);
+    });
+    await bridge.updater.restartApp();
+  } catch (err) {
+    // Install is offered again beside the reason.
+    state.updateBusy = false;
+    showUpdateStatus(err?.message || String(err));
+    throw err;
+  }
+}
+
+/** After an update, once: the notes of the release that runs now, from the manifest the last
+ *  check read ("What's new"). A version with no notes there shows nothing and isn't looked at
+ *  again. Time references in the notes stay text (in a meeting's notes they open the transcript). */
+function showWhatsNew() {
+  const version = state.appVersion;
+  if (!version || localPref('codemie.app.whatsNewShown', null) === version) return;
+  const app = state.updates?.app;
+  const notes = app?.latest === version && typeof app.notes === 'string' ? app.notes.trim() : '';
+  if (notes) {
+    const html = renderMarkdown(notes).replace(/<button type="button" class="ws-md-ts"[^>]*>([^<]*)<\/button>/g, '$1');
+    openModal({ title: `What's new in CodeMie Connect ${version}`, size: 'md', body: `<article class="ws-md ws-md-compact ws-whats-new">${html}</article>`, submit: 'Close', cancel: '' });
+  }
+  setLocalPref('codemie.app.whatsNewShown', version);
+}
+
 async function boot() {
   if (!invoke) {
     root.innerHTML = '<div class="ws-error-page"><h1>Open CodeMie Connect</h1><p>This is the desktop application interface. Native storage and integrations are available in the app.</p></div>';
@@ -2972,6 +3006,15 @@ async function boot() {
   }
   await bootWorkspace(store, snap());
   state.appVersion = await invoke('get_app_version').catch(() => '');
+  // Connect's update schedule. Heard first: every change after that is sent, so a change heard
+  // before the status answer is newer than it.
+  let updatesHeard = false;
+  await window.__TAURI__.event.listen('updates:changed', event => {
+    updatesHeard = true;
+    if (event?.payload) state.updates = event.payload;
+  });
+  const updates = await invoke('updates_status').catch(() => null);
+  if (!updatesHeard) state.updates = updates;
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
   // page the app redraws. A dev build may serve the frames from elsewhere (`pluginFrameBase`, the
   // browser E2E's stand-in for the connect-plugin scheme).
@@ -3148,6 +3191,7 @@ async function boot() {
     // Rust adds its view, writes the verdict and quits.
     return invoke('smoke_status_report', { report });
   }
+  showWhatsNew();
   if (shouldCheckForAppUpdate(localPref(`codemie.app.lastUpdateCheck.${state.appVersion}`, null))) checkAppUpdate().catch(() => {});
 }
 

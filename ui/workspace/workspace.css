@@ -2507,6 +2507,9 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-md-ts:hover{text-decoration:underline}
 .ws-md-compact{padding:6px 20px 22px;font-size:13px;line-height:20px}
 .ws-md-compact h2{font-size:17px;line-height:24px}
+/* What's new: the release notes start at their first line, with no section rule above it. */
+.ws-md.ws-whats-new{padding:0 4px 8px}
+.ws-whats-new>:first-child{margin-top:0;padding-top:0;border-top:0}
 
 /* transcript */
 .ws-mtg-transcript{display:grid;gap:10px;min-width:0}

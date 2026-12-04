@@ -166,6 +166,7 @@ pub fn run() {
                     http: updates::http_client(),
                     own_cli: existing_cli_detected,
                     version_cmd: "codemie --version".to_string(),
+                    team: Arc::new(commands::app_updater::running_team_id),
                 },
             ));
             // Earlier updates' CLI and Node folders are removed once, at launch.
