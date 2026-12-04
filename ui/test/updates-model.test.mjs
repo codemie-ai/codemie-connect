@@ -144,6 +144,21 @@ test('agent_updates_wait_for_a_codemie_profile_but_a_too_old_agent_does_not', ()
   assert.deepEqual(agentUpdates(cmWith({ agents })).map(a => a.command), ['claude', 'gemini']);
 });
 
+test('agent_items_name_agents_as_coding_agents_does', () => {
+  const agents = [
+    agent('gemini-acp', 'Gemini CLI ACP', { version: '0.15.4', belowMinimum: true }),
+    agent('opencode', 'OpenCode CLI', { updateAvailable: true }),
+    agent('codex', 'OpenAI Codex CLI', { updateAvailable: true }),
+  ];
+  const cm = cmWith({ agents });
+  const [old, offer] = updateItems(view(), cm, NOW);
+  assert.equal(old.title, 'Gemini CLI for editors needs an update');
+  assert.match(old.text, /^Gemini CLI for editors 0\.15\.4 is older than CodeMie supports/);
+  assert.equal(offer.text, 'OpenCode and OpenAI Codex have newer versions.');
+  cm.busy = { 'gemini-acp': true, 'agent:gemini-acp': 'update' };
+  assert.equal(updateItems(view(), cm, NOW)[0].busy, 'Updating Gemini CLI for editors…');
+});
+
 test('an_update_that_runs_shows_on_its_item_and_redraws_the_items', () => {
   const cm = cmWith({ agents: [agent('claude', 'Claude Code', { belowMinimum: true })] });
   const idle = updateItems(view(), cm, NOW);

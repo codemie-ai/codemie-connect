@@ -12,7 +12,7 @@ import { parseDoctorOutput } from '../../doctor-parse.js';
 import { groupDoctorResults } from '../../doctor-groups.js';
 import { findLoginError } from '../../signin-parse.js';
 import { cliCommands, assertSafe } from './cli.js';
-import { APPS } from './catalog.js';
+import { APPS, agentDisplay } from './catalog.js';
 import { emptyCodemie } from './model.js';
 import { parseProxyStatus, parseProxyClients, failureMessage } from './parse.js';
 
@@ -432,7 +432,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       if (stale) {
         const where = firstLine(await run(cmd.commandPath(name), { check: false }));
         if (where && !/[\\/]\.codemie[\\/]agents[\\/]/.test(where)) {
-          const message = `${agent.name}${was.latest ? ` ${was.latest}` : ''} was installed, but Connect and Terminal still run ${agent.version} from ${where}, which comes first on your PATH. Update or remove that copy, then check again.`;
+          const message = `${agentDisplay(agent).name}${was.latest ? ` ${was.latest}` : ''} was installed, but Connect and Terminal still run ${agent.version} from ${where}, which comes first on your PATH. Update or remove that copy, then check again.`;
           throw Object.assign(new Error(message), { cmd: cmd.update(name), output: r.output, shadowed: true });
         }
       }

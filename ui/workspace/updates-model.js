@@ -2,7 +2,7 @@
 // update state Rust keeps (`UpdatesView`, times in seconds) and the CodeMie state, never stored.
 // Rust only keeps what "Later" and "Skip this version" were sent; what they hide is decided here.
 import { agentOldNotice, agentStatus, cliBelowMinimum, cliOldNotice } from './codemie/model.js';
-import { BUILTIN_AGENT } from './codemie/catalog.js';
+import { BUILTIN_AGENT, agentDisplay } from './codemie/catalog.js';
 
 const DAY = 24 * 60 * 60;
 
@@ -126,13 +126,13 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
 
   const agents = (cm?.agents || []).filter(a => a.installed);
   for (const a of agents.filter(x => x.belowMinimum)) {
-    const updating = cm.busy?.[`agent:${a.command}`] === 'update' ? { busy: `Updating ${a.name}…` } : {};
+    const updating = cm.busy?.[`agent:${a.command}`] === 'update' ? { busy: `Updating ${agentDisplay(a).name}…` } : {};
     urgent.push({ key: `agent-old:${a.command}`, ...agentOldNotice(a), version: a.version || undefined, actions: ['update-agent'], ...updating });
   }
   const updatable = agentsManaged(cm) ? agents.filter(a => a.command !== BUILTIN_AGENT && agentStatus(a) === 'update') : [];
   if (updatable.length && !hidden('update:agents')) {
     const n = updatable.length;
-    const names = updatable.map(a => a.name);
+    const names = updatable.map(a => agentDisplay(a).name);
     offers.push({
       key: 'update:agents',
       title: `${n} coding agent update${n === 1 ? '' : 's'}`,

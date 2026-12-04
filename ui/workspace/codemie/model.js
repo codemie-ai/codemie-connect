@@ -1,6 +1,6 @@
 // Pure derivations over the CodeMie state (`cm`, owned by service.js): how far setup got, what
 // each agent and app is doing, what needs the person, and where the setup sheet starts.
-import { APPS, BUILTIN_AGENT, launcherFor } from './catalog.js';
+import { APPS, BUILTIN_AGENT, agentDisplay, launcherFor } from './catalog.js';
 
 /** The CodeMie state before anything has been read. */
 export function emptyCodemie() {
@@ -66,10 +66,12 @@ export function cliOldNotice(version, shadowed = null) {
 }
 
 /** What an agent below the CLI's minimum says, on Today and in Inbox → Decisions. */
+/** Named as Settings → Coding agents names it. */
 export function agentOldNotice(a) {
+  const { name } = agentDisplay(a);
   return {
-    title: `${a.name} needs an update`,
-    text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
+    title: `${name} needs an update`,
+    text: `${name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
   };
 }
 
