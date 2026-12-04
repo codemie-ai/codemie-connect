@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeService, controllerHarness } from './codemie-fakes.mjs';
 import { SETTINGS_TABS, LEGACY_TAB_REDIRECTS } from '../workspace/view-settings.js';
+import { updateItems, decisionCount, updatesSignature } from '../workspace/updates-model.js';
 
 const el = (data = {}, extra = {}) => ({ dataset: data, value: extra.value, closest: () => null, ...extra });
 
@@ -18,6 +19,31 @@ test('legacy_tab_ids_redirect', () => {
   const ids = SETTINGS_TABS.map(([, id]) => id);
   for (const gone of ['usage', 'installation', 'tools', 'desktop', 'health']) assert.ok(!ids.includes(gone), gone);
   for (const tab of ['cm-overview', 'cm-profiles', 'cm-agents', 'cm-apps', 'cm-health']) assert.ok(ids.includes(tab), tab);
+});
+
+test('focus_reads_the_gateway_only_on_pages_that_show_it', () => {
+  const asked = (state) => {
+    const service = fakeService();
+    controllerHarness({ service, state }).c.onFocus();
+    return service.calls.filter(([n]) => n === 'load').map(([, o]) => o);
+  };
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-overview' }), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-apps' }), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(asked({ route: 'settings', settingsTab: 'cm-agents' }), [undefined]);
+  assert.deepEqual(asked({ route: 'today', settingsTab: 'cm-overview' }), [undefined]);
+});
+
+test('opening_a_gateway_page_asks_for_the_gateway_and_rendering_does_not', () => {
+  const loads = (tab, act) => {
+    const service = fakeService();
+    const { c } = controllerHarness({ service, state: { route: 'settings', settingsTab: tab } });
+    act?.(c);
+    return service.calls.filter(([n]) => n === 'load').map(([, o]) => o);
+  };
+  assert.deepEqual(loads('cm-apps', (c) => c.onPageShown()), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(loads('cm-overview', (c) => c.onPageShown()), [{ tiers: ['gateway'] }]);
+  assert.deepEqual(loads('cm-agents', (c) => c.onPageShown()), []);
+  assert.deepEqual(loads('cm-apps', (c) => { c.panel('cm-apps'); c.panel('cm-overview'); c.banners('settings'); }), [], 'a render never loads');
 });
 
 test('settings_dot_when_setup_unfinished', () => {
@@ -137,6 +163,39 @@ test('today_redraws_only_when_codemie_changes_what_today_shows', async () => {
   service.state.auth = { state: 'not_signed_in', detail: '' };
   await notify();
   assert.equal(renders, first + 1, 'a sign-in that expired did not reach Today');
+});
+
+test('the_bell_follows_an_update_item_the_codemie_state_alone_brings_on_every_page', async () => {
+  for (const route of ['today', 'inbox', 'calendar']) {
+    const listeners = [];
+    const service = fakeService({ subscribe: (fn) => { listeners.push(fn); return () => {}; } });
+    const items = () => updateItems(null, service.state, Date.now());
+    // As app.js does: every render draws the bell from the update items and keeps what it drew.
+    let drawn = null;
+    let bell = 0;
+    let renders = 0;
+    let c;
+    const draw = async () => {
+      renders++;
+      drawn = updatesSignature(items());
+      bell = decisionCount(items());
+      if (route === 'today') { c.todayCard(); c.banners('today'); }
+    };
+    ({ c } = controllerHarness({ service, state: { route }, render: draw, deps: { updatesMoved: () => drawn !== null && updatesSignature(items()) !== drawn, redrawUpdates: draw } }));
+    await draw();
+    renders = 0;
+    await c.boot();
+    const notify = async () => { listeners.forEach((fn) => fn()); await new Promise((r) => setTimeout(r, 300)); };
+    await notify();
+    assert.equal(renders, 0, `${route}: a read that changed nothing redrew the page`);
+    // `update --check` finds a newer Claude Code: only the update items change.
+    service.state.agents.find((a) => a.command === 'claude').updateAvailable = true;
+    await notify();
+    assert.equal(renders, 1, `${route}: the new update item was not drawn`);
+    assert.equal(bell, 1, `${route}: the bell says ${bell}`);
+    await notify();
+    assert.equal(renders, 1, `${route}: drawn again with nothing new`);
+  }
 });
 
 // Start coding: a coding agent opens in a tab of Connect's terminal (macOS), or the Terminal app.

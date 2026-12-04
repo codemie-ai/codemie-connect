@@ -40,13 +40,13 @@ export function cliCommands(platform) {
     deleteProfile: (n) => `codemie profile delete ${name(n)} -y${closed}`,
     login: (url) => `codemie profile login --url ${assertSafe('url', url)}`,
     proxyStatus: `codemie proxy status --json${closed}`,
+    proxyClients: `codemie proxy clients --json${closed}`,
     proxyConnect: (flags, profile) =>
-      `codemie proxy connect ${flags.map((f) => assertSafe('flag', f)).join(' ')} --profile ${name(profile)} --silent${closed}`,
+      `codemie proxy connect ${flags.map((f) => assertSafe('flag', f)).join(' ')} --profile ${name(profile)} --yes${closed}`,
     proxyDisconnect: (flag) => `codemie proxy disconnect ${assertSafe('flag', flag)}${closed}`,
     proxyStart: (profile) => `codemie proxy start --profile ${name(profile)}${closed}`,
     proxyRestart: (profile) => `codemie proxy restart --profile ${name(profile)}${closed}`,
     doctor: 'codemie doctor',
-    selfUpdateCheck: `codemie self-update --check${closed}`,
     selfUpdate: `codemie self-update${closed}`,
     // The real folder of the CodeMie package that runs: an `npm link` resolves to its checkout.
     activePackageDir: platform === 'windows' ? null

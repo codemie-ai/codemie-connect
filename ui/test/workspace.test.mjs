@@ -27,6 +27,7 @@ import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { callOfMeeting, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
 import { active } from '../workspace/selectors.js';
 import { buildSnapshot, withTasks, withMeetings, meetingFolders, meetingContract } from './fixtures/workspace-fixture.mjs';
+import { emptyCodemie } from '../workspace/codemie/model.js';
 import { readFileSync } from 'node:fs';
 
 // ---------------------------------------------------------------- store
@@ -813,6 +814,17 @@ test('Today without Microsoft invites one sign-in and keeps local work', () => {
 });
 
 const tileOf = (html, id) => html.match(new RegExp(`<section class="ws-card ws-tile[^"]*"[^>]*? data-tile="${id}"[^]*?</section>`))?.[0] || '';
+
+test('Today’s Decisions number counts an update that asks for something, as the bell does, and not a quiet one', () => {
+  const s = buildSnapshot(Date.now(), { connected: false });
+  const decided = n => new RegExp(`<strong>${n}</strong><span>Decisions</span>`);
+  const pending = decisions(s).length;
+  assert.match(tileOf(today(s, ctx()), 'focus'), decided(pending));
+  const offer = { key: 'update:app', title: 'CodeMie Connect 3.1.0 is available', text: '', version: '3.1.0', actions: ['install', 'later', 'skip'] };
+  const done = { key: 'update:cli-done', title: 'CodeMie CLI updated to 0.17.6', text: '', version: '0.17.6', actions: [], quiet: true };
+  assert.match(tileOf(today(s, { ...ctx(), updates: { items: [offer, done] } }), 'focus'), decided(pending + 1));
+  assert.match(tileOf(today(s, { ...ctx(), updates: { items: [done] } }), 'focus'), decided(pending));
+});
 
 test('Today draws tiles from the grid with their positions', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
@@ -2130,4 +2142,40 @@ test('a meeting without a transcript keeps its tasks and the add form under its 
   assert.match(d, new RegExp(`data-action="task-open-today" data-id="${t.id}"`));
   // The people popover names a person's tasks, without a link to a tab that isn't there.
   assert.doesNotMatch(d.match(/<details class="ws-menu[^"]*ws-mtg-stack[^"]*"[^]*?<\/details>/)?.[0] || '', /data-action="meeting-tab"/);
+});
+
+// ---------------------------------------------------------------- updates (Settings → Updates, Decisions)
+
+const updatesAt = Math.floor(Date.now() / 1000);
+const updatesView = (over = {}) => ({
+  app: { current: '2.2.0', latest: '2.3.0', notes: 'A newer release.', checkedAt: updatesAt, error: null },
+  cli: { current: '0.17.5', latest: '0.17.6', own: true, checkedAt: updatesAt, error: null },
+  failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: updatesAt + 21600, installable: true, ...over,
+});
+const cmAt = (version, over = {}) => Object.assign(emptyCodemie(), { loaded: true, agents: [], runtime: { ...emptyCodemie().runtime, state: 'ready', version, ...over } });
+
+test('Settings → Updates offers What’s new beside Install with the offered version’s notes, and reads the CLI as Decisions does', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const page = (updates, cm) => settings(s, { ...ctx({ settingsTab: 'updates', updates, appVersion: '2.2.0' }), updates: { items: [], cm } });
+  const html = page(updatesView(), cmAt('0.17.5'));
+  assert.match(html, /data-action="update-install"[^>]*><span>Install 2\.3\.0<\/span>/);
+  assert.match(html, /data-action="update-whats-new"/, 'no What’s new beside Install');
+  assert.match(html, /0\.17\.5, your npm copy · 0\.17\.6 is available/);
+  assert.match(html, /data-action="cm-cli-update"/);
+  assert.doesNotMatch(page(updatesView({ app: { ...updatesView().app, notes: null } }), cmAt('0.17.5')), /update-whats-new/, 'What’s new without notes');
+  // An older copy still runs first: Check again and why, as Decisions offers.
+  const shadowed = page(updatesView(), cmAt('0.17.5', { shadowed: { version: '0.17.5', message: 'Still runs 0.17.5 from your npm link.' } }));
+  assert.match(shadowed, /Still runs 0\.17\.5 from your npm link\./);
+  assert.match(shadowed, /data-action="cm-cli-check"/);
+  assert.doesNotMatch(shadowed, /data-action="cm-cli-update"/);
+});
+
+test('Decisions shows how Connect’s install goes instead of Update… while it runs', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const item = { key: 'update:app', title: 'CodeMie Connect 2.3.0 is available', text: 'Your workspace and tool configuration are kept.', version: '2.3.0', actions: ['install', 'later', 'skip'] };
+  const list = installing => inboxSections(s, { ...ctx({ lane: 'decisions' }), updates: { items: [item], installing } })['inbox-list'];
+  assert.match(list(''), /data-action="update-install"/);
+  const busy = list('Downloading 2.3.0 · 42%');
+  assert.match(busy, /data-update-key="update:app"[^]*?Downloading 2\.3\.0 · 42%/);
+  assert.doesNotMatch(busy, /data-action="update-install"/, 'Update… while the install runs');
 });

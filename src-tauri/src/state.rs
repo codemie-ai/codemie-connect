@@ -7,7 +7,6 @@
 // `pty` holds the active pseudo-terminal so `pty_input` / `pty_resize` can reach
 // the currently running interactive command.
 use std::sync::Mutex;
-use std::time::Instant;
 
 use crate::commands::pty::PtyHandle;
 
@@ -26,7 +25,4 @@ pub struct AppState {
     /// `bundled_injected` it does not depend on PATH injection succeeding, so
     /// the runtime download is skipped whenever their CLI exists.
     pub existing_cli_detected: bool,
-    /// Timestamp of the last successful app update check. Guards the 24 h throttle in
-    /// `commands::app_updater::check_for_update`.
-    pub last_update_check: Mutex<Option<Instant>>,
 }

@@ -174,11 +174,17 @@ fn ensure_can_restart(state: &WorkspaceState) -> Result<()> {
     if state
         .core
         .as_ref()
-        .is_some_and(|c| c.installer_busy.load(Ordering::Relaxed))
+        .is_some_and(|c| c.installer_busy.load(Ordering::SeqCst))
     {
         return Err(WorkspaceError::new(
             "busy",
             "Setup is still running. Let it finish, then restart Connect.",
+        ));
+    }
+    if crate::commands::app_updater::update_held() {
+        return Err(WorkspaceError::new(
+            "busy",
+            "Connect is installing its update and restarts when that finishes.",
         ));
     }
     Ok(())

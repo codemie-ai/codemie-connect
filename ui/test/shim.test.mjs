@@ -209,6 +209,13 @@ test('runtime.json pins a CLI that skips its own update prompt inside the app (0
   assert.ok(maj > 0 || min > 15 || (min === 15 && patch >= 7), `cliVersion ${rt.cliVersion} is below 0.15.7`);
 });
 
+// The CodeMie server answers 426 to a CLI older than 0.17.2: sign-in, agents and apps all fail.
+test('runtime.json pins a CLI the CodeMie server accepts (0.17.2 or later)', () => {
+  const rt = JSON.parse(readFileSync('runtime.json', 'utf8'));
+  const [maj, min, patch] = rt.cliVersion.split('.').map(Number);
+  assert.ok(maj > 0 || min > 17 || (min === 17 && patch >= 2), `cliVersion ${rt.cliVersion} is below 0.17.2`);
+});
+
 test('the shared tauri.conf.json declares no resources; each platform has its overlay', () => {
   const conf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
   assert.equal(conf.bundle.resources, undefined, 'a shared resource forces the other platform to stage it before cargo builds');

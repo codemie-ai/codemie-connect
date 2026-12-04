@@ -21,3 +21,11 @@ impl Serialize for InstallerError {
 }
 
 pub type CmdResult<T> = std::result::Result<T, InstallerError>;
+
+/// A refusal from the caller check (`plugins::caller::require_main_frame`) reaches the window as
+/// its sentence.
+impl From<crate::workspace::models::WorkspaceError> for InstallerError {
+    fn from(e: crate::workspace::models::WorkspaceError) -> Self {
+        InstallerError::Other(e.message)
+    }
+}

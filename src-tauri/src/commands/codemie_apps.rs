@@ -1,6 +1,8 @@
 // Which desktop apps are on this machine, and which of them `codemie proxy
-// connect` has pointed at the CodeMie gateway. The CLI has no command that
-// says so, so this reads the same files its connectors write
+// connect` has pointed at the CodeMie gateway. This is the instant first answer
+// and the fallback for a CLI older than 0.17.0; `codemie proxy clients --json`
+// is the authority (the UI prefers it once it has read it). It reads the same
+// files the CLI's connectors write
 // (`dist/cli/commands/proxy/connectors/*.js` in @codemieai/code 0.16):
 //
 // - Claude Desktop: `Claude-3p/configLibrary/_meta.json` applies an entry

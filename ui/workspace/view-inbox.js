@@ -8,6 +8,7 @@ import { avatar, badge, button, emptyState, segmented, checkbox, select, textAre
 import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
+import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
   profileName, modelLabel,
@@ -51,14 +52,16 @@ export function inboxSections(s, ctx) {
   const conn = connectionState(s, auth);
   const base = filteredMessages(s, state);
   const pending = decisions(s);
-  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length : collapseChats(base.filter(m => m.data.lane === key)).items.length]));
+  // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
+  const updates = ctx.updates?.items || [];
+  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(base.filter(m => m.data.lane === key)).items.length]));
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : base.filter(m => m.data.lane === state.lane));
   const items = collapsed.items;
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
   const drafting = new Set(s.jobs.filter(j => j.kind === 'ai_draft' && ['queued', 'running'].includes(j.state)).map(j => j.payload?.draftKey));
   const list = state.lane === 'decisions'
-    ? decisionList(pending, zone)
+    ? decisionList(pending, zone, updates, ctx.updates?.installing)
     : items.length
       ? `<div class="ws-inbox-items" role="listbox" aria-label="${e(laneLabel(state.lane))}">${items.slice(0, state.inboxLimit).map(m => listRow(s, m, zone, m.id === selected?.id, collapsed.counts.get(m.id), drafting.has(draftKeyOf(m)))).join('')}${items.length > state.inboxLimit ? `<div class="ws-list-more">${button(`Show ${Math.min(200, items.length - state.inboxLimit)} more`, { action: 'inbox-more' })}</div>` : ''}</div>`
       : `<div class="ws-inbox-empty">${emptyState(conn === 'connected'
@@ -442,8 +445,33 @@ function todoPanel(text, aiText, questions = []) {
     </section>`;
 }
 
-function decisionList(pending, zone) {
-  if (!pending.length) {
+// An update item's buttons (`updates-model.js` actions); the first is the one it asks for.
+const UPDATE_BUTTONS = {
+  install: () => ['Update…', { action: 'update-install' }],
+  'update-cli': () => ['Update', { action: 'cm-cli-update' }],
+  'check-cli': () => ['Check again', { action: 'cm-cli-check' }],
+  'update-agent': item => ['Update', { action: 'cm-agent-update', attrs: { 'data-id': item.key.slice('agent-old:'.length) } }],
+  'review-agents': () => ['Review', { action: 'settings-tab', attrs: { 'data-tab': 'cm-agents' } }],
+  later: item => ['Later', { action: 'update-later', variant: 'ghost', attrs: { 'data-key': item.key } }],
+  skip: item => ['Skip this version', { action: 'update-skip', variant: 'ghost', attrs: { 'data-key': item.key, 'data-version': item.version } }],
+};
+
+// `installing`: how Connect's own install goes (`Downloading 2.3.0 · 42%`), shown in its row instead
+// of the buttons while it runs.
+function updateRow(item, installing = '') {
+  const buttons = item.key === 'update:app' && installing
+    ? `<span class="ws-muted" role="status">${e(installing)}</span>`
+    : item.actions.map((a, i) => {
+      const [label, opts] = UPDATE_BUTTONS[a](item);
+      return button(label, { variant: i === 0 ? 'primary' : 'secondary', size: 'sm', ...opts });
+    }).join('');
+  // One that can't be put off (a version below a minimum) stands out.
+  const tag = item.quiet ? badge('Updated', 'neutral') : badge('Update', item.actions.includes('later') ? 'info' : 'warning');
+  return `<div class="ws-decision ws-decision-update${item.quiet ? ' ws-decision-quiet' : ''}" data-update-key="${e(item.key)}">${tag}<div><strong>${e(item.title)}</strong><p>${e(item.text)}</p>${buttons ? `<div class="ws-actions">${buttons}</div>` : ''}</div></div>`;
+}
+
+function decisionList(pending, zone, updates = [], installing = '') {
+  if (!pending.length && !updates.length) {
     return `<div class="ws-inbox-empty">${emptyState({ iconName: 'shield', title: 'No decisions waiting', text: 'Prepared replies, events and work that needs a retry show up here. Nothing is sent automatically.' })}</div>`;
   }
   const label = { sync: 'Refresh Microsoft sources', reminder: 'Reminder', notification: 'Critical alert', calendar_window: 'Calendar period', transcript_check: 'Meeting transcript check' };
@@ -453,7 +481,7 @@ function decisionList(pending, zone) {
   const action = r => (r.data.state === 'dispatching'
     ? `<div class="ws-decision">${badge('sending', 'info')}<div><strong>${e(r.data.review?.title || 'Reply')}</strong><p>On its way to Microsoft…</p></div></div>`
     : `<div class="ws-decision">${badge(r.data.state.replace('_', ' '), r.data.state === 'prepared' ? 'info' : 'warning')}<div><strong>${e(r.data.review?.title || 'Prepared action')}</strong><p>${e(r.data.message || 'Review before it expires.')}</p></div>${button('Review', { action: 'action-detail', variant: 'primary', attrs: { 'data-id': r.id } })}</div>`);
-  return `<div class="ws-inbox-items">${pending.map(r => r.kind === 'action'
+  return `<div class="ws-inbox-items">${updates.map(item => updateRow(item, installing)).join('')}${pending.map(r => r.kind === 'action'
     ? action(r)
     : `<div class="ws-decision">${badge(r.state, r.state === 'failed' ? 'error' : 'warning')}<div><strong>${e(tasksDueJob(r) ? 'Tasks due today' : named(r.kind))}</strong><p>${e(r.result || '')}</p><small class="ws-muted">${e(formatDateTime(r.dueAt, zone))}</small></div>${retryable(r) ? button('Retry', { action: 'job-retry', attrs: { 'data-id': r.id } }) : button('Activity', { action: 'settings-tab', attrs: { 'data-tab': 'activity' } })}</div>`).join('')}</div>`;
 }

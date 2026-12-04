@@ -3,7 +3,7 @@
 // into versioned dirs. Windows: %LOCALAPPDATA%\CodeMie\runtime\<key>\ (one
 // dir per CLI+Node version, no symlinks, which need Developer Mode or admin).
 // Both download Node from nodejs.org (pinned SHA-256) and install the pinned
-// CLI from npm, and update the CLI in the background on later launches.
+// CLI from npm; the update schedule (`crate::updates`) moves it to newer ones.
 use tauri::AppHandle;
 
 use crate::error::CmdResult;
@@ -12,6 +12,8 @@ use crate::error::CmdResult;
 use mac as imp;
 #[cfg(windows)]
 use win as imp;
+
+pub(crate) use shared::REGISTRY_LATEST;
 
 /// True when nothing has to be installed before the app can run the CLI.
 #[tauri::command]
@@ -22,30 +24,72 @@ pub fn runtime_ready(state: tauri::State<'_, crate::state::AppState>) -> CmdResu
 /// First launch (or an app update that pins a newer Node or CLI): installs what
 /// is missing. Emits `runtime:progress`.
 #[tauri::command]
-pub async fn ensure_runtime(app: AppHandle) -> CmdResult<()> {
+pub async fn ensure_runtime(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    updates: tauri::State<'_, crate::updates::Updates>,
+) -> CmdResult<()> {
     let _guard = RUNTIME_OPERATION_LOCK.lock().await;
     let result = imp::ensure_runtime(app).await;
-    if let Err(e) = &result {
-        crate::commands::logger::write_line(&format!("runtime install failed: {e}"), "stderr");
+    match &result {
+        Err(e) => {
+            crate::commands::logger::write_line(&format!("runtime install failed: {e}"), "stderr")
+        }
+        // The update schedule learns the version from the install itself: no CLI run, no check.
+        Ok(()) if !state.existing_cli_detected => {
+            if let Some(version) = imp::installed_cli_version() {
+                updates.record_cli(version);
+            }
+        }
+        Ok(()) => {}
     }
     result
 }
 
-/// Called after the app is up: installs a newer CLI from npm, if there is one.
+/// Installs a newer CLI from npm, if there is one ("too old → Update").
 /// Returns the version it moved to.
 #[tauri::command]
 pub async fn update_cli(
     state: tauri::State<'_, crate::state::AppState>,
+    updates: tauri::State<'_, crate::updates::Updates>,
 ) -> CmdResult<Option<String>> {
     let _guard = RUNTIME_OPERATION_LOCK.lock().await;
-    imp::update_cli(state.existing_cli_detected).await
+    let result = imp::update_cli(state.existing_cli_detected).await;
+    if let Ok(Some(version)) = &result {
+        updates.record_cli(version.clone());
+    }
+    result
+}
+
+/// Installs `version` of Connect's own CLI copy and switches to it; the update schedule calls
+/// this after a check found that version. Returns the version that runs now.
+pub(crate) async fn install_cli_version(version: &str) -> CmdResult<String> {
+    let _guard = RUNTIME_OPERATION_LOCK.lock().await;
+    let result = imp::install_cli_version(version).await;
+    match &result {
+        Ok(v) => {
+            crate::commands::logger::write_line(&format!("CodeMie CLI updated to {v}"), "info")
+        }
+        Err(e) => crate::commands::logger::write_line(
+            &format!("CodeMie CLI update to {version} failed: {e}"),
+            "stderr",
+        ),
+    }
+    result
+}
+
+/// At launch: removes what earlier updates replaced and what an install quit half-way left, also
+/// when the person has their own CLI. Never while an install runs.
+pub(crate) async fn remove_stale_at_launch() {
+    let _guard = RUNTIME_OPERATION_LOCK.lock().await;
+    imp::remove_stale_at_launch().await;
 }
 
 static RUNTIME_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Version helpers both platforms use to decide and verify a CLI update.
 mod shared {
-    pub(super) const REGISTRY_LATEST: &str = "https://registry.npmjs.org/@codemieai/code/latest";
+    pub(crate) const REGISTRY_LATEST: &str = "https://registry.npmjs.org/@codemieai/code/latest";
 
     /// The last non-empty line of `codemie --version` is the version; a first run
     /// in a new HOME prints migration notes above it.
@@ -314,15 +358,42 @@ mod mac {
         result
     }
 
+    /// The CLI version Connect's copy runs: the finished dir the `cli` link points at.
+    pub fn installed_cli_version() -> Option<String> {
+        linked_version(&cli_link(&runtime_base(&home().ok()?)), "cli-")
+    }
+
+    /// At launch: drops what a previous update replaced. ensure_runtime does the
+    /// same, but it only runs when something has to be installed. Also when the
+    /// person has their own CLI: an earlier launch may have installed Connect's.
+    pub async fn remove_stale_at_launch() {
+        if !cfg!(target_os = "macos") || smoke_mode() {
+            return;
+        }
+        let Ok(home) = home() else { return };
+        let base = runtime_base(&home);
+        let _ = tokio::task::spawn_blocking(move || remove_stale(&base)).await;
+    }
+
+    /// Installs `version` of the CLI from npm and points the `cli` link at it,
+    /// unless the link already points at that version or a newer one. Returns
+    /// the version the link points at.
+    pub async fn install_cli_version(version: &str) -> CmdResult<String> {
+        let base = runtime_base(&home()?);
+        if let Some(current) = linked_version(&cli_link(&base), "cli-") {
+            if !newer(version, &current) {
+                return Ok(current);
+            }
+        }
+        install_cli(&base, version, false).await?;
+        Ok(version.to_string())
+    }
+
     async fn check_and_update_cli(existing_cli: bool) -> CmdResult<Option<String>> {
         if existing_cli || !cfg!(target_os = "macos") || smoke_mode() {
             return Ok(None);
         }
         let base = runtime_base(&home()?);
-        // Every launch: drop what a previous update replaced. ensure_runtime does
-        // the same, but it only runs when something has to be installed.
-        let b = base.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_stale(&b)).await;
         let Some(current) = linked_version(&cli_link(&base), "cli-") else {
             return Ok(None);
         };
@@ -340,8 +411,7 @@ mod mac {
         if !newer(&latest, &current) {
             return Ok(None);
         }
-        install_cli(&base, &latest, false).await?;
-        Ok(Some(latest))
+        install_cli_version(&latest).await.map(Some)
     }
 
     async fn install_node(app: &AppHandle, base: &Path, pins: &Pins) -> CmdResult<()> {
@@ -1367,14 +1437,8 @@ mod win {
         result
     }
 
-    async fn check_and_update_cli(existing_cli: bool) -> CmdResult<Option<String>> {
-        if existing_cli || smoke_mode() {
-            return Ok(None);
-        }
-        let dir = runtime_dir()?;
-        if !is_ready(&dir) {
-            return Ok(None);
-        }
+    /// What an update stopped half-way left in and beside `dir`.
+    fn remove_leftovers(dir: &Path) {
         // A previous swap can leave `.old-cli` when a running CLI still locked it.
         let _ = std::fs::remove_dir_all(dir.join(".old-cli"));
         // A killed mid-update leaves a `.update-*` staging dir that remove_stale never reached.
@@ -1387,17 +1451,47 @@ mod win {
                 }
             }
         }
+    }
+
+    /// The CLI version installed in the runtime `dir`.
+    fn installed_version(dir: &Path) -> Option<String> {
         let package_json = dir
             .join("cli")
             .join("node_modules")
             .join("@codemieai")
             .join("code")
             .join("package.json");
-        let current = std::fs::read_to_string(package_json)
+        std::fs::read_to_string(package_json)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_string));
-        let Some(current) = current else {
+            .and_then(|v| v["version"].as_str().map(str::to_string))
+    }
+
+    /// The CLI version Connect's copy runs.
+    pub fn installed_cli_version() -> Option<String> {
+        installed_version(&runtime_dir().ok()?)
+    }
+
+    /// At launch: drops what an update stopped half-way left, also when the
+    /// person has their own CLI.
+    pub async fn remove_stale_at_launch() {
+        if smoke_mode() {
+            return;
+        }
+        let Ok(dir) = runtime_dir() else { return };
+        let _ = tokio::task::spawn_blocking(move || remove_leftovers(&dir)).await;
+    }
+
+    async fn check_and_update_cli(existing_cli: bool) -> CmdResult<Option<String>> {
+        if existing_cli || smoke_mode() {
+            return Ok(None);
+        }
+        let dir = runtime_dir()?;
+        if !is_ready(&dir) {
+            return Ok(None);
+        }
+        remove_leftovers(&dir);
+        let Some(current) = installed_version(&dir) else {
             return Ok(None);
         };
         let client = reqwest::Client::builder()
@@ -1419,9 +1513,28 @@ mod win {
         if !newer(&latest, &current) {
             return Ok(None);
         }
+        install_cli_version(&latest).await.map(Some)
+    }
 
+    /// Installs `version` of the CLI from npm into a staging dir, checks it runs,
+    /// then swaps it in, unless that version or a newer one is installed already.
+    /// Returns the version installed now. A failed update leaves the current CLI
+    /// untouched.
+    pub async fn install_cli_version(version: &str) -> CmdResult<String> {
+        let dir = runtime_dir()?;
+        if !is_ready(&dir) {
+            return Err(InstallerError::Other(
+                "CodeMie isn't installed on this computer yet".into(),
+            ));
+        }
+        if let Some(current) = installed_version(&dir) {
+            if !newer(version, &current) {
+                return Ok(current);
+            }
+        }
         let _guard = INSTALL_LOCK.lock().await;
-        let version = latest.clone();
+        let version = version.to_string();
+        let installed = version.clone();
         tokio::task::spawn_blocking(move || {
             let cfg = config();
             let node = node_exe(&dir);
@@ -1457,7 +1570,7 @@ mod win {
         })
         .await
         .map_err(|e| InstallerError::Other(e.to_string()))??;
-        Ok(Some(latest))
+        Ok(installed)
     }
 
     #[cfg(test)]

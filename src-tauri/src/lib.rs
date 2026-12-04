@@ -12,9 +12,13 @@ mod storage;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing;
+mod updates;
 mod workspace;
 
+use futures_util::future::BoxFuture;
 use state::AppState;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -140,6 +144,46 @@ pub fn run() {
                 workspace_state.error.as_deref().unwrap_or(""),
             ));
             app.manage(workspace_state);
+            // Version checks for Connect and the CodeMie CLI on their own schedule. Managed even
+            // without a workspace, so `updates_status` always answers; `updates.json` stays in
+            // the default folder, never in a data folder the person chose.
+            // The schedule's CLI install waits while the window runs a CodeMie operation or
+            // Connect's own update runs.
+            let busy: updates::Busy = match core.clone() {
+                Some(core) => Arc::new(move || core.installer_busy.load(Ordering::SeqCst) || commands::app_updater::update_held()),
+                None => Arc::new(commands::app_updater::update_held),
+            };
+            app.manage(updates::Updates::start(
+                app.handle(),
+                &default_root,
+                updates::UpdateDeps {
+                    busy,
+                    install: Arc::new(|version: String| -> BoxFuture<'static, error::CmdResult<String>> {
+                        Box::pin(async move { commands::runtime::install_cli_version(&version).await })
+                    }),
+                    // One OS notification per new version while notifications are on, outside focus
+                    // and quiet hours; a click opens Inbox → Decisions.
+                    notify: updates::notifier(
+                        {
+                            let core = core.clone();
+                            move || core.as_ref().and_then(|c| c.repo().ok()).and_then(|r| r.settings().ok()).is_some_and(|s| updates::notices_allowed(&s, workspace::models::now()))
+                        },
+                        {
+                            use tauri_plugin_notification::NotificationExt;
+                            let app = app.handle().clone();
+                            move |n: &updates::Notice| app.notification().builder().title(&n.title).body(n.body).extra("route", n.route).show().is_ok()
+                        },
+                    ),
+                    manifest_url: commands::app_updater::get_manifest_url(),
+                    registry_url: commands::runtime::REGISTRY_LATEST.to_string(),
+                    http: updates::http_client(),
+                    own_cli: existing_cli_detected,
+                    version_cmd: "codemie --version".to_string(),
+                    team: Arc::new(commands::app_updater::running_team_id),
+                },
+            ));
+            // Earlier updates' CLI and Node folders are removed once, at launch.
+            tauri::async_runtime::spawn(commands::runtime::remove_stale_at_launch());
             // Plugins start after Core, with the data folder it opened (DESIGN 7.2).
             if let Some(core) = &core {
                 app.manage(plugins::manager::PluginManager::start(app.handle(), core));
@@ -173,9 +217,10 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if let Some(state) = window.try_state::<workspace::WorkspaceState>() {
                     if let Some(core) = &state.core {
-                        if core.installer_busy.load(std::sync::atomic::Ordering::Relaxed) {
+                        // An installed update closes the window as it quits, even with background on.
+                        if !core.may_exit() {
                             api.prevent_close(); core.emit("workspace:quit-request");
-                        } else if core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
+                        } else if !core.quitting_for_update.load(std::sync::atomic::Ordering::Relaxed) && core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
                             api.prevent_close(); let _ = window.hide();
                         }
                     }
@@ -245,6 +290,9 @@ pub fn run() {
             commands::app_updater::download_and_install,
             commands::app_updater::restart_app,
             commands::app_updater::get_app_version,
+            updates::updates_status,
+            updates::updates_check,
+            updates::updates_defer,
             workspace::workspace_request,
             workspace::workspace_installer_busy,
             storage::commands::storage_status,
@@ -269,7 +317,9 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested{api,..}=event {
                 if let Some(state)=app.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{
-                    if core.installer_busy.load(std::sync::atomic::Ordering::Relaxed){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
+                    // `exit_allowed`: a CodeMie operation or a running update holds Connect open; an
+                    // installed update lets it quit once nothing else runs.
+                    if !core.may_exit(){api.prevent_exit();core.emit("workspace:quit-request");if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
                     else{core.stop_background();}
                 }}
             }

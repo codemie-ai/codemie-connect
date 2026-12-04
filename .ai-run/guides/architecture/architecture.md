@@ -23,6 +23,7 @@ CodeMie Connect is a Tauri v2 desktop app: the window (`ui/`, plain ES modules, 
 | `src-tauri/src/workspace/automations/` | automation rules, engine, runs and delivery to Today | `src-tauri/src/workspace/automations/engine.rs::automation_op` |
 | `src-tauri/src/ai/` | Claude CLI discovery, profiles, the isolated runner | `src-tauri/src/ai/runner.rs::ClaudeRunner` |
 | `src-tauri/src/storage/` | data-folder pointer, target checks, move, old copy, recovery commands | `src-tauri/src/storage/location.rs::LocationFile` |
+| `src-tauri/src/updates/` | version checks for Connect and the CodeMie CLI on a Rust schedule, `updates.json`, the managed CLI copy's install | `src-tauri/src/updates/mod.rs::Updates` |
 | `src-tauri/src/plugins/` | Echo-compatible plugins: manifest, marketplaces, install, caller checks, connect-plugin scheme | `src-tauri/src/plugins/caller.rs::require_main_frame` |
 | `src-tauri/src/plugins/host/` | one QuickJS runtime per plugin and the JSON bridge | `src-tauri/src/plugins/host/mod.rs::PluginHost` |
 | `src-tauri/src/plugins/services/` | Connect's side of the plugin ctx, with grant checks | `src-tauri/src/plugins/services/mod.rs::Granted` |
@@ -101,6 +102,25 @@ Spec: `prototypes/milestone-2/DESIGN.md`; plugin contract: `prototypes/milestone
 | `src-tauri/src/plugins/` | Echo-compatible plugins: manifest and permission sheet (`manifest`, `capabilities`), marketplaces over git (`market`, `git`), install, update and remove (`install`, `registry`, `tree`), the QuickJS host (`host/`), Connect's side of `ctx` (`services/`), the manager that loads enabled plugins, the `connect-plugin://` scheme (`protocol`) and caller checks (`caller`); `plugins_request` and `plugin_call` (`commands`) | Plugin UI code, which runs in the frame (`ui/plugins/`) |
 
 Frontend counterparts: `ui/workspace/settings-ai.js`, `draft-state.js`, `summary-state.js`, `view-automations.js` and `automations-controller.js` (pure state and renderers), `settings-storage.js` and `data-location-flow.js`, `settings-plugins.js` and `today-plugins.js`, and `ui/plugins/host.js` (frame management in the window). The Claude chooser (`ai-chooser.js`) is shared by Inbox, Today and Settings. Detection (`ai::profiles`) calls a CodeMie profile ready once `codemie-claude` and the profile exist; Settings → Claude and the chooser take the active CodeMie profile's sign-in from Settings → CodeMie (`withCodemieSignIn` over `codemie/controller.js` `signIn()`), so one profile never shows two readiness states, and a profile that needs sign-in offers CodeMie's browser sign-in (`cm-profile-login`). The CodeMie setup sheet opens only after the workspace opens, never over the recovery page (which closes it), and not in the marketplace smoke (`CODEMIE_PLUGIN_SMOKE`), which runs no CodeMie CLI command.
+
+### Updates (`src-tauri/src/updates/`)
+
+`Updates`, managed by Tauri even when no workspace opened (the recovery page), owns the version checks (spec `docs/superpowers/specs/2026-12-03-cli-and-app-updates-design.md` §6.2):
+
+- **Schedule.** Connect's release manifest, npm's latest CLI and `codemie --version`, side by side: 30 s after launch, then every 6 h; after a failed check 15 min, 1 h, then 6 h. `updates_check {force: true}` (Check now) ignores the schedule; one check runs at a time and a request during it gets the one after it.
+- **State.** `<default folder>/updates.json` (`state.rs::UpdatesFile`: versions, `checkedAt`, `attemptedAt`, `failures`, `lastError`, `notified`, `deferred`), never in a data folder the person chose. A failed source's `error` is one sentence (`RELEASES`, `NPM`); the sentence with the reason goes to the session log (`commands::logger::write_line`). Check times later than the launch are dropped at launch.
+- **Commands and event.** `updates_status` (the state at once), `updates_check {force}`, `updates_defer {key, until?, skipVersion?}`, each `require_main_frame` first; `updates:changed` carries `UpdatesView` after every change. Connect's own install is `commands/app_updater.rs::download_and_install`.
+- **Managed CLI copy.** When a check finds a newer CLI and the CLI is Connect's own copy, the schedule installs it while `Busy` is false. The person's own npm CLI is only reported.
+
+**Three busy holders, one writer each.** The exit gate is `workspace::exit_allowed`. On macOS: no window operation, and no update unless its new app is in place; a scheduled install doesn't hold Connect open, since it stages in its own folder, switches with one atomic rename and the next launch removes what a quit left (`runtime.rs` `mac`). Elsewhere a scheduled install holds it open too: the Windows CLI swap is two renames and `remove_leftovers` deletes `.old-cli`.
+
+| Holder | Flag | Writer | Readers |
+|---|---|---|---|
+| The window's CodeMie operation (setup, an install) | `Core.installer_busy` | `workspace_installer_busy` (`codemie/service.js` guard, legacy `renderer.js`) | exit gate, the update (refuses, then waits after the swap), the schedule's `Busy`, `storage::commands::ensure_can_restart` |
+| The schedule's CLI install | `Updates::cli_installing` | `install_if_due`, around `(deps.install)(version)` | exit gate (off macOS), the update (refuses, then waits after the swap) |
+| Connect's own update | `app_updater::UPDATE_HELD` (process-wide), with `Core.quitting_for_update` once the new app is in place | `download_and_install` (compare-and-swap; a second press is refused) | exit gate, the schedule's `Busy`, `ensure_can_restart` |
+
+After the swap, `download_and_install` (`restart_when_free`) waits while a window operation or the schedule's install runs, says so once through `engine:update-progress {id, message}`, then asks to quit; when an operation starts as it asks, the exit gate refuses and it waits and asks again, so the command never answers. The wait has no time limit: a guided setup waits for the person.
 
 ### Data root and private root
 
@@ -201,9 +221,9 @@ Connect implements plugin engine 1.0 (PLUGIN-ENGINE.md §10) and gives plugins w
 ## Request flow
 
 Frontend→backend: `invoke('<command_name>', { arg })` via Tauri IPC; the workspace window's invoke is wrapped by `withAppOrigin`.
-Backend→frontend: `app.emit("<area>:<event>", payload)` events, e.g. `engine:cmd-line` from `src-tauri/src/commands/runner.rs::run_stream`, and `workspace:analytics` (`{running, done, total, label, failedDays}`, the failed days as `[{day, reason}]`), which the analytics fetch sends after each window it reads and when it ends (`src-tauri/src/workspace/analytics/fetch.rs::Core.emit_progress`).
+Backend→frontend: `app.emit("<area>:<event>", payload)` events, e.g. `engine:cmd-line` from `src-tauri/src/commands/runner.rs::run_stream`, `workspace:analytics` (`{running, done, total, label, failedDays}`, the failed days as `[{day, reason}]`), which the analytics fetch sends after each window it reads and when it ends (`src-tauri/src/workspace/analytics/fetch.rs::Core.emit_progress`), `updates:changed` (`UpdatesView`, `src-tauri/src/updates/mod.rs::Updates.emit`) and `engine:update-progress` (`{id, percent}` while Connect's update downloads, `{id, message}` while its restart waits, `src-tauri/src/commands/app_updater.rs::download_and_install`).
 
-Commands are registered in `src-tauri/src/lib.rs::run`, inside `plugins::caller::app_page_only(tauri::generate_handler![…])`.
+Commands are registered in `src-tauri/src/lib.rs::run`, inside `plugins::caller::app_page_only(tauri::generate_handler![…])`. The update commands `updates_status`, `updates_check` and `updates_defer` answer from the managed `updates::Updates`; Connect's own install is `commands::app_updater::download_and_install` (see Updates above).
 
 | ✅ DO | ❌ DON'T |
 |---|---|
@@ -261,7 +281,7 @@ Reference: `src-tauri/src/state.rs::AppState`
 6. Add a unit test in the same Rust module under `#[cfg(test)]`.
 
 ### Rules
-- R1. Make `require_main_frame(&call)?;` the first statement of a command that reads or changes workspace, plugin or data-folder state, and list it in `every_guarded_command_checks_its_caller_first`, which checks `storage/commands.rs`, `workspace_request` and `plugins/commands.rs`. Evidence: `src-tauri/src/plugins/caller.rs::require_main_frame`
+- R1. Make `require_main_frame(&call)?;` the first statement of a command that reads or changes workspace, plugin, data-folder or update state, and list it in `every_guarded_command_checks_its_caller_first`, which checks `storage/commands.rs`, `workspace_request`, `plugins/commands.rs`, `updates/mod.rs` (`updates_status`, `updates_check`, `updates_defer`) and `download_and_install`, `check_for_update`. Evidence: `src-tauri/src/plugins/caller.rs::require_main_frame`
 - R2. Add a workspace operation as a variant of `models::Operation` (sent in snake_case), dispatch it in `Core::request` (a read-only one before the mutation lock), and add it to `REBASE_SAFE` in `store.js` when its outcome does not depend on the revision the person saw. Evidence: `src-tauri/src/workspace/models.rs::Operation`
 - R3. Route a plugin `ctx` service in `HostServices for Services` and check the agreed `uses` key with `Granted::needs` before acting; a plugin's own checks are no protection. Evidence: `src-tauri/src/plugins/services/mod.rs::Granted.needs`
 

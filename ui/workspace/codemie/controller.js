@@ -5,7 +5,7 @@ import { escapeHtml as e } from '../store.js';
 import { icon } from '../icons.js';
 import { button, field, textInput } from '../ui.js';
 import { testResultLabel } from '../settings-ai.js';
-import { appState, attention, firstStep, setupProgress, shouldAutoOpen, tabDots as dotsOf } from './model.js';
+import { appState, attention, isConfigured, firstStep, setupProgress, shouldAutoOpen, tabDots as dotsOf } from './model.js';
 import { APPS, agentDisplay, providerShort } from './catalog.js';
 import { isSafe } from './cli.js';
 import { DEFAULT_CODEMIE_URL, normalizeCodemieUrl } from './url.js';
@@ -37,6 +37,9 @@ export function createCodemieController(deps) {
     localPref, setLocalPref, store, invoke, canRender = () => true, editing = () => false, now = Date.now, ownTerminal = OWN_TERMINAL,
     // A Claude already ready on this Mac (Settings → Claude): Today then waits for setup to start.
     claudeReady = () => false,
+    // The update items moved since the page was drawn (the bell, Decisions and the Settings dot are
+    // on every page), and the app's guarded redraw for them.
+    updatesMoved = () => false, redrawUpdates = render,
   } = deps;
   const cm = service.state;
   // What the person is doing in these tabs; never derived from the CLI.
@@ -72,15 +75,17 @@ export function createCodemieController(deps) {
   const onToday = { card: null, banners: null };
   const visible = () => state.route === 'settings' || state.route === 'today';
   /** Service and run-log updates re-render at most every 250 ms, never under a field being typed in.
-   *  Today shows only the setup card and the notices, so it is redrawn only when they change. */
+   *  Today shows only the setup card and the notices, so it is redrawn only when they change; any
+   *  page is redrawn when the update items move. */
   function scheduleRender() {
-    if (renderTimer || !visible()) return;
+    if (renderTimer || !(visible() || updatesMoved())) return;
     renderTimer = setTimeout(() => {
       renderTimer = null;
       lastRender = now();
       if (!canRender() || editing()) return;
-      if (state.route === 'today' && cardHtml() === onToday.card && bannersHtml() === onToday.banners) return;
-      Promise.resolve(render()).catch(() => {});
+      const calm = !visible() || (state.route === 'today' && cardHtml() === onToday.card && bannersHtml() === onToday.banners);
+      if (!calm) Promise.resolve(render()).catch(() => {});
+      else if (updatesMoved()) Promise.resolve(redrawUpdates()).catch(() => {});
     }, Math.max(0, RENDER_EVERY_MS - (now() - lastRender)));
   }
 
@@ -664,7 +669,7 @@ export function createCodemieController(deps) {
 
   function appDisconnect(id) {
     const a = appInfo(id);
-    if (!a?.disconnectFlag) return undefined;
+    if (!a) return undefined;
     return confirmModal({
       title: `Disconnect ${a.name}?`, text: `${a.name} goes back to its own sign-in. Your chats and settings there are not affected. You can connect it again any time.`,
       confirm: 'Disconnect', variant: 'danger', initialFocus: 'cancel',
@@ -686,6 +691,8 @@ export function createCodemieController(deps) {
   // ---------------------------------------------------------------- Overview: CLI, Health
 
   async function cliCheck(update) {
+    // Pressed again (or from Inbox → Decisions) while the CLI is being updated or checked.
+    if (cm.busy.cli) return;
     const before = cm.runtime.version;
     try {
       await (update ? service.updateCli() : service.checkCli());
@@ -797,7 +804,7 @@ export function createCodemieController(deps) {
   // ---------------------------------------------------------------- Profiles
 
   const profileNamed = (name) => cm.profiles.find((p) => p.name === name);
-  const configuredApps = () => (cm.apps || []).filter((a) => a.installed && a.configured);
+  const configuredApps = () => (cm.apps || []).filter((a) => a.installed && isConfigured(cm, a));
 
   /** Sign in again: a compact dialog that starts the browser sign-in at once and closes on success. */
   async function profileLogin(name) {
@@ -953,8 +960,15 @@ export function createCodemieController(deps) {
     }
   }
 
+  /** The gateway is read on focus only while a page that shows it is on screen. */
+  const showsGateway = () => state.route === 'settings' && ['cm-overview', 'cm-apps'].includes(state.settingsTab);
   function onFocus() {
-    service.load().catch(() => {});
+    service.load(showsGateway() ? { tiers: ['gateway'] } : undefined).catch(() => {});
+  }
+
+  /** Settings was opened or changed tab (never called from a render): the gateway is read if due. */
+  function onPageShown() {
+    if (showsGateway()) service.load({ tiers: ['gateway'] }).catch(() => {});
   }
 
   /** Quit while something runs: ask, then stop setup, release the quit guard and quit. */
@@ -988,6 +1002,7 @@ export function createCodemieController(deps) {
     sheet: () => (sh ? sheetMarkup(sh, cm, { ...prefs(), resumeFrom: resumeFrom() }) : ''),
     boot,
     onFocus,
+    onPageShown,
     onQuitRequest,
     prefs,
     service,

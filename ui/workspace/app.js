@@ -2,7 +2,7 @@
 // codemie/controller.js; the legacy installer UI (ui/renderer.js) only serves smoke/probe mode
 // and the storage-recovery page.
 import { createStore, escapeHtml as e, refreshDelay } from './store.js';
-import { shouldCheckForAppUpdate } from '../app-updater-utils.mjs';
+import { updateItems, decisionCount, laterUntil, newerApp, updatesSignature } from './updates-model.js';
 import { icon } from './icons.js';
 import { badge, button, toast, openModal, confirmModal, onModalClose, field, textInput, textArea, select, checkbox, controlSelector, soleMatch } from './ui.js';
 import { calendarWindow, calendarCoverage, calendarIds, calendarCatalog, calendarColors } from './calendar-model.js';
@@ -21,8 +21,9 @@ import {
   replySkillReady, withSkillOption,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
+import { renderMarkdown } from './markdown.js';
 import { trackPress } from './press.js';
-import { createCodemieService } from './codemie/service.js';
+import { createCodemieService, prefCache } from './codemie/service.js';
 import { createCodemieController } from './codemie/controller.js';
 import { createRunLog } from './codemie/run-log.js';
 import { createSetupSession } from './codemie/setup-session.js';
@@ -90,7 +91,10 @@ const state = {
   lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
   replyAllChoice: null,
-  appVersion: '', latestVersion: null, updateStatus: '', updateBusy: false,
+  appVersion: '', updateStatus: '', updateBusy: false,
+  // Connect's update schedule (Rust `updates_status`, then `updates:changed`): null until read.
+  // `updatesChecking`: "Check now" was pressed and its check hasn't answered.
+  updates: null, updatesChecking: false,
   ai: { status: 'idle', profiles: [], settings: { defaultProfile: null, routes: {} }, usage: null, error: '', tests: {}, testModels: {} },
   // Settings → General → Data location: the `data_location_get` answer (null until read).
   storage: { info: null, error: '', restarting: false },
@@ -141,6 +145,8 @@ const codemieService = createCodemieService({
   runLog: codemieRunLog,
   platform: /^Win/i.test(navigator.platform || '') ? 'windows' : 'macos',
   setupRunning: () => codemieSetup.running(),
+  // What the last launch read, drawn at once while the CLI is asked again.
+  cache: prefCache('codemie.cache.v1', localPref, setLocalPref),
 });
 const codemie = createCodemieController({
   state, service: codemieService, session: codemieSetup, runLog: codemieRunLog,
@@ -151,6 +157,10 @@ const codemie = createCodemieController({
   canRender: () => ready && !recovering && !modalOpen(),
   editing: () => editing() && !!document.activeElement?.closest('.ws-settings-content,#cm-sheet-host'),
   claudeReady: () => claudeProfileReady(),
+  // A CodeMie change that alone moves the update items (an agent update found, the CLI version)
+  // redraws the bell, Decisions and the Settings dot on any page.
+  updatesMoved: () => drawnUpdates !== null && updatesSignature(updatesNow()) !== drawnUpdates,
+  redrawUpdates: () => updatesChanged(),
 });
 codemie.busy = () => codemieSetup.running() || codemieService.busy();
 // Settings → Claude detects CodeMie profiles natively (cached for 30 s): a profile added, renamed,
@@ -265,13 +275,25 @@ function applyTheme(theme) {
 
 // ---------------------------------------------------------------- shell
 
-const shellMarkup = () => renderShell({
-  snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
-  terminals: terminalDock?.state(),
-  plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
-  settingsDot: codemie.settingsDot(), sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
-  meetingsHidden: state.meetings.hidden,
-});
+const shellMarkup = () => {
+  const updates = updatesNow();
+  // Every render draws the shell: what it drew of the update items, for `updatesMoved`.
+  drawnUpdates = updatesSignature(updates);
+  return renderShell({
+    snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
+    terminals: terminalDock?.state(),
+    plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
+    settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
+    sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
+    meetingsHidden: state.meetings.hidden,
+  });
+};
+
+/** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
+ *  the CodeMie state. */
+const updatesNow = () => updateItems(state.updates, codemieService.state, Date.now());
+// The update items the last render drew (`updatesSignature`); null before the first.
+let drawnUpdates = null;
 
 function shell() {
   root.dataset.route = state.route;
@@ -287,15 +309,10 @@ function banners(s) {
   if (conn === 'other_account') {
     out.push(`<div class="ws-banner">${icon('info')}<div><strong>This workspace belongs to another Microsoft account</strong><p>Its notes and commitments are available. Use it with the signed-in account instead?</p></div><div class="ws-actions">${button('Use current account', { action: 'graph-bind', variant: 'primary' })}</div></div>`);
   }
-  // CodeMie: what needs the person (signed out, an agent too old, the gateway stopped).
+  // CodeMie: what needs the person (signed out, an agent too old, the gateway stopped). A newer
+  // version is an Inbox → Decisions item and a Settings dot instead.
   out.push(codemie.banners(state.route));
-  if (state.latestVersion && sessionPref('app-update-banner-dismissed') !== '1' && !(state.route === 'settings' && state.settingsTab === 'updates')) {
-    out.push(`<div class="ws-banner">${icon('update')}<div><strong>CodeMie Connect ${e(state.latestVersion)} is available</strong><p>Your workspace and tool configuration are kept.</p></div><div class="ws-actions">${button('Review update', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'updates' } })}${button('', { action: 'update-dismiss', iconName: 'close', variant: 'ghost', title: 'Dismiss' })}</div></div>`);
-  }
   return out.join('');
-}
-function sessionPref(key) {
-  try { return sessionStorage.getItem(key); } catch { return null; }
 }
 
 // ---------------------------------------------------------------- render
@@ -450,6 +467,8 @@ async function render() {
     today: { ...state.today, locked },
     dock: { layouts: Object.fromEntries(Object.keys(DOCKS).map(page => [page, docks.get(page)])), locked },
     codemie: { panel: codemie.panel, headerActions: codemie.headerActions, tabDots: codemie.tabDots(), signIn: codemie.signIn() },
+    // `installing`: how Connect's own install goes while it runs (Decisions shows it in its row).
+    updates: { items: updatesNow(), cm: codemieService.state, installing: state.updateBusy ? state.updateStatus : '' },
     menu: { ...settingsMenu(), folded: foldedGroups(), query: state.settingsQuery },
     layout: layoutContext(),
     codemieCard: codemie.todayCard(),
@@ -674,6 +693,7 @@ async function route(name, tab, pluginPath = null) {
   if (state.route === 'meetings') meetingsUi.ensureSelection();
   history.replaceState(null, '', routeHash());
   await render();
+  if (state.route === 'settings') codemie.onPageShown();
   const heading = root.querySelector('h1');
   heading?.setAttribute('tabindex', '-1');
   heading?.focus({ preventScroll: true });
@@ -2086,24 +2106,21 @@ async function handle(action, el, ev) {
     case 'ai-open-settings':
       document.querySelectorAll('.ws-modal[open]').forEach(d => d.close());
       return route('settings', 'ai');
-    case 'update-dismiss': try { sessionStorage.setItem('app-update-banner-dismissed', '1'); } catch { /* ignore */ } return render();
-    case 'update-check': return checkAppUpdate();
-    case 'update-install': return confirmModal({
-      title: 'Install update?', text: `Install CodeMie Connect ${state.latestVersion} and restart. Your workspace and tool configuration are kept.`, confirm: 'Update and restart',
-      onConfirm: async () => {
-        state.updateBusy = true;
-        await invoke('workspace_installer_busy', { busy: true });
-        try {
-          const bridge = await import('../runner-bridge.js');
-          await bridge.updater.downloadAndInstall(crypto.randomUUID(), p => { state.updateStatus = p.message || 'Downloading update…'; });
-          await invoke('workspace_installer_busy', { busy: false });
-          await bridge.updater.restartApp();
-        } finally {
-          state.updateBusy = false;
-          await invoke('workspace_installer_busy', { busy: false });
-        }
-      },
-    });
+    case 'update-check': return checkUpdates();
+    // An update item put off for a day, or until a version newer than this one.
+    case 'update-later': return deferUpdate(el.dataset.key, { until: laterUntil() });
+    case 'update-skip': return deferUpdate(el.dataset.key, { skipVersion: el.dataset.version });
+    case 'update-whats-new': return whatsNewSheet(state.updates?.app);
+    // One install at a time: pressed again while it runs (from anywhere), it shows how it goes.
+    case 'update-install': if (state.updateBusy) return route('settings', 'updates');
+      return confirmModal({
+        title: 'Install update?', text: `Install CodeMie Connect ${newerApp(state.updates)} and restart. Your workspace and tool configuration are kept.`, confirm: 'Update and restart',
+        // The dialog closes and Settings → Updates shows how the download goes (from Decisions too).
+        onConfirm: () => {
+          installAppUpdate().catch(fail);
+          if (!(state.route === 'settings' && state.settingsTab === 'updates')) route('settings', 'updates').catch(fail);
+        },
+      });
 
     // Microsoft
     case 'graph-connect': return connectMicrosoft();
@@ -2855,6 +2872,11 @@ async function openNotification(payload) {
   if (payload.meetingId) return meetingsUi.open(payload.meetingId, 'notes');
   // Tasks due today.
   if (payload.route === 'tasks') return route('tasks');
+  // A new version of Connect or the CLI: Inbox → Decisions.
+  if (payload.route === 'decisions') {
+    Object.assign(state, { lane: 'decisions', selectedMessage: null });
+    return route('inbox');
+  }
   // A reply held for approval: the approval. An automation's result or failure: its run, open
   // in the Run log.
   const run = notificationTarget(payload);
@@ -3011,17 +3033,96 @@ const dataFlow = createDataLocationFlow({
 
 // ---------------------------------------------------------------- boot
 
-async function checkAppUpdate() {
-  state.updateStatus = 'Checking for updates…';
-  if (state.route === 'settings' && state.settingsTab === 'updates') await render();
+/** "Check now": Rust checks Connect and the CLI at once, whatever its schedule says. The row says
+ *  "Checking…" until it answers, then what it found or why it couldn't check. */
+async function checkUpdates() {
+  if (state.updatesChecking) return;
+  Object.assign(state, { updatesChecking: true, updateStatus: '' });
+  await render();
   try {
-    state.latestVersion = (await invoke('check_for_update')) || state.latestVersion;
-    state.updateStatus = state.latestVersion ? `Version ${state.latestVersion} is available.` : 'You have the latest version.';
-    setLocalPref(`codemie.app.lastUpdateCheck.${state.appVersion}`, new Date().toISOString());
+    state.updates = await invoke('updates_check', { force: true });
   } catch (err) {
-    state.updateStatus = err?.message || String(err);
+    toast(err?.message || String(err), 'error');
+  } finally {
+    state.updatesChecking = false;
   }
-  if (state.route === 'settings' && state.settingsTab === 'updates' && !modalOpen()) await render();
+  updatesChanged();
+}
+
+/** "Later" (`until`) or "Skip this version" (`skipVersion`) for an update item; Rust keeps it. */
+async function deferUpdate(key, { until = null, skipVersion = null }) {
+  state.updates = await invoke('updates_defer', { key, until, skipVersion });
+  updatesChanged();
+}
+
+/** The update state moved: the bell, the Settings dot, Decisions and Settings → Updates follow,
+ *  unless the person is in a dialog or typing (the next render brings it). */
+function updatesChanged() {
+  if (!ready || modalOpen()) return;
+  if (state.draftPopover || taskDrag || layoutDrag || pressing) {
+    heldRender = true;
+    return;
+  }
+  if (!editing()) render().catch(fail);
+}
+
+/** Says how Connect's own update goes in Settings → Updates' row and its Decisions row. */
+function showUpdateStatus(text) {
+  state.updateStatus = text;
+  const shown = (state.route === 'settings' && state.settingsTab === 'updates') || (state.route === 'inbox' && state.lane === 'decisions');
+  if (shown && !modalOpen()) render().catch(fail);
+}
+
+/** Downloads and installs the newest Connect, then restarts. Rust refuses first when this copy
+ *  isn't signed, the update runs already or CodeMie tools are installing, and holds its own flag
+ *  while it works. A CodeMie install started meanwhile ends before the restart: Rust says so
+ *  with a `message` instead of a percent. */
+async function installAppUpdate() {
+  // Never a second download beside the first, and never `updateBusy` cleared under it.
+  if (state.updateBusy) return;
+  const version = newerApp(state.updates);
+  state.updateBusy = true;
+  showUpdateStatus(`Downloading ${version}…`);
+  try {
+    const bridge = await import('../runner-bridge.js');
+    await bridge.updater.downloadAndInstall(crypto.randomUUID(), p => {
+      if (typeof p?.message === 'string') return showUpdateStatus(p.message);
+      const percent = Math.max(0, Math.min(100, Math.floor(Number(p?.percent) || 0)));
+      showUpdateStatus(percent >= 100 ? 'Installing…' : `Downloading ${version} · ${percent}%`);
+    });
+    // Not reached in the app: a successful install ends the process (Rust's `restart_when_free`).
+    await bridge.updater.restartApp();
+  } catch (err) {
+    // Install is offered again beside the reason.
+    state.updateBusy = false;
+    showUpdateStatus(err?.message || String(err));
+    throw err;
+  }
+}
+
+// Set at the end of boot: What's new is decided from then on.
+let whatsNewDue = false;
+
+/** After an update, once: the notes of the release that runs now, from the manifest the last
+ *  check read ("What's new"). A version with no notes there shows nothing and isn't looked at
+ *  again. Time references in the notes stay text (in a meeting's notes they open the transcript).
+ *  Nothing is decided before the update state is read (when `updates_status` failed at boot,
+ *  `updates:changed` brings it) or over another dialog; it is decided again with the next change. */
+function showWhatsNew() {
+  const version = state.appVersion;
+  if (!whatsNewDue || !version || !state.updates || modalOpen()) return;
+  if (localPref('codemie.app.whatsNewShown', null) === version) return;
+  const app = state.updates.app;
+  if (app?.latest === version) whatsNewSheet(app);
+  setLocalPref('codemie.app.whatsNewShown', version);
+}
+
+/** The "What's new" sheet for the release the last check read (`app.latest`), when it has notes. */
+function whatsNewSheet(app) {
+  const notes = typeof app?.notes === 'string' ? app.notes.trim() : '';
+  if (!notes) return;
+  const html = renderMarkdown(notes).replace(/<button type="button" class="ws-md-ts"[^>]*>([^<]*)<\/button>/g, '$1');
+  openModal({ title: `What's new in CodeMie Connect ${app.latest}`, size: 'md', body: `<article class="ws-md ws-md-compact ws-whats-new">${html}</article>`, submit: 'Close', cancel: '' });
 }
 
 async function boot() {
@@ -3075,6 +3176,19 @@ async function boot() {
   }
   await bootWorkspace(store, snap());
   state.appVersion = await invoke('get_app_version').catch(() => '');
+  // Connect's update schedule. Heard first: every change after that is sent, so a change heard
+  // before the status answer is newer than it.
+  let updatesHeard = false;
+  await window.__TAURI__.event.listen('updates:changed', event => {
+    updatesHeard = true;
+    if (event?.payload) {
+      state.updates = event.payload;
+      showWhatsNew();
+      updatesChanged();
+    }
+  });
+  const updates = await invoke('updates_status').catch(() => null);
+  if (!updatesHeard) state.updates = updates;
   // Plugin UIs: one sandboxed frame per enabled plugin with a client half, in a layer outside the
   // page the app redraws. A dev build may serve the frames from elsewhere (`pluginFrameBase`, the
   // browser E2E's stand-in for the connect-plugin scheme).
@@ -3147,7 +3261,9 @@ async function boot() {
   // smoke runs on its own data root and tests plugins only: it runs no CodeMie CLI command.
   // The status smoke says whether the first-launch sheet would open: the prefs before boot decide.
   const setupBefore = statusSmoke ? codemie.prefs() : null;
-  const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail);
+  const bootStarted = Date.now();
+  let bootMs = null;
+  const codemieBooted = marketSmoke ? null : codemie.boot().catch(fail).finally(() => { bootMs = Date.now() - bootStarted; });
   await render();
   if (aiTabOpen()) loadAi().catch(fail);
   if (generalTabOpen()) loadStorage().catch(fail);
@@ -3240,17 +3356,19 @@ async function boot() {
     const report = await runStatusSmoke({
       invoke, store: createStore(recordOps(watched, ops)), ops, mode: statusSmoke,
       runId: flags.status_run_id, since: flags.status_started_at, ai: () => state.ai, hidden: hiddenCalendars,
+      updates: () => decisionCount(updatesNow()),
       setup: async () => {
-        const started = Date.now();
         const booted = await Promise.race([codemieBooted.then(() => true), new Promise(resolve => setTimeout(resolve, 120_000, false))]);
         const facts = setupFacts(codemie.service.state, setupBefore, codemie.prefs(), !!codemie.sheet());
-        return { ...facts, booted, bootWaitMs: Date.now() - started };
+        // From the start of codemie.boot() to its end: Connect never waits on a CLI call here.
+        return { ...facts, booted, bootWaitMs: bootMs ?? Date.now() - bootStarted };
       },
     });
     // Rust adds its view, writes the verdict and quits.
     return invoke('smoke_status_report', { report });
   }
-  if (shouldCheckForAppUpdate(localPref(`codemie.app.lastUpdateCheck.${state.appVersion}`, null))) checkAppUpdate().catch(() => {});
+  whatsNewDue = true;
+  showWhatsNew();
 }
 
 boot().catch(err => {

@@ -38,10 +38,23 @@ test('checksums and unrelated assets are ignored', () => {
   assert.deepEqual(m.platforms, {});
 });
 
-test('CLI reads assets through gh and writes the manifest file', () => {
+test('buildManifest adds notes only when the body has text', () => {
+  const notes = buildManifest({ tag: 'v2.1.1', assetNames: [MAC], body: '\n## Faster settings\n- Check now always checks.\n\n' }).notes;
+  assert.equal(notes, '## Faster settings\n- Check now always checks.');
+  for (const body of [undefined, null, '', '  \n\t\n']) {
+    assert.equal('notes' in buildManifest({ tag: 'v2.1.1', assetNames: [MAC], body }), false, JSON.stringify(body));
+  }
+  // At most 8 000 characters, cut between characters (an emoji is two UTF-16 units).
+  const long = buildManifest({ tag: 'v2.1.1', assetNames: [MAC], body: '🚀'.repeat(9000) }).notes;
+  assert.equal([...long].length, 8000);
+  assert.equal(long, '🚀'.repeat(8000));
+});
+
+test('CLI reads assets and the release notes through gh and writes the manifest file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'manifest-'));
   const gh = join(dir, 'gh');
-  writeFileSync(gh, `#!/bin/sh\necho '{"assets":[{"name":"${MAC}"},{"name":"${MAC}.sha256"}]}'\n`);
+  const args = join(dir, 'args');
+  writeFileSync(gh, `#!/bin/sh\necho "$@" > '${args}'\nprintf '%s\\n' '{"assets":[{"name":"${MAC}"},{"name":"${MAC}.sha256"}],"body":"## What changed\\n- Faster settings.\\n"}'\n`);
   chmodSync(gh, 0o755);
   const out = join(dir, 'out.json');
   const r = spawnSync('node', ['scripts/generate-release-manifest.mjs', 'v2.1.1', out], {
@@ -49,9 +62,11 @@ test('CLI reads assets through gh and writes the manifest file', () => {
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(args, 'utf8').trim(), 'release view v2.1.1 --json assets,body');
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {
     version: '2.1.1',
     platforms: { 'darwin-aarch64': { url: `${BASE}/${MAC}` } },
+    notes: '## What changed\n- Faster settings.',
   });
 });
 

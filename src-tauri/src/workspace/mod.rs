@@ -139,7 +139,11 @@ pub struct Core {
     channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
     mutations: tokio::sync::Mutex<()>,
     pub stop: AtomicBool,
+    /// The window runs setup or a CodeMie install; `workspace_installer_busy` is its one writer.
     pub installer_busy: AtomicBool,
+    /// Set once Connect's own update has put the new app in place: Connect may quit still
+    /// holding the update's flag (`exit_allowed`).
+    pub quitting_for_update: AtomicBool,
     /// Set by `quiesce` while the data folder changes: the loop claims nothing and Microsoft
     /// reads stop. Unlike `stop`, `resume` lifts it.
     hold: AtomicBool,
@@ -293,6 +297,7 @@ impl Core {
             mutations: Default::default(),
             stop: AtomicBool::new(false),
             installer_busy: AtomicBool::new(false),
+            quitting_for_update: AtomicBool::new(false),
             hold: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             loop_busy: AtomicBool::new(false),
@@ -444,6 +449,20 @@ impl Core {
         if let Some(lock) = &self.connect_lock {
             let _ = fs2::FileExt::unlock(lock);
         }
+    }
+    /// `exit_allowed` now: what the quit and close handlers ask.
+    pub fn may_exit(&self) -> bool {
+        let scheduled = self
+            .app
+            .as_ref()
+            .and_then(|app| app.try_state::<crate::updates::Updates>())
+            .is_some_and(|u| u.cli_installing().load(Ordering::SeqCst));
+        exit_allowed(Holds {
+            window: self.installer_busy.load(Ordering::SeqCst),
+            scheduled,
+            update: crate::commands::app_updater::update_held(),
+            quitting: self.quitting_for_update.load(Ordering::SeqCst),
+        })
     }
     pub fn stop_background(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -2400,6 +2419,30 @@ pub async fn workspace_request(
         ))
     }
 }
+/// What holds Connect open, each flag with one writer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Holds {
+    /// `Core.installer_busy`: the window runs setup or a CodeMie install
+    /// (`workspace_installer_busy`).
+    pub window: bool,
+    /// The update schedule installs Connect's CLI copy (`Updates::cli_installing`); holds
+    /// Connect open off macOS only.
+    pub scheduled: bool,
+    /// Connect's own update runs (`app_updater::update_held`) …
+    pub update: bool,
+    /// … and has put the new app in place (`Core.quitting_for_update`).
+    pub quitting: bool,
+}
+
+/// Whether Connect may quit or close its window now: no window operation, no update unless it
+/// has put the new app in place, which only finishes once Connect quits, and off macOS no
+/// scheduled CLI install. The update's own quit never ends the others.
+pub fn exit_allowed(h: Holds) -> bool {
+    // Not on macOS: the Windows CLI swap is two renames, and `remove_leftovers` deletes `.old-cli`.
+    let scheduled = !cfg!(target_os = "macos") && h.scheduled;
+    !h.window && !scheduled && (!h.update || h.quitting)
+}
+
 #[tauri::command]
 pub fn workspace_installer_busy(state: tauri::State<'_, WorkspaceState>, busy: bool) {
     if let Some(c) = &state.core {
@@ -2431,7 +2474,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
             "quit" => {
                 if let Some(state) = app.try_state::<WorkspaceState>() {
                     if let Some(core) = &state.core {
-                        if core.installer_busy.load(Ordering::Relaxed) {
+                        if !core.may_exit() {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.set_focus();

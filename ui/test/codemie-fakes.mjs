@@ -40,7 +40,7 @@ export function fakeService(over = {}) {
   return svc;
 }
 
-export function controllerHarness({ service = fakeService(), session, prefs = {}, claudeReady, ownTerminal = false, state = { route: 'settings', settingsTab: 'cm-overview' }, render = async () => {} } = {}) {
+export function controllerHarness({ service = fakeService(), session, prefs = {}, claudeReady, ownTerminal = false, state = { route: 'settings', settingsTab: 'cm-overview' }, render = async () => {}, deps = {} } = {}) {
   const invoked = [];
   const toasts = [];
   const modals = [];
@@ -63,6 +63,7 @@ export function controllerHarness({ service = fakeService(), session, prefs = {}
     invoke: async (name, args) => { invoked.push([name, args]); return null; },
     ownTerminal,
     ...(claudeReady ? { claudeReady } : {}),
+    ...deps,
   });
   return { c, service, invoked, toasts, modals, prefs: store };
 }

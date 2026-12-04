@@ -63,11 +63,31 @@ test('overview_switcher_only_with_two_profiles', () => {
 
 test('cli_card_names_own_copy', () => {
   const own = cmState();
-  own.runtime.ownCli = { version: '0.16.9' };
-  assert.match(overviewPanel(own, {}, {}), /installed with npm/);
-  const bundled = overviewPanel(cmState(), {}, {});
-  assert.match(bundled, /Included with Connect/);
-  assert.doesNotMatch(bundled, /data-action="terminal-path"|ws-switch/, 'no Terminal toggle');
+  Object.assign(own.runtime, { ownCli: { version: '0.17.5' }, version: '0.17.5', latest: '0.17.5' });
+  assert.match(overviewPanel(own, {}, {}), /<p>0\.17\.5, your npm copy<\/p>/);
+  own.runtime.latest = '0.17.6';
+  const behind = overviewPanel(own, {}, {});
+  assert.match(behind, /<p>0\.17\.5, your npm copy · 0\.17\.6 is available<\/p>/);
+  assert.match(behind, /Install 0\.17\.6 now/);
+  // A checkout ahead of npm (a linked dev build) is not offered the older release.
+  own.runtime.latest = '0.17.4';
+  assert.doesNotMatch(overviewPanel(own, {}, {}), /is available|Install 0\.17\.4/);
+  // Newer in semver order, as Decisions and Settings → Updates read it: a prerelease comes
+  // before its release, and 0.17.10 after 0.17.9.
+  Object.assign(own.runtime, { version: '0.18.0', ownCli: { version: '0.18.0' }, latest: '0.18.0-beta.1' });
+  assert.doesNotMatch(overviewPanel(own, {}, {}), /is available|Install 0\.18\.0-beta\.1/);
+  Object.assign(own.runtime, { version: '0.18.0-beta.1', ownCli: { version: '0.18.0-beta.1' }, latest: '0.18.0' });
+  assert.match(overviewPanel(own, {}, {}), /0\.18\.0-beta\.1, your npm copy · 0\.18\.0 is available/);
+  Object.assign(own.runtime, { version: '0.17.9', ownCli: { version: '0.17.9' }, latest: '0.17.10' });
+  assert.match(overviewPanel(own, {}, {}), /Install 0\.17\.10 now/);
+
+  const bundled = cmState();
+  assert.match(overviewPanel(bundled, {}, {}), /<p>0\.16\.3, kept up to date by Connect<\/p>/, 'never checked: no age');
+  bundled.runtime.checkedAt = Date.now() - 5 * 60_000;
+  const html = overviewPanel(bundled, {}, {});
+  assert.match(html, /<p>0\.16\.3, kept up to date by Connect · Checked 5 min ago<\/p>/);
+  assert.doesNotMatch(html, /when Connect starts/);
+  assert.doesNotMatch(html, /data-action="terminal-path"|ws-switch/, 'no Terminal toggle');
 });
 
 test('runtime_failure_offers_retry', () => {
@@ -191,7 +211,7 @@ test('installed_agent_offers_update_and_terminal', () => {
 
 const appRowOf = (html, id) => html.split('data-app=').find((c) => c.startsWith(`"${id}"`));
 
-test('disconnect_only_where_cli_supports', () => {
+test('disconnect_is_offered_for_every_connected_app', () => {
   const cm = cmState({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
   cm.apps = [
     { id: 'claude-desktop', installed: true, configured: true },
@@ -200,8 +220,7 @@ test('disconnect_only_where_cli_supports', () => {
     { id: 'codex-desktop', installed: true, configured: true },
   ];
   const html = appsPanel(cm, {});
-  assert.doesNotMatch(appRowOf(html, 'claude-desktop'), /cm-app-disconnect/);
-  assert.match(appRowOf(html, 'claude-desktop'), /remove CodeMie in Claude Desktop’s settings/);
+  assert.match(appRowOf(html, 'claude-desktop'), /data-action="cm-app-disconnect"/);
   assert.match(appRowOf(html, 'codex-desktop'), /data-action="cm-app-disconnect"/);
   assert.match(appRowOf(html, 'vscode-copilot'), /data-action="cm-open-download"/);
 });
@@ -243,12 +262,25 @@ test('cli_card_says_what_it_is_doing_and_stays_open_through_a_render', () => {
 
 test('cli_card_offers_check_again_while_an_older_copy_runs_first', () => {
   const cm = cmState();
-  const message = 'CodeMie 0.17.2 was installed, but Connect and Terminal still run 0.17.1 from your npm link to /Users/taylor/src/codemie-code.';
-  Object.assign(cm.runtime, { ownCli: { version: '0.17.1' }, version: '0.17.1', latest: '0.17.2', shadowed: { version: '0.17.1', message, output: '⚠ older' } });
+  const message = 'CodeMie 0.17.6 was installed, but Connect and Terminal still run 0.17.5 from your npm link to /Users/taylor/src/codemie-code.';
+  Object.assign(cm.runtime, { ownCli: { version: '0.17.5' }, version: '0.17.5', latest: '0.17.6', shadowed: { version: '0.17.5', message, output: '⚠ older' } });
   cm.errors.cli = { message, output: '⚠ older' };
   const html = overviewPanel(cm, {}, {});
-  assert.match(html, /Connect still runs CodeMie 0\.17\.1/);
+  assert.match(html, /Connect still runs CodeMie 0\.17\.5/);
   assert.equal(html.split('your npm link to').length - 1, 1, 'the reason shows once');
   assert.match(html, /data-action="cm-cli-check"[^>]*>[^]*?Check again/);
-  assert.doesNotMatch(html, /Install 0\.17\.2 now|data-action="cm-cli-update"/);
+  assert.doesNotMatch(html, /Install 0\.17\.6 now|data-action="cm-cli-update"/);
+});
+
+test('apps_and_overview_show_the_cli_answer_over_the_file_check', () => {
+  const cm = cmState({ gateway: { state: 'running', port: 4001, profile: 'prod' } });
+  cm.apps[0].configured = true;
+  cm.agents = [...cm.agents.filter((a) => a.command !== 'claude'), { name: 'Claude Code', command: 'claude', installed: true, version: '2.1.269', description: '', updateAvailable: false }];
+  cm.clients = { 'claude-desktop': false };
+  assert.match(appRowOf(appsPanel(cm, {}), 'claude-desktop'), /data-action="cm-app-connect"/);
+  assert.doesNotMatch(appsPanel(cm, {}), /CodeMie gateway/);
+  assert.match(overviewPanel(cm, {}, {}), /No apps connected/);
+  cm.clients = { 'claude-desktop': true };
+  assert.match(appsPanel(cm, {}), /CodeMie gateway/);
+  assert.doesNotMatch(overviewPanel(cm, {}, {}), /No apps connected/);
 });

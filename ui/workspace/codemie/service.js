@@ -14,19 +14,44 @@ import { findLoginError } from '../../signin-parse.js';
 import { cliCommands, assertSafe } from './cli.js';
 import { APPS } from './catalog.js';
 import { emptyCodemie } from './model.js';
-import { parseProxyStatus, failureMessage } from './parse.js';
+import { parseProxyStatus, parseProxyClients, failureMessage } from './parse.js';
 
-const RELOAD_MS = 5000;
+// How long each slow tier stays fresh. A focus reads only what is older; config (profiles, apps)
+// is native and read every time.
+const TTL = { auth: 10 * 60_000, gateway: 2 * 60_000, agents: 6 * 60 * 60_000 };
+const TIERS = ['config', 'auth', 'gateway', 'agents'];
+// A failed slow read is tried again on the next load after this long, not after the full TTL.
+const RETRY_MS = 2 * 60_000;
+/** Agent fields that come from Health or a removal, not from the list: never cached. */
+const withoutDerived = ({ belowMinimum, note, ...agent }) => agent;
 const VERSION = /(\d+\.\d+\.\d+(?:-[\w.]+)?)/;
 /** The first non-empty line a command printed, when it succeeded. */
 const firstLine = (r) => (r.code === 0 ? r.output.split('\n').map((l) => l.trim()).find(Boolean) || null : null);
 
-export function createCodemieService({ invoke, listen, runLog, platform, now = Date.now, setupRunning = () => false }) {
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** An in-memory last-known cache; the default when the caller passes none. */
+export function memoryCache() {
+  let value = null;
+  return { get: () => value, set: (v) => { value = v; } };
+}
+
+/** A last-known cache kept as JSON under one preference key. A value that does not parse is no cache. */
+export function prefCache(key, localPref, setLocalPref) {
+  return {
+    get() {
+      try { return JSON.parse(localPref(key, 'null')); } catch { return null; }
+    },
+    set(value) { setLocalPref(key, JSON.stringify(value)); },
+  };
+}
+
+export function createCodemieService({ invoke, listen, runLog, platform, now = Date.now, setupRunning = () => false, cache = memoryCache() }) {
   const cm = emptyCodemie();
   const cmd = cliCommands(platform);
   const listeners = new Set();
+  const retry = {}; // tier -> when its last read failed
   const notes = new Map(); // agent command -> note kept across reloads
-  let lastLoad = -Infinity;
   let loading = null;
   let ensuring = null;
   let guarded = 0;
@@ -112,25 +137,76 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     return operation(name, fn).finally(() => { delete cm.busy[`agent:${name}`]; });
   }
 
+  /** `codemie list` and `update --check` side by side; a failed list leaves the agents unreadable. */
   async function readAgents() {
-    const list = await run(cmd.list, { check: false });
+    const [list, check] = await Promise.all([run(cmd.list, { check: false }), run(cmd.updateCheck, { check: false })]);
     if (list.code !== 0) {
-      cm.agents = null;
+      // Keep the last-known list; with none, the page says the agents could not be listed.
+      if (!Array.isArray(cm.agents)) cm.agents = null;
+      retry.agents = now();
       return;
+    } else {
+      const updates = check.code === 0 ? parseUpdateStatus(check.output) : [];
+      const below = new Set((cm.agents || []).filter((a) => a.belowMinimum).map((a) => a.command));
+      cm.agents = joinUpdateStatus(parseAgentList(list.stdout || list.output), updates).map((a) => ({
+        ...a,
+        ...(below.has(a.command) && a.installed ? { belowMinimum: true } : {}),
+        ...(notes.has(a.command) ? { note: notes.get(a.command) } : {}),
+      }));
     }
-    const check = await run(cmd.updateCheck, { check: false });
-    const updates = check.code === 0 ? parseUpdateStatus(check.output) : [];
-    const below = new Set((cm.agents || []).filter((a) => a.belowMinimum).map((a) => a.command));
-    cm.agents = joinUpdateStatus(parseAgentList(list.stdout || list.output), updates).map((a) => ({
-      ...a,
-      ...(below.has(a.command) && a.installed ? { belowMinimum: true } : {}),
-      ...(notes.has(a.command) ? { note: notes.get(a.command) } : {}),
-    }));
+    tierRead('agents');
+  }
+
+  /** Last-known values for the next launch: what is already in the page state, never a token. */
+  function writeCache() {
+    try {
+      cache.set({
+        agents: Array.isArray(cm.agents) ? cm.agents.map(withoutDerived) : null,
+        gateway: cm.gateway,
+        clients: cm.clients,
+        auth: { state: cm.auth.state, detail: '' },
+        version: cm.runtime.version,
+        readAt: cm.readAt,
+      });
+    } catch { /* a cache that cannot be written is no cache */ }
+  }
+
+  /** A live read of a slow tier landed: stamp it, drop the "cached" mark and remember it. */
+  function tierRead(tier) {
+    delete retry[tier];
+    cm.readAt[tier] = now();
+    cm.cached = false;
+    writeCache();
+  }
+
+  /** Draw the last-known values at launch; anything unusable in the cache is skipped. */
+  function applyCache() {
+    let c = null;
+    try { c = cache.get(); } catch { return; }
+    if (!isObject(c)) return;
+    let used = false;
+    if (Array.isArray(c.agents) && c.agents.every(isObject)) { cm.agents = c.agents.map(withoutDerived); used = true; }
+    if (isObject(c.gateway) && typeof c.gateway.state === 'string') {
+      cm.gateway = { state: c.gateway.state, port: Number.isInteger(c.gateway.port) ? c.gateway.port : null, profile: typeof c.gateway.profile === 'string' ? c.gateway.profile : null };
+      used = true;
+    }
+    if (isObject(c.clients) && Object.values(c.clients).every((v) => typeof v === 'boolean')) { cm.clients = { ...c.clients }; used = true; }
+    if (isObject(c.auth) && typeof c.auth.state === 'string') { cm.auth = { state: c.auth.state, detail: '' }; used = true; }
+    if (typeof c.version === 'string' && VERSION.test(c.version)) cm.runtime.version = c.version;
+    if (used) cm.cached = true;
   }
 
   async function refreshGateway() {
-    const r = await run(cmd.proxyStatus, { check: false });
-    cm.gateway = r.code === 0 ? parseProxyStatus(r.output) : { state: 'stopped', port: null, profile: null };
+    const [r, c] = await Promise.all([
+      run(cmd.proxyStatus, { check: false }),
+      run(cmd.proxyClients, { check: false }),
+    ]);
+    // A status call that failed without an answer says nothing about the gateway: keep what was known.
+    const unanswered = r.code !== 0 && !r.stdout.trim() && cm.gateway.state !== 'unknown';
+    if (!unanswered) cm.gateway = r.code === 0 ? parseProxyStatus(r.stdout) : { state: 'stopped', port: null, profile: null };
+    cm.clients = c.code === 0 ? parseProxyClients(c.stdout) : null;
+    if (unanswered) retry.gateway = now();
+    else tierRead('gateway');
     notify();
     return cm.gateway;
   }
@@ -154,50 +230,83 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
       return;
     }
     const s = await invoke('check_profile_status').catch(() => null);
-    cm.auth = { state: s?.state || 'unknown', detail: s?.detail || '' };
+    if (!s?.state) {
+      // The check did not answer: keep a known sign-in state rather than erase it.
+      if (['unknown', 'no_profile'].includes(cm.auth.state)) cm.auth = { state: 'unknown', detail: '' };
+      retry.auth = now();
+      return;
+    }
+    cm.auth = { state: s.state, detail: s.detail || '' };
+    tierRead('auth');
   }
 
-  /** Read everything. Skipped while setup writes the config; throttled to once per 5 s. */
+  /**
+   * Read what is due. `config` (profiles, apps) is native and always read. The slow tiers, which
+   * start CLI processes, are read when `force`d, named in `tiers`, or older than their TTL: sign-in
+   * 10 min, agents 6 h. The gateway is read only when forced or named (its view is on screen) and
+   * older than 2 min. Skipped while setup writes the config.
+   * `begin` returns { fast, all }: `fast` ends once config is read, `all` once every tier is.
+   */
   let queued = null;
-  function load({ force = false } = {}) {
-    if (setupRunning()) return Promise.resolve();
+  function begin({ force = false, tiers = [] } = {}) {
+    if (setupRunning()) return { fast: Promise.resolve(), all: Promise.resolve() };
     // A forced reload asked for during a read (after an install, say) reads again once that
     // read ends: the one in flight started before the change.
     if (loading) {
       if (!force) return loading;
-      queued ||= loading.then(() => { queued = null; return load({ force: true }); });
-      return queued;
+      queued ||= loading.all.then(() => { queued = null; return begin({ force: true }).all; });
+      return { fast: queued, all: queued };
     }
-    if (!force && cm.loaded && now() - lastLoad < RELOAD_MS) return Promise.resolve();
-    lastLoad = now();
-    loading = (async () => {
-      await readConfig();
-      const reads = [readAuth(), refreshApps()];
-      if (cm.runtime.state === 'ready') reads.push(readAgents(), refreshGateway());
-      await Promise.all(reads);
+    const wants = new Set(force ? TIERS : tiers);
+    const stale = (tier) => (cm.readAt[tier] === null || now() - cm.readAt[tier] >= TTL[tier]) && !(now() - (retry[tier] ?? -Infinity) < RETRY_MS);
+    const due = (tier) => force || (tier === 'gateway' ? wants.has(tier) && stale(tier) : wants.has(tier) || stale(tier));
+    let reachFast;
+    const fast = new Promise((resolve) => { reachFast = resolve; });
+    const all = (async () => {
+      await Promise.all([readConfig(), refreshApps()]);
+      if (cm.runtime.state !== 'ready' || !cm.profiles.length) await readAuth();
       cm.loaded = true;
       notify();
-    })().finally(() => { loading = null; });
+      reachFast();
+      const reads = [];
+      if (due('auth')) reads.push(readAuth());
+      if (cm.runtime.state === 'ready') {
+        if (due('agents')) reads.push(readAgents());
+        if (due('gateway')) reads.push(refreshGateway());
+      }
+      await Promise.all(reads);
+      notify();
+    })().finally(() => { reachFast(); loading = null; });
+    loading = { fast, all };
     return loading;
   }
+
+  const load = (opts) => begin(opts).all;
 
   async function readVersion() {
     const r = await run(cmd.version, { check: false });
     const v = r.output.match(VERSION)?.[1];
-    if (v) { cm.runtime.version = v; notify(); }
+    if (v) { cm.runtime.version = v; writeCache(); notify(); }
     return v || null;
   }
 
-  function afterReady() {
-    readVersion().catch(() => {});
-    if (cm.runtime.ownCli) return;
-    invoke('update_cli')
-      .then((v) => {
-        if (!v) return;
-        cm.runtime.version = v;
-        return load({ force: true });
-      })
-      .catch(() => {});
+  /**
+   * What Connect's update schedule last found: the CLI that runs, npm's latest and when npm last
+   * answered. The start of a round (`checking`) only repeats what is known, so it is skipped: it
+   * could undo a version this page read itself since. A new CLI reads the agents again.
+   */
+  function applyUpdates(view, { reload = true } = {}) {
+    const cli = view?.cli;
+    if (!isObject(cli) || view.checking) return;
+    const before = cm.runtime.version;
+    if (typeof cli.current === 'string' && VERSION.test(cli.current)) cm.runtime.version = cli.current;
+    cm.runtime.latest = typeof cli.latest === 'string' && VERSION.test(cli.latest) ? cli.latest : null;
+    if (Number.isFinite(cli.checkedAt)) cm.runtime.checkedAt = cli.checkedAt * 1000;
+    const changed = !!before && cm.runtime.version !== before;
+    if (cm.runtime.shadowed && cm.runtime.version !== cm.runtime.shadowed.version) cm.runtime.shadowed = null;
+    writeCache();
+    notify();
+    if (reload && changed && cm.runtime.state === 'ready') load({ force: true }).catch(() => {});
   }
 
   function ensureRuntime() {
@@ -224,25 +333,29 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
         un();
         ensuring = null;
       }
+      // The download told the schedule which CLI it installed (`updates:changed`); the schedule
+      // moves it to a newer one in its own time, not on top of setup.
       await load({ force: true });
-      afterReady();
     })();
     return ensuring;
   }
 
   async function boot() {
+    applyCache();
     const ready = await invoke('runtime_ready').catch(() => false);
     const hs = await invoke('check_handshake_state').catch(() => null);
     if (hs?.global_found) cm.runtime.ownCli = { version: hs.global_version || null, bundledFirst: !!hs.bundled_takes_precedence };
     cm.org = (await invoke('codemie_org_defaults').catch(() => null)) || null;
-    if (ready) {
-      cm.runtime.state = 'ready';
-      await load({ force: true });
-      afterReady();
-    } else {
-      ensureRuntime().catch(() => {});
-      await load({ force: true });
-    }
+    // The CLI's version comes from Connect's update schedule, never a CLI run at launch. Heard
+    // first: every change after that is sent, so a change heard before the status answer is newer.
+    let heard = false;
+    await listen('updates:changed', (e) => { heard = true; applyUpdates(e?.payload); });
+    const status = await invoke('updates_status').catch(() => null);
+    if (!heard) applyUpdates(status, { reload: false });
+    if (!ready) ensureRuntime().catch(() => {});
+    else cm.runtime.state = 'ready';
+    // Boot resumes once config is read; the CLI reads carry on behind it.
+    await begin({ force: true }).fast;
   }
 
   async function checkUrl(url) {
@@ -348,7 +461,6 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
 
   function disconnectApp(id) {
     const flag = APPS.find((a) => a.id === id)?.disconnectFlag;
-    if (!flag) return Promise.reject(new Error('This CodeMie version can’t disconnect that app.'));
     return operation(`app:${id}`, async () => {
       try {
         await run(cmd.proxyDisconnect(flag), { verb: 'Disconnecting' });
@@ -409,21 +521,25 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
           throw Object.assign(new Error(message), { output: r.output });
         }
         cm.runtime.shadowed = null;
+        // The schedule never installs over the person's CLI, so this is a plain check: it learns
+        // the version that runs now, which the next launch draws.
+        invoke('updates_check', { force: true }).then((view) => applyUpdates(view)).catch(() => {});
       }
       await load({ force: true });
     }, { busy: own ? 'install' : true });
   }
 
+  /**
+   * A round of Connect's update schedule, now: npm's latest and the version that runs (the copy may
+   * have changed since: a checkout rebuilt, a link removed). Connect's own copy moves to a newer
+   * CLI in the same round. No quit guard: it would mark the installer busy and hold that install.
+   */
   function checkCli() {
-    if (!cm.runtime.ownCli) return updateCli();
     return operation('cli', async () => {
-      const r = await run(cmd.selfUpdateCheck, { check: false });
-      const versions = r.output.match(new RegExp(VERSION.source, 'g')) || [];
-      cm.runtime.latest = versions.at(-1) || null;
-      cm.runtime.checkedAt = now();
-      // The copy that runs may have changed since (a checkout rebuilt, a link removed).
-      const v = await readVersion();
-      if (cm.runtime.shadowed && v && v !== cm.runtime.shadowed.version) cm.runtime.shadowed = null;
+      const view = await invoke('updates_check', { force: true });
+      applyUpdates(view);
+      // Only npm failing fails this check; GitHub (Connect's own release) is not the CLI's.
+      if (view?.cli?.error) throw new Error(view.cli.error);
     }, { blocksQuit: false });
   }
 

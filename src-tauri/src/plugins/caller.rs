@@ -343,5 +343,26 @@ mod tests {
                 "{name}"
             );
         }
+        // The update commands read and write `updates.json` in the default folder.
+        let updates = include_str!("../updates/mod.rs");
+        let names = ["updates_status", "updates_check", "updates_defer"];
+        assert_eq!(command_names(updates), names);
+        for name in names {
+            assert_eq!(
+                first_statement(updates, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
+        // Connect's own update reads the window's and the schedule's busy flags and the update
+        // schedule; its check runs one.
+        let app_updater = include_str!("../commands/app_updater.rs");
+        for name in ["download_and_install", "check_for_update"] {
+            assert_eq!(
+                first_statement(app_updater, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
     }
 }

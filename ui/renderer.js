@@ -669,14 +669,14 @@ async function runUpdateApp() {
 
   const id = `app-update-${Date.now()}`;
   try {
-    await bridge.updater.downloadAndInstall(id, ({ percent }) => {
-      bannerRunBtn.textContent = `Downloading… ${percent}%`;
+    await bridge.updater.downloadAndInstall(id, ({ percent, message }) => {
+      // `message`: installed, waiting for a CodeMie install to finish before the restart.
+      bannerRunBtn.textContent = message || `Downloading… ${percent}%`;
     });
 
+    // Not reached in the app: a successful install ends the process (Rust's `restart_when_free`).
     bannerRunBtn.textContent = 'Installer running…';
     bannerRunBtn.disabled = true;
-    // The installer window is now visible and running
-    // Wait for Tauri's runtime to clean up gracefully before exiting
     await new Promise((resolve) => setTimeout(resolve, 2000));
     await bridge.updater.restartApp();
   } catch (err) {
@@ -950,7 +950,7 @@ async function boot() {
     if (await ensureAuthenticated()) {
       clearDisconnected(homeStorage);
       refreshConnection();
-      runAction('Connect Claude Desktop', 'codemie proxy connect --claude-desktop', 'connect', 'Running automatically — no input needed.');
+      runAction('Connect Claude Desktop', 'codemie proxy connect --claude-desktop --yes', 'connect', 'Running automatically — no input needed.');
     }
   });
   restartBtn.addEventListener('click', async () => {
@@ -959,7 +959,7 @@ async function boot() {
       refreshConnection();
       // Stop the running proxy first, then connect again. `;` (not `&&`) so a
       // no-op stop (nothing running) still proceeds to connect.
-      runAction('Restart Claude Desktop proxy', 'codemie proxy stop; codemie proxy connect --claude-desktop', 'connect');
+      runAction('Restart Claude Desktop proxy', 'codemie proxy stop; codemie proxy connect --claude-desktop --yes', 'connect');
     }
   });
   noticeClose.addEventListener('click', hideNotice);

@@ -1026,6 +1026,7 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-list-more{padding:12px;text-align:center}
 .ws-decision{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px;border-bottom:1px solid var(--ws-border)}
 .ws-decision p{font-size:12px;color:var(--ws-muted)}
+.ws-decision-update .ws-actions{margin-top:8px}
 
 .ws-reader{flex:1;overflow:auto;min-height:0;min-width:0}
 .ws-reader-empty,.ws-reader>.ws-empty{height:100%;display:grid;place-items:center;align-content:center}
@@ -2253,7 +2254,6 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .cm-app{flex-wrap:wrap}
 .cm-app-extra{flex-basis:100%}
 .cm-app-extra .cm-problem{margin:0}
-.cm-app-copy .cm-app-note{margin-top:2px}
 /* the panel takes focus when the sheet opens; it is a container, not a control */
 .cm-sheet-panel:focus{outline:none}
 /* CodeMie ⋯ menus: one line per item, wide enough for the longest label; disabled items look it */
@@ -2727,6 +2727,9 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-md-ts:hover{text-decoration:underline}
 .ws-md-compact{padding:6px 20px 22px;font-size:13px;line-height:20px}
 .ws-md-compact h2{font-size:17px;line-height:24px}
+/* What's new: the release notes start at their first line, with no section rule above it. */
+.ws-md.ws-whats-new{padding:0 4px 8px}
+.ws-whats-new>:first-child{margin-top:0;padding-top:0;border-top:0}
 
 /* transcript */
 .ws-mtg-transcript{display:grid;gap:10px;min-width:0}

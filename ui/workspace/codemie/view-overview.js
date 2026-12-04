@@ -1,16 +1,18 @@
 // Settings → CodeMie → Overview: what needs the person, the setup checklist until setup is done
 // (then four tiles, the profile switcher and "Start coding"), and the CodeMie CLI card.
 import { escapeHtml as e } from '../store.js';
+import { agoLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { badge, button, card, select, settingRow, spinner } from '../ui.js';
 import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
-import { appState, attention, agentStatus, setupProgress } from './model.js';
+import { appState, attention, agentStatus, isConfigured, setupProgress } from './model.js';
+import { isNewer } from '../updates-model.js';
 import { banner, code, logBlock, markupRow, plural } from './view-common.js';
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
 const installed = (cm) => (cm.agents || []).filter((a) => a.installed && a.command !== BUILTIN_AGENT);
 const connected = (cm) => APPS.filter((a) => appState(cm, a.id) === 'connected');
-const configured = (cm) => APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.configured));
+const configured = (cm) => APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && isConfigured(cm, x)));
 const accountName = (cm) => cm.org?.organizationName ? `${cm.org.organizationName} CodeMie account` : 'EPAM account';
 const percent = (cm) => Math.floor((cm.runtime.fraction || 0) * 100);
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -110,10 +112,13 @@ function cliCard(cm) {
       : 'Setup stopped before it finished. The details are below and in the CodeMie log. Try again.';
     status = `<div class="cm-problem" style="margin-top:4px"><strong>${icon('alert')}CodeMie could not finish downloading</strong><p>${e(text)}</p><div class="ws-actions">${button('Try again', { action: 'cm-runtime-retry', variant: 'primary', iconName: 'refresh' })}</div>${logBlock('Prepare CodeMie', r.error, { always: true })}</div>`;
   }
-  const latest = own && r.latest && r.latest !== version ? r.latest : null;
+  // npm's latest is offered only when it is newer (as Decisions and Settings → Updates read it): a
+  // linked checkout can be ahead of it.
+  const latest = own && isNewer(version, r.latest) ? r.latest : null;
+  const checked = r.checkedAt ? agoLabel(r.checkedAt) : '';
   const versionText = own
-    ? 'Your own copy, installed with npm. Connect uses it and does not download another.'
-    : 'Included with Connect. New versions install in the background when Connect starts. Profiles and agents are kept.';
+    ? `${version ? `${version}, your` : 'Your'} npm copy${latest ? ` · ${latest} is available` : ''}`
+    : `${version ? `${version}, kept` : 'Kept'} up to date by Connect${checked ? ` · Checked ${checked}` : ''}`;
   const busy = !!cm.busy.cli;
   // The new version went in behind an older copy that still runs first: installing again won't help.
   const shadowed = own ? r.shadowed : null;

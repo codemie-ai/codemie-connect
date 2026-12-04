@@ -1,6 +1,7 @@
 //! Builds the isolated headless `claude` command of DESIGN 6.2. Pure: nothing here
 //! starts a process.
 use super::profiles::{AiProfile, ProfileKind};
+use crate::commands::runner::NO_UPDATE_CHECK;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -207,7 +208,10 @@ pub fn build_command(spec: &RunSpec, profile: &AiProfile, bin: &Path, cwd: &Path
         program: bin.to_path_buf(),
         args,
         env_remove: env_remove.iter().map(|s| s.to_string()).collect(),
-        env_set: vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into())],
+        env_set: vec![
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()),
+            (NO_UPDATE_CHECK.0.into(), NO_UPDATE_CHECK.1.into()),
+        ],
         cwd: spec
             .folder
             .as_ref()
@@ -290,10 +294,16 @@ mod tests {
         assert_eq!(plan.cwd, Path::new("/stage/1"));
         assert_eq!(
             plan.env_set,
-            vec![(
-                "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
-                "1".to_string()
-            )]
+            vec![
+                (
+                    "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(),
+                    "1".to_string()
+                ),
+                (
+                    "CODEMIE_UPDATE_CHECK_INTERVAL".to_string(),
+                    "999999999999".to_string()
+                )
+            ]
         );
         assert!(plan.env_remove.contains(&"ANTHROPIC_API_KEY".to_string()));
 

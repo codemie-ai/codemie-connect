@@ -14,6 +14,12 @@ export function emptyCodemie() {
     agents: undefined, // undefined = not read yet, null = the read failed
     gateway: { state: 'unknown', port: null, profile: null },
     apps: [],
+    // { [appId]: connected } from `codemie proxy clients --json`; null = not read, or a CLI older than 0.17.
+    clients: null,
+    // When each slow tier was last read live (ms; null = not yet), and whether what is shown
+    // is still the last-known cache from the previous launch.
+    readAt: { auth: null, gateway: null, agents: null },
+    cached: false,
     health: null,
     org: null,
     busy: {},
@@ -30,11 +36,51 @@ export function agentStatus(agent, busy = false) {
   return 'ok';
 }
 
+/** The oldest CLI the CodeMie server accepts (it answers 426 below this). */
+export const MIN_CLI = '0.17.2';
+
+const versionParts = (v) => String(v).split('-')[0].split('.').map((n) => Number(n) || 0);
+
+/** True when the running CLI is older than MIN_CLI. An unknown version is not "too old". */
+export function cliBelowMinimum(cm) {
+  const v = cm.runtime?.version;
+  if (!v) return false;
+  const have = versionParts(v);
+  const need = versionParts(MIN_CLI);
+  for (let i = 0; i < 3; i++) if ((have[i] || 0) !== need[i]) return (have[i] || 0) < need[i];
+  return false;
+}
+
+/**
+ * What a CLI below MIN_CLI says, on Today and in Inbox → Decisions: `short` is Settings → Updates'
+ * row. `canUpdate` is false while an update went in yet an older copy still runs first (`shadowed`):
+ * Update can't help then, a check after the fix can.
+ */
+export function cliOldNotice(version, shadowed = null) {
+  return {
+    title: `CodeMie CLI ${version} is too old`,
+    text: shadowed?.message || `The CodeMie server accepts ${MIN_CLI} or later, so sign-in, coding agents and connected apps fail until it is updated.`,
+    short: `the CodeMie server needs ${MIN_CLI} or later`,
+    canUpdate: !shadowed,
+  };
+}
+
+/** What an agent below the CLI's minimum says, on Today and in Inbox → Decisions. */
+export function agentOldNotice(a) {
+  return {
+    title: `${a.name} needs an update`,
+    text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
+  };
+}
+
+/** Is the app pointed at CodeMie: the CLI's answer when it gave one, else the file check. */
+export const isConfigured = (cm, app) => cm.clients?.[app.id] ?? !!app.configured;
+
 /** Configured apps follow the gateway: they answer only while it runs. */
 export function appState(cm, id) {
   const app = (cm.apps || []).find((a) => a.id === id);
   if (!app?.installed) return 'not_installed';
-  if (!app.configured) return 'not_set';
+  if (!isConfigured(cm, app)) return 'not_set';
   return cm.gateway?.state === 'running' ? 'connected' : 'disconnected';
 }
 
@@ -76,6 +122,13 @@ function allAttention(cm) {
       action: { label: 'Set up again', action: 'cm-setup-open' },
     });
   }
+  if (cliBelowMinimum(cm)) {
+    const { title, text, canUpdate } = cliOldNotice(cm.runtime.version, cm.runtime.shadowed);
+    out.push({
+      key: 'cli-old', title, text,
+      action: canUpdate ? { label: 'Update', action: 'cm-cli-update' } : { label: 'Check again', action: 'cm-cli-check' },
+    });
+  }
   const active = cm.config?.active;
   if (active && cm.auth?.state === 'not_signed_in' && cm.profiles.some((p) => p.name === active)) {
     out.push({
@@ -90,12 +143,11 @@ function allAttention(cm) {
       key: `agent-old:${a.command}`,
       // Closed for this version only: a later version that is still too old shows again.
       dismissKey: `agent-old:${a.command}@${a.version || ''}`,
-      title: `${a.name} needs an update`,
-      text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
+      ...agentOldNotice(a),
       action: { label: 'Update', action: 'cm-agent-update', id: a.command },
     });
   }
-  const configured = APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.installed && x.configured));
+  const configured = APPS.filter((a) => (cm.apps || []).some((x) => x.id === a.id && x.installed && isConfigured(cm, x)));
   if (configured.length && cm.gateway?.state !== 'running' && cm.gateway?.state !== 'unknown') {
     const names = unique(configured.map((a) => a.name.split(' — ')[0])).join(' and ');
     out.push({
