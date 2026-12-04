@@ -674,10 +674,9 @@ async function runUpdateApp() {
       bannerRunBtn.textContent = message || `Downloading… ${percent}%`;
     });
 
+    // Not reached in the app: a successful install ends the process (Rust's `restart_when_free`).
     bannerRunBtn.textContent = 'Installer running…';
     bannerRunBtn.disabled = true;
-    // The installer window is now visible and running
-    // Wait for Tauri's runtime to clean up gracefully before exiting
     await new Promise((resolve) => setTimeout(resolve, 2000));
     await bridge.updater.restartApp();
   } catch (err) {

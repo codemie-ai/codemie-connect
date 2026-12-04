@@ -2201,7 +2201,8 @@ pub struct Holds {
     /// `Core.installer_busy`: the window runs setup or a CodeMie install
     /// (`workspace_installer_busy`).
     pub window: bool,
-    /// The update schedule installs Connect's CLI copy (`Updates::cli_installing`).
+    /// The update schedule installs Connect's CLI copy (`Updates::cli_installing`); holds
+    /// Connect open off macOS only.
     pub scheduled: bool,
     /// Connect's own update runs (`app_updater::update_held`) …
     pub update: bool,
@@ -2209,11 +2210,13 @@ pub struct Holds {
     pub quitting: bool,
 }
 
-/// Whether Connect may quit or close its window now: no window operation, no scheduled CLI
-/// install, and no update unless it has put the new app in place, which only finishes once
-/// Connect quits. The update's own quit never ends the other two.
+/// Whether Connect may quit or close its window now: no window operation, no update unless it
+/// has put the new app in place, which only finishes once Connect quits, and off macOS no
+/// scheduled CLI install. The update's own quit never ends the others.
 pub fn exit_allowed(h: Holds) -> bool {
-    !h.window && !h.scheduled && (!h.update || h.quitting)
+    // Not on macOS: the Windows CLI swap is two renames, and `remove_leftovers` deletes `.old-cli`.
+    let scheduled = !cfg!(target_os = "macos") && h.scheduled;
+    !h.window && !scheduled && (!h.update || h.quitting)
 }
 
 #[tauri::command]

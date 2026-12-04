@@ -736,6 +736,9 @@ async fn restart_when_free(
     }
 }
 
+/// Connect's own update from the window: refuses, downloads and swaps (`update_app`), then
+/// restarts Connect once nothing holds it (`restart_when_free`). A failure answers with its
+/// error; a successful install ends the process, so it never answers.
 #[tauri::command]
 pub async fn download_and_install(
     call: tauri::ipc::Request<'_>,
@@ -812,8 +815,8 @@ pub async fn download_and_install(
     Ok(())
 }
 
-/// Called after `download_and_install` succeeded, which set `quitting_for_update`, so the quit
-/// handler lets this exit through while the update still holds its flag.
+/// Exits Connect. The window calls it after `download_and_install`, but a successful install ends
+/// the process itself (`restart_when_free`), so in the app that call is never reached.
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
     eprintln!("[app-updater] Exiting app to let installer take over");
@@ -1221,9 +1224,12 @@ mod tests {
                 held.load(SeqCst),
                 "{holder}: the install that holds it keeps it"
             );
-            assert!(
+            // The window's install keeps Connect open; the schedule's only off macOS.
+            let keeps_open = holder == "window" || !cfg!(target_os = "macos");
+            assert_eq!(
                 !flags.may_exit(),
-                "{holder}: the install still keeps Connect open"
+                keeps_open,
+                "{holder}: whether the install keeps Connect open"
             );
         }
     }
@@ -1303,13 +1309,6 @@ mod tests {
         );
         assert!(
             !exit_allowed(Holds {
-                scheduled: true,
-                ..free
-            }),
-            "the schedule's CLI install keeps Connect open"
-        );
-        assert!(
-            !exit_allowed(Holds {
                 update: true,
                 ..free
             }),
@@ -1321,14 +1320,56 @@ mod tests {
             ..free
         };
         assert!(exit_allowed(installed), "an installed update quits");
-        // The update's own quit never ends a CodeMie operation.
+        // The update's own quit never ends the window's CodeMie operation.
         assert!(!exit_allowed(Holds {
             window: true,
             ..installed
         }));
-        assert!(!exit_allowed(Holds {
+    }
+
+    /// On macOS the schedule's CLI install never holds Connect open: it stages in its own folder,
+    /// switches with one atomic rename, and the next launch removes what a quit left.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_a_quit_during_the_schedules_cli_install_goes_through() {
+        use crate::workspace::{exit_allowed, Holds};
+        let installing = Holds {
             scheduled: true,
-            ..installed
+            ..Holds::default()
+        };
+        assert!(exit_allowed(installing), "the person quits");
+        assert!(
+            exit_allowed(Holds {
+                update: true,
+                quitting: true,
+                ..installing
+            }),
+            "an installed update restarts"
+        );
+        assert!(
+            !exit_allowed(Holds {
+                window: true,
+                ..installing
+            }),
+            "the window's operation still holds it"
+        );
+    }
+
+    /// Elsewhere it does: the Windows CLI swap is two renames, and `remove_leftovers` deletes
+    /// `.old-cli`, so a quit between them would leave no CLI.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn elsewhere_the_schedules_cli_install_keeps_connect_open() {
+        use crate::workspace::{exit_allowed, Holds};
+        let installing = Holds {
+            scheduled: true,
+            ..Holds::default()
+        };
+        assert!(!exit_allowed(installing));
+        assert!(!exit_allowed(Holds {
+            update: true,
+            quitting: true,
+            ..installing
         }));
     }
 

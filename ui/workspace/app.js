@@ -2984,6 +2984,7 @@ async function installAppUpdate() {
       const percent = Math.max(0, Math.min(100, Math.floor(Number(p?.percent) || 0)));
       showUpdateStatus(percent >= 100 ? 'Installing…' : `Downloading ${version} · ${percent}%`);
     });
+    // Not reached in the app: a successful install ends the process (Rust's `restart_when_free`).
     await bridge.updater.restartApp();
   } catch (err) {
     // Install is offered again beside the reason.

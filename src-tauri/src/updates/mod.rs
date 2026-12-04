@@ -184,7 +184,7 @@ impl Updates {
     }
 
     /// Set while the schedule installs Connect's CLI copy. Only read outside this module: Connect's
-    /// own update refuses and quitting waits while it is.
+    /// own update refuses and its restart waits while it is, and off macOS quitting waits too.
     pub fn cli_installing(&self) -> &AtomicBool {
         &self.0.cli_installing
     }
