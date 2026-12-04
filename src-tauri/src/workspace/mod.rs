@@ -450,16 +450,13 @@ impl Core {
             let _ = fs2::FileExt::unlock(lock);
         }
     }
-    /// `exit_allowed` now: what the quit and close handlers ask.
+    /// `exit_allowed` now: what the quit and close handlers ask. A CLI switch's renames end
+    /// first (milliseconds; seconds at most, while a virus scanner holds the files).
     pub fn may_exit(&self) -> bool {
-        let scheduled = self
-            .app
-            .as_ref()
-            .and_then(|app| app.try_state::<crate::updates::Updates>())
-            .is_some_and(|u| u.cli_installing().load(Ordering::SeqCst));
+        crate::commands::runtime::wait_for_switch(std::time::Duration::from_secs(10));
         exit_allowed(Holds {
             window: self.installer_busy.load(Ordering::SeqCst),
-            scheduled,
+            switching: crate::commands::runtime::cli_switching(),
             update: crate::commands::app_updater::update_held(),
             quitting: self.quitting_for_update.load(Ordering::SeqCst),
         })
@@ -2425,9 +2422,9 @@ pub struct Holds {
     /// `Core.installer_busy`: the window runs setup or a CodeMie install
     /// (`workspace_installer_busy`).
     pub window: bool,
-    /// The update schedule installs Connect's CLI copy (`Updates::cli_installing`); holds
-    /// Connect open off macOS only.
-    pub scheduled: bool,
+    /// The renames that switch Connect's CLI copy to a new version run
+    /// (`runtime::cli_switching`); hold Connect open off macOS only (`switch_holds`).
+    pub switching: bool,
     /// Connect's own update runs (`app_updater::update_held`) …
     pub update: bool,
     /// … and has put the new app in place (`Core.quitting_for_update`).
@@ -2435,12 +2432,18 @@ pub struct Holds {
 }
 
 /// Whether Connect may quit or close its window now: no window operation, no update unless it
-/// has put the new app in place, which only finishes once Connect quits, and off macOS no
-/// scheduled CLI install. The update's own quit never ends the others.
+/// has put the new app in place, which only finishes once Connect quits, and off macOS no CLI
+/// switch half-way. The update's own quit never ends the others. A CLI install the schedule
+/// runs (npm) holds nothing: a quit leaves its stage, which the next launch removes.
 pub fn exit_allowed(h: Holds) -> bool {
-    // Not on macOS: the Windows CLI swap is two renames, and `remove_leftovers` deletes `.old-cli`.
-    let scheduled = !cfg!(target_os = "macos") && h.scheduled;
-    !h.window && !scheduled && (!h.update || h.quitting)
+    !h.window && !switch_holds(h.switching) && (!h.update || h.quitting)
+}
+
+/// Whether a CLI switch's renames hold Connect open and refuse a restart: off macOS, where the
+/// switch is two renames and a quit between them leaves no CLI until the next launch puts the
+/// old one back. macOS replaces one link at once.
+pub fn switch_holds(switching: bool) -> bool {
+    !cfg!(target_os = "macos") && switching
 }
 
 #[tauri::command]

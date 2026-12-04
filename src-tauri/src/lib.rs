@@ -224,11 +224,12 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if let Some(state) = window.try_state::<workspace::WorkspaceState>() {
                     if let Some(core) = &state.core {
+                        // Background on: the window hides, also while something holds Connect open.
                         // An installed update closes the window as it quits, even with background on.
-                        if !core.may_exit() {
-                            api.prevent_close(); core.emit("workspace:quit-request");
-                        } else if !core.quitting_for_update.load(std::sync::atomic::Ordering::Relaxed) && core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
+                        if !core.quitting_for_update.load(std::sync::atomic::Ordering::Relaxed) && core.repo().ok().and_then(|r| r.settings().ok()).is_some_and(|s| s.background) {
                             api.prevent_close(); let _ = window.hide();
+                        } else if !core.may_exit() {
+                            api.prevent_close(); core.emit("workspace:quit-request");
                         }
                     }
                 }

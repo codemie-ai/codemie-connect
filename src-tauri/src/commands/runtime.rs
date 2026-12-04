@@ -4,6 +4,9 @@
 // dir per CLI+Node version, no symlinks, which need Developer Mode or admin).
 // Both download Node from nodejs.org (pinned SHA-256) and install the pinned
 // CLI from npm; the update schedule (`crate::updates`) moves it to newer ones.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use tauri::AppHandle;
 
 use crate::error::{CmdResult, InstallerError};
@@ -103,6 +106,57 @@ pub(crate) async fn remove_stale_at_launch() {
 
 static RUNTIME_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Windows: the renames that switch Connect's CLI copy to a new version run (`swap`), for
+/// milliseconds unless a virus scanner holds the files. Quit and close wait for them, and
+/// data-folder restarts refuse meanwhile (`workspace::switch_holds`). Never set on macOS.
+static CLI_SWITCHING: AtomicBool = AtomicBool::new(false);
+
+/// A CLI switch's renames run now.
+pub(crate) fn cli_switching() -> bool {
+    CLI_SWITCHING.load(Ordering::SeqCst)
+}
+
+/// Waits up to `limit` for a CLI switch's renames to end. True when none runs.
+pub(crate) fn wait_for_switch(limit: Duration) -> bool {
+    wait_until_clear(&CLI_SWITCHING, limit)
+}
+
+fn wait_until_clear(flag: &AtomicBool, limit: Duration) -> bool {
+    let until = std::time::Instant::now() + limit;
+    while flag.load(Ordering::SeqCst) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[cfg(test)]
+mod switching_tests {
+    use super::*;
+
+    #[test]
+    fn the_wait_ends_when_the_renames_do_or_at_its_limit() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        assert!(
+            wait_until_clear(&FLAG, Duration::ZERO),
+            "nothing to wait for"
+        );
+        FLAG.store(true, Ordering::SeqCst);
+        let clears = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(60));
+            FLAG.store(false, Ordering::SeqCst);
+        });
+        assert!(wait_until_clear(&FLAG, Duration::from_secs(10)));
+        clears.join().unwrap();
+        FLAG.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        assert!(!wait_until_clear(&FLAG, Duration::from_millis(50)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
 /// Version helpers both platforms use to decide and verify a CLI update.
 mod shared {
     pub(crate) const REGISTRY_LATEST: &str = "https://registry.npmjs.org/@codemieai/code/latest";
@@ -133,10 +187,12 @@ mod shared {
 mod swap {
     use std::cmp::Ordering;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use super::shared::newer;
     use crate::error::{CmdResult, InstallerError};
+    use crate::updates::Holding;
 
     /// Written into a stage once its CLI ran and printed its version: that version.
     const VALIDATED: &str = ".validated";
@@ -211,12 +267,13 @@ mod swap {
 
     /// Puts `.old-cli` back when a switch stopped between its renames (Connect quit or was
     /// killed, or the rollback failed): `cli` missing or incomplete, `.old-cli` complete. Runs
-    /// before anything deletes leftovers or switches.
-    pub fn recover(dir: &Path, rename: Rename) {
+    /// before anything deletes leftovers or switches. Holds `switching` while it renames.
+    pub fn recover(dir: &Path, rename: Rename, switching: &AtomicBool) {
         let (live, aside) = (dir.join("cli"), dir.join(ASIDE));
         if complete(&live) || !complete(&aside) {
             return;
         }
+        let _holding = Holding::new(switching);
         if live.exists() {
             let broken = dir.join(BROKEN);
             let _ = std::fs::remove_dir_all(&broken);
@@ -274,13 +331,14 @@ mod swap {
 
     /// Installs `version` into a new stage beside `dir` (`install`), checks it runs
     /// (`validate`), marks it validated and switches it in. A failed install or check removes
-    /// the stage and leaves the live CLI as it was.
+    /// the stage and leaves the live CLI as it was. Only the switch holds `switching`.
     pub fn apply_update(
         dir: &Path,
         version: &str,
         install: impl FnOnce(&Path) -> CmdResult<()>,
         validate: impl FnOnce(&Path) -> bool,
         rename: Rename,
+        switching: &AtomicBool,
     ) -> CmdResult<Switch> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -312,15 +370,16 @@ mod swap {
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
         }
-        Ok(switch(dir, &stage, rename))
+        Ok(switch(dir, &stage, rename, switching))
     }
 
     /// Switches the CLI in `dir` to the validated one in `stage`: the live folder aside, the new
     /// one in, then both leftovers removed. The first rename is tried once: a folder a process
     /// uses can't move, and the next attempt comes from a later tick, not from waiting here. If
     /// the second fails, the old CLI goes back. Either way the stage stays for another attempt.
-    pub fn switch(dir: &Path, stage: &Path, rename: Rename) -> Switch {
-        recover(dir, rename);
+    /// Holds `switching` from the first rename to the last, so quit and close wait for them.
+    pub fn switch(dir: &Path, stage: &Path, rename: Rename, switching: &AtomicBool) -> Switch {
+        recover(dir, rename, switching);
         let (live, aside, new) = (dir.join("cli"), dir.join(ASIDE), stage.join("cli"));
         if !complete(&live) && complete(&aside) {
             // `recover` couldn't put the old one back: it stays aside for the next attempt.
@@ -331,6 +390,7 @@ mod swap {
         }
         // What is left aside now is a leftover.
         let _ = std::fs::remove_dir_all(&aside);
+        let holding = Holding::new(switching);
         let moved_aside = live.exists();
         if moved_aside {
             if let Err(e) = rename(&live, &aside, false) {
@@ -353,6 +413,7 @@ mod swap {
                 live.display()
             ));
         }
+        drop(holding);
         let _ = std::fs::remove_dir_all(&aside);
         let _ = std::fs::remove_dir_all(stage);
         Switch::Done
@@ -380,16 +441,24 @@ mod swap {
     /// At launch, before anything uses the CLI: puts `.old-cli` back after a switch that stopped
     /// half-way, then switches to the stage an earlier switch couldn't move in. Answers that
     /// stage's version and how its switch went; `None` when there was none.
-    pub fn at_launch(dir: &Path, rename: Rename) -> Option<(String, Switch)> {
-        recover(dir, rename);
+    pub fn at_launch(
+        dir: &Path,
+        rename: Rename,
+        switching: &AtomicBool,
+    ) -> Option<(String, Switch)> {
+        recover(dir, rename, switching);
         let (stage, version) = pending(dir)?;
-        Some((version, switch(dir, &stage, rename)))
+        Some((version, switch(dir, &stage, rename, switching)))
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
         use std::cell::RefCell;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        /// The switch flag of the tests that don't look at it.
+        static HOLD: AtomicBool = AtomicBool::new(false);
 
         /// A complete `cli` folder of `version` in `dir`.
         fn cli(dir: &Path, version: &str) {
@@ -477,6 +546,7 @@ mod swap {
                 },
                 |_| true,
                 &real,
+                &HOLD,
             )
             .unwrap();
             assert_eq!(switched, Switch::Done);
@@ -495,6 +565,7 @@ mod swap {
                 |_| Err(InstallerError::Other("npm failed".into())),
                 |_| true,
                 &real,
+                &HOLD,
             );
             assert!(r.is_err());
             let r = apply_update(
@@ -506,10 +577,57 @@ mod swap {
                 },
                 |_| false,
                 &real,
+                &HOLD,
             );
             assert!(r.is_err());
             assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
             assert_eq!(names(t.path()), ["key"]);
+        }
+
+        /// A3: only the renames hold quit and close, not npm or the check.
+        #[test]
+        fn only_the_renames_hold_quit() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let switching = AtomicBool::new(false);
+            let held = RefCell::new(Vec::new());
+            let switched = apply_update(
+                &dir,
+                "0.18.0",
+                |s| {
+                    held.borrow_mut().push(("install", switching.load(SeqCst)));
+                    cli(s, "0.18.0");
+                    Ok(())
+                },
+                |_| {
+                    held.borrow_mut().push(("check", switching.load(SeqCst)));
+                    true
+                },
+                &|f, to, r| {
+                    held.borrow_mut().push(("rename", switching.load(SeqCst)));
+                    real(f, to, r)
+                },
+                &switching,
+            )
+            .unwrap();
+            assert_eq!(switched, Switch::Done);
+            assert_eq!(
+                *held.borrow(),
+                [
+                    ("install", false),
+                    ("check", false),
+                    ("rename", true),
+                    ("rename", true)
+                ]
+            );
+            assert!(!switching.load(SeqCst), "let go after the switch");
+
+            // A switch that waits lets go too.
+            let new = stage(&dir, "0.18.1", true);
+            let in_use = Script::refusing(&[("cli", ASIDE)]);
+            let switched = switch(&dir, &new, &|f, to, r| in_use.rename(f, to, r), &switching);
+            assert!(matches!(switched, Switch::Kept(_)));
+            assert!(!switching.load(SeqCst));
         }
 
         /// A1: a process uses the CLI, so it can't be moved aside. The checked install is kept,
@@ -528,6 +646,7 @@ mod swap {
                 },
                 |_| true,
                 &|f, to, r| in_use.rename(f, to, r),
+                &HOLD,
             )
             .unwrap();
             assert!(
@@ -547,7 +666,7 @@ mod swap {
             assert!(kept.exists());
 
             // Free now: only the switch runs.
-            assert_eq!(switch(&dir, &kept, &real), Switch::Done);
+            assert_eq!(switch(&dir, &kept, &real, &HOLD), Switch::Done);
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
             assert_eq!(names(t.path()), ["key"]);
             assert_eq!(names(&dir), ["cli"]);
@@ -569,6 +688,7 @@ mod swap {
                 },
                 |_| true,
                 &|f, to, r| stuck.rename(f, to, r),
+                &HOLD,
             )
             .unwrap();
             assert!(
@@ -583,7 +703,7 @@ mod swap {
             assert!(complete(&dir.join(ASIDE)));
             assert!(stage_for(&dir, "0.18.0").is_some());
 
-            let (version, switched) = at_launch(&dir, &real).expect("a switch to finish");
+            let (version, switched) = at_launch(&dir, &real, &HOLD).expect("a switch to finish");
             assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
             assert_eq!(names(t.path()), ["key"]);
@@ -598,7 +718,7 @@ mod swap {
             let dir = runtime(t.path());
             let new = stage(&dir, "0.18.0", true);
             std::fs::rename(dir.join("cli"), dir.join(ASIDE)).unwrap();
-            let (version, switched) = at_launch(&dir, &real).unwrap();
+            let (version, switched) = at_launch(&dir, &real, &HOLD).unwrap();
             assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
             assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
             assert!(!new.exists());
@@ -613,7 +733,8 @@ mod swap {
             stage(&dir, "0.18.0", true);
             std::fs::rename(dir.join("cli"), dir.join(ASIDE)).unwrap();
             let in_use = Script::refusing(&[("cli", ASIDE)]);
-            let (_, switched) = at_launch(&dir, &|f, to, r| in_use.rename(f, to, r)).unwrap();
+            let (_, switched) =
+                at_launch(&dir, &|f, to, r| in_use.rename(f, to, r), &HOLD).unwrap();
             assert!(matches!(switched, Switch::Kept(_)), "{switched:?}");
             assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
             assert!(stage_for(&dir, "0.18.0").is_some());
@@ -634,13 +755,13 @@ mod swap {
             // While it can't be put back, a switch leaves it aside too.
             let new = stage(&dir, "0.18.0", true);
             let stuck = Script::refusing(&[(ASIDE, "cli")]);
-            let switched = switch(&dir, &new, &|f, to, r| stuck.rename(f, to, r));
+            let switched = switch(&dir, &new, &|f, to, r| stuck.rename(f, to, r), &HOLD);
             assert!(matches!(switched, Switch::Kept(_)), "{switched:?}");
             assert!(complete(&dir.join(ASIDE)));
             assert!(stage_for(&dir, "0.18.0").is_some());
             std::fs::remove_dir_all(&new).unwrap();
 
-            recover(&dir, &real);
+            recover(&dir, &real, &HOLD);
             assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
             assert!(dir.join(BROKEN).exists());
             remove_leftovers(&dir);
@@ -667,7 +788,7 @@ mod swap {
             cli(&dir, "0.18.1");
             remove_leftovers(&dir);
             assert_eq!(names(t.path()), ["key"]);
-            assert!(at_launch(&dir, &real).is_none());
+            assert!(at_launch(&dir, &real, &HOLD).is_none());
         }
 
         /// The runtime of a new app version isn't installed yet: an older runtime's stage beside
@@ -677,7 +798,7 @@ mod swap {
             let t = tempfile::tempdir().unwrap();
             let dir = t.path().join("new-key");
             let kept = stage(&dir, "0.18.0", true);
-            assert!(at_launch(&dir, &real).is_none());
+            assert!(at_launch(&dir, &real, &HOLD).is_none());
             assert!(kept.exists());
             assert!(!dir.exists());
         }
@@ -1981,7 +2102,7 @@ mod win {
             return None;
         }
         let dir = runtime_dir().ok()?;
-        let (version, switched) = swap::at_launch(&dir, &swap::rename)?;
+        let (version, switched) = swap::at_launch(&dir, &swap::rename, &super::CLI_SWITCHING)?;
         match switched {
             Switch::Done => {
                 crate::commands::logger::write_line(
@@ -2015,7 +2136,7 @@ mod win {
             return Ok(None);
         }
         let dir = runtime_dir()?;
-        swap::recover(&dir, &swap::rename);
+        swap::recover(&dir, &swap::rename, &super::CLI_SWITCHING);
         if !is_ready(&dir) {
             return Ok(None);
         }
@@ -2069,7 +2190,7 @@ mod win {
 
     fn install_cli_sync(dir: &Path, version: &str) -> CmdResult<String> {
         // A switch that stopped half-way left no `cli`: the old one goes back first.
-        swap::recover(dir, &swap::rename);
+        swap::recover(dir, &swap::rename, &super::CLI_SWITCHING);
         if !is_ready(dir) {
             return Err(InstallerError::Other(
                 "CodeMie isn't installed on this computer yet".into(),
@@ -2085,7 +2206,7 @@ mod win {
         let retry = kept.is_some();
         let switched = match kept {
             // Installed and checked by an earlier call: only its switch is left.
-            Some(stage) => swap::switch(dir, &stage, &swap::rename),
+            Some(stage) => swap::switch(dir, &stage, &swap::rename, &super::CLI_SWITCHING),
             None => {
                 let node = node_exe(dir);
                 swap::apply_update(
@@ -2113,6 +2234,7 @@ mod win {
                         })
                     },
                     &swap::rename,
+                    &super::CLI_SWITCHING,
                 )?
             }
         };

@@ -1127,14 +1127,15 @@ mod tests {
         })
     }
 
-    /// The three holders' flags, each with its one writer in the app (the update's
-    /// `UPDATE_HELD`, the window's `installer_busy`, the schedule's `cli_installing`), and
-    /// `quitting_for_update`. Never the app's own: tests run side by side.
+    /// The holders' flags, each with its one writer in the app (the update's `UPDATE_HELD`, the
+    /// window's `installer_busy`, the schedule's `cli_installing`, the CLI switch's
+    /// `CLI_SWITCHING`), and `quitting_for_update`. Never the app's own: tests run side by side.
     #[derive(Default)]
     struct Flags {
         update: Arc<AtomicBool>,
         window: Arc<AtomicBool>,
         scheduled: Arc<AtomicBool>,
+        switching: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
     }
 
@@ -1155,7 +1156,7 @@ mod tests {
         fn may_exit(&self) -> bool {
             crate::workspace::exit_allowed(crate::workspace::Holds {
                 window: self.window.load(SeqCst),
-                scheduled: self.scheduled.load(SeqCst),
+                switching: self.switching.load(SeqCst),
                 update: self.update.load(SeqCst),
                 quitting: self.quitting.load(SeqCst),
             })
@@ -1225,11 +1226,10 @@ mod tests {
                 held.load(SeqCst),
                 "{holder}: the install that holds it keeps it"
             );
-            // The window's install keeps Connect open; the schedule's only off macOS.
-            let keeps_open = holder == "window" || !cfg!(target_os = "macos");
+            // The window's install keeps Connect open; the schedule's npm install doesn't.
             assert_eq!(
                 !flags.may_exit(),
-                keeps_open,
+                holder == "window",
                 "{holder}: whether the install keeps Connect open"
             );
         }
@@ -1328,49 +1328,52 @@ mod tests {
         }));
     }
 
-    /// On macOS the schedule's CLI install never holds Connect open: it stages in its own folder,
+    /// On macOS a CLI switch never holds Connect open: the CLI stages in its own folder and
     /// switches with one atomic rename, and the next launch removes what a quit left.
     #[cfg(target_os = "macos")]
     #[test]
-    fn on_macos_a_quit_during_the_schedules_cli_install_goes_through() {
-        use crate::workspace::{exit_allowed, Holds};
-        let installing = Holds {
-            scheduled: true,
+    fn on_macos_a_quit_during_a_cli_switch_goes_through() {
+        use crate::workspace::{exit_allowed, switch_holds, Holds};
+        assert!(!switch_holds(true), "a restart goes through too");
+        let switching = Holds {
+            switching: true,
             ..Holds::default()
         };
-        assert!(exit_allowed(installing), "the person quits");
+        assert!(exit_allowed(switching), "the person quits");
         assert!(
             exit_allowed(Holds {
                 update: true,
                 quitting: true,
-                ..installing
+                ..switching
             }),
             "an installed update restarts"
         );
         assert!(
             !exit_allowed(Holds {
                 window: true,
-                ..installing
+                ..switching
             }),
             "the window's operation still holds it"
         );
     }
 
-    /// Elsewhere it does: the Windows CLI swap is two renames, and `remove_leftovers` deletes
-    /// `.old-cli`, so a quit between them would leave no CLI.
+    /// Elsewhere the switch's two renames do, for the milliseconds they take: a quit between them
+    /// would leave no CLI until the next launch. The npm install before them holds nothing.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn elsewhere_the_schedules_cli_install_keeps_connect_open() {
-        use crate::workspace::{exit_allowed, Holds};
-        let installing = Holds {
-            scheduled: true,
+    fn elsewhere_a_cli_switch_keeps_connect_open() {
+        use crate::workspace::{exit_allowed, switch_holds, Holds};
+        assert!(switch_holds(true), "and refuses a restart");
+        assert!(!switch_holds(false));
+        let switching = Holds {
+            switching: true,
             ..Holds::default()
         };
-        assert!(!exit_allowed(installing));
+        assert!(!exit_allowed(switching));
         assert!(!exit_allowed(Holds {
             update: true,
             quitting: true,
-            ..installing
+            ..switching
         }));
     }
 

@@ -476,10 +476,11 @@ impl Updates {
 }
 
 /// Holds a flag until dropped, a panic included.
-struct Holding<'a>(&'a AtomicBool);
+/// Holds `flag` up while it lives, also through a panic.
+pub(crate) struct Holding<'a>(&'a AtomicBool);
 
 impl<'a> Holding<'a> {
-    fn new(flag: &'a AtomicBool) -> Self {
+    pub(crate) fn new(flag: &'a AtomicBool) -> Self {
         flag.store(true, Ordering::SeqCst);
         Self(flag)
     }
