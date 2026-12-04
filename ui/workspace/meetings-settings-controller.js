@@ -1,7 +1,8 @@
 // The Settings › Meetings controller (spec "Settings › Meetings"): settings saved one field at a
 // time with each refusal shown next to its field; the meetings folder; reading Teams
 // transcripts (the Meetings page's own connect path); note templates (the editor, Save, Discard,
-// Duplicate, Reset to built-in with Undo, Make default, Delete, skills, Try on a meeting);
+// Duplicate, Reset to built-in with Undo, Make default, Delete, skills, Try on a meeting; a
+// plugin's template opens View, read-only, with Edit a copy);
 // automatic rules (add, change, order, delete with Undo, the tester); the glossary and the tag
 // list (saved as you type, Restore the example with Undo, linked files read-only). app.js routes
 // the `meetings-settings-*` actions here. Typing never re-renders: the dirty bar, the summary,
@@ -12,6 +13,7 @@ import { formatDate, formatTime } from './format.js';
 import { COLUMN_NAMES } from './tasks-model.js';
 import { quoted } from './tasks-controller.js';
 import { templatesOf } from './meetings-model.js';
+import { isPluginTemplate } from './plugin-templates-model.js';
 import { badge, select } from './ui.js';
 import {
   draftOf, editorBar, exampleText, isDirty, latestCard, latestDoc, latestKey, mdEditor, mdStatus, mdSummary, ruleTestResult, sortedRules, swatches, templateOf, wordsHint,
@@ -41,8 +43,7 @@ const skillName = name => {
  * `insertText(selector, text)` types at a field's caret and returns its value; `pickRoot()` the
  * native folder picker; `transcriptsOn()` the Meetings page's Turn on; `makeNotes(id, options)`
  * and `guarded(id, run)` from the Meetings controller; `openMeeting(id, tab)`; `glossaryChanged()`
- * tells the Meetings page to read the glossary again; `later`/`cancel`
- * timers; `now()`.
+ * tells the Meetings page to read the glossary again; `later`/`cancel` timers; `now()`.
  */
 export function createMeetingsSettingsController({
   state, store, snap, mutate, save = mutate, render, patch = () => {}, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
@@ -203,19 +204,27 @@ export function createMeetingsSettingsController({
     patch('[data-ms-title]', `<h2 data-ms-title>${e(ed.draft.name || 'New template')}</h2>`);
   }
 
-  /** Opens a template in the editor (from Settings, or a document's “Edit the template”). */
+  /** Opens a template in the editor (from Settings, or a document's “Edit the template”); a
+   *  plugin's template, which can't be changed, in View instead. Either closes the other. */
   async function editTemplate(id) {
     const t = tpl(id);
     if (!t) {
       toast('This template is no longer there.', 'error');
       return;
     }
+    const read = t.kind === 'plugin' || isPluginTemplate(id);
     const show = async () => {
-      if (editing()?.id !== id) v().edit = { id, isNew: false, draft: draftOf(t) };
+      if (read) {
+        v().view = id;
+        v().edit = null;
+      } else {
+        v().view = null;
+        if (editing()?.id !== id) v().edit = { id, isNew: false, draft: draftOf(t) };
+      }
       clearErrors('tpl.');
       if (state.route === 'settings' && state.settingsTab === 'meetings-templates') await render();
       else await route('settings', 'meetings-templates');
-      focus('[data-ms-input="tpl-name"]');
+      focus(read ? '.ws-ms-reader [data-action="meetings-settings-tpl-dup"]' : '[data-ms-input="tpl-name"]');
     };
     const ed = editing();
     if (ed && ed.id !== id && isDirty(snap(), ed)) {
@@ -230,9 +239,20 @@ export function createMeetingsSettingsController({
     return show();
   }
 
-  /** Note templates opened again: an editor without changes closes; one with changes stays. */
+  /** Note templates opened again: View and an editor without changes close; one with changes stays. */
   function leaveEditor(tab) {
-    if (tab === 'meetings-templates' && editing() && !isDirty(snap(), editing())) v().edit = null;
+    if (tab !== 'meetings-templates') return;
+    v().view = null;
+    if (editing() && !isDirty(snap(), editing())) v().edit = null;
+  }
+
+  /** View's way back: the list, with focus on the template's card. */
+  async function closeView() {
+    const id = v().view;
+    if (!id) return;
+    v().view = null;
+    await render();
+    focus([`.ws-ms-tpl-open[data-id="${quoted(id)}"]`, '[data-action="meetings-settings-tpl-new"]']);
   }
 
   async function closeEditor() {
@@ -259,6 +279,7 @@ export function createMeetingsSettingsController({
 
   function newTemplate() {
     const base = tpl('short-summary');
+    v().view = null;
     v().edit = { id: null, isNew: true, draft: { name: 'New template', blurb: '', prompt: base?.prompt || 'Write a short summary of "{{title}}" ({{date}}).\n\nTranscript:\n{{transcript}}', sections: ['summary', 'decisions', 'actions'], extractTasks: true, color: '#2297F6', icon: 'note', skillPath: '' } };
     clearErrors('tpl.');
     return render().then(() => focus('[data-ms-input="tpl-name"]'));
@@ -312,7 +333,8 @@ export function createMeetingsSettingsController({
     return focus(['[data-action="meetings-settings-tpl-dup"]', '[data-ms-input="tpl-name"]']);
   }
 
-  /** A copy of a template (of what the editor shows, when it is open on it); the original stays. */
+  /** A copy of a template (of what the editor shows, when it is open on it); the original stays.
+   *  A plugin's template (Edit a copy) becomes the person's own, and View closes. */
   async function duplicate(id) {
     const t = tpl(id);
     if (!t) throw new Error('This template is no longer there.');
@@ -320,6 +342,7 @@ export function createMeetingsSettingsController({
     const kind = t.kind === 'skill' ? 'skill' : 'custom';
     const name = `${(d.name.trim() || t.name)} (copy)`.slice(0, 80);
     const saved = await mutate('template_save', { kind, ...body({ ...d, name }, kind) });
+    v().view = null;
     v().edit = { id: saved.id, isNew: false, draft: draftOf(tpl(saved.id) || { ...d, name, kind }) };
     clearErrors('tpl.');
     await render();
@@ -492,7 +515,11 @@ export function createMeetingsSettingsController({
   }
 
   async function addRule() {
-    const saved = await mutate('meeting_rule_save', { field: 'title', value: '', template: meetings().defaultTemplate || 'meeting-notes', autoNotes: false, on: true });
+    // A default that is missing now (its plugin off) isn't one a new rule may take: Meeting notes,
+    // which is what Connect uses meanwhile.
+    const def = meetings().defaultTemplate;
+    const template = def && tpl(def) ? def : 'meeting-notes';
+    const saved = await mutate('meeting_rule_save', { field: 'title', value: '', template, autoNotes: false, on: true });
     focus(`[data-commit="meetings-settings-rule-value"][data-id="${quoted(saved.id)}"]`);
   }
 
@@ -517,7 +544,9 @@ export function createMeetingsSettingsController({
     toast('Rule deleted', 'info', {
       label: 'Undo',
       run: async () => {
-        await mutate('meeting_rule_save', { id, ...(answer?.body || {}) });
+        // `restore` lets the rule come back with a plugin template that is missing now; it is no
+        // guard, and is sent only here.
+        await mutate('meeting_rule_save', { id, ...(answer?.body || {}), restore: true });
         focus(ruleSelector('meetings-settings-rule-delete', id));
       },
     });
@@ -709,6 +738,8 @@ export function createMeetingsSettingsController({
       case 'meetings-settings-root-reveal': return reveal();
       // Templates
       case 'meetings-settings-tpl-edit': return editTemplate(id);
+      case 'meetings-settings-tpl-view': return editTemplate(id);
+      case 'meetings-settings-tpl-view-close': return closeView();
       case 'meetings-settings-tpl-new': return newTemplate();
       case 'meetings-settings-tpl-close': return closeEditor();
       case 'meetings-settings-tpl-save': return saveTemplate();

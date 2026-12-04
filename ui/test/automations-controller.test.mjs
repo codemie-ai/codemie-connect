@@ -3,8 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE } from '../workspace/automations-controller.js';
-import { newAutomationDraft, draftFromAutomation } from '../workspace/view-automations.js';
-import { buildSnapshot, aiStatus, withAutomations, automationContract } from './fixtures/workspace-fixture.mjs';
+import { newAutomationDraft, draftFromAutomation, toAutomation, automationEditor, TEMPLATES } from '../workspace/view-automations.js';
+import { readFileSync } from 'node:fs';
+import { buildSnapshot, aiStatus, withAutomations, automationContract, chooseAll } from './fixtures/workspace-fixture.mjs';
 
 const NOW = Date.now();
 const snapshotOf = () => withAutomations(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
@@ -14,7 +15,7 @@ const [run1] = runsPage.next.runs;
 
 /** A controller over fakes. `pages` answer `store.query` in order (an Error is thrown).
  *  `shown.tabs` are the page's section tabs in view (the Run log at first). */
-function harness({ snapshot = snapshotOf(), ai = { status: 'ready', ...aiStatus('both') }, pages = [], ensure = async () => 'claude', onMutate } = {}) {
+function harness({ snapshot = snapshotOf(), ai = { status: 'ready', ...aiStatus('both') }, pages = [], ensure = async () => 'claude', onMutate, openModal = () => { throw new Error('no dialogs here'); } } = {}) {
   const calls = { mutate: [], query: [], render: 0, route: [], toasts: [], confirms: [], copied: [], later: [] };
   const shown = { tabs: ['auto-runs'] };
   const state = { route: 'automations', ai, automations: { tab: 'runs', highlight: null, runs: { items: null, next: null, error: '', filter: '', expanded: [], loadingMore: false } } };
@@ -38,7 +39,7 @@ function harness({ snapshot = snapshotOf(), ai = { status: 'ready', ...aiStatus(
       if (tab) state.automations.tab = tab;
     },
     render: async () => { calls.render++; },
-    openModal: () => { throw new Error('no dialogs here'); },
+    openModal,
     confirmModal: options => { calls.confirms.push(options); },
     toast: (message, tone) => calls.toasts.push([message, tone]),
     ensureClaudeChoice: ensure,
@@ -106,6 +107,7 @@ test('a new snapshot reloads the Run log only when its runs changed', async () =
 test('Run now asks which Claude first when nothing would choose one', async () => {
   const unchosen = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
   unchosen.settings.routes = {};
+  unchosen.chosen = chooseAll(unchosen.settings);
   // Ann's automation has no profile of its own.
   const cancelled = harness({ ai: unchosen, ensure: async () => null });
   assert.equal(await cancelled.ctl.handle('automation-run', control({ id: 'auto-reply' })), false);
@@ -124,6 +126,25 @@ test('Run now asks which Claude first when nothing would choose one', async () =
   const choose = harness({ ai: unchosen, ensure: async () => 'claude' });
   await choose.ctl.handle('automation-choose', control({ id: 'auto-reply' }));
   assert.deepEqual(choose.calls.mutate, [['automation_run_now', { id: 'auto-reply' }]]);
+});
+
+test('Run now reads the automation row Rust chose, not only Automations and Default', async () => {
+  // No Default and no Automations profile, but Inbox triage has one: a triage automation runs
+  // without asking; another automation, which follows Automations, still asks.
+  const settings = { defaultProfile: null, routes: { triage: { profile: 'claude' } }, plugins: {} };
+  const ai = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
+  ai.settings = { ...ai.settings, ...settings };
+  ai.chosen = chooseAll(ai.settings);
+  const snapshot = snapshotOf();
+  snapshot.records.find(r => r.id === 'auto-reply').data.template = 'inbox-triage';
+  let asked = 0;
+  const triage = harness({ snapshot, ai, ensure: async () => { asked++; return null; } });
+  await triage.ctl.handle('automation-run', control({ id: 'auto-reply' }));
+  assert.equal(asked, 0, 'Inbox triage already has a profile');
+  assert.deepEqual(triage.calls.mutate, [['automation_run_now', { id: 'auto-reply' }]]);
+  const other = harness({ ai, ensure: async () => { asked++; return null; } });
+  assert.equal(await other.ctl.handle('automation-run', control({ id: 'auto-reply' })), false);
+  assert.equal(asked, 1);
 });
 
 test('Duplicate saves a copy that stays off', async () => {
@@ -197,4 +218,99 @@ test('run links open through native by index, and Copy takes the output as text'
   assert.deepEqual(state.automations.runs.expanded, ['run-1']);
   await ctl.handle('run-toggle', control({ id: 'run-1' }));
   assert.deepEqual(state.automations.runs.expanded, []);
+});
+
+test('the editor names the active task provider and lists the note templates', async () => {
+  const bodies = [];
+  const openModal = options => {
+    bodies.push(options);
+    return { classList: { add() {} }, querySelector: () => null };
+  };
+  const snapshot = snapshotOf();
+  snapshot.taskProvider = { active: 'plugin:todoist', name: 'Todoist' };
+  const { ctl } = harness({ snapshot, openModal });
+  await ctl.handle('automation-template', control({ id: 'inbox-triage' }));
+  assert.equal(bodies[0].title, 'New automation: Inbox triage');
+  assert.match(bodies[0].body, /Tasks in Todoist/);
+  await ctl.handle('automation-template', control({ id: 'formal-summary' }));
+  assert.match(bodies[1].body, /<option value="formal-summary" selected>Formal summary<\/option>/);
+  assert.match(bodies[1].body, /<option value="short-summary"\s*>Short summary<\/option>/);
+  // No provider in the snapshot (an older native): Connect's own.
+  delete snapshot.taskProvider;
+  await ctl.handle('automation-new', control());
+  assert.match(bodies[2].body, /Tasks in Connect/);
+  assert.ok(TEMPLATES.some(t => t.id === 'inbox-triage'));
+});
+
+// ---------------------------------------------------------------- templates from plugins
+
+const PLUGIN_TEMPLATES = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8'));
+const withPluginTemplates = snapshot => Object.assign(snapshot, {
+  automationTemplates: structuredClone(PLUGIN_TEMPLATES.automationTemplates),
+  noteTemplates: [...snapshot.noteTemplates, ...structuredClone(PLUGIN_TEMPLATES.noteTemplates)],
+});
+/** A controller whose dialogs record what they were opened with (the editor's draft rides in its body). */
+function editorHarness(snapshot) {
+  const opened = [];
+  const openModal = options => {
+    opened.push(options);
+    return { classList: { add() {} }, querySelector: () => null };
+  };
+  return { ...harness({ snapshot, openModal }), opened };
+}
+
+test('Use template on a plugin template opens the filled-in editor and saves nothing', async () => {
+  const hr = PLUGIN_TEMPLATES.automationTemplates.find(t => t.id === 'plugin.people.hr-replies');
+  const { ctl, calls, opened, snapshot } = editorHarness(withPluginTemplates(snapshotOf()));
+  await ctl.handle('automation-template', control({ id: hr.id }));
+  assert.equal(calls.mutate.length, 0, 'choosing a template writes nothing');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].title, 'New automation: HR replies');
+  assert.equal(opened[0].submit, 'Create automation');
+  // The editor's draft: the template's automation, its full id, no senders, Claude choice or cap, on.
+  const draft = { ...draftFromAutomation(hr.automation), template: 'plugin.people.hr-replies' };
+  assert.equal(draft.senders, '');
+  assert.equal(draft.profile, '');
+  assert.equal(draft.model, '');
+  assert.equal(draft.cap, '');
+  assert.equal(draft.enabled, true);
+  assert.equal(draft.id, '');
+  const ctx = { zone: snapshot.settings.timeZone, ai: harness().state.ai, error: null, providerName: 'Connect', templates: snapshot.noteTemplates };
+  assert.equal(opened[0].body, `<div class="ws-auto-editor" id="automation-editor">${automationEditor(draft, ctx)}</div>`);
+  assert.match(opened[0].body, /name="auto-template" value="plugin\.people\.hr-replies"/);
+  // Saved as it opens, with a sender added: the full id records where it came from.
+  const saved = harness({ snapshot });
+  await saved.ctl.save({ ...draft, senders: 'example.com' });
+  const [[op, data]] = saved.calls.mutate;
+  assert.equal(op, 'automation_save');
+  assert.equal(data.template, 'plugin.people.hr-replies');
+  assert.deepEqual(data.trigger.senders, ['example.com']);
+  assert.deepEqual(data.ai, { profile: null, model: null });
+  assert.equal(data.capUsd, null);
+  assert.equal(data.enabled, true);
+});
+
+test('a plugin template that is no longer there says so', async () => {
+  const { ctl, calls, opened } = editorHarness(snapshotOf());
+  await assert.rejects(ctl.handle('automation-template', control({ id: 'plugin.people.hr-replies' })), /^Error: This template is no longer there\.$/);
+  assert.equal(opened.length, 0);
+  assert.equal(calls.mutate.length, 0);
+});
+
+test('after its template goes away, a saved automation opens as it was saved', async () => {
+  const hr = PLUGIN_TEMPLATES.automationTemplates.find(t => t.id === 'plugin.people.hr-replies');
+  const draft = { ...draftFromAutomation(hr.automation), template: hr.id, senders: 'example.com' };
+  const saved = toAutomation(draft);
+  // The plugin is gone: no templates from it, and the automation is the person's own.
+  const snapshot = snapshotOf();
+  snapshot.automationTemplates = [];
+  snapshot.records.push({ id: 'auto-hr', kind: 'automation', source: 'local', connectionId: null, workspaceId: 'personal', revision: 'r1', updatedAt: 1, data: { ...saved, id: 'auto-hr' } });
+  const { ctl, opened, calls } = editorHarness(snapshot);
+  await ctl.handle('automation-edit', control({ id: 'auto-hr' }));
+  const reopened = draftFromAutomation({ ...saved, id: 'auto-hr' });
+  assert.deepEqual(reopened, { ...draft, id: 'auto-hr' });
+  assert.deepEqual(toAutomation(reopened), { ...saved, id: 'auto-hr' });
+  assert.match(opened[0].body, /name="auto-template" value="plugin\.people\.hr-replies"/);
+  assert.match(opened[0].body, /id="auto-senders"[^>]*value="example\.com"/);
+  assert.equal(calls.mutate.length, 0);
 });

@@ -545,6 +545,9 @@ pub fn enable(
                     format!("The files of “{id}” can’t be read. Remove it and install it again."),
                 )
             })?;
+            // The installed copy is judged again, as an install is: its files may have changed
+            // since (an edit, a reset that took it back).
+            check_compat(&m).map_err(|e| WorkspaceError::new("incompatible", sentence(e)))?;
             let lines = sheet(&m).map_err(|e| refused(id, e))?;
             let new = new_lines(&lines, p);
             if !new.is_empty() {
@@ -599,9 +602,14 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
     Ok(())
 }
 
+/// The folder of an installed plugin's files: `installed/<id>/<version>`.
+pub(crate) fn installed_dir(paths: &PluginPaths, id: &str, p: &Installed) -> Option<PathBuf> {
+    version_dir(paths, id, &p.version)
+}
+
 /// The manifest of an installed plugin's files.
 pub fn installed_manifest(paths: &PluginPaths, id: &str, p: &Installed) -> Option<Manifest> {
-    parse_manifest(&version_dir(paths, id, &p.version)?).ok()
+    parse_manifest(&installed_dir(paths, id, p)?).ok()
 }
 
 // ------------------------------------------------------------------ reset
@@ -1368,7 +1376,10 @@ mod tests {
             );
         }
         let reg = Registry::load(&env.paths).unwrap();
-        assert_eq!(reg.markets.len(), 1, "the built-in marketplace only");
+        assert!(
+            reg.markets.len() == 2 && reg.markets.iter().all(|m| m.built_in),
+            "the built-in marketplaces only"
+        );
         let p = &reg.installed["hello"];
         assert!(!p.enabled && p.agreed.is_empty() && p.market.is_empty());
         assert_eq!(
@@ -1387,6 +1398,95 @@ mod tests {
         testkit::local_market(&env, &[hello("1.0.0")]);
         install_shown(&env, "hello").unwrap();
         assert!(installed(&env, "hello").unwrap().enabled);
+    }
+
+    const OFF_MAC: &str = "A reply-context plugin can't use the network: what it reads of your sent messages stays on this Mac.";
+
+    /// A reply-context provider, with these `uses`.
+    fn voice(id: &str, uses: serde_json::Value) -> serde_json::Value {
+        let mut m = manifest(id, "1.0.0");
+        m["provides"] = json!(["reply-context"]);
+        m["requires"] = json!(["reply_context_provider"]);
+        m["uses"] = uses;
+        m
+    }
+
+    /// Writes the installed copy's manifest of `id` 1.0.0 again (an edit on disk).
+    fn rewrite_installed(env: &Env, id: &str, m: &serde_json::Value) {
+        fs::write(
+            env.paths
+                .installed()
+                .join(id)
+                .join("1.0.0")
+                .join(MANIFEST_FILE),
+            m.to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn admit_refuses_a_reply_context_plugin_with_the_network() {
+        let env = testkit::env();
+        testkit::local_market(
+            &env,
+            &[voice(
+                "chatty",
+                json!({"network": {"hosts": ["api.example.com"]}}),
+            )],
+        );
+        let o = offer(&env.paths, &local(&env), "chatty").unwrap();
+        let refusal = o.refusal.expect("refused");
+        assert_eq!(refusal.code, "incompatible");
+        assert_eq!(refusal.message, OFF_MAC);
+        let e = install(&env.paths, "local", "chatty", NOTHING).unwrap_err();
+        assert_eq!(e.message, OFF_MAC);
+        assert!(installed(&env, "chatty").is_none());
+    }
+
+    #[test]
+    fn enable_refuses_a_reply_context_plugin_that_gained_the_network() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[voice("knowing", json!({}))]);
+        install_shown(&env, "knowing").unwrap();
+        set_enabled(&env.paths, "knowing", false).unwrap();
+        rewrite_installed(
+            &env,
+            "knowing",
+            &voice(
+                "knowing",
+                json!({"network": {"hosts": ["api.example.com"]}}),
+            ),
+        );
+        let e = enable(&env.paths, "knowing", true, None).unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("incompatible", OFF_MAC)
+        );
+        let p = installed(&env, "knowing").unwrap();
+        assert!(!p.enabled && !p.agreed.iter().any(|k| k == "network"));
+        // Turning it off is never refused.
+        enable(&env.paths, "knowing", false, None).unwrap();
+    }
+
+    #[test]
+    fn a_reset_registry_cannot_turn_on_a_reply_context_plugin_with_the_network() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[voice("knowing", json!({}))]);
+        install_shown(&env, "knowing").unwrap();
+        rewrite_installed(
+            &env,
+            "knowing",
+            &voice("knowing", json!({"signin": {"hosts": ["github.com"]}})),
+        );
+        fs::write(env.paths.registry(), "{ broken").unwrap();
+        let reset = reset_registry(&env.paths).unwrap();
+        assert_eq!(reset.adopted, ["knowing"]);
+        let e = enable(&env.paths, "knowing", true, None).unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("incompatible", OFF_MAC)
+        );
+        assert!(!installed(&env, "knowing").unwrap().enabled);
     }
 
     #[test]
@@ -1479,5 +1579,66 @@ mod tests {
             );
         }
         assert!(keeper_data.is_dir());
+    }
+
+    /// Templates add nothing to the permission sheet (plugin-templates design §4): the sheet and
+    /// its hash are the same with and without them, an update that only adds templates installs
+    /// without asking, and a template problem blocks no install, update or turning on.
+    #[test]
+    fn templates_never_change_consent() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[hello("1.0.0")]);
+        let (keys_before, hash_before) = shown(&env, "hello");
+        let note = json!({"type": "note", "id": "feedback", "name": "Feedback",
+            "note": {"prompt": "Feedback from {{transcript}}"}});
+        testkit::write_templates(&src(&env, "hello"), &[("templates/f.json", note.clone())]);
+        let (keys_with, hash_with) = shown(&env, "hello");
+        assert_eq!((keys_with, hash_with.clone()), (keys_before, hash_before));
+
+        // Installed with templates, a broken one among them: the sheet the user saw installs it.
+        testkit::write_templates(
+            &src(&env, "hello"),
+            &[("templates/bad.json", json!({"type": "nope"}))],
+        );
+        assert_eq!(shown(&env, "hello").1, hash_with);
+        assert!(matches!(
+            install_shown(&env, "hello").unwrap(),
+            Outcome::Installed(_)
+        ));
+        let p = installed(&env, "hello").unwrap();
+        assert!(p.enabled);
+        assert_eq!(p.agreed, ["network"]);
+
+        // An update that only adds templates (a broken one too) installs without asking.
+        testkit::write_plugin(&src(&env, "hello"), hello("1.1.0"));
+        testkit::write_templates(
+            &src(&env, "hello"),
+            &[
+                ("templates/f.json", note.clone()),
+                (
+                    "templates/s.json",
+                    json!({"type": "note", "id": "standup", "name": "Standup",
+                    "note": {"prompt": "Standup from {{transcript}}"}}),
+                ),
+                ("templates/bad.json", json!({"type": "nope"})),
+            ],
+        );
+        assert!(matches!(
+            update(&env.paths, "hello", None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        let p = installed(&env, "hello").unwrap();
+        assert_eq!(
+            (p.version.as_str(), p.agreed.clone()),
+            ("1.1.0", vec!["network".to_string()])
+        );
+
+        // Off and on again asks for nothing.
+        set_enabled(&env.paths, "hello", false).unwrap();
+        assert!(matches!(
+            enable(&env.paths, "hello", true, None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        assert!(installed(&env, "hello").unwrap().enabled);
     }
 }

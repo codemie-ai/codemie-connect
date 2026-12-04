@@ -35,7 +35,12 @@ export function attachDock(doc, {
     }
     return next;
   };
-  const focusTab = (page, tab) => dockOf(page)?.querySelector(`.ws-dock-tab[data-tab="${cssEscape(tab)}"]`)?.focus();
+  /** Focuses section tab `tab` of `page`, or, when the strip draws its own tabs in its place
+   *  (Compact's meeting), the selected one of those. */
+  const focusTab = (page, tab) => {
+    const dock = dockOf(page);
+    (dock?.querySelector(`.ws-dock-tab[data-tab="${cssEscape(tab)}"]`) || dock?.querySelector(`[data-section-tab="${cssEscape(tab)}"] [aria-selected="true"]`))?.focus();
+  };
   /** What the live region says after divider `i` of `layout` moved. */
   const widthsSaid = (def, layout, i) => [layout.panes[i], layout.panes[i + 1]].map(p => `${titleOf(def, p)} ${p.collapsed ? 'collapsed' : `${Math.round(p.w)} pixels`}`).join(', ');
 
@@ -251,8 +256,10 @@ export function attachDock(doc, {
       const name = T[p.active].title;
       if (p.collapsed) return p === src ? null : { type: 'merge', pane: p.id, zone: r, label: `Add to ${name}` };
       const strip = el.closest('.ws-pane-strip');
-      if (strip) {
-        const tabs = [...paneNode.querySelectorAll('.ws-dock-tab')];
+      const tabs = strip ? [...paneNode.querySelectorAll('.ws-dock-tab')] : [];
+      // A section that draws its own tabs (Compact's meeting) has no section tab to drop beside:
+      // over its strip a tab joins it, as over its body.
+      if (strip && tabs.length) {
         let index = tabs.findIndex(t => { const tr = t.getBoundingClientRect(); return at.clientX < tr.left + tr.width / 2; });
         if (index < 0) index = tabs.length;
         const ref = (tabs[index] || tabs.at(-1)).getBoundingClientRect();

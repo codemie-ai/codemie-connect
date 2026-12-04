@@ -3,18 +3,33 @@
 // counts, the job running for a meeting (`runOf`), the badges' legend, and the JS mirrors of
 // native's template choice (`resolveTemplate`, src-tauri/src/workspace/meetings/templates.rs) and
 // glossary reading (`parseGlossary`, `parseTags`, meetings/glossary.rs), which must give the same
-// answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<tab>`.
+// answers as the contract fixtures native writes. Also the page's hash, `#/meetings/<id>/<pane>`.
 import { can } from './selectors.js';
 import { dayKey } from './format.js';
+import { isPluginTemplate } from './plugin-templates-model.js';
 
-export const TABS = ['notes', 'transcript', 'tasks', 'files'];
+/** What a meeting link may name (spec "Deep links and opening"): the four sections, and
+ *  `summary`, which older Compact links used for the page Notes now is. */
+export const PANES = ['summary', 'transcript', 'notes', 'files', 'tasks'];
 
-/** A meeting's tabs: all four once it has a transcript (saved, being saved, or found in Teams),
- *  none before (its explainer card says why and what to do). Who was there is the header's popover. */
-export function tabsOf(m) {
-  if (!m) return [];
+/** The meeting's sections, in both views (spec 2026-12-03 § 1): Default's page sections
+ *  (`mtg-notes` …), Compact's tabs. */
+export const MEETING_SECTIONS = ['notes', 'transcript', 'tasks', 'files'];
+
+/** The section `pane` (of a link, or the one the other view showed) is: the one of that name,
+ *  Notes for an older link's `summary`, null for anything else, which each view then opens its
+ *  own way. */
+export function paneForView(pane) {
+  return pane === 'summary' ? 'notes' : MEETING_SECTIONS.includes(pane) ? pane : null;
+}
+
+/** Whether a meeting has a transcript yet (saved, being saved, or found in Teams): its sections
+ *  show only then; before it, the explainer card says why and what to do. Who was there is the
+ *  header's popover. */
+export function hasTranscript(m) {
+  if (!m) return false;
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
-  return saving || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+  return saving || ['available', 'downloaded', 'ready', 'failed'].includes(m.state);
 }
 
 /** Every state a meeting shows, with the label and tone of its status text. `downloading` and
@@ -78,10 +93,10 @@ export function isHidden(m, hidden) {
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
 export const newMeetingsView = ({ hidden = null } = {}) => ({
-  filter: 'all', q: '', selected: null, tab: 'notes', showNone: false, compare: false, focusLine: null,
-  // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
+  filter: 'all', q: '', selected: null, pane: null, showNone: false, compare: false, focusLine: null,
+  // Hidden meetings (a preference) and whether they show greyed; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
-  hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
+  hidden: readHidden(hidden), showHidden: false, folded: {}, needsFolded: false, rowMenu: null,
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
@@ -211,6 +226,8 @@ function runInfo(job) {
   return {
     id: job.id, kind: job.kind, state: job.state, step, steps, index: Math.max(0, steps.indexOf(step)), total: steps.length,
     templateId: p.templateId || null, auto: p.auto === true,
+    // Started with a "Run with" pick for this time (`payload.run`): its line says "chosen".
+    chosen: !!p.run,
   };
 }
 
@@ -458,6 +475,18 @@ const RULE_DEFAULTS = { field: 'title', value: '', template: '', autoNotes: fals
 export const RULE_FIELDS = { title: 'title contains', organizer: 'organizer is', org: 'an attendee works at', people: 'number of people is' };
 
 export const templatesOf = s => (Array.isArray(s?.noteTemplates) ? s.noteTemplates : []);
+
+/** What a document says about the template it was made with (plugin templates spec § 5): its
+ *  kind, "Plugin template" for a plugin's (also when the plugin is off or gone, by its full id),
+ *  and never "Built-in template" for a template that is no longer there. */
+export function docTemplateKind(s, id) {
+  const t = templatesOf(s).find(x => x.id === id);
+  if (!t) return isPluginTemplate(id) ? 'Plugin template' : 'Template no longer available';
+  return t.kind === 'plugin' ? 'Plugin template' : t.kind === 'skill' ? 'Skill' : t.kind === 'custom' ? 'Your template' : 'Built-in template';
+}
+
+/** A document's link to its template: a plugin template is only read (its View). */
+export const templateLinkLabel = id => (isPluginTemplate(id) ? 'View the template' : 'Edit the template');
 export const rulesOf = s => (s?.records || []).filter(r => r.kind === 'meeting_rule').map(r => ({ ...RULE_DEFAULTS, ...r.data, id: r.id }));
 
 /** rules.rs `people`: the organizer and everyone invited (not rooms), each once by address (else
@@ -672,24 +701,30 @@ export function lineAt(segments, ref) {
 
 // ---------------------------------------------------------------- hash (R6)
 
-/** The app's routes, as hashes name them. */
-export const HASH_ROUTES = ['today', 'calendar', 'meetings', 'tasks', 'inbox', 'automations', 'analytics', 'settings'];
+/** The app's routes, as hashes name them. `ask` (`#/ask`, `#/ask/<thread>`) is a route like
+ *  `settings`, not a menu page: hiding pages never hides it. */
+export const HASH_ROUTES = ['today', 'calendar', 'meetings', 'tasks', 'inbox', 'automations', 'analytics', 'settings', 'ask'];
 
-/** `#/route/tab`, and `#/meetings/<encoded id>/<tab>` for a meeting: `{route, meetingId, tab}`;
- *  an unknown route is Today, an empty hash `route: null`. */
+/** `#/route/tab`, and `#/meetings/<encoded id>/<pane>` for a meeting: `{route, meetingId, pane}`;
+ *  an unknown route is Today, an empty hash `route: null`. `pane` is null when the hash has none,
+ *  or one unknown to `PANES` (an old `/people` link included): the page decides then. */
 export function parseHash(hash) {
   const raw = String(hash ?? '').replace(/^#\/?/, '');
-  if (!raw) return { route: null, meetingId: null, tab: null };
+  if (!raw) return { route: null, meetingId: null, pane: null };
   const [head, a, b] = raw.split('/');
   const route = HASH_ROUTES.includes(head) ? head : 'today';
-  if (route !== 'meetings') return { route, meetingId: null, tab: a || null };
+  if (route !== 'meetings') return { route, meetingId: null, pane: a || null };
   let meetingId = null;
   try {
     meetingId = a ? decodeURIComponent(a) : null;
   } catch {
     meetingId = null;
   }
-  return { route, meetingId, tab: TABS.includes(b) ? b : null };
+  return { route, meetingId, pane: PANES.includes(b) ? b : null };
 }
 
-export const meetingHash = (id, tab) => (id ? `#/meetings/${encodeURIComponent(id)}/${TABS.includes(tab) ? tab : 'notes'}` : '#/meetings');
+/** The hash for a meeting on section `pane` (Notes for none, or an unknown one). */
+export function meetingHash(id, pane) {
+  if (!id) return '#/meetings';
+  return `#/meetings/${encodeURIComponent(id)}/${paneForView(pane) || 'notes'}`;
+}

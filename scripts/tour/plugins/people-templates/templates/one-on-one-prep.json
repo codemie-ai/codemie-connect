@@ -1,0 +1,12 @@
+{
+  "type": "automation",
+  "id": "one-on-one-prep",
+  "name": "One-on-one prep",
+  "description": "Every Monday morning, lists what to raise with each person you meet one to one this week.",
+  "automation": {
+    "trigger": { "kind": "schedule", "days": [1], "time": "08:30" },
+    "read": { "calendarToday": true },
+    "prompt": "For each one-to-one meeting in my calendar, list what to raise with that person: open questions, promises either of us made, and anything to thank them for.",
+    "deliver": { "today": true }
+  }
+}

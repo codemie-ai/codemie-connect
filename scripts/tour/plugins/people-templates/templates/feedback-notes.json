@@ -1,0 +1,11 @@
+{
+  "type": "note",
+  "id": "feedback-notes",
+  "name": "Feedback notes",
+  "description": "Feedback for each person in the meeting, with examples from what they said.",
+  "note": {
+    "prompt": "From {{transcript}}, write feedback for each person in the meeting: what went well and what to try next time, each with an example from what they said.",
+    "sections": ["summary", "feedback"],
+    "extractTasks": false
+  }
+}

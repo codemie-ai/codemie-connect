@@ -1,7 +1,7 @@
 // Settings. Microsoft 365 is one sign-in: every source syncs automatically.
 import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, card, emptyState, field, select, settingRow, toggle, textInput, spinner } from './ui.js';
+import { avatar, badge, button, card, emptyState, field, segmented, select, settingRow, toggle, textInput, spinner } from './ui.js';
 import { records, syncShown, SYNC_EVERY, sourceCounts, chatCatalog, connectionState, tasksDueJob } from './selectors.js';
 import { calendarCatalog } from './calendar-model.js';
 import { formatDateTime, agoLabel } from './format.js';
@@ -10,15 +10,22 @@ import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
+import { viewOf } from './view-mode.js';
+import { providerSettings, whereTasksLive } from './settings-tasks.js';
+import { menuBarCard } from './menu-bar.js';
+import { voiceCard } from './settings-voice.js';
 import { MOD_THEN_SHIFT } from './platform.js';
 
-export const SETTINGS_TABS = [
+/** Compact's tabs: Tasks sits in Workspace after Notifications. */
+const COMPACT_TABS = [
   ['Workspace', 'general', 'General', 'settings'],
-  ['', 'ai', 'Claude', 'spark'],
+  ['', 'ai', 'AI', 'spark'],
   ['', 'microsoft', 'Microsoft 365', 'link'],
   ['', 'appearance', 'Appearance', 'palette'],
   ['', 'layout', 'Layout', 'layout'],
   ['', 'notifications', 'Notifications', 'bell'],
+  ['', 'meetings-tasks', 'Tasks', 'tasks'],
+  ['', 'voice', 'Your voice', 'reply'],
   ['', 'queues', 'Rules & schedules', 'sliders'],
   ['', 'privacy', 'Data & privacy', 'shield'],
   ['', 'plugins', 'Plugins', 'puzzle'],
@@ -26,7 +33,6 @@ export const SETTINGS_TABS = [
   ['', 'meetings-templates', 'Note templates', 'note'],
   ['', 'meetings-rules', 'Automatic rules', 'automations'],
   ['', 'meetings-glossary', 'Glossary & tags', 'book'],
-  ['', 'meetings-tasks', 'Tasks', 'tasks'],
   ['CodeMie', 'cm-overview', 'Overview', 'spark'],
   ['', 'cm-profiles', 'Profiles', 'user'],
   ['', 'cm-agents', 'Coding agents', 'terminal'],
@@ -35,22 +41,37 @@ export const SETTINGS_TABS = [
   ['Application', 'activity', 'Activity', 'activity'],
   ['', 'updates', 'Updates & about', 'update'],
 ];
-/** The tabs by group, in order: [{name, items: [[id, text, icon]]}]. */
-export const SETTINGS_GROUPS = SETTINGS_TABS.reduce((groups, [name, id, text, ico]) => {
+/** Default's tabs: the same ids and names, with Tasks as the last item of Meetings, as in the
+ *  original (the one move; "Your voice" and "AI" keep their places). */
+const DEFAULT_TABS = (() => {
+  const tasks = COMPACT_TABS.find(([, id]) => id === 'meetings-tasks');
+  const rest = COMPACT_TABS.filter(tab => tab !== tasks);
+  const at = rest.findIndex(([, id]) => id === 'cm-overview');
+  return [...rest.slice(0, at), tasks, ...rest.slice(at)];
+})();
+/** The tabs for a View (`viewOf(settings)`), `[group, id, text, icon]` where `group` names the
+ *  group an item starts: Compact's order, or Default's (anything that isn't 'compact'). */
+export const settingsTabs = view => (view === 'compact' ? COMPACT_TABS : DEFAULT_TABS);
+const groupsOf = tabs => tabs.reduce((groups, [name, id, text, ico]) => {
   if (name) groups.push({ name, items: [] });
   groups.at(-1).items.push([id, text, ico]);
   return groups;
 }, []);
+const GROUPS = { compact: groupsOf(COMPACT_TABS), default: groupsOf(DEFAULT_TABS) };
+/** The tabs of a View by group, in order: [{name, items: [[id, text, icon]]}]. The group names
+ *  are the same in both (saved folds keep working). */
+export const settingsGroups = view => (view === 'compact' ? GROUPS.compact : GROUPS.default);
 /** The Settings menu's rail width, its limits and its default width, in px. */
 export const SETTINGS_MENU = { rail: 58, min: 200, max: 400, def: 272 };
 
 /** Tab ids from before the native CodeMie tabs (bookmarks, notifications, old hash links). */
 export const LEGACY_TAB_REDIRECTS = { installation: 'cm-overview', tools: 'cm-agents', desktop: 'cm-apps', health: 'cm-health', usage: 'cm-overview' };
 
-/** The tab a requested id resolves to: a current tab, a redirected old one, or General. */
+/** The tab a requested id resolves to: a current tab, a redirected old one, or General. Both
+ *  views have the same ids, so a link opens its page in either. */
 export function settingsTabFor(tab) {
   const id = LEGACY_TAB_REDIRECTS[tab] || tab;
-  return SETTINGS_TABS.some(([, t]) => t === id) ? id : 'general';
+  return COMPACT_TABS.some(([, t]) => t === id) ? id : 'general';
 }
 
 const TAB_DESCRIPTIONS = {
@@ -60,36 +81,46 @@ const TAB_DESCRIPTIONS = {
   'cm-apps': 'Let the apps you already use answer with CodeMie models.',
   'cm-health': 'Checks in plain language with a fix for each problem — and every command CodeMie ran.',
   general: 'Time zone, background behaviour, optional AI and where your data is kept.',
-  ai: 'Choose which Claude drafts and summarizes for you, and what it costs.',
+  ai: 'Which profile and model does each job, a fallback for each, and what it costs.',
   microsoft: 'Your calendar, Outlook and Teams — connected with one sign-in.',
   appearance: 'Choose how CodeMie Connect looks on your desktop.',
-  notifications: 'Desktop reminders, critical alerts and quiet hours.',
+  notifications: 'Desktop reminders, critical alerts, quiet hours and the menu-bar count.',
+  voice: 'What Connect adds to your AI reply drafts so they sound like you.',
   queues: 'Critical keywords and scheduled reminders.',
   privacy: 'What is stored on this device and how to remove it.',
   activity: 'Background work: synchronization, reminders and drafts.',
   updates: 'Version information and application updates.',
   ...MEETINGS_TAB_TEXT,
 };
+/** Default's page descriptions that went back to the original's (the others are the same in both views). */
+const DEFAULT_DESCRIPTIONS = { notifications: 'Desktop reminders, critical alerts and quiet hours.' };
 
 export function settings(s, ctx) {
   const { state, auth } = ctx;
   const tab = state.settingsTab;
+  const view = viewOf(s.settings);
+  const tabs = settingsTabs(view);
+  const groups = settingsGroups(view);
   const panels = {
     general: () => generalPanel(s, state.storage),
     // A CodeMie profile's sign-in as Settings → CodeMie read it (one readiness per profile).
-    ai: () => aiPanel(state.ai, { codemie: ctx.codemie?.signIn }),
+    ai: () => aiPanel(state.ai, { codemie: ctx.codemie?.signIn, plugins: ctx.plugins?.ui?.installed || [] }),
     microsoft: () => microsoftPanel(s, auth),
     appearance: () => appearancePanel(s),
     layout: () => layoutPanel(s, ctx.layout),
     notifications: () => notificationsPanel(s),
+    // Settings › Your voice (reply voice design §5): the controller's view state and the
+    // installed plugins (a provider's name while it loads).
+    voice: () => voiceCard(s, { ...(state.voice || {}), now: ctx.now ?? Date.now(), plugins: ctx.plugins?.ui?.installed || [] }),
     queues: () => queuesPanel(s),
     privacy: () => privacyPanel(s),
     activity: () => activityPanel(s),
     updates: () => updatesPanel(state),
   };
   // Settings → Plugins, a plugin's page there, or one of its own sections (drawn in its frame).
+  const providesTasks = id => (s.taskProvider?.available || []).some(a => a.id === `plugin:${id}`);
   const plugins = tab === 'plugins' && ctx.plugins
-    ? pluginsPage(ctx.plugins.ui, ctx.plugins.path, { status: ctx.plugins.status, sections: ctx.plugins.sections })
+    ? pluginsPage(ctx.plugins.ui, ctx.plugins.path, { status: ctx.plugins.status, sections: ctx.plugins.sections, providesTasks })
     : null;
   // Settings → CodeMie: panels, dots and header actions come from codemie/controller.js.
   const codemie = ctx.codemie;
@@ -99,9 +130,9 @@ export function settings(s, ctx) {
   const msView = meetingsTab ? state.meetingsSettings || newMeetingsSettingsView() : null;
   const ms = meetingsTab ? meetingsSettingsHeader(tab, s, msView) : null;
   const content = plugins ? plugins.content : tab.startsWith('cm-') ? (codemie?.panel(tab) ?? '')
-    : meetingsTab ? meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
-  const label = plugins ? plugins.label : ms?.label || SETTINGS_TABS.find(([, id]) => id === tab)?.[2] || 'Settings';
-  const description = plugins ? plugins.description : ms ? ms.description : TAB_DESCRIPTIONS[tab];
+    : meetingsTab ? (tab === 'meetings-tasks' ? taskProviderCards(s, ctx) : '') + meetingsSettingsPanel(tab, s, { v: msView, auth, now: ctx.now ?? Date.now(), knowledgeVaults: ctx.knowledgeVaults }) : (panels[tab] || panels.general)();
+  const label = plugins ? plugins.label : ms?.label || tabs.find(([, id]) => id === tab)?.[2] || 'Settings';
+  const description = plugins ? plugins.description : ms ? ms.description : view === 'default' && DEFAULT_DESCRIPTIONS[tab] || TAB_DESCRIPTIONS[tab];
   const path = ctx.plugins?.path;
   const sections = ctx.plugins?.sections || [];
   const subnav = id => (id === 'plugins' && sections.length
@@ -127,12 +158,12 @@ export function settings(s, ctx) {
     const gid = `ws-group-${g.name.toLowerCase()}`;
     return `<div class="ws-nav-section${folded ? ' ws-folded' : ''}"><button type="button" class="ws-nav-group" data-action="settings-group" data-group="${e(g.name)}" aria-expanded="${!folded}" aria-controls="${gid}" title="${folded ? 'Show' : 'Hide'} ${e(g.name)} · ⌥-click keeps only this group open" ${q ? 'disabled' : ''}>${icon('chevron-down', 'ws-group-chev')}<span>${e(g.name)}</span>${folded ? `<small class="ws-count">${hits.length}</small>` : ''}${alert ? '<span class="ws-dot-alert" aria-label="Something here needs attention"></span>' : ''}</button><div class="ws-nav-items" id="${gid}">${shown.map(([id, text, ico]) => item(id, text, ico)).join('')}</div></div>`;
   };
-  const anyOpen = SETTINGS_GROUPS.some(g => !menu.folded.includes(g.name));
+  const anyOpen = groups.some(g => !menu.folded.includes(g.name));
   const foldTitle = anyOpen ? 'Fold all groups' : 'Unfold all groups';
   const shrinkTitle = `${rail ? 'Expand' : 'Shrink'} the Settings menu (${MOD_THEN_SHIFT}\\)`;
   const width = rail ? SETTINGS_MENU.rail : Math.min(SETTINGS_MENU.max, Math.max(SETTINGS_MENU.min, menu.width));
   const sized = rail || width !== SETTINGS_MENU.def ? ` style="--ws-settings-w:${width}px"` : '';
-  const found = SETTINGS_GROUPS.map(menuGroup).join('');
+  const found = groups.map(menuGroup).join('');
   return `<div class="ws-settings-layout"${sized}>
     <aside class="ws-settings-sidebar${rail ? ' ws-settings-rail' : ''}">
       <div class="ws-settings-heading"><div class="ws-settings-heading-copy"><h1>Settings</h1><p>Preferences and connected services.</p></div>${rail ? '' : button('', { action: 'settings-groups-all', iconName: anyOpen ? 'collapse' : 'expand', variant: 'ghost', size: 'sm', title: foldTitle })}${button('', { action: 'settings-menu-toggle', iconName: rail ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', size: 'sm', title: shrinkTitle, attrs: { 'aria-expanded': String(!rail), 'data-tip': rail ? 'Expand menu' : undefined } })}</div>
@@ -145,6 +176,31 @@ export function settings(s, ctx) {
       <div class="ws-settings-panels${plugins?.fill ? ' ws-settings-panels-fill' : ''}" data-plugin-clip>${content}</div>
     </section>
   </div>`;
+}
+
+// ---------------------------------------------------------------- Tasks (task-provider design §11)
+
+/** Settings › Tasks's own cards, drawn before the tab's existing content (ruling 1): "Where your
+ *  tasks live" and, under the chosen plugin, its settings. `ctx.state.tasks.provider` holds the
+ *  Check answer and the busy flags (`tasks-controller.js`'s own view state); `ctx.plugins.ui.installed`
+ *  is Task 2's `installed[].settings`. */
+function taskProviderCards(s, ctx) {
+  const tp = s.taskProvider;
+  const active = tp?.active || 'local';
+  const available = tp?.available || [{ id: 'local', name: 'Connect' }];
+  const now = ctx.now ?? Date.now();
+  const zone = s.settings.timeZone;
+  const v = ctx.state?.tasks?.provider || { busy: {}, check: null, checking: false, savingSecret: false };
+  const where = whereTasksLive({ active, available, tp, now, zone, busy: v.busy });
+  if (active === 'local') return where;
+  const pluginId = active.replace(/^plugin:/, '');
+  const plugin = (ctx.plugins?.ui?.installed || []).find(p => p.id === pluginId);
+  const under = providerSettings({
+    providerId: active, pluginId, name: available.find(a => a.id === active)?.name || pluginId,
+    settings: plugin?.settings || [], tp, now, zone, check: v.checking ? null : v.check, checking: v.checking,
+    savingSecret: v.savingSecret, copyOffered: !!tp?.copyOffered,
+  });
+  return where + under;
 }
 
 // ---------------------------------------------------------------- General
@@ -160,16 +216,17 @@ function generalPanel(s, storage = {}) {
       </form>
       ${settingRow({ title: 'Keep running in the menu bar', text: 'Closing the window keeps Connect syncing and reminding. Quit from the menu bar stops it.', control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': 'Keep running in the menu bar' } }) })}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
-      ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
+      ${settingRow({ title: 'AI reply drafts', text: `Choose Claude Code or a CodeMie profile for drafts and summaries. ${viewOf(s.settings) === 'compact' ? 'Nothing is sent without your click.' : 'Connect never sends without your review.'}`, control: button('AI settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
 }
 
 // ---------------------------------------------------------------- Microsoft 365
 
-const WRITE_CAPS = [
+// How replies are sent depends on the view: Default reviews each one, Compact has its own rules.
+const writeCaps = compact => [
   ['calendar_write', 'Create calendar events', 'Schedule events from Connect. You review every event before it is created.', 'calendar'],
-  ['mail_send', 'Reply in Outlook', 'Send Outlook replies you wrote and reviewed in Connect.', 'mail'],
-  ['chat_send', 'Reply in Teams', 'Reply in existing Teams chats after review.', 'chat'],
+  ['mail_send', 'Reply in Outlook', compact ? 'Send Outlook replies from Connect. You see To, Cc and the subject before each one goes.' : 'Send Outlook replies you wrote and reviewed in Connect.', 'mail'],
+  ['chat_send', 'Reply in Teams', compact ? 'Send Teams replies from Connect when you click Send. They go at once.' : 'Reply in existing Teams chats after review.', 'chat'],
 ];
 
 function microsoftPanel(s, auth) {
@@ -224,10 +281,11 @@ function microsoftPanel(s, auth) {
     ${settingRow({ title: 'Message history', text: 'How far back Outlook and Teams are read on first sync.', control: select([[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days']], s.settings.syncDays, { 'data-action': 'sync-days', 'aria-label': 'Message history' }) })}
     ${settingRow({ title: 'Check for new mail and chats', text: 'In the background, without a Syncing badge. A hidden window checks at most every 5 minutes; calendars refresh every 5 minutes.', control: select(SYNC_EVERY, s.settings.syncEveryMin || 1, { 'data-action': 'sync-every', 'aria-label': 'Check for new mail and chats' }) })}`,
   });
+  const compact = viewOf(s.settings) === 'compact';
   const permissions = card({
     title: 'Allow actions', iconName: 'shield',
-    body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. Every action is shown for review before anything is sent.</p>
-      ${WRITE_CAPS.map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
+    body: `<p class="ws-muted ws-hint">Connect reads only by default. Turn on an action and Microsoft asks you to approve it once. ${compact ? 'Nothing is sent without your click.' : 'Every action is shown for review before anything is sent.'}</p>
+      ${writeCaps(compact).map(([cap, title, text, ico]) => settingRow({ iconName: ico, title, text, control: toggle({ action: 'graph-permission', checked: c.enabled.includes(cap), attrs: { 'data-cap': cap, 'aria-label': title, disabled: needsLogin || pending } }) })).join('')}`,
   });
   return account + synced + permissions + advancedRegistration(s);
 }
@@ -265,7 +323,8 @@ function appearancePanel(s) {
     <span class="ws-theme-preview${theme === 'system' ? ' ws-theme-preview-system' : ''}">${theme === 'system' ? '<img src="workspace/assets/light-theme-card.svg" alt=""><img src="workspace/assets/dark-theme-card.svg" alt="">' : `<img src="workspace/assets/${theme}-theme-card.svg" alt="">`}</span>
     <span class="ws-theme-label"><span class="ws-radio-dot" aria-hidden="true"></span>${theme[0].toUpperCase() + theme.slice(1)}</span>
   </button>`;
-  return card({ title: 'Theme', iconName: 'palette', body: `<div class="ws-theme-options">${['light', 'dark', 'system'].map(choice).join('')}</div><p class="ws-muted ws-hint">System follows your operating-system appearance.</p>` });
+  return card({ title: 'Theme', iconName: 'palette', body: `<div class="ws-theme-options">${['light', 'dark', 'system'].map(choice).join('')}</div><p class="ws-muted ws-hint">System follows your operating-system appearance.</p>` })
+    + card({ title: 'View', iconName: 'layout', body: `${segmented([['compact', 'Compact'], ['default', 'Default']], viewOf(s.settings), 'view-set', 'view', 'View')}<p class="ws-muted ws-hint">Compact uses smaller text and opens messages in place.</p>` });
 }
 
 // ---------------------------------------------------------------- Notifications
@@ -285,7 +344,7 @@ function notificationsPanel(s) {
         ${button('Save', { type: 'submit' })}
       </form>
       <p class="ws-muted ws-hint">Critical alerts can bypass Connect’s quiet hours, never macOS Focus.</p>`,
-  });
+  }) + menuBarCard(s);
 }
 
 // ---------------------------------------------------------------- Rules & schedules

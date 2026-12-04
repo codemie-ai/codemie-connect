@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createShim, startFrame, createStorage, textOf, hostWords, renameTable, renameHost } from '../plugins/frame/shim.js';
+import { minutesLine } from '../workspace/view-meeting-sections.js';
+import { createShim, startFrame, createStorage, textOf, minutesText, hostWords, renameTable, renameHost } from '../plugins/frame/shim.js';
 import { checkFromFrame, checkFromWindow, V } from '../plugins/frame/messages.js';
 import { esc, setRow, setCard, sw, relDay, ago } from '../plugins/frame/kit.js';
 import { createPluginHost, internalRoute, openableUrl, callLink } from '../plugins/host.js';
@@ -75,8 +76,10 @@ function frameWindow() {
   return { win, doc, parent, els, head, classes, replaced };
 }
 
-/** A shim connected straight to a test port, its client half `apply`; `got` is what it posts. */
-async function connected(apply, { theme = 'light', id = 'obsidian' } = {}) {
+/** A shim connected straight to a test port, its client half `apply`; `got` is what it posts.
+ *  `phrases`: the plugin's own words that name Echo (`renameTable`), as the window would hand
+ *  them over from `plugins::phrases`. */
+async function connected(apply, { theme = 'light', id = 'obsidian', phrases = [] } = {}) {
   const fw = frameWindow();
   const shim = shimOf(fw, { importClient: async () => ({ apply }) });
   const { port1, port2 } = new MessageChannel();
@@ -84,7 +87,7 @@ async function connected(apply, { theme = 'light', id = 'obsidian' } = {}) {
   port1.onmessage = event => got.push(event.data);
   shim.onWindowMessage({
     source: fw.parent, ports: [port2],
-    data: { v: V, id: 0, kind: 'event', type: 'connect', plugin: { id, name: 'Knowledge', version: '1.0.1', client: 'client.js' }, host: { name: 'CodeMie Connect' }, theme, where: { view: '', section: '', route: '' }, storage: {} },
+    data: { v: V, id: 0, kind: 'event', type: 'connect', plugin: { id, name: 'Knowledge', version: '1.0.1', client: 'client.js', phrases }, host: { name: 'CodeMie Connect' }, theme, where: { view: '', section: '', route: '' }, storage: {} },
   });
   await settle(30);
   const send = m => port1.postMessage({ v: V, id: 0, ...m });
@@ -836,6 +839,29 @@ test('a_slots_html_becomes_one_line_of_text', () => {
   assert.equal(textOf('x'.repeat(400)).length, 300);
 });
 
+test('minutes keep lines, headings and bullets, and never markup', () => {
+  assert.equal(
+    minutesText('<h2>Mood</h2><p>Calm &amp; dry</p><ul><li>one</li><li>two</li></ul><script>x()</script><img src=x onerror=y>'),
+    '## Mood\nCalm & dry\n- one\n- two',
+  );
+  assert.equal(minutesText('a'.repeat(30000)).length, 20000);
+  assert.equal(minutesText(null), '');
+  // <br> ends a line; a <div> closes one too; folded spaces, trimmed lines.
+  assert.equal(minutesText('A<br>B<div>  C   D  </div>E'), 'A\nB\nC D\nE');
+  // Whitespace that only pretty-prints a plugin's HTML (before the first tag, or between tags)
+  // never becomes a leading or blank line (fix round 1, Important 1).
+  assert.equal(minutesText('  <p>x</p>'), 'x');
+  assert.equal(minutesText('<div>\n<h2>T</h2>\n<p>a</p></div>'), '## T\na');
+  // An empty heading or bullet is dropped, not kept as a bare "##" or "-".
+  assert.equal(minutesText('<h2></h2><p>x</p>'), 'x');
+  assert.equal(minutesText('<ul><li></li><li>x</li></ul>'), '- x');
+  // Cutting at 20,000 never splits a surrogate pair (an emoji straddling the cut is dropped
+  // whole, not left as a lone, unpaired surrogate).
+  const atBoundary = minutesText(`${'a'.repeat(19999)}\u{1F600}tail`);
+  assert.equal(atBoundary.length, 19999);
+  assert.doesNotMatch(atBoundary, /[\ud800-\udbff]$/, 'no lone leading surrogate at the end');
+});
+
 test('call_slots_reach_the_window_as_text_and_a_chosen_item_runs_in_the_frame', async () => {
   const seen = { after: [], runs: [] };
   const t = await connected(ctx => {
@@ -848,11 +874,11 @@ test('call_slots_reach_the_window_as_text_and_a_chosen_item_runs_in_the_frame', 
   });
   const slots = () => t.events().filter(m => m.type === 'slots');
   assert.equal(slots().length, 1, 'no meeting yet: empty slots, once');
-  assert.deepEqual(slots()[0], { type: 'slots', call: '', header: [], menu: [], minutes: [] });
+  assert.deepEqual(slots()[0], { type: 'slots', call: '', header: [], menu: [], minutes: [], lines: [], minutesSlot: true });
   t.send({ kind: 'event', type: 'call', call: CALL, where: { view: 'calls', section: '', route: '' } });
   await settle(20);
   assert.deepEqual(t.ctx.where(), { view: 'calls', section: '', route: '' });
-  assert.deepEqual(slots().at(-1), { type: 'slots', call: CALL.name, header: ['Sync → Work'], menu: ['Open in Work', 'Save to Knowledge…'], minutes: ['Then saved to Work.'] });
+  assert.deepEqual(slots().at(-1), { type: 'slots', call: CALL.name, header: ['Sync → Work'], menu: ['Open in Work', 'Save to Knowledge…'], minutes: ['Then saved to Work.'], lines: ['Then saved to Work.'], minutesSlot: true });
   assert.deepEqual(seen.after.at(-1), ['<button class="kn-chip">Sync → <b>Work</b> ▾</button>', CALL.name], 'after() gets a box with its HTML');
   assert.ok(t.events().some(m => m.type === 'error' && /when broke/.test(m.message)), 'a broken item is told, the rest drawn');
   // Drawn again with nothing new: not sent again.
@@ -874,7 +900,7 @@ test('call_slots_reach_the_window_as_text_and_a_chosen_item_runs_in_the_frame', 
   // No meeting: empty again; a stale index runs nothing.
   t.send({ kind: 'event', type: 'call', call: null, where: { view: 'meetings', section: '', route: '' } });
   await settle(20);
-  assert.deepEqual(slots().at(-1), { type: 'slots', call: '', header: [], menu: [], minutes: [] });
+  assert.deepEqual(slots().at(-1), { type: 'slots', call: '', header: [], menu: [], minutes: [], lines: [], minutesSlot: true });
   t.send({ kind: 'event', type: 'slot', slot: 'call.menu', index: 0 });
   await settle(20);
   assert.equal(seen.runs.length, 2);
@@ -883,6 +909,142 @@ test('call_slots_reach_the_window_as_text_and_a_chosen_item_runs_in_the_frame', 
   t.ctx.ui.closeSheet();
   await settle(20);
   assert.deepEqual(t.events().filter(m => m.type === 'sheet'), [{ type: 'sheet', open: true }, { type: 'sheet', open: false }]);
+});
+
+test('a rename that lengthens minutes is cut again afterward, so the schema never drops the whole slots message (fix round 1, Important 3)', async () => {
+  const phrase = "Echo's dashboard"; // renameHost: a phrase of 12+ chars is a plain substring swap
+  const prefix = 'a'.repeat(20000 - phrase.length - 2); // 2 characters short of 20,000 before the rename
+  const t = await connected(ctx => {
+    ctx.slots.add('call.minutes', { id: 'm', render: () => `${prefix}${phrase}` });
+  }, { phrases: [phrase] });
+  t.send({ kind: 'event', type: 'call', call: CALL, where: { view: 'calls', section: '', route: '' } });
+  await settle(20);
+  const slots = t.events().filter(m => m.type === 'slots').at(-1);
+  assert.equal(slots.minutes.length, 1);
+  // The rename happened (Echo -> Connect grew the text by 3, past 20,000) and the *renamed* text
+  // is what got cut — its tail, "dashboard", loses its last letter, not "Echo's" surviving unrenamed.
+  assert.doesNotMatch(slots.minutes[0], /Echo/, 'fully renamed, nothing left to rename');
+  assert.match(slots.minutes[0], /Connect's dashboar.?$/);
+  assert.ok(slots.minutes[0].length <= 20000, `length ${slots.minutes[0].length}: must be cut again after the rename, not before`);
+  // The whole message still passes the schema: header and menu are not dropped along with it.
+  assert.ok(checkFromFrame({ v: V, id: 0, kind: 'event', ...slots }));
+});
+
+/** The last slots a frame sends for `CALL` when its `call.minutes` items draw `htmls`. */
+async function minutesSent(htmls, opts) {
+  const t = await connected(ctx => {
+    for (const html of htmls) ctx.slots.add('call.minutes', { render: () => html });
+  }, opts);
+  t.send({ kind: 'event', type: 'call', call: CALL, where: { view: 'calls', section: '', route: '' } });
+  await settle(20);
+  const sent = t.events().filter(m => m.type === 'slots').at(-1);
+  assert.ok(checkFromFrame({ v: V, id: 0, kind: 'event', ...sent }), 'the schema takes it');
+  return sent;
+}
+
+test('each minutes item is also sent as the original one line of text, and minutes stay as they are', async () => {
+  // [HTML, the line the first version sent (and Default draws), the minutes Compact reads].
+  for (const [html, line, minutes] of [
+    ['<h3>Summary</h3><ul><li>Ship it</li><li>Call Bob</li></ul>', 'Summary Ship it Call Bob', '### Summary\n- Ship it\n- Call Bob'],
+    ['<li>One item</li>', 'One item', '- One item'],
+    ['<table><tr><td>Budget</td><td>12k</td></tr></table>', 'Budget 12k', 'Budget12k'],
+    ['<section>Pod</section><section>Ready</section>', 'Pod Ready', 'PodReady'],
+    ['<div><svg><title>Pod icon</title></svg>Updating</div>', 'Updating', 'Pod iconUpdating'],
+    // A marker the plugin wrote itself stays.
+    ['<p># not a heading</p><p>- &lt;b&gt;</p>', '# not a heading - <b>', '# not a heading\n- <b>'],
+    ['x'.repeat(301), `${'x'.repeat(299)}…`, 'x'.repeat(301)],
+    ['x'.repeat(300), 'x'.repeat(300), 'x'.repeat(300)],
+  ]) {
+    const sent = await minutesSent([html]);
+    assert.deepEqual([sent.lines, sent.minutes], [[line], [minutes]], html.slice(0, 80));
+    assert.equal(minutesLine(sent.lines[0]), line, 'Default draws it as it is');
+  }
+});
+
+test('a minutes line has the same renames, leaves out empty items and stops at eight', async () => {
+  const renamed = await minutesSent(["<li>See Echo's dashboard</li>"], { phrases: ["Echo's dashboard"] });
+  assert.deepEqual([renamed.lines, renamed.minutes], [["See Connect's dashboard"], ["- See Connect's dashboard"]]);
+  // Each list leaves out its own empty items: an icon's title is minutes but no line, a lone "#" a line but no minutes.
+  const some = await minutesSent(['', '<svg><title>Icon</title></svg>', '<p>#</p>', '<p>Last</p>']);
+  assert.deepEqual([some.lines, some.minutes], [['#', 'Last'], ['Icon', 'Last']]);
+  const many = await minutesSent(['', ...Array.from({ length: 10 }, (_, i) => `<li>Item ${i}</li>`)]);
+  assert.deepEqual(many.lines, Array.from({ length: 8 }, (_, i) => `Item ${i}`));
+  assert.deepEqual(many.minutes, Array.from({ length: 8 }, (_, i) => `- Item ${i}`));
+});
+
+test('a rename that lengthens a minutes line is cut again, so the schema never drops the whole slots message', async () => {
+  const phrase = "Echo's dashboard";
+  const sent = await minutesSent([`${'a'.repeat(300 - phrase.length)}${phrase}`], { phrases: [phrase] });
+  assert.equal(sent.lines[0].length, 300);
+  assert.match(sent.lines[0], /Connect's dashb…$/);
+  assert.match(sent.minutes[0], /Connect's dashboard$/, 'minutes keep it whole');
+});
+
+test('a minutes line reads the same first 200,000 characters of an item as its minutes do', async () => {
+  const LIMIT = 200000; // MINUTES_INPUT_MAX in shim.js
+  // One long tag, which draws nothing, so that `text` ends right at the limit.
+  const upTo = text => `<i title="${'a'.repeat(LIMIT - text.length - 12)}">${text}`;
+  const atLimit = upTo('<b>Just before</b>');
+  assert.equal(atLimit.length, LIMIT);
+  // Exactly at the limit: all of it, as textOf reads the whole item.
+  const whole = await minutesSent([atLimit]);
+  assert.deepEqual(whole.lines, [textOf(atLimit)]);
+  assert.deepEqual([whole.lines, whole.minutes], [['Just before'], ['Just before']]);
+  // Past it: what comes before the limit stays, what comes after goes, in both.
+  const past = await minutesSent([`${atLimit} and after`]);
+  assert.deepEqual([past.lines, past.minutes], [['Just before'], ['Just before']]);
+  // Text that only starts after the limit draws nothing, and the next item is read as usual.
+  const none = await minutesSent([`${upTo('')}After`, '<p>Next</p>']);
+  assert.deepEqual([none.lines, none.minutes], [['Next'], ['Next']]);
+});
+
+test('slots are sent when only the minutes or only their lines change, with one render per item each time', async () => {
+  let html = '<p>A B</p>';
+  let drawn = 0;
+  const t = await connected(ctx => {
+    ctx.slots.add('call.minutes', { render: () => { drawn += 1; return html; } });
+  });
+  const slots = () => t.events().filter(m => m.type === 'slots');
+  t.send({ kind: 'event', type: 'call', call: CALL, where: { view: 'calls', section: '', route: '' } });
+  await settle(20);
+  const draw = async next => {
+    html = next;
+    const [sent, before] = [slots().length, drawn];
+    t.ctx.render();
+    await settle(20);
+    assert.equal(drawn - before, 1, 'one render');
+    return slots().length - sent;
+  };
+  assert.deepEqual([slots().at(-1).minutes, slots().at(-1).lines], [['A B'], ['A B']]);
+  assert.equal(await draw('<p>A</p><p>B</p>'), 1, 'only the minutes changed');
+  assert.deepEqual([slots().at(-1).minutes, slots().at(-1).lines], [['A\nB'], ['A B']]);
+  assert.equal(await draw('<p>A</p><td></td><p>B</p>'), 0, 'neither changed');
+  assert.equal(await draw('<p>AB</p>'), 1);
+  assert.equal(await draw('<p><td>A</td><td>B</td></p>'), 1, 'only the line changed');
+  assert.deepEqual([slots().at(-1).minutes, slots().at(-1).lines], [['AB'], ['A B']]);
+});
+
+test('the window gets a frame’s minutes lines with its slots, also when they are all it has', async () => {
+  const w = await helloLoaded();
+  let html = '<h3>Summary</h3><ul><li>Ship it</li></ul>';
+  w.shim.ctx.slots.add('call.minutes', { render: () => html });
+  w.host.setCall(CALL);
+  await settle(30);
+  const slot = { plugin: 'hello', pluginName: 'Hello', call: CALL.name, header: [], menu: [] };
+  assert.deepEqual(w.host.callSlots(), [{ ...slot, minutes: ['### Summary\n- Ship it'], lines: ['Summary Ship it'] }]);
+  const redraw = async next => {
+    html = next;
+    const told = w.events.slots;
+    w.shim.ctx.render();
+    await settle(30);
+    return w.events.slots - told;
+  };
+  assert.equal(await redraw('<p>#</p>'), 1);
+  assert.deepEqual(w.host.callSlots(), [{ ...slot, minutes: [], lines: ['#'] }], 'a line alone');
+  assert.equal(await redraw('<svg><title>Icon</title></svg>'), 1);
+  assert.deepEqual(w.host.callSlots(), [{ ...slot, minutes: ['Icon'], lines: [] }], 'minutes alone');
+  assert.equal(await redraw(''), 1);
+  assert.deepEqual(w.host.callSlots(), []);
 });
 
 test('the_window_tells_frames_the_meeting_shows_their_slots_and_lays_a_sheet_over_itself', async () => {
@@ -894,7 +1056,7 @@ test('the_window_tells_frames_the_meeting_shows_their_slots_and_lays_a_sheet_ove
   await settle(30);
   assert.deepEqual(w.shim.state.call, CALL);
   assert.deepEqual(w.shim.ctx.where(), { view: 'calls', section: '', route: '' }, 'a meeting\'s page is Echo\'s call page');
-  assert.deepEqual(w.host.callSlots(), [{ plugin: 'hello', pluginName: 'Hello', call: CALL.name, header: ['Sync chip'], menu: ['Save to Hello…'], minutes: [] }]);
+  assert.deepEqual(w.host.callSlots(), [{ plugin: 'hello', pluginName: 'Hello', call: CALL.name, header: ['Sync chip'], menu: ['Save to Hello…'], minutes: [], lines: [] }]);
   assert.ok(w.events.slots >= 1);
   // The same meeting again tells nobody; the user's choice runs in the frame.
   const told = w.events.slots;
@@ -948,10 +1110,22 @@ test('the_schema_takes_a_call_its_slots_and_a_sheet_only_as_named', () => {
   assert.equal(ok({ type: 'slot', slot: 'call.header', index: 0 }), null);
   assert.equal(ok({ type: 'slot', slot: 'call.menu', index: 99 }), null);
   const fromFrame = m => checkFromFrame({ v: V, id: 0, kind: 'event', ...m });
-  assert.ok(fromFrame({ type: 'slots', call: 'x', header: ['a'], menu: [], minutes: [] }));
-  assert.equal(fromFrame({ type: 'slots', call: 'x', header: Array(9).fill('a'), menu: [], minutes: [] }), null);
-  assert.equal(fromFrame({ type: 'slots', call: 'x', header: ['<b>' + 'a'.repeat(300)], menu: [], minutes: [] }), null);
-  assert.equal(fromFrame({ type: 'slots', call: 'x', header: [' '], menu: [], minutes: [] }), null);
+  assert.ok(fromFrame({ type: 'slots', call: 'x', header: ['a'], menu: [], minutes: [], lines: [], minutesSlot: false }));
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: Array(9).fill('a'), menu: [], minutes: [], lines: [], minutesSlot: false }), null);
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: ['<b>' + 'a'.repeat(300)], menu: [], minutes: [], lines: [], minutesSlot: false }), null);
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: [' '], menu: [], minutes: [], lines: [], minutesSlot: false }), null);
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: [], lines: [] }), null, 'minutesSlot is required');
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: [], lines: [], minutesSlot: 'yes' }), null, 'minutesSlot is a boolean');
+  // A minutes item keeps its lines and is much longer than a chip or menu item.
+  assert.ok(fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: ['a'.repeat(20000)], lines: [], minutesSlot: true }));
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: ['a'.repeat(20001)], lines: [], minutesSlot: true }), null);
+  assert.ok(fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: ['a'.repeat(301)], lines: [], minutesSlot: true }), 'a minutes item may be longer than a chip or menu item');
+  assert.equal(fromFrame({ type: 'slots', call: 'x', header: ['a'.repeat(301)], menu: [], minutes: [], lines: [], minutesSlot: false }), null, 'a header item still stays at 300');
+  // Each minutes item's one line keeps the original limits.
+  const withLines = lines => fromFrame({ type: 'slots', call: 'x', header: [], menu: [], minutes: [], minutesSlot: true, ...(lines === undefined ? {} : { lines }) });
+  assert.ok(withLines([]));
+  assert.ok(withLines(Array(8).fill('a'.repeat(300))));
+  for (const bad of [undefined, null, 'a', { 0: 'a' }, [1], ['a', null], [''], [' \n'], Array(9).fill('a'), ['a'.repeat(301)]]) assert.equal(withLines(bad), null, JSON.stringify(bad));
   assert.ok(fromFrame({ type: 'sheet', open: true }));
   assert.equal(fromFrame({ type: 'sheet', open: 1 }), null);
   assert.equal(callLink('echo://call/2026-11-04_160426-sync'), '2026-11-04_160426-sync');

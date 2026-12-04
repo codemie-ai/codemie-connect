@@ -1,21 +1,26 @@
 // The Meetings controller with its store, dialogs and navigation faked: opening a meeting from
 // anywhere, the Make notes dialog, Side by side, editing a document against its version, and the
-// page's sections (the list's section, the meeting's tabs side by side, the header above them).
+// page's sections (the list's section and the meeting's: its header and its Notes, Transcript,
+// Tasks and Files, Default's in both views).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { listModel, listOrder, meetingItems, newMeetingsView } from '../workspace/meetings-model.js';
-import { meetings, MEETINGS_DOCK } from '../workspace/view-meetings.js';
-import { activateTab, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, visibleTabs } from '../workspace/dock-model.js';
+import { legacyMeetingsLayout, MEETINGS_DOCK } from '../workspace/view-meetings.js';
+import { activateTab, dockStore, loadDock, moveTab, normalizeDock, paneOf, saveDock, setCollapsed, toggleMax, visibleTabs } from '../workspace/dock-model.js';
+import { MEETING_SECTIONS_DOCK, meetingSections, meetings, meetingsDockOf, meetingsLegacyOf } from '../workspace/view-meeting-sections.js';
 import { WIDGETS } from '../workspace/view-today.js';
 import { newTasksView } from '../workspace/tasks-model.js';
-import { buildSnapshot, withMeetings, meetingContract, meetingFolders } from './fixtures/workspace-fixture.mjs';
+import { activeTaskTarget } from '../workspace/task-target.js';
+import { buildSnapshot, withMeetings, meetingContract, meetingFolders, aiStatus } from './fixtures/workspace-fixture.mjs';
+import { runPlan } from '../workspace/run-with.js';
 
 const NOW = Date.UTC(2026, 10, 18, 15, 20);
 const snapshot = () => withMeetings(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
 
-/** The page's sections as app.js keeps them, over `layout`: `collapse` and `show` change it the
- *  way the section controller and the hash do; `calls` lists what was collapsed or expanded. */
+/** The page's sections as app.js keeps them, over `layout`: `collapse` changes it the way the
+ *  section controller does; `calls` lists what was collapsed or expanded. */
 function fakeDock(layout = normalizeDock(MEETINGS_DOCK, null)) {
   const calls = [];
   const dock = {
@@ -25,8 +30,6 @@ function fakeDock(layout = normalizeDock(MEETINGS_DOCK, null)) {
       layout = setCollapsed(layout, MEETINGS_DOCK, id, on).layout;
       return true;
     },
-    visible: () => visibleTabs(layout),
-    show: id => { layout = setCollapsed(activateTab(layout, id), MEETINGS_DOCK, id, false).layout; },
   };
   return { dock, calls, get layout() { return layout; } };
 }
@@ -37,12 +40,32 @@ const reads = id => ({ transcript: FOLDERS[id] ? { segments: FOLDERS[id].segment
 const page = (s, view, layout) => meetings(s, { state: { meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads, dock: { layouts: { meetings: layout }, locked: false } });
 /** One section of a drawn page, from its tag to the next divider. */
 const sectionOf = (html, id) => html.match(new RegExp(`<section class="ws-pane[^"]*" data-pane="${id}"[^]*?(?=<div class="ws-split"|$)`))?.[0] || '';
-/** Transcript dragged out of the meeting's section, onto `side` of it. */
-const transcriptApart = side => moveTab(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, 'mtg-transcript', { type: 'split', pane: 'p2', side }).layout;
+
+/** Default's sections as app.js keeps them, over `layout`: `shows` lists the sections brought
+ *  into view (`dock.show`), `calls` what was collapsed or expanded. */
+function sectionsDock(layout = normalizeDock(MEETING_SECTIONS_DOCK, null)) {
+  const calls = [];
+  const shows = [];
+  const dock = {
+    layout: () => layout,
+    collapse: async (id, on) => {
+      calls.push([id, on]);
+      layout = setCollapsed(layout, MEETING_SECTIONS_DOCK, id, on).layout;
+      return true;
+    },
+    visible: () => visibleTabs(layout),
+    show: id => {
+      shows.push(id);
+      layout = setCollapsed(activateTab(layout, id), MEETING_SECTIONS_DOCK, id, false).layout;
+    },
+  };
+  return { dock, calls, shows, get layout() { return layout; }, set layout(next) { layout = next; } };
+}
 
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
- *  value, or an error to throw). */
-function harness({ answers = {}, s = snapshot(), view = {}, dock } = {}) {
+ *  value, or an error to throw). `mode` is the view drawn (Compact unless a test says Default);
+ *  `setMode` changes it, as app.js does before it calls `changeView`. */
+function harness({ answers = {}, s = snapshot(), view = {}, dock, timer, taskTarget, mode = 'compact', runFor, showRun } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -65,12 +88,18 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock } = {}) {
     focus: (selector, opts) => { calls.focus.push(selector); if (opts) calls.focusOpts = opts; },
     setPref: (key, value) => calls.prefs.push([key, value]),
     now: () => NOW,
+    view: () => mode,
     ...(dock ? { dock } : {}),
+    ...(timer ? { timer } : {}),
+    ...(taskTarget ? { taskTarget } : {}),
+    ...(runFor ? { runFor } : {}),
+    ...(showRun ? { showRun } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
-  return { ctl, state, calls, s, record };
+  return { ctl, state, calls, s, record, setMode: next => { mode = next; } };
 }
 const control = (dataset = {}, extra = {}) => ({ dataset, closest: () => null, ...extra });
+const taskRecord = (s, id) => s.records.find(r => r.kind === 'commitment' && r.id === id);
 const form = fields => {
   const f = new FormData();
   for (const [k, v] of Object.entries(fields)) f.append(k, v);
@@ -78,45 +107,101 @@ const form = fields => {
 };
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 
-test('open() switches the filter so the meeting is visible and sets the tab', async () => {
-  const { ctl, state, calls } = harness({ view: { filter: 'ready', q: 'philips' } });
+test('open() with no pane opens Notes in both views; the same meeting keeps its section; a line opens Transcript', async () => {
+  const { ctl, state, calls, s } = harness({ view: { filter: 'ready', q: 'philips' } });
   await ctl.open('mtg-sprint', 'transcript');
-  assert.deepEqual([state.meetings.filter, state.meetings.q, state.meetings.selected, state.meetings.tab], ['all', '', 'mtg-sprint', 'transcript']);
+  assert.deepEqual([state.meetings.filter, state.meetings.q, state.meetings.selected, state.meetings.pane], ['all', '', 'mtg-sprint', 'transcript']);
   assert.deepEqual(calls.routes.at(-1), ['meetings']);
-  // Another meeting without a tab opens on Notes; a meeting without a transcript turns the switch on.
+  // Another meeting without a pane opens on Notes, whatever "Open a meeting on" says (Compact
+  // draws Default's meeting now); a meeting without a transcript turns the switch on.
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'transcript' };
   await ctl.open('mtg-planning');
-  assert.deepEqual([state.meetings.filter, state.meetings.showNone, state.meetings.tab], ['all', true, 'notes']);
+  assert.deepEqual([state.meetings.filter, state.meetings.showNone, state.meetings.pane], ['all', true, 'notes']);
   // Upcoming meetings live under Upcoming.
   await ctl.open('ev-next');
-  assert.equal(state.meetings.filter, 'upcoming');
+  assert.deepEqual([state.meetings.filter, state.meetings.pane], ['upcoming', 'notes']);
   // A lane that already shows the meeting stays.
   state.meetings.filter = 'ready';
   await ctl.open('mtg-philips', 'files');
-  assert.deepEqual([state.meetings.filter, state.meetings.tab], ['ready', 'files']);
-  // The same meeting again without a tab keeps its tab; a task quote lands on its line.
+  assert.deepEqual([state.meetings.filter, state.meetings.pane], ['ready', 'files']);
+  // The same meeting again without a pane keeps its section; a task quote lands on its line.
   await ctl.open('mtg-philips');
-  assert.equal(state.meetings.tab, 'files');
+  assert.equal(state.meetings.pane, 'files');
   await ctl.open('mtg-philips', 'transcript', 3);
-  assert.deepEqual([state.meetings.tab, state.meetings.focusLine], ['transcript', 3]);
+  assert.deepEqual([state.meetings.pane, state.meetings.focusLine], ['transcript', 3]);
+  // An unknown pane (an old /people link) is Notes for another meeting; an older /summary is Notes.
+  await ctl.open('mtg-roadmap', 'people');
+  assert.equal(state.meetings.pane, 'notes');
+  await ctl.open('mtg-sprint', 'summary');
+  assert.equal(state.meetings.pane, 'notes');
+  // Another meeting picked from the list keeps the section, as in Default.
+  state.meetings.pane = 'files';
+  await ctl.handle('meeting-select', control({ id: 'mtg-philips' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-philips', 'files']);
   // A meeting that is gone says so and leaves the page as it was.
   await ctl.open('gone');
   assert.equal(state.meetings.selected, 'mtg-philips');
   assert.match(calls.toasts.at(-1).message, /no longer/);
 });
 
+test('Compact: the old links /tasks, /transcript and /notes open that tab; /summary and none open Notes', () => {
+  for (const [pane, shown] of [['tasks', 'tasks'], ['transcript', 'transcript'], ['notes', 'notes'], ['files', 'files'], ['summary', 'notes'], [null, 'notes'], ['people', 'notes']]) {
+    const { ctl, state } = harness({ view: { selected: 'mtg-philips', pane } });
+    ctl.ensureSelection();
+    assert.equal(state.meetings.pane, shown, String(pane));
+    // Drawn: that tab is the one selected, and its section is the one shown.
+    const html = page(snapshot(), state.meetings);
+    assert.match(html, new RegExp(`<button type="button" class="ws-mtg-sec-tab" role="tab" id="mtg-sec-tab-${shown}" data-action="meeting-tab" data-tab="${shown}" aria-selected="true"`), String(pane));
+    assert.match(html, new RegExp(`<div class="ws-mtg-detail" data-meeting="mtg-philips" data-panel="${shown}">`), String(pane));
+  }
+});
+
+test('Compact: a tab, Review and ←/→ show a section and focus its tab; the hash follows', async () => {
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('meeting-tab', control({ tab: 'transcript' }));
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tab[data-tab="transcript"]');
+  // The header's Review N tasks is the same action, to Tasks.
+  await ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  assert.equal(state.meetings.pane, 'tasks');
+  // ←/→ on a tab go round the four.
+  const key = (k, tab) => ({ key: k, preventDefault() {}, target: { closest: sel => (sel.includes('.ws-mtg-sec-tab') ? { dataset: { tab } } : null) } });
+  assert.equal(await ctl.key(key('ArrowRight', 'tasks')), true);
+  assert.equal(state.meetings.pane, 'files');
+  await ctl.key(key('ArrowRight', 'files'));
+  assert.equal(state.meetings.pane, 'notes');
+  await ctl.key(key('ArrowLeft', 'notes'));
+  assert.equal(state.meetings.pane, 'files');
+  assert.equal(calls.focus.at(-1), '.ws-mtg-sec-tab[data-tab="files"]');
+  // Escape is no way back to a summary any more.
+  assert.equal(await ctl.key({ key: 'Escape', preventDefault() {}, target: { closest: () => null } }), false);
+  assert.equal(state.meetings.pane, 'files');
+});
+
 test('make notes dialog preselects a template without a document when the meeting has some', async () => {
   const s = snapshot();
   const client = meetingContract().rules.noteTemplates.find(t => t.id === 'client');
   s.noteTemplates = [...s.noteTemplates, client];
+  // Formal summary (a built-in) already has a document too, so My client recap is still the
+  // first template without one.
+  const meeting = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  meeting.data = {
+    ...meeting.data,
+    docs: [...meeting.data.docs, {
+      id: 'formal-summary', name: 'Formal summary', template: 'formal-summary', file: 'notes.formal-summary.md',
+      auto: false, createdAt: 0, updatedAt: 0, rev: 1, version: 1, versions: [], wishes: null,
+    }],
+  };
   const { ctl, calls } = harness({ s });
-  // The Philips sync has Meeting notes and Short summary: My client recap is offered first.
+  // The Philips sync has Meeting notes, Short summary and Formal summary: My client recap is
+  // offered first.
   await ctl.handle('meeting-make-notes', control({ id: 'mtg-philips' }));
   const another = calls.modals.at(-1);
   assert.equal(another.title, 'Another summary');
   assert.match(another.body, /name="template" value="client" checked/);
   assert.doesNotMatch(another.body, /value="meeting-notes" checked/);
   assert.match(another.body, /Made · adds version 2/);
-  assert.match(another.body, /Your 2 documents stay as they are/);
+  assert.match(another.body, /Your 3 documents stay as they are/);
   assert.doesNotMatch(another.body, /name="remember"/, 'no rule offer once there are documents');
   await another.onSubmit(form({ template: 'client', wishes: '  focus on the pilot ', findTasks: 'on' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-philips', templateId: 'client', wishes: 'focus on the pilot', findTasks: true, remember: false }]);
@@ -130,45 +215,118 @@ test('make notes dialog preselects a template without a document when the meetin
   assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-roadmap', templateId: 'short-summary', wishes: '', findTasks: false, remember: true }]);
 });
 
-test('the meeting header shows once, above the first section holding a meeting tab', () => {
-  // The spec's ids, minimum and default widths, and the pin to Today.
-  assert.deepEqual(MEETINGS_DOCK.initial, [['mtg-list'], ['mtg-notes', 'mtg-transcript', 'mtg-tasks', 'mtg-files']]);
-  assert.deepEqual(Object.entries(MEETINGS_DOCK.tabs).map(([id, t]) => [id, t.title, t.min, t.w, t.pin]), [
-    ['mtg-list', 'Meetings', 260, 340, 'meetings'], ['mtg-notes', 'Notes', 340, 760, undefined], ['mtg-transcript', 'Transcript', 320, 520, undefined],
-    ['mtg-tasks', 'Tasks', 300, 420, undefined], ['mtg-files', 'Files', 300, 420, undefined],
+/** Compact's header and the body of its tab shown, and Default's header and the body of the same
+ *  section, each as drawn. */
+function bothViews(s, view) {
+  const ctx = { state: { meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads };
+  const compactLayout = normalizeDock(MEETINGS_DOCK, null);
+  const defLayout = activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), `mtg-${view.pane}`);
+  const compact = sectionOf(meetings(s, { ...ctx, dock: { layouts: { meetings: compactLayout }, locked: false } }), compactLayout.panes[1].id);
+  const def = meetingSections(s, { ...ctx, dock: { layouts: { meetings: defLayout }, locked: false } });
+  const between = (html, from, to) => {
+    const i = html.indexOf(from);
+    const j = html.indexOf(to, i + from.length);
+    return i < 0 || j < 0 ? '' : html.slice(i + from.length, j);
+  };
+  const upTo = (html, from, to) => {
+    const i = html.indexOf(from);
+    const j = html.lastIndexOf(to);
+    return i < 0 || j < i ? '' : html.slice(i + from.length, j);
+  };
+  return {
+    head: [between(compact, '<div class="ws-mtg-top">', '</div><div class="ws-pane-strip">'), between(def, '<div class="ws-mtg-top">', '</div><div class="ws-pane-strip">')],
+    body: [upTo(compact, `data-pane="${view.pane}">`, '</section></div>\n  </section>'), upTo(sectionOf(def, defLayout.panes[1].id), `aria-labelledby="dock-meetings-tab-mtg-${view.pane}">`, '</div>\n  </section>')],
+  };
+}
+
+test('Compact keeps its two sections and draws Default’s meeting in the second: the same header, the four tabs in its one strip, the same sections', () => {
+  // Two sections: the list (pinned to Today) and the meeting; the layout is kept under v2.
+  assert.equal(MEETINGS_DOCK.version, 2);
+  assert.deepEqual(MEETINGS_DOCK.initial, [['mtg-list'], ['mtg-meeting']]);
+  assert.deepEqual(Object.entries(MEETINGS_DOCK.tabs).map(([id, t]) => [id, t.title, t.icon, t.min, t.w, t.pin]), [
+    ['mtg-list', 'Meetings', 'meetings', 260, 340, 'meetings'], ['mtg-meeting', 'Meeting', 'meetings', 420, 900, undefined],
   ]);
   assert.equal(MEETINGS_DOCK.tabs['mtg-list'].pinTitle, WIDGETS.meetings.title);
   const s = snapshot();
-  // Transcript dragged to the left of Notes: Meetings | Transcript | Notes, Tasks, Files.
-  const split = transcriptApart('left');
-  const [list, transcript, notes] = split.panes;
-  assert.deepEqual(split.panes.map(p => p.active), ['mtg-list', 'mtg-transcript', 'mtg-notes']);
-  const html = page(s, { selected: 'mtg-philips', tab: 'notes' }, split);
+  const layout = normalizeDock(MEETINGS_DOCK, null);
+  const [list, meeting] = layout.panes;
+  const html = page(s, { selected: 'mtg-philips' }, layout);
   assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, 'one header');
-  assert.match(sectionOf(html, transcript.id), /<header class="ws-mtg-head">[^]*<h2>Philips CodeMie conversations syncup<\/h2>[^]*<div class="ws-pane-strip">/, 'above the Transcript section’s tabs');
-  // Only the Tasks tab counts: the two tasks to review.
-  assert.deepEqual([...html.matchAll(/data-tab="(mtg-[a-z]+)"[^>]*>(?:(?!<\/button>)[^])*?<span class="ws-tab-count">(\d+)<\/span>/g)].map(m => [m[1], m[2]]), [['mtg-tasks', '2']]);
-  assert.doesNotMatch(sectionOf(html, notes.id), /ws-mtg-head/);
-  assert.doesNotMatch(sectionOf(html, list.id), /ws-mtg-head/);
-  // Both tabs in view are drawn, each in its section.
-  assert.match(sectionOf(html, transcript.id), /data-panel="transcript"[^]*id="meeting-line-3"/);
-  assert.match(sectionOf(html, notes.id), /data-panel="notes"[^]*<article class="ws-md">/);
-  // That section collapsed: the header moves to the next one holding a meeting tab.
-  const folded = page(s, { selected: 'mtg-philips' }, setCollapsed(split, MEETINGS_DOCK, transcript.id, true).layout);
-  assert.equal((folded.match(/<header class="ws-mtg-head">/g) || []).length, 1);
-  assert.match(sectionOf(folded, notes.id), /<header class="ws-mtg-head">[^]*<div class="ws-pane-strip">/);
+  const section = sectionOf(html, meeting.id);
+  // As in Default: the header above the section's strip, the strip holding the four tabs in place
+  // of the section's own "Meeting" tab, with its ‹ › and ⋯; one row of tabs.
+  assert.match(section, /^<section class="ws-pane"[^>]*><div class="ws-mtg-top"><div class="ws-mtg-meeting"[^>]*>\s*<header class="ws-mtg-head">[^]*?<h2>Philips CodeMie conversations syncup<\/h2>[^]*?<\/div><div class="ws-pane-strip">\s*<div class="ws-pane-tabs" role="tablist" data-section-tab="mtg-meeting" aria-label="Meeting sections"><button type="button" class="ws-mtg-sec-tab"[^]*?<\/div>\s*<div class="ws-pane-tools">[^]*?data-action="dock-collapse"[^]*?ws-dock-menu[^]*?<div class="ws-pane-body" role="tabpanel" id="(dock-meetings-[^"]+-body)" aria-labelledby="mtg-sec-tab-notes"><section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="notes">/);
+  assert.equal((section.match(/role="tablist"/g) || []).length, 1, 'one row of tabs');
+  assert.doesNotMatch(section, /data-tab="mtg-meeting"/);
+  assert.match(section, /id="mtg-sec-tab-notes" data-action="meeting-tab" data-tab="notes" aria-selected="true" tabindex="0" aria-controls="dock-meetings-p2-body"/);
+  // The tabs: Notes, Transcript, Tasks and Files, with the tasks to review counted on Tasks.
+  const tabs = [...section.matchAll(/<button type="button" class="ws-mtg-sec-tab" role="tab"[^>]*data-tab="(\w+)" aria-selected="(\w+)"[^>]*>[^]*?<span>([^<]*)<\/span>/g)].map(m => [m[1], m[2], m[3]]);
+  assert.deepEqual(tabs, [['notes', 'true', 'Notes'], ['transcript', 'false', 'Transcript'], ['tasks', 'false', 'Tasks'], ['files', 'false', 'Files']]);
+  assert.match(section, /data-tab="tasks"[^>]*>[^]*?<span>Tasks<\/span><span class="ws-tab-count">2<\/span>/);
+  // Notes holds Default's document tools: the picker, New summary, the version select, Edit and ⋯.
+  assert.match(section, /<div class="ws-mtg-doctools">[^]*data-action="meeting-make-notes"[^]*New summary[^]*data-action="doc-edit"[^]*data-menu="doc-mtg-philips-/);
+  // No strip, no summary tabs and no action items column.
+  assert.doesNotMatch(html, /ws-mtg-strip|ws-mtg-tabs|ws-mtg-items|meeting-summary-tab|meeting-back|meeting-pane"/);
+  assert.doesNotMatch(sectionOf(html, list.id), /ws-mtg-head|ws-mtg-sec-tab/);
+  // Each section as Default draws it: the same header, the same body.
+  for (const pane of ['notes', 'transcript', 'tasks', 'files']) {
+    const { head, body } = bothViews(s, { selected: 'mtg-philips', pane });
+    assert.ok(head[0] && body[0], pane);
+    assert.equal(head[0], head[1], `${pane}: the header`);
+    assert.equal(body[0], body[1], `${pane}: the section`);
+  }
+  // The list collapsed: the header and the tabs stay in the meeting section.
+  const folded = page(s, { selected: 'mtg-philips' }, setCollapsed(layout, MEETINGS_DOCK, 'mtg-list', true).layout);
+  assert.match(sectionOf(folded, meeting.id), /<header class="ws-mtg-head">[^]*?<button type="button" class="ws-mtg-sec-tab"/);
+  // The list and the meeting in one section: its section tabs, as for any page section, and the
+  // four tabs at the top of the meeting, under them (see the next test).
+  const merged = page(s, { selected: 'mtg-philips' }, moveTab(layout, MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: meeting.id }).layout);
+  assert.match(merged, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/);
+  // Banners sit at the top of the meeting section, above the header.
+  const banner = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips' }, tasks: newTasksView() }, now: NOW, banners: '<div class="ws-banner">Offline</div>', reads, dock: { layouts: { meetings: layout }, locked: false } });
+  assert.match(sectionOf(banner, meeting.id), /^<section class="ws-pane"[^>]*><div class="ws-mtg-top"><div class="ws-banner">Offline<\/div><div class="ws-mtg-meeting"/);
 });
 
-test('before a transcript the first meeting section explains why, with the tasks; another waits', () => {
+test('Compact with the list merged into the meeting’s section: the four tabs at the top of the meeting, under the dock tabs', () => {
   const s = snapshot();
-  const split = transcriptApart('left');
-  const [, transcript, notes] = split.panes;
-  const html = page(s, { selected: 'mtg-northwind', tab: 'notes' }, split);
-  assert.match(sectionOf(html, transcript.id), /class="ws-mtg-panel-alone"[^]*doesn’t share this transcript[^]*form class="ws-mtg-add-task"/);
-  assert.doesNotMatch(sectionOf(html, notes.id), /ws-mtg-panel-alone|ws-mtg-add-task/);
-  assert.match(sectionOf(html, notes.id), /Nothing here until the meeting has a transcript\./);
-  // No count on its tabs and no Review in its header.
-  assert.doesNotMatch(html, /class="ws-tab-count"|Review \d/);
+  const layout = normalizeDock(MEETINGS_DOCK, null);
+  const meeting = layout.panes[1];
+  const merged = activateTab(moveTab(layout, MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: meeting.id }).layout, 'mtg-meeting');
+  const shared = merged.panes.find(x => x.tabs.includes('mtg-meeting'));
+  assert.deepEqual([...shared.tabs].sort(), ['mtg-list', 'mtg-meeting']);
+  for (const pane of ['notes', 'transcript', 'tasks', 'files']) {
+    const html = page(s, { selected: 'mtg-philips', pane }, merged);
+    const section = sectionOf(html, shared.id);
+    // The strip keeps the dock tabs (Meetings | Meeting); the four tabs sit in their own tablist
+    // at the top of the meeting's content, before its body.
+    const strip = section.match(/<div class="ws-pane-tabs" role="tablist"[^>]*>[^]*?<\/div>\s*<div class="ws-pane-tools">/)?.[0] || '';
+    assert.match(strip, /data-action="dock-tab" data-page="meetings" data-tab="mtg-list"/, pane);
+    assert.match(strip, /data-action="dock-tab" data-page="meetings" data-tab="mtg-meeting"/, pane);
+    assert.doesNotMatch(strip, /ws-mtg-sec-tab/, pane);
+    assert.match(section, new RegExp(`<section class="ws-mtg-meeting-section" data-meeting="mtg-philips" data-pane="${pane}"><div class="ws-mtg-sec-row" role="tablist" aria-label="Meeting sections"><button type="button" class="ws-mtg-sec-tab"[^]*?</div><div class="ws-mtg-detail"[^>]*data-panel="${pane}"`), pane);
+    const tabs = [...section.matchAll(/<button type="button" class="ws-mtg-sec-tab" role="tab"[^>]*data-action="meeting-tab" data-tab="(\w+)" aria-selected="(\w+)"/g)].map(m => [m[1], m[2]]);
+    assert.deepEqual(tabs, ['notes', 'transcript', 'tasks', 'files'].map(t => [t, String(t === pane)]), pane);
+    assert.match(section, new RegExp(`id="mtg-sec-tab-${pane}" data-action="meeting-tab" data-tab="${pane}" aria-selected="true" tabindex="0" aria-controls="dock-meetings-${shared.id}-body"`), pane);
+    // One header, above the strip.
+    assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, pane);
+  }
+  // The list's tab shown: no meeting tabs.
+  assert.doesNotMatch(page(s, { selected: 'mtg-philips' }, activateTab(merged, 'mtg-list')), /class="ws-mtg-sec-tab"/);
+  // Alone in its section: the tabs stay in the strip and there is no row.
+  assert.doesNotMatch(page(s, { selected: 'mtg-philips' }, layout), /ws-mtg-sec-row/);
+});
+
+test('before a transcript the meeting’s tab explains why, with the tasks, as Default does', () => {
+  const s = snapshot();
+  const layout = normalizeDock(MEETINGS_DOCK, null);
+  for (const pane of ['notes', 'tasks']) {
+    const section = sectionOf(page(s, { selected: 'mtg-northwind', pane }, layout), layout.panes[1].id);
+    assert.match(section, /class="ws-mtg-panel-alone"[^]*doesn’t share this transcript/, pane);
+    assert.match(section, /data-menu="meeting-mtg-northwind"/);
+    assert.doesNotMatch(section, /class="ws-tab-count"|Review \d/);
+    const { body } = bothViews(s, { selected: 'mtg-northwind', pane });
+    assert.equal(body[0], body[1], pane);
+  }
 });
 
 test('the list toggle collapses and expands the meeting list section', async () => {
@@ -187,7 +345,7 @@ test('the list toggle collapses and expands the meeting list section', async () 
 
 test('compare mode collapses the list and gives it back afterwards', async () => {
   const d = fakeDock();
-  const { ctl, state, calls } = harness({ dock: d.dock, view: { selected: 'mtg-philips', tab: 'notes' } });
+  const { ctl, state, calls } = harness({ dock: d.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
   const listCollapsed = () => paneOf(d.layout, 'mtg-list').collapsed;
   await ctl.handle('meeting-compare', control({ v: '1' }));
   assert.deepEqual([state.meetings.compare, listCollapsed()], [true, true]);
@@ -208,71 +366,54 @@ test('compare mode collapses the list and gives it back afterwards', async () =>
   assert.deepEqual([state.meetings.compare, listCollapsed()], [false, false]);
   // The list sharing the Notes section: Side by side leaves that section open.
   const shared = fakeDock(moveTab(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
-  const h = harness({ dock: shared.dock, view: { selected: 'mtg-philips', tab: 'notes' } });
+  const h = harness({ dock: shared.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
   await h.ctl.handle('meeting-compare', control({ v: '1' }));
   await h.ctl.handle('meeting-compare', control({ v: '0' }));
   assert.deepEqual(shared.calls, []);
   assert.deepEqual(calls.toasts.concat(h.calls.toasts), []);
 });
 
-test('with Notes and Transcript side by side both load', async () => {
-  const d = fakeDock(transcriptApart('right'));
+test('load reads what Compact’s tab shows: Notes’ document, the transcript with its glossary, the files', async () => {
   const answers = { meeting_read: data => (data.part === 'transcript' ? { segments: [] } : data.part === 'files' ? { files: [] } : { text: '# Notes' }), meeting_text: { text: '' } };
-  // Transcript was chosen last; Notes is in view too.
-  const { ctl, calls } = harness({ dock: d.dock, answers, view: { selected: 'mtg-philips', tab: 'transcript' } });
-  await ctl.load();
+  const { ctl, calls, state } = harness({ answers, view: { selected: 'mtg-philips', pane: 'notes' } });
   const reads = () => calls.query.filter(([op]) => op === 'meeting_read').map(([, x]) => (x.docId ? `${x.part}:${x.docId}` : x.part));
-  assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'transcript']);
-  assert.ok(calls.query.some(([op]) => op === 'meeting_text'), 'the glossary, for the transcript');
-  assert.ok(calls.render > 0, 'drawn once read');
-  // Files brought into view beside them: read too.
-  d.dock.show('mtg-files');
   await ctl.load();
-  assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'files', 'transcript']);
+  assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'transcript'], 'the main document, shown first');
+  assert.ok(!calls.query.some(([op]) => op === 'meeting_text'), 'no glossary for Notes');
+  assert.ok(calls.render > 0, 'drawn once read');
+  // Another document picked in Notes: its text.
+  state.meetings.docView = { 'mtg-philips': 'short-summary' };
+  await ctl.load();
+  assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'doc:short-summary', 'transcript']);
+  // The Transcript pane: the glossary; the Files pane: the files.
+  state.meetings.pane = 'transcript';
+  await ctl.load();
+  assert.ok(calls.query.some(([op]) => op === 'meeting_text'), 'the glossary, for the transcript');
+  state.meetings.pane = 'files';
+  await ctl.load();
+  assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'doc:short-summary', 'files', 'transcript']);
 });
 
-test('opening #/meetings/<id>/transcript activates Transcript in the section that holds it', async () => {
-  // Transcript in a section of its own, collapsed to a rail.
-  const apart = transcriptApart('right');
-  const d = fakeDock(setCollapsed(apart, MEETINGS_DOCK, 'mtg-transcript', true).layout);
-  const { ctl, state, calls } = harness({ dock: d.dock });
-  assert.ok(!d.dock.visible().includes('mtg-transcript'));
-  await ctl.open('mtg-philips', 'transcript');
-  assert.deepEqual([state.meetings.selected, state.meetings.tab, calls.routes.at(-1)], ['mtg-philips', 'transcript', ['meetings']]);
-  assert.deepEqual(visibleTabs(d.layout), ['mtg-list', 'mtg-notes', 'mtg-transcript'], 'its section is open again');
-  // In the designed layout it becomes the tab shown in the meeting's section.
-  const plain = fakeDock();
-  const h = harness({ dock: plain.dock });
-  await h.ctl.open('mtg-philips', 'transcript');
-  assert.equal(paneOf(plain.layout, 'mtg-transcript').active, 'mtg-transcript');
-  // Review, or a person's tasks in the people popover, does the same with its tab.
-  await h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
-  assert.deepEqual([h.state.meetings.tab, paneOf(plain.layout, 'mtg-tasks').active], ['tasks', 'mtg-tasks']);
-  assert.match(h.calls.focus.at(-1), /data-action="dock-tab"\]\[data-page="meetings"\]\[data-tab="mtg-tasks"\]/);
-  // A tab brought into view in the sections is the one the hash names; one gone from view is not.
-  plain.dock.show('mtg-tasks');
-  h.ctl.follow(['mtg-tasks']);
-  assert.equal(h.state.meetings.tab, 'tasks');
-  plain.dock.show('mtg-files');
-  h.ctl.follow();
-  assert.equal(h.state.meetings.tab, 'files', 'Tasks is no longer in view');
-});
-
-test('the old wide preference collapses the list once', () => {
-  const kept = new Map([['codemie.meetings.wide', 'true']]);
+test('the v1 layout is read once: the list’s width and fold, or the old wide preference', () => {
+  const v1 = JSON.stringify({ panes: [{ id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 300, collapsed: false }, { id: 'p2', tabs: ['mtg-notes'], active: 'mtg-notes', w: 760, collapsed: false }, { id: 'p3', tabs: ['mtg-transcript', 'mtg-tasks', 'mtg-files'], active: 'mtg-transcript', w: 520, collapsed: false }], max: null });
+  assert.deepEqual(legacyMeetingsLayout(v1, false), { widths: { 'mtg-list': 300 } });
+  assert.deepEqual(legacyMeetingsLayout(v1.replace('"collapsed":false', '"collapsed":true'), false), { collapse: ['mtg-list'], widths: { 'mtg-list': 300 } });
+  assert.deepEqual(legacyMeetingsLayout(null, true), { collapse: ['mtg-list'] });
+  assert.equal(legacyMeetingsLayout(null, false), null);
+  assert.equal(legacyMeetingsLayout('{', false), null);
+  // Notes beside Transcript, the list at 300 px: two sections, the list at 300 px, nothing written to v1.
+  const kept = new Map([['codemie.layout.meetings.v1', v1]]);
   const storage = { getItem: key => (kept.has(key) ? kept.get(key) : null), setItem: (key, value) => kept.set(key, value) };
-  // What app.js reads from codemie.meetings.wide = "true" when nothing is stored yet.
-  const legacy = { collapse: ['mtg-list'] };
-  const first = loadDock(storage, 'meetings', MEETINGS_DOCK, legacy);
-  assert.equal(paneOf(first, 'mtg-list').collapsed, true);
-  // Expanded and kept: the old preference no longer applies.
-  saveDock(storage, 'meetings', setCollapsed(first, MEETINGS_DOCK, 'mtg-list', false).layout);
-  assert.equal(paneOf(loadDock(storage, 'meetings', MEETINGS_DOCK, legacy), 'mtg-list').collapsed, false);
+  const first = loadDock(storage, 'meetings', MEETINGS_DOCK, legacyMeetingsLayout(kept.get('codemie.layout.meetings.v1'), false));
+  assert.deepEqual(first.panes.map(p => [p.tabs, p.w, p.collapsed]), [[['mtg-list'], 300, false], [['mtg-meeting'], 900, false]]);
+  saveDock(storage, 'meetings', setCollapsed(first, MEETINGS_DOCK, 'mtg-list', true).layout, MEETINGS_DOCK);
+  assert.equal(kept.get('codemie.layout.meetings.v1'), v1, 'v1 untouched');
+  assert.equal(paneOf(loadDock(storage, 'meetings', MEETINGS_DOCK, { widths: { 'mtg-list': 500 } }), 'mtg-list').collapsed, true, 'v2 wins once kept');
 });
 
 test('doc edit saves with the version it was opened on', async () => {
   const answers = { meeting_read: () => ({ text: '# Notes v1' }) };
-  const { ctl, state, calls, record } = harness({ answers, view: { selected: 'mtg-philips', tab: 'notes' } });
+  const { ctl, state, calls, record } = harness({ answers, view: { selected: 'mtg-philips', pane: 'notes' } });
   const doc = record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes');
   assert.deepEqual([doc.version, doc.rev], [1, 1]);
   await ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
@@ -306,7 +447,7 @@ test('needs_choice, blocked transcripts and missing folders lead to the next ste
   await ctl.handle('meeting-retry', control({ id: 'mtg-critique' }));
   const toast = calls.toasts.at(-1);
   assert.equal(toast.tone, 'error');
-  assert.equal(toast.action.label, 'Open Settings › Claude');
+  assert.equal(toast.action.label, 'Open Settings › AI');
   await toast.action.run();
   assert.deepEqual(calls.routes.at(-1), ['settings', 'ai']);
   // Teams blocked the transcript: a ready message for the organizer, copied.
@@ -342,7 +483,7 @@ test('a failed step never ends with a success toast', async () => {
   assert.match(h.calls.toasts.at(-1).message, /^Making notes for 2 of 3 meetings · 1 needs you/);
 });
 
-test('a Microsoft sign-in leads to Microsoft and a Claude one to Settings › Claude', async () => {
+test('a Microsoft sign-in leads to Microsoft and a Claude one to Settings › AI', async () => {
   // needs_login from a meeting operation is the Microsoft account (target()/active_workspace).
   const signedOut = failure('needs_login', 'Connect Microsoft.');
   const connected = [];
@@ -353,12 +494,12 @@ test('a Microsoft sign-in leads to Microsoft and a Claude one to Settings › Cl
   assert.equal(toast.action.label, 'Sign in to Microsoft');
   await toast.action.run();
   assert.deepEqual(connected, [[]], 'Microsoft sign-in, no extra access');
-  assert.ok(!ms.calls.routes.some(([, tab]) => tab === 'ai'), 'not Settings › Claude');
-  // A Claude sign-in (its class says so) is Settings › Claude.
+  assert.ok(!ms.calls.routes.some(([, tab]) => tab === 'ai'), 'not Settings › AI');
+  // A Claude sign-in (its class says so) is Settings › AI.
   const claude = Object.assign(failure('needs_login', 'Claude is not signed in.'), { class: 'needs_login' });
   const c = harnessWithConnect([], { meeting_notes: claude });
   await c.ctl.handle('meeting-retry', control({ id: 'mtg-critique' }));
-  assert.equal(c.calls.toasts.at(-1).action.label, 'Open Settings › Claude');
+  assert.equal(c.calls.toasts.at(-1).action.label, 'Open Settings › AI');
 });
 
 test('Cancel on a save says Connect won’t try again by itself; on notes, that nothing changed', async () => {
@@ -389,7 +530,7 @@ function harnessWithConnect(connected, answers) {
 }
 
 test('the Notes tab’s Make notes form keeps what was chosen and typed in the view state until it is sent or the meeting is left', async () => {
-  const { ctl, state, calls } = harness({ view: { selected: 'mtg-roadmap', tab: 'notes' } });
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-roadmap', pane: 'notes' } });
   const field = (name, extra) => ({ dataset: { make: 'mtg-roadmap' }, name, closest: () => null, ...extra });
   assert.equal(ctl.input(field('template', { type: 'radio', checked: true, value: 'short-summary' })), true);
   ctl.input(field('wishes', { type: 'textarea', value: 'Only the decisions' }));
@@ -409,7 +550,7 @@ test('the Notes tab’s Make notes form keeps what was chosen and typed in the v
   await ctl.handle('meeting-select', control({ id: 'mtg-release' }));
   assert.equal(state.meetings.makeForm['mtg-roadmap'], undefined);
   // A refused send keeps them to try again.
-  const refused = harness({ view: { selected: 'mtg-roadmap', tab: 'notes' }, answers: { meeting_notes: failure('folder_missing') } });
+  const refused = harness({ view: { selected: 'mtg-roadmap', pane: 'notes' }, answers: { meeting_notes: failure('folder_missing') } });
   refused.ctl.input({ dataset: { make: 'mtg-roadmap' }, name: 'wishes', type: 'textarea', value: 'Keep me', closest: () => null });
   await refused.ctl.submit({ dataset: { form: 'meeting-notes', id: 'mtg-roadmap' } }, form({ template: 'meeting-notes', wishes: 'Keep me', findTasks: 'on' }));
   assert.equal(refused.state.meetings.makeForm['mtg-roadmap'].wishes, 'Keep me');
@@ -565,8 +706,6 @@ test('the filter menu keeps the selection visible; the switches toggle', async (
   assert.equal(state.meetings.showNone, false);
   await ctl.handle('meeting-show-hidden', control());
   assert.equal(state.meetings.showHidden, true);
-  await ctl.handle('meeting-search-open', control());
-  assert.equal(state.meetings.searchOpen, true);
 });
 
 test('contextMenu opens the row menu and Escape closes it', async () => {
@@ -602,17 +741,16 @@ test('Make notes for all leaves hidden meetings alone', async () => {
   assert.deepEqual(made, ['mtg-release', 'mtg-vendor']);
 });
 
-test('/ opens the search field, not while typing', async () => {
+test('/ focuses the search field, not while typing', async () => {
   const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips' } });
   assert.equal(await ctl.key({ key: '/', target: { closest: sel => (sel.includes('input') ? { tagName: 'INPUT' } : null) } }), false);
-  assert.equal(state.meetings.searchOpen, false);
+  assert.notEqual(calls.focus.at(-1), '#meetings-search', 'typing somewhere keeps its focus');
   assert.equal(await ctl.key({ key: '/', target: { closest: () => null } }), true);
-  assert.equal(state.meetings.searchOpen, true);
   assert.deepEqual(calls.focus.at(-1), '#meetings-search');
 });
 
 test('"Who is this?" on an unnamed line goes to that voice in the transcript\'s speaker list', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', pane: 'transcript' } });
   await ctl.handle('meeting-name-speaker', control({ voice: '@1' }));
   assert.equal(calls.focus.at(-1), 'select[data-action="meeting-speaker"][data-voice="@1"]');
 });
@@ -625,7 +763,7 @@ test('Make notes for all takes the card’s meetings: a search narrows both the 
 });
 
 test('"Who is this?" scrolls the speaker list into view', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', pane: 'transcript' } });
   await ctl.handle('meeting-name-speaker', control({ voice: '@1' }));
   assert.deepEqual(calls.focusOpts, { scroll: true });
 });
@@ -689,4 +827,1611 @@ test('"+n more" keeps the people list open', async () => {
   await ctl.handle('meeting-people-all', control({ id: 'mtg-philips' }, { closest: () => ({ removeAttribute: () => { closed = true; } }) }));
   assert.equal(state.meetings.peopleAll, 'mtg-philips');
   assert.equal(closed, false);
+});
+
+// ---------------------------------------------------------------- the task target
+
+test('the task target’s label is the one the page draws', () => {
+  const { ctl } = harness({ taskTarget: { label: 'Todoist', add: async () => ({ done: [], failed: [] }) } });
+  assert.equal(ctl.taskLabel(), 'Todoist');
+  assert.equal(harness().ctl.taskLabel(), 'Tasks');
+});
+
+// ---------------------------------------------------------------- Default: the original sections
+
+/** Todoist (a fake) as the active task provider, with the fixture's tasks in it. */
+function withProvider(s) {
+  s.taskProvider = { active: 'plugin:todoist', name: 'Todoist' };
+  for (const r of s.records) if (r.kind === 'commitment') r.data.provider = 'plugin:todoist';
+  return s;
+}
+/** Section `tab` chosen in the dock, as the section controller tells the page (`follow`). */
+function choose(d, ctl, tab) {
+  const was = visibleTabs(d.layout);
+  d.layout = setCollapsed(activateTab(d.layout, `mtg-${tab}`), MEETING_SECTIONS_DOCK, `mtg-${tab}`, false).layout;
+  ctl.follow(visibleTabs(d.layout).filter(t => !was.includes(t)));
+}
+
+test('Default: another meeting chosen in the list keeps the section, and brings nothing into view', async () => {
+  const d = sectionsDock();
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'files' };
+  ctl.ensureSelection();
+  choose(d, ctl, 'transcript');
+  assert.equal(state.meetings.pane, 'transcript');
+  const before = JSON.stringify(d.layout);
+  await ctl.handle('meeting-select', control({ id: 'mtg-sprint' }));
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-sprint', 'transcript']);
+  assert.deepEqual(d.shows, []);
+  assert.equal(JSON.stringify(d.layout), before);
+  // ↓ in the list is the same choice.
+  await ctl.key({ key: 'ArrowDown', target: null, preventDefault() {} });
+  ctl.ensureSelection();
+  assert.notEqual(state.meetings.selected, 'mtg-sprint');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.deepEqual(d.shows, []);
+});
+
+test('Default: with no section in the link the saved layout decides, whatever Open a meeting on says', () => {
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'transcript' };
+  const before = JSON.stringify(d.layout);
+  ctl.arrive();
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'files');
+  assert.ok(state.meetings.selected, 'the first meeting of the list');
+  assert.deepEqual(d.shows, []);
+  assert.equal(JSON.stringify(d.layout), before);
+  // Two sections in view: the first one, until one is chosen.
+  const two = sectionsDock(moveTab(normalizeDock(MEETING_SECTIONS_DOCK, null), MEETING_SECTIONS_DOCK, 'mtg-tasks', { type: 'split', pane: 'p2', side: 'right' }).layout);
+  const h = harness({ mode: 'default', dock: two.dock });
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'notes');
+  h.ctl.follow(['mtg-tasks']);
+  assert.equal(h.state.meetings.pane, 'tasks');
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'tasks', 'a section in view stays the one the hash names');
+  assert.deepEqual(two.shows, []);
+});
+
+test('Default: open() goes to Notes for another meeting, keeps the same meeting’s section, and shows a section it is given', async () => {
+  const d = sectionsDock();
+  const { ctl, state, s } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  s.settings.meetings = { ...s.settings.meetings, openOn: 'files' };
+  ctl.ensureSelection();
+  choose(d, ctl, 'transcript');
+  await ctl.open('mtg-sprint');
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-sprint', 'notes']);
+  assert.deepEqual(d.shows, ['mtg-notes']);
+  assert.equal(paneOf(d.layout, 'mtg-notes').active, 'mtg-notes');
+  // The same meeting keeps the section it shows: shown again, which changes nothing in view.
+  choose(d, ctl, 'transcript');
+  const inView = JSON.stringify(d.layout);
+  await ctl.open('mtg-sprint');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.deepEqual(d.shows, ['mtg-notes', 'mtg-transcript']);
+  assert.equal(JSON.stringify(d.layout), inView);
+  // A section in the link is brought into view; an unknown one counts as none; Summary is Notes.
+  await ctl.open('mtg-philips', 'files');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1), paneOf(d.layout, 'mtg-files').active], ['files', 'mtg-files', 'mtg-files']);
+  await ctl.open('mtg-sprint', 'nope');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1)], ['notes', 'mtg-notes']);
+  choose(d, ctl, 'files');
+  await ctl.open('mtg-sprint', 'summary');
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1)], ['notes', 'mtg-notes']);
+  // A transcript line keeps its target.
+  await ctl.open('mtg-philips', 'transcript', 3);
+  assert.deepEqual([state.meetings.pane, state.meetings.focusLine, d.shows.at(-1)], ['transcript', 3, 'mtg-transcript']);
+});
+
+test('Default: a /tasks link stays on Tasks, and /summary opens Notes', async () => {
+  const d = sectionsDock();
+  const { ctl, state } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips', pane: 'tasks' } });
+  // The window starts on the link: its section is brought into view once.
+  ctl.arrive();
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'tasks');
+  assert.deepEqual(d.shows, ['mtg-tasks']);
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'tasks');
+  // From elsewhere in Connect.
+  await ctl.open('mtg-sprint', 'tasks');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'tasks');
+  const sum = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const h = harness({ mode: 'default', dock: sum.dock, view: { selected: 'mtg-philips', pane: 'summary' } });
+  h.ctl.arrive();
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'notes');
+  assert.deepEqual(sum.shows, ['mtg-notes']);
+  // Compact's start is untouched by `arrive`: its first render (`ensureSelection`) maps it.
+  const c = harness({ view: { selected: 'mtg-philips', pane: 'summary' } });
+  c.ctl.arrive();
+  assert.equal(c.state.meetings.pane, 'summary');
+  c.ctl.ensureSelection();
+  assert.equal(c.state.meetings.pane, 'notes');
+});
+
+test('Default: Review and the people popover show the Tasks section; a transcript line shows Transcript', async () => {
+  const d = sectionsDock();
+  const answers = { meeting_read: { segments: FOLDERS['mtg-philips'].segments } };
+  const { ctl, state, calls } = harness({ mode: 'default', dock: d.dock, answers, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane], ['mtg-philips', 'tasks']);
+  assert.deepEqual(d.shows, ['mtg-tasks']);
+  assert.equal(calls.focus.at(-1), '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-tasks"]');
+  await ctl.handle('meeting-tab', control({ tab: 'nope', id: 'mtg-sprint' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane, d.shows.at(-1)], ['mtg-sprint', 'notes', 'mtg-notes']);
+  await ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
+  assert.deepEqual([state.meetings.selected, state.meetings.pane, state.meetings.focusLine, d.shows.at(-1)], ['mtg-philips', 'transcript', 2, 'mtg-transcript']);
+  // In Compact `meeting-tab` shows its tab, and nothing there is a page section to bring into view.
+  const c = fakeDock();
+  const shows = [];
+  const h = harness({ dock: { ...c.dock, visible: () => ['mtg-list', 'mtg-meeting'], show: id => shows.push(id) }, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
+  assert.equal(h.state.meetings.pane, 'tasks');
+  await h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', line: '2' }));
+  assert.equal(h.state.meetings.pane, 'transcript');
+  assert.deepEqual(shows, []);
+});
+
+test('a transcript line found after the view changed moves nobody to another section or meeting', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    const d = sectionsDock();
+    let answer;
+    const answers = { meeting_read: () => new Promise(resolve => { answer = resolve; }) };
+    const { ctl, state, calls, setMode } = harness({ mode: from, dock: d.dock, answers, view: { selected: 'mtg-roadmap', pane: 'notes' } });
+    const late = ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', t: '00:00:05' }));
+    setMode(to);
+    ctl.changeView(to);
+    const shows = d.shows.length;
+    answer({ segments: FOLDERS['mtg-philips'].segments });
+    await late;
+    assert.deepEqual([state.meetings.selected, state.meetings.pane, state.meetings.focusLine], ['mtg-roadmap', 'notes', null], `${from} → ${to}`);
+    assert.equal(d.shows.length, shows, 'nothing more is brought into view');
+    assert.equal(calls.render, 0);
+  }
+});
+
+test('Default: load reads every section in view; Esc and ←/→ are not Compact’s', async () => {
+  const answers = { meeting_read: data => (data.part === 'transcript' ? { segments: [] } : data.part === 'files' ? { files: [] } : { text: '# Notes' }), meeting_text: { text: '' } };
+  let layout = normalizeDock(MEETING_SECTIONS_DOCK, null);
+  for (const tab of ['mtg-transcript', 'mtg-files']) layout = moveTab(layout, MEETING_SECTIONS_DOCK, tab, { type: 'split', pane: paneOf(layout, 'mtg-notes').id, side: 'right' }).layout;
+  const d = sectionsDock(layout);
+  const { ctl, calls, state } = harness({ mode: 'default', dock: d.dock, answers, view: { selected: 'mtg-philips' } });
+  ctl.ensureSelection();
+  assert.deepEqual(visibleTabs(d.layout).sort(), ['mtg-files', 'mtg-list', 'mtg-notes', 'mtg-transcript']);
+  await ctl.load();
+  const reads = calls.query.filter(([op]) => op === 'meeting_read').map(([, x]) => (x.docId ? `${x.part}:${x.docId}` : x.part));
+  assert.deepEqual(reads.sort(), ['doc:meeting-notes', 'files', 'transcript']);
+  assert.ok(calls.query.some(([op]) => op === 'meeting_text'), 'the glossary, for the transcript in view');
+  // Only Notes in view: neither the files nor the glossary.
+  const one = sectionsDock();
+  const h = harness({ mode: 'default', dock: one.dock, answers, view: { selected: 'mtg-philips' } });
+  h.ctl.ensureSelection();
+  await h.ctl.load();
+  assert.deepEqual(h.calls.query.map(([op, x]) => (op === 'meeting_read' ? (x.docId ? `${x.part}:${x.docId}` : x.part) : op)).sort(), ['doc:meeting-notes', 'transcript']);
+  // Esc leaves the section alone, and the arrows have no summary tabs to move between.
+  choose(d, ctl, 'tasks');
+  const pane = state.meetings.pane;
+  const renders = calls.render;
+  assert.equal(await ctl.key({ key: 'Escape', target: { closest: () => null }, preventDefault() { throw new Error('Esc is not handled'); } }), false);
+  assert.equal(await ctl.key({ key: 'ArrowRight', target: { closest: sel => (sel.includes('.ws-mtg-tabs') ? { dataset: {} } : null) }, preventDefault() { throw new Error('→ is not handled'); } }), false);
+  assert.deepEqual([state.meetings.pane, calls.render], [pane, renders]);
+});
+
+test('changing view keeps the meeting, its filters, the document shown and an unsaved edit', async () => {
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const kept = { selected: 'mtg-philips', filter: 'ready', q: 'phil', showNone: true, docView: { 'mtg-philips': 'short-summary' }, compareWith: { 'mtg-philips': 'meeting-notes' }, tq: 'pricing', speaker: 'sam', folded: { '2026-11-17': true } };
+  const { ctl, state, setMode, calls } = harness({ dock: d.dock, view: { ...kept, pane: 'summary' } });
+  const stays = () => assert.deepEqual(Object.fromEntries(Object.keys(kept).map(k => [k, state.meetings[k]])), kept);
+  // Compact → Default: an older link's Summary is Notes, brought into view.
+  setMode('default');
+  ctl.changeView('default');
+  assert.equal(state.meetings.pane, 'notes');
+  assert.deepEqual(d.shows, ['mtg-notes']);
+  stays();
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'notes');
+  // Default → Compact: the pane of the same name.
+  choose(d, ctl, 'transcript');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'transcript');
+  stays();
+  // Compact → Default from Transcript and Files: the section of the same name.
+  for (const pane of ['transcript', 'files', 'notes', 'tasks']) {
+    state.meetings.pane = pane;
+    choose(d, ctl, pane === 'files' ? 'notes' : 'files');
+    setMode('default');
+    ctl.changeView('default');
+    ctl.ensureSelection();
+    assert.deepEqual([state.meetings.pane, d.shows.at(-1), visibleTabs(d.layout).includes(`mtg-${pane}`)], [pane, `mtg-${pane}`, true]);
+    setMode('compact');
+    ctl.changeView('compact');
+  }
+  stays();
+  assert.equal(calls.render, 0, 'the caller draws');
+  assert.deepEqual(calls.mutate, []);
+  // A pane not chosen yet (Meetings never opened) stays unchosen: each view picks its own.
+  const fresh = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-files'));
+  const h = harness({ dock: fresh.dock });
+  h.setMode('default');
+  h.ctl.changeView('default');
+  assert.equal(h.state.meetings.pane, null);
+  assert.deepEqual(fresh.shows, []);
+  h.ctl.ensureSelection();
+  assert.equal(h.state.meetings.pane, 'files');
+});
+
+test('changing view keeps the section: Default’s Tasks is Compact’s Tasks tab, and back', () => {
+  const d = sectionsDock();
+  const { ctl, state, setMode } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips' } });
+  ctl.ensureSelection();
+  choose(d, ctl, 'tasks');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'tasks');
+  state.meetings.pane = 'files';
+  setMode('default');
+  ctl.changeView('default');
+  assert.equal(state.meetings.pane, 'files');
+  assert.equal(d.shows.at(-1), 'mtg-files', 'brought into view in Default');
+});
+
+test('changing view with an unsaved document edit open shows Notes with it, in both directions', async () => {
+  const answers = { meeting_read: { text: '# Notes\n\nOld' } };
+  const d = sectionsDock(activateTab(normalizeDock(MEETING_SECTIONS_DOCK, null), 'mtg-transcript'));
+  const { ctl, state, setMode } = harness({ answers, dock: d.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  assert.equal(ctl.input({ id: 'meeting-doc-editor', value: '# Notes\n\nMine' }), true);
+  const editing = JSON.stringify(state.meetings.editing);
+  // The section moved on under the edit: Notes opens with it all the same.
+  state.meetings.pane = 'summary';
+  setMode('default');
+  ctl.changeView('default');
+  ctl.ensureSelection();
+  assert.deepEqual([state.meetings.pane, d.shows.at(-1), state.meetings.selected], ['notes', 'mtg-notes', 'mtg-philips']);
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+  // Default → Compact, from a section that isn't Notes.
+  choose(d, ctl, 'transcript');
+  assert.equal(state.meetings.pane, 'transcript');
+  setMode('compact');
+  ctl.changeView('compact');
+  ctl.ensureSelection();
+  assert.equal(state.meetings.pane, 'notes');
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+  assert.equal(state.meetings.editing.draft, '# Notes\n\nMine');
+  // An edit of another meeting than the one shown is not open: the section stays.
+  state.meetings.selected = 'mtg-sprint';
+  state.meetings.pane = 'transcript';
+  setMode('default');
+  ctl.changeView('default');
+  assert.equal(state.meetings.pane, 'transcript');
+  assert.equal(JSON.stringify(state.meetings.editing), editing);
+});
+
+for (const provider of ['Local', 'Todoist']) {
+  const setup = () => (provider === 'Local' ? snapshot() : withProvider(snapshot()));
+  const label = provider === 'Local' ? 'Tasks' : 'Todoist';
+
+  test(`Default with ${provider}: Accept sends one task to the task target; a failure keeps it in To review and says why`, async () => {
+    const added = [];
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; } };
+    const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+    await ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added, [['task-endpoint']]);
+    assert.deepEqual(calls.toasts, [], 'no toast for one task, as in the original');
+    assert.deepEqual(calls.mutate, [], 'only through the target');
+    taskTarget.add = async ids => { added.push(ids); return { done: [], failed: ids.map(id => ({ id, message: 'Todoist is offline.' })) }; };
+    await ctl.acceptTask('task-pilot-list');
+    assert.deepEqual(added.at(-1), ['task-pilot-list']);
+    assert.deepEqual(calls.toasts, [{ message: 'Todoist is offline.', tone: 'error', action: undefined }]);
+    // A target that rejects is every task failed, never an unhandled rejection.
+    taskTarget.add = async () => { throw new Error('No connection.'); };
+    await ctl.acceptTask('task-pilot-list');
+    assert.deepEqual(calls.toasts.at(-1), { message: 'No connection.', tone: 'error', action: undefined });
+  });
+
+  test(`Default with ${provider}: Accept all sends the shown tasks to review once, and counts only the ones added`, async () => {
+    const s = setup();
+    // The other provider's tasks of this meeting are not on the page, so they are not sent.
+    const other = provider === 'Local' ? 'plugin:todoist' : undefined;
+    const shown = taskRecord(s, 'task-endpoint');
+    s.records.push({ ...shown, id: 'task-elsewhere', data: { ...shown.data, ...(other ? { provider: other } : { provider: undefined }), status: 'review' } });
+    const added = [];
+    const taskTarget = { label, add: async ids => { added.push(ids); return { done: ids, failed: [] }; } };
+    const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-sprint', pane: 'tasks' } });
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(added, [['task-endpoint', 'task-pilot-list']], 'one call, with every task to review of the active provider');
+    assert.deepEqual(calls.toasts, [{ message: provider === 'Local' ? '2 tasks accepted. They’re on your board.' : 'Added to Todoist', tone: 'success', action: undefined }]);
+    assert.deepEqual(calls.mutate, []);
+    // One of two fails: it is not counted, and its message shows.
+    taskTarget.add = async ids => { added.push(ids); return { done: [ids[0]], failed: [{ id: ids[1], message: 'This task was changed elsewhere.' }] }; };
+    calls.toasts.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(calls.toasts, [
+      { message: 'This task was changed elsewhere.', tone: 'error', action: undefined },
+      { message: provider === 'Local' ? '1 task accepted. They’re on your board.' : 'Added to Todoist', tone: 'success', action: undefined },
+    ]);
+    // All fail, two with the same message: said once, and nothing is called added.
+    taskTarget.add = async ids => ({ done: [], failed: ids.map(id => ({ id, message: 'Todoist is offline.' })) });
+    calls.toasts.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(calls.toasts, [{ message: 'Todoist is offline.', tone: 'error', action: undefined }]);
+    // Nothing to review: nothing is sent.
+    added.length = 0;
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-sprint' }));
+    assert.deepEqual(added, []);
+  });
+
+  test(`Default with ${provider}: a second click while tasks are being accepted sends none of them again`, async () => {
+    const added = [];
+    const waiting = [];
+    const finish = () => waiting.splice(0).forEach(done => done());
+    const taskTarget = { label, add: ids => { added.push(ids); return new Promise(resolve => { waiting.push(() => resolve({ done: ids, failed: [] })); }); } };
+    const { ctl } = harness({ mode: 'default', dock: sectionsDock().dock, s: setup(), taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+    const first = ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    await ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added, [['task-endpoint', 'task-pilot-list']]);
+    finish();
+    await first;
+    // Once it has answered, a task can be sent again (one that failed, say).
+    const again = ctl.acceptTask('task-endpoint');
+    assert.deepEqual(added.at(-1), ['task-endpoint']);
+    const one = ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+    assert.deepEqual(added.at(-1), ['task-pilot-list'], 'only the task not on its way');
+    finish();
+    await Promise.all([again, one]);
+  });
+}
+
+test('Default: Accept all with the real task target moves each shown task once, and keeps a failed one in To review', async () => {
+  const s = snapshot();
+  const moved = [];
+  const taskTarget = activeTaskTarget({
+    snap: () => s,
+    moveTask: async (id, status, o) => {
+      moved.push([id, status, o]);
+      if (id === 'task-pilot-list') throw new Error('Couldn’t save this task.');
+      taskRecord(s, id).data.status = status;
+    },
+  });
+  const { ctl, calls } = harness({ mode: 'default', dock: sectionsDock().dock, s, taskTarget, view: { selected: 'mtg-philips', pane: 'tasks' } });
+  await ctl.handle('meeting-tasks-accept', control({ id: 'mtg-philips' }));
+  assert.deepEqual(moved, [['task-endpoint', 'todo', { log: 'Accepted from review' }], ['task-pilot-list', 'todo', { log: 'Accepted from review' }]]);
+  assert.deepEqual([taskRecord(s, 'task-endpoint').data.status, taskRecord(s, 'task-pilot-list').data.status], ['todo', 'review']);
+  assert.deepEqual(calls.toasts.map(t => [t.message, t.tone]), [['Couldn’t save this task.', 'error'], ['1 task accepted. They’re on your board.', 'success']]);
+});
+
+test('Side by side collapses the list in both views’ sections, unless the list shares its section with the notes', async () => {
+  // Default: the list beside Notes collapses and comes back.
+  const d = sectionsDock();
+  const { ctl, state } = harness({ mode: 'default', dock: d.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual([state.meetings.compare, paneOf(d.layout, 'mtg-list').collapsed, d.calls], [true, true, [['mtg-list', true]]]);
+  await ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.deepEqual([state.meetings.compare, paneOf(d.layout, 'mtg-list').collapsed], [false, false]);
+  // Default: the list in the Notes section stays open.
+  const shared = sectionsDock(moveTab(normalizeDock(MEETING_SECTIONS_DOCK, null), MEETING_SECTIONS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
+  const h = harness({ mode: 'default', dock: shared.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await h.ctl.handle('meeting-compare', control({ v: '1' }));
+  await h.ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.deepEqual(shared.calls, []);
+  // Compact: the same two cases over its own sections.
+  const c = fakeDock();
+  const hc = harness({ dock: c.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await hc.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual(c.calls, [['mtg-list', true]]);
+  const cs = fakeDock(moveTab(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
+  const hs = harness({ dock: cs.dock, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await hs.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.deepEqual(cs.calls, []);
+});
+
+// ---------------------------------------------------------------- fix round 1
+
+const V1 = 'codemie.layout.meetings.v1';
+const V2 = 'codemie.layout.meetings.v2';
+/** A controller over the real layout store with both views' sections, wired as app.js wires it:
+ *  `dock.collapse` tells the page what came into view (`follow`), `dock.show` only stores.
+ *  `stored()` is the two saved strings; `list()` the current view's list section. */
+function twoViews({ mode = 'default', items = {}, view = {}, ...rest } = {}) {
+  const storage = { items: { ...items }, getItem: k => (k in storage.items ? storage.items[k] : null), setItem: (k, val) => { storage.items[k] = String(val); } };
+  let h;
+  const now = () => h.mode();
+  const def = () => meetingsDockOf(now());
+  const docks = dockStore(storage, { get meetings() { return def(); } }, { meetings: () => meetingsLegacyOf(now(), (k, fallback) => storage.getItem(k) ?? fallback) });
+  const put = next => {
+    const cur = docks.get('meetings');
+    if (next === cur) return;
+    const was = visibleTabs(cur);
+    docks.set('meetings', next);
+    h.ctl.follow(visibleTabs(next).filter(t => !was.includes(t)));
+  };
+  const dock = {
+    layout: () => docks.get('meetings'),
+    // As the section controller: stored, then drawn. `h.duringDraw` is run once by that draw
+    // (a view change that was waiting for it, say).
+    collapse: async (id, on) => {
+      put(setCollapsed(docks.get('meetings'), def(), id, on).layout);
+      h.calls.render++;
+      const run = h.duringDraw;
+      h.duringDraw = null;
+      await run?.();
+      return true;
+    },
+    fold: (id, on) => {
+      const cur = docks.get('meetings');
+      const made = setCollapsed(cur, def(), id, on);
+      if (!made.refused && made.layout !== cur) docks.set('meetings', made.layout);
+    },
+    visible: () => visibleTabs(docks.get('meetings')),
+    show: id => {
+      const cur = docks.get('meetings');
+      const shown = setCollapsed(activateTab(cur, id), def(), id, false).layout;
+      if (shown !== cur) docks.set('meetings', shown);
+    },
+  };
+  let current = mode;
+  h = harness({ mode, dock, view, ...rest });
+  h.mode = () => current;
+  /** The view changes, as app.js does it before it draws. */
+  h.toView = next => { h.ctl.leaveView(); current = next; h.setMode(next); h.ctl.changeView(next); h.ctl.ensureSelection(); };
+  h.stored = () => [storage.items[V1], storage.items[V2]];
+  h.list = () => paneOf(docks.get('meetings'), 'mtg-list');
+  /** The person changes the sections themselves (a rail, a divider, a menu). */
+  h.byHand = change => put(change(docks.get('meetings'), def()));
+  h.docks = docks;
+  return h;
+}
+const layoutOf = (def, change = l => l) => JSON.stringify(change(normalizeDock(def, null)));
+const folded = def => layoutOf(def, l => setCollapsed(l, def, 'mtg-list', true).layout);
+const isFolded = text => JSON.parse(text).panes.find(x => x.tabs.includes('mtg-list')).collapsed;
+/** A promise the test settles by hand. */
+function later() {
+  let done;
+  let fail;
+  const promise = new Promise((resolve, reject) => { done = resolve; fail = reject; });
+  return { promise, done, fail };
+}
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// ---- I1: Side by side and the two layouts
+
+/** What the person can have done to the sections before or while Side by side is on. `before`
+ *  runs first, `during` once it is on; `only` names the view a case exists in. */
+const SIDE_CASES = {
+  plain: {},
+  'the list folded before': { before: h => h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout) },
+  'the list in a section with Transcript, Transcript chosen': {
+    only: 'default',
+    before: h => h.byHand((l, def) => activateTab(moveTab(moveTab(l, def, 'mtg-transcript', { type: 'split', pane: 'p2', side: 'right' }).layout, def, 'mtg-list', { type: 'merge', pane: paneOf(moveTab(l, def, 'mtg-transcript', { type: 'split', pane: 'p2', side: 'right' }).layout, 'mtg-transcript').id }).layout, 'mtg-transcript')),
+  },
+  'the notes maximized meanwhile': { during: h => h.byHand(l => toggleMax(l, h.mode() === 'default' ? 'mtg-notes' : 'mtg-meeting')) },
+  'the list opened from its rail meanwhile': { during: h => h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout) },
+  'the list opened and folded again from its rail meanwhile': {
+    during: h => { h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout); h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout); },
+  },
+};
+/** Side by side on, in `from`, over both views' stored layouts, after `kind`'s changes. */
+async function sideBySide(from, kind) {
+  const h = twoViews({ mode: from, items: { [V1]: layoutOf(MEETING_SECTIONS_DOCK), [V2]: layoutOf(MEETINGS_DOCK) }, view: { selected: 'mtg-philips', pane: 'notes' } });
+  h.ctl.ensureSelection();
+  await SIDE_CASES[kind].before?.(h);
+  h.ctl.ensureSelection();
+  await h.ctl.handle('meeting-compare', control({ v: '1' }));
+  await SIDE_CASES[kind].during?.(h);
+  return h;
+}
+
+test('I1 (R38): a view change ends Side by side in the view it leaves, with the layout the person ending it there would leave, and never writes the other view’s', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    const [key, other] = from === 'default' ? [0, 1] : [1, 0];
+    for (const [kind, c] of Object.entries(SIDE_CASES)) {
+      if (c.only && c.only !== from) continue;
+      const what = `${from} → ${to}, ${kind}`;
+      // The person ends it themselves, with no view change.
+      const ended = await sideBySide(from, kind);
+      await ended.ctl.handle('meeting-compare', control({ v: '0' }));
+      const expected = ended.stored();
+      // The view changes while it is on.
+      const h = await sideBySide(from, kind);
+      const untouched = h.stored()[other];
+      const renders = h.calls.render;
+      h.toView(to);
+      assert.equal(h.state.meetings.compare, false, `${what}: Side by side has ended`);
+      assert.equal(h.stored()[key], expected[key], `${what}: ${from}’s layout is what ending it there leaves, tabs and max included`);
+      assert.equal(h.stored()[other], untouched, `${what}: ${to}’s layout is not written`);
+      assert.equal(h.calls.render, renders, `${what}: the view change draws nothing itself`);
+      assert.deepEqual([h.state.meetings.selected, h.state.meetings.pane], ['mtg-philips', 'notes'], what);
+      // In the view entered, each way of ending Side by side finds it ended and writes nothing.
+      await h.ctl.handle('meeting-compare', control({ v: '0' }));
+      await h.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+      const rec = h.record('mtg-philips');
+      await h.ctl.handle('doc-delete', control({ id: 'mtg-philips', doc: 'short-summary' }));
+      rec.data.docs = rec.data.docs.filter(d => d.id !== 'short-summary');
+      await h.calls.modals.at(-1).onConfirm();
+      assert.deepEqual(h.stored(), [key ? untouched : expected[0], key ? expected[1] : untouched], `${what}: ending it again in ${to} writes neither`);
+      // There and back: nothing more changes, and it stays off.
+      h.toView(from);
+      h.toView(to);
+      h.toView(from);
+      assert.deepEqual(h.stored(), [key ? untouched : expected[0], key ? expected[1] : untouched], `${what}: there and back`);
+      assert.equal(h.state.meetings.compare, false);
+      // Started again in the view it came back to: folds and gives back that view's list only.
+      if (kind === 'plain') {
+        await h.ctl.handle('meeting-compare', control({ v: '1' }));
+        assert.equal(h.list().collapsed, true, what);
+        await h.ctl.handle('meeting-compare', control({ v: '0' }));
+        assert.equal(h.list().collapsed, false, what);
+        assert.equal(h.stored()[other], untouched, what);
+      }
+    }
+  }
+});
+
+test('I1 (R38): the reviewer’s cases: a list the person folded in the other view stays folded and its layout unwritten, whichever view Side by side started in', async () => {
+  // Compact → Default, Default's list folded by the person.
+  const [one, two] = [folded(MEETING_SECTIONS_DOCK), layoutOf(MEETINGS_DOCK)];
+  const a = twoViews({ mode: 'compact', items: { [V1]: one, [V2]: two }, view: { selected: 'mtg-philips', pane: 'notes' } });
+  await a.ctl.handle('meeting-compare', control({ v: '1' }));
+  assert.equal(isFolded(a.stored()[1]), true);
+  a.toView('default');
+  assert.equal(a.stored()[0], one, 'v1 unchanged');
+  assert.equal(isFolded(a.stored()[1]), false, 'Compact’s list is open again in v2, not left folded');
+  await a.ctl.handle('meeting-compare', control({ v: '0' }));
+  assert.equal(a.stored()[0], one);
+  // Default → Compact, Compact's list folded by the person; then a document chosen there.
+  const [d1, d2] = [layoutOf(MEETING_SECTIONS_DOCK), folded(MEETINGS_DOCK)];
+  const b = twoViews({ mode: 'default', items: { [V1]: d1, [V2]: d2 }, view: { selected: 'mtg-philips', pane: 'notes' } });
+  b.ctl.ensureSelection();
+  await b.ctl.handle('meeting-compare', control({ v: '1' }));
+  b.toView('compact');
+  await b.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+  assert.equal(b.stored()[1], d2, 'v2 unchanged');
+  assert.equal(isFolded(b.stored()[0]), false, 'Default’s list is open again in v1');
+});
+
+test('I1 (R38): a view change during the draw that starts or ends Side by side leaves each layout as ending it in the old view would', async () => {
+  for (const [from, to] of [['default', 'compact'], ['compact', 'default']]) {
+    const [key, other] = from === 'default' ? [0, 1] : [1, 0];
+    const items = () => ({ [V1]: from === 'default' ? layoutOf(MEETING_SECTIONS_DOCK) : folded(MEETING_SECTIONS_DOCK), [V2]: from === 'default' ? folded(MEETINGS_DOCK) : layoutOf(MEETINGS_DOCK) });
+    // The other view's list is folded by the person; ours is open.
+    const plain = twoViews({ mode: from, items: items(), view: { selected: 'mtg-philips', pane: 'notes' } });
+    plain.ctl.ensureSelection();
+    await plain.ctl.handle('meeting-compare', control({ v: '1' }));
+    await plain.ctl.handle('meeting-compare', control({ v: '0' }));
+    const expected = plain.stored();
+    // While it starts: the fold's own draw is the one that changes the view.
+    const starting = twoViews({ mode: from, items: items(), view: { selected: 'mtg-philips', pane: 'notes' } });
+    starting.ctl.ensureSelection();
+    starting.duringDraw = () => starting.toView(to);
+    await starting.ctl.handle('meeting-compare', control({ v: '1' }));
+    assert.equal(starting.mode(), to);
+    assert.equal(starting.state.meetings.compare, false, `${from}: it ended with the view change`);
+    assert.deepEqual(starting.stored(), expected, `${from}, starting: both layouts as if it had been ended in ${from}`);
+    // Every way to end it in the view entered: the person's folded list there stays folded.
+    await starting.ctl.handle('meeting-compare', control({ v: '0' }));
+    await starting.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await starting.ctl.handle('meeting-compare', control({ v: '1' }));
+    await starting.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.equal(starting.stored()[other], expected[other], `${from}, starting: ${to}’s folded list and layout stay`);
+    starting.toView(from);
+    assert.equal(starting.stored()[key], expected[key], `${from}, starting: ${from}’s list is not left folded`);
+    // While it ends.
+    const ending = twoViews({ mode: from, items: items(), view: { selected: 'mtg-philips', pane: 'notes' } });
+    ending.ctl.ensureSelection();
+    await ending.ctl.handle('meeting-compare', control({ v: '1' }));
+    ending.duringDraw = () => ending.toView(to);
+    await ending.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.deepEqual([ending.mode(), ending.state.meetings.compare], [to, false]);
+    assert.deepEqual(ending.stored(), expected, `${from}, ending: both layouts as if no view had changed`);
+    // And by choosing a document, whose draw changes the view.
+    const choosing = twoViews({ mode: from, items: items(), view: { selected: 'mtg-philips', pane: 'notes' } });
+    choosing.ctl.ensureSelection();
+    await choosing.ctl.handle('meeting-compare', control({ v: '1' }));
+    choosing.duringDraw = () => choosing.toView(to);
+    await choosing.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    assert.deepEqual(choosing.stored(), expected, `${from}, choosing a document`);
+  }
+});
+
+test('I1: without a view change Side by side folds and gives back the list as before, in both views', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = twoViews({ mode, view: { selected: 'mtg-philips', pane: 'notes' } });
+    h.ctl.ensureSelection();
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    assert.equal(h.list().collapsed, true);
+    // Opened and folded again by hand while it is on: as before, ending it opens the list.
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout);
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-list', true).layout);
+    await h.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.equal(h.list().collapsed, false, mode);
+    await h.ctl.handle('meeting-compare', control({ v: '1' }));
+    await h.ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    assert.deepEqual([h.state.meetings.compare, h.list().collapsed], [false, false], mode);
+    // N5: opened from its rail, hidden with the list toggle, then Side by side ends: the list opens.
+    const n = twoViews({ mode, view: { selected: 'mtg-philips', pane: 'notes' } });
+    n.ctl.ensureSelection();
+    await n.ctl.handle('meeting-compare', control({ v: '1' }));
+    n.byHand((l, def) => setCollapsed(l, def, 'mtg-list', false).layout);
+    await n.ctl.handle('meeting-list-toggle', control());
+    assert.deepEqual([n.state.meetings.compare, n.list().collapsed], [true, true], `${mode}: hidden with the toggle, Side by side still on`);
+    await n.ctl.handle('meeting-compare', control({ v: '0' }));
+    assert.equal(n.list().collapsed, false, `${mode}: the list opens when Side by side ends`);
+    // Shown with the toggle: Side by side ends and the list stays open.
+    await n.ctl.handle('meeting-compare', control({ v: '1' }));
+    await n.ctl.handle('meeting-list-toggle', control());
+    assert.deepEqual([n.state.meetings.compare, n.list().collapsed], [false, false], mode);
+  }
+});
+
+// ---- I2: a transcript line found late
+
+/** A Default or Compact page on `mtg-roadmap`, with a time link clicked whose transcript read is
+ *  still running; `finish()` answers it and waits for the click to end. */
+async function lateLine(mode, link = { id: 'mtg-philips', t: '00:00:05' }) {
+  const reads = [];
+  const answers = { meeting_read: () => { const r = later(); reads.push(r); return r.promise; } };
+  const h = twoViews({ mode, answers, view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  h.ctl.ensureSelection();
+  const clicked = h.ctl.handle('meeting-goto-line', control(link));
+  await tick();
+  h.finish = async (i = 0) => { reads[i].done({ segments: FOLDERS['mtg-philips'].segments }); await (i ? h.second : clicked); await tick(); };
+  h.reads = reads;
+  h.where = () => [h.state.route, h.state.meetings.selected, h.state.meetings.pane, h.state.meetings.focusLine, h.state.meetings.tq, h.state.meetings.speaker];
+  return h;
+}
+
+test('I2: a late transcript line still opens when the person hasn’t moved, also for another meeting’s link', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = await lateLine(mode);
+    await h.finish();
+    assert.deepEqual(h.where().slice(0, 3), ['meetings', 'mtg-philips', 'transcript'], mode);
+    assert.ok(Number.isInteger(h.state.meetings.focusLine), mode);
+    assert.equal(visibleTabs(h.docks.get('meetings')).includes(mode === 'default' ? 'mtg-transcript' : 'mtg-meeting'), true);
+  }
+});
+
+test('I2: a late transcript line moves nobody who chose another meeting, section, page or view since, went away and back, or clicked a newer line', async () => {
+  const moves = {
+    'another meeting': async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-sprint' })); },
+    'another meeting, from elsewhere': async h => { await h.ctl.open('mtg-critique'); },
+    'another section or pane': async h => {
+      if (h.mode() === 'default') h.byHand(l => activateTab(l, 'mtg-files'));
+      else await h.ctl.handle('meeting-tab', control({ tab: 'files' }));
+    },
+    'another page': async h => { h.state.route = 'today'; h.ctl.moved(); },
+    'another page and back': async h => { h.state.route = 'today'; h.ctl.moved(); h.state.route = 'meetings'; h.ctl.moved(); h.ctl.ensureSelection(); },
+    'another meeting and back': async h => { await h.ctl.handle('meeting-select', control({ id: 'mtg-sprint' })); await h.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); },
+    'another view': async h => { h.toView(h.mode() === 'default' ? 'compact' : 'default'); },
+    'another view and back': async h => { const was = h.mode(); h.toView(was === 'default' ? 'compact' : 'default'); h.toView(was); },
+  };
+  for (const mode of ['default', 'compact']) {
+    for (const [name, move] of Object.entries(moves)) {
+      const h = await lateLine(mode);
+      Object.assign(h.state.meetings, { tq: 'pilot', speaker: 'sam' });
+      await move(h);
+      h.ctl.ensureSelection();
+      const [where, stored, renders] = [h.where(), h.stored(), h.calls.render];
+      await h.finish();
+      assert.deepEqual(h.where(), where, `${mode}, ${name}: the person stays where they went`);
+      assert.deepEqual(h.stored(), stored, `${mode}, ${name}: neither layout is written`);
+      assert.equal(h.calls.render, renders, `${mode}, ${name}: nothing is drawn`);
+      // The read itself is kept: the transcript is there for the next draw.
+      assert.equal(h.ctl.data('mtg-philips').transcript?.segments.length, FOLDERS['mtg-philips'].segments.length, `${mode}, ${name}`);
+    }
+    // Two clicks on lines of meetings not read yet: only the newest may finish.
+    const h = await lateLine(mode, { id: 'mtg-philips', t: '00:00:05' });
+    h.record('mtg-critique').data.folder = h.record('mtg-critique').data.folder || '/m/critique';
+    h.second = h.ctl.handle('meeting-goto-line', control({ id: 'mtg-critique', t: '00:00:01' }));
+    await tick();
+    await h.finish(0);
+    assert.deepEqual(h.where().slice(1, 3), ['mtg-roadmap', 'notes'], `${mode}: the older click does nothing`);
+    await h.finish(1);
+    assert.deepEqual(h.where().slice(1, 3), ['mtg-critique', 'transcript'], `${mode}: the newest click opens its line`);
+  }
+});
+
+// ---- I3: document edits and late answers
+
+/** A page on the Philips sync's Notes with document reads and saves the test settles by hand.
+ *  Roadmap review gets the same two documents, for edits in two meetings. */
+function editing(mode = 'default') {
+  const [reads, saves] = [[], []];
+  const s = snapshot();
+  s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.docs = JSON.parse(JSON.stringify(s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips').data.docs));
+  const answers = {
+    meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; },
+    meeting_doc: data => { const r = later(); saves.push({ ...r, data }); return r.promise; },
+  };
+  const h = twoViews({ mode, answers, s, view: { selected: 'mtg-philips', pane: 'notes' } });
+  h.ctl.ensureSelection();
+  /** Clicks Edit; with `text`, also answers the read and waits for the editor. */
+  h.edit = async (id, doc, text) => {
+    const from = reads.length;
+    const opening = h.ctl.handle('doc-edit', control({ id, doc }));
+    await tick();
+    if (text === undefined) return opening;
+    for (const r of reads.slice(from)) r.done({ text });
+    await opening;
+    return opening;
+  };
+  h.type = text => h.ctl.input({ id: 'meeting-doc-editor', value: text });
+  h.save = () => { const ed = h.state.meetings.editing; return h.ctl.handle('doc-edit-save', control({ id: ed.meetingId, doc: ed.docId })); };
+  /** Native stores save `i`, as it does: the document's rev goes up by one. */
+  h.stored1 = i => { const d = saves[i].data; h.record(d.meetingId).data.docs.find(x => x.id === d.docId).rev = d.baseRev + 1; saves[i].done({ saved: true }); };
+  return Object.assign(h, { reads, saves });
+}
+const draftOf = h => h.state.meetings.editing && [h.state.meetings.editing.meetingId, h.state.meetings.editing.docId, h.state.meetings.editing.draft];
+
+test('I3: a late save closes only its own edit, unchanged since Save: another document’s or meeting’s edit, and text typed after Save, stay', async () => {
+  for (const mode of ['default', 'compact']) {
+    // One document, nothing typed since: closed, as before.
+    const one = editing(mode);
+    await one.edit('mtg-philips', 'meeting-notes', '# A');
+    one.type('# A, mine');
+    const saving = one.save();
+    one.stored1(0);
+    await saving;
+    assert.equal(one.state.meetings.editing, null, mode);
+    assert.deepEqual(one.calls.toasts.map(t => t.message), ['Saved to notes.md']);
+    // Two documents of one meeting, and two meetings.
+    for (const [id, doc] of [['mtg-philips', 'short-summary'], ['mtg-roadmap', 'meeting-notes']]) {
+      const h = editing(mode);
+      await h.edit('mtg-philips', 'meeting-notes', '# A');
+      h.type('# A, mine');
+      h.save();
+      await tick();
+      // Cancel isn't asked for here: the next Edit replaces the edit, as the code lets it.
+      if (id !== 'mtg-philips') await h.ctl.handle('meeting-select', control({ id }));
+      await h.edit(id, doc, '# B');
+      h.type('# B, not saved');
+      const other = h.state.meetings.editing;
+      h.stored1(0);
+      await tick();
+      assert.equal(h.state.meetings.editing, other, `${mode}, ${id}/${doc}: the newer edit is the same object`);
+      assert.deepEqual(draftOf(h), [id, doc, '# B, not saved'], `${mode}: the newer edit keeps its text`);
+      assert.deepEqual(h.calls.toasts.map(t => t.message), ['Saved to notes.md'], 'the save still says so');
+    }
+  }
+});
+
+test('I3: text typed after Save stays in the open edit, and its next Save is on what the first one stored, with no conflict', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = editing(mode);
+    await h.edit('mtg-philips', 'meeting-notes', '# A');
+    const ed = h.state.meetings.editing;
+    h.type('# A, first');
+    const first = h.save();
+    await tick();
+    h.type('# A, first, and more');
+    // A second Save while the first is on its way sends nothing: its base would be the old one.
+    await h.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(h.saves.length, 1, `${mode}: one save on its way`);
+    h.stored1(0);
+    await first;
+    assert.equal(h.state.meetings.editing, ed, `${mode}: still open`);
+    assert.deepEqual([ed.draft, ed.version, ed.rev, ed.conflict], ['# A, first, and more', 1, 2, null], `${mode}: on the saved text’s version and rev`);
+    assert.deepEqual(h.saves[0].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first', baseVersion: 1, baseRev: 1 });
+    const second = h.save();
+    await tick();
+    assert.deepEqual(h.saves[1].data, { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# A, first, and more', baseVersion: 1, baseRev: 2 });
+    h.stored1(1);
+    await second;
+    assert.equal(h.state.meetings.editing, null, mode);
+    // Someone else's newer version is not taken: the base is what this save stored, whatever the record says by then.
+    const o = editing(mode);
+    await o.edit('mtg-philips', 'meeting-notes', '# A');
+    const mine = o.state.meetings.editing;
+    o.type('# A, first');
+    const saving = o.save();
+    await tick();
+    o.type('# A, first, and more');
+    o.saves[0].done({ saved: true });
+    Object.assign(o.record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes'), { version: 2, rev: 7 });
+    await saving;
+    assert.deepEqual([mine.version, mine.rev], [1, 2], `${mode}: not the version a run made meanwhile`);
+  }
+});
+
+test('I3: a save that answers after Cancel, after Cancel and Edit again, or after a view change touches no other edit', async () => {
+  for (const mode of ['default', 'compact']) {
+    // Cancelled (the draft was unchanged since it opened, so no question) while the save runs.
+    const c = editing(mode);
+    await c.edit('mtg-philips', 'meeting-notes', '# A');
+    const saving = c.save();
+    await tick();
+    await c.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(c.state.meetings.editing, null);
+    // Opened again and typed in: the late answer must not close the new edit.
+    await c.edit('mtg-philips', 'meeting-notes', '# A');
+    c.type('# A, again');
+    const again = c.state.meetings.editing;
+    c.stored1(0);
+    await saving;
+    assert.equal(c.state.meetings.editing, again, `${mode}: the reopened edit stays`);
+    assert.deepEqual([again.draft, again.rev], ['# A, again', 1], `${mode}: and is not given the other save’s base`);
+    // A view change while the save runs: the edit typed in since stays, and Notes opened with it.
+    const h = editing(mode);
+    await h.edit('mtg-philips', 'meeting-notes', '# A');
+    h.type('# A, first');
+    const first = h.save();
+    await tick();
+    h.type('# A, first, and more');
+    h.toView(mode === 'default' ? 'compact' : 'default');
+    h.stored1(0);
+    await first;
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A, first, and more'], mode);
+    assert.equal(h.state.meetings.pane, 'notes');
+  }
+});
+
+test('I3: a late conflict changes its own edit while it is open, and no other', async () => {
+  const conflict = () => failure('conflict', 'This document changed while you were editing it.');
+  // Still open: the newer text shows beside the person's, as before.
+  const h = editing();
+  await h.edit('mtg-philips', 'meeting-notes', '# A');
+  h.type('# A, mine');
+  const ed = h.state.meetings.editing;
+  const saving = h.save();
+  await tick();
+  h.type('# A, mine, and more');
+  h.saves[0].fail(conflict());
+  await tick();
+  h.reads.at(-1).done({ text: '# A, theirs' });
+  await saving;
+  assert.equal(h.state.meetings.editing, ed);
+  assert.deepEqual([ed.draft, ed.conflict?.text], ['# A, mine, and more', '# A, theirs']);
+  // A second Save is possible again after the conflict.
+  h.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(h.saves.length, 2);
+  // Replaced by another document's edit meanwhile: that edit gets no conflict and keeps its text.
+  const o = editing();
+  await o.edit('mtg-philips', 'meeting-notes', '# A');
+  o.type('# A, mine');
+  const first = o.save();
+  await tick();
+  await o.edit('mtg-philips', 'short-summary', '# B');
+  o.type('# B, not saved');
+  const other = o.state.meetings.editing;
+  const reads = o.reads.length;
+  o.saves[0].fail(conflict());
+  await first;
+  await tick();
+  assert.equal(o.state.meetings.editing, other);
+  assert.deepEqual([other.draft, other.conflict], ['# B, not saved', null]);
+  assert.equal(o.reads.length, reads, 'no read for an edit that is gone');
+  // Another error still reaches the person, and the edit can be saved again.
+  const e = editing();
+  await e.edit('mtg-philips', 'meeting-notes', '# A');
+  const failing = e.save();
+  await tick();
+  e.saves[0].fail(failure('too_large', 'Notes can be at most 300 KB.'));
+  await assert.rejects(failing, /300 KB/);
+  e.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(e.saves.length, 2);
+});
+
+test('I3: a document that loads late opens no edit over another one, after a move, or when a newer Edit was clicked', async () => {
+  for (const mode of ['default', 'compact']) {
+    // Two late opens: only the newest click opens, whichever read answers first.
+    for (const order of [[0, 1], [1, 0]]) {
+      const h = editing(mode);
+      const a = h.edit('mtg-philips', 'meeting-notes');
+      await tick();
+      const b = h.edit('mtg-philips', 'short-summary');
+      await tick();
+      for (const i of order) { h.reads[i].done({ text: i ? '# B' : '# A' }); await tick(); }
+      await Promise.all([a, b]);
+      assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B'], `${mode}, answers ${order}`);
+    }
+    // Another edit started since, and typed in.
+    const h = editing(mode);
+    const slow = h.edit('mtg-philips', 'meeting-notes');
+    await tick();
+    const fast = h.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await tick();
+    h.reads[1].done({ text: '# B' });
+    await fast;
+    h.type('# B, not saved');
+    h.reads[0].done({ text: '# A' });
+    await slow;
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'short-summary', '# B, not saved'], `${mode}: the unsaved edit stays`);
+    // Another edit started and closed since: still no late edit.
+    const closed = editing(mode);
+    const late = closed.edit('mtg-philips', 'meeting-notes');
+    await tick();
+    closed.state.meetings.docView['mtg-philips'] = 'short-summary';
+    const other = closed.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await tick();
+    closed.reads[1].done({ text: '# B' });
+    await other;
+    await closed.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    closed.reads[0].done({ text: '# A' });
+    await late;
+    assert.equal(closed.state.meetings.editing, null, `${mode}: nothing opens after another edit closed`);
+    // The person moved on: another meeting, another section, another view.
+    const moves = {
+      meeting: async x => { await x.ctl.handle('meeting-select', control({ id: 'mtg-roadmap' })); },
+      section: async x => { if (mode === 'default') x.byHand(l => activateTab(l, 'mtg-files')); else await x.ctl.handle('meeting-tab', control({ tab: 'files' })); },
+      view: async x => { x.toView(mode === 'default' ? 'compact' : 'default'); },
+      page: async x => { x.state.route = 'today'; x.ctl.moved(); },
+    };
+    for (const [name, move] of Object.entries(moves)) {
+      const x = editing(mode);
+      const opening = x.edit('mtg-philips', 'meeting-notes');
+      await tick();
+      await move(x);
+      const renders = x.calls.render;
+      x.reads[0].done({ text: '# A' });
+      await opening;
+      assert.equal(x.state.meetings.editing, null, `${mode}: no edit opens after another ${name}`);
+      assert.equal(x.calls.render, renders, `${mode}, ${name}: nothing is drawn`);
+      assert.deepEqual(x.calls.focus.filter(f => f === '#meeting-doc-editor'), [], `${mode}, ${name}: no focus taken`);
+    }
+    // An ordinary late open still works.
+    const ok = editing(mode);
+    await ok.edit('mtg-philips', 'meeting-notes', '# A');
+    assert.deepEqual(draftOf(ok), ['mtg-philips', 'meeting-notes', '# A'], mode);
+    assert.equal(ok.calls.focus.at(-1), '#meeting-doc-editor');
+  }
+});
+
+test('I3: with Transcript the section in Default, an Edit that loads after the view changed opens nothing behind Compact’s Transcript', async () => {
+  const h = editing('default');
+  h.byHand((l, def) => moveTab(l, def, 'mtg-transcript', { type: 'split', pane: paneOf(l, 'mtg-notes').id, side: 'right' }).layout);
+  h.ctl.follow(['mtg-transcript']);
+  assert.equal(h.state.meetings.pane, 'transcript');
+  const opening = h.edit('mtg-philips', 'meeting-notes');
+  await tick();
+  h.toView('compact');
+  h.reads.find(r => r.data.part === 'doc').done({ text: '# A' });
+  await opening;
+  assert.deepEqual([h.state.meetings.pane, h.state.meetings.editing], ['transcript', null]);
+});
+
+// ---- I4: open() always shows the section it settles on, in Default
+
+test('I4: opening the selected meeting from elsewhere brings its section back from behind a maximized list or a collapsed section; one already in view writes nothing', async () => {
+  // The list maximized.
+  const max = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+  max.ctl.ensureSelection();
+  max.byHand(l => activateTab(l, 'mtg-transcript'));
+  max.byHand(l => toggleMax(l, 'mtg-list'));
+  max.ctl.ensureSelection();
+  assert.deepEqual(visibleTabs(max.docks.get('meetings')), ['mtg-list']);
+  assert.equal(max.state.meetings.pane, 'transcript', 'the section it keeps');
+  max.state.route = 'today';
+  await max.ctl.open('mtg-philips');
+  assert.deepEqual(visibleTabs(max.docks.get('meetings')), ['mtg-list', 'mtg-transcript'], 'the section is in view again');
+  assert.equal(max.state.meetings.pane, 'transcript');
+  // The section holding all four collapsed; and no section chosen yet: Notes.
+  for (const pane of ['files', null]) {
+    const h = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+    h.ctl.ensureSelection();
+    if (pane) h.byHand(l => activateTab(l, `mtg-${pane}`));
+    h.byHand((l, def) => setCollapsed(l, def, 'mtg-notes', true).layout);
+    if (!pane) h.state.meetings.pane = null;
+    h.state.route = 'today';
+    await h.ctl.handle('meeting-open', control({ id: 'mtg-philips' }));
+    assert.deepEqual(visibleTabs(h.docks.get('meetings')), ['mtg-list', `mtg-${pane || 'notes'}`], String(pane));
+    assert.equal(h.state.meetings.pane, pane || 'notes');
+  }
+  // Already in view: the same meeting again writes nothing.
+  const seen = twoViews({ mode: 'default', items: { [V1]: layoutOf(MEETING_SECTIONS_DOCK, l => activateTab(l, 'mtg-files')) }, view: { selected: 'mtg-philips' } });
+  seen.ctl.ensureSelection();
+  const before = seen.stored();
+  await seen.ctl.open('mtg-philips');
+  assert.deepEqual([seen.state.meetings.pane, seen.stored()], ['files', before]);
+  // The list and the start of the window still bring nothing into view.
+  const list = twoViews({ mode: 'default', items: { [V1]: layoutOf(MEETING_SECTIONS_DOCK, l => toggleMax(activateTab(l, 'mtg-files'), 'mtg-list')) }, view: {} });
+  list.ctl.arrive();
+  list.ctl.ensureSelection();
+  await list.ctl.handle('meeting-select', control({ id: 'mtg-sprint' }));
+  await list.ctl.key({ key: 'ArrowDown', target: null, preventDefault() {} });
+  assert.deepEqual(visibleTabs(list.docks.get('meetings')), ['mtg-list']);
+  assert.equal(list.stored()[0], layoutOf(MEETING_SECTIONS_DOCK, l => toggleMax(activateTab(l, 'mtg-files'), 'mtg-list')));
+  // Compact: open() shows nothing, as before.
+  const c = twoViews({ mode: 'compact', items: { [V2]: folded(MEETINGS_DOCK) }, view: { selected: 'mtg-philips', pane: 'files' } });
+  await c.ctl.open('mtg-philips');
+  assert.deepEqual([c.state.meetings.pane, c.stored()[1]], ['files', folded(MEETINGS_DOCK)]);
+});
+
+// ---- M3: openMeeting() without a section
+
+test('M3: openMeeting() without a section asks for Notes in both views, also for the meeting already open; an explicit null keeps open()’s rules', async () => {
+  for (const id of ['mtg-philips', 'mtg-sprint']) {
+    const h = twoViews({ mode: 'default', view: { selected: 'mtg-philips' } });
+    h.ctl.ensureSelection();
+    h.byHand(l => activateTab(l, 'mtg-transcript'));
+    assert.equal(h.state.meetings.pane, 'transcript');
+    await h.ctl.openMeeting(id);
+    assert.deepEqual([h.state.meetings.selected, h.state.meetings.pane, paneOf(h.docks.get('meetings'), 'mtg-notes').active], [id, 'notes', 'mtg-notes'], id);
+    // A section named, a line, and an explicit null.
+    h.byHand(l => activateTab(l, 'mtg-files'));
+    await h.ctl.openMeeting(id, null);
+    assert.equal(h.state.meetings.pane, 'files', `${id}: null keeps the same meeting’s section`);
+    await h.ctl.openMeeting(id, 'transcript', 3);
+    assert.deepEqual([h.state.meetings.pane, h.state.meetings.focusLine], ['transcript', 3]);
+    await h.ctl.openMeeting(id === 'mtg-philips' ? 'mtg-sprint' : 'mtg-philips', null);
+    assert.equal(h.state.meetings.pane, 'notes', 'null for another meeting is Notes, as open() has it');
+    // Compact: the same rules, without page sections.
+    const c = twoViews({ mode: 'compact', view: { selected: 'mtg-philips', pane: 'files' } });
+    await c.ctl.openMeeting(id);
+    assert.deepEqual([c.state.meetings.selected, c.state.meetings.pane], [id, 'notes'], `Compact ${id}`);
+    c.state.meetings.pane = 'files';
+    await c.ctl.openMeeting(id, null);
+    assert.equal(c.state.meetings.pane, 'files', `Compact ${id}: null keeps the section`);
+  }
+});
+
+// ---------------------------------------------------------------- fix round 2
+
+/** A page on the Philips sync, Notes and Transcript side by side in Default, with every
+ *  `meeting_read` held until the test answers it (`reads[i].done(...)`). */
+function slowReads(mode = 'default', view = {}, more = {}) {
+  const reads = [];
+  const answers = { meeting_read: data => { const r = later(); reads.push({ ...r, data }); return r.promise; }, meeting_text: { text: '' }, ...more };
+  const h = twoViews({ mode, answers, view: { selected: 'mtg-philips', pane: mode === 'default' ? 'transcript' : 'notes', ...view } });
+  if (mode === 'default') h.byHand((l, def) => moveTab(l, def, 'mtg-transcript', { type: 'split', pane: paneOf(l, 'mtg-notes').id, side: 'right' }).layout);
+  h.ctl.ensureSelection();
+  h.reads = reads;
+  h.of = part => reads.filter(r => r.data.part === part);
+  h.line = (ref, extra = {}) => h.ctl.handle('meeting-goto-line', control({ id: 'mtg-philips', ...(typeof ref === 'number' ? { line: String(ref) } : { t: ref }), ...extra }));
+  return h;
+}
+const SEGMENTS = FOLDERS['mtg-philips'].segments;
+
+test('I2: a numbered line clicked while a time link’s transcript is read wins, in the same meeting and section', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = slowReads(mode, { pane: 'transcript' });
+    h.ctl.ensureSelection();
+    const older = h.line('00:00:05');
+    await tick();
+    await h.line(7);
+    assert.deepEqual([h.state.meetings.pane, h.state.meetings.focusLine], ['transcript', 7], mode);
+    h.of('transcript')[0].done({ segments: SEGMENTS });
+    await older;
+    assert.equal(h.state.meetings.focusLine, 7, `${mode}: the older time link doesn’t take the line back`);
+  }
+});
+
+test('N2 (R39): two clicks on a time link, or on two links of one meeting, share one read and the newest opens its line; a click during the page’s own read waits for it', async () => {
+  for (const mode of ['default', 'compact']) {
+    // The same link twice.
+    const same = slowReads(mode);
+    const [a, b] = [same.line('00:01'), same.line('00:01')];
+    await tick();
+    assert.equal(same.of('transcript').length, 1, `${mode}: one read`);
+    const draws = same.calls.render;
+    same.of('transcript')[0].done({ segments: SEGMENTS });
+    await Promise.all([a, b]);
+    assert.deepEqual([same.state.meetings.pane, same.state.meetings.focusLine], ['transcript', 3], `${mode}: the line of 00:01`);
+    assert.equal(same.calls.render - draws, 1, `${mode}: drawn once`);
+    // Two different links: the newer one's line.
+    const two = slowReads(mode);
+    const [c, d] = [two.line('00:01'), two.line('00:02')];
+    await tick();
+    two.of('transcript')[0].done({ segments: SEGMENTS });
+    await Promise.all([c, d]);
+    assert.deepEqual([two.of('transcript').length, two.state.meetings.focusLine], [1, 5], mode);
+    // One click while load() is reading the same transcript.
+    const loading = slowReads(mode);
+    const load = loading.ctl.load();
+    await tick();
+    assert.equal(loading.of('transcript').length, 1);
+    const click = loading.line('00:02');
+    await tick();
+    assert.equal(loading.of('transcript').length, 1, `${mode}: the click waits for the page’s read`);
+    const before = loading.calls.render;
+    for (const r of loading.reads) r.done(r.data.part === 'transcript' ? { segments: SEGMENTS } : r.data.part === 'files' ? { files: [] } : { text: '# Notes' });
+    await Promise.all([load, click]);
+    assert.equal(loading.state.meetings.focusLine, 5, `${mode}: its line opens`);
+    assert.equal(loading.calls.render - before, 2, `${mode}: one draw for what load() read, one for the click`);
+  }
+});
+
+test('N3 (R39): two clicks on Edit for one document share its read and open one editor, with no error; a click during the page’s own read does too', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = slowReads(mode, { pane: 'notes' });
+    const edit = () => h.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    const [a, b] = [edit(), edit()];
+    await tick();
+    assert.equal(h.of('doc').length, 1, `${mode}: one read`);
+    h.of('doc')[0].done({ text: '# A' });
+    await Promise.all([a, b]);
+    assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A'], mode);
+    assert.deepEqual(h.calls.toasts, [], `${mode}: no error`);
+    assert.equal(h.calls.focus.filter(f => f === '#meeting-doc-editor').length, 1, `${mode}: opened once`);
+    // While load() reads the document.
+    const l = slowReads(mode, { pane: 'notes' });
+    const load = l.ctl.load();
+    await tick();
+    const docs = l.of('doc').length;
+    assert.ok(docs >= 1);
+    const opening = l.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    await tick();
+    assert.equal(l.of('doc').length, docs, `${mode}: no second read`);
+    for (const r of l.reads) r.done(r.data.part === 'transcript' ? { segments: SEGMENTS } : { text: '# A' });
+    await Promise.all([load, opening]);
+    assert.deepEqual(draftOf(l), ['mtg-philips', 'meeting-notes', '# A'], mode);
+  }
+});
+
+test('R39: a shared read that fails can be tried again, and one overtaken by a new revision is read again for who still waits', async () => {
+  // A failed document read: both clicks see it, the next click reads again.
+  const h = slowReads('default', { pane: 'notes' });
+  const edit = () => h.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  const [a, b] = [edit(), edit()];
+  await tick();
+  h.of('doc')[0].fail(failure('folder_missing', 'The meeting folder is gone.'));
+  await assert.rejects(a, /folder is gone/);
+  await assert.rejects(b, /folder is gone/);
+  assert.equal(h.state.meetings.editing, null);
+  const again = edit();
+  await tick();
+  assert.equal(h.of('doc').length, 2, 'a new read');
+  h.of('doc')[1].done({ text: '# A' });
+  await again;
+  assert.deepEqual(draftOf(h), ['mtg-philips', 'meeting-notes', '# A']);
+  // The record changes while two clicks wait for one transcript read.
+  const r = slowReads('default');
+  const [c, d] = [r.line('00:01'), r.line('00:02')];
+  await tick();
+  r.record('mtg-philips').revision = 'r-newer';
+  r.of('transcript')[0].done({ segments: SEGMENTS.slice(0, 2) });
+  await tick();
+  assert.equal(r.of('transcript').length, 2, 'read again for the new revision');
+  assert.equal(r.ctl.data('mtg-philips').transcript, undefined, 'the old revision’s answer is not kept');
+  r.of('transcript')[1].done({ segments: SEGMENTS });
+  await Promise.all([c, d]);
+  assert.equal(r.state.meetings.focusLine, 5, 'the newest click gets the new revision’s line');
+  assert.equal(r.ctl.data('mtg-philips').transcript.segments.length, SEGMENTS.length);
+  // load() draws once for a read, however many share it.
+  const l = slowReads('compact', { pane: 'transcript' });
+  const [first, second] = [l.ctl.load(), l.ctl.load()];
+  await tick();
+  assert.equal(l.of('transcript').length, 1);
+  const before = l.calls.render;
+  for (const x of l.reads) x.done({ segments: SEGMENTS });
+  await Promise.all([first, second]);
+  assert.equal(l.calls.render - before, 1, 'one draw');
+});
+
+/** An edit of the Philips notes whose Save native has refused, with the read of the newer text
+ *  still running: `conflictRead` answers it. */
+async function refused(mode = 'default') {
+  const h = editing(mode);
+  await h.edit('mtg-philips', 'meeting-notes', '# A');
+  h.type('MY WORK');
+  h.saving = h.save();
+  await tick();
+  h.saves[0].fail(failure('conflict', 'This document changed while you were editing it.'));
+  await tick();
+  const doc = h.record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes');
+  doc.rev = 2;
+  h.conflictRead = () => h.reads.at(-1);
+  h.ed = h.state.meetings.editing;
+  return h;
+}
+/** Save works again: one more request, on the edit's base, with its text. */
+async function savesAgain(h, text) {
+  const n = h.saves.length;
+  const ed = h.state.meetings.editing;
+  const p = h.save();
+  await tick();
+  assert.equal(h.saves.length, n + 1, 'Save sends again');
+  assert.deepEqual([h.saves[n].data.text, h.saves[n].data.baseVersion, h.saves[n].data.baseRev], [text, ed.version, ed.rev]);
+  h.saves[n].done({ saved: true });
+  await p;
+  assert.equal(h.state.meetings.editing, null);
+}
+
+test('I3 (R40): a second Save while the newer text is read sends nothing, and the person’s text is never replaced by a repeated refusal', async () => {
+  for (const mode of ['default', 'compact']) {
+    const h = await refused(mode);
+    // During the conflict read: Save sends nothing, and there is no conflict to start from yet.
+    await h.ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(h.saves.length, 1, `${mode}: the refused base is not sent again`);
+    assert.deepEqual([h.ed.draft, h.ed.mine, h.ed.conflict], ['MY WORK', null, null]);
+    h.conflictRead().done({ text: 'THEIRS' });
+    await h.saving;
+    assert.deepEqual([h.ed.conflict?.text, h.ed.conflict?.rev, h.ed.saving], ['THEIRS', 2, false], mode);
+    // The full steps that lost the text: Start from the newer text, then again.
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.deepEqual([h.ed.draft, h.ed.mine, h.ed.rev, h.ed.conflict], ['THEIRS', 'MY WORK', 2, null], mode);
+    await tick();
+    assert.equal(h.ed.conflict, null, `${mode}: no second, false conflict`);
+    await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    assert.equal(h.ed.mine, 'MY WORK', `${mode}: the person’s text is still there`);
+    h.type('THEIRS, with MY WORK');
+    await savesAgain(h, 'THEIRS, with MY WORK');
+  }
+});
+
+test('I3 (R40): a refusal for a base the edit has since left changes nothing: not the edit, its conflict or the person’s kept text', async () => {
+  // An earlier conflict is showing; Save again (refused again, slowly), then Start from the newer text.
+  const h = await refused();
+  h.conflictRead().done({ text: 'THEIRS' });
+  await h.saving;
+  const second = h.save();
+  await tick();
+  assert.equal(h.saves.length, 2);
+  await h.ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  assert.deepEqual([h.ed.draft, h.ed.mine, h.ed.rev], ['THEIRS', 'MY WORK', 2]);
+  const reads = h.reads.length;
+  h.saves[1].fail(failure('conflict', 'This document changed while you were editing it.'));
+  await second;
+  assert.equal(h.reads.length, reads, 'no read of the newer text for a base already left');
+  assert.deepEqual([h.ed.draft, h.ed.mine, h.ed.rev, h.ed.conflict, h.ed.saving], ['THEIRS', 'MY WORK', 2, null, false]);
+  await savesAgain(h, 'THEIRS');
+  // The base changes during the conflict read itself (only another answer can do that): the same.
+  const r = await refused();
+  Object.assign(r.ed, { version: 1, rev: 2 });
+  r.conflictRead().done({ text: 'THEIRS' });
+  await r.saving;
+  assert.deepEqual([r.ed.conflict, r.ed.draft, r.ed.saving], [null, 'MY WORK', false]);
+  // A save that succeeds for a base the edit has left neither closes it nor moves its base.
+  const s = editing();
+  await s.edit('mtg-philips', 'meeting-notes', '# A');
+  s.type('MY WORK');
+  const saving = s.save();
+  await tick();
+  Object.assign(s.state.meetings.editing, { version: 3, rev: 9 });
+  const ed = s.state.meetings.editing;
+  s.saves[0].done({ saved: true });
+  await saving;
+  assert.equal(s.state.meetings.editing, ed);
+  assert.deepEqual([ed.version, ed.rev, ed.draft], [3, 9, 'MY WORK']);
+});
+
+test('I3 (R40): an edit cancelled or replaced while the newer text is read gets no conflict, and a failed read of it still lets the person save', async () => {
+  for (const mode of ['default', 'compact']) {
+    // Cancelled during the read (the question about discarding is confirmed).
+    const c = await refused(mode);
+    await c.ctl.handle('doc-edit-cancel', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+    if (c.state.meetings.editing) await c.calls.modals.at(-1).onConfirm();
+    assert.equal(c.state.meetings.editing, null);
+    const draws = c.calls.render;
+    c.conflictRead().done({ text: 'THEIRS' });
+    await c.saving;
+    assert.deepEqual([c.state.meetings.editing, c.ed.conflict, c.ed.saving], [null, null, false], mode);
+    assert.equal(c.calls.render, draws, `${mode}: nothing drawn for an edit that is gone`);
+    // Replaced by another document's edit during the read.
+    const r = await refused(mode);
+    const opening = r.ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'short-summary' }));
+    await tick();
+    r.reads.at(-1).done({ text: '# B' });
+    await opening;
+    r.type('# B, not saved');
+    const other = r.state.meetings.editing;
+    assert.notEqual(other, r.ed);
+    for (const x of r.reads) x.done({ text: 'THEIRS' });
+    await r.saving;
+    assert.equal(r.state.meetings.editing, other);
+    assert.deepEqual([other.draft, other.conflict, r.ed.conflict], ['# B, not saved', null, null], mode);
+    await savesAgain(r, '# B, not saved');
+    // The read of the newer text fails: the conflict still shows, the text stays, Save works.
+    const f = await refused(mode);
+    f.conflictRead().fail(failure('folder_missing', 'The meeting folder is gone.'));
+    await f.saving;
+    assert.deepEqual([f.ed.draft, f.ed.conflict?.text, f.ed.saving], ['MY WORK', '', false], mode);
+    const n = f.saves.length;
+    f.save();
+    await tick();
+    assert.equal(f.saves.length, n + 1, `${mode}: Save works again`);
+    assert.equal(f.saves[n].data.text, 'MY WORK');
+  }
+});
+
+// ---------------------------------------------------------------- fix round 3 (B1)
+
+/** A Compact page on the Philips sync showing `pane`, every `meeting_read` held. `load()` reads
+ *  the pane's part; `bump()` changes the record's revision, `reload()` is the Reload action. */
+function reading(pane, view = {}) {
+  // The glossary can't be read here, so a draw is only ever for the part itself.
+  const h = slowReads('compact', { pane, ...view }, { meeting_text: new Error('no glossary') });
+  let n = 0;
+  h.bump = () => { h.record('mtg-philips').revision = `r-newer-${++n}`; };
+  h.reload = () => h.ctl.handle('meeting-reload', control({ id: 'mtg-philips' }));
+  h.part = pane === 'transcript' ? 'transcript' : pane === 'files' ? 'files' : 'doc';
+  /** The reads of this pane's own part, oldest first (Notes also reads the transcript). */
+  h.own = () => h.reads.filter(r => r.data.part === h.part && !r.data.version);
+  h.answer = (r, text) => r.done(r.data.part === 'transcript' ? { segments: SEGMENTS.slice(0, text) } : r.data.part === 'files' ? { files: Array.from({ length: text }, (_, i) => ({ name: `f${i}` })) } : { text: `# ${text}` });
+  h.refuse = r => r.fail(failure('folder_missing', 'The meeting folder is gone.'));
+  h.others = () => { for (const r of h.reads) if (!h.own().includes(r)) h.answer(r, 1); };
+  /** What the page has for the part now: a size or text, or its error's code. */
+  h.has = () => {
+    const d = h.ctl.data('mtg-philips');
+    const got = h.part === 'transcript' ? d.transcript : h.part === 'files' ? d.files : d.docs?.['meeting-notes'];
+    return got?.error ? got.error.code : got?.segments?.length ?? got?.files?.length ?? got?.text ?? null;
+  };
+  return h;
+}
+const sized = (pane, n) => (pane === 'notes' ? `# ${n}` : n);
+
+test('B1: an old read that ends after a newer one sends no third request and never replaces the newer answer, an error included', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    for (const change of ['revision', 'reload']) {
+      for (const newer of ['succeeds', 'fails']) {
+        for (const waiting of [false, true]) {
+          const what = `${pane}, ${change}, the newer read ${newer}${waiting ? ', a second caller waiting for the old one' : ''}`;
+          const h = reading(pane);
+          const old = [h.ctl.load()];
+          await tick();
+          if (waiting) old.push(h.ctl.load());
+          await tick();
+          assert.equal(h.own().length, 1, what);
+          let next;
+          if (change === 'revision') { h.bump(); next = h.ctl.load(); } else next = h.reload();
+          await tick();
+          assert.equal(h.own().length, 2, `${what}: the newer read`);
+          h.others();
+          await tick();
+          const before = h.calls.render;
+          if (newer === 'succeeds') h.answer(h.own()[1], 3); else h.refuse(h.own()[1]);
+          await next;
+          const kept = newer === 'succeeds' ? sized(pane, 3) : 'folder_missing';
+          assert.equal(h.has(), kept, `${what}: the newer answer shows`);
+          const draws = h.calls.render;
+          assert.ok(draws - before <= 1, what);
+          h.answer(h.own()[0], 9);
+          await Promise.all(old);
+          await tick();
+          assert.equal(h.own().length, 2, `${what}: exactly two requests`);
+          assert.equal(h.has(), kept, `${what}: the newer answer is kept`);
+          assert.equal(h.calls.render, draws, `${what}: no draw for the old answer`);
+        }
+      }
+    }
+  }
+});
+
+test('B1: a document’s cached error is still read again when asked for directly, and an earlier version’s read is not taken for the current text', async () => {
+  // A failed newer read, then Copy asks for the document itself: read again.
+  const h = reading('notes');
+  const old = h.ctl.load();
+  await tick();
+  h.bump();
+  const next = h.ctl.load();
+  await tick();
+  h.others();
+  h.refuse(h.own()[1]);
+  await next;
+  h.answer(h.own()[0], 9);
+  await old;
+  assert.deepEqual([h.own().length, h.has()], [2, 'folder_missing']);
+  const copy = h.ctl.handle('doc-copy', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await tick();
+  assert.equal(h.own().length, 3, 'a direct ask reads the failed document again');
+  h.answer(h.own()[2], 4);
+  await copy;
+  assert.deepEqual([h.calls.copied.at(-1), h.has()], ['# 4', '# 4']);
+  // A failed transcript is not read again by a draw: only Reload does that.
+  const t = reading('transcript');
+  const first = t.ctl.load();
+  await tick();
+  t.refuse(t.own()[0]);
+  await first;
+  await t.ctl.load();
+  assert.equal(t.own().length, 1);
+  const again = t.reload();
+  await tick();
+  assert.equal(t.own().length, 2);
+  t.answer(t.own()[1], 2);
+  await again;
+  assert.equal(t.has(), 2);
+  // The current entry has the earlier version's text only: the old read still needs the current one.
+  const v = reading('notes');
+  const stale = v.ctl.load();
+  await tick();
+  v.bump();
+  v.state.meetings.version = { 'mtg-philips:meeting-notes': 1 };
+  const fresh = v.ctl.load();
+  await tick();
+  const versions = () => v.reads.filter(r => r.data.part === 'doc' && r.data.version === 1);
+  assert.deepEqual([v.own().length, versions().length], [2, 1]);
+  versions()[0].done({ text: '# v1' });
+  v.others();
+  await tick();
+  v.answer(v.own()[0], 9);
+  await tick();
+  assert.equal(v.own().length, 2, 'it waits for the current text’s own read, and asks for nothing');
+  assert.equal(v.has(), null, 'the earlier version is not shown as the current text');
+  v.answer(v.own()[1], 5);
+  await Promise.all([stale, fresh]);
+  assert.deepEqual([v.own().length, v.has(), v.ctl.data('mtg-philips').docs['meeting-notes@1'].text], [2, '# 5', '# v1']);
+});
+
+test('B1: three reads after two changes keep the newest answer whichever older one ends last', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    for (const order of [[2, 1, 0], [2, 0, 1], [1, 2, 0], [1, 0, 2], [0, 2, 1]]) {
+      const what = `${pane}, ending in the order ${order}`;
+      const h = reading(pane);
+      const loads = [h.ctl.load()];
+      await tick();
+      for (let i = 0; i < 2; i++) { h.bump(); loads.push(h.ctl.load()); await tick(); }
+      assert.equal(h.own().length, 3, what);
+      h.others();
+      const before = h.calls.render;
+      for (const i of order) { h.answer(h.own()[i], i + 1); await tick(); await tick(); }
+      await Promise.all(loads);
+      assert.equal(h.own().length, 3, `${what}: three requests, no more`);
+      assert.equal(h.has(), sized(pane, 3), `${what}: the newest answer`);
+      assert.equal(h.calls.render - before, 1, `${what}: drawn once, for the newest`);
+    }
+  }
+});
+
+test('B1: an old read that ends first waits for the newer one, or starts it when nobody has asked yet', async () => {
+  for (const pane of ['transcript', 'notes', 'files']) {
+    // The newer read is running.
+    const h = reading(pane);
+    const old = h.ctl.load();
+    await tick();
+    h.bump();
+    const next = h.ctl.load();
+    await tick();
+    h.others();
+    h.answer(h.own()[0], 9);
+    await tick();
+    assert.deepEqual([h.own().length, h.has()], [2, null], `${pane}: nothing shown yet, nothing more asked`);
+    h.answer(h.own()[1], 3);
+    await Promise.all([old, next]);
+    assert.deepEqual([h.own().length, h.has()], [2, sized(pane, 3)], pane);
+    // Nobody has asked since the change: the old read's caller reads again, once.
+    const n = reading(pane);
+    const only = n.ctl.load();
+    await tick();
+    n.others();
+    await tick();
+    n.bump();
+    const before = n.calls.render;
+    n.answer(n.own()[0], 9);
+    await tick();
+    assert.equal(n.own().length, 2, `${pane}: read again for the new revision`);
+    n.answer(n.own()[1], 3);
+    await only;
+    assert.deepEqual([n.own().length, n.has(), n.calls.render - before], [2, sized(pane, 3), 1], pane);
+  }
+});
+
+test('Make notes with a plugin template shows From <plugin> and sends its full id', async () => {
+  const s = snapshot();
+  s.noteTemplates = [...s.noteTemplates, ...JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-templates.json', import.meta.url), 'utf8')).noteTemplates];
+  const { ctl, calls } = harness({ s });
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const dialog = calls.modals.at(-1);
+  assert.match(dialog.body, /value="plugin\.people\.feedback"[^]*?From People templates/);
+  await dialog.onSubmit(form({ template: 'plugin.people.feedback' }));
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-roadmap', templateId: 'plugin.people.feedback', wishes: '', findTasks: false, remember: false }]);
+});
+
+// ---------------------------------------------------------------- Run with (2026-12-03-run-with-picker)
+
+/** A harness whose `runFor` is app.js's (runPlan over `state.ai`; a save recorded and kept). */
+function runHarness(opts = {}) {
+  const saves = [];
+  const shown = [];
+  const ai = { status: 'ready', ...aiStatus('both') };
+  const h = harness({
+    ...opts,
+    runFor: async (pick, purpose) => {
+      const plan = runPlan(ai, purpose, pick);
+      if (plan.save) { saves.push(plan.save); ai.settings = plan.save; }
+      return plan.run || null;
+    },
+    showRun: id => shown.push(id),
+  });
+  h.state.ai = ai;
+  return { ...h, saves, shown, ai };
+}
+const notesCalls = calls => calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d);
+const PANE = { dataset: { form: 'meeting-notes', id: 'mtg-roadmap' } };
+
+test('the Notes pane’s Make notes: "This time" sends run once, the next one none, and Settings › AI is never saved', async () => {
+  const { ctl, state, calls, saves } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  state.meetings.makeForm = { 'mtg-roadmap': { wishes: 'Only the decisions', runWith: { open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.deepEqual(notesCalls(calls)[0], { meetingId: 'mtg-roadmap', templateId: 'meeting-notes', wishes: 'Only the decisions', findTasks: true, remember: false, run: { profile: 'codemie:prod', model: 'claude-haiku-4-5' } });
+  assert.equal(state.meetings.makeForm['mtg-roadmap'], undefined, 'the pick goes with the form');
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.equal('run' in notesCalls(calls)[1], false);
+  assert.equal(saves.length, 0);
+});
+
+test('"All meeting notes" saves only routes.meeting, then makes notes without run', async () => {
+  const { ctl, state, calls, saves } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' } });
+  const before = JSON.parse(JSON.stringify(state.ai.settings));
+  state.meetings.makeForm = { 'mtg-roadmap': { runWith: { profile: 'codemie:prod', model: '', use: 'all' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  assert.equal(saves.length, 1);
+  assert.deepEqual(saves[0].routes.meeting, { profile: 'codemie:prod' });
+  const { meeting, ...rest } = saves[0].routes;
+  // Settings › AI's own save writes the other rows without their empty fields: the same rows.
+  const bare = routes => Object.fromEntries(Object.entries(routes).map(([k, r]) => [k, Object.fromEntries(Object.entries(r).filter(([, x]) => x != null))]));
+  assert.deepEqual(bare(rest), bare(before.routes), 'only routes.meeting changes');
+  assert.equal(saves[0].defaultProfile, before.defaultProfile);
+  assert.equal('run' in notesCalls(calls)[0], false);
+});
+
+test('a native refusal of the pick shows under the control and keeps what was typed', async () => {
+  const refusal = Object.assign(new Error('That model is not offered by this profile.'), { code: 'validation', field: 'run' });
+  const { ctl, state, calls } = runHarness({ view: { selected: 'mtg-roadmap', pane: 'notes' }, answers: { meeting_notes: refusal } });
+  state.meetings.makeForm = { 'mtg-roadmap': { wishes: 'Keep me', runWith: { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' } } };
+  await ctl.submit(PANE, form({ template: 'meeting-notes', findTasks: 'on' }));
+  const kept = state.meetings.makeForm['mtg-roadmap'];
+  assert.equal(kept.wishes, 'Keep me');
+  assert.deepEqual(kept.runWith, { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once', open: true, error: 'That model is not offered by this profile.' });
+  assert.equal(calls.toasts.length, 0, 'not a toast: it is inline');
+});
+
+test('the Make notes dialog’s pick: drawn in the dialog, sent once, a refusal keeps the dialog open under the control', async () => {
+  const { ctl, state, calls, shown } = runHarness();
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const dialog = calls.modals.at(-1);
+  assert.match(dialog.body, /data-run-with-field="notes-run-dialog"/);
+  assert.match(dialog.body, /ws-run-with-choice">Claude Code<\/span>/);
+  state.meetings.makeDialog.runWith = { profile: 'codemie:prod', model: '', use: 'once' };
+  assert.notEqual(await dialog.onSubmit(form({ template: 'meeting-notes' })), false, 'queued: the dialog closes');
+  assert.deepEqual(notesCalls(calls)[0].run, { profile: 'codemie:prod', model: '' });
+  // Opened again: it starts on the route.
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  const again = calls.modals.at(-1);
+  await again.onSubmit(form({ template: 'meeting-notes' }));
+  assert.equal('run' in notesCalls(calls)[1], false);
+  // Refused: the dialog stays open, the refusal drawn under its control.
+  const refused = runHarness({ answers: { meeting_notes: Object.assign(new Error('That model is not offered by this profile.'), { code: 'validation', field: 'run' }) } });
+  await refused.ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
+  refused.state.meetings.makeDialog.runWith = { profile: 'codemie:prod', model: 'claude-haiku-4-5', use: 'once' };
+  assert.equal(await refused.calls.modals.at(-1).onSubmit(form({ template: 'meeting-notes' })), false);
+  assert.equal(refused.state.meetings.makeDialog.runWith.error, 'That model is not offered by this profile.');
+  assert.deepEqual(refused.shown, ['notes-run-dialog']);
+  assert.deepEqual(shown, []);
+});
+
+test('Make notes for N sends no run, whatever a form holds', async () => {
+  const { ctl, state, calls } = runHarness({ view: { selected: 'mtg-philips' } });
+  state.meetings.makeForm = { 'mtg-roadmap': { runWith: { profile: 'codemie:prod', model: '', use: 'once' } } };
+  await ctl.handle('meeting-make-all', control());
+  const made = notesCalls(calls);
+  assert.ok(made.length >= 2);
+  for (const d of made) {
+    assert.equal(d.batch, true);
+    assert.equal('run' in d, false);
+  }
+});
+
+test('the Notes pane’s Make notes form draws "Run with" in its side column from makeForm, keeping the wishes', () => {
+  const s = snapshot();
+  const ai = { status: 'ready', ...aiStatus('both') };
+  const draw = makeForm => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-roadmap', pane: 'notes', makeForm }, tasks: newTasksView(), ai }, now: NOW, banners: '', reads, dock: { layouts: { meetings: normalizeDock(MEETINGS_DOCK, null) }, locked: false } });
+  const closed = draw({});
+  assert.match(closed, /class="ws-mtg-form-side"[^]*data-run-with-field="notes-run"/);
+  assert.match(closed, /ws-run-with-choice">Claude Code<\/span>/);
+  const open = draw({ 'mtg-roadmap': { wishes: 'Only the decisions', runWith: { open: true, profile: 'codemie:prod', model: 'claude-haiku-4-5' } } });
+  assert.match(open, /id="notes-run-panel"/);
+  assert.match(open, /ws-run-with-choice">CodeMie · prod · /);
+  assert.match(open, /All meeting notes/);
+  assert.match(open, /name="wishes"[^>]*>Only the decisions<\/textarea>/);
+});
+
+test('notes started with a "Run with" pick (payload.run) say "chosen" on the running line', () => {
+  const s = snapshot();
+  const job = run => ({ ...meetingContract().job, id: 'job-rw', kind: 'meeting_notes', state: 'running', payload: { meetingId: 'mtg-roadmap', templateId: 'meeting-notes', steps: ['Writing notes with Meeting notes', 'Saving'], step: 'Writing notes with Meeting notes', ...(run ? { run } : {}) } });
+  s.jobs.push(job({ profile: 'codemie:prod' }));
+  const html = page(s, { selected: 'mtg-roadmap', pane: 'summary' }, normalizeDock(MEETINGS_DOCK, null));
+  assert.match(html, /class="ws-mtg-runline"[^]*?Writing notes with Meeting notes… · step 1 of 2 · chosen<\/small>/);
+  s.jobs = s.jobs.filter(j => j.id !== 'job-rw').concat(job(null));
+  assert.doesNotMatch(page(s, { selected: 'mtg-roadmap', pane: 'summary' }, normalizeDock(MEETINGS_DOCK, null)), /· chosen/);
 });

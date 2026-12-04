@@ -4,9 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
-  readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
+  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, paneForView, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, hasTranscript, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
+  docTemplateKind, templateLinkLabel, rulesOf, tasksByMeeting,
 } from '../workspace/meetings-model.js';
+import { makeNotesForm, meetingContext, notesTab, tplChip } from '../workspace/view-meeting-tabs.js';
+import { meetingSections, meetings } from '../workspace/view-meeting-sections.js';
+import { newTasksView } from '../workspace/tasks-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
 
@@ -38,21 +42,29 @@ test('meetingState derives upcoming, offline, pending and none without a record,
   assert.equal(meetingState(event().data, { state: 'ready' }, NOW, true), 'ready');
 });
 
-test('boot opens #/meetings/<encoded id>/transcript', () => {
+test('old meeting links open the same content; a link with no pane, or an unknown one, leaves it to the page', () => {
+  // /notes, /transcript, /files and /tasks open the section of the same name; /people (gone) and
+  // a bare meeting link leave the pane null, for the page to decide.
+  for (const pane of ['notes', 'transcript', 'files', 'tasks']) {
+    assert.deepEqual(parseHash(`#/meetings/mtg-x/${pane}`), { route: 'meetings', meetingId: 'mtg-x', pane });
+  }
+  assert.deepEqual(parseHash('#/meetings/mtg-x/people'), { route: 'meetings', meetingId: 'mtg-x', pane: null });
+  assert.deepEqual(parseHash('#/meetings/mtg-x'), { route: 'meetings', meetingId: 'mtg-x', pane: null });
+  assert.equal(meetingHash('a b', 'summary'), '#/meetings/a%20b/notes');
   for (const id of ['AAMkADk0/Zj+Rk==', 'an id with spaces', '100% done', 'ev-standup']) {
     const hash = meetingHash(id, 'transcript');
     assert.equal(hash, `#/meetings/${encodeURIComponent(id)}/transcript`);
-    assert.deepEqual(parseHash(hash), { route: 'meetings', meetingId: id, tab: 'transcript' });
+    assert.deepEqual(parseHash(hash), { route: 'meetings', meetingId: id, pane: 'transcript' });
   }
   assert.equal(meetingHash(null, 'notes'), '#/meetings');
   assert.equal(meetingHash('a/b', 'notes'), '#/meetings/a%2Fb/notes');
-  assert.deepEqual(parseHash('#/meetings'), { route: 'meetings', meetingId: null, tab: null });
-  assert.deepEqual(parseHash('#/meetings/x/bogus'), { route: 'meetings', meetingId: 'x', tab: null }, 'an unknown tab');
-  assert.deepEqual(parseHash('#/meetings/%E0%A4%A/notes'), { route: 'meetings', meetingId: null, tab: 'notes' }, 'a broken id');
-  assert.deepEqual(parseHash('#/settings/ai'), { route: 'settings', meetingId: null, tab: 'ai' });
-  assert.deepEqual(parseHash('#/tasks'), { route: 'tasks', meetingId: null, tab: null });
-  assert.deepEqual(parseHash('#/nowhere/x'), { route: 'today', meetingId: null, tab: 'x' });
-  assert.deepEqual(parseHash(''), { route: null, meetingId: null, tab: null });
+  assert.deepEqual(parseHash('#/meetings'), { route: 'meetings', meetingId: null, pane: null });
+  assert.deepEqual(parseHash('#/meetings/x/bogus'), { route: 'meetings', meetingId: 'x', pane: null }, 'an unknown pane');
+  assert.deepEqual(parseHash('#/meetings/%E0%A4%A/notes'), { route: 'meetings', meetingId: null, pane: 'notes' }, 'a broken id');
+  assert.deepEqual(parseHash('#/settings/ai'), { route: 'settings', meetingId: null, pane: 'ai' });
+  assert.deepEqual(parseHash('#/tasks'), { route: 'tasks', meetingId: null, pane: null });
+  assert.deepEqual(parseHash('#/nowhere/x'), { route: 'today', meetingId: null, pane: 'x' });
+  assert.deepEqual(parseHash(''), { route: null, meetingId: null, pane: null });
 });
 
 test('lanes: All hides no-transcript meetings unless showNone; To do counts available+downloaded', () => {
@@ -257,6 +269,13 @@ test('resolveTemplate matches meeting-rules-cases.json', () => {
   assert.equal(resolveTemplate({ data: fixture.cases[6].event }, null, s).reason, 'Your default template');
 });
 
+test('the meeting view settings fixture: defaults, a dedupe and a delete unpin', () => {
+  const fixture = contract('meeting-view-settings');
+  assert.deepEqual(fixture.default, { openOn: 'summary', actionItems: true, summaryTabs: [] });
+  assert.deepEqual(fixture.updated.summaryTabs, ['short-summary', 'custom-formal', 'plugin:podervianskyi']);
+  assert.ok(!fixture.afterTemplateDelete.summaryTabs.includes('custom-formal'));
+});
+
 test('parseGlossary and parseTags match glossary-parse.json', () => {
   const fixture = contract('glossary-parse');
   assert.deepEqual(parseGlossary(fixture.glossary), fixture.expected.glossary);
@@ -281,21 +300,15 @@ test('an in-person meeting with an imported transcript is in All and To do, not 
   assert.ok(!ids('all').includes('mtg-planning') && ids('all', true).includes('mtg-planning'));
 });
 
-test('tabsOf gives four tabs with a transcript and none without', () => {
+test('hasTranscript is true with a transcript (saved, saving or found), false before', () => {
   const s = snapshot();
   const items = meetingItems(s, NOW);
   const byId = id => items.find(m => m.id === id);
-  const FOUR = ['notes', 'transcript', 'tasks', 'files'];
-  assert.deepEqual(TABS, FOUR);
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-critique']) assert.deepEqual(tabsOf(byId(id)), FOUR, id);
-  for (const id of ['mtg-sprint', 'mtg-northwind', 'mtg-planning', 'mtg-lunch', 'ev-next']) assert.deepEqual(tabsOf(byId(id)), [], id);
-  // A save running for a waiting meeting: its tabs show what comes in.
-  assert.deepEqual(tabsOf({ ...byId('mtg-sprint'), run: { kind: 'transcript_download' } }), FOUR);
-  assert.deepEqual(tabsOf({ ...byId('mtg-sprint'), run: { kind: 'transcript_check' } }), []);
-});
-
-test('a #/meetings/<id>/people hash opens notes', () => {
-  assert.deepEqual(parseHash('#/meetings/x/people'), { route: 'meetings', meetingId: 'x', tab: null });
+  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-critique']) assert.equal(hasTranscript(byId(id)), true, id);
+  for (const id of ['mtg-sprint', 'mtg-northwind', 'mtg-planning', 'mtg-lunch', 'ev-next']) assert.equal(hasTranscript(byId(id)), false, id);
+  // A save running for a waiting meeting: it has one as soon as it's running; a different job, not yet.
+  assert.equal(hasTranscript({ ...byId('mtg-sprint'), run: { kind: 'transcript_download' } }), true);
+  assert.equal(hasTranscript({ ...byId('mtg-sprint'), run: { kind: 'transcript_check' } }), false);
 });
 
 test('hiddenCount counts what Show would bring back', () => {
@@ -344,4 +357,117 @@ test('meeting writes show before native has them: the switch, the template, the 
   // The snapshot it came from stays as it was.
   assert.equal(runOf(s, 'mtg-vendor'), null);
   assert.equal(item(s, 'mtg-philips').rec.data.docs.length, 2);
+});
+
+test('a link names one of the four sections, the same in both views; an older /summary is Notes', () => {
+  assert.deepEqual(['summary', 'notes', 'transcript', 'tasks', 'files', 'nope', null, undefined].map(p => paneForView(p)),
+    ['notes', 'notes', 'transcript', 'tasks', 'files', null, null, null]);
+});
+
+test('the hash names a section, Notes when none', () => {
+  assert.equal(meetingHash('m', 'transcript'), '#/meetings/m/transcript');
+  assert.equal(meetingHash('m', 'summary'), '#/meetings/m/notes');
+  assert.equal(meetingHash('m', null), '#/meetings/m/notes');
+  assert.equal(meetingHash('m', 'nope'), '#/meetings/m/notes');
+  assert.equal(meetingHash('m', 'tasks'), '#/meetings/m/tasks');
+  assert.equal(meetingHash(null, 'tasks'), '#/meetings');
+});
+
+// ---------------------------------------------------------------- note templates from plugins
+
+const PLUGIN_NOTES = contract('plugin-templates').noteTemplates;
+const EVIL = '<img src=x onerror=alert(1)>';
+const SKILL = { id: 'skill-standup', name: 'Stand-up skill', kind: 'skill', blurb: '', prompt: '', sections: [], extractTasks: true, color: '#7B3FBF', icon: 'note', skillPath: '/s/SKILL.md', edited: false };
+/** The fixture with a skill, the People templates plugin's Feedback and (`evil`) a plugin template
+ *  whose every text is HTML; the Philips sync gets documents made with Feedback, with a plugin
+ *  template that is gone and with a template of the person's that is gone. */
+function pluginSnapshot({ evil = false } = {}) {
+  const s = snapshot();
+  s.noteTemplates = [...s.noteTemplates, SKILL, ...structuredClone(PLUGIN_NOTES),
+    ...(evil ? [{ ...PLUGIN_NOTES[0], id: 'plugin.evil.notes', name: `Notes ${EVIL}`, blurb: `Blurb ${EVIL}`, prompt: `Prompt ${EVIL}`, pluginId: 'evil', pluginName: `Plugin ${EVIL}` }] : [])];
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  const doc = (template, name) => ({ ...data.docs[0], id: template, template, name, file: `notes.${template}.md`, versions: [] });
+  data.docs = [...data.docs, doc('plugin.people.feedback', 'Feedback'), doc('plugin.people.gone', 'Old feedback'), doc('mine-gone', 'My recap')];
+  return s;
+}
+const mcOf = (s, id) => meetingContext({ s, reads: () => ({}), tasksBy: tasksByMeeting(s), rules: rulesOf(s) }, meetingItems(s, NOW).find(x => x.id === id));
+const page = s => ({ s, v: newMeetingsView(), now: NOW, zone: 'UTC' });
+/** The page with document `id` of the Philips sync shown in Notes. */
+const shown = (s, id) => ({ ...page(s), v: { ...newMeetingsView(), docView: { 'mtg-philips': id } } });
+const footOf = html => html.match(/<p class="ws-mtg-docfoot">[^]*?<\/p>/)?.[0] || '';
+/** The document's own ⋯ (the Notes section, in both views). */
+const docMenuOf = (html, doc) => html.match(new RegExp(`<details class="ws-menu[^"]*" data-menu="doc-mtg-philips-${doc.replace(/\./g, '\\.')}-left"[^]*?</details>`))?.[0] || '';
+const linkOf = menu => menu.match(/<button [^>]*data-action="settings-tab"[^]*?<\/button>/)?.[0] || '';
+
+test('a document names its template’s kind: Plugin template for a plugin’s (there or not), Template no longer available for another missing one', () => {
+  const s = pluginSnapshot();
+  assert.equal(docTemplateKind(s, 'meeting-notes'), 'Built-in template');
+  assert.equal(docTemplateKind(s, 'skill-standup'), 'Skill');
+  assert.equal(docTemplateKind({ noteTemplates: [{ id: 'x', kind: 'custom' }] }, 'x'), 'Your template');
+  assert.equal(docTemplateKind(s, 'plugin.people.feedback'), 'Plugin template');
+  assert.equal(docTemplateKind(s, 'plugin.people.gone'), 'Plugin template');
+  assert.equal(docTemplateKind(s, 'mine-gone'), 'Template no longer available');
+  assert.equal(docTemplateKind(s, 'plugin:pod'), 'Template no longer available', 'a plugin’s tab is not a template id');
+  // As drawn under each document in Notes (both views draw the same section).
+  const mc = mcOf(s, 'mtg-philips');
+  const foot = id => footOf(notesTab(shown(s, id), mc));
+  assert.match(foot('meeting-notes'), /^<p class="ws-mtg-docfoot">Built-in template · /);
+  assert.match(foot('plugin.people.feedback'), /^<p class="ws-mtg-docfoot">Plugin template · /);
+  assert.match(foot('plugin.people.gone'), /^<p class="ws-mtg-docfoot">Plugin template · /);
+  assert.match(foot('mine-gone'), /^<p class="ws-mtg-docfoot">Template no longer available · /);
+  for (const id of ['plugin.people.gone', 'mine-gone']) assert.doesNotMatch(foot(id), /Built-in template/);
+});
+
+test('a document’s link says View the template for a plugin template, and Edit the template otherwise, in both views', () => {
+  assert.equal(templateLinkLabel('plugin.people.feedback'), 'View the template');
+  assert.equal(templateLinkLabel('plugin.people.gone'), 'View the template');
+  assert.equal(templateLinkLabel('meeting-notes'), 'Edit the template');
+  assert.equal(templateLinkLabel('mine-gone'), 'Edit the template');
+  const s = pluginSnapshot();
+  for (const [id, label] of [['plugin.people.feedback', 'View the template'], ['plugin.people.gone', 'View the template'], ['short-summary', 'Edit the template'], ['mine-gone', 'Edit the template']]) {
+    const compact = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', pane: 'notes', docView: { 'mtg-philips': id } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
+    assert.match(linkOf(docMenuOf(compact, id)), new RegExp(`data-tab="meetings-templates" data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Compact’s Notes)`);
+    const def = meetingSections(s, { state: { meetings: { ...newMeetingsView(), selected: 'mtg-philips', docView: { 'mtg-philips': id } }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({}) });
+    assert.match(linkOf(docMenuOf(def, id)), new RegExp(`data-tab="meetings-templates" data-template="${id.replace(/\./g, '\\.')}"[^]*<span>${label}</span>`), `${id} (Default’s Notes)`);
+  }
+});
+
+test('the template menu lists plugin templates under From plugins, after Skills, each with its plugin', () => {
+  const s = pluginSnapshot();
+  const html = tplChip(page(s), mcOf(s, 'mtg-roadmap'));
+  const labels = [...html.matchAll(/<div class="ws-menu-label">([^<]*)<\/div>/g)].map(m => m[1]);
+  assert.deepEqual(labels.slice(1), ['Skills', 'From plugins']);
+  assert.match(html, /<div class="ws-menu-label">From plugins<\/div><button [^>]*data-action="meeting-template"[^>]*data-template="plugin\.people\.feedback"[^>]*>[^]*?<span>Feedback<small class="ws-menu-hint">From People templates<\/small><\/span>/);
+  const plain = snapshot();
+  assert.doesNotMatch(tplChip(page(plain), mcOf(plain, 'mtg-roadmap')), /From plugins/);
+});
+
+test('Make notes shows From <plugin> on each plugin template and offers its full id', () => {
+  const s = pluginSnapshot();
+  const html = makeNotesForm(page(s), mcOf(s, 'mtg-roadmap'));
+  const option = html.match(/<label class="ws-tpl-option"[^>]*><input type="radio" name="template" value="plugin\.people\.feedback"[^]*?<\/label>/)?.[0] || '';
+  assert.match(option, /From People templates/);
+  assert.doesNotMatch(html.replace(option, ''), /From People templates/);
+});
+
+test('the Make notes privacy note names the "This time" pick, and the route otherwise', () => {
+  const s = pluginSnapshot();
+  const ai = { profiles: [{ id: 'codemie:prod', label: 'CodeMie · prod' }], settings: {}, chosen: {} };
+  const mc = mcOf(s, 'mtg-roadmap');
+  const dialog = pick => makeNotesForm({ ...page(s), ai }, mc, { runId: 'notes-run-dialog', runPick: pick });
+  assert.match(dialog(null), /<span data-run-dest="notes-run-dialog" data-folder="[^"]*">The transcript goes only to the Claude chosen for Meeting notes in <button[^>]*>Settings › AI<\/button>\. Saved in/);
+  assert.match(dialog({ profile: 'codemie:prod', use: 'once' }), /The transcript goes only to CodeMie · prod, chosen under Run with\. Saved in/);
+  assert.match(dialog({ profile: 'codemie:prod', use: 'all' }), /the Claude chosen for Meeting notes in/, 'All saves the route, which the note then names');
+});
+
+test('a plugin template’s HTML appears as text in the template menu, Make notes and documents', () => {
+  const s = pluginSnapshot({ evil: true });
+  const { data } = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-philips');
+  data.docs.push({ ...data.docs[0], id: 'plugin.evil.notes', template: 'plugin.evil.notes', name: `Notes ${EVIL}`, file: 'notes.evil.md', versions: [] });
+  const mc = mcOf(s, 'mtg-philips');
+  const all = [tplChip(page(s), mcOf(s, 'mtg-roadmap')), makeNotesForm(page(s), mcOf(s, 'mtg-roadmap')), notesTab(shown(s, 'plugin.evil.notes'), mc)];
+  for (const html of all) assert.doesNotMatch(html, /<img src=x/);
+  assert.match(all[0], /Notes &lt;img src=x onerror=alert\(1\)&gt;<small class="ws-menu-hint">From Plugin &lt;img src=x onerror=alert\(1\)&gt;<\/small>/);
+  assert.match(all[1], /Blurb &lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(all[1], /From Plugin &lt;img src=x onerror=alert\(1\)&gt;/);
 });

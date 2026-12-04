@@ -9,17 +9,21 @@ import { badge, button, card, checkbox, emptyState, field, select, settingRow, s
 import { zonedParts } from './format.js';
 import { COLUMNS, COLUMN_NAMES, columnName } from './tasks-model.js';
 import { RULE_FIELDS, meetingItems, ruleMatches, ruleText, templatesOf, transcriptsAllowed, firstRule } from './meetings-model.js';
+import { viewOf } from './view-mode.js';
 import { dotsSummary, menu, plural, tplColor } from './view-meeting-tabs.js';
 import {
-  SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, tplIcon,
+  SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, templateOf, templateReader, tplIcon,
 } from './settings-meetings-editors.js';
+import { fromPlugin } from './plugin-templates-model.js';
 import { FILE_MANAGER } from './platform.js';
 
-/** The page's view state: the template being edited (`{id, isNew, draft}`), refusals by field,
+/** The page's view state: the template being edited (`{id, isNew, draft}`), the plugin template
+ *  being read (`view`, its id; never open beside an edit), refusals by field,
  *  the glossary and tag texts as read (and typed), Write/Preview, the rule tester, and the
  *  latest document read for the editor. */
 export const newMeetingsSettingsView = () => ({
   edit: null,
+  view: null,
   errors: {},
   // Text a refusal kept in its field (by the same key as the refusal).
   drafts: {},
@@ -36,13 +40,32 @@ export const TAB_TEXT = {
   'meetings-templates': 'A template tells the AI what to write from a transcript. Two are built in; add your own or a skill for the meetings that need something else.',
   'meetings-rules': 'Pick a template automatically by meeting title, organizer, company or size, and decide what happens without you.',
   'meetings-glossary': 'Two plain Markdown documents the AI reads before every run: how names and terms are spelled, and which tags notes may use.',
-  'meetings-tasks': 'How tasks found in notes reach your board.',
+  'meetings-tasks': 'Where your tasks live, and how tasks found in notes reach your board.',
 };
+
+/** Default's Tasks description is the original's; the rest is the same in both views. */
+const DEFAULT_TASKS_TEXT = 'How tasks found in notes reach your board.';
 
 const set = (key, checked, label) => toggle({ action: 'meetings-settings-set', checked: !!checked, attrs: { 'data-key': key, 'aria-label': label } });
 /** A select over `options`, keeping a stored value the list doesn't name. */
 const choose = (key, options, value, label, name = v => String(v)) => select(options.some(([v]) => String(v) === String(value)) ? options : [...options, [value, name(value)]], value, { 'data-action': 'meetings-settings-set', 'data-key': key, 'aria-label': label });
 const row = (v, key, options) => `${settingRow(options)}${fieldError(v, `meetings.${key}`)}`;
+
+/** A note template picker (plugin templates spec § 6): built-in, yours and skills, then the
+ *  plugins' templates under "From plugins". A stored id that isn't there now (its plugin off,
+ *  updated or removed) stays chosen, labelled `missing`, so nothing the user chose changes. */
+function templateSelect(s, value, missing, attrs) {
+  const all = templatesOf(s);
+  const option = (id, label) => `<option value="${e(id)}" ${String(id) === String(value) ? 'selected' : ''}>${e(label)}</option>`;
+  const plugin = all.filter(t => t.kind === 'plugin');
+  const options = [
+    all.filter(t => t.kind !== 'plugin').map(t => option(t.id, t.name)).join(''),
+    plugin.length ? `<optgroup label="From plugins">${plugin.map(t => option(t.id, t.name)).join('')}</optgroup>` : '',
+    all.some(t => t.id === value) ? '' : option(value, missing),
+  ].join('');
+  const attributes = Object.entries({ class: 'ws-select', ...attrs }).map(([k, v]) => `${k}="${e(v)}"`).join(' ');
+  return `<span class="ws-select-wrap"><select ${attributes}>${options}</select>${icon('chevron-down', 'ws-select-caret')}</span>`;
+}
 
 // ---------------------------------------------------------------- folder names (folder.rs)
 
@@ -198,7 +221,7 @@ function transcriptsPanel(s, { v, auth = {}, now, knowledgeVaults = [] }) {
 
 // ---------------------------------------------------------------- note templates
 
-const kindBadge = t => (t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : badge('Built-in', 'neutral'));
+const kindBadge = t => (t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : t.kind === 'plugin' ? badge(fromPlugin(t), 'neutral', 'puzzle') : badge('Built-in', 'neutral'));
 
 /** How a template is used: documents written with it and the rules that pick it. */
 function usage(s, t, rules) {
@@ -210,13 +233,15 @@ function usage(s, t, rules) {
 
 function templateCard(s, t, { def, rules }) {
   const ids = { 'data-id': t.id };
+  // A plugin's template is only read: View and Edit a copy, never Edit, Reset or Delete.
+  const plugin = t.kind === 'plugin';
   const items = [
-    ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
-    ['Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
+    plugin ? ['View', 'meetings-settings-tpl-view', ids, 'eye'] : ['Edit', 'meetings-settings-tpl-edit', ids, 'edit'],
+    [plugin ? 'Edit a copy' : 'Duplicate', 'meetings-settings-tpl-dup', ids, 'copy'],
     t.id !== def ? ['Make default', 'meetings-settings-tpl-default', ids, 'check'] : null,
     t.kind === 'builtin' && t.edited ? ['Reset to built-in', 'meetings-settings-tpl-reset', ids, 'undo'] : null,
-    t.kind !== 'builtin' ? '-' : null,
-    t.kind !== 'builtin' ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
+    t.kind !== 'builtin' && !plugin ? '-' : null,
+    t.kind !== 'builtin' && !plugin ? [t.kind === 'skill' ? 'Remove skill' : 'Delete', 'meetings-settings-tpl-delete', ids, 'trash', true] : null,
   ];
   const sections = (t.sections || []).filter(x => x !== 'frontmatter');
   const chips = `${sections.slice(0, 6).map(x => `<span>${e(SECTION_LABELS[x] || x)}</span>`).join('')}${sections.length > 6 ? `<span>+${sections.length - 6}</span>` : ''}${t.extractTasks !== false ? `<span class="ws-ms-sec-tasks">${icon('tasks')}tasks</span>` : ''}`;
@@ -227,17 +252,18 @@ function templateCard(s, t, { def, rules }) {
       ${menu(`ms-tpl-${t.id}`, dotsSummary(`More for ${t.name}`, 'ws-btn-sm'), items)}</header>
     <p>${t.blurb ? e(t.blurb) : '<span class="ws-faint">No description yet.</span>'}</p>
     ${chips ? `<div class="ws-ms-tpl-sections">${chips}</div>` : ''}
-    <footer><small class="ws-muted" title="${e(t.kind === 'skill' ? t.skillPath || '' : used)}">${foot}</small>${button(t.kind === 'skill' ? 'Settings' : 'Edit', { action: 'meetings-settings-tpl-edit', size: 'sm', variant: 'ghost', iconRight: 'arrow', className: 'ws-ms-tpl-open', attrs: ids })}</footer>
+    <footer><small class="ws-muted" title="${e(t.kind === 'skill' ? t.skillPath || '' : used)}">${foot}</small>${button(plugin ? 'View' : t.kind === 'skill' ? 'Settings' : 'Edit', { action: plugin ? 'meetings-settings-tpl-view' : 'meetings-settings-tpl-edit', size: 'sm', variant: 'ghost', iconRight: 'arrow', className: 'ws-ms-tpl-open', attrs: ids })}</footer>
   </article>`;
 }
 
 function templatesPanel(s, ctx) {
   const { v } = ctx;
   if (v.edit) return templateEditor(s, v, { ...ctx, tryable: tryableMeetings(s, ctx.now).length });
+  if (v.view) return templateReader(s, v.view);
   const all = templatesOf(s);
   const def = (s.settings.meetings || {}).defaultTemplate || 'meeting-notes';
   const rules = sortedRules(s);
-  const groups = [['builtin', 'Built-in'], ['custom', 'Yours'], ['skill', 'Skills']].map(([kind, label]) => {
+  const groups = [['builtin', 'Built-in'], ['custom', 'Yours'], ['skill', 'Skills'], ['plugin', 'From plugins']].map(([kind, label]) => {
     const list = all.filter(t => t.kind === kind);
     if (!list.length) return '';
     return `<h3 class="ws-ms-group-title">${e(label)}<small>${list.length}</small></h3><div class="ws-ms-tpl-grid">${list.map(t => templateCard(s, t, { def, rules })).join('')}</div>`;
@@ -249,7 +275,7 @@ function templatesPanel(s, ctx) {
 
 const defaultSelect = (s, label) => {
   const def = (s.settings.meetings || {}).defaultTemplate || 'meeting-notes';
-  return choose('defaultTemplate', templatesOf(s).map(t => [t.id, t.name]), def, label, () => 'A template that is gone');
+  return templateSelect(s, def, 'Not available. Using Meeting notes.', { 'data-action': 'meetings-settings-set', 'data-key': 'defaultTemplate', 'aria-label': label });
 };
 
 /** Meetings Try on a meeting can use: a transcript is there (or is being saved). */
@@ -263,9 +289,6 @@ const FIELD_LABELS = Object.entries(RULE_FIELDS).map(([value, label]) => [value,
 const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. philips', people: 'e.g. 2' };
 
 function ruleRow(s, r, i, list, { v, items, knowledgeVaults = [] }) {
-  const all = templatesOf(s);
-  const known = all.some(t => t.id === r.template);
-  const options = [...all.map(t => [t.id, t.name]), ...(known ? [] : [[r.template, 'A template that is gone']])];
   const availableKn = (knowledgeVaults || []).filter(kv => kv && kv.available !== false);
   const showKn = availableKn.length > 0 || !!r.knowledgeVault;
   const knKnown = !r.knowledgeVault || r.knowledgeVault === 'off' || availableKn.some(kv => kv.id === r.knowledgeVault);
@@ -297,7 +320,7 @@ function ruleRow(s, r, i, list, { v, items, knowledgeVaults = [] }) {
         ${select(FIELD_LABELS, r.field, { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'field', 'aria-label': `Rule ${i + 1}: what it looks at` })}
         <input class="ws-input ws-ms-rule-value" data-commit="meetings-settings-rule-value" data-id="${e(r.id)}" value="${e(v.drafts?.[`rule.${r.id}.value`] ?? r.value)}" maxlength="200" placeholder="${e(PLACEHOLDERS[r.field] || '')}"${r.field === 'people' ? ' inputmode="numeric"' : ''} aria-label="Rule ${i + 1}: value" autocomplete="off" spellcheck="false">
         <span class="ws-ms-rule-word">use</span>
-        ${select(options, r.template, { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'template', 'aria-label': `Rule ${i + 1}: template` })}
+        ${templateSelect(s, r.template, 'Not available. Using your default template.', { 'data-action': 'meetings-settings-rule-set', 'data-id': r.id, 'data-k': 'template', 'aria-label': `Rule ${i + 1}: template` })}
         ${knSelect}
       </div>
       ${fieldError(v, `rule.${r.id}.value`)}${fieldError(v, `rule.${r.id}.field`)}${fieldError(v, `rule.${r.id}.template`)}${fieldError(v, `rule.${r.id}.knowledgeVault`)}
@@ -386,7 +409,8 @@ function tasksPanel(s, { v }) {
 
 const PANELS = { 'meetings-transcripts': transcriptsPanel, 'meetings-templates': templatesPanel, 'meetings-rules': rulesPanel, 'meetings-glossary': glossaryPanel, 'meetings-tasks': tasksPanel };
 
-/** One Settings › Meetings tab. `ctx`: `{v, auth, now, knowledgeVaults}`. */
+/** One Settings › Meetings tab. `ctx`: `{v, auth, now, knowledgeVaults}` (`knowledgeVaults` the
+ *  Knowledge plugin's vaults for the default vault and per-rule vault). */
 export function meetingsSettingsPanel(tab, s, ctx = {}) {
   const panel = PANELS[tab] || transcriptsPanel;
   return panel(s, {
@@ -397,8 +421,8 @@ export function meetingsSettingsPanel(tab, s, ctx = {}) {
   });
 }
 
-/** The header of a Meetings tab: its actions, or, in the template editor, the way back and the
- *  template's name. */
+/** The header of a Meetings tab: its actions, or, in the template editor or View, the way back
+ *  and the template's name. */
 export function meetingsSettingsHeader(tab, s, v) {
   if (tab === 'meetings-templates' && v?.edit) {
     return {
@@ -408,8 +432,16 @@ export function meetingsSettingsHeader(tab, s, v) {
       actions: '',
     };
   }
+  if (tab === 'meetings-templates' && v?.view) {
+    return {
+      label: templateOf(s, v.view)?.name || 'Note templates',
+      back: `<button type="button" class="ws-link ws-mtg-linkbtn ws-ms-back" data-action="meetings-settings-tpl-view-close">${icon('chevron-left')}Note templates</button>`,
+      description: '',
+      actions: '',
+    };
+  }
   const actions = tab === 'meetings-templates'
     ? `${button('Add a skill', { action: 'meetings-settings-skill-add', iconName: 'skill' })}${button('New template', { action: 'meetings-settings-tpl-new', variant: 'primary', iconName: 'plus' })}`
     : tab === 'meetings-rules' ? button('Add rule', { action: 'meetings-settings-rule-add', variant: 'primary', iconName: 'plus' }) : '';
-  return { label: null, back: '', description: TAB_TEXT[tab], actions };
+  return { label: null, back: '', description: tab === 'meetings-tasks' && viewOf(s.settings) === 'default' ? DEFAULT_TASKS_TEXT : TAB_TEXT[tab], actions };
 }

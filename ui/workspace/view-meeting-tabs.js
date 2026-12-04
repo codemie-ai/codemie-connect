@@ -1,6 +1,6 @@
-// The meeting's four tabs on the Meetings page (Notes · Transcript · Tasks · Files), the people popover, the
-// explainers for meetings without a transcript, the template chip and the Make notes form the
-// dialog and the Notes tab share. Pure: each takes the page (`p`, see view-meetings.js) and one
+// The meeting's sections on the Meetings page (Notes, Transcript and Files; Tasks is
+// view-meeting-tasks.js), the people popover, the explainers for meetings without a transcript,
+// the template chip and the Make notes form the dialog and the Notes section share. Pure: each takes the page (`p`, see view-meetings.js) and one
 // meeting's context (`meetingContext`) and returns HTML; every meeting- or transcript-sourced
 // string is escaped, notes Markdown goes through markdown.js.
 import { escapeHtml as e } from './store.js';
@@ -8,11 +8,13 @@ import { icon } from './icons.js';
 import { avatar, badge, button, card, emptyState, toggle } from './ui.js';
 import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
-import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
-import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
+import { isMine, meOf, ownerOf, peopleFor, taskStatus } from './tasks-model.js';
+import { callOfMeeting, docTemplateKind, hasTranscript, meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, templateLinkLabel, templatesOf } from './meetings-model.js';
+import { fromPlugin } from './plugin-templates-model.js';
+import { pickedProvider, runWithField } from './run-with.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
+export const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
 export const selectBox = (attrs, options, cls = '') => `<span class="ws-select-wrap${cls ? ` ${cls}` : ''}"><select class="ws-select" ${attrs}>${options}</select>${icon('chevron-down', 'ws-select-caret')}</span>`;
 const attr = (k, v) => ` ${k}="${e(v)}"`;
 const COLOR = /^#[0-9a-f]{3,8}$/i;
@@ -21,14 +23,14 @@ export const tplColor = t => (COLOR.test(String(t?.color || '')) ? t.color : '#5
 /** The icon a template shows: a skill's own, else one of the template icons (a note by default). */
 export const tplIcon = t => (t?.kind === 'skill' ? 'skill' : ['note', 'list', 'users', 'sparkles', 'quote', 'tasks', 'transcript'].includes(t?.icon) ? t.icon : 'note');
 
-/** One item of a ⋯ menu: `[label, action, attrs, icon, danger]`; `'-'` is a divider, `['#', text]` a heading. */
+/** One item of a ⋯ menu: `[label, action, attrs, icon, danger, hint]` (`hint` a second line); `'-'` is a divider, `['#', text]` a heading. */
 export function menuItems(items) {
   return items.filter(Boolean).map(it => {
     if (it === '-') return '<hr>';
     if (it[0] === '#') return `<div class="ws-menu-label">${e(it[1])}</div>`;
-    const [label, action, attrs = {}, ico, danger] = it;
+    const [label, action, attrs = {}, ico, danger, hint] = it;
     const checked = attrs['aria-checked'] === 'true';
-    return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}${checked ? ' ws-mtg-menu-on' : ''}" data-action="${e(action)}"${Object.entries(attrs).map(([k, v]) => attr(k, v)).join('')}${checked ? ' role="menuitemradio"' : ''}>${ico ? icon(ico) : '<span class="ws-mtg-menu-pad"></span>'}<span>${e(label)}</span>${checked ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
+    return `<button type="button" class="ws-menu-item${danger ? ' ws-menu-danger' : ''}${checked ? ' ws-mtg-menu-on' : ''}" data-action="${e(action)}"${Object.entries(attrs).map(([k, v]) => attr(k, v)).join('')}${checked ? ' role="menuitemradio"' : ''}>${ico ? icon(ico) : '<span class="ws-mtg-menu-pad"></span>'}<span>${e(label)}${hint ? `<small class="ws-menu-hint">${e(hint)}</small>` : ''}</span>${checked ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
   }).join('');
 }
 
@@ -40,8 +42,18 @@ export const dotsSummary = (title, extra = '') => `<summary class="ws-btn ws-btn
 
 // ---------------------------------------------------------------- a meeting's context
 
+/** A plugin's minutes for meeting `m` (its `call.minutes` items, from `p.callSlots`), each as a
+ *  document Notes can show after the meeting's own: `{id: 'plugin:<id>', name, text}`. */
+function minutesOf(p, m) {
+  const call = callOfMeeting(m);
+  if (!call || !Array.isArray(p.callSlots)) return [];
+  return p.callSlots.filter(x => x.call === call.name && Array.isArray(x.minutes) && x.minutes.length)
+    .map(x => ({ id: `plugin:${x.plugin}`, name: x.pluginName || x.plugin, text: x.minutes.join('\n\n') }));
+}
+
 /** Everything a meeting's views need, computed once: its event or record data `d`, record data
- *  `r`, template choice, documents, tasks, people, and what has been read of its folder. */
+ *  `r`, template choice, documents, plugins' minutes, tasks, people, and what has been read of
+ *  its folder. */
 export function meetingContext(p, m) {
   const d = m.ev?.data || m.rec?.data || {};
   const r = m.rec?.data || {};
@@ -52,6 +64,7 @@ export function meetingContext(p, m) {
   const pendingTpl = r.pendingNotes?.templateId ? templatesOf(p.s).find(t => t.id === r.pendingNotes.templateId) || null : null;
   return {
     m, d, r, docs, tasks, data,
+    minutes: minutesOf(p, m),
     // Why the last save from Teams failed, and why the last notes run did: each has its own way on.
     saveError: errors.save, notesError: errors.notes,
     // The template of the notes asked for while the save failed: made after the transcript.
@@ -82,13 +95,15 @@ export function tplChip(p, mc, { id = 'tpl', compact = false } = {}) {
   const all = templatesOf(p.s);
   const src = tpl.why === 'rule' ? icon('automations', 'ws-tpl-src') : tpl.why === 'meeting' ? icon('pin', 'ws-tpl-src') : '';
   const summary = `<summary class="ws-tpl-chip${compact ? ' ws-tpl-chip-compact' : ''}" style="--tpl:${tplColor(tpl.template)}" title="${e(`${tpl.template.name} — ${tpl.reason}. Click to change.`)}" aria-label="${e(`Template: ${tpl.template.name}. ${tpl.reason}. Change`)}"><span class="ws-tpl-dot"></span><span class="ws-tpl-name">${e(tpl.template.name)}</span>${src}${icon('chevron-down', 'ws-tpl-caret')}</summary>`;
-  const group = kind => all.filter(t => t.kind === kind).map(t => [t.name, 'meeting-template', { 'data-id': mc.m.id, 'data-template': t.id, 'aria-checked': String(t.id === tpl.id) }, tplIcon(t)]);
+  // A plugin's template says which plugin it comes from, as a second line.
+  const group = kind => all.filter(t => t.kind === kind).map(t => [t.name, 'meeting-template', { 'data-id': mc.m.id, 'data-template': t.id, 'aria-checked': String(t.id === tpl.id) }, tplIcon(t), false, kind === 'plugin' ? fromPlugin(t) : undefined]);
   const title = mc.d.title || mc.m.title;
   const items = [
     ['#', `For this meeting${tpl.why === 'rule' ? ` · ${ruleText(tpl.ruleRecord)}` : tpl.why === 'default' ? ' · default' : ''}`],
     ...group('builtin'),
     ...(all.some(t => t.kind === 'custom') ? ['-', ['#', 'Yours'], ...group('custom')] : []),
     ...(all.some(t => t.kind === 'skill') ? ['-', ['#', 'Skills'], ...group('skill')] : []),
+    ...(all.some(t => t.kind === 'plugin') ? ['-', ['#', 'From plugins'], ...group('plugin')] : []),
     '-',
     tpl.why === 'meeting' ? ['Back to the automatic choice', 'meeting-template', { 'data-id': mc.m.id, 'data-template': '' }, 'undo'] : null,
     [`Always use this for “${title.length > 26 ? `${title.slice(0, 26)}…` : title}”`, 'meeting-template-remember', { 'data-id': mc.m.id }, 'automations'],
@@ -183,12 +198,14 @@ function makeNotesKnowledgeCard(p, mc, kept, make) {
   </div>`;
 }
 
-/** The Make notes form (dialog and Notes tab): the template (the meeting's choice first; with
+/** The Make notes form (dialog and Notes pane): the template (the meeting's choice first; with
  *  documents already, the first template without one is picked), what to focus on, tasks,
- *  remembering the choice, and where the result goes. On the Notes tab (`kept`, the view
+ *  remembering the choice, and where the result goes. On the Notes pane (`kept`, the view
  *  state's `makeForm[meetingId]`) it shows what was chosen and typed, and its fields carry
- *  `data-make` so each change is kept there: a background render never resets it. */
-export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
+ *  `data-make` so each change is kept there: a background render never resets it. Its side
+ *  column holds the "Run with" control (`runId`), drawn from the pick kept beside the form's
+ *  values: the Notes pane's in `kept.runWith`, the dialog's in `runPick`. */
+export function makeNotesForm(p, mc, { kept = null, tab = false, runId = 'notes-run', runPick = null } = {}) {
   const all = templatesOf(p.s);
   const current = mc.tpl.template;
   const has = new Map(mc.docs.map(doc => [doc.template || doc.id, doc]));
@@ -202,7 +219,7 @@ export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
     const doc = has.get(t.id);
     const tag = doc ? `<em class="ws-tpl-tag ws-tpl-has-doc">Made · adds version ${Math.max(Number(doc.version) || 1, ...(doc.versions || []).map(v => Number(v.version) || 0)) + 1}</em>`
       : t.id === current.id ? `<em class="ws-tpl-tag">${mc.tpl.why === 'meeting' ? 'Chosen' : mc.tpl.why === 'rule' ? 'From rule' : 'Default'}</em>` : '';
-    const kind = t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : '';
+    const kind = t.kind === 'skill' ? badge('Skill', 'purple', 'skill') : t.kind === 'custom' ? badge('Yours', 'info') : t.kind === 'plugin' ? badge(fromPlugin(t), 'neutral', 'puzzle') : '';
     return `<label class="ws-tpl-option" style="--tpl:${tplColor(t)}"${t.blurb ? ` title="${e(t.blurb)}"` : ''}><input type="radio" name="template" value="${e(t.id)}"${t.id === pick.id ? ' checked' : ''}${make}><span class="ws-tpl-icon">${icon(tplIcon(t))}</span><span class="ws-tpl-copy"><strong><span>${e(t.name)}</span>${tag}${kind}</strong>${t.blurb ? `<small>${e(t.blurb)}</small>` : ''}</span></label>`;
   }).join('');
   const review = p.s.settings.meetings?.review !== false;
@@ -217,17 +234,26 @@ export function makeNotesForm(p, mc, { kept = null, tab = false } = {}) {
         <label class="ws-check"><input type="checkbox" name="findTasks"${findTasks ? ' checked' : ''}${make}><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Find tasks and owners</span><small>${review ? 'New ones land in To review; ones already found are kept.' : 'They go straight to To do; ones already found are kept.'}</small></span></label>
         ${remember}
       </div>
+      ${runWithField(p.ai, 'meeting', tab ? kept?.runWith : runPick, runId)}
       ${makeNotesKnowledgeCard(p, mc, kept, make)}
-      ${tab ? '' : privacyNote(mc)}
+      ${tab ? '' : privacyNote(mc, p.ai, runPick, runId)}
     </div>
   </div>`;
 }
 
+/** The note's sentences: where the transcript goes (the "This time" pick's profile, else the Claude
+ *  chosen for Meeting notes) and where the result is saved. `folder` is the folder's name or ''. */
+export function notesNoteHtml(ai, pick, folder) {
+  const who = pickedProvider(ai, pick);
+  const to = who ? `${e(who)}, chosen under Run with` : 'the Claude chosen for Meeting notes in <button type="button" class="ws-link ws-mtg-linkbtn" data-action="ai-open-settings">Settings › AI</button>';
+  return `The transcript goes only to ${to}.${folder ? ` Saved in <code>${e(folder)}</code>.` : ' Saved in the meeting’s folder.'}`;
+}
+
 /** Where the transcript goes and where the result is saved: one quiet line (the Notes tab
- *  puts it in the card's footer, beside Make notes). */
-function privacyNote(mc) {
+ *  puts it in the card's footer, beside Make notes). `data-run-dest` is what "Run with" redraws. */
+function privacyNote(mc, ai, pick, runId) {
   const folder = folderName(mc);
-  return `<p class="ws-mtg-privacy">${icon('shield')}<span>The transcript goes only to the Claude chosen for Meeting notes in <button type="button" class="ws-link ws-mtg-linkbtn" data-action="ai-open-settings">Settings › Claude</button>.${folder ? ` Saved in <code>${e(folder)}</code>.` : ' Saved in the meeting’s folder.'}</span></p>`;
+  return `<p class="ws-mtg-privacy">${icon('shield')}<span data-run-dest="${e(runId)}" data-folder="${e(folder || '')}">${notesNoteHtml(ai, pick, folder)}</span></p>`;
 }
 
 // ---------------------------------------------------------------- notes
@@ -275,7 +301,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
   const more = menu(`doc-${m.id}-${doc.id}-${side}`, dotsSummary('Document actions', 'ws-btn-sm'), [
     !isMain ? ['Make it the main notes', 'doc-main', ids, 'check'] : null,
     ['Make again (new version)', 'doc-again', { 'data-id': m.id, 'data-template': doc.template }, 'refresh'],
-    ['Edit the template', 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'],
+    [templateLinkLabel(doc.template || doc.id), 'settings-tab', { 'data-tab': 'meetings-templates', 'data-template': doc.template || doc.id }, 'settings'],
     '-',
     ['Delete this document…', 'doc-delete', ids, 'trash', true],
   ]);
@@ -284,7 +310,7 @@ function docParts(p, mc, doc, { compare = false, side = 'left' } = {}) {
     ? `${button('Cancel', { action: 'doc-edit-cancel', variant: 'ghost', size: 'sm', attrs: ids })}${button('Save', { action: 'doc-edit-save', variant: 'primary', size: 'sm', iconName: 'check', attrs: ids })}`
     : `${button('', { action: 'doc-copy', iconName: 'copy', variant: 'ghost', size: 'sm', title: 'Copy as Markdown', attrs: ids, disabled: !read?.text })}${button('', { action: 'doc-save', iconName: 'download', variant: 'ghost', size: 'sm', title: 'Save a copy (.md)', attrs: ids, disabled: !read?.text })}${compare || earlier ? '' : button('Edit', { action: 'doc-edit', iconName: 'edit', variant: 'ghost', size: 'sm', attrs: ids, disabled: !read?.text })}${compare ? '' : more}`;
   const made = earlier || doc;
-  const kind = t.kind === 'skill' ? 'Skill' : t.kind === 'custom' ? 'Your template' : 'Built-in template';
+  const kind = docTemplateKind(p.s, doc.template || doc.id);
   const who = [profileLabel(made.profile), made.model].filter(Boolean).join(' · ');
   const facts = [
     kind, `made ${agoLabel(made.at || made.updatedAt, p.zone, p.now)} ${made.auto ? 'automatically' : 'by you'}`, who, made.edited ? 'edited' : '',
@@ -306,36 +332,72 @@ function docCard(p, mc, doc, side) {
 /** The one toolbar over the notes: the document picker (each document, Side by side), New
  *  summary, the version select, the Side by side toggle, then the document's own tools. */
 function docToolbar(p, mc, view, compare, x) {
-  const { m, r, docs } = mc;
+  const { m, r, docs, minutes } = mc;
   const n = docs.length;
-  const summary = `<summary class="ws-mtg-doc-pick-sum" style="--tpl:${tplColor(x.t)}" title="This meeting’s documents"><span class="ws-tpl-dot"></span><span class="ws-mtg-doc-pick-name">${compare ? 'Side by side' : e(view.name)}</span>${n > 1 && !compare ? `<small>${docs.indexOf(view) + 1} of ${n}</small>` : ''}${icon('chevron-down')}</summary>`;
+  // A plugin's minutes shown (`x` null): its name, no count, and none of a document's tools.
+  const minute = !x;
+  const summary = `<summary class="ws-mtg-doc-pick-sum" style="--tpl:${tplColor(x?.t)}" title="This meeting’s documents"><span class="ws-tpl-dot"></span><span class="ws-mtg-doc-pick-name">${compare ? 'Side by side' : e(view.name)}</span>${n > 1 && !compare && !minute ? `<small>${docs.indexOf(view) + 1} of ${n}</small>` : ''}${icon('chevron-down')}</summary>`;
   const picker = menu(`docs-${m.id}`, summary, [
     ['#', 'Documents'],
     ...docs.map(doc => [`${doc.name}${doc.id === r.main ? ' (main)' : ''}`, 'doc-view', { 'data-id': m.id, 'data-doc': doc.id, 'aria-checked': String(!compare && doc.id === view.id) }, null]),
+    ...(minutes.length ? ['-', ['#', 'From plugins'], ...minutes.map(x2 => [x2.name, 'doc-view', { 'data-id': m.id, 'data-doc': x2.id, 'aria-checked': String(!compare && x2.id === view.id) }, 'puzzle'])] : []),
     n > 1 ? '-' : null,
     n > 1 ? [compare ? 'Show one at a time' : 'Compare side by side', 'meeting-compare', { 'data-v': compare ? '0' : '1' }, 'board'] : null,
   ], { right: false, cls: 'ws-mtg-doc-picker' });
+  if (minute) return `<div class="ws-mtg-doctools">${picker}${button('New summary', { action: 'meeting-make-notes', iconName: 'plus', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}<span class="ws-spacer"></span></div>`;
   const side = n > 1 ? button('', { action: 'meeting-compare', iconName: 'board', variant: 'ghost', size: 'sm', title: compare ? 'Show one at a time' : 'Side by side', attrs: { 'data-v': compare ? '0' : '1', 'aria-pressed': String(compare) } }) : '';
   const another = button('New summary', { action: 'meeting-make-notes', iconName: 'plus', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } });
   return `<div class="ws-mtg-doctools">${picker}${another}<span class="ws-spacer"></span>${compare ? '' : x.vSelect}${side}${compare ? '' : x.tools}</div>`;
+}
+
+/** A plugin's minutes as read-only text (Markdown, escaped first, so no markup or link of the
+ *  plugin's), with no versions, edit or delete: Connect doesn't keep them. */
+const minutesPage = minute => `<div class="ws-mtg-docpage ws-mtg-minutes" data-doc="${e(minute.id)}"><article class="ws-md">${renderMarkdown(minute.text)}</article><p class="ws-mtg-docfoot">${e(`Minutes from the ${minute.name} plugin · not saved in the meeting folder`)}</p></div>`;
+
+/** The minutes picked for meeting `mc` (`state.meetings.docView`), or null. */
+const pickedMinutes = (p, mc) => mc.minutes.find(x => x.id === p.v.docView?.[mc.m.id]) || null;
+
+/** While a meeting has no notes but plugins' minutes: a "From plugins" line naming each, as a
+ *  link that opens it here; '' without minutes. */
+export function minutesLinks(p, mc) {
+  if (!mc.minutes.length) return '';
+  const links = mc.minutes.map(x => `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-view" data-id="${e(mc.m.id)}" data-doc="${e(x.id)}">${e(x.name)}</button>`).join(' · ');
+  return `<p class="ws-mtg-from-plugins">${icon('puzzle')}<span>From plugins: ${links}</span></p>`;
+}
+
+/** The minutes picked while the meeting has no notes, with the way back to Notes; '' when none
+ *  is picked. */
+export function minutesAlone(p, mc) {
+  const minute = pickedMinutes(p, mc);
+  if (!minute) return '';
+  const back = `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="doc-view" data-id="${e(mc.m.id)}" data-doc="">← Notes</button>`;
+  return `<div class="ws-mtg-doctools ws-mtg-minutes-bar">${back}<span class="ws-mtg-doc-pick-name">${e(minute.name)}</span></div>${minutesPage(minute)}`;
 }
 
 export function notesTab(p, mc) {
   const { m, docs, run } = mc;
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
-  if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
-  if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
+  // No notes yet but plugins' minutes: one picked shows alone; otherwise a line links to them.
+  if (!docs.length && pickedMinutes(p, mc)) return minutesAlone(p, mc);
+  if ((notesRun || saving) && !docs.length) return `${minutesLinks(p, mc)}${card({ className: 'ws-mtg-busy-card', body: skeleton() })}`;
+  if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return `${docs.length ? '' : minutesLinks(p, mc)}${explainer(p, mc)}`;
   // Each step's failure has its own banner and its own way on: a save's (also a Download again
   // on saved notes) and a notes run's.
   const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc) : ''}`;
   if (!docs.length) {
     const intro = m.state === 'available' ? 'Connect gets the transcript from Teams first, then writes the notes.' : mc.segments ? `${plural(mc.segments.length, 'line')} from ${plural(new Set(mc.segments.map(x => x.address || x.voice)).size, 'speaker')}, already in the meeting folder.` : 'The transcript is in the meeting folder.';
-    return `${failedBanner}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
+    return `${failedBanner}${minutesLinks(p, mc)}<form class="ws-card ws-mtg-make" data-form="meeting-notes" data-id="${e(m.id)}">
       <header class="ws-card-header"><div class="ws-mtg-card-head"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('sparkles')}</span>Make notes from this transcript</h2><p>${e(intro)}</p></div></header>
       <div class="ws-card-body">${makeNotesForm(p, mc, { kept: p.v.makeForm?.[m.id] || null, tab: true })}</div>
-      <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc)}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
+      <footer class="ws-card-footer ws-mtg-make-foot">${privacyNote(mc, p.ai, p.v.makeForm?.[m.id]?.runWith, 'notes-run')}${button('Make notes', { type: 'submit', variant: 'magic', iconName: 'sparkles' })}</footer>
     </form>`;
+  }
+  // A plugin's minutes picked in the document picker.
+  const minute = pickedMinutes(p, mc);
+  if (minute) {
+    return `${failedBanner}${docToolbar(p, mc, minute, false, null)}
+    ${minutesPage(minute)}`;
   }
   const view = docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main || docs[0];
   const compare = !!p.v.compare && docs.length > 1;
@@ -384,15 +446,16 @@ function saveBanner(mc) {
   return `<div class="ws-banner ws-banner-warning ws-mtg-run-failed" role="status">${icon('alert')}<div><strong>${e(title)}</strong><p>${[err.message || '', next, after].filter(Boolean).map(e).join(' ')}</p></div><div class="ws-actions">${saveFix(mc, err.code)}</div></div>`;
 }
 
-/** The last notes run failed: why, and the way on (sign in again, Try again). */
-function lastRunBanner(mc) {
+/** The last notes run failed: why, and the way on (sign in again, Try again; `retry` false when
+ *  the strip already offers Try again). */
+function lastRunBanner(mc, { retry = true } = {}) {
   const err = mc.notesError || {};
   const login = err.code === 'needs_login';
   const choice = err.code === 'needs_choice';
   // The CodeMie server no longer takes this CLI (ai/stream.rs `CodemieOutdated`): Settings ›
   // CodeMie updates it.
   const outdated = err.code === 'codemie_outdated';
-  return `<div class="ws-banner ws-banner-warning ws-mtg-run-failed" role="status">${icon('alert')}<div><strong>${mc.docs.length ? 'The last notes run didn’t finish' : 'The notes weren’t written'}</strong><p>${e(err.message || 'Claude stopped before the notes were ready.')} ${mc.docs.length ? 'Your documents are as they were.' : 'Nothing was lost — the transcript is in the folder, and the run log is in Files.'}</p></div><div class="ws-actions">${login || choice ? button(login ? 'Sign in again' : 'Choose Claude', { action: 'ai-open-settings', variant: 'ghost' }) : ''}${outdated ? button('Update CodeMie', { action: 'setup-tools', variant: 'ghost', iconName: 'download' }) : ''}${button('Try again', { action: 'meeting-retry', variant: 'primary', iconName: 'refresh', attrs: { 'data-id': mc.m.id } })}</div></div>`;
+  return `<div class="ws-banner ws-banner-warning ws-mtg-run-failed" role="status">${icon('alert')}<div><strong>${mc.docs.length ? 'The last notes run didn’t finish' : 'The notes weren’t written'}</strong><p>${e(err.message || 'Claude stopped before the notes were ready.')} ${mc.docs.length ? 'Your documents are as they were.' : 'Nothing was lost — the transcript is in the folder, and the run log is in Files.'}</p></div><div class="ws-actions">${login || choice ? button(login ? 'Sign in again' : 'Choose Claude', { action: 'ai-open-settings', variant: 'ghost' }) : ''}${outdated ? button('Update CodeMie', { action: 'setup-tools', variant: 'ghost', iconName: 'download' }) : ''}${retry ? button('Try again', { action: 'meeting-retry', variant: 'primary', iconName: 'refresh', attrs: { 'data-id': mc.m.id } }) : ''}</div></div>`;
 }
 
 /** What fixes a missing meeting folder: download it again from Teams, or import it again. */
@@ -547,13 +610,8 @@ export function transcriptTab(p, mc) {
 
 // ---------------------------------------------------------------- tasks
 
-/** A quiet chip that is a native select underneath: the select covers the chip, transparent, so
- *  a click opens the system list and the keyboard works as on any select. */
-const selectChip = ({ cls, title }, inner, attrs, options) => `<span class="ws-mtg-chip ${cls}" title="${e(title)}">${inner}${icon('chevron-down', 'ws-mtg-chip-caret')}<select class="ws-select" ${attrs}>${options}</select></span>`;
-
-/** The owner chip: the face and name, or "Check owner" in amber while Connect isn't sure of a task
- *  to review (its face still shows whom it guessed). */
-function ownerChip(p, t) {
+/** The owner select's options: nobody, the meeting's people, then everyone else. */
+export function ownerOptions(p, t) {
   const me = meOf(p.s);
   const people = peopleFor(p.s, t, me);
   const current = String(t.data.owner || '').trim().toLowerCase();
@@ -561,78 +619,27 @@ function ownerChip(p, t) {
   const pick = x => (x.me ? mine : current === x.key.toLowerCase());
   const label = x => (x.me ? `${x.name || 'Me'} (you)` : x.name);
   const opts = list => list.map(x => option(x.key, label(x), pick(x))).join('');
-  const body = people.meeting.length ? `${option('', 'Nobody named', !current)}<optgroup label="In this meeting">${opts(people.meeting)}</optgroup><optgroup label="Everyone else">${opts(people.others)}</optgroup>` : `${option('', 'Nobody named', !current)}${opts(people.others)}`;
-  const owner = ownerOf(t, me);
-  const unsure = taskStatus(t) === 'review' && t.data.confidence === 'low';
-  const face = owner.key ? avatar({ name: owner.name, size: 18, seed: owner.seed }) : `<span class="ws-task-nobody" style="--size:18px" aria-hidden="true">${icon('user')}</span>`;
-  const text = unsure ? `${icon('alert')}<span>Check owner</span>` : `<span>${e(owner.name)}</span>`;
-  const title = unsure ? `Connect isn’t sure ${owner.name} takes this: check the owner` : `Owner: ${owner.name}`;
-  return selectChip({ cls: `ws-mtg-chip-owner${unsure ? ' ws-mtg-chip-warn' : ''}`, title }, `${face}${text}`, `data-action="task-owner" data-id="${e(t.id)}" aria-label="Owner of ${e(t.data.text)}"`, body);
+  return people.meeting.length ? `${option('', 'Nobody named', !current)}<optgroup label="In this meeting">${opts(people.meeting)}</optgroup><optgroup label="Everyone else">${opts(people.others)}</optgroup>` : `${option('', 'Nobody named', !current)}${opts(people.others)}`;
 }
 
-/** The due date chip ("Add date", or the board's due text and tone) and its menu: the quick picks,
- *  a date field, and No date when there is one. The row shows no date field of its own: WebKit
- *  fills an empty one with today's date. */
-function dueMenu(p, t) {
-  const due = t.data.due || '';
-  const done = taskStatus(t) === 'done';
-  const info = dueInfo(due, p.now, p.zone);
-  const tone = info && !done ? ` ws-due-${info.tone}` : '';
-  const picks = [...quickDates(p.now, p.zone), ...(due ? [['No date', '']] : [])]
-    .map(([label, day]) => `<button type="button" class="ws-menu-item" data-action="task-due-pick" data-id="${e(t.id)}" data-value="${day}">${icon(day ? 'calendar' : 'close')}<span>${label}</span></button>`).join('');
-  return `<details class="ws-menu ws-mtg-due" data-menu="due-${e(t.id)}">
-    <summary class="ws-mtg-chip ws-mtg-chip-due${tone}${info ? '' : ' ws-mtg-chip-empty'}" title="${e(info ? info.title : 'Add a due date')}" aria-label="Due date of ${e(t.data.text)}: ${e(info ? info.text : 'none')}">${icon('calendar')}<span>${e(info ? info.text : 'Add date')}</span></summary>
-    <div class="ws-menu-panel"><div class="ws-menu-label">Due</div>${picks}<hr>
-      <label class="ws-mtg-due-field"><span>Pick a date</span><input type="date" class="ws-input" value="${e(due)}" data-commit="task-due" data-id="${e(t.id)}" aria-label="Due date of ${e(t.data.text)}"></label>
-    </div></details>`;
+/** The quote in a task row of the Tasks section:
+ *  its transcript line (today's `meeting-goto-line`), or "Added by you" when there is none. */
+export function itemQuote(p, mc, t) {
+  const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
+  const text = seg?.text || t.data.quote;
+  if (!text) return '<small class="ws-muted">Added by you</small>';
+  const who = seg?.name || t.data.speaker || '';
+  const first = who.includes(',') ? who.split(',')[1].trim().split(/\s+/)[0] : who.split(/\s+/)[0];
+  const at = seg ? formatTime(transcriptBase(mc) + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) ? formatTime(transcriptBase(mc) + t.data.quoteAt * 1000, p.zone) : '';
+  const short = text.length > 140 ? `${text.slice(0, 138)}…` : text;
+  return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(mc.m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
 }
 
-/** The Tasks tab; `alone` under the explainer of a meeting without a transcript: its tasks and
- *  Add a task, no empty state. */
-export function tasksTab(p, mc, { alone = false } = {}) {
-  const { m } = mc;
-  const order = t => (taskStatus(t) === 'review' ? 0 : taskStatus(t) === 'done' ? 2 : 1);
-  const tasks = [...mc.tasks].sort((a, b) => order(a) - order(b) || (Number(a.data.line) || 0) - (Number(b.data.line) || 0));
-  const review = mc.review.length;
-  const me = meOf(p.s);
-  const quote = t => {
-    const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
-    const text = seg?.text || t.data.quote;
-    if (!text) return '<small class="ws-muted">Added by you</small>';
-    const who = seg?.name || t.data.speaker || '';
-    const first = who.includes(',') ? who.split(',')[1].trim().split(/\s+/)[0] : who.split(/\s+/)[0];
-    const at = seg ? formatTime(transcriptBase(mc) + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) ? formatTime(transcriptBase(mc) + t.data.quoteAt * 1000, p.zone) : '';
-    const short = text.length > 140 ? `${text.slice(0, 138)}…` : text;
-    return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
-  };
-  const row = t => {
-    const status = taskStatus(t);
-    const isReview = status === 'review';
-    const done = status === 'done';
-    // Line 1: the check, the title and what to do; line 2: owner, due date and where it was said.
-    return `<div class="ws-mtg-trow${isReview ? ' ws-mtg-trow-review' : ''}${done ? ' ws-mtg-trow-done' : ''}">
-      <label class="ws-check" title="${done ? 'Mark as not done' : 'Mark as done'}"><input type="checkbox" data-action="task-done" data-id="${e(t.id)}"${done ? ' checked' : ''} aria-label="${done ? 'Reopen' : 'Mark as done'}: ${e(t.data.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>
-      <button type="button" class="ws-mtg-trow-title" data-action="task-open-today" data-id="${e(t.id)}">${e(t.data.text)}</button>
-      <span class="ws-mtg-trow-act">${isReview
-    ? `${button('', { action: 'task-dismiss', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Dismiss — not a task', attrs: { 'data-id': t.id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': t.id } })}`
-    : selectChip({ cls: 'ws-mtg-chip-status', title: 'Status' }, `<span>${e(columnName(status, p.s.settings))}</span>`, `data-action="task-status" data-id="${e(t.id)}" aria-label="Status of ${e(t.data.text)}"`, ['todo', 'doing', 'waiting', 'done'].map(c => option(c, columnName(c, p.s.settings), status === c)).join(''))}</span>
-      <div class="ws-mtg-trow-meta">${ownerChip(p, t)}${dueMenu(p, t)}${quote(t)}</div>
-    </div>`;
-  };
-  const empty = alone ? '' : m.state === 'ready'
-    ? emptyState({ iconName: 'tasks', title: 'No tasks in this meeting', text: 'The notes didn’t name any concrete next steps. Add one yourself if something was agreed.' })
-    : emptyState({ iconName: 'tasks', title: 'Tasks come from the notes', text: 'Make notes first: Connect finds the tasks and matches each owner to someone in the meeting.', actions: ['available', 'downloaded', 'failed'].includes(m.state) ? button('Make notes', { action: 'meeting-make-notes', variant: 'primary', iconName: 'sparkles', attrs: { 'data-id': m.id } }) : '' });
+/** The form that adds a task to this meeting, owned by me, someone invited or nobody yet. */
+export function addTaskForm(p, mc) {
   const people = mc.people.filter(x => x.address && !x.me);
-  const mine = me.address || 'You';
-  const board = mc.tasks.length - review;
-  const heading = review ? `<h3>${review} to review</h3>${board ? `<small>· ${board} on the board</small>` : ''}` : `<h3>${mc.tasks.length ? plural(mc.tasks.length, 'task') : 'Tasks'}</h3>`;
-  return `<section class="ws-mtg-tasks${alone ? ' ws-mtg-tasks-alone' : ''}">
-    <header class="ws-mtg-tasks-head">${heading}<span class="ws-spacer"></span>${review > 1 ? button(`Accept all ${review}`, { action: 'meeting-tasks-accept', iconName: 'check', size: 'sm', attrs: { 'data-id': m.id } }) : ''}${button('Open board', { action: 'meeting-board', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': m.id } })}</header>
-    ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}
-    <div class="ws-mtg-tasks-body">${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(row).join('')}</div>` : empty}
-      <form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>
-    </div>
-  </section>`;
+  const mine = meOf(p.s).address || 'You';
+  return `<form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(mc.m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>`;
 }
 
 // ---------------------------------------------------------------- files
@@ -680,8 +687,9 @@ export function filesTab(p, mc) {
 // ---------------------------------------------------------------- people
 
 /** Who was invited, as the meeting's people popover lists them: who each one is (organizer, you,
- *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12. */
-export function peopleList(p, mc) {
+ *  company), how much they talked (dimmed when they didn't), and their tasks; "+n more" past 12.
+ *  `tasksLink` is the attributes of a person's tasks link. */
+export function peopleList(p, mc, tasksLink = 'data-action="meeting-tab" data-tab="tasks"') {
   const segs = mc.segments || [];
   const total = segs.reduce((n, x) => n + String(x.text || '').length, 0) || 1;
   const spoke = address => segs.filter(x => String(x.address || '').toLowerCase() === address).reduce((n, x) => n + String(x.text || '').length, 0);
@@ -694,11 +702,13 @@ export function peopleList(p, mc) {
     const share = chars === null ? null : Math.round((chars / total) * 100);
     const note = [x.organizer ? 'organizer' : '', x.me ? 'you' : '', x.company].filter(Boolean).join(' · ');
     const tasks = mc.tasks.filter(t => String(t.data.owner || '').toLowerCase() === address || (x.me && isMine(t, me))).length;
+    const taskBtn = !tasks ? '' : !hasTranscript(mc.m) ? `<small>${plural(tasks, 'task')}</small>`
+      : `<button type="button" class="ws-link ws-mtg-linkbtn" ${tasksLink}>${plural(tasks, 'task')}</button>`;
     return `<div class="ws-mtg-person${chars === 0 ? ' ws-mtg-quiet' : ''}" title="${e(x.address || x.name)}">
       ${avatar({ name: x.name, size: 24, seed: address || x.name })}
       <span class="ws-mtg-person-copy"><strong>${e(x.name)}</strong>${note ? `<small>${e(note)}</small>` : ''}</span>
       <span class="ws-mtg-talk">${share === null ? '' : chars ? `${share}% talking` : 'didn’t speak'}</span>
-      <span class="ws-mtg-person-tasks">${tasks ? (tabsOf(mc.m).length ? `<button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-tab" data-tab="tasks">${plural(tasks, 'task')}</button>` : `<small>${plural(tasks, 'task')}</small>`) : ''}</span>
+      <span class="ws-mtg-person-tasks">${taskBtn}</span>
     </div>`;
   }).join('');
   const more = mc.people.length > shown.length ? `<button type="button" class="ws-link ws-mtg-linkbtn ws-mtg-people-more" data-action="meeting-people-all" data-id="${e(mc.m.id)}">+${mc.people.length - shown.length} more</button>` : '';

@@ -1,10 +1,13 @@
-// Browser checks of the Meetings page, the calendar's transcript badges and Today's "From your
+// Browser checks of Compact's Meetings page, the calendar's transcript badges and Today's "From your
 // meetings" card (spec "Meetings page", Task 4; the calmer page, 2026-11-19-meetings-calm), run by
 // workspace-e2e.mjs with its MOCKED native
 // bridge: the fixture's meetings in every state (withMeetings), what `meeting_read` answers for
 // their folders (meetingFolders), and checks, saves and notes runs the mock carries out. Both
 // themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen. It proves the window's
 // side, never native Graph, folders or Claude.
+import { meetingSectionsChecks } from './meetings-default-checks.mjs';
+import { aiStatus } from '../fixtures/workspace-fixture.mjs';
+
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const row = id => `.ws-mtg-row[data-id="${id}"]`;
@@ -20,22 +23,24 @@ const VTT = `WEBVTT
 <v Taylor Morgan>Great, I’ll send the draft agreement on Friday.</v>
 `;
 
-export async function meetingChecks({ open, check, assert, shot, settled, OUT }) {
+export async function meetingChecks({ open: openAny, check, assert, shot, settled, OUT }) {
+  /** Every page of these checks is Compact's; Default's are meetings-default-checks.mjs, run last. */
+  const open = options => openAny({ ...options, settings: { view: 'compact', ...options.settings } });
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
   const noOverflow = async (page, what) => {
-    const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-mtg-list, .ws-mtg-detail, .ws-mtg-list-body, .ws-modal[open] .ws-modal-body, .ws-mtg-legend')].filter(el => el.clientWidth > 0 && getComputedStyle(el).visibility !== 'hidden').map(el => el.scrollWidth - el.clientWidth)));
+    const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-mtg-list, .ws-mtg-detail, .ws-mtg-list-body, .ws-mtg-items, .ws-modal[open] .ws-modal-body, .ws-mtg-legend')].filter(el => el.clientWidth > 0 && getComputedStyle(el).visibility !== 'hidden').map(el => el.scrollWidth - el.clientWidth)));
     assert(overflow <= 0, `${what} overflows by ${overflow}px`);
   };
-  /** The meeting's header fits the section it sits on: the title row's actions and the line with
-   *  when and the people's faces end inside it. */
+  /** The meeting's header and tabs fit the section they sit in: the title row's actions, the
+   *  four tabs, and the line with when and the people end inside it. */
   const headerFits = async (page, what) => {
     const fit = await page.evaluate(() => {
-      const top = document.querySelector('.ws-dock[data-page="meetings"] .ws-mtg-top');
-      const pane = top.closest('.ws-pane').getBoundingClientRect();
+      const top = document.querySelector('.ws-dock[data-page="meetings"] .ws-mtg-meeting-section').closest('.ws-pane');
+      const pane = top.getBoundingClientRect();
       const out = el => { const r = el.getBoundingClientRect(); return r.left < pane.left || r.right > pane.right - 1; };
       const name = el => el.textContent.trim() || el.querySelector('[aria-label]')?.getAttribute('aria-label') || el.tagName;
-      const actions = [...top.querySelectorAll('.ws-mtg-head-title .ws-actions > *')];
+      const actions = [...top.querySelectorAll('.ws-mtg-head-title .ws-actions > *, .ws-mtg-sec-tab')];
       const meta = top.querySelector('.ws-mtg-meta');
       return {
         pane: Math.round(pane.width),
@@ -66,23 +71,33 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     await page.click(`[data-menu="meetings-filter"] [data-action="${action}"]`);
     await settled(page);
   };
-  /** The meeting's own ⋯ menu (the header also holds the people popover). */
-  const meetingMenu = '.ws-mtg-head .ws-actions > .ws-menu';
-  /** Picks a meeting from the list and its Notes tab (the remembered tab may be another). */
-  const select = async (page, id, filter = 'all', tab = 'notes') => {
+  /** The meeting's ⋯ menu, in its header. */
+  const meetingMenu = '.ws-mtg-head .ws-menu[data-menu^="meeting-"]';
+  /** Shows the meeting's tab `pane` (Notes, Transcript, Tasks, Files); the hash ends with it. */
+  const openPane = async (page, pane) => {
+    if (!(await hash(page)).endsWith(`/${pane}`)) await page.click(`.ws-mtg-sec-tab[data-tab="${pane}"]`);
+    await page.waitForFunction(p => location.hash.endsWith(`/${p}`), pane);
+    await settled(page);
+  };
+  /** Picks a meeting from the list, then tab `pane` (a meeting picked keeps the tab shown). */
+  const select = async (page, id, filter = 'all', pane = 'notes') => {
     await setFilter(page, filter);
     await page.click(row(id));
     await page.waitForFunction(i => location.hash.startsWith(`#/meetings/${encodeURIComponent(i)}/`), id);
     await settled(page);
-    const tabButton = `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${tab}"]`;
-    if (tab && await page.locator(tabButton).count() && await page.locator(`${tabButton}[aria-selected="true"]`).count() === 0) {
-      await page.click(tabButton);
-      await settled(page);
-    }
+    if (pane) await openPane(page, pane);
   };
   const toMeetings = async page => {
     await page.click('.ws-nav button[data-route=meetings]');
     await page.waitForSelector('.ws-dock[data-page="meetings"]');
+  };
+  /** Waits until no transcript check, save or notes run is queued or running in the snapshot the
+   *  page shows, then for the page to settle. Every step of a run changes the workspace and the
+   *  window refreshes at most every 1.2 s, so a 200 ms quiet spell alone can fall between two of
+   *  its renders, and the next render detaches what the check holds. */
+  const runsDone = async page => {
+    await page.waitForFunction(() => !(window.__workspace.store.get()?.snapshot.jobs || []).some(j => ['transcript_check', 'transcript_download', 'meeting_notes'].includes(j.kind) && ['queued', 'running'].includes(j.state)));
+    await settled(page);
   };
 
   for (const theme of ['dark', 'light']) {
@@ -90,12 +105,21 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       const tag = `${theme}-${width}`;
       const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings', meetings: true });
       await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.__copied = text; }; });
+      /** A check of this page starts on Meetings whatever the last one left (one that failed
+       *  part-way can leave Today or Tasks showing), so one failure doesn't fail the rest. */
+      const step = (name, fn) => check(name, async () => {
+        if (!(await hash(page)).startsWith('#/meetings')) {
+          await toMeetings(page);
+          await settled(page);
+        }
+        await fn();
+      });
 
-      await check(`${tag}: meetings list and the Philips sync: two documents, side by side, make main`, async () => {
+      await step(`${tag}: meetings list and the Philips sync: Default's tabs, two documents in Notes, side by side, make main`, async () => {
         await page.waitForSelector('.ws-dock[data-page="meetings"]');
         assert(await page.locator('.ws-nav button[data-route=meetings][aria-current=page]').count() === 1, 'Meetings is current');
         assert((await page.locator('.ws-nav button[data-route=meetings] .ws-count').innerText()) === '5', 'five meetings wait in the sidebar');
-        assert(/^#\/meetings\/[^/]+\/notes$/.test(await hash(page)), `the first meeting is selected: ${await hash(page)}`);
+        assert(/^#\/meetings\/[^/]+\/notes$/.test(await hash(page)), `the first meeting is selected, on Notes: ${await hash(page)}`);
         // One header row; the Needs you card first; rows hold no button and colour only what needs you.
         assert(await page.locator('.ws-mtg-filters, .ws-mtg-bulk, .ws-mtg-list-foot').count() === 0, 'no filter bar, banner or footer switch');
         assert(await page.locator('.ws-mtg-needs .ws-mtg-row').count() === 5, 'five meetings need you');
@@ -106,17 +130,25 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(await page.locator(`${row('mtg-philips')} [class*="ws-tone-"]`).count() === 0, 'a ready meeting is grey');
         await noOverflow(page, 'meetings list');
         await shot(page, `${tag}-meetings-list`);
+        // Default's meeting: the four tabs, Notes first with the main document; no strip, no
+        // summary tabs, no action items column, and no page section per tab.
         await select(page, 'mtg-philips');
         await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
+        assert((await page.locator('.ws-mtg-sec-tab').allInnerTexts()).map(t => t.replace(/\d+$/, '').trim()).join('|') === 'Notes|Transcript|Tasks|Files', 'the four tabs');
+        assert(await page.locator('.ws-mtg-strip, .ws-mtg-tabs, .ws-mtg-items, [data-tab="mtg-notes"], [data-tab="mtg-transcript"]').count() === 0, 'no strip, column or section per tab');
+        await page.click('.ws-mtg-doctools [data-action="doc-copy"]');
+        await page.waitForFunction(() => /TL;DR/.test(window.__copied || ''));
+        await headerFits(page, 'notes');
         assert(/Meeting notes[\s\S]*1 of 2/.test(await page.locator('.ws-mtg-doc-pick-sum').innerText()), 'the picker: Meeting notes, 1 of 2');
-        assert(await page.locator('.ws-mtg-strip, .ws-mtg-pchip, .ws-md-front, [data-tab="people"], [data-tab="mtg-people"]').count() === 0, 'no strip, chips, properties table or People tab');
+        assert(await page.locator('.ws-mtg-pchip, .ws-md-front, [data-tab="people"], [data-tab="mtg-people"]').count() === 0, 'no chips, properties table or People tab');
         assert(await page.locator('.ws-mtg-docpage .ws-md-tags .ws-md-tag').count() === 3, 'the tags');
         assert(/You asked/.test(await page.locator('.ws-mtg-docfoot').innerText()), 'who made it, under the notes');
         assert(await page.evaluate(() => window.__xss) === undefined, 'notes are escaped');
         await noOverflow(page, 'meeting notes');
         await shot(page, `${tag}-meetings-notes`);
-        // People: four faces; the popover says who they are and who never spoke.
-        await page.click('.ws-mtg-stack > summary');
+        // People as faces; the popover says who they are and who never spoke.
+        assert(/6 people/.test(await page.locator('.ws-mtg-stack-sum').innerText()), 'the people');
+        await page.click('.ws-mtg-stack-sum');
         await page.waitForSelector('.ws-mtg-people-pop .ws-mtg-person');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person').count() === 6, 'six people');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person.ws-mtg-quiet').count() === 1, 'one person never spoke');
@@ -159,9 +191,10 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         const edits = (await calls(page, 'meeting_doc')).filter(x => x.action === 'edit');
         assert(edits.length === 2 && edits[1].baseRev === edits[0].baseRev + 1 && edits[1].baseVersion === edits[0].baseVersion, JSON.stringify(edits.map(x => [x.baseVersion, x.baseRev])));
         await page.waitForSelector('.ws-mtg-docpage .ws-md:has-text("My own words.")');
-        await page.click('[data-action="dock-tab"][data-tab="mtg-files"]');
+        // Files, its own tab.
+        await openPane(page, 'files');
         await page.waitForSelector('.ws-mtg-file:has-text("notes.md") >> text=Short summary — the main notes');
-        assert(/#\/meetings\/mtg-philips\/files$/.test(await hash(page)), 'the tab is in the hash');
+        assert(/#\/meetings\/mtg-philips\/files$/.test(await hash(page)), 'the pane is in the hash');
         await noOverflow(page, 'files');
         await shot(page, `${tag}-meetings-files`);
         await page.click('.ws-mtg-file:has-text("segments.json") [data-action="meeting-file-preview"]');
@@ -170,7 +203,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.keyboard.press('Escape');
       });
 
-      await check(`${tag}: calendar badge → event card → Make notes → one progress line → Ready`, async () => {
+      await step(`${tag}: calendar badge → event card → Make notes → one progress line → Ready`, async () => {
         await page.evaluate(async () => {
           const w = window.__workspace;
           const ev = w.store.get().snapshot.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap');
@@ -241,11 +274,12 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(await page.locator(`${row('mtg-roadmap')} .ws-mtg-row-spin`).count() === 0, 'the spinner is gone');
       });
 
-      await check(`${tag}: blocked meeting → import a .vtt → name the speaker`, async () => {
+      await step(`${tag}: blocked meeting → import a .vtt → name the speaker`, async () => {
         await toMeetings(page);
         await select(page, 'mtg-northwind', 'needs');
         await page.waitForSelector('.ws-mtg-explain:has-text("doesn’t share this transcript")');
-        assert(await page.locator('.ws-mtg-panel-alone .ws-mtg-explain').count() === 1, 'the explainer stands in for the tabs before there is a transcript');
+        assert(await page.locator('.ws-mtg-panel-alone .ws-mtg-explain').count() === 1, 'the explainer stands in for the notes before there is a transcript');
+        assert(await page.locator('.ws-mtg-strip, .ws-mtg-tabs').count() === 0, 'no strip and no summary tabs');
         await page.click('[data-action="meeting-copy-ask"]');
         assert(/^Hi Hannah, could you send me the transcript of “Northwind partnership call”/.test(await page.evaluate(() => window.__copied)), 'the message to the organizer');
         await noOverflow(page, 'blocked');
@@ -273,7 +307,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(/Jordan Lee/.test(await page.locator('.ws-mtg-lines').innerText()), 'the line has its name');
       });
 
-      await check(`${tag}: Filter › Meetings without a transcript shows them, and hides them again`, async () => {
+      await step(`${tag}: Filter › Meetings without a transcript shows them, and hides them again`, async () => {
         await setFilter(page, 'all');
         assert(await page.locator(row('mtg-sprint')).count() === 0, 'a meeting waiting for Teams is out of All');
         const item = '[data-menu="meetings-filter"] [data-action="meeting-show-none"]';
@@ -293,7 +327,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector(row('mtg-sprint'));
       });
 
-      await check(`${tag}: waiting meeting → Make notes as soon as it arrives → Check now → saved and notes made`, async () => {
+      await step(`${tag}: waiting meeting → Make notes as soon as it arrives → Check now → saved and notes made`, async () => {
         await select(page, 'mtg-sprint');
         await page.waitForSelector('.ws-mtg-explain:has-text("still preparing the transcript")');
         await shot(page, `${tag}-meetings-waiting`);
@@ -303,16 +337,15 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(set.meetingId === 'mtg-sprint' && set.auto === true && !('template' in set), JSON.stringify(set));
         await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 350 }; });
         await page.click('.ws-mtg-explain [data-action="meeting-check"]');
-        // Saved and notes made: the explainer gives way to the tabs; Notes shows them.
+        // Saved and notes made: the explainer gives way to Notes, which shows them.
         await page.waitForSelector('.ws-mtg-panel-alone', { state: 'detached', timeout: 12000 });
-        await page.click('[data-action="dock-tab"][data-tab="mtg-notes"]');
         await page.waitForSelector('.ws-mtg-docpage .ws-md h3', { timeout: 12000 });
         assert(/automatically/.test(await page.locator('.ws-mtg-docfoot').innerText()), 'made by itself');
         assert(/Meeting notes/.test(await page.locator(row('mtg-sprint')).innerText()), 'notes ready, nothing else clicked');
         await noOverflow(page, 'notes made');
       });
 
-      await check(`${tag}: failed save → Try again`, async () => {
+      await step(`${tag}: failed save → Try again`, async () => {
         await select(page, 'mtg-vendor', 'needs');
         assert(/Couldn’t get the transcript from Teams/.test(await page.locator('.ws-mtg-run-failed').innerText()), 'the failed save');
         assert(await page.locator('text=/^Download$/').count() === 0, 'no Download button');
@@ -334,10 +367,11 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.click('.ws-mtg-run-failed [data-action="meeting-download"]');
         await page.waitForSelector(`${row('mtg-vendor')} .ws-tone-info:has-text("No notes yet")`, { timeout: 8000 });
         assert((await calls(page, 'meeting_download')).length === 3, 'three tries');
-        await page.waitForSelector('form[data-form="meeting-notes"][data-id="mtg-vendor"]');
+        // Saved, no notes yet: Notes holds the Make notes form.
+        await page.waitForSelector('form.ws-mtg-make[data-form="meeting-notes"][data-id="mtg-vendor"]:has-text("Make notes from this transcript")');
       });
 
-      await check(`${tag}: a failed Download again shows on the meeting, apart from the notes`, async () => {
+      await step(`${tag}: a failed Download again shows on the meeting, apart from the notes`, async () => {
         await select(page, 'mtg-philips', 'all');
         await page.evaluate(() => { window.__downloadPlan = { outcome: 'fail', ms: 300 }; });
         await page.click(`${meetingMenu} > summary`);
@@ -352,9 +386,9 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(await page.locator('.ws-mtg-docpage .ws-md').count() === 1, 'the notes stay');
       });
 
-      await check(`${tag}: the Notes tab’s Make notes form keeps a template and wishes through a refresh`, async () => {
+      await step(`${tag}: the Notes pane’s Make notes form keeps a template and wishes through a refresh`, async () => {
         const make = 'form[data-form="meeting-notes"][data-id="mtg-vendor"]';
-        await select(page, 'mtg-vendor', 'all');
+        await select(page, 'mtg-vendor', 'all', 'notes');
         await page.waitForSelector(make);
         await page.click(`${make} label.ws-tpl-option:has(input[value="short-summary"])`);
         await page.fill(`${make} textarea[name="wishes"]`, 'Only the decisions, please');
@@ -377,57 +411,23 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector(`${row('mtg-vendor')}:has-text("Short summary")`, { timeout: 8000 });
       });
 
-      await check(`${tag}: Accept on the meeting's Tasks tab reads what changed, not the whole workspace`, async () => {
+      await step(`${tag}: Accept on the meeting's Tasks tab reads what changed, not the whole workspace`, async () => {
         await select(page, 'mtg-philips', 'all', 'tasks');
-        const accept = '.ws-dock[data-page="meetings"] [data-action="task-accept"]';
+        const accept = '.ws-dock[data-page="meetings"] [data-action="task-accept"][data-id="task-endpoint"]';
         await page.waitForSelector(accept);
-        const id = await page.getAttribute(accept, 'data-id');
         await page.evaluate(() => { window.__readCalls = []; window.__recordReads = true; });
         await page.click(accept);
-        await page.waitForSelector(`.ws-dock[data-page="meetings"] [data-action="task-accept"][data-id="${id}"]`, { state: 'detached' });
+        await page.waitForSelector(accept, { state: 'detached' });
         await page.waitForFunction(() => window.__readCalls.includes('changes_since'), null, { timeout: 8000 });
         const reads = await page.evaluate(() => { window.__recordReads = false; return window.__readCalls; });
         assert(!reads.includes('snapshot'), `a full read after Accept: ${reads.join(', ')}`);
+        // Back to review, for the checks after this one.
+        await page.evaluate(() => window.__workspace.store.mutate('task_withdraw', { ids: ['task-endpoint'] }));
+        await page.waitForSelector(accept);
+        await openPane(page, 'notes');
       });
 
-      await check(`${tag}: tasks tab: each task in two lines; the date chip's menu sets and clears a date`, async () => {
-        await select(page, 'mtg-philips', 'all', 'tasks');
-        await page.waitForSelector('.ws-mtg-trow');
-        // Line 1: the title and Accept or the status; line 2: the owner and date chips side by side.
-        const rows = await page.$$eval('.ws-mtg-trow', list => list.map(r => {
-          const box = sel => r.querySelector(sel).getBoundingClientRect();
-          const title = box('.ws-mtg-trow-title');
-          const act = box('.ws-mtg-trow-act');
-          return { title: r.querySelector('.ws-mtg-trow-title').textContent, owner: Math.round(box('.ws-mtg-chip-owner').top), due: Math.round(box('.ws-mtg-due > summary').top), actOnTitleLine: act.top < title.bottom && act.bottom > title.top, chipsUnder: box('.ws-mtg-chip-owner').top >= title.bottom - 1 };
-        }));
-        assert(rows.length === 3 && rows.every(r => r.owner === r.due && r.actOnTitleLine && r.chipsUnder), JSON.stringify(rows));
-        // WebKit fills an empty date field with today: the rows show none.
-        assert(await page.locator('.ws-mtg-trow input[type=date]:visible').count() === 0, 'no date field on the rows');
-        await noOverflow(page, 'task rows');
-        await shot(page, `${tag}-meetings-task-rows`);
-        const due = '.ws-mtg-trow:has-text("Add the by-id endpoint") details.ws-mtg-due';
-        await page.click(`${due} > summary:has-text("Add date")`);
-        await page.waitForSelector(`${due}[open] .ws-menu-panel`);
-        // A background update keeps the menu open.
-        await page.evaluate(() => window.__refresh());
-        await settled(page);
-        assert(await page.locator(`${due}[open]`).count() === 1, 'the date menu stays open through a refresh');
-        await shot(page, `${tag}-meetings-task-due-menu`);
-        const tomorrow = await page.getAttribute(`${due} [data-action="task-due-pick"]:has-text("Tomorrow")`, 'data-value');
-        const saves = (await calls(page, 'task_save')).length;
-        await page.click(`${due} [data-action="task-due-pick"]:has-text("Tomorrow")`);
-        await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'task_save').length > n, saves);
-        const sent = await lastCall(page, 'task_save');
-        assert(sent.id === 'task-endpoint' && sent.due === tomorrow, JSON.stringify(sent));
-        await page.waitForSelector(`${due}:not([open]) > summary.ws-due-soon:has-text("Tomorrow")`);
-        // No date clears it again.
-        await page.click(`${due} > summary`);
-        await page.click(`${due} [data-action="task-due-pick"]:has-text("No date")`);
-        await page.waitForSelector(`${due}:not([open]) > summary:has-text("Add date")`);
-        assert((await lastCall(page, 'task_save')).due === null, 'cleared');
-      });
-
-      await check(`${tag}: Make notes for all goes on past a meeting whose folder is gone`, async () => {
+      await step(`${tag}: Make notes for all goes on past a meeting whose folder is gone`, async () => {
         await setFilter(page, 'all');
         // What Make notes for N takes: the card's transcripts without notes (saved or still in Teams).
         const todo = await page.locator('.ws-mtg-needs .ws-mtg-row').evaluateAll(rows => rows.filter(r => !r.querySelector('.ws-mtg-row-spin') && /No notes yet|Saving the transcript|Couldn’t get the transcript|Saving stopped/.test(r.innerText)).map(r => ({ id: r.dataset.id, title: r.querySelector('strong').innerText.trim(), saved: /No notes yet/.test(r.innerText) })));
@@ -448,15 +448,15 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForFunction(id => location.hash.startsWith(`#/meetings/${encodeURIComponent(id)}/`), gone.id);
       });
 
-      await check(`${tag}: Today card → meeting`, async () => {
+      await step(`${tag}: Today card → meeting`, async () => {
         await page.click('.ws-nav button[data-route=today]');
         await page.waitForSelector('.ws-mtg-today');
         const first = await page.locator('.ws-mtg-today [data-action="meeting-open"]').first().getAttribute('data-id');
         assert(['mtg-critique', 'mtg-northwind'].includes(first), `needs you first: ${first}`);
         await noOverflow(page, 'Today');
-        // The save the last check started may still re-render Today: act once it has settled.
-        await page.locator('.ws-mtg-today .ws-mtg-row-spin').waitFor({ state: 'detached' });
-        await settled(page).catch(() => {});
+        // The notes runs Make notes for all started re-render Today as they step: act once they
+        // have ended and the page has settled.
+        await runsDone(page);
         await page.locator('.ws-mtg-today').scrollIntoViewIfNeeded();
         await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
         await page.locator('.ws-mtg-today').screenshot({ path: `${OUT}/${tag}-today-meetings-card.png` });
@@ -469,13 +469,21 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await shot(page, `${tag}-meetings-failed`);
       });
 
-      await check(`${tag}: task quote → transcript line highlighted`, async () => {
+      await step(`${tag}: Review → the Tasks tab, a task's quote → transcript line highlighted`, async () => {
+        // The notes runs started above redraw the page as they step: act once they have ended.
+        await runsDone(page);
         await select(page, 'mtg-philips', 'all');
-        await page.click('[data-action="dock-tab"][data-tab="mtg-tasks"]');
+        const review = '.ws-mtg-head .ws-actions [data-action="meeting-tab"][data-tab="tasks"]';
+        await page.waitForSelector(`${review}:has-text("Review 2 tasks")`);
+        await page.click(review);
+        await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/tasks');
         await page.waitForSelector('.ws-mtg-trow');
-        await noOverflow(page, 'tasks tab');
+        assert(await page.locator('.ws-mtg-trow-review').count() === 2, 'both tasks to review');
+        assert(await page.locator(review).count() === 0, 'no Review while Tasks is shown');
+        await noOverflow(page, 'the Tasks tab');
         await shot(page, `${tag}-meetings-tasks`);
-        await page.click('.ws-mtg-trow:has-text("Prepare the pilot user list") .ws-mtg-quote');
+        // Its quote takes to the transcript line.
+        await page.click('.ws-mtg-trow:has([data-id="task-pilot-list"]) .ws-mtg-quote');
         await page.waitForSelector('#meeting-line-8.ws-mtg-focus');
         assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
         const inView = await page.evaluate(() => { const r = document.getElementById('meeting-line-8').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
@@ -489,7 +497,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.click('.ws-task-drawer a[data-action="task-quote"]');
         await page.waitForSelector('#meeting-line-3.ws-mtg-focus');
         // And a time in the notes.
-        await page.click('[data-action="dock-tab"][data-tab="mtg-notes"]');
+        await openPane(page, 'notes');
         await page.click('.ws-mtg-doc-picker > summary');
         await page.click('.ws-mtg-doc-picker [data-action="doc-view"][data-doc="meeting-notes"]');
         await page.waitForSelector('.ws-md [data-action="meeting-goto-line"][data-t="00:02"]');
@@ -497,7 +505,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector('#meeting-line-5.ws-mtg-focus');
       });
 
-      await check(`${tag}: ↑/↓ move through the list`, async () => {
+      await step(`${tag}: ↑/↓ move through the list`, async () => {
         await select(page, 'mtg-philips', 'all');
         await page.focus(`${row('mtg-philips')}`);
         const ids = await page.locator('.ws-mtg-row').evaluateAll(rows => rows.map(r => r.dataset.id));
@@ -514,7 +522,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(await page.locator('.ws-menu[open]').count() === 0, 'menu closed');
       });
 
-      await check(`${tag}: a day folds; ⌥-click keeps only that day open; Unfold all days`, async () => {
+      await step(`${tag}: a day folds; ⌥-click keeps only that day open; Unfold all days`, async () => {
         await setFilter(page, 'all');
         const days = await page.locator('.ws-mtg-group').evaluateAll(groups => groups.map(g => g.dataset.day));
         assert(days.length >= 2, days.join());
@@ -530,7 +538,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForFunction(() => [...document.querySelectorAll('.ws-mtg-group')].every(g => g.querySelector('.ws-mtg-row')));
       });
 
-      await check(`${tag}: right-click → Hide from the list → Undo`, async () => {
+      await step(`${tag}: right-click → Hide from the list → Undo`, async () => {
         await setFilter(page, 'all');
         const count = async () => Number(await page.locator('.ws-nav button[data-route=meetings] .ws-count').innerText().catch(() => '0'));
         const before = await count();
@@ -569,7 +577,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.keyboard.press('Escape');
       });
 
-      await check(`${tag}: “Who is this?” on a scrolled transcript goes to the speaker list`, async () => {
+      await step(`${tag}: “Who is this?” on a scrolled transcript goes to the speaker list`, async () => {
         const size = page.viewportSize();
         await page.setViewportSize({ width: size.width, height: 520 });
         try {
@@ -591,7 +599,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         }
       });
 
-      await check(`${tag}: Hide every “<series>” → N hidden meetings · Show → Show again`, async () => {
+      await step(`${tag}: Hide every “<series>” → N hidden meetings · Show → Show again`, async () => {
         await page.evaluate(() => { window.__eventData('mtg-philips', { seriesId: 'series-sync' }); window.__eventData('mtg-planning', { seriesId: 'series-sync' }); });
         await settled(page);
         await setFilter(page, 'all');
@@ -613,7 +621,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await filterSwitch(page, 'meeting-show-hidden');
       });
 
-      await check(`${tag}: hiding survives a reload`, async () => {
+      await step(`${tag}: hiding survives a reload`, async () => {
         await setFilter(page, 'all');
         await page.click(row('mtg-northwind'), { button: 'right' });
         await page.click('.ws-mtg-rowmenu [data-action="meeting-hide"]');
@@ -630,76 +638,162 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     }
   }
 
-  // Page sections (spec "Page sections"), once, at 1000 px: the old hidden list, the hash's tab,
-  // Notes beside Transcript, and a row of sections wider than the window keeping its scroll.
-  const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 760, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.meetings.wide': 'true' } });
-  await check('meetings sections: the old hidden list once, the hash’s tab, Notes beside Transcript, the row’s scroll', async () => {
-    await page.waitForSelector('.ws-dock[data-page="meetings"]');
-    // codemie.meetings.wide = "true" with nothing stored: the list's section is a rail.
+  // Page sections (spec "Page sections"), once, at 1000 px: a version 1 layout (Notes beside
+  // Transcript, the list narrowed to 300 px and folded) read once into two sections, the hash's
+  // tab, the header's ⋯ inside the section, and a row of sections wider than the window keeping
+  // its scroll.
+  const v1 = JSON.stringify({
+    panes: [
+      { id: 'p1', tabs: ['mtg-list'], active: 'mtg-list', w: 300, collapsed: true },
+      { id: 'p2', tabs: ['mtg-notes', 'mtg-tasks', 'mtg-files'], active: 'mtg-notes', w: 600, collapsed: false },
+      { id: 'p3', tabs: ['mtg-transcript'], active: 'mtg-transcript', w: 520, collapsed: false },
+    ],
+    max: null,
+  });
+  const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 760, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.layout.meetings.v1': v1 } });
+  await check('meetings sections: v1 layout read once, two sections, the hash’s tab, the header menu inside the section, the row’s scroll', async () => {
+    const dock = '.ws-dock[data-page="meetings"]';
+    await page.waitForSelector(dock);
+    // Two sections, whatever v1 held; its list was folded: a rail.
+    assert(await page.locator(`${dock} > .ws-pane`).count() === 2, 'two sections');
     assert(await page.locator('.ws-mtg-list').count() === 0, 'the list is collapsed');
     assert(await page.locator('[data-action="meeting-list-toggle"][aria-pressed="false"]').count() === 1, 'the toggle says so');
     // The hash's tab is the one shown.
-    await page.waitForSelector('.ws-dock-tab[data-tab="mtg-transcript"][aria-selected="true"]');
     await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-    // The toggle opens the list, and that is kept: the old preference doesn't come back.
+    assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
+    assert(await page.locator('.ws-mtg-sec-tab[data-tab="transcript"][aria-selected="true"]').count() === 1, 'the Transcript tab');
+    // The toggle opens the list at v1's width; that is kept under v2, and v1 is never written.
     await page.click('[data-action="meeting-list-toggle"]');
     await page.waitForSelector('.ws-mtg-list');
-    assert(await page.evaluate(() => localStorage.getItem('codemie.meetings.wide')) === 'true', 'the old key is no longer written');
+    const v2 = JSON.parse(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v2')) || 'null');
+    assert(v2?.panes?.length === 2 && v2.panes[0].tabs.join() === 'mtg-list' && v2.panes[0].w === 300 && v2.panes[0].collapsed === false && v2.panes[1].tabs.join() === 'mtg-meeting', `v2: ${JSON.stringify(v2)}`);
+    assert(await page.evaluate(() => localStorage.getItem('codemie.layout.meetings.v1')) === v1, 'v1 untouched');
     await page.reload();
-    await page.waitForSelector('.ws-dock[data-page="meetings"] .ws-mtg-list');
-    // The meeting's ⋯ menu opens over its section's tabs and tab, each item on top and inside the section.
-    await page.click('.ws-mtg-head .ws-menu > summary');
-    await page.waitForSelector('.ws-mtg-head .ws-menu[open] .ws-menu-panel');
-    const headerMenu = await page.evaluate(() => {
-      const panel = document.querySelector('.ws-mtg-head .ws-menu[open] .ws-menu-panel');
-      const pane = panel.closest('.ws-pane');
-      const box = pane.getBoundingClientRect();
+    await page.waitForSelector(`${dock} .ws-mtg-list`);
+    // The tab survives a reload.
+    await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"]');
+    // The meeting's ⋯ opens in the header, each item on top and inside the section.
+    await page.click(`${meetingMenu} > summary`);
+    await page.waitForSelector(`${meetingMenu}[open] .ws-menu-panel`);
+    const stripMenu = await page.evaluate(sel => {
+      const panel = document.querySelector(`${sel}[open] .ws-menu-panel`);
+      const box = panel.closest('.ws-pane').getBoundingClientRect();
+      const r = panel.getBoundingClientRect();
       const hidden = [...panel.querySelectorAll('.ws-menu-item')].map(item => {
-        const r = item.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { item: item.textContent.trim(), onTop: !!hit && item.contains(hit), inside: r.top >= box.top && r.bottom <= box.bottom };
+        item.scrollIntoView({ block: 'nearest' });
+        const b = item.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        return { item: item.textContent.trim(), onTop: !!hit && item.contains(hit), inside: b.top >= box.top && b.bottom <= box.bottom };
       }).filter(x => !x.onTop || !x.inside);
-      return { hidden, overTabs: panel.getBoundingClientRect().bottom > pane.querySelector(':scope > .ws-pane-strip').getBoundingClientRect().top };
-    });
-    assert(headerMenu.overTabs, 'the menu reaches over the section’s tabs');
-    assert(headerMenu.hidden.length === 0, `menu items hidden: ${JSON.stringify(headerMenu.hidden)}`);
+      return { hidden, panel: [r.top, r.bottom, r.left, r.right].map(Math.round), pane: [box.top, box.bottom, box.left, box.right].map(Math.round), inside: r.top >= box.top && r.bottom <= box.bottom + 0.5 && r.left >= box.left && r.right <= box.right + 0.5 };
+    }, meetingMenu);
+    assert(stripMenu.inside, `the menu stays inside the section: ${JSON.stringify(stripMenu)}`);
+    assert(stripMenu.hidden.length === 0, `menu items hidden: ${JSON.stringify(stripMenu.hidden)}`);
     await shot(page, 'dark-1000-meetings-header-menu');
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.ws-mtg-head .ws-menu[open]', { state: 'detached' });
-    // A tab chosen in the sections is the one the hash names.
-    await page.click('.ws-dock-tab[data-tab="mtg-notes"]');
-    await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/notes');
-    // Notes beside Transcript: both are read and drawn, under one header on the first of them.
-    const menu = '.ws-pane:has(.ws-dock-tab[data-tab="mtg-notes"]) .ws-dock-menu';
-    await page.click(`${menu} > summary`);
-    await page.click(`${menu} [data-action="dock-beside"]`);
-    await page.waitForSelector('.ws-mtg-detail[data-panel="notes"] .ws-md h3');
-    await page.waitForSelector('.ws-mtg-detail[data-panel="transcript"] #meeting-line-3');
-    assert(await page.locator('.ws-mtg-head').count() === 1, 'one header');
-    assert(await page.locator('.ws-pane:has(.ws-dock-tab[data-tab="mtg-transcript"]) .ws-mtg-head').count() === 1, 'above the first section with a meeting tab');
-    await shot(page, 'dark-1000-meetings-sections');
-    // In that narrow section the tab below the header keeps its room.
-    const room = await page.evaluate(() => document.querySelector('.ws-pane:has(.ws-mtg-head) > .ws-pane-body').clientHeight);
-    assert(room >= 200, `the tab below the header keeps its room: ${room}px`);
-    // There the title row's actions and when and the people stay inside the section.
-    const narrow = await headerFits(page, 'narrow section');
-    assert(narrow.pane <= 360, `the header's section is ${narrow.pane}px wide`);
-    // Three sections are wider than the window: the row scrolls sideways and an update (a minute
+    await page.waitForSelector(`${meetingMenu}[open]`, { state: 'detached' });
+    await headerFits(page, 'the meeting section at 1000 px');
+    // Narrower than both sections' minimums: the row scrolls sideways and an update (a minute
     // tick, a tab chosen) keeps its place.
-    const left = await page.evaluate(() => { const row = document.querySelector('.ws-dock[data-page="meetings"]'); row.scrollLeft = row.scrollWidth; return row.scrollLeft; });
+    await page.setViewportSize({ width: 760, height: 760 });
+    const left = await page.evaluate(sel => { const row = document.querySelector(sel); row.scrollLeft = row.scrollWidth; return row.scrollLeft; }, dock);
     assert(left > 0, `the row scrolls sideways: ${left}`);
     await page.evaluate(() => window.__workspace.render());
-    assert(await page.evaluate(() => document.querySelector('.ws-dock[data-page="meetings"]').scrollLeft) === left, 'a render keeps the row’s scroll');
-    await page.locator('.ws-dock-tab[data-tab="mtg-tasks"]').dispatchEvent('click');
-    await page.waitForSelector('.ws-mtg-detail[data-panel="tasks"]');
-    assert(await page.evaluate(() => document.querySelector('.ws-dock[data-page="meetings"]').scrollLeft) === left, 'a tab chosen keeps the row’s scroll');
-    // A meeting waiting for notes in the same narrow section: its header stays inside it too.
+    assert(await page.evaluate(sel => document.querySelector(sel).scrollLeft, dock) === left, 'a render keeps the row’s scroll');
+    await page.locator('.ws-mtg-sec-tab[data-tab="notes"]').dispatchEvent('click');
+    await page.waitForSelector('.ws-mtg-detail[data-panel="notes"]');
+    assert(await page.evaluate(sel => document.querySelector(sel).scrollLeft, dock) === left, 'a tab chosen keeps the row’s scroll');
+    await page.setViewportSize({ width: 1000, height: 760 });
+    // A meeting waiting for notes: its header and tabs stay inside the section too.
     await select(page, 'mtg-roadmap');
-    await headerFits(page, 'narrow section, Roadmap review');
+    await headerFits(page, 'Roadmap review');
     await shot(page, 'dark-1000-meetings-sections-make-notes');
     assert(errors.length === 0, errors.join('\n'));
   });
   await context.close().catch(() => {});
+
+  // The list's search is always there: it keeps its text and focus through a refresh, and / focuses it (compact).
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true });
+    await check('compact meetings search: always drawn, keeps text and focus through a refresh, / focuses it, matches are marked', async () => {
+      await page.waitForSelector('#meetings-search');
+      assert(await page.locator('[data-action="meeting-search-open"]').count() === 0, 'no button opens the search');
+      await page.fill('#meetings-search', 'phil');
+      await page.waitForSelector('.ws-mtg-row-main strong mark');
+      await page.evaluate(() => window.__refresh());
+      await settled(page);
+      assert(await page.inputValue('#meetings-search') === 'phil', 'the input still holds phil');
+      assert(await page.evaluate(() => document.activeElement?.id) === 'meetings-search', 'the input keeps focus');
+      assert((await page.locator('.ws-mtg-row-main strong mark').first().textContent()).toLowerCase() === 'phil', 'the match is marked');
+      await page.fill('#meetings-search', '');
+      await settled(page);
+      await page.locator('.ws-mtg-list-title h1').click();
+      assert(await page.evaluate(() => document.activeElement?.id) !== 'meetings-search', 'focus is away from the search');
+      await page.keyboard.press('/');
+      assert(await page.evaluate(() => document.activeElement?.id) === 'meetings-search', '/ focuses the search');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  // Compact's meeting header, tabs and notes use Compact's type sizes; Default keeps its own.
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips', meetings: true });
+    await check('compact meeting header and notes: title 20px in the UI font, notes 13px with 15px headings, tabs 12px, tight head', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
+      // The fixture's notes draw only h3; a summary h2 is added the way a template's `# ` heading would be.
+      await page.evaluate(() => { const h = document.createElement('h2'); h.textContent = 'Heading'; document.querySelector('.ws-mtg-docpage .ws-md').prepend(h); });
+      const s = await page.evaluate(() => {
+        const cs = sel => { const el = document.querySelector(sel); return el && getComputedStyle(el); };
+        return { body: getComputedStyle(document.body).fontFamily, title: cs('.ws-mtg-head-copy h2'), md: cs('.ws-mtg-docpage .ws-md'), h2: cs('.ws-mtg-docpage .ws-md h2'), head: cs('.ws-mtg-head') && { mb: cs('.ws-mtg-head').marginBottom }, titleSize: cs('.ws-mtg-head-copy h2').fontSize, titleFont: cs('.ws-mtg-head-copy h2').fontFamily, mdSize: cs('.ws-mtg-docpage .ws-md').fontSize, h2Size: cs('.ws-mtg-docpage .ws-md h2')?.fontSize, h3Size: cs('.ws-mtg-docpage .ws-md h3')?.fontSize };
+      });
+      assert(s.titleSize === '20px', `title is ${s.titleSize}`);
+      assert(s.titleFont === s.body, `title font ${s.titleFont} vs body ${s.body}`);
+      assert(s.mdSize === '13px', `.ws-md is ${s.mdSize}`);
+      assert(s.h2Size === '15px', `.ws-md h2 is ${s.h2Size}`);
+      assert(s.h3Size === '14px', `.ws-md h3 is ${s.h3Size}`);
+      const t2 = await page.evaluate(() => { const g = (sel, k) => { const el = document.querySelector(sel); return el && getComputedStyle(el)[k]; }; return { gap: g('.ws-mtg-head', 'rowGap'), meta: g('.ws-mtg-meta', 'fontSize'), metaGap: g('.ws-mtg-meta', 'columnGap'), tab: g('.ws-mtg-sec-tab', 'fontSize'), tabPad: g('.ws-mtg-sec-tab', 'paddingLeft') }; });
+      assert(t2.gap === '4px', `head gap ${t2.gap}`);
+      assert(t2.meta === '12px' && t2.metaGap === '8px', `meta ${JSON.stringify(t2)}`);
+      assert(t2.tab === '12px' && t2.tabPad === '8px', `tabs ${JSON.stringify(t2)}`);
+      assert(parseFloat(s.head.mb) <= 8, `head margin-bottom ${s.head.mb}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 900, hash: '#/meetings/mtg-philips', meetings: true });
+    await check('compact meeting header at 1000: a 120-character title does not run under the actions', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      await page.evaluate(() => { const h = document.querySelector('.ws-mtg-head-title'); if (!h.querySelector('.ws-actions')) { const a = document.createElement('div'); a.className = 'ws-actions'; a.innerHTML = '<button class="ws-btn" type="button">Review 3 tasks</button>'; h.append(a); } });
+      await page.evaluate(() => { document.querySelector('.ws-mtg-head-copy h2').textContent = 'Quarterly alignment on the Birchwood harbour partnership, pricing tiers, rollout calendar and open legal points ok'; });
+      const r = await page.evaluate(() => {
+        const head = document.querySelector('.ws-mtg-head-title');
+        const hb = head.getBoundingClientRect(), t = head.querySelector('.ws-mtg-head-copy h2').getBoundingClientRect();
+        const acts = head.querySelector('.ws-actions'), a = acts && acts.getBoundingClientRect();
+        // The title stays inside the head's row; where the head has actions (Review, plugin chips) it clears them too.
+        return { len: document.querySelector('.ws-mtg-head-copy h2').textContent.length, outside: t.right > hb.right + 0.5, overlap: !!a && t.left < a.right && t.right > a.left && t.top < a.bottom && t.bottom > a.top };
+      });
+      assert(r.len >= 100, `title length ${r.len}`);
+      assert(!r.outside, 'the title runs out of the head');
+      assert(!r.overlap, 'the title box overlaps the actions');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  {
+    const { page, context, errors } = await openAny({ theme: 'dark', width: 1400, height: 900, hash: '#/meetings/mtg-philips', meetings: true, settings: { view: 'default' } });
+    await check('default meeting header: the title is still 24px', async () => {
+      await page.waitForSelector('.ws-mtg-head-copy h2');
+      assert(await page.evaluate(() => getComputedStyle(document.querySelector('.ws-mtg-head-copy h2')).fontSize) === '24px', 'Default title is not 24px');
+      const d = await page.evaluate(() => { const g = (sel, k) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[k] : null; }; return { tabPad: g('.ws-mtg-tab', 'paddingLeft'), metaGap: g('.ws-mtg-meta', 'columnGap') }; });
+      assert((d.tabPad === null || d.tabPad === '12px') && (d.metaGap === null || d.metaGap === '10px') && (d.tabPad || d.metaGap), `Default tabs/meta changed ${JSON.stringify(d)}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  await runWithChecks({ open: openAny, check, assert, shot, settled, OUT, calls, lastCall, noOverflow });
+  await meetingSectionsChecks({ open: openAny, check, assert, shot, settled, OUT });
 
   // Knowledge (`obsidian` 1.3.0) sync on Meetings: pre-notes queue & Make notes card, ready pill
   // popover, saving notes + raw_inbox transcript, and opening the normalized page route in Knowledge.
@@ -708,7 +802,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     await check('meetings Knowledge sync: pre-notes queue, Make notes card, ready pill save & Open deep link', async () => {
       await page.evaluate(() => window.__enableObsidianMock());
       await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
-      await select(page, 'mtg-roadmap', 'all');
+      await select(page, 'mtg-roadmap', 'all', 'notes');
       await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill');
       // Pre-notes Make notes form shows the Knowledge sync card with Twin v2 vault options.
       await page.waitForSelector('.ws-make-kn-card [name="knowledgeSync"]');
@@ -718,7 +812,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       await shot(page, 'dark-1440-meetings-make-notes-knowledge');
 
       // Ready meeting: Add to Knowledge popover → Save notes & transcript → In My AI Twin → Open in Knowledge.
-      await select(page, 'mtg-philips', 'all');
+      await select(page, 'mtg-philips', 'all', 'notes');
       await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill-ready:has-text("Add to Knowledge")');
       await page.click('.ws-kn-menu > summary.ws-kn-pill-ready');
       await page.waitForSelector('.ws-kn-menu[open] .ws-kn-pop [data-action="meeting-kn-save"][data-vault="my-ai-twin"]');
@@ -742,4 +836,149 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     });
     await context.close().catch(() => {});
   }
+}
+
+/** "Run with" on the Make notes form (2026-12-03-run-with-picker), M-RW1–M-RW3, in both views: the
+ *  route as the closed label; This time sent once and never saved; All meeting notes saved as the
+ *  meeting route only (Settings › AI then shows it); a native refusal of the pick under the
+ *  control; the dialog's own control; Make notes for N with no run. */
+async function runWithChecks({ open, check, assert, shot, settled, OUT, calls, lastCall, noOverflow }) {
+  const form = id => `form[data-form="meeting-notes"][data-id="${id}"]`;
+  const field = id => `${form(id)} [data-run-with-field="notes-run"]`;
+  /** Opens meeting `id` on its Notes, as a link does (the window reads its hash only at start). */
+  const go = async (page, id) => { await page.evaluate(m => window.__workspace.meetingsUi.open(m, 'notes'), id); await settled(page); };
+  const pickRun = async (page, scope, profile, model) => {
+    if (!(await page.locator(`${scope} .ws-run-with-panel`).count())) await page.click(`${scope} [data-action="run-with-toggle"]`);
+    await page.selectOption(`${scope} select[data-field="profile"]`, profile);
+    if (model !== undefined) await page.selectOption(`${scope} select[data-field="model"]`, model);
+  };
+  const sendNotes = async (page, id) => {
+    const n = (await calls(page, 'meeting_notes')).length;
+    await page.click(`${form(id)} button[type=submit]`);
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > k, n);
+    return lastCall(page, 'meeting_notes');
+  };
+  // M-RW0: opened straight on Meetings, the control shows the route once `ai_status` lands, with no
+  // other render (no click, no refresh): never "Choose a profile".
+  {
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view: 'compact' } });
+    await check('meetings M-RW0: opened on Meetings, Run with shows the route, not "Choose a profile", and follows a profile change on focus', async () => {
+      await page.waitForSelector(field('mtg-roadmap'));
+      const toggle = `${field('mtg-roadmap')} [data-action="run-with-toggle"]`;
+      const head = `${field('mtg-roadmap')} .ws-run-with-head`;
+      const shows = (want, what) => page.waitForFunction(([sel, w]) => document.querySelector(sel)?.innerText.replace(/\s+/g, ' ').trim().toLowerCase().includes(w.toLowerCase()), [head, want], { timeout: 4000 })
+        .catch(async () => { throw new Error(`${what}: the closed label stayed ${JSON.stringify((await page.locator(head).innerText()).trim())}`); });
+      await shows('Run with Claude Code', 'on open');
+      // Claude Code goes away while Connect is in the background (this route has no fallback):
+      // back in focus, the control redraws as Not working, as Inbox's Draft with AI redraws.
+      await page.evaluate(profiles => window.__setAiProfiles(profiles), aiStatus('codemie_only').profiles);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await shows('Run with Not working', 'after focus');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+  for (const [view, theme] of [['compact', 'dark'], ['default', 'light']]) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view } });
+    await check(`meetings M-RW1 (${view}): This time sends run once, keeps the wishes, never saves Settings › AI`, async () => {
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
+      await page.waitForSelector(field('mtg-roadmap'));
+      const label = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
+      assert(label.replace(/\s+/g, ' ') === 'Run with Claude Code', `closed label: ${label}`);
+      assert(await page.locator(`${field('mtg-roadmap')} .ws-run-with-panel`).count() === 0, 'closed until asked for');
+      await page.fill(`${form('mtg-roadmap')} textarea[name="wishes"]`, 'Only the decisions');
+      await pickRun(page, field('mtg-roadmap'), 'codemie:prod', 'claude-haiku-4-5');
+      assert(await page.inputValue(`${form('mtg-roadmap')} textarea[name="wishes"]`) === 'Only the decisions', 'opening it keeps the wishes');
+      // Closed and opened again (and a store refresh between): the pick is still there.
+      await page.click(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`);
+      await page.evaluate(() => window.__refresh());
+      await settled(page);
+      const picked = (await page.locator(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`).innerText()).trim();
+      assert(/^Run with\s+CodeMie · prod · /.test(picked), `the picked label: ${picked}`);
+      await page.click(`${field('mtg-roadmap')} [data-action="run-with-toggle"]`);
+      assert(await page.inputValue(`${field('mtg-roadmap')} select[data-field="model"]`) === 'claude-haiku-4-5', 'the pick is kept');
+      assert(await page.inputValue(`${form('mtg-roadmap')} textarea[name="wishes"]`) === 'Only the decisions', 'and the wishes');
+      await noOverflow(page, 'Make notes with Run with open');
+      await page.locator(`${field('mtg-roadmap')} .ws-run-with-use`).scrollIntoViewIfNeeded();
+      await shot(page, `run-with-make-notes-${view}`);
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 1500 }; });
+      const sent = await sendNotes(page, 'mtg-roadmap');
+      // While it runs, its line says the run was chosen for this time.
+      await page.waitForSelector('.ws-mtg-runline:has-text("· chosen")', { timeout: 4000 });
+      await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
+      assert(JSON.stringify(sent.run) === JSON.stringify({ profile: 'codemie:prod', model: 'claude-haiku-4-5' }) && sent.wishes === 'Only the decisions', JSON.stringify(sent));
+      // The next Make notes, on another meeting: the route again, no run.
+      await go(page, 'mtg-release');
+      await page.waitForTimeout(1500); await page.waitForSelector(field('mtg-release'));
+      assert((await page.locator(`${field('mtg-release')} [data-action="run-with-toggle"]`).innerText()).replace(/\s+/g, ' ').trim() === 'Run with Claude Code', 'the next form starts on the route');
+      const next = await sendNotes(page, 'mtg-release');
+      assert(!('run' in next), JSON.stringify(next));
+      assert((await calls(page, 'ai_settings_save')).length === 0, 'This time saved Settings › AI');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await check(`meetings M-RW2 (${view}): a refused model shows under the control; All meeting notes saves the meeting route only, then Settings › AI shows it`, async () => {
+      await go(page, 'mtg-vendor');
+      await page.waitForSelector(field('mtg-vendor'));
+      await page.fill(`${form('mtg-vendor')} textarea[name="wishes"]`, 'Keep it short');
+      await pickRun(page, field('mtg-vendor'), 'codemie:prod', 'claude-sonnet-4-5');
+      await page.evaluate(() => { window.__runWithdrawn = ['claude-sonnet-4-5']; });
+      const n = (await calls(page, 'meeting_notes')).length;
+      await page.click(`${form('mtg-vendor')} button[type=submit]`);
+      await page.waitForSelector(`${field('mtg-vendor')} .ws-run-with-error`);
+      const why = (await page.locator(`${field('mtg-vendor')} .ws-run-with-error`).innerText()).trim();
+      assert(why === 'That model is not offered by this profile.', `inline: ${why}`);
+      assert((await calls(page, 'meeting_notes')).length === n + 1, 'tried once');
+      assert(await page.inputValue(`${form('mtg-vendor')} textarea[name="wishes"]`) === 'Keep it short', 'the wishes stay');
+      assert(await page.locator('.ws-toast:has-text("not offered")').count() === 0, 'not a toast');
+      await page.evaluate(() => { window.__runWithdrawn = []; });
+      await page.selectOption(`${field('mtg-vendor')} select[data-field="model"]`, '');
+      await page.click(`${field('mtg-vendor')} label.ws-ms-radio-card:has(input[value="all"])`);
+      assert(await page.locator(`${field('mtg-vendor')} .ws-run-with-error`).count() === 0, 'a change clears the refusal');
+      const sent = await sendNotes(page, 'mtg-vendor');
+      assert(!('run' in sent), `All sends no run: ${JSON.stringify(sent)}`);
+      const saves = await calls(page, 'ai_settings_save');
+      assert(saves.length === 1, `saves: ${saves.length}`);
+      const meeting = saves[0].routes.meeting;
+      assert(meeting?.profile === 'codemie:prod' && !meeting.model, JSON.stringify(saves[0].routes));
+      const { meeting: _m, ...others } = saves[0].routes;
+      assert(JSON.stringify(Object.keys(others).sort()) === JSON.stringify(['mail_draft', 'summary', 'triage']), `other rows: ${JSON.stringify(others)}`);
+      assert(saves[0].defaultProfile === 'claude', 'the default is kept');
+      await page.evaluate(() => window.__workspace.route('settings', 'ai'));
+      await settled(page);
+      await page.waitForSelector('select[data-action="ai-route"][data-route="meeting"][data-field="profile"]');
+      assert(await page.inputValue('select[data-action="ai-route"][data-route="meeting"][data-field="profile"]') === 'codemie:prod', 'Settings › AI shows the new row');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // M-RW3: the Make notes dialog has its own control and sends its pick once; Make notes for N
+  // sends no run, whatever the Notes pane's form holds.
+  const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-roadmap/notes', meetings: true, settings: { view: 'compact' } });
+  await check('meetings M-RW3: the Make notes dialog’s Run with, and Make notes for N with no run', async () => {
+    await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
+    await page.waitForSelector(field('mtg-roadmap'));
+    await pickRun(page, field('mtg-roadmap'), 'codemie:prod', 'claude-haiku-4-5');
+    const n = (await calls(page, 'meeting_notes')).length;
+    await page.click('[data-action="meeting-make-all"]');
+    await page.waitForFunction(k => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > k + 1, n);
+    await settled(page);
+    const batch = (await calls(page, 'meeting_notes')).slice(n);
+    assert(batch.length >= 2 && batch.every(d => d.batch === true && !('run' in d)), JSON.stringify(batch));
+    // The dialog (Another summary on the Philips sync).
+    await go(page, 'mtg-philips');
+    await page.click('[data-action="meeting-make-notes"][data-id="mtg-philips"]:visible');
+    const dlg = '.ws-modal[open] [data-run-with-field="notes-run-dialog"]';
+    await page.waitForSelector(dlg);
+    await pickRun(page, dlg, 'codemie:prod', '');
+    const k = (await calls(page, 'meeting_notes')).length;
+    await page.click('.ws-modal[open] .ws-modal-footer button[type=submit]');
+    await page.waitForFunction(x => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > x, k);
+    const sent = await lastCall(page, 'meeting_notes');
+    assert(JSON.stringify(sent.run) === JSON.stringify({ profile: 'codemie:prod', model: '' }) && sent.meetingId === 'mtg-philips', JSON.stringify(sent));
+    await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+    assert((await calls(page, 'ai_settings_save')).length === 0, 'saved Settings › AI');
+    assert(errors.length === 0, errors.join(' | '));
+  });
+  await context.close().catch(() => {});
 }

@@ -4,15 +4,15 @@ import { escapeHtml as e } from './store.js';
 import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
-import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob } from './selectors.js';
+import { avatar, badge, button, emptyState, segmented, checkbox, select } from './ui.js';
+import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, records, tasksDueJob } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
+import { primaryAction } from './reply-model.js';
 import { listTitle } from './view-today.js';
-import {
-  INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
-} from './draft-state.js';
-
-import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
+import { defaultReadActions, defaultReplyForm } from './view-reply-default.js';
+import { SNOOZE, canAnswer, confirmRow, draftPopover, errorRow, provenanceRow, replyParts, runningRow, summaryOffer, summaryParts, todoPanel } from './view-reply-parts.js';
+import { provenanceLabel, claudeAvailable } from './draft-state.js';
+import { askDue, addedAsks, askCommitmentId } from './summary-state.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -38,6 +38,8 @@ export const INBOX_DOCK = {
 /** Inbox drawn in its sections as `ctx.dock` (`{layouts, locked}`) has them. */
 export function inbox(s, ctx) {
   const sections = inboxSections(s, ctx);
+  // Compact: the list alone, its rows open in place; no dock frame, so the Default layout stays.
+  if (ctx.view === 'compact') return `<div class="ws-inbox-compact">${sections['inbox-list']}</div>`;
   const layout = ctx.dock?.layouts?.inbox || normalizeDock(INBOX_DOCK, null);
   return renderDock('inbox', INBOX_DOCK, layout, id => sections[id], { locked: !!ctx.dock?.locked });
 }
@@ -45,6 +47,7 @@ export function inbox(s, ctx) {
 /** The body of each Inbox section: the list with its search, lanes and filters, and the reader. */
 export function inboxSections(s, ctx) {
   const { state, auth, banners } = ctx;
+  const compact = ctx.view === 'compact';
   const zone = s.settings.timeZone;
   const conn = connectionState(s, auth);
   const base = filteredMessages(s, state);
@@ -55,10 +58,13 @@ export function inboxSections(s, ctx) {
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
   const drafting = new Set(s.jobs.filter(j => j.kind === 'ai_draft' && ['queued', 'running'].includes(j.state)).map(j => j.payload?.draftKey));
+  const more = items.length > state.inboxLimit ? button(`Show ${Math.min(200, items.length - state.inboxLimit)} more`, { action: 'inbox-more' }) : '';
   const list = state.lane === 'decisions'
     ? decisionList(pending, zone)
+    : items.length && compact
+      ? `<div class="ws-inbox-items" role="list" aria-label="${e(laneLabel(state.lane))}">${items.slice(0, state.inboxLimit).map(m => compactRow(s, m, zone, state, { isSelected: m.id === selected?.id, isOpen: m.id === state.openMessage, count: collapsed.counts.get(m.id), drafting: drafting.has(draftKeyOf(m)) })).join('')}${more ? `<div class="ws-list-more" role="listitem">${more}</div>` : ''}</div>`
     : items.length
-      ? `<div class="ws-inbox-items" role="listbox" aria-label="${e(laneLabel(state.lane))}">${items.slice(0, state.inboxLimit).map(m => listRow(s, m, zone, m.id === selected?.id, collapsed.counts.get(m.id), drafting.has(draftKeyOf(m)))).join('')}${items.length > state.inboxLimit ? `<div class="ws-list-more">${button(`Show ${Math.min(200, items.length - state.inboxLimit)} more`, { action: 'inbox-more' })}</div>` : ''}</div>`
+      ? `<div class="ws-inbox-items" role="listbox" aria-label="${e(laneLabel(state.lane))}">${items.slice(0, state.inboxLimit).map(m => listRow(s, m, zone, m.id === selected?.id, collapsed.counts.get(m.id), drafting.has(draftKeyOf(m)))).join('')}${more ? `<div class="ws-list-more">${more}</div>` : ''}</div>`
       : `<div class="ws-inbox-empty">${emptyState(conn === 'connected'
         ? { iconName: state.lane === 'reply' ? 'check-circle' : 'inbox', title: state.search ? 'No matches' : state.lane === 'reply' ? "You're all caught up" : 'Nothing here', text: state.search ? 'Try another search or filter.' : `No ${laneLabel(state.lane).toLowerCase()} items${state.channel !== 'all' ? ` in ${state.channel === 'chat' ? 'Teams' : 'Outlook'}` : ''}.` }
         : { iconName: 'inbox', title: 'Connect Outlook and Teams', text: 'Sign in with Microsoft 365 — every message that needs you lands here automatically.', actions: conn === 'authorizing' ? '' : button('Sign in with Microsoft', { action: 'graph-connect', variant: 'primary' }) })}</div>`;
@@ -81,7 +87,8 @@ export function inboxSections(s, ctx) {
       ${banners}
       ${list}
     </div>`,
-    'inbox-reader': `<section class="ws-reader" aria-label="Reading pane">${selected ? reader(s, selected, zone, state) : readerEmpty(state, items.length)}</section>`,
+    // Compact never draws the reading pane.
+    ...(compact ? {} : { 'inbox-reader': `<section class="ws-reader" aria-label="Reading pane">${selected ? reader(s, selected, zone, state) : readerEmpty(state, items.length)}</section>` }),
   };
 }
 
@@ -108,12 +115,72 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
   </button>`;
 }
 
+/** A Compact row: one line (unread dot, sender, title with marks, thread count, time), and under
+ *  it, while it is the open one, the message's actions, summary, thread and reply. */
+function compactRow(s, m, zone, state, { isSelected, isOpen, count = 0, drafting = false }) {
+  const d = m.data;
+  const unread = d.channel === 'mail' && d.isRead === false;
+  const snoozed = d.snoozedUntil > Date.now() / 1000;
+  const mark = (name, label) => `<span class="ws-crow-mark" role="img" title="${label}" aria-label="${label}">${icon(name)}</span>`;
+  const marks = [
+    drafting ? mark('spark', 'Drafting…') : '',
+    snoozed ? mark('snooze', 'Snoozed') : '',
+    d.acknowledgedAt ? mark('check', 'Acknowledged') : '',
+    d.hasAttachments ? mark('attachment', 'Attachment') : '',
+    d.flagged ? mark('flag', 'Flagged') : '',
+  ].join('');
+  const body = `crow-${m.id}`;
+  // Line 1 names the chat (or the mail's sender); line 2 is "<Sender>: <last text>", the sender left
+  // out when it is the header name.
+  const chat = d.channel === 'chat';
+  const sender = d.isMine ? 'You' : d.from || 'Unknown sender';
+  const header = chat ? messageTitle(m, s) : sender;
+  const text = String(d.text || '').replace(/\s+/g, ' ').trim();
+  const last = text ? (sender === header ? text : `${sender}: ${text}`) : '';
+  return `<div class="ws-crow${isOpen ? ' ws-crow-open' : ''}" role="listitem"><button type="button" class="ws-inbox-row ws-inbox-row-compact${isSelected ? ' ws-selected' : ''}${unread ? ' ws-unread' : ''}" data-action="select-message" data-id="${e(m.id)}" aria-expanded="${isOpen}" aria-controls="${e(body)}"${isSelected ? ' aria-current="true"' : ''}>
+    ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
+    <span class="ws-crow-line">
+    <strong class="ws-crow-from">${e(header)}</strong>
+    <span class="ws-crow-sep" aria-hidden="true">·</span>
+    <span class="ws-crow-title">${chat ? '<span class="ws-ellipsis">Teams chat</span>' : `${d.importance === 'high' ? `<span class="ws-imp" title="High importance">!</span>` : ''}<span class="ws-ellipsis">${e(listTitle(m, s))}</span>`}${d.lane === 'critical' ? badge('Critical', 'error') : ''}${marks}</span>
+    ${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}
+    <time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time>
+    </span>
+    ${last ? `<span class="ws-crow-last">${e(last)}</span>` : ''}
+  </button>${isOpen ? '' : `<details class="ws-menu ws-menu-right ws-crow-more" data-menu="row-more-${e(m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions for ${e(header)}" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${moreItems(s, m, state, { rowMenu: true })}</div></details>`}${isOpen ? openRow(s, m, zone, state, body) : ''}</div>`;
+}
+
+/**
+ * The open Compact row's body, and Today's open "Needs your reply" row: the unavailable note, the
+ * summary, the last messages, then the composer and its action line. `today` (reply design ruling 20) is Today only: its thread caps lower than Compact's
+ * (CSS) and, past 1 message, always offers Earlier — hidden until app.js finds the widget too
+ * short for the header, the thread and the composer together (`.ws-msg-tight`), when it is shown
+ * in place of the rest of the thread. Compact keeps Earlier only past the 12-message cap.
+ * `defaultForm` (Today's "Reply inline" in Default) draws Default's own reply form, Save draft and
+ * Review & send, in place of Compact's composer.
+ */
+export function openRow(s, m, zone, state, bodyId, { today = false, defaultForm = false } = {}) {
+  const d = m.data;
+  const fullThread = conversation(s, m);
+  const all = state.threadAll?.has(m.id);
+  const thread = all ? fullThread : fullThread.slice(-12);
+  const unavailable = d.unavailable || d.deleted;
+  const pastCap = fullThread.length > 12;
+  const earlier = !all && (pastCap || (today && thread.length > 1))
+    ? `<button type="button" class="ws-thread-earlier${pastCap ? '' : ' ws-thread-earlier-auto'}" data-action="inbox-earlier" data-id="${e(m.id)}">Earlier</button>`
+    : '';
+  return `<div class="ws-crow-body" id="${e(bodyId)}" data-message-id="${e(m.id)}">
+    ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
+    ${summarySection(s, m, zone, state)}
+    <div class="ws-thread ws-thread-compact" data-id="${e(m.id)}">${earlier}${bubbles(s, m, thread, zone)}</div>
+    ${defaultForm ? defaultReplyForm(s, m, zone, state) : composer(s, m, zone, state)}
+  </div>`;
+}
+
 function readerEmpty(state, count) {
   if (state.lane === 'decisions') return emptyState({ iconName: 'shield', title: 'Decisions', text: 'Review prepared replies and events, or retry work that could not finish.' });
   return `<div class="ws-reader-empty">${emptyState({ iconName: 'mail', title: count ? 'Select a message' : 'Nothing selected', text: count ? 'Pick a conversation on the left to read it, move it or draft a reply.' : 'Messages you select appear here.' })}</div>`;
 }
-
-const SNOOZE = [['3h', 'Later today'], ['tomorrow', 'Tomorrow, 09:00'], ['monday', 'Next Monday, 09:00'], ['week', 'In a week']];
 
 export function snoozeUntil(preset, nowMs = Date.now()) {
   const d = new Date(nowMs);
@@ -125,6 +192,16 @@ export function snoozeUntil(preset, nowMs = Date.now()) {
   return Math.floor(d.getTime() / 1000);
 }
 
+// The controls of Compact's action line, and the thread both views draw.
+const doneButton = (m, variant = 'secondary') => button(m.data.lifecycle === 'archived' ? 'Restore' : 'Done', { action: 'message-archive', variant, iconName: m.data.lifecycle === 'archived' ? 'inbox' : 'check', attrs: { 'data-id': m.id }, title: m.data.lifecycle === 'archived' ? 'Move back to the Inbox' : 'Archive in Connect' });
+const snoozeMenu = m => `<details class="ws-menu" data-menu="reply-snooze"><summary class="ws-btn ws-btn-secondary">${icon('snooze')}<span>Snooze</span>${icon('chevron-down')}</summary><div class="ws-menu-panel" role="menu">${SNOOZE.map(([value, label]) => `<button type="button" class="ws-menu-item" role="menuitem" data-action="message-snooze" data-id="${e(m.id)}" data-preset="${value}">${e(label)}</button>`).join('')}</div></details>`;
+const ackButton = m => (m.data.lane === 'critical' && !m.data.acknowledgedAt ? button('Acknowledge', { action: 'message-ack', variant: 'danger', iconName: 'bell', attrs: { 'data-id': m.id } }) : '');
+const laneSelect = m => select(LANES.filter(([k]) => k !== 'decisions'), m.data.lane, { 'data-action': 'message-lane', 'data-id': m.id, 'aria-label': 'Move to lane' });
+const bubbles = (s, m, thread, zone) => thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
+      <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
+      <div class="ws-bubble-body">${e(t.data.text || '(No preview available — open the original for full content.)')}</div>
+    </div>`).join('');
+
 function reader(s, m, zone, state = {}) {
   const d = m.data;
   const isChat = d.channel === 'chat';
@@ -132,7 +209,6 @@ function reader(s, m, zone, state = {}) {
   const thread = fullThread.slice(-12);
   const unavailable = d.unavailable || d.deleted;
   const recipients = (d.to || []).map(r => r.emailAddress?.name || r.emailAddress?.address).filter(Boolean);
-  const laneOptions = LANES.filter(([k]) => k !== 'decisions');
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
       <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${badge(isChat ? 'Teams' : 'Outlook', 'neutral')}${d.lifecycle === 'archived' ? badge('Archived', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}</div>
@@ -142,47 +218,17 @@ function reader(s, m, zone, state = {}) {
         <div><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${d.fromAddress ? `<span>${e(d.fromAddress)}</span>` : ''}${recipients.length ? `<span class="ws-muted">To ${e(recipients.slice(0, 4).join(', '))}${recipients.length > 4 ? ` +${recipients.length - 4}` : ''}</span>` : ''}</div>
         <time>${e(formatDateTime(d.at, zone))}</time>
       </div>
-      <div class="ws-read-actions">
-        ${d.url ? button(isChat ? 'Open in Teams' : 'Open in Outlook', { action: 'source', iconName: 'external', variant: 'primary', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
-        ${button(d.lifecycle === 'archived' ? 'Restore' : 'Done', { action: 'message-archive', iconName: d.lifecycle === 'archived' ? 'inbox' : 'check', attrs: { 'data-id': m.id }, title: d.lifecycle === 'archived' ? 'Move back to the Inbox' : 'Archive in Connect' })}
-        <details class="ws-menu"><summary class="ws-btn ws-btn-secondary">${icon('snooze')}<span>Snooze</span></summary><div class="ws-menu-panel">${SNOOZE.map(([value, label]) => `<button type="button" class="ws-menu-item" data-action="message-snooze" data-id="${e(m.id)}" data-preset="${value}">${e(label)}</button>`).join('')}</div></details>
-        ${summaryButton(s, m, state, { thread: fullThread, unavailable })}
-        <span class="ws-read-lane">${select(laneOptions, d.lane, { 'data-action': 'message-lane', 'data-id': m.id, 'aria-label': 'Move to lane' })}${button('', { action: 'commitment', iconName: 'check-circle', variant: 'ghost', title: 'Add a task from this message', attrs: { 'data-id': m.id } })}</span>
-        ${d.lane === 'critical' && !d.acknowledgedAt ? button('Acknowledge', { action: 'message-ack', variant: 'danger', iconName: 'bell', attrs: { 'data-id': m.id } }) : ''}
-      </div>
+      ${defaultReadActions(s, m, state)}
     </header>
     ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
     ${d.reason ? `<p class="ws-inline-note">${icon('info')}<span><strong>Why it's here:</strong> ${e(d.reason)}</span></p>` : ''}
     ${summarySection(s, m, zone, state)}
-    <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
-      <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
-      <div class="ws-bubble-body">${e(t.data.text || '(No preview available — open the original for full content.)')}</div>
-    </div>`).join('')}</div>
-    ${replyForm(s, m, zone, state)}
+    <div class="ws-thread">${bubbles(s, m, thread, zone)}</div>
+    ${defaultReplyForm(s, m, zone, state)}
   </article>`;
 }
 
 // ---------------------------------------------------------------- thread summary (DESIGN 6.5)
-
-/** What the summary area of a conversation shows: its record, running job and failure. */
-function summaryParts(s, m, state) {
-  const key = summaryKeyOf(m);
-  const summary = summaryFor(s, m);
-  const job = summaryJob(s, key);
-  const running = !!job && ['queued', 'running'].includes(job.state);
-  // A failure older than the summary that followed it is history; a dismissed one stays dismissed.
-  const failure = !running && job && !(state.draftDismissed || []).includes(job.id) && !(summary && (summary.updatedAt || 0) > (job.dueAt || 0))
-    ? draftError(job, { ...(state.ai || {}), kind: 'summary' }) : null;
-  return { key, summary, job, running, failure };
-}
-
-/** Summarize: only on a long conversation with no summary yet (a summary shows its card instead). */
-function summaryButton(s, m, state, { thread, unavailable }) {
-  if (unavailable || !claudeAvailable(state.ai) || !summaryOffered(thread)) return '';
-  const { summary, running, failure } = summaryParts(s, m, state);
-  if (summary || running || failure) return '';
-  return button('Summarize', { action: 'ai-summarize', variant: 'magic', iconName: 'spark', title: 'Summarize this conversation with Claude', attrs: { 'data-id': m.id } });
-}
 
 function summarySection(s, m, zone, state) {
   const { key, summary, job, running, failure } = summaryParts(s, m, state);
@@ -226,163 +272,117 @@ function summarySection(s, m, zone, state) {
 
 // ---------------------------------------------------------------- reply box and drafts (DESIGN 6.4)
 
+/** What ends an open row: the reply form, or for your own Outlook message the action line alone
+ *  (Default's form is view-reply-default.js's). */
+const composer = (s, m, zone, state) => replyForm(s, m, zone, state) || replyBar(s, m, state);
+
+/**
+ * Compact's composer (DESIGN 6.4), in its Inbox and in Today's open row: the running,
+ * failure and "Replace your text?" rows, the box with its ✦ hint, provenance, "Before you send",
+ * the change line and the action line. Your own Outlook message cannot be answered: no form (the
+ * view draws the action line alone, with Done as its primary).
+ */
 function replyForm(s, m, zone, state) {
-  const d = m.data;
-  const isChat = d.channel === 'chat';
-  const unavailable = d.unavailable || d.deleted;
-  const canSend = can(s, isChat ? 'chat_send' : 'mail_send');
-  const key = draftKeyOf(m);
-  const ui = state.drafts?.[key] || {};
-  const ai = latestDraft(s, key);
-  const job = draftJob(s, key);
-  const box = replyBox({ manual: savedReply(s, m), ai, ui });
-  const running = !!job && ['queued', 'running'].includes(job.state);
-  // A failure older than the draft that followed it is history; a dismissed one stays dismissed.
-  const failure = !running && job && !(state.draftDismissed || []).includes(job.id) && !(ai && (ai.updatedAt || 0) > (job.dueAt || 0)) ? draftError(job, state.ai) : null;
-  const showAi = !!ai && !box.confirm && (box.fromAi || ui.seen === ai.revision);
-  // Own Outlook messages cannot be answered through Review & send, so there is nothing to draft.
-  const draftable = isChat || !d.isMine;
-  const popover = draftable && state.draftPopover?.key === key ? draftPopover(m, state) : '';
+  if (!canAnswer(m)) return '';
+  const { unavailable, key, ui, ai, job, box, running, failure, showAi } = replyParts(s, m, state);
+  const hint = !box.text && !running && !unavailable;
+  const popover = state.draftPopover?.key === key ? draftPopover(m, state) : '';
   return `<form class="ws-reply${showAi || running ? ' ws-reply-ai' : ''}" data-form="reply" data-id="${e(m.id)}" data-key="${e(key)}">
-      <div class="ws-reply-head">
-        <label class="ws-field-label" for="reply-body">${icon('reply')}Your reply</label>
-        ${draftable ? draftTrigger(m, state, { running, unavailable, open: !!popover }) : ''}
-      </div>
       ${running ? runningRow(job) : ''}
       ${failure ? errorRow(job, failure) : ''}
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
-      <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
+      <div class="ws-reply-box">
+        <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" aria-label="Your reply"${hint ? ' aria-describedby="reply-hint"' : ''}${unavailable ? ' placeholder="This item moved or was deleted." disabled' : ''}>${e(box.text)}</textarea>
+        ${replyHint(state, { running, unavailable, hidden: !hint })}
+      </div>
       ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
       ${todoPanel(box.text, ai?.data.text, showAi ? ai.data.questions : [])}
-      <div class="ws-reply-actions">
-        <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : `Drafts stay on this device. Send from ${isChat ? 'Teams' : 'Outlook'}, or allow replies in Settings → Microsoft 365.`}</span>
-        <span class="ws-actions">
-          ${button('Save draft', { action: 'draft-save', attrs: { 'data-id': m.id } })}
-          ${canSend ? '' : button('Copy reply', { action: 'reply-copy', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, attrs: { 'data-id': m.id } })}
-          ${canSend ? button('Review & send', { type: 'submit', variant: 'primary', iconName: 'reply', disabled: unavailable }) : d.url ? button(isChat ? 'Reply in Teams' : 'Reply in Outlook', { action: 'source', iconName: 'external', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
-        </span>
-      </div>
+      ${box.text ? changeLine({ disabled: running || unavailable }) : ''}
+      ${replyBar(s, m, state, { empty: !box.text.trim(), locked: running || !!unavailable })}
       ${popover}
     </form>`;
 }
 
-function draftTrigger(m, state, { running, unavailable, open }) {
-  if (!claudeAvailable(state.ai)) {
-    return button('Set up Claude', { action: 'ai-open-settings', variant: 'secondary', iconName: 'spark', title: 'No Claude is ready to draft on this Mac yet' });
-  }
-  return button('Draft with AI', {
-    action: 'ai-draft-options', variant: 'magic', iconName: 'spark', iconRight: 'chevron-down', disabled: running || unavailable,
-    title: running ? 'Claude is already drafting this reply' : 'Draft a reply with Claude',
-    attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': String(open), 'aria-controls': 'draft-options', 'data-id': m.id },
-  });
+/**
+ * "Write a reply, or ✦ draft with AI" over the empty box (✦ set up AI with no Claude ready). Only
+ * the link takes clicks; the words let them through to the box. The controller toggles `hidden`
+ * as the user types.
+ */
+export function replyHint(state, { running = false, unavailable = false, hidden = false } = {}) {
+  const link = claudeAvailable(state.ai)
+    ? '<button type="button" class="ws-reply-hint-link" data-action="ai-draft-quick" aria-label="Draft a reply with AI">✦ draft with AI</button>'
+    : '<button type="button" class="ws-reply-hint-link" data-action="ai-open-settings" title="No Claude is ready to draft on this Mac yet">✦ set up AI</button>';
+  return `<div class="ws-reply-hint" id="reply-hint"${hidden || running || unavailable ? ' hidden' : ''}><span>Write a reply, or </span>${link}</div>`;
 }
 
-const chips = (field, choices, current) => `<div class="ws-draft-chips" role="group" aria-labelledby="draft-${field}-label">${choices.map(([value, label]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-pick" data-draft-${field}="${value}" aria-pressed="${value === current}">${e(label)}</button>`).join('')}</div>`;
-
-/** The options popover, anchored to Draft with AI (placed by the controller). */
-function draftPopover(m, state) {
-  const pop = state.draftPopover;
-  const o = pop.options;
-  const profile = state.ai?.settings?.routes?.[m.data.channel === 'chat' ? 'chat_draft' : 'mail_draft']?.profile || state.ai?.settings?.defaultProfile;
-  const provider = providerLabel(profile, state.ai?.profiles);
-  const count = (pop.instructions || '').length;
-  return `<div class="ws-draft-pop" id="draft-options" role="dialog" aria-labelledby="draft-options-title" data-id="${e(m.id)}">
-    <div class="ws-draft-pop-head"><strong id="draft-options-title">${icon('spark')}Draft with AI</strong><span>${m.data.channel === 'chat' ? 'Teams reply' : 'Outlook reply'}</span></div>
-    <div class="ws-draft-grid">
-      <span class="ws-field-label" id="draft-intent-label">Intent</span>${chips('intent', INTENTS, o.intent)}
-      <span class="ws-field-label" id="draft-tone-label">Tone</span>${chips('tone', TONES, o.tone)}
-      <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
-    </div>
-    ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
-    <div class="ws-draft-field">
-      <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">Instructions</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
-      ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 2, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
-    </div>
-    <div class="ws-draft-pop-foot">
-      <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
-      <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
-    </div>
-  </div>`;
+/** The change line under a box with text: words for Claude, sent with the current text. */
+export function changeLine({ disabled = false } = {}) {
+  return `<div class="ws-reply-change">
+        <input id="reply-change" class="ws-input" type="text" maxlength="1000" placeholder="✦ Tell AI what to change" aria-label="Tell AI what to change" autocomplete="off"${disabled ? ' disabled' : ''}>
+        ${button('Change', { action: 'ai-draft-change', size: 'sm', disabled })}
+      </div>`;
 }
 
-function runningRow(job, { verb = 'Drafting', hint = 'You can keep writing.' } = {}) {
-  const p = job.payload || {};
-  const { label, seconds } = runningLabel(job, { verb });
-  return `<div class="ws-draft-running" data-verb="${e(verb)}" data-started="${e(p.startedAt || '')}" data-profile="${e(p.profile || '')}" data-model="${e(p.runModel || p.model || '')}" data-state="${e(job.state)}">
-      <span class="ws-draft-pulse" aria-hidden="true">${icon('spark')}</span>
-      <span class="ws-draft-running-label" role="status"><span data-draft-label>${e(label)}</span> <span class="ws-draft-seconds" data-draft-seconds aria-hidden="true">${seconds ? `${seconds} s` : ''}</span></span>
-      ${hint ? `<span class="ws-draft-running-hint">${e(hint)}</span>` : ''}
-      ${button('Stop', { action: 'ai-draft-stop', variant: 'ghost', size: 'sm', iconName: 'stop', attrs: { 'data-id': job.id } })}
-    </div>`;
-}
+const menuItem = (action, iconName, label, attrs = {}) => `<button type="button" class="ws-menu-item" role="menuitem" data-action="${action}"${Object.entries(attrs).map(([k, v]) => (v === true ? ` ${k}` : v == null || v === false ? '' : ` ${k}="${e(v)}"`)).join('')}>${icon(iconName)}<span>${e(label)}</span></button>`;
 
-// Rows that re-render while the user types are polite status messages, not alerts.
-function errorRow(job, failure) {
-  const { tone, sentence, action } = failure;
-  return `<div class="ws-draft-error ws-draft-tone-${tone}" role="status">
-      ${icon(tone === 'error' ? 'alert' : tone === 'info' ? 'spark' : 'info')}
-      <p><strong>${e(sentence)}</strong></p>
-      <div class="ws-draft-error-actions">${action ? button(action.label, { action: action.action, iconName: action.iconName, size: 'sm', attrs: action.attrs }) : ''}${button('', { action: 'ai-draft-dismiss', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Dismiss', attrs: { 'data-id': job.id } })}</div>
-    </div>`;
-}
-
-function confirmRow(m, draft) {
-  const preview = draft.length > 180 ? `${draft.slice(0, 180).trimEnd()}…` : draft;
-  return `<div class="ws-draft-confirm" role="status">
-      <span class="ws-draft-pulse" aria-hidden="true">${icon('spark')}</span>
-      <div class="ws-draft-confirm-copy"><strong>Replace your text with the draft?</strong><p>${e(preview)}</p></div>
-      <div class="ws-draft-confirm-actions">${button('Keep mine', { action: 'ai-draft-keep', size: 'sm', attrs: { 'data-id': m.id } })}${button('Replace', { action: 'ai-draft-replace', variant: 'primary', size: 'sm', attrs: { 'data-id': m.id } })}</div>
-    </div>`;
-}
-
-/** The automation that prepared a draft, by name; one deleted since is "an automation". */
-function automationName(s, p) {
-  if (!p.automationId) return '';
-  const name = s.records.find(r => r.kind === 'automation' && r.id === p.automationId)?.data.name;
-  return name ? `“${name}”` : 'an automation';
-}
-
-function provenanceRow(s, m, ai, ui, zone, running) {
-  const p = ai.data.provenance || {};
-  const used = (p.messageIds || []).map(id => s.records.find(r => r.kind === 'message' && r.id === id));
-  const items = used.map(r => (r
-    ? `<li>${avatar({ name: r.data.isMine ? (s.connection?.displayName || 'You') : r.data.from || '?', size: 20, seed: r.data.fromAddress || r.data.fromId || r.data.from })}<strong>${e(r.data.isMine ? 'You' : r.data.from || 'Unknown sender')}</strong><time>${e(formatDateTime(r.data.at, zone))}</time></li>`
-    : `<li class="ws-muted">${icon('info')}A message no longer in Connect</li>`)).join('');
-  const open = !!ui.contextOpen;
-  return `<div class="ws-draft-provenance">
-      <div class="ws-draft-provenance-row">
-        <span class="ws-draft-source">${icon('spark')}<span>${e(provenanceLabel(p, 'Drafted', automationName(s, p)))}</span>
-          <button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button></span>
-        ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
-        <span class="ws-draft-provenance-actions">
-          ${ui.restore ? `<span class="ws-draft-restore">${button('Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
-          ${button('Regenerate', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again with the same options', disabled: running, attrs: { 'data-id': m.id } })}
-        </span>
-      </div>
-      <ul id="draft-context" class="ws-draft-context" aria-label="Messages the draft was written from"${open ? '' : ' hidden'}>${items}</ul>
-    </div>`;
+/** The per-message actions of the ⋯ menus: the open row's reply bar and the Compact row's own. */
+function moreItems(s, m, state, { locked = false, rowMenu = false } = {}) {
+  const d = m.data;
+  const isChat = d.channel === 'chat';
+  const ack = ackButton(m);
+  const p = primaryAction(s, m);
+  const allowed = can(s, isChat ? 'chat_send' : 'mail_send');
+  const draftable = isChat || !d.isMine;
+  const unavailable = d.unavailable || d.deleted;
+  const thread = conversation(s, m);
+  return [
+    p.kind === 'done' ? '' : menuItem('message-archive', d.lifecycle === 'archived' ? 'inbox' : 'check', d.lifecycle === 'archived' ? 'Restore' : 'Done', { 'data-id': m.id }),
+    ack ? `<span class="ws-menu-label">Snooze</span>${SNOOZE.map(([value, label]) => menuItem('message-snooze', 'snooze', label, { 'data-id': m.id, 'data-preset': value })).join('')}` : '',
+    // Draft options and Summarize work on the open row's form and summary, so a closed row's ⋯ leaves them out.
+    !rowMenu && draftable && !unavailable && claudeAvailable(state.ai) ? menuItem('ai-draft-options', 'spark', 'Draft options…', { 'data-id': m.id, disabled: locked }) : '',
+    !rowMenu && summaryOffer(s, m, state, { thread, unavailable }) ? menuItem('ai-summarize', 'spark', 'Summarize', { 'data-id': m.id }) : '',
+    d.url ? menuItem('source', 'external', allowed ? (isChat ? 'Open in Teams' : 'Open in Outlook') : (isChat ? 'Reply in Teams ↗' : 'Reply in Outlook ↗'), { 'data-kind': 'message', 'data-id': m.id }) : '',
+    `<label class="ws-menu-field"><span>Move to lane</span>${laneSelect(m)}</label>`,
+    menuItem('commitment', 'check-circle', 'Add a task', { 'data-id': m.id }),
+  ].join('');
 }
 
 /**
- * The choices and gaps Claude left (`aiText` is its draft) that are still in the reply; the
- * controller refreshes this part as the user types. The user's own brackets never show here.
+ * The action line (DESIGN 6.4): exactly three controls — the primary named action (Send to …,
+ * Copy reply or Done), Snooze ▾ (Acknowledge on an unacknowledged critical message) and ⋯ — then
+ * the status line. `empty`: the box has no text; `locked`: a draft runs or the item is gone.
  */
-export function draftChecks(text, aiText) {
-  const choices = draftChoices(text, aiText);
-  const gaps = draftGaps(text, aiText);
-  if (!choices.length && !gaps.length) return '';
-  return `${choices.length ? `<p class="ws-draft-todo-title">${icon('alert')}Choose an option in brackets before sending.</p>
-    ${choices.map((c, i) => `<div class="ws-draft-choice" role="group" aria-label="Choice ${i + 1}">${c.options.map(option => button(option, { action: 'ai-draft-choice', size: 'sm', attrs: { 'data-index': i, 'data-option': option } })).join('<span class="ws-draft-or">or</span>')}</div>`).join('')}` : ''}
-    ${gaps.length ? `<p class="ws-draft-gaps">${icon('edit')}<span>Fill in</span>${gaps.map((g, i) => `<button type="button" class="ws-draft-gap" data-action="ai-draft-gap" data-index="${i}" title="Select it in your reply">${e(g.raw)}</button>`).join('')}</p>` : ''}`;
+export function replyBar(s, m, state, { empty = true, locked = false } = {}) {
+  const d = m.data;
+  const isChat = d.channel === 'chat';
+  const key = draftKeyOf(m);
+  const p = primaryAction(s, m);
+  const ack = ackButton(m);
+  const allowed = can(s, isChat ? 'chat_send' : 'mail_send');
+  // The send and copy buttons wait for text; the controller keeps `disabled` in step as the user
+  // types, except while a send is `data-locked` (a draft runs, the item is gone).
+  // Send is a plain button, never a submit: Enter on a field in the reply form (a checkbox, the
+  // lane select) must not reach it through implicit submission. Only a click or armed ⌘↩ sends.
+  const lockAttrs = { 'data-id': m.id, 'data-needs-text': '', ...(locked ? { 'data-locked': '' } : {}) };
+  const primary = p.kind === 'send'
+    ? button(p.label, { action: 'reply-send', variant: 'primary', iconName: 'reply', title: p.title, disabled: empty || locked, attrs: { 'aria-label': `${p.label}, ${isChat ? 'Teams' : 'Outlook'}`, ...lockAttrs } })
+    : p.kind === 'copy'
+      ? button(p.label, { action: 'reply-copy', variant: 'primary', iconName: 'copy', title: `Copy the reply to paste it in ${isChat ? 'Teams' : 'Outlook'}`, disabled: empty, attrs: { 'data-id': m.id, 'data-needs-text': '' } })
+      : doneButton(m, 'primary');
+  const items = moreItems(s, m, state, { locked });
+  return `<div class="ws-reply-bar" role="group" aria-label="Reply actions">${primary}${ack || snoozeMenu(m)}<details class="ws-menu" data-menu="reply-more"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More actions" aria-haspopup="menu">${icon('dots')}</summary><div class="ws-menu-panel" role="menu">${items}</div></details>${replyStatusHtml(state.replyStatus?.[key], m)}</div>`;
 }
 
-function todoPanel(text, aiText, questions = []) {
-  const checks = draftChecks(text, aiText);
-  const asks = (questions || []).filter(Boolean);
-  return `<section class="ws-draft-todo" aria-label="Before you send"${checks || asks.length ? '' : ' hidden'}>
-      <div data-draft-checks>${checks}</div>
-      ${asks.length ? `<div class="ws-draft-questions"><span class="ws-field-label">Claude needs from you</span><ul>${asks.map(q => `<li>${e(q)}</li>`).join('')}</ul></div>` : ''}
-    </section>`;
+/**
+ * The action line's status: a plain line ("Saved on this device", "Sending…"), or `{ text, tone,
+ * url }` — after a send, "Sent to …" with "Open in Teams ↗" / "Open in Outlook ↗"; a failure in
+ * the error tone.
+ */
+export function replyStatusHtml(status, m) {
+  const s = typeof status === 'string' ? { text: status } : status || { text: '' };
+  const where = m.data.channel === 'chat' ? 'Teams' : 'Outlook';
+  const link = s.url ? ` <button type="button" class="ws-link" data-action="source" data-kind="message" data-id="${e(m.id)}">Open in ${where} ↗</button>` : '';
+  return `<span class="ws-reply-status${s.tone === 'error' ? ' ws-reply-status-error' : ''}" role="status">${e(s.text || '')}${link}</span>`;
 }
 
 function decisionList(pending, zone) {

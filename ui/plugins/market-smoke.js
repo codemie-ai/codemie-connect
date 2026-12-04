@@ -190,11 +190,11 @@ export async function runMarketSmoke({
       await wait(settleMs);
       const slots = host.callSlots();
       for (const entry of framed) {
-        const { header = [], menu = [], minutes = [] } = slots.find(x => x.plugin === entry.id) || {};
+        const { header = [], menu = [], minutes = [], lines = [] } = slots.find(x => x.plugin === entry.id) || {};
         entry.call = {
           errors: (host.status(entry.id)?.errors || []).slice(before.get(entry.id)),
           calls: calls.slice(callsBefore).filter(c => c.plugin === entry.id).map(({ command, ok, error }) => ({ command, ok, error })),
-          header, menu, minutes,
+          header, menu, minutes, lines,
         };
       }
       host.setCall(null);

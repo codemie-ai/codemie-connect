@@ -6,15 +6,11 @@ use super::folder;
 use super::glossary::{self, Text, TEXT_MAX};
 use super::notes_ops::{local_rule, local_template};
 use super::rules::{self, Rule, FIELDS, VALUE_MAX};
-use super::templates::{self, built_in, Template, DEFAULT_ID};
+use super::templates::{self, built_in, Template, BLURB_MAX, DEFAULT_ID, NAME_MAX, PROMPT_MAX};
 use crate::workspace::{models::*, Core};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const NAME_MAX: usize = 80;
-const BLURB_MAX: usize = 300;
-const PROMPT_MAX: usize = 50_000;
-const SECTIONS_MAX: usize = 20;
 const PATH_MAX: usize = 1024;
 /// A skill's `SKILL.md` is read for its name and description up to this size.
 const SKILL_HEAD: u64 = 16 * 1024;
@@ -23,6 +19,17 @@ fn invalid(field: &str, message: &str) -> WorkspaceError {
     let mut e = WorkspaceError::new("validation", message);
     e.field = Some(field.into());
     e
+}
+
+/// A plugin's template is read from its plugin: it is never saved over or deleted.
+fn plugin_template(id: &str) -> Result<()> {
+    if id.starts_with(crate::plugins::templates::PREFIX) {
+        return Err(invalid(
+            "id",
+            "Plugin templates can't be changed. Edit a copy instead.",
+        ));
+    }
+    Ok(())
 }
 
 /// An id a person's template or rule may have: letters, digits and `-_.:`, up to 100.
@@ -136,6 +143,7 @@ impl Core {
     /// or to a built-in (which then says Edited). Fields left out stay as they are.
     fn template_save(&self, req: &Request, wid: &str) -> Result<Value> {
         let (tid, given) = given_id(req, "Choose a template.")?;
+        plugin_template(&tid)?;
         let mut r = self.repo()?;
         let stored = given
             .then(|| r.record(templates::KIND, &tid, None, Some(wid)).ok())
@@ -193,45 +201,20 @@ impl Core {
             t.prompt = prompt;
         }
         if let Some(v) = d.get("sections") {
-            let message = "Choose the template’s sections.";
-            let list = v.as_array().ok_or_else(|| invalid("sections", message))?;
-            let mut sections: Vec<String> = Vec::new();
-            for s in list {
-                let s = s
-                    .as_str()
-                    .filter(|s| {
-                        (1..=40).contains(&s.len())
-                            && s.starts_with(|c: char| c.is_ascii_alphabetic())
-                            && s.chars().all(|c| c.is_ascii_alphanumeric())
-                    })
-                    .ok_or_else(|| invalid("sections", message))?;
-                if !sections.iter().any(|x| x == s) {
-                    sections.push(s.into());
-                }
-            }
-            if sections.len() > SECTIONS_MAX {
-                return Err(invalid("sections", message));
-            }
-            t.sections = sections;
+            t.sections = templates::sections_from(v)
+                .ok_or_else(|| invalid("sections", "Choose the template’s sections."))?;
         }
         if let Some(on) = bool_field(d, "extractTasks", "Choose whether runs find tasks.")? {
             t.extract_tasks = on;
         }
         if let Some(color) = text_field(d, "color", 7, "Choose a colour.")? {
-            let ok = color.len() == 7
-                && color.starts_with('#')
-                && color[1..].chars().all(|c| c.is_ascii_hexdigit());
-            if !ok {
+            if !templates::valid_color(&color) {
                 return Err(invalid("color", "Choose a colour."));
             }
             t.color = color;
         }
         if let Some(icon) = text_field(d, "icon", 30, "Choose an icon.")? {
-            if icon.is_empty()
-                || !icon
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            {
+            if !templates::valid_icon(&icon) {
                 return Err(invalid("icon", "Choose an icon."));
             }
             t.icon = icon;
@@ -262,10 +245,12 @@ impl Core {
     }
 
     /// `template_delete {id}`: a template of your own or a skill is deleted (its rules switch to
-    /// the default template, which is Meeting notes again if it was the default); a built-in is
-    /// reset to the original (`reset`). Notes already written stay.
+    /// the default template, which is Meeting notes again if it was the default, and it is unpinned
+    /// from the meeting view's summary tabs); a built-in is reset to the original (`reset`). Notes
+    /// already written stay.
     fn template_delete(&self, req: &Request, wid: &str) -> Result<Value> {
         let tid = required(&req.data, "id", 200)?.to_string();
+        plugin_template(&tid)?;
         let mut r = self.repo()?;
         if built_in(&tid).is_some() {
             r.delete_local(templates::KIND, &tid, wid)?;
@@ -274,8 +259,16 @@ impl Core {
         r.record(templates::KIND, &tid, None, Some(wid))
             .map_err(|_| WorkspaceError::new("not_found", "This template is no longer there."))?;
         let mut settings = r.settings()?;
+        let mut changed = false;
         if settings.meetings.default_template == tid {
             settings.meetings.default_template = DEFAULT_ID.into();
+            changed = true;
+        }
+        if settings.meetings.summary_tabs.iter().any(|t| t == &tid) {
+            settings.meetings.summary_tabs.retain(|t| t != &tid);
+            changed = true;
+        }
+        if changed {
             r.settings_update(&settings)?;
         }
         let fallback = settings.meetings.default_template.clone();
@@ -289,8 +282,10 @@ impl Core {
         Ok(json!({"deleted": true, "id": tid}))
     }
 
-    /// `meeting_rule_save {id?, field, value, template, autoNotes?, on?, order?}`: a new rule
-    /// goes last; a change keeps the rule's place unless `order` is given (Undo of a delete).
+    /// `meeting_rule_save {id?, field, value, template, autoNotes?, on?, order?, restore?}`: a new
+    /// rule goes last; a change keeps the rule's place unless `order` is given (Undo of a delete).
+    /// A new or changed template must exist, except that Undo of a delete (`restore`, no rule
+    /// with that id) brings back a plugin's template that is missing now.
     fn rule_save(&self, req: &Request, wid: &str) -> Result<Value> {
         let (rid, _) = given_id(req, "Choose a rule.")?;
         let mut r = self.repo()?;
@@ -324,8 +319,12 @@ impl Core {
         if let Some(template) = text_field(d, "template", 200, "Choose a note template.")? {
             rule.template = template;
         }
-        let all = templates::all(&r.local_records(wid, templates::KIND)?);
+        let restore = creating
+            && d.get("restore") == Some(&Value::Bool(true))
+            && rule.template.starts_with(crate::plugins::templates::PREFIX);
+        let all = self.note_templates(&r.local_records(wid, templates::KIND)?);
         if (creating || d.get("template").is_some())
+            && !restore
             && templates::find(&all, &rule.template).is_none()
         {
             return Err(invalid("template", "Choose a note template."));
@@ -560,6 +559,94 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::meetings::model::MeetingSettings;
+    use crate::workspace::meetings::tests::{env, op};
+
+    /// The meeting view settings this fixture exercises: `openOn`, `actionItems` and
+    /// `summaryTabs` only.
+    fn view_of(s: &MeetingSettings) -> Value {
+        json!({"openOn": s.open_on, "actionItems": s.action_items, "summaryTabs": s.summary_tabs})
+    }
+
+    #[tokio::test]
+    async fn deleting_a_template_unpins_it() {
+        let e = env();
+        op(
+            &e.core,
+            Operation::TemplateSave,
+            json!({"id": "custom-formal", "name": "Custom formal", "prompt": "p"}),
+        )
+        .await
+        .unwrap();
+        op(
+            &e.core,
+            Operation::SettingsUpdate,
+            json!({"meetings": {"summaryTabs": ["short-summary", "custom-formal"]}}),
+        )
+        .await
+        .unwrap();
+        let settings = e.core.repo().unwrap().settings().unwrap();
+        assert_eq!(
+            settings.meetings.summary_tabs,
+            vec!["short-summary", "custom-formal"]
+        );
+        op(
+            &e.core,
+            Operation::TemplateDelete,
+            json!({"id": "custom-formal"}),
+        )
+        .await
+        .unwrap();
+        let settings = e.core.repo().unwrap().settings().unwrap();
+        assert_eq!(settings.meetings.summary_tabs, vec!["short-summary"]);
+    }
+
+    /// The default, an update and a template delete's unpin, as `meetings-model.test.mjs`
+    /// mirrors them. Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixtures_match_the_real_meeting_view_settings() {
+        let e = env();
+        let default = view_of(&MeetingSettings::default());
+        op(
+            &e.core,
+            Operation::TemplateSave,
+            json!({"id": "custom-formal", "name": "Custom formal", "prompt": "p"}),
+        )
+        .await
+        .unwrap();
+        op(
+            &e.core,
+            Operation::SettingsUpdate,
+            json!({"meetings": {"openOn": "transcript", "actionItems": false,
+                "summaryTabs": ["short-summary", "custom-formal", "plugin:podervianskyi", "short-summary"]}}),
+        )
+        .await
+        .unwrap();
+        let settings = e.core.repo().unwrap().settings().unwrap();
+        let updated = view_of(&settings.meetings);
+        assert_eq!(
+            updated["summaryTabs"],
+            json!(["short-summary", "custom-formal", "plugin:podervianskyi"])
+        );
+        op(
+            &e.core,
+            Operation::TemplateDelete,
+            json!({"id": "custom-formal"}),
+        )
+        .await
+        .unwrap();
+        let settings = e.core.repo().unwrap().settings().unwrap();
+        let after_template_delete = view_of(&settings.meetings);
+        assert!(!after_template_delete["summaryTabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "custom-formal"));
+        crate::plugins::testkit::contract_fixture(
+            "meeting-view-settings.json",
+            &json!({"default": default, "updated": updated, "afterTemplateDelete": after_template_delete}),
+        );
+    }
 
     #[test]
     fn skill_md_names_and_describes_itself() {

@@ -4,14 +4,15 @@
 //! - its GitHub sign-ins (`uses.signin.hosts`): whether the user signed it in, never the token;
 //! - the network addresses only the user gives it (`uses.network.hosts_from`): the plugin can't
 //!   set those settings itself (`services::settings::set`);
-//! - its other text and on/off settings, which the user sets as in Echo's fields (secret and
-//!   folder settings are not shown or set here);
+//! - its other text, on/off and secret settings, which the user sets in Connect (`set_setting`):
+//!   a `secret` is write-only, reported only as set or not, never read back to the window; a
+//!   folder setting is not shown or set here;
 //! - what its client half keeps in its frame's `localStorage` stand-in (an opaque frame has no
 //!   storage of its own), in `<data>/plugins/data/<id>/client-storage.json`, which goes with
 //!   "Also delete its data".
-use super::manifest::{Manifest, SettingDef};
+use super::manifest::Manifest;
 use super::registry::{Installed, PluginPaths, Registry};
-use super::services::{read_json, write_json};
+use super::services::{read_json, settings, write_json};
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -30,6 +31,30 @@ pub struct Extras {
     pub signin: Vec<SigninView>,
     pub addresses: Vec<AddressView>,
     pub settings: Vec<SettingView>,
+}
+
+/// One declared setting the user sets in Connect (not an address setting: those are
+/// `addresses`). A secret says only whether it is set.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum SettingView {
+    Plain {
+        key: String,
+        label: String,
+        #[serde(rename = "type")]
+        kind: String,
+        help: Option<String>,
+        /// What was set, else the manifest's default, else `null`.
+        value: Value,
+    },
+    Secret {
+        key: String,
+        label: String,
+        #[serde(rename = "type")]
+        kind: String,
+        help: Option<String>,
+        set: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -57,18 +82,6 @@ pub struct AddressView {
     help: Option<String>,
     /// What the user typed, `""` when nothing.
     value: String,
-}
-
-#[derive(Serialize)]
-pub struct SettingView {
-    key: String,
-    label: String,
-    /// `string` or `bool`.
-    kind: String,
-    help: Option<String>,
-    /// What the plugin reads (`ctx.settings.get`): what was set, else the manifest's default,
-    /// else `null`.
-    value: Value,
 }
 
 /// The agreed `uses.<key>.<field>` words; nothing when the key wasn't agreed to.
@@ -139,6 +152,38 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
                 }
             })
             .collect(),
+        settings: user_settings(m)
+            .map(|d| {
+                let (key, label, kind, help) = (
+                    d.key.clone(),
+                    d.label.clone(),
+                    d.kind.clone(),
+                    d.help.clone(),
+                );
+                if d.kind == "secret" {
+                    SettingView::Secret {
+                        set: settings::secret_is_set(paths, id, &d.key),
+                        key,
+                        label,
+                        kind,
+                        help,
+                    }
+                } else {
+                    SettingView::Plain {
+                        value: set
+                            .get(&d.key)
+                            .filter(|v| !v.is_null())
+                            .or(d.default.as_ref())
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        key,
+                        label,
+                        kind,
+                        help,
+                    }
+                }
+            })
+            .collect(),
         addresses: address_settings(m, p)
             .into_iter()
             .map(|(key, label, help)| AddressView {
@@ -152,38 +197,7 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
                 help,
             })
             .collect(),
-        settings: plain_settings(m)
-            .map(|s| SettingView {
-                value: set
-                    .get(&s.key)
-                    .filter(|v| !v.is_null())
-                    .or(s.default.as_ref())
-                    .cloned()
-                    .unwrap_or(Value::Null),
-                key: s.key.clone(),
-                label: s.label.clone(),
-                kind: s.kind.clone(),
-                help: s.help.clone(),
-            })
-            .collect(),
     }
-}
-
-/// The text and on/off settings the user sets in the window: not an address list
-/// (`uses.network.hosts_from`, agreed or not), a secret or a folder.
-fn plain_settings(m: &Manifest) -> impl Iterator<Item = &SettingDef> {
-    let addresses: Vec<&str> = m
-        .uses
-        .get("network")
-        .and_then(|v| v.get("hosts_from"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    m.settings.iter().filter(move |s| {
-        matches!(s.kind.as_str(), "string" | "bool") && !addresses.contains(&s.key.as_str())
-    })
 }
 
 /// The declared settings `uses.network.hosts_from` names: `(key, label, help)`.
@@ -193,6 +207,88 @@ fn address_settings(m: &Manifest, p: &Installed) -> Vec<(String, String, Option<
         .filter_map(|key| m.settings.iter().find(|s| s.key == key))
         .map(|s| (s.key.clone(), s.label.clone(), s.help.clone()))
         .collect()
+}
+
+/// Every setting its manifest names in `uses.network.hosts_from`, agreed to or not: only
+/// `set_addresses` sets those.
+fn hosts_from(m: &Manifest) -> Vec<&str> {
+    m.uses
+        .get("network")
+        .and_then(|v| v.get("hosts_from"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// The declared settings the user sets with `set_setting`: all but the address settings and the
+/// folders.
+fn user_settings(m: &Manifest) -> impl Iterator<Item = &super::manifest::SettingDef> {
+    let addresses = hosts_from(m);
+    m.settings
+        .iter()
+        .filter(move |s| s.kind != "folder" && !addresses.contains(&s.key.as_str()))
+}
+
+/// A setting of a plugin that provides tasks, as `set_setting` saw it (the caller tells the core).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskSetting {
+    /// Its secret (the token): a sync is queued.
+    Secret,
+    /// Any other setting (its project, its label): the provider is read again in full.
+    Other,
+}
+
+/// The user set plugin `id`'s declared setting `key` in Connect (Settings › Tasks). `null` or
+/// `""` clears it, so the plugin reads its manifest's default again. Text is one line. A secret
+/// goes only to the private root (0600) and is never read back. Answers which setting of a plugin that provides tasks it was, if it was one.
+pub fn set_setting(
+    paths: &PluginPaths,
+    id: &str,
+    key: &str,
+    value: &Value,
+) -> Result<Option<TaskSetting>> {
+    let (p, m) = installed_with_manifest(paths, id)?;
+    if hosts_from(&m).contains(&key) {
+        return Err(WorkspaceError::new(
+            "invalid",
+            format!(
+                "“{}” lists the addresses {id} may reach: set it under its addresses",
+                key.escape_debug()
+            ),
+        ));
+    }
+    let def = user_settings(&m).find(|s| s.key == key).ok_or_else(|| {
+        WorkspaceError::new(
+            "invalid",
+            format!(
+                "{id} has no setting “{}” in its manifest",
+                key.escape_debug()
+            ),
+        )
+    })?;
+    let value = match value.as_str() {
+        Some("") => &Value::Null,
+        Some(t) if t.chars().any(char::is_control) => {
+            return Err(WorkspaceError::new(
+                "invalid",
+                format!("“{}” is one line of text, 8 KB at most.", def.label),
+            ));
+        }
+        _ => value,
+    };
+    settings::store(paths, id, def, value).map_err(|e| match e.code {
+        crate::plugins::host::ErrorCode::PluginError => WorkspaceError::new("invalid", e.message),
+        _ => saved(e),
+    })?;
+    let role = super::capabilities::role_key("tasks");
+    let provider = m.provides.iter().any(|r| r == "tasks") && p.agreed.iter().any(|a| a == &role);
+    Ok(provider.then_some(if def.kind == "secret" {
+        TaskSetting::Secret
+    } else {
+        TaskSetting::Other
+    }))
 }
 
 fn installed_with_manifest(paths: &PluginPaths, id: &str) -> Result<(Installed, Manifest)> {
@@ -239,47 +335,6 @@ pub fn set_addresses(paths: &PluginPaths, id: &str, key: &str, value: &str) -> R
         all.remove(key);
     } else {
         all.insert(key.to_string(), json!(value));
-    }
-    write_json(&file, &Value::Object(all)).map_err(saved)
-}
-
-/// The user set plugin `id`'s text or on/off setting `key` (one `plain_settings` names): a text
-/// of one line, 8 KB at most, or true or false; `null` or `""` clears it, so the plugin reads
-/// its manifest's default again.
-pub fn set_setting(paths: &PluginPaths, id: &str, key: &str, value: &Value) -> Result<()> {
-    let (_, m) = installed_with_manifest(paths, id)?;
-    let Some(def) = plain_settings(&m).find(|s| s.key == key) else {
-        return Err(WorkspaceError::new(
-            "invalid",
-            format!(
-                "“{id}” has no setting “{}” you set here.",
-                key.escape_debug()
-            ),
-        ));
-    };
-    let clear = matches!(value, Value::Null) || value.as_str() == Some("");
-    let fits = match (def.kind.as_str(), value) {
-        _ if clear => true,
-        ("bool", v) => v.is_boolean(),
-        (_, Value::String(t)) => t.len() <= MAX_ADDRESSES && !t.chars().any(char::is_control),
-        _ => false,
-    };
-    if !fits {
-        return Err(WorkspaceError::new(
-            "invalid",
-            if def.kind == "bool" {
-                format!("“{}” is on or off.", def.label)
-            } else {
-                format!("“{}” is one line of text, 8 KB at most.", def.label)
-            },
-        ));
-    }
-    let file = settings_file(paths, id);
-    let mut all = object(read_json(&file, json!({})));
-    if clear {
-        all.remove(key);
-    } else {
-        all.insert(key.to_string(), value.clone());
     }
     write_json(&file, &Value::Object(all)).map_err(saved)
 }
@@ -426,7 +481,33 @@ mod tests {
     }
 
     #[test]
-    fn the_user_sets_its_text_and_on_off_settings_never_addresses_secrets_or_folders() {
+    fn address_settings_are_set_only_as_addresses() {
+        let env = testkit::env();
+        installed(&env, relay());
+        let e = set_setting(&env.paths, "relay", "servers", &json!("10.0.0.5")).unwrap_err();
+        assert_eq!(e.code, "invalid");
+        assert!(
+            e.message.contains("set it under its addresses"),
+            "{}",
+            e.message
+        );
+        // Its other setting is the user's to set, and is no task provider's secret.
+        assert_eq!(
+            set_setting(&env.paths, "relay", "mode", &json!("fast")).unwrap(),
+            None
+        );
+        let reg = Registry::load(&env.paths).unwrap();
+        let p = &reg.installed["relay"];
+        let m = install::installed_manifest(&env.paths, "relay", p).unwrap();
+        let view = serde_json::to_value(extras(&env.paths, "relay", p, Some(&m))).unwrap();
+        assert_eq!(
+            view["settings"][0],
+            json!({"key": "mode", "label": "Mode", "type": "string", "help": null, "value": "fast"})
+        );
+    }
+
+    #[test]
+    fn the_user_sets_its_text_on_off_and_secret_settings_never_addresses_or_folders() {
         let env = testkit::env();
         installed(&env, relay());
         let reg = Registry::load(&env.paths).unwrap();
@@ -437,8 +518,9 @@ mod tests {
         assert_eq!(
             shown()["settings"],
             json!([
-                {"key": "mode", "label": "Mode", "kind": "string", "help": null, "value": null},
-                {"key": "loud", "label": "Loud", "kind": "bool", "help": "Say more", "value": true},
+                {"key": "mode", "label": "Mode", "type": "string", "help": null, "value": null},
+                {"key": "loud", "label": "Loud", "type": "bool", "help": "Say more", "value": true},
+                {"key": "token", "label": "Token", "type": "secret", "help": null, "set": false},
             ])
         );
         set_setting(&env.paths, "relay", "mode", &json!("fast")).unwrap();
@@ -458,7 +540,16 @@ mod tests {
                 .unwrap_err()
                 .code
         };
-        for key in ["servers", "token", "vault", "nothing"] {
+        // A secret is only ever said to be set, and stays out of the data folder's file.
+        set_setting(&env.paths, "relay", "token", &json!("s3cret-value")).unwrap();
+        assert_eq!(shown()["settings"][2]["set"], true);
+        assert!(!shown().to_string().contains("s3cret-value"));
+        let file = std::fs::read_to_string(settings_file(&env.paths, "relay")).unwrap();
+        assert!(!file.contains("s3cret-value"));
+        assert_eq!(refused("token", json!("a\nb")), "invalid");
+        set_setting(&env.paths, "relay", "token", &json!("")).unwrap();
+        assert_eq!(shown()["settings"][2]["set"], false);
+        for key in ["servers", "vault", "nothing"] {
             assert_eq!(refused(key, json!("x")), "invalid", "{key}");
         }
         assert_eq!(refused("loud", json!("yes")), "invalid");

@@ -11,9 +11,12 @@ import { icon } from './icons.js';
 import { badge, button, card, emptyState, settingRow, toggle, spinner } from './ui.js';
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
+import { deliveriesSentence, readsSentence, triggerSummary } from './view-automations.js';
+import { lostUses, usesOf, usesText } from './plugin-templates-model.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
+export const NO_CODE = 'This plugin has no code and asks for no permissions.';
 export const PROXY_NOTE = 'Git marketplaces are cloned over HTTPS with the proxy set in Connect’s environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY). The macOS system proxy settings aren’t used.';
 
 /** How far Connect supports a sheet line: its marker's words, tone and icon, in sheet order. */
@@ -36,8 +39,8 @@ const shortCommit = c => (typeof c === 'string' ? c.slice(0, 7) : '');
 
 /** A permission sheet, every line with its support marker. With `consent`, each line has a box
  *  to tick; `fresh` names the lines that are new since the user last agreed. */
-export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet' } = {}) {
-  if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">It asks for no permissions.</p>`;
+export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet', noCode = false } = {}) {
+  if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">${noCode ? NO_CODE : 'It asks for no permissions.'}</p>`;
   return `<ol class="ws-sheet" id="${e(id)}">${orderSheet(lines).map(l => {
     const status = statusOf(l);
     const [label, tone, ico] = SUPPORT[status];
@@ -58,15 +61,23 @@ export function agreement(lines, ticked) {
 
 const unverified = () => `<p class="ws-inline-note ws-warning ws-unverified">${icon('shield')}<span>${e(UNVERIFIED)}</span></p>`;
 
-/** The consent dialog's body: what agreeing means, and every line with a box to tick. */
-export function consentBody(lines, { fresh = [], intro } = {}) {
+/** "Adds 2 templates." for `count` templates; '' for none. */
+const addsTemplates = count => (count > 0 ? `<p class="ws-modal-text ws-consent-templates">Adds ${count} template${count === 1 ? '' : 's'}.</p>` : '');
+
+/** How many templates a plugin's page lists (problems aside). */
+const templateCount = p => (p?.templates?.automations?.length || 0) + (p?.templates?.notes?.length || 0);
+
+/** The consent dialog's body: what agreeing means, every line with a box to tick, and how many
+ *  templates it adds (templates ask for nothing, so they have no box). */
+export function consentBody(lines, { fresh = [], intro, templates = 0, noCode = false } = {}) {
   return `<p class="ws-modal-text">${e(intro || 'Tick each line to agree to it. Connect checks every call the plugin makes against what you agree to here.')}</p>
     ${unverified()}
-    ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent' })}`;
+    ${sheetList(lines, { consent: true, fresh, id: 'plugin-consent', noCode })}${addsTemplates(templates)}`;
 }
 
-export function removeBody(name) {
-  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
+/** Remove's question. `affects`: what its note templates going would change (`usesText`), or ''. */
+export function removeBody(name, affects = '') {
+  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>${affects ? `<p class="ws-modal-text">${e(affects)}</p>` : ''}
     <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on this Mac.</small></span></label>`;
 }
 
@@ -104,10 +115,14 @@ function stateBadges(p, status) {
   return out.join('');
 }
 
-function installedRow(p, status, busy) {
+/** "Provides tasks · Settings › Tasks" appended to a task provider's summary (plain text in the
+ *  list row, which is itself one button; a real link in its own detail page). */
+const TASKS_NOTE = ' · Provides tasks · Settings › Tasks';
+
+function installedRow(p, status, busy, providesTasks) {
   return `<div class="ws-row ws-plugin-row" data-plugin-id="${e(p.id)}">
     <span class="ws-plugin-icon" aria-hidden="true">${icon('puzzle')}</span>
-    <button type="button" class="ws-row-main ws-plugin-open" data-action="plugin-open" data-plugin-id="${e(p.id)}"><strong>${e(p.name)} <span class="ws-muted">${e(p.version)}</span> ${stateBadges(p, status)}</strong><span class="ws-ellipsis">${e(p.problem || (p.enabled && p.loadError) || hostWords(p.summary || ''))}</span></button>
+    <button type="button" class="ws-row-main ws-plugin-open" data-action="plugin-open" data-plugin-id="${e(p.id)}"><strong>${e(p.name)} <span class="ws-muted">${e(p.version)}</span> ${stateBadges(p, status)}</strong><span class="ws-ellipsis">${e(p.problem || (p.enabled && p.loadError) || hostWords(p.summary || ''))}${providesTasks ? TASKS_NOTE : ''}</span></button>
     <div class="ws-actions">
       ${p.update ? button(busy[`update:${p.id}`] ? 'Updating…' : 'Update', { action: 'plugin-update', iconName: 'update', disabled: !!busy[`update:${p.id}`], attrs: { 'data-plugin-id': p.id } }) : ''}
       ${toggle({ action: 'plugin-enable', checked: p.enabled, attrs: { 'data-plugin-id': p.id, 'aria-label': `${p.name} on`, disabled: !!p.problem || !!busy[`enable:${p.id}`] } })}
@@ -163,8 +178,9 @@ function resetCard(reset) {
   });
 }
 
-/** Settings → Plugins: what is installed, what the marketplaces offer, and the marketplaces. */
-export function pluginsPanel(ui, { status = () => null } = {}) {
+/** Settings → Plugins: what is installed, what the marketplaces offer, and the marketplaces.
+ *  `providesTasks(id)` names a plugin that is a task provider (Settings › Tasks's radio group). */
+export function pluginsPanel(ui, { status = () => null, providesTasks = () => false } = {}) {
   if (ui.unreadable) return unreadableCard(ui);
   if (ui.offer) return offerDetail(ui);
   const loading = ui.status !== 'ready';
@@ -172,7 +188,7 @@ export function pluginsPanel(ui, { status = () => null } = {}) {
   const installed = card({
     title: 'Installed', iconName: 'puzzle',
     body: loading ? `<div class="ws-catalog-loading">${spinner('Loading plugins')}<span class="ws-muted">Loading plugins…</span></div>`
-      : ui.installed.length ? `<div class="ws-rows">${ui.installed.map(p => installedRow(p, status(p.id), ui.busy)).join('')}</div>`
+      : ui.installed.length ? `<div class="ws-rows">${ui.installed.map(p => installedRow(p, status(p.id), ui.busy, providesTasks(p.id))).join('')}</div>`
         : emptyState({ iconName: 'puzzle', title: 'No plugins yet', text: 'Plugins add pages, Today widgets and routines. Install one from a marketplace below.' }),
   });
   const available = ui.markets.length ? card({
@@ -185,6 +201,68 @@ export function pluginsPanel(ui, { status = () => null } = {}) {
     body: `${ui.markets.length ? `<div class="ws-rows">${marketRows(ui.markets, ui.busy)}</div>` : ''}<p class="ws-muted ws-hint ws-proxy-note">${icon('info')} ${e(PROXY_NOTE)}</p>`,
   });
   return `${ui.reset ? resetCard(ui.reset) : ''}${error}${installed}${available}${markets}`;
+}
+
+// ---------------------------------------------------------------- templates
+
+/** One fact under a template's name: an icon and a sentence. */
+const fact = (iconName, text) => `<li>${icon(iconName)}<span>${e(text)}</span></li>`;
+
+/** A template's settings, label and value, as text. */
+const settingsList = rows => `<dl class="ws-plugin-tpl-settings">${rows.map(([label, value]) => `<div><dt>${e(label)}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>`;
+
+/** Read: its whole instructions as plain text, then its settings. */
+function readBox(prompt, rows) {
+  return `<details class="ws-plugin-tpl-read"><summary>Read</summary>${prompt ? `<pre class="ws-plugin-tpl-prompt">${e(prompt)}</pre>` : ''}${settingsList(rows)}</details>`;
+}
+
+function templateRow(name, type, description, facts, read) {
+  return `<li class="ws-plugin-tpl"><div class="ws-plugin-tpl-head"><strong>${e(name)}</strong>${badge(type, 'neutral')}</div>
+    ${description ? `<p class="ws-plugin-tpl-text">${e(description)}</p>` : ''}
+    <ul class="ws-plugin-tpl-facts">${facts}</ul>${read}</li>`;
+}
+
+function automationRow(t, notes) {
+  const a = t.automation || {};
+  const trigger = a.trigger || {};
+  const when = triggerSummary(a);
+  const reads = readsSentence(a.read, trigger);
+  const delivers = deliveriesSentence(a.deliver, 'Connect', notes);
+  const rows = [['When', when], ['Read', reads], ['Deliver', delivers]];
+  if (trigger.kind !== 'event') rows.push(['Catch up on a missed run', a.catchUp ? 'On' : 'Off']);
+  return templateRow(t.name, 'Automation', t.description, `${fact(trigger.kind === 'event' ? 'bell' : 'clock', when)}${fact('eye', reads)}${fact('inbox', delivers)}`, readBox(a.prompt, rows));
+}
+
+function noteRow(t) {
+  const sections = Array.isArray(t.sections) ? t.sections : [];
+  const rows = [['Sections', sections.length ? sections.join(', ') : 'None listed'], ['Tasks', t.extractTasks !== false ? 'Finds tasks.' : 'Doesn’t find tasks.']];
+  return templateRow(t.name, 'Note template', t.blurb, fact('note', 'Reads the meeting transcript and makes a document.'), readBox(t.prompt, rows));
+}
+
+/**
+ * A plugin's Templates on its pages (plugin-templates § 4): each template's name, type and
+ * description, what an automation is started by, reads and delivers, Read with its whole
+ * instructions and settings as text, and each file it can't use with why. '' with no templates
+ * and no problems. `installed`: its own page, with links to where its templates are used while
+ * it is on, and a note instead while it is off.
+ */
+export function templatesSection(p, { installed = false } = {}) {
+  const automations = p?.templates?.automations || [];
+  const notes = p?.templates?.notes || [];
+  const problems = p?.templates?.problems || [];
+  if (!automations.length && !notes.length && !problems.length) return '';
+  const rows = [...automations.map(t => automationRow(t, notes)), ...notes.map(noteRow)].join('');
+  const issues = problems.map(x => `<p class="ws-inline-note ws-warning ws-plugin-tpl-problem">${icon('alert')}<span><code>${e(x.file)}</code> ${e(x.reason)}</span></p>`).join('');
+  let after = '';
+  if (installed && !p.enabled) after = '<p class="ws-muted ws-hint">Turn the plugin on to use its templates.</p>';
+  else if (installed && (automations.length || notes.length)) {
+    const links = [
+      automations.length ? button('Automations › Templates', { action: 'automations-tab', variant: 'ghost', size: 'sm', iconName: 'chevron-right', attrs: { 'data-tab': 'templates' } }) : '',
+      notes.length ? button('Note templates', { action: 'settings-tab', variant: 'ghost', size: 'sm', iconName: 'chevron-right', attrs: { 'data-tab': 'meetings-templates' } }) : '',
+    ].join('');
+    after = `<div class="ws-plugin-links">${links}</div>`;
+  }
+  return `<section class="ws-plugin-templates"><h4 class="ws-sheet-title">Templates</h4>${rows ? `<ul class="ws-plugin-tpls">${rows}</ul>` : ''}${issues}${after}</section>`;
 }
 
 // ---------------------------------------------------------------- details
@@ -205,7 +283,7 @@ export function offerDetail(ui) {
     : o.installable && d && !d.error ? button(busy ? 'Installing…' : 'Install', { action: 'plugin-install', variant: 'primary', iconName: 'download', disabled: !!busy, attrs: { 'data-plugin-id': id, 'data-market': market } }) : '';
   const sheet = !d ? `<div class="ws-catalog-loading">${spinner('Reading its permission sheet')}<span class="ws-muted">Reading its permission sheet…</span></div>`
     : d.error ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(d.error)}</span></p>`
-      : sheetList(d.sheet);
+      : sheetList(d.sheet, { noCode: d.hasCode === false });
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(id)}" data-market="${e(market)}">
       <header class="ws-plugin-head"><span class="ws-plugin-icon ws-plugin-icon-lg" aria-hidden="true">${icon('puzzle')}</span>
@@ -215,6 +293,7 @@ export function offerDetail(ui) {
         ${o.summary ? `<p class="ws-plugin-summary">${e(hostWords(o.summary))}</p>` : ''}
         ${!o.installable && o.reason !== undefined ? `<p class="ws-inline-note ${later ? 'ws-info-note' : 'ws-warning'}">${icon(later ? 'clock' : 'alert')}<span>${e(later ? KNOWLEDGE_LATER : o.reason || 'Connect can’t install it.')}</span></p>` : ''}
         ${unverified()}
+        ${d && !d.error ? templatesSection(d) : ''}
         <h4 class="ws-sheet-title">What it asks for</h4>
         ${sheet}
       </div>
@@ -234,7 +313,7 @@ function addressForm(p, a) {
 /** A text setting (one line) or an on/off one, as the plugin reads it. */
 function settingField(p, s) {
   const attrs = { 'data-plugin-id': p.id, 'data-key': s.key };
-  if (s.kind === 'bool') {
+  if (s.type === 'bool') {
     const on = s.value === true;
     return settingRow({ title: hostWords(s.label), text: s.help ? hostWords(s.help) : '', control: toggle({ action: 'plugin-setting-toggle', checked: on, label: on ? 'On' : 'Off', attrs: { ...attrs, 'aria-label': s.label } }) });
   }
@@ -243,6 +322,9 @@ function settingField(p, s) {
       ${button('Save', { type: 'submit' })}
     </form>`;
 }
+
+/** Its text and on/off settings: a secret is drawn only where it can be typed and never shown. */
+const plainSettings = p => (p?.settings || []).filter(s => s.type === 'string' || s.type === 'bool');
 
 /** The fields for the settings a section names (`[{key, draw}]`, Echo 0.10.7): an address list
  *  even when the plugin takes it in its own flow (only Connect takes addresses), a text or
@@ -254,7 +336,7 @@ export function settingFields(p, claims) {
       return `${addressForm(p, address)}${draw ? '' : `<p class="ws-muted ws-hint">“${e(key)}” is an address: only Connect takes it, so its field is drawn here.</p>`}`;
     }
     if (!draw) return '';
-    const setting = (p?.settings || []).find(s => s.key === key);
+    const setting = plainSettings(p).find(s => s.key === key);
     return setting ? settingField(p, setting) : `<p class="ws-muted ws-hint">“${e(key)}” isn’t one of its settings Connect shows.</p>`;
   }).join('');
 }
@@ -274,8 +356,8 @@ function claimedBy(p, status) {
  *  that shows some of its settings instead: their labels, where they are set, and Open. */
 function settingsCard(p, status) {
   const by = claimedBy(p, status);
-  const fields = settingFields(p, (p.settings || []).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true })));
-  const known = [...(p.addresses || []), ...(p.settings || [])];
+  const fields = settingFields(p, plainSettings(p).filter(s => !by.has(s.key)).map(s => ({ key: s.key, draw: true })));
+  const known = [...(p.addresses || []), ...plainSettings(p)];
   const rows = [...new Set(by.values())].map(section => {
     const labels = known.filter(x => by.get(x.key) === section).map(x => hostWords(x.label));
     return labels.length ? settingRow({
@@ -289,8 +371,9 @@ function settingsCard(p, status) {
 /** An installed plugin: turning it on or off, its update, sign-ins, the addresses only the user
  *  gives it, its other settings (or which of its sections sets them), its own Settings card
  *  (drawn in its frame), its sections and palette actions, and Remove. `status` is what its
- *  frame reported (`host.status`). */
-export function installedDetail(ui, id, status) {
+ *  frame reported (`host.status`); `providesTasks` names it as a task provider, with a real link
+ *  to Settings › Tasks. */
+export function installedDetail(ui, id, status, providesTasks = false) {
   const p = ui.installed.find(x => x.id === id);
   if (!p) {
     return `${backButton()}${emptyState({ iconName: 'puzzle', title: 'This plugin isn’t installed', text: 'It may have been removed. Find it again in a marketplace.' })}`;
@@ -323,11 +406,13 @@ export function installedDetail(ui, id, status) {
   const own = p.enabled && status?.card ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
   const access = card({
     title: 'Access', iconName: 'shield',
-    body: `${unverified()}${signins}${addresses}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
+    body: `${unverified()}${signins}${addresses}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : `<p class="ws-muted ws-hint">${p.hasCode === false ? NO_CODE : 'It has no permissions agreed yet.'}</p>`}`,
   });
+  const tasksNote = providesTasks ? `<p class="ws-plugin-summary ws-muted">Provides tasks · ${button('Settings › Tasks', { action: 'settings-tab', variant: 'ghost', size: 'sm', attrs: { 'data-tab': 'meetings-tasks' } })}</p>` : '';
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(p.id)}">${head}<div class="ws-card-body">
-      ${p.summary ? `<p class="ws-plugin-summary">${e(hostWords(p.summary))}</p>` : ''}${notes}
+      ${p.summary ? `<p class="ws-plugin-summary">${e(hostWords(p.summary))}</p>` : ''}${tasksNote}${notes}
+      ${templatesSection(p, { installed: true })}
       ${own}
       ${sections || actions ? `<div class="ws-plugin-links">${sections}${actions}</div>` : ''}
     </div></section>
@@ -341,8 +426,9 @@ export function sectionPage(id) {
   return `<div class="ws-plugin-slot-fill" data-plugin-slot="${e(id)}"></div>`;
 }
 
-/** The Settings page for a plugin path: {label, description, content}. */
-export function pluginsPage(ui, path, { status = () => null, sections = [] } = {}) {
+/** The Settings page for a plugin path: {label, description, content}. `providesTasks(id)` names
+ *  a plugin as a task provider (Settings › Tasks's radio group). */
+export function pluginsPage(ui, path, { status = () => null, sections = [], providesTasks = () => false } = {}) {
   if (path?.id && path.section) {
     const s = sections.find(x => x.plugin === path.id && x.id === path.section);
     const p = ui.installed.find(x => x.id === path.id);
@@ -358,8 +444,8 @@ export function pluginsPage(ui, path, { status = () => null, sections = [] } = {
     const slot = `<div class="ws-plugin-card-slot" data-plugin-slot="${e(path.id)}"></div>`;
     return { label: s.label, description, content: s.at === 'bottom' ? `${slot}${own}` : `${own}${slot}` };
   }
-  if (path?.id) return { label: 'Plugins', description: '', content: installedDetail(ui, path.id, status(path.id)) };
-  return { label: 'Plugins', description: 'Echo-compatible plugins: pages, Today widgets and routines from marketplaces you add.', content: pluginsPanel(ui, { status }) };
+  if (path?.id) return { label: 'Plugins', description: '', content: installedDetail(ui, path.id, status(path.id), providesTasks(path.id)) };
+  return { label: 'Plugins', description: 'Echo-compatible plugins: pages, Today widgets and routines from marketplaces you add.', content: pluginsPanel(ui, { status, providesTasks }) };
 }
 
 // ---------------------------------------------------------------- controller
@@ -368,9 +454,11 @@ export function pluginsPage(ui, path, { status = () => null, sections = [] } = {
  * The tab's state and actions. `request(op, data)` is `plugins_request`; `render()` draws again;
  * `openModal`/`confirmModal`/`toast` are the app's; `installedChanged(list)` tells the app (the
  * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
- * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
+ * `settingSaved(id, key)` tells the plugin's frame which setting the user saved; `snapshot()` is
+ * the window's snapshot now and `refresh()` resolves once the window holds one at least as new as
+ * the call (a change's missing templates are worked out on it before the toast).
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, snapshot = () => null, refresh = async () => {} }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -443,13 +531,13 @@ export function createPluginsController({ request, render, openModal, toast, ins
   }
 
   /** Asks for agreement to `lines` (all of them ticked) and runs `agree(keys)`. */
-  function consent({ title, subtitle, lines, fresh = [], submit, intro, agree }) {
+  function consent({ title, subtitle, lines, fresh = [], submit, intro, agree, templates = 0, noCode = false }) {
     const footerExtra = lines.length > 1
       ? `<label class="ws-check ws-consent-all"><input type="checkbox" data-consent-all aria-label="Agree to all ${lines.length} permissions"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span data-consent-count>Agree to all (0 of ${lines.length})</span></span></label>`
       : '';
     const dialog = openModal({
       title, subtitle, size: 'md', submit, guard: true, initialFocus: 'cancel', footerExtra,
-      body: consentBody(lines, { fresh, intro }),
+      body: consentBody(lines, { fresh, intro, templates, noCode }),
       onSubmit: async f => {
         const keys = agreement(lines, f.getAll('agree'));
         if (!keys) throw new Error('Tick every line to agree to it.');
@@ -480,11 +568,23 @@ export function createPluginsController({ request, render, openModal, toast, ins
     return dialog;
   }
 
-  async function afterChange(message) {
+  /** `message`, then what the note templates the change took away affect (`before`: the snapshot
+   *  just before the request). The change worked: a read that fails only leaves the text out. */
+  async function withLost(message, before) {
+    try {
+      await refresh();
+    } catch {
+      return message;
+    }
+    const text = usesText(lostUses(before, snapshot()));
+    return text ? `${message} ${text}` : message;
+  }
+
+  async function afterChange(message, before) {
     await loadInstalled();
     await Promise.all(ui.markets.filter(m => m.ready).map(m => loadCatalog(m.name)));
     if (ui.offer) await inspect(ui.offer.market, ui.offer.id);
-    if (message) toast(message, 'success');
+    if (message) toast(before === undefined ? message : await withLost(message, before), 'success');
     render();
   }
 
@@ -493,6 +593,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
     if (!d || d.error) return;
     consent({
       title: `Install ${d.name || id}?`, subtitle: `${d.version || ''} from ${market}`, lines: d.sheet, submit: 'Install',
+      templates: templateCount(d), noCode: d.hasCode === false,
       agree: keys => withBusy(`install:${id}`, async () => {
         await request('install', { market, id, agreed: keys, sheetHash: d.sheetHash });
         await afterChange(`${d.name || id} is installed and on.`);
@@ -512,9 +613,10 @@ export function createPluginsController({ request, render, openModal, toast, ins
   async function update(id) {
     const name = ui.installed.find(p => p.id === id)?.name || id;
     const run = (agreed, sheetHash) => withBusy(`update:${id}`, async () => {
+      const before = snapshot();
       const answer = await request('update', agreed ? { id, agreed, sheetHash } : { id });
       if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Update');
-      await afterChange(`${name} is updated to ${answer.plugin?.version || 'its new version'}.`);
+      await afterChange(`${name} is updated to ${answer.plugin?.version || 'its new version'}.`, before);
     });
     return run();
   }
@@ -522,9 +624,10 @@ export function createPluginsController({ request, render, openModal, toast, ins
   async function setEnabled(id, enabled, el) {
     const name = ui.installed.find(p => p.id === id)?.name || id;
     const run = (agreed, sheetHash) => withBusy(`enable:${id}`, async () => {
+      const before = snapshot();
       const answer = await request('set_enabled', agreed ? { id, enabled, agreed, sheetHash } : { id, enabled });
       if (answer?.status === 'needs_consent') return needsConsent(answer, run, 'Turn on');
-      await afterChange(enabled ? `${name} is on.` : `${name} is off.`);
+      await afterChange(enabled ? `${name} is on.` : `${name} is off.`, before);
     });
     try {
       await run();
@@ -537,9 +640,12 @@ export function createPluginsController({ request, render, openModal, toast, ins
   function remove(id) {
     const p = ui.installed.find(x => x.id === id);
     if (!p) return;
+    const s = snapshot();
+    // The installed entry lists its note templates (full ids) on or off; the snapshot has none of an off plugin's.
+    const ids = (p.templates?.notes || []).map(t => t.id);
     openModal({
       title: `Remove ${p.name}?`, size: 'sm', submit: 'Remove', variant: 'danger', guard: true, initialFocus: 'cancel',
-      body: removeBody(p.name),
+      body: removeBody(p.name, usesText(usesOf(s, ids))),
       onSubmit: async f => {
         const deleteData = f.has('deleteData');
         await request('remove', { id, deleteData });

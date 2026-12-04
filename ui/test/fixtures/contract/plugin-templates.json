@@ -1,0 +1,193 @@
+{
+  "automationTemplates": [
+    {
+      "automation": {
+        "catchUp": false,
+        "deliver": {
+          "createTasks": false,
+          "draftReply": false,
+          "meetingSummary": null,
+          "notify": true,
+          "today": true
+        },
+        "name": "Escalations",
+        "prompt": "Say who is waiting and on what.",
+        "read": {
+          "calendarToday": false,
+          "commitmentsNotes": false,
+          "mailFromSenderDays": 7,
+          "needsReply": false,
+          "recentMessages": false,
+          "triggerConversation": false
+        },
+        "trigger": {
+          "event": "critical",
+          "keywords": [],
+          "kind": "event",
+          "senders": []
+        }
+      },
+      "description": "Tells you at once when a critical message arrives.",
+      "id": "plugin.people.escalations",
+      "name": "Escalations",
+      "pluginId": "people",
+      "pluginName": "People templates"
+    },
+    {
+      "automation": {
+        "catchUp": false,
+        "deliver": {
+          "createTasks": false,
+          "draftReply": true,
+          "meetingSummary": null,
+          "notify": false,
+          "today": true
+        },
+        "name": "HR replies",
+        "prompt": "Answer with the first rule that fits.",
+        "read": {
+          "calendarToday": false,
+          "commitmentsNotes": false,
+          "mailFromSenderDays": 7,
+          "needsReply": false,
+          "recentMessages": false,
+          "triggerConversation": true
+        },
+        "trigger": {
+          "event": "mail_from",
+          "keywords": [
+            "leave",
+            "holiday"
+          ],
+          "kind": "event",
+          "senders": []
+        }
+      },
+      "description": "Drafts a reply to HR questions by the team's rules.",
+      "id": "plugin.people.hr-replies",
+      "name": "HR replies",
+      "pluginId": "people",
+      "pluginName": "People templates"
+    },
+    {
+      "automation": {
+        "catchUp": false,
+        "deliver": {
+          "createTasks": false,
+          "draftReply": false,
+          "meetingSummary": "plugin.people.feedback",
+          "notify": false,
+          "today": false
+        },
+        "name": "One-on-one feedback",
+        "prompt": "",
+        "read": {
+          "calendarToday": false,
+          "commitmentsNotes": false,
+          "mailFromSenderDays": 0,
+          "needsReply": false,
+          "recentMessages": false,
+          "triggerConversation": false
+        },
+        "trigger": {
+          "event": "meeting_ready",
+          "keywords": [],
+          "kind": "event",
+          "senders": []
+        }
+      },
+      "description": "Makes feedback for each meeting.",
+      "id": "plugin.people.one-on-one",
+      "name": "One-on-one feedback",
+      "pluginId": "people",
+      "pluginName": "People templates"
+    },
+    {
+      "automation": {
+        "catchUp": false,
+        "deliver": {
+          "createTasks": false,
+          "draftReply": false,
+          "meetingSummary": null,
+          "notify": false,
+          "today": true
+        },
+        "name": "Team questions",
+        "prompt": "List the open questions.",
+        "read": {
+          "calendarToday": false,
+          "commitmentsNotes": false,
+          "mailFromSenderDays": 0,
+          "needsReply": false,
+          "recentMessages": false,
+          "triggerConversation": true
+        },
+        "trigger": {
+          "event": "chat_from",
+          "keywords": [],
+          "kind": "event",
+          "senders": []
+        }
+      },
+      "description": "Collects questions the team asks in Teams.",
+      "id": "plugin.people.team-questions",
+      "name": "Team questions",
+      "pluginId": "people",
+      "pluginName": "People templates"
+    },
+    {
+      "automation": {
+        "catchUp": false,
+        "deliver": {
+          "createTasks": false,
+          "draftReply": false,
+          "meetingSummary": null,
+          "notify": false,
+          "today": true
+        },
+        "name": "Weekly plan",
+        "prompt": "Plan my week.",
+        "read": {
+          "calendarToday": true,
+          "commitmentsNotes": false,
+          "mailFromSenderDays": 0,
+          "needsReply": false,
+          "recentMessages": false,
+          "triggerConversation": false
+        },
+        "trigger": {
+          "days": [
+            1
+          ],
+          "kind": "schedule",
+          "time": "08:00"
+        }
+      },
+      "description": "",
+      "id": "plugin.people.plan",
+      "name": "Weekly plan",
+      "pluginId": "people",
+      "pluginName": "People templates"
+    }
+  ],
+  "noteTemplates": [
+    {
+      "blurb": "Feedback for the people in the meeting.",
+      "color": "#2297F6",
+      "edited": false,
+      "extractTasks": true,
+      "icon": "note",
+      "id": "plugin.people.feedback",
+      "kind": "plugin",
+      "name": "Feedback",
+      "pluginId": "people",
+      "pluginName": "People templates",
+      "prompt": "Write feedback for {{me}} from {{transcript}}",
+      "sections": [
+        "summary",
+        "feedback"
+      ],
+      "skillPath": null
+    }
+  ]
+}

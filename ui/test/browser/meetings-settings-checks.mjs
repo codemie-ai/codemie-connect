@@ -5,17 +5,23 @@
 // Finder), Note templates (edit Meeting notes and save, Reset with Undo, add a skill, Edit the
 // template from a document), Automatic rules (add, reorder, test a title, delete with Undo),
 // Glossary & tags (typed and parsed without a re-render, then linked files) and Tasks. Both
-// themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen.
+// themes; 1440, 1000 and 1680 px; no horizontal overflow on any screen. Then a plugin's note
+// template (plugin templates spec § 5) in Default and in Compact: From plugins, View, Edit a copy,
+// Make default and Pin, and its text shown only as text.
 const dialog = '.ws-modal[open]';
 const submit = `${dialog} .ws-modal-footer button[type=submit]`;
 const toggleOf = action => `label.ws-switch:has([data-action="${action}"])`;
+/** An invented plugin's note template, as native lists it (contract fixture plugin-templates.json),
+ *  and one whose every text is HTML. */
+export const FEEDBACK = { blurb: 'Feedback for the people in the meeting.', color: '#2297F6', edited: false, extractTasks: true, icon: 'note', id: 'plugin.people.feedback', kind: 'plugin', name: 'Feedback', pluginId: 'people', pluginName: 'People templates', prompt: 'Write feedback for {{me}} from {{transcript}}', sections: ['summary', 'feedback'], skillPath: null };
+export const EVIL = { ...FEEDBACK, id: 'plugin.evil.notes', name: 'Notes <img src=x onerror="window.__xss=1">', blurb: 'Blurb <b>bold</b>', prompt: 'Prompt <script>window.__ran=1</script>', pluginId: 'evil', pluginName: 'Evil <i>plugin</i>' };
 
 export async function meetingSettingsChecks({ open, check, assert, shot, quiet, settled }) {
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
   const waitCall = (page, op, test = '() => true') => page.waitForFunction(([o, t]) => window.__bridgeCalls.some(([x, d]) => x === o && new Function('d', `return (${t})(d)`)(d)), [op, test]);
   const noOverflow = async (page, what) => {
-    const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-settings-panels, .ws-settings-content, .ws-ms-editor, .ws-ms-tpl-card, .ws-ms-rule, .ws-ms-md-card, .ws-ms-file-row, .ws-ms-pattern-preview, .ws-ms-location, .ws-modal[open] .ws-modal-body')].filter(el => el.clientWidth > 0).map(el => el.scrollWidth - el.clientWidth)));
+    const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-settings-panels, .ws-settings-content, .ws-ms-editor, .ws-ms-tpl-card, .ws-ms-rule, .ws-ms-md-card, .ws-ms-file-row, .ws-ms-pattern-preview, .ws-ms-location, .ws-ms-pins, .ws-modal[open] .ws-modal-body')].filter(el => el.clientWidth > 0).map(el => el.scrollWidth - el.clientWidth)));
     assert(overflow <= 0, `${what} overflows by ${overflow}px`);
   };
   const tab = async (page, id) => {
@@ -41,8 +47,12 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await check(`${tag}: settings meetings transcripts and folders`, async () => {
         await page.waitForSelector('.ws-ms-location');
         assert(await page.locator('.ws-settings-nav .ws-nav-group', { hasText: 'Meetings' }).count() === 1, 'the Meetings group');
+        // Default has Tasks as the last item of Meetings, as the original did (Compact keeps it in
+        // Workspace: settings-tasks-checks.mjs changes the view under an open menu): same ids.
         const order = await page.locator('.ws-settings-nav button[data-tab^="meetings-"]').evaluateAll(els => els.map(b => b.dataset.tab));
         assert(order.join() === 'meetings-transcripts,meetings-templates,meetings-rules,meetings-glossary,meetings-tasks', order.join());
+        const meetingsGroupOrder = await page.locator('.ws-settings-nav .ws-nav-section:has(.ws-nav-group:has-text("Meetings")) button[data-action="settings-tab"]').evaluateAll(els => els.map(b => b.dataset.tab));
+        assert(meetingsGroupOrder.join() === 'meetings-transcripts,meetings-templates,meetings-rules,meetings-glossary,meetings-tasks', meetingsGroupOrder.join());
         const toggle = '[data-action="meetings-settings-transcripts"]';
         assert(!await page.locator(toggle).isChecked(), 'off to begin with');
         // Declined in Microsoft: stays off and says why.
@@ -103,8 +113,18 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       await check(`${tag}: note templates: edit Meeting notes and save, reset with Undo, add a skill`, async () => {
         await tab(page, 'meetings-templates');
         await page.waitForSelector('.ws-ms-tpl-card[data-template="meeting-notes"]');
-        assert(await page.locator('.ws-ms-tpl-card').count() === 2, 'the two built-ins');
+        assert(await page.locator('.ws-ms-tpl-card').count() === 3, 'the three built-ins');
         assert(/default/i.test(await page.locator('.ws-ms-tpl-card[data-template="meeting-notes"] .ws-ms-tpl-badges').innerText()), 'Meeting notes is the default');
+        // No "When you open a meeting" card and no Pin item: nothing reads those settings now.
+        assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"], .ws-ms-pins').count() === 0, 'no open-a-meeting card');
+        const tplMenu = '.ws-ms-tpl-card[data-template="meeting-notes"] details[data-menu="ms-tpl-meeting-notes"]';
+        await page.click(`${tplMenu} > summary`);
+        assert(await page.locator(`${tplMenu} [data-action="meetings-settings-pin"], ${tplMenu} [data-action="meetings-settings-unpin"]`).count() === 0, 'no Pin item');
+        await page.evaluate(sel => document.querySelector(sel).scrollIntoView({ block: 'nearest' }), `${tplMenu}[open] .ws-menu-panel`);
+        await noOverflow(page, 'templates');
+        await shot(page, `${tag}-settings-meetings-template-menu`);
+        await page.click(`${tplMenu} > summary`);
+        await page.waitForSelector(`${tplMenu}:not([open])`);
         await noOverflow(page, 'templates');
         await shot(page, `${tag}-settings-meetings-templates`);
         await page.click('.ws-ms-tpl-open[data-id="meeting-notes"]');
@@ -177,7 +197,8 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
         await page.waitForSelector('.ws-ms-tpl-card:has-text("Client recap") .ws-badge-info');
         await noOverflow(page, 'templates of every kind');
         await shot(page, `${tag}-settings-meetings-templates-all`);
-        const mine = await page.locator('.ws-ms-tpl-card:has-text("Client recap")').getAttribute('data-template');
+        const recapId = await page.locator('.ws-ms-tpl-card:has-text("Client recap")').getAttribute('data-template');
+        const mine = recapId;
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] .ws-menu > summary`);
         await page.click(`.ws-ms-tpl-card[data-template="${mine}"] [data-action="meetings-settings-tpl-delete"]`);
         await page.waitForSelector(`${dialog}:has-text("Delete “Client recap”?")`);
@@ -193,6 +214,7 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
           await page.click('[data-menu="meetings-filter"] > summary');
           await page.click('[data-menu="meetings-filter"] [data-action="meeting-filter"][data-filter="all"]');
           await page.click('.ws-mtg-row[data-id="mtg-philips"]');
+          // Default's Notes section, as in the original.
           const notesTab = '[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-notes"]';
           await page.waitForSelector(notesTab);
           if (await page.locator(`${notesTab}[aria-selected="true"]`).count() === 0) await page.click(notesTab);
@@ -346,6 +368,73 @@ export async function meetingSettingsChecks({ open, check, assert, shot, quiet, 
       });
       await context.close().catch(() => {});
     }
+  }
+
+  // ---------------------------------------------------------------- note templates from plugins
+  for (const [view, theme, width, height] of [['default', 'dark', 1440, 900], ['compact', 'light', 1000, 760]]) {
+    const tag = `${view}-${theme}-${width}`;
+    const { page, context, errors } = await open({ theme, width, height, hash: '#/settings/meetings-templates', meetings: true, settings: { view }, patch: s => { s.noteTemplates = [...s.noteTemplates, FEEDBACK, EVIL]; } });
+    const card = `.ws-ms-tpl-card[data-template="${FEEDBACK.id}"]`;
+    await check(`${tag}: plugin note templates: From plugins, View read-only and back, Edit a copy and Make default`, async () => {
+      await page.waitForSelector(card);
+      const groups = await page.locator('.ws-ms-group-title').evaluateAll(els => els.map(h => h.firstChild.textContent));
+      assert(groups.at(-1) === 'From plugins', groups.join());
+      assert(await page.locator(`${card}:has-text("From People templates")`).count() === 1, 'the card names its plugin');
+      // ⋯: View, Edit a copy, Make default; no Edit, Reset, Delete or Pin.
+      await page.click(`${card} .ws-menu > summary`);
+      const items = await page.locator(`${card} .ws-menu-item`).evaluateAll(els => els.map(b => b.dataset.action));
+      assert(items.join() === 'meetings-settings-tpl-view,meetings-settings-tpl-dup,meetings-settings-tpl-default', items.join());
+      // No "When you open a meeting" card in either view.
+      assert(await page.locator('.ws-card:has([data-action="meetings-settings-open-on"]), [data-menu="ms-pin-add"]').count() === 0, `${view}: the open-a-meeting card`);
+      await page.keyboard.press('Escape');
+      // View from the card's button: read-only, the way back in the header, focus on Edit a copy.
+      await page.click(`${card} .ws-ms-tpl-open`);
+      await page.waitForSelector('.ws-ms-reader');
+      assert(await page.locator('.ws-settings-header h2').innerText() === 'Feedback', 'the header names it');
+      assert(await page.locator('.ws-settings-panels input, .ws-settings-panels textarea, .ws-settings-panels select, [data-action="meetings-settings-tpl-save"]').count() === 0, 'no field and no Save');
+      const read = await page.locator('.ws-ms-reader').innerText();
+      for (const text of ['Feedback for the people in the meeting.', 'From People templates', 'Write feedback for {{me}} from {{transcript}}', 'Summary', 'Finds tasks', 'Plugin template', 'Edit a copy']) assert(read.includes(text), `View shows ${text}`);
+      await page.waitForFunction(() => document.activeElement?.dataset.action === 'meetings-settings-tpl-dup');
+      await noOverflow(page, 'View');
+      await shot(page, `${tag}-settings-meetings-plugin-view`);
+      await page.click('[data-action="meetings-settings-tpl-view-close"]');
+      await page.waitForSelector(card);
+      await page.waitForFunction(id => document.activeElement?.matches(`.ws-ms-tpl-open[data-id="${id}"]`), FEEDBACK.id);
+      // Edit a copy from View: one custom template_save, the copy open in the editor, nothing else written.
+      const before = { save: (await calls(page, 'template_save')).length, settings: (await calls(page, 'settings_update')).length };
+      await page.click(`${card} .ws-ms-tpl-open`);
+      await page.click('.ws-ms-reader [data-action="meetings-settings-tpl-dup"]');
+      await page.waitForSelector('.ws-ms-editor:not(.ws-ms-reader) [data-ms-input="tpl-name"]');
+      assert(await page.$eval('[data-ms-input="tpl-name"]', el => el.value) === 'Feedback (copy)', 'the copy is open');
+      const saves = (await calls(page, 'template_save')).slice(before.save);
+      assert(saves.length === 1 && saves[0].kind === 'custom' && !('id' in saves[0]) && saves[0].prompt === FEEDBACK.prompt && saves[0].sections.join() === 'summary,feedback' && saves[0].color === FEEDBACK.color && saves[0].icon === 'note' && saves[0].extractTasks === true, JSON.stringify(saves));
+      assert((await calls(page, 'settings_update')).length === before.settings, 'the default and pins are not touched');
+      await page.click('[data-action="meetings-settings-tpl-close"]');
+      await page.waitForSelector(card);
+      assert(await page.locator('.ws-ms-tpl-card:has-text("Feedback (copy)")').count() === 1, 'the copy is one of yours');
+      // Make default from the ⋯.
+      await settled(page);
+      await page.click(`${card} .ws-menu > summary`);
+      await page.click(`${card} [data-action="meetings-settings-tpl-default"]`);
+      await waitCall(page, 'settings_update', `d => d.meetings?.defaultTemplate === ${JSON.stringify(FEEDBACK.id)}`);
+      await page.waitForSelector(`${card} .ws-badge:has-text("Default")`);
+      await noOverflow(page, 'Note templates with plugin templates');
+      await shot(page, `${tag}-settings-meetings-plugin-templates`);
+    });
+    await check(`${tag}: a plugin template's HTML shows as text on its card and in View`, async () => {
+      const evil = `.ws-ms-tpl-card[data-template="${EVIL.id}"]`;
+      await page.waitForSelector(evil);
+      assert((await page.locator(evil).innerText()).includes('Notes <img src=x onerror="window.__xss=1">'), 'the name as text');
+      await page.click(`${evil} .ws-ms-tpl-open`);
+      await page.waitForSelector('.ws-ms-reader');
+      const read = await page.locator('.ws-ms-reader').innerText();
+      for (const text of ['Blurb <b>bold</b>', 'From Evil <i>plugin</i>', 'Prompt <script>window.__ran=1</script>']) assert(read.includes(text), text);
+      assert(await page.locator('.ws-settings-panels img, .ws-settings-panels script, .ws-settings-panels b, .ws-settings-panels i').count() === 0, 'no element from the template');
+      assert(await page.evaluate(() => window.__xss === undefined && window.__ran === undefined), 'nothing ran');
+      await page.click('[data-action="meetings-settings-tpl-view-close"]');
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
   }
 
   // Knowledge (`obsidian` 1.3.0) in Settings › Meetings: default vault on Transcripts and per-rule Knowledge vault.

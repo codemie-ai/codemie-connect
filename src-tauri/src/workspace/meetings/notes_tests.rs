@@ -321,6 +321,59 @@ async fn queue_notes_twice_returns_the_running_job() {
 }
 
 #[tokio::test]
+async fn meeting_notes_with_run_uses_that_profile_and_model() {
+    let n = notes_env(vec![
+        outcome("# Chosen", json!([])),
+        outcome("# Route", json!([])),
+    ]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    let refused = make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({"run": {"profile": "codemie:prod", "model": "opus"}}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "validation");
+    assert_eq!(refused.field.as_deref(), Some("run"));
+    assert!(notes_jobs(&e.core).is_empty(), "nothing is queued");
+    let queued = make_notes(
+        e,
+        "m1",
+        "meeting-notes",
+        json!({"run": {"profile": "codemie:prod", "model": "haiku"}}),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    let done = job_by_id(&e.core, queued["jobId"].as_str().unwrap());
+    assert_eq!(done.state, "succeeded", "{done:?}");
+    assert_eq!(
+        done.payload["run"],
+        json!({"profile": "codemie:prod", "model": "haiku"})
+    );
+    // The next run, asked for without one, uses the route again.
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].profile_id, "codemie:prod");
+    assert_eq!(calls[0].model.as_deref(), Some("haiku"));
+    assert_eq!(calls[1].profile_id, "claude");
+    let runs = e.core.repo().unwrap().records_of_kind("ai_run").unwrap();
+    let chosen: Vec<_> = runs
+        .iter()
+        .filter(|r| r.data["chosen"] == true)
+        .map(|r| r.data["profile"].clone())
+        .collect();
+    assert_eq!(chosen, [json!("codemie:prod")]);
+}
+
+#[tokio::test]
 async fn notes_same_template_after_success_queues_again() {
     let n = notes_env(vec![
         outcome("# Version one", json!([])),
@@ -732,6 +785,58 @@ async fn auto_notes_follow_rules_and_wait() {
         .any(|j| j.payload["meetingId"] == "quiet"));
 }
 
+/// Review fix (Important 2 / Task 5 brief step 3's pin): a Formal-summary-style job
+/// (`meeting_notes:auto:<id>:<template>`) must not stand in for the meeting's own one automatic
+/// attempt (`meeting_notes:auto:<id>`) — the round must still queue the plain key.
+#[tokio::test]
+async fn a_summary_job_does_not_stand_in_for_the_meetings_own_automatic_notes() {
+    let n = notes_env(vec![]);
+    let e = &n.e;
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({"field": "title", "value": "Philips", "template": "short-summary", "autoNotes": true}),
+    )
+    .await
+    .unwrap();
+    let end = now() - 600;
+    put(
+        &e.core,
+        event("m1", SYNC, &rfc(end - 1800), &rfc(end), json!({})),
+    );
+    teams(&e.graph, &rfc(end - 1500), LONG_VTT);
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(meeting(&e.core, "m1").state, MeetingState::Downloaded);
+
+    // A Formal-summary automation already queued its own job for this meeting, under its own
+    // key, before the meeting's automatic attempt was due.
+    {
+        let mut r = e.core.repo().unwrap();
+        r.enqueue(&crate::workspace::new_job(
+            "meeting_notes",
+            "meeting_notes:auto:m1:formal-summary".into(),
+            Some("personal".into()),
+            Some(ACCT.into()),
+            now(),
+            json!({}),
+            json!({"meetingId": "m1", "title": SYNC, "templateId": "formal-summary",
+                "notesKey": "m1:formal-summary", "wishes": "", "findTasks": false,
+                "auto": true, "step": null, "steps": []}),
+        ))
+        .unwrap();
+    }
+
+    // The rule waits 15 minutes after the meeting; at that point the round still queues the
+    // meeting's own automatic key, undeterred by the summary job that already exists for it.
+    meetings_round_at(&e.core, end + 15 * 60).unwrap();
+    let auto = notes_jobs(&e.core);
+    assert!(
+        auto.iter().any(|j| j.key == "meeting_notes:auto:m1"),
+        "{auto:?}"
+    );
+}
+
 #[tokio::test]
 async fn meeting_doc_main_delete_and_edit() {
     let n = notes_env(vec![outcome("# A", json!([])), outcome("# B", json!([]))]);
@@ -1134,9 +1239,14 @@ async fn templates_and_rules_save_validate_and_delete() {
         .collect();
     assert_eq!(
         names,
-        vec!["Meeting notes", "Short summary", "My client recap"]
+        vec![
+            "Meeting notes",
+            "Short summary",
+            "Formal summary",
+            "My client recap"
+        ]
     );
-    let own = &s["noteTemplates"][2];
+    let own = &s["noteTemplates"][3];
     assert_eq!(
         (own["kind"].as_str(), own["id"].as_str()),
         (Some("custom"), Some(mine.as_str()))
@@ -2005,6 +2115,38 @@ async fn notes_asked_for_while_a_save_fails_follow_the_next_save_once() {
 }
 
 #[tokio::test]
+async fn notes_kept_while_a_save_fails_keep_their_run() {
+    let n = notes_env(vec![outcome("# Decisions", json!([]))]);
+    let e = &n.e;
+    let at = found_but_not_saved(e, "throttled").await;
+    make_notes(
+        e,
+        "m1",
+        "short-summary",
+        json!({"run": {"profile": "codemie:prod", "model": "haiku"}}),
+    )
+    .await
+    .unwrap();
+    run_jobs(&e.core).await;
+    let pending = meeting(&e.core, "m1").pending_notes.unwrap();
+    assert_eq!(pending.run.as_ref().unwrap().profile, "codemie:prod");
+    e.graph.answer_text(&content_url(ONLINE, "t1"), VTT);
+    super::round::meetings_round_at(&e.core, at + 600).unwrap();
+    let ran = run_jobs_ahead(&e.core, 600).await;
+    let notes: Vec<&Job> = ran.iter().filter(|j| j.kind == "meeting_notes").collect();
+    assert_eq!(notes.len(), 1, "{ran:#?}");
+    assert_eq!(notes[0].state, "succeeded", "{:?}", notes[0]);
+    assert_eq!(
+        notes[0].payload["run"],
+        json!({"profile": "codemie:prod", "model": "haiku"})
+    );
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].profile_id, "codemie:prod");
+    assert_eq!(calls[0].model.as_deref(), Some("haiku"));
+}
+
+#[tokio::test]
 async fn a_permanent_save_failure_shows_and_keeps_no_hidden_notes() {
     let n = notes_env(vec![outcome("# Automatic", json!([]))]);
     let e = &n.e;
@@ -2221,6 +2363,666 @@ async fn plugins_hear_transcribed_then_minutes_written() {
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[1]["rewritten"], true);
     assert_ne!(told[1]["revision"], told[0]["revision"]);
+}
+
+/// The menu bar's "meetings with new notes": `menu_bar_seen` marks a meeting or the automation
+/// results seen, and editing or choosing in a meeting stamps it seen in the same request.
+#[tokio::test]
+async fn menu_bar_seen_clears_and_meeting_ops_stamp() {
+    use crate::workspace::menu_bar;
+    let n = notes_env(vec![outcome("# A", json!([]))]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    let start_over = || menu_bar::reset_seen_for_tests(&mut e.core.repo().unwrap(), now() - 100);
+    start_over();
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let menu = || async {
+        e.core
+            .request(read(Operation::Snapshot, json!({})))
+            .await
+            .unwrap()["snapshot"]["menuBar"]
+            .clone()
+    };
+    assert_eq!(menu().await["newMeetings"], json!(["m1"]));
+
+    let seen = op(&e.core, Operation::MenuBarSeen, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    assert_eq!(seen, json!({"seen": true}));
+    assert_eq!(menu().await["newMeetings"], json!([]));
+
+    // An automation result made after the mark, then seen.
+    put(
+        &e.core,
+        Record {
+            id: "run-1".into(),
+            kind: "automation_run".into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "automation".into(),
+            revision: "v1".into(),
+            updated_at: now() - 10,
+            data: json!({"automationId": "auto-brief", "status": "ok", "startedAt": now() - 15,
+                "delivered": ["today"]}),
+        },
+    );
+    assert_eq!(menu().await["sources"]["automations"], 1);
+    op(
+        &e.core,
+        Operation::MenuBarSeen,
+        json!({"automations": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(menu().await["sources"]["automations"], 0);
+
+    let gone = op(
+        &e.core,
+        Operation::MenuBarSeen,
+        json!({"meetingId": "nope"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.code, "not_found");
+    assert_eq!(gone.message, "This meeting is no longer available.");
+    let nothing = op(&e.core, Operation::MenuBarSeen, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(nothing.code, "validation");
+    assert_eq!(nothing.message, "Say what was seen.");
+    for said in [json!({"meetingId": ""}), json!({"automations": false})] {
+        let e = op(&e.core, Operation::MenuBarSeen, said.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("validation", "Say what was seen."),
+            "{said}"
+        );
+    }
+
+    // Editing the notes stamps the meeting seen.
+    start_over();
+    assert_eq!(menu().await["newMeetings"], json!(["m1"]));
+    op(
+        &e.core,
+        Operation::MeetingDoc,
+        json!({"meetingId": "m1", "docId": "meeting-notes", "action": "edit",
+            "text": "# A, edited", "baseVersion": 1, "baseRev": 1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(menu().await["newMeetings"], json!([]));
+
+    // So does choosing in it.
+    start_over();
+    assert_eq!(menu().await["newMeetings"], json!(["m1"]));
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": "m1", "auto": false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(menu().await["newMeetings"], json!([]));
+}
+
+/// The stamp finds the meeting under the account that stored it, whichever account is active
+/// (`target()` resolves it under the workspace's bound account), and switching accounts does not
+/// drop the marks of the other account's meetings.
+#[tokio::test]
+async fn meeting_stamp_follows_the_meetings_own_account() {
+    use crate::workspace::menu_bar;
+    let n = notes_env(vec![]);
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    let mut r = e.core.repo().unwrap();
+    let mut s = r.settings().unwrap();
+    s.active_connection = Some("another-account".into());
+    r.settings_update(&s).unwrap();
+    menu_bar::mark_meeting(&mut r, "m1", now()).unwrap();
+    menu_bar::mark_automations(&mut r, now()).unwrap();
+    assert!(menu_bar::seen(&r).meetings.contains_key("m1"));
+    let gone = menu_bar::mark_meeting(&mut r, "nope", now()).unwrap_err();
+    assert_eq!(gone.code, "not_found");
+    assert!(menu_bar::seen(&r).meetings.contains_key("m1"));
+}
+
+/// What the runner gives back when a model answered in its text instead of the structured
+/// output the schema asked for (an Ollama model behind CodeMie): `invalid_output`, the answer
+/// kept as what the run spent.
+fn text_answer(text: &str) -> std::result::Result<RunOutcome, AiError> {
+    Err(
+        AiError::new(ErrorClass::InvalidOutput).with_spent(RunOutcome {
+            structured: None,
+            text: text.into(),
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 155_000,
+            model: Some("gemma4-26b-64k".into()),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn notes_from_a_local_model_are_read_from_its_text() {
+    let envelope = r##"{"notesMarkdown": "# Синк\n\n- Решили: пилот в декабре", "tasks": [{"title": "Подготовить демо", "owner": "Marek Novak", "due": "", "line": 1, "confidence": "high",},],}"##;
+    let markdown = "# Синк\n\n- Решили: пилот в декабре\n- Марек готовит демо";
+    let n = notes_env(vec![
+        text_answer(&format!("```json\n{envelope}\n```")),
+        text_answer(&format!(
+            "Конечно! Вот заметки по встрече:\n\n{envelope}\n\nЕсли нужно, могу сократить."
+        )),
+        text_answer(&format!(
+            "<think>\nThe template wants {{informal}} notes. JSON with notesMarkdown.\n</think>\n{envelope}"
+        )),
+        text_answer(&format!("<think>Пишу заметки.</think>\n\n{markdown}\n")),
+    ]);
+    let e = &n.e;
+    let dir = downloaded(e, "m1").await;
+    for round in 1..=4 {
+        make_notes(e, "m1", "meeting-notes", json!({}))
+            .await
+            .unwrap();
+        let ran = run_jobs(&e.core).await;
+        let job = ran.iter().find(|j| j.kind == "meeting_notes").unwrap();
+        assert_eq!(job.state, "succeeded", "round {round}: {job:?}");
+        let notes = text(&dir.join("notes.md"));
+        assert!(
+            notes.starts_with("# Синк\n\n- Решили: пилот в декабре"),
+            "round {round}: {notes}"
+        );
+        assert!(
+            !notes.contains("think") && !notes.contains("```"),
+            "{notes}"
+        );
+        // The task the JSON rounds found, once; the Markdown round finds none.
+        assert_eq!(tasks_of(&e.core, "m1").len(), 1, "round {round}");
+    }
+    assert_eq!(
+        text(&dir.join("notes.md")),
+        markdown,
+        "Markdown with no JSON at all is the notes"
+    );
+}
+
+#[tokio::test]
+async fn a_cut_off_answer_fails_and_run_log_keeps_its_beginning() {
+    // A sentinel at the start, cut off by the output limit long after 4,000 characters.
+    let long = format!(
+        "{{\"notesMarkdown\": \"SENTINEL-OLLAMA-7f3 {}",
+        "очень длинные заметки ".repeat(400)
+    );
+    let n = notes_env(vec![
+        text_answer(&long),
+        text_answer("<think>Let me think about the {notesMarkdown"),
+        text_answer("   "),
+    ]);
+    let e = &n.e;
+    let dir = downloaded(e, "m1").await;
+    for _ in 0..3 {
+        make_notes(e, "m1", "meeting-notes", json!({}))
+            .await
+            .unwrap();
+        let ran = run_jobs(&e.core).await;
+        let job = ran.iter().find(|j| j.kind == "meeting_notes").unwrap();
+        assert_eq!(job.error_code.as_deref(), Some("invalid_output"), "{job:?}");
+    }
+    assert!(!dir.join("notes.md").exists());
+    let log = text(&dir.join("run.log"));
+    assert!(log.contains("Meeting notes · failed"), "{log}");
+    assert!(
+        log.contains("Claude’s answer, its first 4,000 characters:"),
+        "{log}"
+    );
+    assert!(log.contains("SENTINEL-OLLAMA-7f3"), "{log}");
+    let kept: String = long.chars().take(4000).collect();
+    assert!(log.contains(&kept), "the first 4,000 characters");
+    assert!(!log.contains(&long.chars().take(4001).collect::<String>()));
+    assert!(
+        log.contains("<think>Let me think about the {notesMarkdown"),
+        "{log}"
+    );
+    // Never the ledger.
+    let runs = e.core.repo().unwrap().records_of_kind("ai_run").unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs
+        .iter()
+        .all(|r| !r.data.to_string().contains("SENTINEL")));
+}
+
+/// Final review M3: with review off, the tasks the notes find go straight to the active
+/// provider, so their push is queued at once rather than left for the background round.
+#[tokio::test]
+async fn tasks_the_notes_hand_to_a_provider_are_pushed_at_once() {
+    let n = notes_env(vec![outcome(
+        "# Sync\n\n## Action Items\n- Send the notes",
+        json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
+    )]);
+    let e = &n.e;
+    {
+        let mut r = e.core.repo().unwrap();
+        let mut s = r.settings().unwrap();
+        s.tasks.provider = "plugin:todoist".into();
+        s.meetings.review = false;
+        r.settings_update(&s).unwrap();
+    }
+    downloaded(e, "m1").await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let tasks = tasks_of(&e.core, "m1");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].data["pending"], true, "{}", tasks[0].data);
+    assert!(
+        !jobs(&e.core, "task_sync").is_empty(),
+        "a task_sync job was queued"
+    );
+}
+
+// ------------------------------------------------- plugin note templates (plugin-templates §3)
+
+use crate::workspace::plugin_templates::testing as plugin;
+
+const FEEDBACK: &str = "plugin.people.feedback";
+
+fn rules_of(core: &Core) -> Vec<super::rules::Rule> {
+    let mut rules: Vec<super::rules::Rule> = core
+        .repo()
+        .unwrap()
+        .local_records("personal", super::rules::KIND)
+        .unwrap()
+        .iter()
+        .filter_map(super::rules::from_record)
+        .collect();
+    rules.sort_by_key(|r| r.order);
+    rules
+}
+
+/// The template `resolve` gives meeting `id` from what is stored now, and why.
+fn resolved(core: &Core, id: &str) -> (String, super::templates::Why) {
+    let m = meeting(core, id);
+    let rules = rules_of(core);
+    let r = core.repo().unwrap();
+    let event = r.record("event", id, Some(ACCT), None).unwrap();
+    let all = core.note_templates(&r.local_records("personal", super::templates::KIND).unwrap());
+    let settings = r.settings().unwrap().meetings;
+    let (t, why) = super::templates::resolve(&m, &event.data, &rules, &settings, &all);
+    (t.id, why)
+}
+
+#[tokio::test]
+async fn make_notes_and_a_meetings_choice_take_a_plugin_template_while_it_is_there() {
+    let n = notes_env(vec![]);
+    let e = &n.e;
+    plugin::install_feedback(&e.core);
+    downloaded(e, "m1").await;
+    let queued = make_notes(e, "m1", FEEDBACK, json!({})).await.unwrap();
+    let job = job_by_id(&e.core, queued["jobId"].as_str().unwrap());
+    assert_eq!(job.payload["templateId"], FEEDBACK);
+    assert_eq!(job.payload["notesKey"], format!("m1:{FEEDBACK}"));
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": "m1", "template": FEEDBACK}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(meeting(&e.core, "m1").template.as_deref(), Some(FEEDBACK));
+    assert_eq!(
+        resolved(&e.core, "m1"),
+        (FEEDBACK.to_string(), super::templates::Why::Meeting)
+    );
+
+    // Off: Make notes can't use it; the meeting keeps its choice and uses the rule, then the
+    // default.
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({"field": "title", "value": "Philips", "template": "short-summary"}),
+    )
+    .await
+    .unwrap();
+    plugin::turn(&e.core, "people", false);
+    let err = make_notes(e, "m1", FEEDBACK, json!({})).await.unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), err.message.as_str()),
+        ("validation", "Choose a note template.")
+    );
+    let rule = rules_of(&e.core)[0].id.clone();
+    assert_eq!(
+        resolved(&e.core, "m1"),
+        (
+            "short-summary".to_string(),
+            super::templates::Why::Rule(rule.clone())
+        )
+    );
+    op(&e.core, Operation::MeetingRuleDelete, json!({"id": rule}))
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved(&e.core, "m1"),
+        ("meeting-notes".to_string(), super::templates::Why::Default)
+    );
+    assert_eq!(meeting(&e.core, "m1").template.as_deref(), Some(FEEDBACK));
+    // Back on: the choice works again.
+    plugin::turn(&e.core, "people", true);
+    assert_eq!(
+        resolved(&e.core, "m1"),
+        (FEEDBACK.to_string(), super::templates::Why::Meeting)
+    );
+}
+
+#[tokio::test]
+async fn a_queued_plugin_template_runs_its_prompt_or_fails_once_it_is_gone() {
+    let n = notes_env(vec![outcome("# Feedback", json!([]))]);
+    let e = &n.e;
+    plugin::install_feedback(&e.core);
+    downloaded(e, "m1").await;
+    make_notes(e, "m1", FEEDBACK, json!({})).await.unwrap();
+    let ran = run_jobs(&e.core).await;
+    assert_eq!(ran[0].state, "succeeded", "{:?}", ran[0].result);
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].input["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Write feedback for Taylor Morgan"));
+    assert_eq!(meeting(&e.core, "m1").docs[0].template, FEEDBACK);
+
+    // Queued while it was on, run after it went off: fails as a deleted template does.
+    let queued = make_notes(e, "m1", FEEDBACK, json!({})).await.unwrap();
+    plugin::turn(&e.core, "people", false);
+    run_jobs(&e.core).await;
+    let job = job_by_id(&e.core, queued["jobId"].as_str().unwrap());
+    assert_eq!(job.state, "failed");
+    assert!(job
+        .result
+        .as_deref()
+        .unwrap()
+        .contains("This note template no longer exists. Choose another one."));
+    assert_eq!(n.runner.calls().len(), 1, "Claude is not asked");
+}
+
+/// Notes asked for with the plugin's template while the save failed: queued after the next save
+/// while the plugin is on; dropped, as for a deleted template, once it is off.
+#[tokio::test]
+async fn notes_waiting_for_a_save_follow_a_plugin_template() {
+    for on in [true, false] {
+        let n = notes_env(vec![outcome("# Feedback", json!([]))]);
+        let e = &n.e;
+        plugin::install_feedback(&e.core);
+        let at = found_but_not_saved(e, "throttled").await;
+        make_notes(e, "m1", FEEDBACK, json!({})).await.unwrap();
+        run_jobs(&e.core).await;
+        assert_eq!(
+            meeting(&e.core, "m1").pending_notes.unwrap().template_id,
+            FEEDBACK
+        );
+        if !on {
+            plugin::turn(&e.core, "people", false);
+        }
+        e.graph.answer_text(&content_url(ONLINE, "t1"), VTT);
+        super::round::meetings_round_at(&e.core, at + 600).unwrap();
+        run_jobs_ahead(&e.core, 600).await;
+        let m = meeting(&e.core, "m1");
+        assert!(m.pending_notes.is_none(), "{on}");
+        let notes = notes_jobs(&e.core);
+        if on {
+            assert_eq!(notes.len(), 2, "{on}");
+            let after = notes.iter().find(|j| j.state == "succeeded").unwrap();
+            assert_eq!(after.payload["templateId"], FEEDBACK);
+            assert_eq!(m.docs[0].template, FEEDBACK);
+        } else {
+            assert_eq!(notes.len(), 1, "only the failed one: {notes:#?}");
+            assert!(m.docs.is_empty());
+            assert!(n.runner.calls().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn automatic_notes_take_the_rules_plugin_template_and_its_newest_prompt() {
+    // Right after a save: a meeting that asked for its notes at once.
+    let n = notes_env(vec![outcome("# Feedback", json!([]))]);
+    let e = &n.e;
+    plugin::install_feedback(&e.core);
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({"field": "title", "value": "Philips", "template": FEEDBACK, "autoNotes": true}),
+    )
+    .await
+    .unwrap();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": "m1", "auto": true}),
+    )
+    .await
+    .unwrap();
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let auto = notes_jobs(&e.core);
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0].key, "meeting_notes:auto:m1");
+    assert_eq!(auto[0].payload["templateId"], FEEDBACK);
+    assert_eq!(auto[0].state, "succeeded", "{:?}", auto[0].result);
+
+    // From the round: the rule's template, with the prompt the installed file has at the run.
+    let n = notes_env(vec![outcome("# Feedback", json!([]))]);
+    let e = &n.e;
+    plugin::install_feedback(&e.core);
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({"field": "title", "value": "Philips", "template": FEEDBACK, "autoNotes": true}),
+    )
+    .await
+    .unwrap();
+    let end = now() - 600;
+    put(
+        &e.core,
+        event("auto", SYNC, &rfc(end - 1800), &rfc(end), json!({})),
+    );
+    teams(&e.graph, &rfc(end - 1500), LONG_VTT);
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    meetings_round_at(&e.core, end + 15 * 60).unwrap();
+    let auto = notes_jobs(&e.core);
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0].payload["templateId"], FEEDBACK);
+    let file = plugin::installed(&e.core, "people").join("templates/feedback.json");
+    let mut changed = plugin::feedback();
+    changed["note"]["prompt"] = json!("VERSION TWO for {{me}}");
+    std::fs::write(&file, changed.to_string()).unwrap();
+    e.core.refresh_plugin_templates();
+    assert!(n.runner.calls().is_empty(), "nothing ran before it");
+    run_jobs_ahead(&e.core, 300).await;
+    let calls = n.runner.calls();
+    assert_eq!(calls.len(), 1);
+    let instructions = calls[0].input["instructions"].as_str().unwrap();
+    assert!(instructions.contains("VERSION TWO for Taylor Morgan"));
+    assert!(!instructions.contains("Write feedback"));
+}
+
+/// The rule's plugin template is off: the rule still makes notes, with the default, or with
+/// Meeting notes when the default is that missing template too.
+#[tokio::test]
+async fn automatic_notes_fall_back_when_the_rules_plugin_template_is_gone() {
+    for (default, used) in [
+        ("short-summary", "short-summary"),
+        (FEEDBACK, "meeting-notes"),
+    ] {
+        let n = notes_env(vec![]);
+        let e = &n.e;
+        plugin::install_feedback(&e.core);
+        op(
+            &e.core,
+            Operation::MeetingRuleSave,
+            json!({"field": "title", "value": "Philips", "template": FEEDBACK, "autoNotes": true}),
+        )
+        .await
+        .unwrap();
+        {
+            let mut r = e.core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meetings.default_template = default.into();
+            r.settings_update(&s).unwrap();
+        }
+        plugin::turn(&e.core, "people", false);
+        let end = now() - 600;
+        put(
+            &e.core,
+            event("auto", SYNC, &rfc(end - 1800), &rfc(end), json!({})),
+        );
+        teams(&e.graph, &rfc(end - 1500), LONG_VTT);
+        meetings_round_at(&e.core, now()).unwrap();
+        run_jobs(&e.core).await;
+        meetings_round_at(&e.core, end + 15 * 60).unwrap();
+        let auto = notes_jobs(&e.core);
+        assert_eq!(auto.len(), 1, "{default}");
+        assert_eq!(auto[0].payload["templateId"], used, "{default}");
+        // Nothing the person chose was rewritten.
+        assert_eq!(rules_of(&e.core)[0].template, FEEDBACK);
+        let s = e.core.repo().unwrap().settings().unwrap();
+        assert_eq!(s.meetings.default_template, default);
+    }
+}
+
+#[tokio::test]
+async fn rules_take_a_plugin_template_only_while_it_is_there_except_for_undo() {
+    let e = env();
+    let rule = |data: Value| op(&e.core, Operation::MeetingRuleSave, data);
+    plugin::install_feedback(&e.core);
+    let id = rule(json!({"field": "title", "value": "Philips", "template": FEEDBACK}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = rule(json!({"field": "title", "value": "Sprint", "template": "short-summary"}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    plugin::turn(&e.core, "people", false);
+    let refused = |what: &str, err: WorkspaceError| {
+        assert_eq!(
+            (
+                err.code.as_str(),
+                err.field.as_deref(),
+                err.message.as_str()
+            ),
+            ("validation", Some("template"), "Choose a note template."),
+            "{what}"
+        );
+    };
+    // A new or changed choice is refused.
+    refused(
+        "new",
+        rule(json!({"field": "title", "value": "Retro", "template": FEEDBACK}))
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        "changed",
+        rule(json!({"id": other, "template": FEEDBACK}))
+            .await
+            .unwrap_err(),
+    );
+    // A rule that already has it keeps it through other changes.
+    rule(json!({"id": id, "value": "Philips sync"}))
+        .await
+        .unwrap();
+    assert_eq!(rules_of(&e.core)[0].template, FEEDBACK);
+
+    // Undo of a delete: restore brings back a missing plugin template, and nothing else.
+    let deleted = op(&e.core, Operation::MeetingRuleDelete, json!({"id": id}))
+        .await
+        .unwrap();
+    let mut body = deleted["body"].clone();
+    body["id"] = id.clone().into();
+    refused("no restore", rule(body.clone()).await.unwrap_err());
+    let mut gone = body.clone();
+    gone["template"] = "gone-recap".into();
+    gone["restore"] = true.into();
+    refused("not a plugin's", rule(gone).await.unwrap_err());
+    let mut restore = body.clone();
+    restore["restore"] = true.into();
+    refused(
+        "the rule exists",
+        rule(json!({"id": other, "template": FEEDBACK, "restore": true}))
+            .await
+            .unwrap_err(),
+    );
+    rule(restore).await.unwrap();
+    let back = rules_of(&e.core);
+    assert_eq!(back[0].id, id);
+    assert_eq!(back[0].template, FEEDBACK);
+    assert_eq!(back[0].value, "Philips sync");
+}
+
+#[tokio::test]
+async fn plugin_templates_cant_be_changed_or_deleted() {
+    let e = env();
+    plugin::install_feedback(&e.core);
+    op(
+        &e.core,
+        Operation::MeetingRuleSave,
+        json!({"field": "title", "value": "Philips", "template": FEEDBACK}),
+    )
+    .await
+    .unwrap();
+    {
+        let mut r = e.core.repo().unwrap();
+        let mut s = r.settings().unwrap();
+        s.meetings.default_template = FEEDBACK.into();
+        s.meetings.summary_tabs = vec![FEEDBACK.into()];
+        r.settings_update(&s).unwrap();
+    }
+    for (op_, data) in [
+        (
+            Operation::TemplateSave,
+            json!({"id": FEEDBACK, "name": "Mine now", "prompt": "p"}),
+        ),
+        (
+            Operation::TemplateSave,
+            json!({"id": "plugin.other.x", "name": "X", "prompt": "p"}),
+        ),
+        (Operation::TemplateDelete, json!({"id": FEEDBACK})),
+        (Operation::TemplateDelete, json!({"id": "plugin.gone.x"})),
+    ] {
+        let err = op(&e.core, op_, data.clone()).await.unwrap_err();
+        assert_eq!(
+            (err.code.as_str(), err.message.as_str()),
+            (
+                "validation",
+                "Plugin templates can't be changed. Edit a copy instead."
+            ),
+            "{data}"
+        );
+    }
+    // Nothing was written.
+    let r = e.core.repo().unwrap();
+    assert!(r
+        .local_records("personal", super::templates::KIND)
+        .unwrap()
+        .is_empty());
+    let s = r.settings().unwrap().meetings;
+    assert_eq!(s.default_template, FEEDBACK);
+    assert_eq!(s.summary_tabs, vec![FEEDBACK.to_string()]);
+    drop(r);
+    assert_eq!(rules_of(&e.core)[0].template, FEEDBACK);
 }
 
 #[tokio::test]

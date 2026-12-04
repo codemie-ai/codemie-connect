@@ -167,6 +167,7 @@ export function createPluginHost({
     closePort(rec);
     rec.contrib = EMPTY;
     rec.ready = false;
+    rec.el?.removeAttribute?.('data-plugin-ready');
     rec.error = '';
     rec.slots = null;
     rec.sheet = false;
@@ -285,7 +286,12 @@ export function createPluginHost({
 
   function event(rec, m) {
     switch (m.type) {
-      case 'ready': rec.ready = true; rec.error = ''; return onChange();
+      case 'ready':
+        rec.ready = true;
+        rec.error = '';
+        // On the element too, so a page check (the real-app tour's) can see the frame is up.
+        rec.el?.setAttribute?.('data-plugin-ready', '');
+        return onChange();
       case 'error':
         rec.error = m.message;
         if (rec.errors.length < MAX_ERRORS && !rec.errors.includes(m.message)) rec.errors.push(m.message);
@@ -315,8 +321,8 @@ export function createPluginHost({
         // The text of its call slots, for the meeting the window shows now only.
         if (m.call !== (call?.name || '')) return;
         const had = JSON.stringify(rec.slots);
-        rec.slots = m.call && (m.header.length || m.menu.length || m.minutes.length)
-          ? { call: m.call, header: m.header, menu: m.menu, minutes: m.minutes } : null;
+        rec.slots = m.call && (m.header.length || m.menu.length || m.minutes.length || m.lines.length)
+          ? { call: m.call, header: m.header, menu: m.menu, minutes: m.minutes, lines: m.lines } : null;
         if (JSON.stringify(rec.slots) !== had) onSlots();
         return;
       }
@@ -476,7 +482,8 @@ export function createPluginHost({
   }
 
   /** What plugins' `call.*` slots say for that meeting, as text:
-   *  [{plugin, pluginName, call, header: [text], menu: [label], minutes: [text]}]. */
+   *  [{plugin, pluginName, call, header: [text], menu: [label], minutes: [text], lines: [text]}]
+   *  (`lines`: each `call.minutes` item as one line). */
   function callSlots() {
     if (!call) return [];
     return [...frames.values()].filter(rec => rec.slots?.call === call.name)

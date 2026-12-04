@@ -10,7 +10,8 @@ use super::record::*;
 use super::rules::{self, Rule};
 use super::templates::{self, Template};
 use crate::ai::stream::{AiError, ErrorClass};
-use crate::workspace::{ai::chosen_profile, graph, models::*, new_job, Core};
+use crate::workspace::ai::{chosen_profile, requested_run};
+use crate::workspace::{graph, menu_bar, models::*, new_job, Core};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -35,9 +36,10 @@ impl Core {
         }
     }
 
-    /// `meeting_notes {meetingId, templateId, wishes?, findTasks?, remember?}`: queues notes
-    /// with one template; while a run of the same template for the meeting is waiting or
-    /// running, that job is returned. A meeting whose transcript is still in Teams has it saved
+    /// `meeting_notes {meetingId, templateId, wishes?, findTasks?, remember?, run?}`: queues
+    /// notes with one template (on `run`'s profile and model when given, checked before the
+    /// lock); while a run of the same template for the meeting is waiting or running, that
+    /// job is returned. A meeting whose transcript is still in Teams has it saved
     /// first. `remember` makes the meeting's title a rule (first in the list) for the template.
     fn queue_notes(&self, req: &Request) -> Result<Value> {
         let t = self.target(req)?;
@@ -70,6 +72,7 @@ impl Core {
             false,
             "Choose whether it is one of many.",
         )?;
+        let run = requested_run(&req.data)?;
         let knowledge_vault = req
             .data
             .get("knowledgeVault")
@@ -121,11 +124,11 @@ impl Core {
         }
         let mut r = self.repo()?;
         let settings = r.settings()?;
-        let all = templates::all(&r.local_records(&t.w.id, templates::KIND)?);
+        let all = self.note_templates(&r.local_records(&t.w.id, templates::KIND)?);
         let template = templates::find(&all, template_id)
             .cloned()
             .ok_or_else(|| invalid("Choose a note template."))?;
-        if chosen_profile(&settings.ai, Purpose::Meeting).is_none() {
+        if run.is_none() && chosen_profile(&settings.ai, Purpose::Meeting).is_none() {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
         }
         let key = format!("{}:{}", t.id, template.id);
@@ -188,6 +191,9 @@ impl Core {
         let mut payload = json!({"meetingId": t.id, "title": m.title, "templateId": template.id,
             "notesKey": key, "wishes": wishes, "findTasks": find_tasks, "auto": false,
             "batch": batch, "step": null, "steps": steps});
+        if let Some(run) = run {
+            payload["run"] = json!(run);
+        }
         if let Some(kv) = knowledge_vault {
             payload["knowledgeVault"] = json!(kv);
         }
@@ -224,7 +230,7 @@ impl Core {
             m.template = match v {
                 Value::Null => None,
                 v => {
-                    let all = templates::all(&r.local_records(&t.w.id, templates::KIND)?);
+                    let all = self.note_templates(&r.local_records(&t.w.id, templates::KIND)?);
                     let chosen = v
                         .as_str()
                         .and_then(|id| templates::find(&all, id))
@@ -247,6 +253,8 @@ impl Core {
                 valid_knowledge_vault(v, "knowledgeVault", "Choose a Knowledge vault.")?;
         }
         store(&mut r, &t.c, &source, &m)?;
+        // The person is in this meeting: its notes are seen (menu-bar design §2).
+        menu_bar::mark_meeting(&mut r, &t.id, now())?;
         Ok(json!({"saved": true}))
     }
 
@@ -304,7 +312,9 @@ impl Core {
         if folder::write_file(&dir.join("meta.json"), meta_json(&m).as_bytes()).is_err() {
             log::warn!("meetings: cannot rewrite meta.json");
         }
-        store(&mut *self.repo()?, &t.c, &source, &m)?;
+        let mut r = self.repo()?;
+        store(&mut r, &t.c, &source, &m)?;
+        menu_bar::mark_meeting(&mut r, &t.id, now())?;
         Ok(if action == "delete" {
             json!({"deleted": true})
         } else {

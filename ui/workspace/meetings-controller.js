@@ -1,6 +1,8 @@
-// The Meetings controller (spec "Meetings page"): opening a meeting from anywhere (`open`), the
-// list (filters, search, folding days, hiding meetings, the row menu), selection and ↑/↓, the four tabs (page sections,
-// which can sit side by side; the list's section collapses), Make notes (one meeting, for all, Try again),
+// The Meetings controller (spec "Meetings page", 2026-11-23-meetings-view-design.md): opening a
+// meeting from anywhere (`open`), the list (filters, search, folding days, hiding meetings, the row
+// menu), selection and ↑/↓, the meeting's Notes, Transcript, Tasks and Files (Default's page
+// sections; Compact's tabs, with ←/→), the list's section collapsing, Make notes (one meeting,
+// for all, Try again),
 // Check now, Download again, Import, speakers, the template and automatic notes, documents (view,
 // Side by side, versions, main, delete, edit against the version it was opened on), files, and
 // the right next step for every error. It keeps a per-meeting cache of `meeting_read` answers
@@ -8,17 +10,21 @@
 // `doc-*` actions here; everything it touches is injected, so node:test drives it without a
 // browser. No optimistic updates: every change is an operation and the snapshot after it.
 import { escapeHtml } from './store.js';
-import { DEFAULT_FILTERS } from './tasks-model.js';
+import { DEFAULT_FILTERS, tasksOf, taskStatus } from './tasks-model.js';
+import { addedLine } from './task-target.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
+  MEETING_SECTIONS, callOfMeeting, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, paneForView, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
 import { plural } from './view-meeting-tabs.js';
+import { viewOf } from './view-mode.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
+/** The "Run with" control of the Make notes dialog (the Notes pane's is `notes-run`). */
+const DIALOG_RUN = 'notes-run-dialog';
 const GLOSSARY_FOR_MS = 60_000;
 /** A friendly error that keeps the code the next step depends on. */
 const problemOf = (code, message) => Object.assign(new Error(message), { code });
@@ -38,22 +44,66 @@ const ONE_MEETING = {
  * re-renders; `render()` a re-render; `route(name, tab)` navigation (it writes the hash); the
  * dialogs and `toast(message, tone, {label, run})`; `writeText` the clipboard; `downloadText(name,
  * text)` a file in Downloads; `focus(selectors)` focus after a render; `syncHash()` writes
- * `#/meetings/<id>/<tab>` after a selection or tab change; `ensureClaudeChoice()` asks which
+ * `#/meetings/<id>/<pane>` after a selection or pane change; `ensureClaudeChoice()` asks which
  * Claude writes (null when cancelled); `moveTask(id, status, {log})` the Tasks board's move;
  * `connect(capabilities)` a Microsoft sign-in for more access; `showEvent(id)` the calendar's
- * event card; `canRender()` whether a read may re-render now. `dock` is the page's sections:
- * `layout()`, `collapse(id, on)` (a section, or the one holding tab `id`; it re-renders),
- * `visible()` the tabs in view, and `show(id)` brings tab `id` into view in the section that
- * holds it (the caller re-renders).
+ * event card; `canRender()` whether a read may re-render now.
+ * `dock` is the page's sections: `layout()`, `collapse(id, on)` (a section, or the one holding
+ * tab `id`; it re-renders), `fold(id, on)` the same change stored without a draw, `visible()` the
+ * tabs in view, and `show(id)` brings tab `id` into view in the section that holds it (the caller
+ * re-renders). `view()` is the view drawn, `'default'` (the original sections: Notes, Transcript,
+ * Tasks and Files, `state.meetings.pane` the one the hash names) or `'compact'` (the meeting's
+ * section with the same four as tabs, `state.meetings.pane` the one shown).
  */
 export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
+  // The Make notes form's "Run with" pick: `runFor(pick, purpose)` is the request's `run` (null
+  // for none; "All meeting notes" saves the route first), `showRun(id)` draws the control `id`
+  // again from its pick (the dialog's, which a render doesn't reach).
+  runFor = async () => null, showRun = () => {}, readClaude = () => {},
   pluginCall = async () => null, openPlugin = async () => {},
-  dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
+  dock = { layout: () => null, collapse: async () => false, fold: () => {}, visible: () => [], show: () => {} },
+  view = () => viewOf(snap().settings),
+  // The Tasks section's Accept and Accept all (spec "The task target"): Connect's own board by default; app.js passes `activeTaskTarget`,
+  // the active provider's.
+  taskTarget = { label: 'Tasks', add: async () => ({ done: [], failed: [] }) },
 }) {
   const v = () => state.meetings;
+  /** Whether the page is Default's: the original sections. */
+  const sections = () => view() === 'default';
+
+  // ---------------------------------------------------------------- where the person is
+
+  // A count of the person's moves: another page, view, meeting, or section or pane. An answer
+  // that comes late (a transcript line, a document to edit) is dropped when the count has moved
+  // since its click, so it never takes anyone back, also not after going away and coming back.
+  // `note()` counts a change of where the person is; every way into this controller calls it
+  // first and last, and app.js calls `moved()` when the page changes, so no move is missed
+  // between two calls. `click()` is a move of its own: of two late answers only the newest counts.
+  let moves = 0;
+  let at = '';
+  const place = () => `${state.route}|${view()}|${v().selected}|${v().pane}`;
+  function note() {
+    const now = place();
+    if (now !== at) {
+      at = now;
+      moves++;
+    }
+    return moves;
+  }
+  const moved = () => { note(); return ++moves; };
+  const click = moved;
+  /** `fn` as a way into the controller: what it changes is noted when it starts and when it ends. */
+  const way = fn => async (...args) => {
+    note();
+    try {
+      return await fn(...args);
+    } finally {
+      note();
+    }
+  };
   const items = () => meetingItems(snap(), now());
   const item = id => items().find(m => m.id === id) || null;
   const record = id => snap().records.find(r => r.kind === 'meeting' && r.id === id) || null;
@@ -66,7 +116,8 @@ export function createMeetingsController({
 
   // ---------------------------------------------------------------- reads
 
-  /** id → {rev, transcript, files, docs: {key: {text}|{error}}, pending}; `rev` is the meeting
+  /** id → {rev, transcript, files, docs: {key: {text}|{error}}, pending}; `pending` maps the
+   *  key of each read under way to its promise; `rev` is the meeting
    *  record's revision when it was read (a new revision empties it). */
   const cache = new Map();
   let glossaryRead = { at: 0, value: null, pending: false };
@@ -74,7 +125,7 @@ export function createMeetingsController({
   function entry(id) {
     let c = cache.get(id);
     if (!c || c.rev !== revOf(id)) {
-      c = { rev: revOf(id), transcript: undefined, files: undefined, docs: {}, pending: new Set() };
+      c = { rev: revOf(id), transcript: undefined, files: undefined, docs: {}, pending: new Map() };
       cache.set(id, c);
     }
     return c;
@@ -86,24 +137,58 @@ export function createMeetingsController({
   }
   const docKey = (docId, version) => (version ? `${docId}@${version}` : docId);
 
-  /** Reads one part of a meeting folder into the cache; true when it read something new. */
+  /** Reads one part of a meeting folder into the cache; true when it read something new. A read
+   *  of the same part already under way is shared: this caller waits for it and answers false,
+   *  since the one that started it says what is new (so a page draws once for a read). When the
+   *  record changed meanwhile (or Reload emptied the cache) that answer is for an older revision
+   *  and is never kept; whoever waited for it gets the part as the record has it now
+   *  (`caughtUp`). A read that failed is kept as its error, and asked for again only by a caller
+   *  that asks for the part itself (`docText`, Reload). */
   async function read(id, key, request) {
     const c = entry(id);
-    if (c.pending.has(key)) return false;
-    c.pending.add(key);
-    let value;
+    /** The record changed while this was read: the answer is an older revision's. */
+    const stale = () => cache.get(id) !== c || c.rev !== revOf(id);
+    const running = c.pending.get(key);
+    if (running) {
+      await running;
+      return stale() ? caughtUp(id, key, request) : false;
+    }
+    const job = (async () => {
+      let value;
+      try {
+        value = await store.query('meeting_read', { meetingId: id, ...request });
+      } catch (err) {
+        value = { error: { code: err?.code || 'error', message: err?.message || String(err) } };
+      }
+      if (cache.get(id) !== c) return false;
+      if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
+      else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
+      else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
+      return true;
+    })();
+    c.pending.set(key, job);
+    let fresh;
     try {
-      value = await store.query('meeting_read', { meetingId: id, ...request });
-    } catch (err) {
-      value = { error: { code: err?.code || 'error', message: err?.message || String(err) } };
+      fresh = await job;
     } finally {
       c.pending.delete(key);
     }
-    if (cache.get(id) !== c) return false;
-    if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
-    else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
-    else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
-    return true;
+    return stale() ? caughtUp(id, key, request) : fresh;
+  }
+
+  /** After a read that the record overtook: the part for the record as it is now. What is already
+   *  there is taken as it is, an error too (a newer read ended first; nothing is asked again and
+   *  this caller has nothing new); a read of it under way is waited for; with neither, it is
+   *  read. The record can change again while this waits, so it looks again each time. */
+  async function caughtUp(id, key, request) {
+    for (;;) {
+      const c = entry(id);
+      const got = key === 'transcript' ? c.transcript : key === 'files' ? c.files : c.docs[key.slice(4)];
+      if (got !== undefined) return false;
+      const running = c.pending.get(key);
+      if (!running) return read(id, key, request);
+      await running;
+    }
   }
 
   const glossary = () => glossaryRead.value;
@@ -227,32 +312,81 @@ export function createMeetingsController({
     return changed;
   }
 
-  /** The selected meeting, or the first in the list when there is none (or it is gone). */
+  /** The selected meeting, or the first in the list when there is none (or it is gone). In
+   *  Default the section follows the page's sections; in Compact a tab not chosen yet (a link
+   *  without one) is Notes, and an older link's `summary` is Notes too. */
   function ensureSelection() {
+    note();
     const s = snap();
     const all = meetingItems(s, now());
-    if (v().selected && all.some(m => m.id === v().selected)) return v().selected;
-    v().selected = order()[0] || null;
+    if (sections()) follow();
+    else if (!MEETING_SECTIONS.includes(v().pane)) v().pane = paneForView(v().pane) || 'notes';
+    if (!v().selected || !all.some(m => m.id === v().selected)) v().selected = order()[0] || null;
+    note();
     return v().selected;
   }
 
-  // ---------------------------------------------------------------- the sections
+  // ---------------------------------------------------------------- Default's sections
 
-  /** The meeting tabs in view (`notes` …), in every section. */
-  const shownTabs = () => dock.visible().map(id => id.replace(/^mtg-/, '')).filter(tab => TABS.includes(tab));
-  /** Brings meeting tab `tab` into view, in the section that holds it. */
+  /** The meeting sections in view (`notes` …), in every page section. */
+  const shownTabs = () => dock.visible().map(id => id.replace(/^mtg-/, '')).filter(tab => MEETING_SECTIONS.includes(tab));
+  /** Brings meeting section `tab` into view, in the page section that holds it. */
   const showTab = tab => dock.show(`mtg-${tab}`);
 
   /**
-   * The tab the hash names follows the sections: the one meeting tab `fresh` brought into view
-   * (a tab chosen, moved or expanded there), or, when the one chosen last is out of view, the
-   * first meeting tab in view.
+   * In Default the section the hash names follows the page's sections: the one meeting section
+   * `fresh` brought into view (chosen, moved or expanded there), or, when the one named last is
+   * out of view (or none is named yet), the first meeting section in view. Nothing is brought
+   * into view, so the stored layout stays as it is.
    */
   function follow(fresh = []) {
+    note();
+    if (!sections()) return;
     const shown = shownTabs();
     const came = fresh.map(id => id.replace(/^mtg-/, '')).filter(tab => shown.includes(tab));
-    if (came.length === 1) v().tab = came[0];
-    else if (shown.length && !shown.includes(v().tab)) v().tab = shown[0];
+    if (came.length === 1) v().pane = came[0];
+    else if (shown.length && !shown.includes(v().pane)) v().pane = shown[0];
+    note();
+  }
+
+  /** The window started on a link: in Default the section it names is brought into view (Notes
+   *  for `/summary`); with none, or one unknown, the stored layout decides (`follow`). */
+  function arrive() {
+    if (!sections()) return;
+    const pane = paneForView(v().pane);
+    v().pane = pane;
+    if (pane) showTab(pane);
+    note();
+  }
+
+  /**
+   * The view changed to `next` (app.js calls this once, before it draws the new view): the
+   * section shown stays (both views have the same four; in Default it is brought into view), and
+   * an unsaved document edit of the open meeting opens Notes with it. The selected meeting, its
+   * filters, the document shown and the edit stay; nothing is saved or drawn here. Side by side
+   * has ended by now (`leaveView`).
+   */
+  function changeView(next) {
+    moved();
+    const view = v();
+    const editing = !!view.editing && view.editing.meetingId === view.selected;
+    const pane = editing ? 'notes' : paneForView(view.pane);
+    view.pane = pane;
+    if (next === 'default' && pane) showTab(pane);
+    note();
+  }
+
+  /**
+   * The view is about to change (app.js calls this while the old view is still the one drawn,
+   * before `changeView`): Side by side ends in the view being left, with what the person ending
+   * it there would get, the list's section opened again when Side by side had folded it, but
+   * stored without a draw. Each view has its own list, so nothing of it is carried over.
+   */
+  function leaveView() {
+    const view = v();
+    if (!view.compare) return;
+    view.compare = false;
+    if (view.listBefore === false && listSection()?.collapsed) dock.fold('mtg-list', false);
   }
 
   /** The list's section collapsed (`on`) or expanded; it re-renders. */
@@ -262,7 +396,9 @@ export function createMeetingsController({
     return layout ? paneOf(layout, 'mtg-list') : null;
   };
 
-  /** Reads what the open meeting's tabs in view show that isn't read yet, then re-renders once. */
+  /** Reads what the open meeting's sections in view (in Compact, the tab shown) show that isn't
+   *  read yet, then re-renders once: the transcript once saved, the glossary for Transcript, the
+   *  files for Files and the documents Notes shows. */
   async function load() {
     if (state.route !== 'meetings') return;
     const id = v().selected;
@@ -271,7 +407,8 @@ export function createMeetingsController({
     const rec = m.rec?.data || {};
     const saved = ['downloaded', 'ready', 'failed'].includes(m.state) && !!rec.folder;
     const c = entry(id);
-    const shown = shownTabs();
+    // Default shows several sections at once; Compact one tab.
+    const panes = sections() ? shownTabs() : [MEETING_SECTIONS.includes(v().pane) ? v().pane : 'notes'];
     const needsKn = !obsidianUnavailable() && (
       !!kn.pendingSummary
       || kn.pendingCalls.has(m.id)
@@ -281,9 +418,9 @@ export function createMeetingsController({
     );
     const jobs = needsKn ? [loadKnowledge(m)] : [];
     if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
-    if (shown.includes('transcript')) jobs.push(loadGlossary());
-    if (shown.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
-    if (shown.includes('notes') && saved) {
+    if (panes.includes('transcript')) jobs.push(loadGlossary());
+    if (panes.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
+    if (panes.includes('notes') && saved) {
       const docs = rec.docs || [];
       const view = docs.find(d => d.id === v().docView[id]) || docs.find(d => d.id === rec.main) || docs[0];
       const shown = view ? [view] : [];
@@ -315,9 +452,11 @@ export function createMeetingsController({
   }
 
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
-   *  filter switches when it doesn't show the meeting, `tab` opens (the same meeting keeps its
-   *  tab), `line` highlights a transcript line. */
-  async function open(id, tab = null, line = null) {
+   *  filter switches when it doesn't show the meeting, `pane` opens (Notes for an older link's
+   *  `summary`; with none, the same meeting keeps its section and another opens on Notes), `line`
+   *  highlights a transcript line. In Default, as in the original, the section it settles on is
+   *  brought into view (one already there changes nothing). */
+  async function open(id, pane = null, line = null) {
     const m = item(id);
     if (!m) {
       toast('This meeting is no longer in your calendar.', 'error');
@@ -326,9 +465,10 @@ export function createMeetingsController({
     const view = v();
     const same = view.selected === id;
     if (!same) leave(view.selected);
+    const resolvedPane = paneForView(pane) || (same && MEETING_SECTIONS.includes(view.pane) ? view.pane : 'notes');
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
-      tab: TABS.includes(tab) ? tab : same ? view.tab : 'notes',
+      pane: resolvedPane,
       focusLine: Number.isInteger(line) ? line : null,
     });
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
@@ -338,13 +478,18 @@ export function createMeetingsController({
     const day = shown.days.find(d => d.items.some(x => x.id === id));
     if (day && view.folded[day.key]) view.folded = Object.fromEntries(Object.entries(view.folded).filter(([k]) => k !== day.key));
     if (shown.needs.some(x => x.id === id)) view.needsFolded = false;
-    showTab(view.tab);
+    if (sections()) showTab(resolvedPane);
     await route('meetings');
     focus([`[data-action="meeting-select"][data-id="${quoted(id)}"]`]);
   }
 
-  /** Makes `id` the open meeting, without the last one's transcript search, speaker, line and
-   *  guest list. */
+  /** A meeting opened by a link that may name no section (a task's "Open meeting", a plugin's
+   *  folder link): with none, Notes, as the original's `openMeeting` did; an explicit null is
+   *  `open`'s own rule. */
+  const openMeeting = (id, pane, line = null) => open(id, pane === undefined ? 'notes' : pane ?? null, line);
+
+  /** Makes `id` the open meeting, on the same section (so one can be read across meetings),
+   *  without the last one's transcript search, speaker, line and guest list. */
   function pick(id) {
     const view = v();
     if (view.selected === id) return;
@@ -357,32 +502,42 @@ export function createMeetingsController({
     await rerender();
   }
 
-  /** Side by side takes the list's room: its section collapses, unless it holds the notes too,
-   *  and opens again afterwards unless it was collapsed before. */
+  /** Side by side takes the list's room: its section collapses, unless it holds the meeting (in
+   *  Default, the notes) too, and opens again afterwards unless it was collapsed before. The fold
+   *  draws the page, and that draw may be the one that changes the view (`leaveView` ends Side
+   *  by side then): everything is decided before it, and nothing is done after it. */
   async function setCompare(on) {
     const view = v();
     if (!!on === !!view.compare) return;
     view.compare = !!on;
     const list = listSection();
     if (on) {
-      view.listBefore = !list || list.collapsed || list.tabs.includes('mtg-notes');
+      view.listBefore = !list || list.collapsed || list.tabs.includes(sections() ? 'mtg-notes' : 'mtg-meeting');
       if (!view.listBefore) await collapseList(true);
     } else if (view.listBefore === false && list?.collapsed) await collapseList(false);
   }
 
-  /** ↑/↓ on the list moves the selection (not while typing, in a dialog or in the meeting). */
+  /** ↑/↓ on the list moves the selection (not while typing, in a dialog or in the meeting); ←/→
+   *  move between Compact's tabs. */
   async function key(ev) {
     if (ev.key === 'Escape' && v().rowMenu) {
       v().rowMenu = null;
       await render();
       return true;
     }
-    // "/" opens the search field (not while typing somewhere).
+    // ←/→ on Compact's tabs: the meeting's section before or after, as on Default's section tabs.
+    if (!sections() && ['ArrowLeft', 'ArrowRight'].includes(ev.key) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.target?.closest?.('.ws-mtg-sec-tab')) {
+      ev.preventDefault?.();
+      const at = Math.max(0, MEETING_SECTIONS.indexOf(ev.target.closest('.ws-mtg-sec-tab').dataset.tab));
+      v().pane = MEETING_SECTIONS[(at + (ev.key === 'ArrowRight' ? 1 : -1) + MEETING_SECTIONS.length) % MEETING_SECTIONS.length];
+      await rerender();
+      focus(`.ws-mtg-sec-tab[data-tab="${quoted(v().pane)}"]`);
+      return true;
+    }
+    // "/" focuses the search field (not while typing somewhere).
     if (ev.key === '/' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (ev.target?.closest?.('input, textarea, select, dialog, [contenteditable]')) return false;
       ev.preventDefault?.();
-      v().searchOpen = true;
-      await render();
       focus('#meetings-search');
       return true;
     }
@@ -485,7 +640,7 @@ export function createMeetingsController({
   function problem(err, id) {
     switch (err?.code) {
       case 'needs_choice':
-        return toast('Choose which Claude writes your meeting notes.', 'error', { label: 'Open Settings › Claude', run: () => route('settings', 'ai') });
+        return toast('Choose which Claude writes your meeting notes.', 'error', { label: 'Open Settings › AI', run: () => route('settings', 'ai') });
       case 'folder_missing':
         return toast(`The folder of “${titleOf(id)}” is gone.`, 'error', id && record(id)?.data?.transcriptIds?.length && !record(id)?.data?.imported ? { label: 'Download again', run: () => download(id) } : { label: 'Import', run: () => importDialog(id) });
       case 'folder_unwritable':
@@ -499,7 +654,7 @@ export function createMeetingsController({
       case 'needs_login':
         // A meeting operation answers needs_login for the Microsoft account (target(),
         // active_workspace); only an error that carries Claude's class is Claude's sign-in.
-        if (err.class === 'needs_login') return toast(err.message || 'Claude needs you to sign in again.', 'error', { label: 'Open Settings › Claude', run: () => route('settings', 'ai') });
+        if (err.class === 'needs_login') return toast(err.message || 'Claude needs you to sign in again.', 'error', { label: 'Open Settings › AI', run: () => route('settings', 'ai') });
         return toast(err.message || 'Microsoft 365 needs you to sign in again.', 'error', { label: 'Sign in to Microsoft', run: () => (connect ? connect([]) : route('settings', 'microsoft')) });
       default:
         throw err;
@@ -522,13 +677,35 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, run = null, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
     if (!templateId) throw new Error('Choose a note template.');
     const knExtra = {};
     if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
     if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
     if (typeof knowledgeCompileTopics === 'boolean') knExtra.knowledgeCompileTopics = knowledgeCompileTopics;
-    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...knExtra }));
+    return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...(run ? { run } : {}), ...knExtra }));
+  }
+
+  /** Make notes from a form whose "Run with" pick `holder.runWith` holds: "This time" sends it
+   *  as `run`, "All meeting notes" saves the route first. A native refusal of the pick
+   *  (`field: "run"`) shows under the control, which opens; any other shows its next step.
+   *  True when queued. */
+  async function makeWithRun(id, options, holder, runId) {
+    if (holder?.runWith?.error) holder.runWith = { ...holder.runWith, error: '' };
+    try {
+      const run = holder?.runWith?.profile ? await runFor(holder.runWith, 'meeting') : null;
+      await makeNotes(id, { ...options, run });
+      return true;
+    } catch (err) {
+      if (err?.field !== 'run' || !holder) {
+        problem(err, id);
+        return false;
+      }
+      holder.runWith = { ...holder.runWith, open: true, error: err.message || String(err) };
+      if (runId === DIALOG_RUN) showRun(runId);
+      else await render();
+      return false;
+    }
   }
 
   function formOptions(f, id = null, kept = {}) {
@@ -564,21 +741,32 @@ export function createMeetingsController({
     const s = snap();
     const zone = s.settings.timeZone;
     const docs = m.rec?.data?.docs || [];
+    // The dialog's "Run with" pick, kept while it is open: a new dialog starts on the route.
+    const holder = (v().makeDialog = { meetingId: id, runWith: {} });
+    // A cold open (the Calendar card) hasn't read the profiles yet; the control redraws when they land.
+    readClaude();
     const dialog = openModal({
       title: docs.length ? 'Another summary' : 'Make notes',
       subtitle: `${m.title} · ${formatDate(m.start, zone, { weekday: 'short', month: 'short', day: 'numeric' })}, ${formatTime(m.start, zone)}`,
-      body: makeNotesBody(s, m, { now: now(), reads: data, knowledge: knowledge() }),
+      body: makeNotesBody(s, m, { now: now(), reads: data, ai: state.ai, runId: DIALOG_RUN, runPick: holder.runWith, knowledge: knowledge() }),
       submit: 'Make notes', variant: 'magic', size: 'lg',
       // The dialog closes with the click: the progress line shows at once (a preview). Native's
-      // answer brings the toast, or the problem's toast with the way on.
+      // answer brings the toast, or the problem's toast with the way on. With a "Run with" pick
+      // it waits for native: a refusal of the pick stays in the dialog, under the control.
       onSubmit: f => {
         const options = formOptions(f, id);
         if (!options.templateId) throw new Error('Choose a note template.');
         const name = (s.noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
-        guarded(id, () => makeNotes(id, options)).then(queued => {
+        const done = queued => {
           if (queued) toast(docs.length ? `Making “${name}” next to your notes` : `Making ${name} for “${m.title}”`, 'success');
-        });
+          return queued;
+        };
+        // Kept open (false) only for a refusal of the pick, shown under its control.
+        if (holder.runWith?.profile) return makeWithRun(id, options, holder, DIALOG_RUN).then(queued => (done(queued) || !holder.runWith?.error ? undefined : false));
+        guarded(id, () => makeNotes(id, options)).then(done);
+        return undefined;
       },
+      onClose: () => { if (v().makeDialog === holder) v().makeDialog = null; },
     });
     dialog?.classList?.add('ws-mtg-make-modal');
     return dialog;
@@ -707,34 +895,68 @@ export function createMeetingsController({
 
   // ---------------------------------------------------------------- documents
 
+  /** Edits started so far: a document that loads late opens no edit once another has started. */
+  let edits = 0;
+
+  /** Opens the editor on a document once its text is read. The answer is dropped when the person
+   *  moved on meanwhile (as for a transcript line), clicked Edit again, or another edit started,
+   *  even one closed since. An edit open at the click is replaced, as Edit always did. */
   function startEdit(id, docId) {
     const doc = docOf(id, docId);
     if (!doc) throw new Error('This document is no longer there.');
+    const clicked = click();
+    const started = edits;
     return docText(id, docId).then(text => {
+      if (note() !== clicked || edits !== started) return undefined;
+      edits++;
       v().editing = { meetingId: id, docId, version: doc.version, rev: doc.rev, draft: text, conflict: null, mine: null };
       return render().then(() => focus('#meeting-doc-editor'));
     });
   }
 
+  /** Saves the open edit. Its answer changes that edit only, and only while it is still the open
+   *  one on the base (version and rev) this Save sent: unchanged since Save it closes; typed in
+   *  since, it stays open on what this save stored (native keeps the version and adds one to the
+   *  rev it was sent), so the next Save follows the person's own. A refusal shows the newer text
+   *  beside the person's. Until all of that is on the edit a Save sends nothing (`saving`): its
+   *  base would be the old one. */
   async function saveEdit(id, docId) {
     const ed = v().editing;
-    if (!ed || ed.meetingId !== id || ed.docId !== docId) return;
+    if (!ed || ed.meetingId !== id || ed.docId !== docId || ed.saving) return;
     const doc = docOf(id, docId);
+    const sent = { text: ed.draft, version: ed.version, rev: ed.rev };
+    /** Still the open edit, on the base this Save sent (not started from a newer text since). */
+    const mine = () => v().editing === ed && ed.version === sent.version && ed.rev === sent.rev;
+    let saved = false;
+    let draw = false;
+    ed.saving = true;
     try {
-      await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: ed.draft, baseVersion: ed.version, baseRev: ed.rev });
-    } catch (err) {
-      if (err?.code !== 'conflict') throw err;
-      // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
-      cache.delete(id);
-      const text = await docText(id, docId).catch(() => '');
-      const latest = docOf(id, docId) || doc;
-      ed.conflict = { text, version: latest?.version, rev: latest?.rev };
-      await render();
-      return;
+      try {
+        await mutate('meeting_doc', { meetingId: id, docId, action: 'edit', text: sent.text, baseVersion: sent.version, baseRev: sent.rev });
+        saved = true;
+      } catch (err) {
+        if (err?.code !== 'conflict') throw err;
+      }
+      if (saved) {
+        if (mine()) {
+          if (ed.draft === sent.text) v().editing = null;
+          else Object.assign(ed, { version: sent.version, rev: sent.rev + 1 });
+        }
+      } else if (mine()) {
+        // Changed meanwhile: show the newer text; the person's edit stays and nothing is overwritten.
+        cache.delete(id);
+        const text = await docText(id, docId).catch(() => '');
+        if (mine()) {
+          const latest = docOf(id, docId) || doc;
+          ed.conflict = { text, version: latest?.version, rev: latest?.rev };
+          draw = true;
+        }
+      }
+    } finally {
+      ed.saving = false;
     }
-    v().editing = null;
-    await render();
-    toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
+    if (saved || draw) await render();
+    if (saved) toast(`Saved to ${doc?.file || 'the meeting folder'}`, 'success');
   }
 
   async function deleteDoc(id, docId) {
@@ -783,25 +1005,58 @@ export function createMeetingsController({
 
   async function gotoLine(id, ref, line) {
     const view = v();
+    // Every click on a line is a move of its own, so an older one's late answer never wins.
+    const clicked = click();
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
+      // The person moved on while the transcript was read (another meeting, section, page or
+      // view, or a newer click): they stay there. The transcript read is kept.
+      if (note() !== clicked) return;
       const segments = entry(id).transcript?.segments || [];
       const at = lineAt(segments, ref);
       index = at >= 0 ? at : null;
     }
-    Object.assign(view, { selected: id, tab: 'transcript', tq: '', speaker: '', focusLine: index });
-    showTab('transcript');
+    Object.assign(view, { selected: id, pane: 'transcript', tq: '', speaker: '', focusLine: index });
+    if (sections()) showTab('transcript');
     await rerender();
   }
 
-  /** The meeting's tasks to review, accepted together: queued at once and each shown at once. */
+  // ---------------------------------------------------------------- Default's Tasks section
+
+  /** Tasks on their way to the task target: a second click while they are sends none again. */
+  const accepting = new Set();
+
+  /** Sends `ids` (tasks to review) to the task target in one `add`, as accepting each does: the
+   *  ones added leave To review with the snapshot; a failed one keeps its row, and why shows.
+   *  Returns the ids added. A rejection (the provider is unreachable, say) fails every id. */
+  async function acceptTasks(ids) {
+    const fresh = ids.filter(id => !accepting.has(id));
+    if (!fresh.length) return [];
+    fresh.forEach(id => accepting.add(id));
+    let done = [];
+    let failed = [];
+    try {
+      ({ done, failed } = await taskTarget.add(fresh));
+    } catch (err) {
+      failed = fresh.map(id => ({ id, message: err?.message || String(err) }));
+    } finally {
+      fresh.forEach(id => accepting.delete(id));
+    }
+    for (const message of new Set(failed.map(f => f.message))) toast(message, 'error');
+    return done;
+  }
+
+  /** Accept on a row of the Tasks section. */
+  const acceptTask = id => acceptTasks([id]);
+
+  /** The meeting's tasks to review that the section shows (the active provider's), accepted
+   *  together. With Local they are on the board, as the original said; a provider is named. */
   async function acceptAll(id) {
-    const review = meetingTasks(snap(), id).filter(t => t.data.status === 'review');
-    await Promise.all(review.map(t => (moveTask
-      ? moveTask(t.id, 'todo', { log: 'Accepted from review' })
-      : mutate('task_save', { id: t.id, status: 'todo', log: 'Accepted from review' }))));
-    if (review.length) toast(`${plural(review.length, 'task')} accepted. They’re on your board.`, 'success');
+    const review = tasksOf(snap()).filter(t => t.data?.meetingId === id && taskStatus(t) === 'review');
+    const done = await acceptTasks(review.map(t => t.id));
+    if (!done.length) return;
+    toast(addedLine(snap(), `${plural(done.length, 'task')} accepted. They’re on your board.`), 'success');
   }
 
   async function addTask(id, f) {
@@ -852,10 +1107,6 @@ export function createMeetingsController({
         if (!view.showHidden) moveOff(before);
         return rerender();
       }
-      case 'meeting-search-open':
-        view.searchOpen = true;
-        await render();
-        return focus('#meetings-search');
       case 'meeting-day-fold': {
         const day = el.dataset.day;
         if (alt) view.folded = Object.fromEntries(model().days.map(d => d.key).filter(k => k !== day).map(k => [k, true]));
@@ -869,14 +1120,16 @@ export function createMeetingsController({
       case 'meeting-hide': return hide(id);
       case 'meeting-hide-series': return hide(id, { series: true });
       case 'meeting-unhide': return unhide(id);
+      // A meeting section (`notes` …): in Default the page section tab `mtg-notes` …, wherever it
+      // sits; in Compact the tab of that name.
       case 'meeting-tab': {
-        // A meeting tab (`notes` …) is the section tab `mtg-notes` …, wherever it sits.
         if (el.dataset.id) view.selected = el.dataset.id;
-        view.tab = TABS.includes(el.dataset.tab) ? el.dataset.tab : 'notes';
-        showTab(view.tab);
+        view.pane = MEETING_SECTIONS.includes(el.dataset.tab) ? el.dataset.tab : 'notes';
+        if (sections()) showTab(view.pane);
         await rerender();
-        return focus(`[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${quoted(view.tab)}"]`);
+        return focus(sections() ? `[data-action="dock-tab"][data-page="meetings"][data-tab="mtg-${quoted(view.pane)}"]` : `.ws-mtg-sec-tab[data-tab="${quoted(view.pane)}"]`);
       }
+      case 'meeting-tasks-accept': return acceptAll(id);
       case 'meeting-list-toggle': {
         const hide = !listSection()?.collapsed;
         // Showing the list ends Side by side.
@@ -967,7 +1220,6 @@ export function createMeetingsController({
       case 'meeting-board':
         state.tasks.filters = { ...DEFAULT_FILTERS, meeting: id };
         return route('tasks');
-      case 'meeting-tasks-accept': return acceptAll(id);
       case 'meeting-reload': cache.delete(id); return load();
       case 'meeting-file-preview': return filePreview(id, el.dataset.file).catch(err => problem(err, id));
       case 'meeting-file-save': {
@@ -1116,7 +1368,7 @@ export function createMeetingsController({
   }
 
   /** Fields typed into: the document editor keeps its draft in the view state, and the Notes
-   *  tab's Make notes form (`data-make`) what was chosen and typed, so a render keeps them. */
+   *  pane's Make notes form (`data-make`) what was chosen and typed, so a render keeps them. */
   function input(el) {
     if (el?.id === 'meeting-doc-editor' && v().editing) {
       v().editing.draft = el.value;
@@ -1135,22 +1387,25 @@ export function createMeetingsController({
     return true;
   }
 
-  /** The person left a meeting: its unsent Make notes form starts afresh next time. */
+  /** The person left a meeting (or queued its notes): its unsent Make notes form starts afresh
+   *  next time. */
   function leave(id) {
     if (id && v().makeForm) delete v().makeForm[id];
   }
 
-  /** Forms: the Notes tab's Make notes and a task added from the Tasks tab. */
+  /** Forms: the Notes section's Make notes and a task added from the Tasks section. */
   async function submit(form, f) {
     const id = form.dataset.id;
     if (form.dataset.form === 'meeting-notes') {
       // What the view state kept wins over the form's fields (a render may have rebuilt them).
       const kept = v().makeForm?.[id] || {};
-      const options = formOptions(f, id, kept);
+      const { runWith, ...chosen } = kept;
+      const options = formOptions(f, id, chosen);
       // The progress line shows with the click (a preview); native's answer brings the toast.
-      const queued = await guarded(id, () => makeNotes(id, options));
+      const queued = await makeWithRun(id, options, v().makeForm?.[id] || null, 'notes-run');
       const name = (snap().noteTemplates || []).find(t => t.id === options.templateId)?.name || 'notes';
       if (queued) {
+        // Still on this meeting: its last add keeps its Undo.
         leave(id);
         toast(`Making ${name} for “${titleOf(id)}”`, 'success');
       }
@@ -1160,5 +1415,8 @@ export function createMeetingsController({
     return undefined;
   }
 
-  return { open, handle, input, submit, key, load, follow, data, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  /** The task target's own name, for "Add N to …" and the column's other strings. */
+  const taskLabel = () => taskTarget.label || 'Tasks';
+
+  return { open: way(open), openMeeting: way(openMeeting), handle: way(handle), input, submit: way(submit), key: way(key), load, follow, arrive, leaveView, changeView, moved, acceptTask, data, glossary, knowledge, forgetKnowledge, taskLabel, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

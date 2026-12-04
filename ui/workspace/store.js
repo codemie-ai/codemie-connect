@@ -22,7 +22,11 @@
 // Sync now, Retry, a calendar range and a test notification act on things as they are when they run.
 import { applyChanges } from './changes.js';
 
-export const REBASE_SAFE = new Set(['action_prepare', 'action_confirm', 'sync_request', 'job_retry', 'calendar_window', 'notification_test', 'settings_update', 'layout_save', 'local_save', 'local_delete', 'inbox_decision', 'draft_save', 'schedule_save', 'schedule_delete', 'workspace_select', 'ai_settings_save', 'ai_draft', 'ai_summarize', 'job_cancel', 'automation_save', 'automation_delete', 'automation_toggle', 'automation_run_now', 'task_save', 'task_delete', 'meeting_check', 'meeting_download', 'meeting_import', 'meeting_speakers', 'meeting_notes', 'meeting_set', 'meeting_doc', 'meeting_rule_save', 'meeting_rule_delete', 'meeting_rule_order', 'template_save', 'template_delete', 'meeting_text_save']);
+// Task providers: `task_provider_set`, `task_withdraw`, `task_bulk`, `task_handled` and `task_parked`
+// name the tasks they change by id and act on them as they are when they run (task_provider/ops.rs).
+// Ask: `ask_start` refuses or queues by what is stored when it runs, and `ask_delete` names its
+// threads by id (ask/ops.rs).
+export const REBASE_SAFE = new Set(['action_prepare', 'action_confirm', 'sync_request', 'job_retry', 'calendar_window', 'notification_test', 'settings_update', 'layout_save', 'local_save', 'local_delete', 'inbox_decision', 'draft_save', 'schedule_save', 'schedule_delete', 'workspace_select', 'ai_settings_save', 'ai_draft', 'ai_summarize', 'job_cancel', 'automation_save', 'automation_delete', 'automation_toggle', 'automation_run_now', 'task_save', 'task_delete', 'task_provider_set', 'task_withdraw', 'task_bulk', 'task_handled', 'task_parked', 'meeting_check', 'meeting_download', 'meeting_import', 'meeting_speakers', 'meeting_notes', 'meeting_set', 'meeting_doc', 'meeting_rule_save', 'meeting_rule_delete', 'meeting_rule_order', 'template_save', 'template_delete', 'meeting_text_save', 'menu_bar_seen', 'voice_set', 'voice_save', 'voice_delete', 'voice_forget', 'voice_import', 'note_append', 'ask_start', 'ask_delete']);
 
 /** How long after a workspace:changed the window reads again, `elapsed` ms after its last read:
  *  at most 300 ms after it (a sync round announces each Graph request; a delta costs
@@ -37,8 +41,10 @@ const REBASE_TRIES = 5;
  *  (null: none). The operation id is the one sent, so a record native names by it (a new task)
  *  is shown under its final id. With `deltas`, a read with a snapshot in hand asks native what
  *  changed since it (`changes_since`, changes.js) and reads the whole snapshot only at first, on
- *  a reset or when that fails. */
-export function createStore(invoke, { now = () => performance.now(), optimistic = {}, deltas = false } = {}) {
+ *  a reset or when that fails. `onSnapshot(result)` is called at once each time what `get()`
+ *  gives is updated, also by the reads and previews `subscribe` is not told of (a read landing
+ *  while a write is on its way); it only observes. */
+export function createStore(invoke, { now = () => performance.now(), optimistic = {}, deltas = false, onSnapshot = null } = {}) {
   // What native last gave, and what is shown: that with the changes on their way laid over it.
   let state = null;
   let shown = null;
@@ -67,6 +73,14 @@ export function createStore(invoke, { now = () => performance.now(), optimistic 
   const show = () => {
     changes = changes.filter(c => c.after === null || c.after >= applied);
     shown = state && changes.reduce(lay, state);
+    if (!shown || !onSnapshot) return;
+    try {
+      onSnapshot(shown);
+    } catch (err) {
+      // Thrown on its own, so it is reported without failing the read or write that showed this
+      // (an error thrown here, as from a subscriber, would leave the queue's writes unsettled).
+      queueMicrotask(() => { throw err; });
+    }
   };
   const tell = () => {
     show();

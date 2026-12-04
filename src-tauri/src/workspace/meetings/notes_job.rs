@@ -13,9 +13,14 @@ use super::rules::{self, Rule};
 use super::save::save_transcript;
 use super::templates::{self, Template};
 use crate::ai::command::RunSpec;
-use crate::ai::stream::AiError;
+use crate::ai::stream::{AiError, ErrorClass, RunOutcome};
 use crate::workspace::{
-    ai::wire_name, ai_jobs::stored_job, graph, models::*, new_job, prompts, repository::Repository,
+    ai::{run_of, wire_name},
+    ai_jobs::stored_job,
+    graph,
+    models::*,
+    new_job, prompts,
+    repository::Repository,
     tasks, Core,
 };
 use serde_json::{json, Value};
@@ -33,6 +38,8 @@ const AUTO_WINDOW: i64 = 2 * 24 * 3600;
 const SHORT: f64 = 180.0;
 /// `run.log` keeps its newest 256 KB.
 const RUN_LOG_MAX: usize = 256 * 1024;
+/// How much of an answer that could not be used `run.log` keeps, to tell why.
+const UNUSABLE_KEPT: usize = 4000;
 
 pub(super) const GETTING: &str = "Getting the transcript from Teams";
 const FINDING: &str = "Finding tasks";
@@ -164,6 +171,9 @@ struct Failure {
     error: Box<WorkspaceError>,
     /// The document file that already holds the new notes.
     written: Option<String>,
+    /// The beginning of an answer that could not be used, for `run.log` only (the meeting's
+    /// own folder): never the app log or the ledger.
+    answer: Option<String>,
 }
 
 impl Failure {
@@ -171,6 +181,7 @@ impl Failure {
         Self {
             error: Box::new(error),
             written: Some(file.to_string()),
+            answer: None,
         }
     }
 }
@@ -180,8 +191,18 @@ impl From<WorkspaceError> for Failure {
         Self {
             error: Box::new(error),
             written: None,
+            answer: None,
         }
     }
+}
+
+/// The first [`UNUSABLE_KEPT`] characters of what Claude answered, when it answered anything.
+fn unusable_answer(o: &RunOutcome) -> Option<String> {
+    let text = match &o.structured {
+        Some(v) if o.text.trim().is_empty() => v.to_string(),
+        _ => o.text.clone(),
+    };
+    (!text.trim().is_empty()).then(|| text.chars().take(UNUSABLE_KEPT).collect())
 }
 
 impl From<AiError> for Failure {
@@ -257,7 +278,7 @@ impl Core {
             Err(e) => {
                 // The template was deleted after the run was queued.
                 let named = job.payload["templateId"].as_str().unwrap_or("A template");
-                self.note_notes_failure(&c, &id, named, &e, None);
+                self.note_notes_failure(&c, &id, named, &e, None, None);
                 return Err(e);
             }
         };
@@ -302,7 +323,14 @@ impl Core {
             Ok(done) => Ok(done),
             Err(f) => {
                 let name = &plan.template.name;
-                self.note_notes_failure(&c, &id, name, &f.error, f.written.as_deref());
+                self.note_notes_failure(
+                    &c,
+                    &id,
+                    name,
+                    &f.error,
+                    f.written.as_deref(),
+                    f.answer.as_deref(),
+                );
                 Err(*f.error)
             }
         }
@@ -322,7 +350,8 @@ impl Core {
 
     fn notes_plan(&self, job: &Job) -> Result<Plan> {
         let workspace = job.workspace_id.clone().unwrap_or_else(|| PERSONAL.into());
-        let all = templates::all(&self.repo()?.local_records(&workspace, templates::KIND)?);
+        let records = self.repo()?.local_records(&workspace, templates::KIND)?;
+        let all = self.note_templates(&records);
         let template = templates::find(&all, job.payload["templateId"].as_str().unwrap_or(""))
             .cloned()
             .ok_or_else(template_gone)?;
@@ -387,8 +416,10 @@ impl Core {
             None
         };
         self.note_step(job, steps, &format!("Writing notes with {}", t.name))?;
-        let (profile, model) = self.route(Purpose::Meeting).await?;
-        let run = self.start_run(job, &profile, &model)?;
+        let resolved = self
+            .resolve_run(Purpose::Meeting, run_of(&job.payload).as_ref())
+            .await?;
+        let run = self.start_run(job, &resolved.profile, &resolved.model)?;
         let s = &settings.meetings;
         let me = self.me_alias(c, s);
         let people = with_me(people_of(event.as_ref()), c);
@@ -426,8 +457,8 @@ impl Core {
         });
         let spec = RunSpec {
             purpose: wire_name(Purpose::Meeting),
-            profile_id: profile.id.clone(),
-            model,
+            profile_id: resolved.profile.id.clone(),
+            model: resolved.model.clone(),
             system: skill
                 .as_deref()
                 .map_or_else(|| notes::NOTES_SYSTEM.to_string(), notes::skill_system),
@@ -438,12 +469,18 @@ impl Core {
             staging_root: self.paths.ensure_staging()?,
             folder: None,
         };
-        let requested = spec.model.clone();
         let lines = segments.len();
-        let (reported, answer) = self
-            .run_claude_reported(&run, spec, &profile, id, |v| notes::parse_notes(v, lines))
+        let (reported, answer, used, _) = self
+            .run_claude_reported(&run, spec, &resolved, id, |v| notes::parse_notes(v, lines))
             .await;
-        let out = answer?;
+        let requested = used.model.clone();
+        let profile = resolved.profile_of(&used);
+        let out = answer.map_err(|e| Failure {
+            answer: (e.class == ErrorClass::InvalidOutput)
+                .then(|| reported.as_ref().and_then(unusable_answer))
+                .flatten(),
+            ..Failure::from(e)
+        })?;
         if plan.find_tasks {
             self.note_step(job, steps, FINDING)?;
         }
@@ -626,9 +663,16 @@ impl Core {
         }
         log.extend(change.log.iter().cloned());
         let mut added = 0;
+        let mut push_to: Option<String> = None;
         for body in &found {
             match tasks::task_save(&mut r, &plan.workspace, body, now()) {
-                Ok(_) => added += 1,
+                Ok(task) => {
+                    added += 1;
+                    // A task a provider takes at once (review off) is pushed at once.
+                    if task.data["pending"] == true {
+                        push_to = Some(tasks::provider_of(&task.data).to_string());
+                    }
+                }
                 Err(e) => {
                     log::warn!("meetings: a task from the notes was not saved: {}", e.code);
                     log.push(format!("A task could not be saved: {}", e.message));
@@ -637,6 +681,12 @@ impl Core {
         }
         r.commit_job_record(&stored, &record_of(c, &source, &m).map_err(written)?)
             .map_err(written)?;
+        if let Some(provider) = &push_to {
+            if let Err(e) = crate::workspace::task_provider::sync::queue(&mut r, provider, now()) {
+                // The background round pushes them anyway.
+                log::warn!("meetings: the tasks' push was not queued: {}", e.code);
+            }
+        }
         if plan.find_tasks {
             let asked: HashSet<u64> = out.tasks.iter().map(|t| t.line as u64).collect();
             let kept = asked.intersection(&on_board).count();
@@ -831,7 +881,8 @@ impl Core {
     /// A failed run: the meeting keeps why (`notes_error`) and is `failed` while it has no
     /// documents (one with documents stays `ready`); `run.log` says what happened, and that
     /// the documents are unchanged only when they are (`written` names a document file that
-    /// already got the new notes). A run that was stopped changes nothing on the meeting.
+    /// already got the new notes). A run that was stopped changes nothing on the meeting. An
+    /// answer that could not be used goes into `run.log` too, so the next failure can be told.
     fn note_notes_failure(
         &self,
         c: &Connection,
@@ -839,6 +890,7 @@ impl Core {
         template: &str,
         e: &WorkspaceError,
         written: Option<&str>,
+        answer: Option<&str>,
     ) {
         let _w = self.meeting_lock();
         let Ok(mut r) = self.repo() else {
@@ -853,6 +905,10 @@ impl Core {
             lines.push("Stopped before the notes were written.".into());
         } else {
             lines.push(format!("{} ({})", e.message, e.code));
+            if let Some(answer) = answer {
+                lines.push("Claude’s answer, its first 4,000 characters:".into());
+                lines.push(answer.to_string());
+            }
             if saved(m.state) {
                 m.notes_error = Some(ErrorInfo::from(e));
                 if m.docs.is_empty() {
@@ -892,6 +948,7 @@ impl Core {
                 find_tasks: job.payload["findTasks"] != false,
                 workspace_id: plan.workspace.clone(),
                 job_id: job.id.clone(),
+                run: run_of(&job.payload),
                 knowledge_vault: job.payload["knowledgeVault"].as_str().map(String::from),
                 knowledge_transcript_mode: job.payload["knowledgeTranscriptMode"]
                     .as_str()
@@ -916,7 +973,7 @@ impl Core {
             let Some(p) = m.pending_notes.take() else {
                 return Ok(false);
             };
-            let all = templates::all(&r.local_records(&p.workspace_id, templates::KIND)?);
+            let all = self.note_templates(&r.local_records(&p.workspace_id, templates::KIND)?);
             match templates::find(&all, &p.template_id).filter(|_| saved(m.state)) {
                 Some(t) => {
                     let key = format!("{id}:{}", t.id);
@@ -929,13 +986,17 @@ impl Core {
                         let policy = r.policy(Some(&p.workspace_id), Some(&c.id))?;
                         let extract = p.find_tasks && t.extract_tasks;
                         let steps = steps_for(false, &t.name, extract, folder_name(&m).as_deref());
-                        let mut payload = json!({"meetingId": id, "title": m.title, "templateId": t.id,
-                            "notesKey": key, "wishes": p.wishes, "findTasks": p.find_tasks,
-                            "auto": false, "step": null, "steps": steps});
-                        if let Some(kv) = p.knowledge_vault {
+                        let mut payload = json!({"meetingId": id, "title": m.title,
+                            "templateId": t.id, "notesKey": key, "wishes": p.wishes,
+                            "findTasks": p.find_tasks, "auto": false, "step": null,
+                            "steps": steps});
+                        if let Some(run) = &p.run {
+                            payload["run"] = json!(run);
+                        }
+                        if let Some(kv) = &p.knowledge_vault {
                             payload["knowledgeVault"] = json!(kv);
                         }
-                        if let Some(tm) = p.knowledge_transcript_mode {
+                        if let Some(tm) = &p.knowledge_transcript_mode {
                             payload["knowledgeTranscriptMode"] = json!(tm);
                         }
                         if let Some(ct) = p.knowledge_compile_topics {
@@ -972,7 +1033,8 @@ impl Core {
         let _w = self.meeting_lock();
         let queued = self.repo().and_then(|mut r| {
             let (m, event, _) = self.current(&r, c, id)?;
-            let auto = AutoNotes::read(&r, c, &r.jobs()?)?;
+            let templates = self.note_templates(&r.local_records(PERSONAL, templates::KIND)?);
+            let auto = AutoNotes::read(&r, c, &r.jobs()?, templates)?;
             auto.queue(&mut r, &m, event.as_ref(), now())
         });
         if let Err(e) = queued {
@@ -987,15 +1049,23 @@ pub(super) struct AutoNotes {
     rules: Vec<Rule>,
     templates: Vec<Template>,
     /// The meetings that had a notes job that didn't fail (a failed one made no notes, so it
-    /// doesn't stand in for the automatic ones).
+    /// doesn't stand in for the automatic ones). A Formal-summary-style job
+    /// (`meeting_notes:auto:<id>:<template>`, DESIGN step 5 §6) is not this meeting's one
+    /// automatic attempt (`meeting_notes:auto:<id>`), so it never stands in for it either.
     noted: std::collections::HashSet<String>,
     connection: String,
     policy: Value,
 }
 
 impl AutoNotes {
-    /// Reads the rules, templates and settings; `jobs` are the jobs there are now.
-    pub(super) fn read(r: &Repository, c: &Connection, jobs: &[Job]) -> Result<Self> {
+    /// Reads the rules and settings; `jobs` are the jobs there are now and `templates` every
+    /// note template (`Core::note_templates` for `PERSONAL`).
+    pub(super) fn read(
+        r: &Repository,
+        c: &Connection,
+        jobs: &[Job],
+        templates: Vec<Template>,
+    ) -> Result<Self> {
         let mut rules: Vec<Rule> = r
             .local_records(PERSONAL, rules::KIND)?
             .iter()
@@ -1005,13 +1075,19 @@ impl AutoNotes {
         Ok(Self {
             settings: r.settings()?.meetings,
             rules,
-            templates: templates::all(&r.local_records(PERSONAL, templates::KIND)?),
+            templates,
             noted: jobs
                 .iter()
                 .filter(|j| {
                     j.kind == "meeting_notes" && !matches!(j.state.as_str(), "failed" | "blocked")
                 })
-                .filter_map(|j| j.payload["meetingId"].as_str().map(String::from))
+                .filter_map(|j| {
+                    let id = j.payload["meetingId"].as_str()?;
+                    // A Formal-summary-style run's own key has a template suffix the meeting's
+                    // one automatic attempt never does; such a job must not count as it.
+                    let is_summary_job = j.key.starts_with(&format!("meeting_notes:auto:{id}:"));
+                    (!is_summary_job).then(|| id.to_string())
+                })
                 .collect(),
             connection: c.id.clone(),
             policy: r.policy(Some(PERSONAL), Some(&c.id))?,

@@ -1,45 +1,54 @@
-// Meetings (spec "Meetings page", redesigned in docs/superpowers/specs/2026-11-19-meetings-calm-design.md,
-// and "Page sections"): page sections — the list (one header row with search, a filter menu and ⋯;
-// the Needs you card; days that fold; rows with no controls inside, colour only for what needs the
-// person; hidden meetings and the row's right-click menu) and the meeting's four tabs from
-// view-meeting-tabs.js, which can sit side by side. The meeting's header (the title once, when and
-// the people as faces, a slim progress line during a run) shows once, above the first section
-// holding a meeting tab; before there is a transcript that section shows the explainer alone. Also
-// the transcript badge and the "Transcript & notes" section the calendar uses, Today's "From
-// your meetings" card, and the Make notes and Import dialogs' bodies. Pure: takes the snapshot
-// and the page's view state (`ctx.state.meetings`), its sections (`ctx.dock`), plus what the
-// controller read of meeting folders (`ctx.reads(id)`) and the parsed glossary (`ctx.glossary`),
-// and what plugins' call slots say for the meeting shown (`ctx.callSlots`, text only), and returns
-// HTML.
+// Meetings (spec "Meetings page", redesigned in docs/superpowers/specs/2026-11-19-meetings-calm-design.md
+// and 2026-11-23-meetings-view-design.md): the pieces both views' Meetings pages draw with — the
+// list (one header row with search, a filter menu and ⋯; the Needs you card; days that fold; rows
+// with no controls inside, colour only for what needs the person; hidden meetings and the row's
+// right-click menu), the page context, the meeting header's title part, its run line and its
+// Knowledge pill. The meeting itself (its header, the Notes, Transcript, Tasks and Files tabs) is
+// view-meeting-sections.js, in both views (spec 2026-12-03 § 1). Also the transcript badge and the
+// "Transcript & notes" section the calendar uses, Today's "From your meetings" card, and the Make
+// notes and Import dialogs' bodies. Pure: takes the snapshot and the page's view state
+// (`ctx.state.meetings`), plus what the controller read of meeting folders (`ctx.reads(id)`) and
+// the parsed glossary (`ctx.glossary`), and what plugins' call slots say for the meeting shown
+// (`ctx.callSlots`, text only), and returns HTML.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { avatar, button, card, emptyState, select, toggle } from './ui.js';
+import { button, card, emptyState, select, toggle } from './ui.js';
 import { addDaysToKey, agoLabel, dayKey, formatDate, formatTime } from './format.js';
 import { taskStatus } from './tasks-model.js';
-import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
-import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, TABS, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
+  FILTERS, LEGEND, STATES, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tasksByMeeting, transcriptsAllowed,
 } from './meetings-model.js';
 import {
-  callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
+  callKnSaved, dotsSummary, explainer, makeNotesForm, meetingContext, menu, menuItems, plural, PAUSED, pausedFix, saveNextStep, tplChip, tplColor,
 } from './view-meeting-tabs.js';
-import { FILE_MANAGER } from './platform.js';
 
 /** Meetings' sections (spec "Page sections"): the list, pinned to Today as "From your meetings"
- *  (the `meetings` widget), and the meeting's four tabs, `mtg-<tab>` for each of `TABS`. Who was
- *  there is the header's popover. */
+ *  (the `meetings` widget), and the meeting. Version 2: the four tab sections of version 1 became
+ *  the meeting's panes, so the layout is kept under a new key. */
 export const MEETINGS_DOCK = {
   title: 'Meetings',
+  version: 2,
   tabs: {
     'mtg-list': { title: 'Meetings', icon: 'meetings', min: 260, w: 340, pin: 'meetings', pinTitle: 'From your meetings' },
-    'mtg-notes': { title: 'Notes', icon: 'note', min: 340, w: 760 },
-    'mtg-transcript': { title: 'Transcript', icon: 'transcript', min: 320, w: 520 },
-    'mtg-tasks': { title: 'Tasks', icon: 'tasks', min: 300, w: 420 },
-    'mtg-files': { title: 'Files', icon: 'folder', min: 300, w: 420 },
+    'mtg-meeting': { title: 'Meeting', icon: 'meetings', min: 420, w: 900 },
   },
-  initial: [['mtg-list'], ['mtg-notes', 'mtg-transcript', 'mtg-tasks', 'mtg-files']],
+  initial: [['mtg-list'], ['mtg-meeting']],
 };
+
+/** What a version 1 layout (`v1`, the stored JSON or null) and the older hidden-list preference
+ *  (`wide`) carry into version 2, read once while nothing is stored there (`loadDock`'s `legacy`):
+ *  the list section's width and whether it was collapsed. Null when there is nothing to carry. */
+export function legacyMeetingsLayout(v1, wide = false) {
+  let list = null;
+  try {
+    const old = v1 ? JSON.parse(v1) : null;
+    list = Array.isArray(old?.panes) ? old.panes.find(x => Array.isArray(x?.tabs) && x.tabs.includes('mtg-list')) || null : null;
+  } catch { /* unreadable: as if nothing was stored */ }
+  const out = {};
+  if (wide || list?.collapsed === true) out.collapse = ['mtg-list'];
+  if (Number.isFinite(list?.w) && list.w > 0) out.widths = { 'mtg-list': list.w };
+  return Object.keys(out).length ? out : null;
+}
 
 const PILL_TONE = { muted: 'neutral', info: 'info', purple: 'purple', success: 'success', error: 'error', warning: 'warning' };
 const STATE_ICON = { upcoming: 'clock', pending: 'refresh', available: 'transcript', downloaded: 'transcript', ready: 'sparkles', failed: 'alert', blocked: 'lock', none: 'minus', offline: 'pin' };
@@ -54,7 +63,7 @@ function normalizeKnowledge(kn) {
 }
 
 /** Everything one render needs, computed once. */
-function pageOf(s, ctx = {}) {
+export function pageOf(s, ctx = {}) {
   const now = ctx.now ?? Date.now();
   const v = { ...newMeetingsView(), ...(ctx.state?.meetings || {}) };
   const items = ctx.items || meetingItems(s, now);
@@ -62,6 +71,10 @@ function pageOf(s, ctx = {}) {
   return {
     s, v, now, zone, items, byId: new Map(items.map(m => [m.id, m])), reads: ctx.reads || (() => ({})), glossary: ctx.glossary || null,
     rules: rulesOf(s), tasksBy: tasksByMeeting(s), callSlots: Array.isArray(ctx.callSlots) ? ctx.callSlots : [],
+    // The task target's label for "Add N to <label>" (step 4's provider; "Tasks" for the local board).
+    taskLabel: ctx.taskLabel || 'Tasks',
+    // Settings › AI as read (`state.ai`), for the Make notes form's "Run with" control.
+    ai: ctx.ai || ctx.state?.ai || null,
     knowledge: normalizeKnowledge(ctx.knowledge),
     // The list as it shows: the Needs you card and the days.
     model: listModel(s, v, { now, zone, items }),
@@ -69,21 +82,18 @@ function pageOf(s, ctx = {}) {
 }
 
 /** What plugins' call slots say for meeting `m` (the ones for its folder only). */
-function slotsOf(p, m) {
+export function slotsOf(p, m) {
   const call = callOfMeeting(m);
   return call ? p.callSlots.filter(x => x.call === call.name) : [];
 }
 
 /** A plugin's chips by the meeting's title (`call.header`), as text. */
-function pluginChips(slots) {
+export function pluginChips(slots) {
   return slots.flatMap(x => x.header.map(t => `<span class="ws-mtg-plugin-chip" title="${e(`${x.pluginName}: ${t}`)}">${icon('puzzle')}<span>${e(t)}</span></span>`)).join('');
 }
 
-/** A plugin's lines while the meeting's notes are being made (`call.minutes`), as text. */
-function pluginLines(slots, m) {
-  if (m.run?.kind !== 'meeting_notes') return '';
-  return slots.flatMap(x => x.minutes.map(t => `<p class="ws-mtg-plugin-line" title="${e(x.pluginName)}">${icon('puzzle')}<span>${e(t)}</span></p>`)).join('');
-}
+/** One line a plugin says while the meeting's notes are being made, as text. */
+export const pluginLine = (slot, text) => `<p class="ws-mtg-plugin-line" title="${e(slot.pluginName)}">${icon('puzzle')}<span>${e(text)}</span></p>`;
 
 /** "Today", "Yesterday", "Tomorrow" or null for a day further away. */
 function relDay(value, zone, now) {
@@ -233,9 +243,24 @@ function row(p, m, { withDay = false } = {}) {
   const at = `<span class="ws-mtg-row-time">${e(when)}</span>`;
   const meta = withDay ? `${rowStatus(m, mc)}<i>·</i>${at}` : `${at}<i>·</i>${rowStatus(m, mc)}`;
   return `<button type="button" class="${cls}" role="option" aria-selected="${on}" data-action="meeting-select" data-id="${e(m.id)}">
-    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}</small></span>
+    <span class="ws-mtg-row-main"><strong>${mc.d.private ? icon('lock', 'ws-mtg-lock') : ''}${markMatch(m.title, p.v.q)}</strong><small>${hid ? '<span class="ws-mtg-hid-tag">Hidden</span><i>·</i>' : ''}${meta}</small></span>
     ${m.run ? '<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"></span>' : ''}
   </button>`;
+}
+
+/** `text` HTML-escaped, with each case-insensitive match of the trimmed `q` in `<mark>`. */
+export function markMatch(text, q) {
+  const word = String(q || '').trim().toLowerCase();
+  const raw = String(text);
+  if (!word) return e(raw);
+  const lower = raw.toLowerCase();
+  let out = '';
+  let from = 0;
+  for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, from)) {
+    out += `${e(raw.slice(from, at))}<mark>${e(raw.slice(at, at + word.length))}</mark>`;
+    from = at + word.length;
+  }
+  return out + e(raw.slice(from));
 }
 
 function listEmpty(p) {
@@ -263,7 +288,7 @@ function rowMenu(p) {
 
 const foldButton = (attrs, open, inner, title) => `<button type="button" class="ws-mtg-fold" ${attrs} aria-expanded="${open}"${title ? ` title="${e(title)}"` : ''}>${icon('chevron-down')}${inner}</button>`;
 
-function list(p) {
+export function list(p) {
   const { v, s, model } = p;
   const counts = meetingCounts(s, p.now, p.items, v.hidden);
   const lane = { process: 'needs', attention: 'needs' }[v.filter] || (FILTERS.some(([id]) => id === v.filter) ? v.filter : 'all');
@@ -305,10 +330,10 @@ function list(p) {
   const hiddenFoot = n ? `<button type="button" class="ws-mtg-hid-foot" data-action="meeting-show-hidden">${icon(v.showHidden ? 'eye' : 'eye-off')}<span>${v.showHidden ? `Showing ${plural(n, 'hidden meeting')} · <u>Hide them</u>` : `${plural(n, 'hidden meeting')} · <u>Show</u>`}</span></button>` : '';
   const body = card || days ? `${card}${days}` : `<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
   const off = s.connection && s.connection.status === 'connected' && !transcriptsAllowed(s);
-  const search = v.searchOpen || v.q ? `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>` : '';
+  const search = `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>`;
   return `<section class="ws-mtg-list" aria-label="Meetings list">
     <header class="ws-mtg-list-head">
-      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
+      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${filterMenu}${moreMenu}</span></div>
       ${search}
     </header>
     ${off ? `<div class="ws-mtg-off">${icon('info')}<span>Connect isn’t reading Teams transcripts yet.</span>${button('Turn on', { action: 'meeting-transcripts-on', variant: 'ghost', size: 'sm' })}${button('', { action: 'settings-tab', iconName: 'settings', variant: 'ghost', size: 'sm', title: 'Settings › Meetings › Transcripts & folders', attrs: { 'data-tab': 'meetings-transcripts' } })}</div>` : ''}
@@ -319,14 +344,6 @@ function list(p) {
 
 // ---------------------------------------------------------------- the meeting
 
-/** The people in the header: up to four faces and "N people"; the popover lists who they are. */
-function peopleStack(p, mc) {
-  if (!mc.people.length) return '';
-  const faces = mc.people.slice(0, 4).map(x => avatar({ name: x.name, size: 22, seed: String(x.address || x.name).toLowerCase() })).join('');
-  const label = plural(mc.people.length, 'person', 'people');
-  return `<details class="ws-menu ws-mtg-stack" data-menu="people-${e(mc.m.id)}"><summary class="ws-mtg-stack-sum" aria-label="${e(label)}" title="Who was invited"><span class="ws-mtg-faces">${faces}</span><span>${e(label)}</span></summary><div class="ws-menu-panel ws-mtg-people-pop">${peopleList(p, mc)}</div></details>`;
-}
-
 /** While notes are being made or the transcript saved: one slim line under the header with the
  *  step, a progress bar and Cancel. Nothing otherwise. */
 export function runLine(p, mc) {
@@ -336,7 +353,7 @@ export function runLine(p, mc) {
     const total = Math.max(1, run.total);
     const pct = Math.round(((run.index + 0.5) / total) * 100);
     const name = (p.s.noteTemplates || []).find(t => t.id === run.templateId)?.name || tpl.template.name;
-    return `<div class="ws-mtg-runline" aria-live="polite">${icon('sparkles')}<strong>Making ${e(name)}</strong><small>${e(runText(run))}… · step ${run.index + 1} of ${total}</small><span class="ws-runbar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;
+    return `<div class="ws-mtg-runline" aria-live="polite">${icon('sparkles')}<strong>Making ${e(name)}</strong><small>${e(runText(run))}… · step ${run.index + 1} of ${total}${run.chosen ? ' · chosen' : ''}</small><span class="ws-runbar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;
   }
   if (run && run.kind === 'transcript_download') {
     return `<div class="ws-mtg-runline" aria-live="polite">${icon('download')}<strong>Saving the transcript</strong><small>Getting it from Teams…</small><span class="ws-runbar ws-runbar-busy" role="progressbar" aria-label="Saving the transcript"><span></span></span>${button('Cancel', { action: 'meeting-cancel', variant: 'ghost', size: 'sm', attrs: { 'data-id': run.id } })}</div>`;
@@ -344,30 +361,8 @@ export function runLine(p, mc) {
   return '';
 }
 
-function meetingMenu(p, mc, slots = []) {
-  const { m } = mc;
-  const id = { 'data-id': m.id };
-  const view = mc.docs.find(x => x.id === p.v.docView?.[m.id]) || mc.main;
-  // A plugin's ⋯ items for this meeting (`call.menu`), each run in its own page.
-  const fromPlugins = slots.flatMap(x => x.menu.map((label, i) => [label, 'plugin-call-menu', { 'data-plugin-id': x.plugin, 'data-index': String(i) }, 'puzzle']));
-  return menu(`meeting-${m.id}`, dotsSummary('More for this meeting'), [
-    ...hideMenuItems(m, p.v.hidden),
-    '-',
-    mc.r.folder ? [`Show folder in ${FILE_MANAGER}`, 'meeting-reveal', id, 'folder-open'] : null,
-    mc.r.folder ? ['Copy folder path', 'meeting-copy-folder', id, 'copy'] : null,
-    mc.saved && mc.fromTeams && !mc.imported ? ['Download again from Teams', 'meeting-download', id, 'refresh'] : null,
-    ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? ['Make notes with…', 'meeting-make-notes', id, 'sparkles'] : null,
-    m.ended && ['blocked', 'none', 'offline', 'available', 'downloaded'].includes(m.state) ? ['Import a transcript file…', 'meeting-import', id, 'upload'] : null,
-    m.ev ? ['Show in calendar', 'meeting-calendar', id, 'calendar'] : null,
-    fromPlugins.length ? '-' : null,
-    ...fromPlugins,
-    view ? '-' : null,
-    view ? [`Delete “${view.name}”…`, 'doc-delete', { ...id, 'data-doc': view.id }, 'trash', true] : null,
-  ]);
-}
-
 /** Interactive Knowledge (`obsidian`) header pill & popover when >= 1 vault exists. */
-function knHeaderPill(p, mc) {
+export function knHeaderPill(p, mc) {
   const vaults = (p.knowledge?.vaults || []).filter(v => v && v.available !== false);
   if (!vaults.length) return '';
   const { m } = mc;
@@ -430,81 +425,31 @@ function knHeaderPill(p, mc) {
   return menu(`kn-${m.id}`, summary, items, { cls: 'ws-kn-menu' });
 }
 
-/** The meeting's header: the list's toggle, the title once, when and the people as faces, a
- *  hidden meeting's note, Review while the Tasks tab isn't shown, a plugin's chips and the ⋯ menu,
- *  then a slim progress line during a run. `p.listHidden` says the list's section is collapsed,
- *  `p.tasksShown` that an open section shows the Tasks tab. */
-export function meetingHeader(p, m, mc = meetingContext(p, m)) {
-  const { d } = mc;
+/** A header's title part: the list's toggle, the title once, when, `people` (who was there) and a
+ *  hidden meeting's note. */
+export function headTitle(p, { m, d }, people) {
   const rel = relDay(m.start, p.zone, p.now);
   const where = m.online ? 'Teams' : d.location || 'In person';
   const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
-  const slots = slotsOf(p, m);
-  const knPill = knHeaderPill(p, mc);
-  const chipSlots = knPill ? slots.filter(x => x.plugin !== 'obsidian') : slots;
-  const review = mc.review.length && !p.tasksShown && tabsOf(m).length ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-tab', size: 'sm', attrs: { 'data-tab': 'tasks' } }) : '';
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
-  return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
-    <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
-    </header>
-    ${runLine(p, mc)}${pluginLines(slots, m)}
-  </div>`;
+  return `${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${people}${hidden}</div></div>`;
 }
 
-const TAB_BODIES = { notes: notesTab, transcript: transcriptTab, tasks: tasksTab, files: filesTab };
-/** A meeting tab of the sections (`mtg-notes` …), not the list. */
-const meetingTab = id => id !== 'mtg-list' && Object.hasOwn(MEETINGS_DOCK.tabs, id);
-
-/** The body of meeting tab `tab` (`notes` …): that tab of meeting `m`, or, with none, what to do.
- *  Before a transcript the meeting has no tabs: the `first` section holding one says why, with
- *  the meeting's tasks and Add a task, and any other says it waits for the transcript. */
-function tabBody(p, m, mc, tab, first) {
-  const body = !m ? `<div class="ws-mtg-detail-empty">${emptyDetail(p.s)}</div>`
-    : tabsOf(m).length ? TAB_BODIES[tab](p, mc)
-      : first ? `<div class="ws-mtg-panel-alone">${explainer(p, mc)}${tasksTab(p, mc, { alone: true })}</div>`
-        : `<p class="ws-hint ws-muted ws-mtg-wait">Nothing here until the meeting has a transcript.</p>`;
-  return `<div class="ws-mtg-detail"${m ? ` data-meeting="${e(m.id)}"` : ''} data-panel="${tab}">${body}</div>`;
-}
-
-function emptyDetail(s) {
+/** What the meeting's part of the page says while there is no meeting to show. */
+export function emptyDetail(s) {
   const c = s.connection;
   if (!c || c.status === 'disconnected') return emptyState({ iconName: 'meetings', title: 'Your meetings live here', text: 'Sign in with Microsoft 365: Teams meetings, their transcripts, notes and tasks show here.', actions: button('Sign in with Microsoft', { action: 'graph-connect', variant: 'primary' }) });
   return emptyState({ iconName: 'meetings', title: 'Pick a meeting', text: 'Its transcript, notes and tasks show here.' });
 }
 
 /** The meeting the Meetings page shows: the one picked, else the list's first. */
-function selectedOf(p) {
+export function selectedOf(p) {
   return p.byId.get(p.v.selected) || p.byId.get(listOrder(p.model, p.v)[0]) || null;
 }
 
 /** The meeting the Meetings page shows, as plugins' call slots get it (Echo's call), or null. */
 export function shownCall(s, ctx = {}) {
   return callOfMeeting(selectedOf(pageOf(s, ctx)));
-}
-
-/** The Meetings page in its sections as `ctx.dock` (`{layouts, locked}`) has them; without a
- *  stored layout, the designed one showing the tab chosen last. */
-export function meetings(s, ctx = {}) {
-  const p = pageOf(s, ctx);
-  const selected = selectedOf(p);
-  p.selectedId = selected?.id || null;
-  const layout = ctx.dock?.layouts?.meetings || activateTab(normalizeDock(MEETINGS_DOCK, null), `mtg-${TABS.includes(p.v.tab) ? p.v.tab : 'notes'}`);
-  p.listHidden = !!paneOf(layout, 'mtg-list')?.collapsed;
-  p.tasksShown = visibleTabs(layout).includes('mtg-tasks');
-  const mc = selected ? meetingContext(p, selected) : null;
-  // The header shows once, above the first open section holding a meeting tab; the banners go
-  // there too, or above the first open section when no meeting tab is open.
-  const head = layout.panes.find(x => !x.collapsed && x.tabs.some(meetingTab));
-  const top = head || layout.panes.find(x => !x.collapsed);
-  const header = `${ctx.banners || ''}${head && selected ? meetingHeader(p, selected, mc) : ''}`;
-  // Only the Tasks tab counts: the tasks to review.
-  const counts = mc && tabsOf(selected).length ? { 'mtg-tasks': mc.review.length } : {};
-  return renderDock('meetings', MEETINGS_DOCK, layout, id => (id === 'mtg-list' ? list(p) : tabBody(p, selected, mc, id.slice(4), id === head?.active)), {
-    locked: !!ctx.dock?.locked,
-    before: pane => (pane.id === top?.id && header ? `<div class="ws-mtg-top">${header}</div>` : ''),
-    count: id => counts[id],
-  });
 }
 
 // ---------------------------------------------------------------- calendar's event card
@@ -585,8 +530,8 @@ export function todayMeetingsCard(s, now = Date.now(), { needsMe = false, hidden
 
 /** The Make notes dialog's body for a meeting (an item of `meetingItems`). */
 export function makeNotesBody(s, m, ctx = {}) {
-  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items, knowledge: ctx.knowledge });
-  return `<div class="ws-mtg-make-dialog">${m.state === 'available' ? `<p class="ws-mtg-make-intro">${icon('download')}<span>Connect gets the transcript from Teams first, then writes the notes.</span></p>` : ''}${makeNotesForm(p, meetingContext(p, m))}</div>`;
+  const p = pageOf(s, { now: ctx.now, reads: ctx.reads, items: ctx.items, ai: ctx.ai, knowledge: ctx.knowledge });
+  return `<div class="ws-mtg-make-dialog">${m.state === 'available' ? `<p class="ws-mtg-make-intro">${icon('download')}<span>Connect gets the transcript from Teams first, then writes the notes.</span></p>` : ''}${makeNotesForm(p, meetingContext(p, m), { runId: ctx.runId || 'notes-run-dialog', runPick: ctx.runPick || null })}</div>`;
 }
 
 /** The Import dialog's body: which meeting (`m` preselected) and the file. */

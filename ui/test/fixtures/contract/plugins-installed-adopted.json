@@ -5,7 +5,8 @@
     "client": "client.js",
     "commit": null,
     "enabled": false,
-    "hash": "ca0db428ee703be76f076202d91044d911ce7ca518f73bad3d42e8f14e082b7b",
+    "hasCode": true,
+    "hash": "0e2e8337cfb92270878db7b728ad841faeef191188b3f2ee139a6b2d857ec133",
     "id": "standup",
     "installedAt": "2026-11-17T09:30:00Z",
     "market": "",
@@ -15,6 +16,74 @@
     "signin": [],
     "source": "",
     "summary": "A morning digest of your team's updates on Today",
+    "templates": {
+      "automations": [
+        {
+          "automation": {
+            "catchUp": false,
+            "deliver": {
+              "createTasks": false,
+              "draftReply": false,
+              "meetingSummary": null,
+              "notify": false,
+              "today": true
+            },
+            "name": "Stand-up prep",
+            "prompt": "List what I finished yesterday, what I do today and what blocks me.",
+            "read": {
+              "calendarToday": false,
+              "commitmentsNotes": true,
+              "mailFromSenderDays": 0,
+              "needsReply": true,
+              "recentMessages": false,
+              "triggerConversation": false
+            },
+            "trigger": {
+              "days": [
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
+              "kind": "schedule",
+              "time": "09:15"
+            }
+          },
+          "description": "What to say at the stand-up, before it starts",
+          "id": "plugin.standup.prep",
+          "name": "Stand-up prep",
+          "pluginId": "standup",
+          "pluginName": "Stand-up digest"
+        }
+      ],
+      "notes": [
+        {
+          "blurb": "Who said what, and what blocks them",
+          "color": "#2297F6",
+          "edited": false,
+          "extractTasks": true,
+          "icon": "note",
+          "id": "plugin.standup.notes",
+          "kind": "plugin",
+          "name": "Stand-up notes",
+          "pluginId": "standup",
+          "pluginName": "Stand-up digest",
+          "prompt": "From {{transcript}}, write each person's update and their blockers.",
+          "sections": [
+            "Updates",
+            "Blockers"
+          ],
+          "skillPath": null
+        }
+      ],
+      "problems": [
+        {
+          "file": "templates/retro.json",
+          "reason": "Its type isn't one Connect knows (automation or note)."
+        }
+      ]
+    },
     "update": null,
     "version": "1.0.0",
     "widgets": []

@@ -9,19 +9,19 @@
 //! | `market_refresh` | `{market}` | `Market` |
 //! | `market_remove` | `{market}` | `[Market]` |
 //! | `catalog` | `{market}` | `{market: Market, plugins: [Offer]}` |
-//! | `inspect` | `{market, id}` | `Offer` with `market`, `source`, `commit`, `sheet` and `sheetHash` |
+//! | `inspect` | `{market, id}` | `Offer` with `market`, `source`, `commit`, `sheet`, `sheetHash`, `hasCode` and `templates` (`{automations, notes, problems}`, read from the fetched copy) |
 //! | `install` | `{market, id, agreed, sheetHash}` | `{status: "installed", plugin: Installed}` |
 //! | `update` | `{id, agreed?, sheetHash?}` | the same, or `{status: "needs_consent", id, name, version, lines, sheet, sheetHash}` |
 //! | `set_enabled` | `{id, enabled, agreed?, sheetHash?}` | `Installed`, or turning it on with lines not agreed to: `{status: "needs_consent", …}` as `update` |
 //! | `set_addresses` | `{id, key, value}` | `Installed`: the addresses the user typed for a `hosts_from` setting |
-//! | `set_setting` | `{id, key, value}` | `Installed`: a text or on/off setting the user set (`null` or `""` clears it) |
+//! | `set_setting` | `{id, key, value}` | `Installed`: a declared setting the user set in Connect (not a `hosts_from` one or a folder); `null` or `""` clears it; a `secret` is write-only, and saving or clearing a task provider's secret queues a sync |
 //! | `client_storage` | `{id, items?}` | `{items}`: what its client half keeps (read, or replaced with `items`) |
 //! | `remove` | `{id, deleteData}` | `{removed, deletedData}` (also for the kept data of a removed plugin) |
-//! | `installed` | | `[Installed]`, each with its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`), and `loadError` when it is on but its host half didn't load |
+//! | `installed` | | `[Installed]`, each with `hasCode` and the installed version's `templates`, its `client`, `widgets`, `signin`, `addresses` and `settings` (`extras`; a secret only as `set: true\|false`), and `loadError` when it is on but its host half didn't load |
 //! | `registry_reset` | | `{saved, adopted, leftovers}`, only when the list is `registry_unreadable` |
 //! | `signin` | `{id, host}` | `{signedIn, host, from}`: the user's Sign in on the plugin's settings |
 //! | `signout` | `{id, host}` | `{signedIn: false, host}` |
-//! | `pick_folder` | | `{path}`: the folder the user chose for a marketplace, `null` when they cancelled |
+//! | `pick_folder` | `{purpose?}` | `{path}`: the folder the user chose for a marketplace (no `purpose`) or their skills (`purpose: "skills"`, the voice import), `null` when they cancelled |
 //! | `open_link` | `{id, url}` | `{opened: true}`: the user pressed Open in Connect's confirmation of a link plugin `id`'s page asked to open; only `https:` and `obsidian:` addresses (ruling R41) |
 //! | `frame_files` | `{id, paths}` | `[{file, name, size}]`: files dropped on plugin `id`'s page, as its handles (`services::window`) |
 //! | `frame_reveal` | `{id, root, path}` | `{revealed: true}`: its page's `ctx.system.reveal`, on the user's click |
@@ -34,7 +34,8 @@
 //! `agreed` is every key of the sheet the user was shown and `sheetHash` that sheet's hash (from
 //! `inspect` or `needs_consent`): a sheet that changed since is refused as `changed`.
 //!
-//! A request that changes what is installed or turned on reloads the plugins (`PluginManager`).
+//! A request that changes what is installed or turned on reads the plugins' templates again before
+//! it answers (`changed`), then reloads the plugins (`PluginManager`).
 //! `plugin_call(id, command, args)` runs a loaded plugin's command.
 //!
 //! Requests are counted while they run, so a data-folder move waits for them (`Core::quiesce`);
@@ -48,6 +49,7 @@ use super::install::{self, Agreement, Offer, Outcome};
 use super::manager::PluginManager;
 use super::market;
 use super::registry::{Market, PluginPaths, Registry, Source};
+use super::templates::{self, Checked};
 use crate::storage::commands::{blocking, main_window_only, not_restarting};
 use crate::workspace::models::{Result, WorkspaceError};
 use crate::workspace::WorkspaceState;
@@ -83,8 +85,9 @@ pub async fn plugins_request(
     not_restarting(&state)?;
     let running = counted?;
     if op == "pick_folder" {
-        let folder = manager_of(&window)?.pick_market_folder().await;
-        return Ok(json!({"path": folder.map(|f| f.display().to_string())}));
+        let services = manager_of(&window)?.services().clone();
+        let data = data.unwrap_or(Value::Null);
+        return pick_folder(&services, &data, crate::commands::tour::running()).await;
     }
     if op == "open_link" {
         let a: LinkArg = arg(data.unwrap_or(Value::Null))?;
@@ -120,15 +123,29 @@ pub async fn plugins_request(
             .map_err(host_error);
     }
     let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
+    if op == "set_setting" {
+        let core = core.clone();
+        return blocking(move || {
+            let _running = running;
+            set_setting_then_sync(&core, &paths, data.unwrap_or(Value::Null))
+        })
+        .await?;
+    }
     let changes = matches!(
         op.as_str(),
         "install" | "update" | "set_enabled" | "remove" | "registry_reset"
     );
     let listing = op == "installed";
+    let core = core.clone();
     // The count ends with the work itself, even if this future is dropped first.
     let answer = blocking(move || {
         let _running = running;
-        dispatch(&paths, &CliGit::default(), &op, data.unwrap_or(Value::Null))
+        let data = data.unwrap_or(Value::Null);
+        if changes {
+            changed(&core, &paths, &CliGit::default(), &op, data)
+        } else {
+            dispatch(&paths, &CliGit::default(), &op, data)
+        }
     })
     .await?;
     if changes && answer.is_ok() {
@@ -177,6 +194,33 @@ pub async fn plugin_call(
         .call_with_files(&id, &command, args.unwrap_or(Value::Null), &files)
         .await
         .map_err(host_error)
+}
+
+/// The native folder picker's title for what the folder is for: a marketplace (no `purpose`)
+/// or the skills folder the voice import scans (reply voice design §11).
+fn pick_title(data: &Value) -> Result<&'static str> {
+    match &data["purpose"] {
+        Value::Null => Ok("Choose a plugin marketplace folder"),
+        Value::String(p) if p == "skills" => Ok("Choose your skills folder"),
+        _ => Err(WorkspaceError::new(
+            "validation",
+            "Choose what the folder is for.",
+        )),
+    }
+}
+
+/// `pick_folder {purpose?}`: the user's choice in the native picker, `{path: null}` when they
+/// cancelled. A tour opens nothing on the user's screen (`tour`): refused before the picker.
+async fn pick_folder(
+    services: &super::services::Services,
+    data: &Value,
+    tour: bool,
+) -> Result<Value> {
+    crate::commands::tour::open_refused(tour, "plugins_request:pick_folder")
+        .map_err(|m| WorkspaceError::new("tour", m))?;
+    let title = pick_title(data)?;
+    let folder = services.pick_folder(title).await;
+    Ok(json!({"path": folder.map(|f| f.display().to_string())}))
 }
 
 /// The plugin manager, which runs while the data folder is open.
@@ -509,11 +553,7 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
             extras::set_addresses(paths, &a.id, &a.key, &a.value)?;
             to_json(installed_view(paths, &a.id)?)
         }
-        "set_setting" => {
-            let a: SettingArg = arg(data)?;
-            extras::set_setting(paths, &a.id, &a.key, &a.value)?;
-            to_json(installed_view(paths, &a.id)?)
-        }
+        "set_setting" => set_setting(paths, data).map(|(view, _)| view),
         "host_phrases" => {
             let a: IdArg = arg(data)?;
             extras::host_phrases(paths, &a.id)
@@ -544,6 +584,79 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
                 other.escape_debug()
             ),
         )),
+    }
+}
+
+/// A request that changes what is installed or turned on: `install`, `update`, `set_enabled`,
+/// `remove` or `registry_reset`. After it succeeded, the plugins' templates are read again and
+/// the window is told, before it hears the answer (plugin-templates design §3); a refused one
+/// changes neither.
+pub fn changed(
+    core: &crate::workspace::Core,
+    paths: &PluginPaths,
+    git: &dyn Git,
+    op: &str,
+    data: Value,
+) -> Result<Value> {
+    let answer = if op == "remove" {
+        remove_then_forget(core, paths, git, data)?
+    } else {
+        dispatch(paths, git, op, data)?
+    };
+    core.refresh_plugin_templates();
+    core.emit("workspace:changed");
+    Ok(answer)
+}
+
+/// The window's `remove`: removes the plugin and, when it is the chosen voice provider or Connect's
+/// copy of the voice came from it, deletes the copy and sets the voice Off (reply-voice design
+/// §6).
+fn remove_then_forget(
+    core: &crate::workspace::Core,
+    paths: &PluginPaths,
+    git: &dyn Git,
+    data: Value,
+) -> Result<Value> {
+    let a: RemoveArg = arg(data.clone())?;
+    let answer = dispatch(paths, git, "remove", data)?;
+    // The plugin is gone either way: a storage failure here must not report the removal as
+    // failed (the plugins would not reload).
+    if let Err(e) = core.voice_plugin_removed(&a.id) {
+        log::warn!("voice: the copy wasn't deleted with its plugin: {}", e.code);
+    }
+    Ok(answer)
+}
+
+/// `set_setting`: sets a plugin's setting; answers its `installed` view and, when it was a task
+/// provider's setting, the plugin's id and which setting (the core is told).
+fn set_setting(
+    paths: &PluginPaths,
+    data: Value,
+) -> Result<(Value, Option<(String, extras::TaskSetting)>)> {
+    let a: SettingArg = arg(data)?;
+    let task_setting = extras::set_setting(paths, &a.id, &a.key, &a.value)?;
+    let view = to_json(installed_view(paths, &a.id)?)?;
+    Ok((view, task_setting.map(|t| (a.id, t))))
+}
+
+/// The window's `set_setting`: sets the setting and, for a task provider's, tells the core: its
+/// secret lifts a rejected token and queues a sync; another setting (its project) has it read
+/// again in full.
+fn set_setting_then_sync(
+    core: &crate::workspace::Core,
+    paths: &PluginPaths,
+    data: Value,
+) -> Result<Value> {
+    match set_setting(paths, data)? {
+        (view, Some((plugin, extras::TaskSetting::Secret))) => {
+            core.task_secret_saved(&plugin)?;
+            Ok(view)
+        }
+        (view, Some((plugin, extras::TaskSetting::Other))) => {
+            core.task_setting_saved(&plugin)?;
+            Ok(view)
+        }
+        (view, None) => Ok(view),
     }
 }
 
@@ -664,12 +777,18 @@ struct DetailView {
     sheet: Vec<SheetLine>,
     /// `install::sheet_hash(sheet)`: sent back with the agreement.
     sheet_hash: String,
+    /// It has a `main` or a `client` (true when its manifest can't be read).
+    has_code: bool,
+    /// Its templates, read from the fetched marketplace copy: what installing would add.
+    templates: Checked,
 }
 
 fn inspect(paths: &PluginPaths, name: &str, id: &str) -> Result<Value> {
     let reg = Registry::load(paths)?;
     let m = find_market(&reg, name)?;
     let o = install::offer(paths, &m, id)?;
+    let dir = market::plugin_dir(paths, &m, id).ok().map(|(_, dir)| dir);
+    let (has_code, templates) = templates::on_page(dir.as_deref(), o.manifest.as_ref());
     to_json(DetailView {
         offer: offer_view(&reg, &m, &o),
         market: m.name.clone(),
@@ -677,6 +796,8 @@ fn inspect(paths: &PluginPaths, name: &str, id: &str) -> Result<Value> {
         commit: m.commit.clone(),
         sheet_hash: install::sheet_hash(&o.sheet),
         sheet: o.sheet,
+        has_code,
+        templates,
     })
 }
 
@@ -698,6 +819,10 @@ struct InstalledView {
     update: Option<String>,
     /// Set when its files can't be read.
     problem: Option<String>,
+    /// It has a `main` or a `client` (true when its manifest can't be read).
+    has_code: bool,
+    /// The templates of the installed version, whether or not it is on.
+    templates: Checked,
     #[serde(flatten)]
     extras: Extras,
 }
@@ -722,7 +847,11 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
             format!("“{}” isn’t installed.", id.escape_debug()),
         )
     })?;
-    let manifest = install::installed_manifest(paths, id, p);
+    let dir = install::installed_dir(paths, id, p);
+    let manifest = dir
+        .as_deref()
+        .and_then(|dir| super::manifest::parse_manifest(dir).ok());
+    let (has_code, templates) = templates::on_page(dir.as_deref(), manifest.as_ref());
     // Only its own marketplace offers it updates: the same name and the same source.
     let update = reg
         .market(&p.market)
@@ -751,6 +880,8 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         problem: manifest
             .is_none()
             .then(|| "Its files can’t be read. Remove it and install it again.".to_string()),
+        has_code,
+        templates,
         extras: extras::extras(paths, id, p, manifest.as_ref()),
     })
 }
@@ -786,6 +917,40 @@ mod tests {
     use crate::plugins::testkit::{self, manifest, FakeGit};
 
     const PINNED_TIME: &str = "2026-11-17T09:30:00Z";
+
+    #[tokio::test]
+    async fn pick_folder_for_skills_titles_the_dialog() {
+        let env = crate::plugins::services::testing::Env::new();
+        let skills = env.dir.path().join("skills");
+        env.picker.next(&skills);
+        let answer = pick_folder(&env.services, &json!({"purpose": "skills"}), false)
+            .await
+            .unwrap();
+        assert_eq!(answer, json!({"path": skills.display().to_string()}));
+        // Cancelled: no path.
+        let answer = pick_folder(&env.services, &Value::Null, false)
+            .await
+            .unwrap();
+        assert_eq!(answer, json!({"path": null}));
+        assert_eq!(
+            *env.picker.3.lock().unwrap(),
+            [
+                "Choose your skills folder",
+                "Choose a plugin marketplace folder"
+            ]
+        );
+        let err = pick_folder(&env.services, &json!({"purpose": "nope"}), false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation");
+        // A tour opens nothing: refused before any picker.
+        env.picker.next(&skills);
+        let err = pick_folder(&env.services, &json!({"purpose": "skills"}), true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "The tour opens nothing.");
+        assert_eq!(env.picker.3.lock().unwrap().len(), 2, "nothing opened");
+    }
 
     #[test]
     fn open_link_opens_only_https_and_obsidian_addresses() {
@@ -866,6 +1031,327 @@ mod tests {
         v
     }
 
+    /// The token the tests save: it must never show up anywhere but the private secrets file.
+    const SENTINEL: &str = "tk_SENTINEL_do_not_log_0123456789";
+
+    /// A synthetic task provider (Todoist-like) installed from a local marketplace, every line of
+    /// its sheet agreed to.
+    fn installed_provider(env: &testkit::Env) {
+        let mut m = manifest("todoist", "1.0.0");
+        m.as_object_mut().unwrap().remove("client");
+        m["name"] = json!("Todoist");
+        m["summary"] = json!("Keeps Connect's tasks in your Todoist");
+        m["provides"] = json!(["tasks"]);
+        m["requires"] = json!(["tasks_provider"]);
+        m["uses"] = json!({"network": {"hosts": ["api.todoist.com"]}});
+        m["settings"] = json!([
+            {"key": "token", "label": "API token", "type": "secret", "help": "Todoist › Settings › Integrations › Developer"},
+            {"key": "project", "label": "Project", "type": "string", "default": "Connect"},
+            {"key": "label", "label": "App label", "type": "string", "default": "connect"}
+        ]);
+        testkit::local_market(env, &[m]);
+        let shown = dispatch(
+            &env.paths,
+            &testkit::NoGit,
+            "inspect",
+            json!({"market": "local", "id": "todoist"}),
+        )
+        .unwrap();
+        let keys: Vec<Value> = shown["sheet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["key"].clone())
+            .collect();
+        assert!(keys.contains(&json!("provides_tasks")), "{keys:?}");
+        let out = dispatch(
+            &env.paths,
+            &testkit::NoGit,
+            "install",
+            json!({"market": "local", "id": "todoist", "agreed": keys, "sheetHash": shown["sheetHash"]}),
+        )
+        .unwrap();
+        assert_eq!(out["status"], "installed");
+    }
+
+    /// Removing the chosen voice provider through the window's `remove` deletes Connect's copy and
+    /// sets the voice Off; removing another plugin keeps both (reply-voice design §6).
+    #[test]
+    fn removing_the_voice_provider_plugin_deletes_the_copy() {
+        use crate::workspace::voice::copy;
+        let env = testkit::env();
+        let mut knowledge = manifest("knowledge", "1.0.0");
+        knowledge.as_object_mut().unwrap().remove("client");
+        let mut other = manifest("other", "1.0.0");
+        other.as_object_mut().unwrap().remove("client");
+        testkit::local_market(&env, &[knowledge, other]);
+        for id in ["knowledge", "other"] {
+            let shown = dispatch(
+                &env.paths,
+                &testkit::NoGit,
+                "inspect",
+                json!({"market": "local", "id": id}),
+            )
+            .unwrap();
+            let keys: Vec<Value> = shown["sheet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["key"].clone())
+                .collect();
+            dispatch(
+                &env.paths,
+                &testkit::NoGit,
+                "install",
+                json!({"market": "local", "id": id, "agreed": keys, "sheetHash": shown["sheetHash"]}),
+            )
+            .unwrap();
+        }
+        let core = crate::workspace::test_core(
+            &env.dir.path().join("core"),
+            std::sync::Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            vec![],
+        );
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.voice.provider = "plugin:knowledge".into();
+            r.settings_update(&s).unwrap();
+            let c = copy::from_export(&json!({"style": {"text": "Short."}}));
+            copy::replace(&mut r, "plugin:knowledge", &c, 1).unwrap();
+        }
+        let provider = || core.repo().unwrap().settings().unwrap().voice.provider;
+        let kept = || copy::read_copy(&core.repo().unwrap()).unwrap().is_some();
+        remove_then_forget(
+            &core,
+            &env.paths,
+            &testkit::NoGit,
+            json!({"id": "other", "deleteData": false}),
+        )
+        .unwrap();
+        assert_eq!(provider(), "plugin:knowledge");
+        assert!(kept());
+        let gone = remove_then_forget(
+            &core,
+            &env.paths,
+            &testkit::NoGit,
+            json!({"id": "knowledge", "deleteData": false}),
+        )
+        .unwrap();
+        assert_eq!(gone, json!({"removed": "knowledge", "deletedData": false}));
+        assert_eq!(provider(), "off");
+        assert!(!kept());
+    }
+
+    /// Saving the provider's token through the window's `set_setting` lifts `needs_token` and
+    /// queues a sync.
+    #[test]
+    fn saving_the_token_lifts_needs_token_and_queues_a_sync() {
+        use crate::workspace::task_provider::{fake::FakeProvider, sync};
+        let env = testkit::env();
+        installed_provider(&env);
+        let core = crate::workspace::test_core(
+            &env.dir.path().join("core"),
+            std::sync::Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            vec![],
+        );
+        core.set_task_providers(std::sync::Arc::new(FakeProvider::new()));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.tasks.provider = "plugin:todoist".into();
+            r.settings_update(&s).unwrap();
+            sync::save_state(
+                &mut r,
+                "plugin:todoist",
+                &json!({"state": "needs_token"}),
+                1,
+            )
+            .unwrap();
+        }
+        set_setting_then_sync(
+            &core,
+            &env.paths,
+            json!({"id": "todoist", "key": "token", "value": SENTINEL}),
+        )
+        .unwrap();
+        let r = core.repo().unwrap();
+        assert_eq!(
+            sync::load_state(&r, "plugin:todoist").unwrap()["state"],
+            "ready"
+        );
+        assert!(r
+            .jobs()
+            .unwrap()
+            .iter()
+            .any(|j| j.kind == "task_sync" && j.state == "queued"));
+    }
+
+    /// Review I2: a new Project is read again in full: its tasks come in, the old project's
+    /// leave the cache, and nothing is deleted in Todoist.
+    #[tokio::test]
+    async fn changing_the_project_reads_the_new_one() {
+        use crate::workspace::task_provider::{fake::FakeProvider, sync};
+        let env = testkit::env();
+        installed_provider(&env);
+        let core = crate::workspace::test_core(
+            &env.dir.path().join("core"),
+            std::sync::Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            vec![],
+        );
+        let fake = std::sync::Arc::new(FakeProvider::new());
+        core.set_task_providers(fake.clone());
+        let now = crate::workspace::models::now();
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.tasks.provider = "plugin:todoist".into();
+            r.settings_update(&s).unwrap();
+            crate::workspace::tasks::task_save(
+                &mut r,
+                "personal",
+                &json!({"id": "t1", "text": "In the Connect project"}),
+                now,
+            )
+            .unwrap();
+        }
+        sync::run(&core, "plugin:todoist", now).await.unwrap();
+        let old = fake.tasks()[0]["id"].as_str().unwrap().to_string();
+        // What the plugin lists once the setting names "Work".
+        fake.forget_remote(&old);
+        fake.put_remote_unchanged(json!({"id": "9001", "text": "Already in Work",
+            "labels": [], "done": false}));
+        set_setting_then_sync(
+            &core,
+            &env.paths,
+            json!({"id": "todoist", "key": "project", "value": "Work"}),
+        )
+        .unwrap();
+        sync::run(&core, "plugin:todoist", now + 1).await.unwrap();
+        let r = core.repo().unwrap();
+        let task = |id: &str| {
+            r.record(crate::workspace::tasks::KIND, id, None, Some("personal"))
+                .ok()
+        };
+        assert!(
+            task("t1").is_none(),
+            "the old project's task left the cache"
+        );
+        assert_eq!(
+            task("todoist-9001").unwrap().data["text"],
+            "Already in Work"
+        );
+        assert!(
+            !fake.ops().iter().any(|o| o == "remove"),
+            "{:?}",
+            fake.ops()
+        );
+    }
+
+    /// Every file under `dir` whose bytes contain `needle`.
+    fn files_containing(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_containing(&path, needle));
+            } else if std::fs::read(&path)
+                .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn secret_settings_are_write_only() {
+        let env = testkit::env();
+        installed_provider(&env);
+        let run = |data: Value| dispatch(&env.paths, &testkit::NoGit, "set_setting", data);
+        let view = run(json!({"id": "todoist", "key": "token", "value": SENTINEL})).unwrap();
+        assert!(!view.to_string().contains(SENTINEL), "{view}");
+        assert_eq!(
+            view["settings"][0],
+            json!({"key": "token", "label": "API token", "type": "secret",
+                   "help": "Todoist › Settings › Integrations › Developer", "set": true})
+        );
+        assert_eq!(
+            view["settings"][1],
+            json!({"key": "project", "label": "Project", "type": "string", "help": null, "value": "Connect"})
+        );
+        // Stored once, owner-only, in the private root; nowhere in the data root.
+        let secrets = env.private.join("credentials/plugins/todoist/secrets.json");
+        assert!(std::fs::read_to_string(&secrets)
+            .unwrap()
+            .contains(SENTINEL));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secrets).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert_eq!(
+            files_containing(&env.private, SENTINEL),
+            std::slice::from_ref(&secrets)
+        );
+        assert!(files_containing(&env.dir.path().join("data"), SENTINEL).is_empty());
+        let listed = dispatch(&env.paths, &testkit::NoGit, "installed", Value::Null).unwrap();
+        assert!(!listed.to_string().contains(SENTINEL));
+        assert_eq!(listed[0]["settings"][0]["set"], true);
+        // It is a task provider's secret: the caller queues a sync. A plain setting isn't.
+        assert_eq!(
+            extras::set_setting(&env.paths, "todoist", "token", &json!(SENTINEL)).unwrap(),
+            Some(extras::TaskSetting::Secret)
+        );
+        assert_eq!(
+            extras::set_setting(&env.paths, "todoist", "project", &json!("Work")).unwrap(),
+            Some(extras::TaskSetting::Other)
+        );
+        let view = run(json!({"id": "todoist", "key": "label", "value": "errands"})).unwrap();
+        assert_eq!(view["settings"][1]["value"], "Work");
+        assert_eq!(view["settings"][2]["value"], "errands");
+
+        // Refused: an undeclared key, a value of the wrong type (its words never echo the value).
+        let e = run(json!({"id": "todoist", "key": "nope", "value": "x"})).unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("invalid", "todoist has no setting “nope” in its manifest")
+        );
+        let e = run(json!({"id": "todoist", "key": "project", "value": 5})).unwrap_err();
+        assert_eq!(e.code, "invalid");
+        let e = run(json!({"id": "ghost", "key": "token", "value": SENTINEL})).unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(!e.message.contains(SENTINEL));
+
+        // `""` and `null` clear it.
+        let view = run(json!({"id": "todoist", "key": "token", "value": ""})).unwrap();
+        assert_eq!(view["settings"][0]["set"], false);
+        assert!(!std::fs::read_to_string(&secrets)
+            .unwrap()
+            .contains(SENTINEL));
+        run(json!({"id": "todoist", "key": "token", "value": SENTINEL})).unwrap();
+        let view = run(json!({"id": "todoist", "key": "token", "value": null})).unwrap();
+        assert_eq!(view["settings"][0]["set"], false);
+        assert!(files_containing(env.dir.path(), SENTINEL).is_empty());
+    }
+
+    #[test]
+    fn contract_fixtures_match_the_plugin_settings() {
+        let env = testkit::env();
+        installed_provider(&env);
+        let mut view = dispatch(
+            &env.paths,
+            &testkit::NoGit,
+            "set_setting",
+            json!({"id": "todoist", "key": "token", "value": SENTINEL}),
+        )
+        .unwrap();
+        assert!(!view.to_string().contains(SENTINEL));
+        view["source"] = json!("/Users/qa/Plugins/acme-market");
+        testkit::contract_fixture("plugin-settings.json", &pin(view));
+    }
+
     fn standup(version: &str) -> Value {
         let mut m = manifest("standup", version);
         m["name"] = json!("Stand-up digest");
@@ -899,6 +1385,32 @@ mod tests {
         ] {
             testkit::write_plugin(&upstream.join("plugins").join(id), m);
         }
+        // Its templates: one of each kind, and a file Connect can't use.
+        testkit::write_templates(
+            &upstream.join("plugins/standup"),
+            &[
+                (
+                    "templates/prep.json",
+                    json!({"type": "automation", "id": "prep", "name": "Stand-up prep",
+                        "description": "What to say at the stand-up, before it starts",
+                        "automation": {"trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "09:15"},
+                            "read": {"needsReply": true, "commitmentsNotes": true},
+                            "prompt": "List what I finished yesterday, what I do today and what blocks me.",
+                            "deliver": {"today": true}}}),
+                ),
+                (
+                    "templates/notes.json",
+                    json!({"type": "note", "id": "notes", "name": "Stand-up notes",
+                        "description": "Who said what, and what blocks them",
+                        "note": {"prompt": "From {{transcript}}, write each person's update and their blockers.",
+                            "sections": ["Updates", "Blockers"]}}),
+                ),
+                (
+                    "templates/retro.json",
+                    json!({"type": "retro", "id": "retro", "name": "Retro"}),
+                ),
+            ],
+        );
         testkit::write_catalog(
             &upstream,
             "Acme",
@@ -1173,7 +1685,13 @@ mod tests {
         assert_eq!(catalog["market"]["ready"], false);
         assert_eq!(catalog["plugins"], json!([]));
         let markets = run("market_remove", json!({"market": "local"})).unwrap();
-        assert_eq!(markets.as_array().unwrap().len(), 1);
+        let names: Vec<_> = markets
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].clone())
+            .collect();
+        assert_eq!(names, [json!("codemie"), json!("onetest")]);
         // An unreadable list says so in every request, until it is reset.
         std::fs::write(env.paths.registry(), "{").unwrap();
         assert_eq!(
@@ -1189,7 +1707,333 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
+            2
+        );
+    }
+
+    /// A note template file with this id, name and prompt.
+    fn note(id: &str, name: &str, prompt: &str) -> Value {
+        json!({"type": "note", "id": id, "name": name, "note": {"prompt": prompt}})
+    }
+
+    /// A test `Core` with no window, and its plugin folders.
+    fn core_and_paths() -> (tempfile::TempDir, Arc<crate::workspace::Core>, PluginPaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::workspace::test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            vec![],
+        );
+        let paths = crate::workspace::plugin_templates::testing::paths(&core);
+        (dir, core, paths)
+    }
+
+    fn changed_events(core: &crate::workspace::Core) -> usize {
+        core.changed_events
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The ids and prompts of the plugin note templates the core has now.
+    fn notes_now(core: &crate::workspace::Core) -> Vec<(String, String)> {
+        core.plugin_templates()
+            .notes
+            .iter()
+            .map(|t| (t.id.clone(), t.prompt.clone()))
+            .collect()
+    }
+
+    /// Every change the window asks for refreshes the templates before it answers, without a
+    /// plugin manager, and tells the window once (plugin-templates design §3).
+    #[test]
+    fn templates_are_there_when_the_answer_comes() {
+        use crate::workspace::plugin_templates::testing::publish;
+        let (_dir, core, paths) = core_and_paths();
+        let first = [
+            (
+                "templates/f.json",
+                note("feedback", "Feedback", "Feedback v1"),
+            ),
+            (
+                "templates/s.json",
+                note("standup", "Standup", "Standup notes"),
+            ),
+        ];
+        let root = publish(&core, "people", "1.0.0", &first);
+        market::add(&paths, &testkit::NoGit, root.to_str().unwrap()).unwrap();
+        let run = |op: &str, data: Value| changed(&core, &paths, &testkit::NoGit, op, data);
+        let install = |events: usize| {
+            let shown = dispatch(
+                &paths,
+                &testkit::NoGit,
+                "inspect",
+                json!({"market": "people", "id": "people"}),
+            )
+            .unwrap();
+            assert_eq!(shown["sheet"], json!([]));
+            let answer = run(
+                "install",
+                json!({"market": "people", "id": "people", "agreed": [], "sheetHash": shown["sheetHash"]}),
+            )
+            .unwrap();
+            assert_eq!(answer["status"], "installed");
+            assert_eq!(changed_events(&core), events);
+        };
+        let feedback = |prompt: &str| ("plugin.people.feedback".to_string(), prompt.to_string());
+        let standup = (
+            "plugin.people.standup".to_string(),
+            "Standup notes".to_string(),
+        );
+
+        install(1);
+        assert_eq!(notes_now(&core), [feedback("Feedback v1"), standup.clone()]);
+
+        // An update changes one template's prompt and drops the other.
+        publish(
+            &core,
+            "people",
+            "1.1.0",
+            &[(
+                "templates/f.json",
+                note("feedback", "Feedback", "Feedback v2"),
+            )],
+        );
+        let answer = run("update", json!({"id": "people"})).unwrap();
+        assert_eq!(answer["status"], "installed");
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        assert_eq!(changed_events(&core), 2);
+
+        let off = run("set_enabled", json!({"id": "people", "enabled": false})).unwrap();
+        assert_eq!(off["enabled"], false);
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 3);
+
+        let on = run("set_enabled", json!({"id": "people", "enabled": true})).unwrap();
+        assert_eq!(on["enabled"], true);
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        assert_eq!(changed_events(&core), 4);
+
+        let gone = run("remove", json!({"id": "people", "deleteData": false})).unwrap();
+        assert_eq!(gone, json!({"removed": "people", "deletedData": false}));
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 5);
+
+        // Installed again, then the list of plugins breaks: the templates stay until it is
+        // reset, and a reset takes plugins back turned off, so none are left.
+        install(6);
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        std::fs::write(paths.registry(), "{ broken").unwrap();
+        core.refresh_plugin_templates();
+        assert_eq!(notes_now(&core), [feedback("Feedback v2")]);
+        let reset = run("registry_reset", Value::Null).unwrap();
+        assert_eq!(reset["adopted"], json!(["people"]));
+        assert!(notes_now(&core).is_empty());
+        assert_eq!(changed_events(&core), 7);
+    }
+
+    /// A change that is refused leaves the templates as they were and tells the window nothing.
+    #[test]
+    fn a_refused_change_refreshes_nothing() {
+        let (_dir, core, paths) = core_and_paths();
+        crate::workspace::plugin_templates::testing::install_feedback(&core);
+        let before = core.plugin_templates();
+        assert_eq!(before.notes.len(), 1);
+        // A newer version, installed with an agreement to a sheet it doesn't have.
+        crate::workspace::plugin_templates::testing::publish(&core, "people", "1.1.0", &[]);
+        let e = changed(
+            &core,
+            &paths,
+            &testkit::NoGit,
+            "install",
+            json!({"market": "people", "id": "people", "agreed": [], "sheetHash": "0"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "changed");
+        let e = changed(
+            &core,
+            &paths,
+            &testkit::NoGit,
+            "remove",
+            json!({"id": "nobody", "deleteData": false}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(Arc::ptr_eq(&before, &core.plugin_templates()));
+        assert_eq!(changed_events(&core), 0);
+    }
+
+    /// An automation template, a note template and a file that isn't a template, for the plugin
+    /// in `dir`; `say` goes into both templates' instructions.
+    fn write_kit_templates(dir: &std::path::Path, say: &str) {
+        testkit::write_templates(
+            dir,
+            &[
+                (
+                    "templates/brief.json",
+                    json!({"type": "automation", "id": "brief", "name": "Team brief",
+                        "description": "Your team's day at 08:00",
+                        "automation": {"trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "08:00"},
+                            "read": {"calendarToday": true, "commitmentsNotes": true},
+                            "prompt": format!("Brief me. {say}"), "deliver": {"today": true}}}),
+                ),
+                (
+                    "templates/retro.json",
+                    json!({"type": "note", "id": "retro", "name": "Retro notes",
+                        "description": "What went well and what to change",
+                        "note": {"prompt": format!("Notes from {{{{transcript}}}}. {say}"), "sections": ["Wins", "Changes"]}}),
+                ),
+                (
+                    "templates/odd.json",
+                    json!({"type": "dance", "id": "odd", "name": "Odd"}),
+                ),
+            ],
+        );
+    }
+
+    fn rewrite_note(dir: &std::path::Path, say: &str) {
+        let file = dir.join("templates/retro.json");
+        let mut t: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        t["note"]["prompt"] = json!(format!("Notes from {{{{transcript}}}}. {say}"));
+        std::fs::write(&file, t.to_string()).unwrap();
+    }
+
+    fn note_prompt(view: &Value) -> &str {
+        view["templates"]["notes"][0]["prompt"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_plugin_page_shows_its_templates_before_and_after_installing() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[manifest("kit", "1.0.0")]);
+        let offered = env.market.join("plugins/kit");
+        write_kit_templates(&offered, "First words.");
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+
+        // Before installing: the whole text of both kinds, and the problem, from the marketplace.
+        let shown = run("inspect", json!({"market": "local", "id": "kit"})).unwrap();
+        assert_eq!(shown["hasCode"], true);
+        let t = &shown["templates"];
+        assert_eq!(t["automations"][0]["id"], "plugin.kit.brief");
+        assert_eq!(
+            t["automations"][0]["description"],
+            "Your team's day at 08:00"
+        );
+        assert_eq!(
+            t["automations"][0]["automation"]["prompt"],
+            "Brief me. First words."
+        );
+        assert_eq!(
+            t["automations"][0]["automation"]["read"]["commitmentsNotes"],
+            true
+        );
+        assert_eq!(t["notes"][0]["id"], "plugin.kit.retro");
+        assert_eq!(
+            note_prompt(&shown),
+            "Notes from {{transcript}}. First words."
+        );
+        assert_eq!(t["notes"][0]["sections"], json!(["Wins", "Changes"]));
+        assert_eq!(t["problems"].as_array().unwrap().len(), 1);
+        assert_eq!(t["problems"][0]["file"], "templates/odd.json");
+        assert!(t["problems"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("type"));
+        assert_eq!(
+            testkit::count(&env.paths.installed()),
+            0,
+            "reading installs nothing"
+        );
+        // A catalog never reads template files.
+        let catalog = run("catalog", json!({"market": "local"})).unwrap();
+        let offer = &catalog["plugins"][0];
+        assert_eq!(offer["id"], "kit");
+        assert!(
+            offer.get("templates").is_none() && offer.get("hasCode").is_none(),
+            "{offer}"
+        );
+
+        run(
+            "install",
+            json!({"market": "local", "id": "kit", "agreed": shown["sheet"].as_array().unwrap().iter().map(|l| l["key"].clone()).collect::<Vec<_>>(), "sheetHash": shown["sheetHash"]}),
+        )
+        .unwrap();
+        // The marketplace changes: its page shows the new text, the installed page what was installed.
+        rewrite_note(&offered, "Second words.");
+        let shown = run("inspect", json!({"market": "local", "id": "kit"})).unwrap();
+        assert_eq!(
+            note_prompt(&shown),
+            "Notes from {{transcript}}. Second words."
+        );
+        let installed = run("installed", Value::Null).unwrap();
+        assert_eq!(installed[0]["hasCode"], true);
+        assert_eq!(
+            note_prompt(&installed[0]),
+            "Notes from {{transcript}}. First words."
+        );
+        assert_eq!(
+            installed[0]["templates"]["automations"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
+        );
+        assert_eq!(
+            installed[0]["templates"]["problems"][0]["file"],
+            "templates/odd.json"
+        );
+
+        // Turned off, it still lists the templates it installed.
+        let off = run("set_enabled", json!({"id": "kit", "enabled": false})).unwrap();
+        assert_eq!(off["enabled"], false);
+        assert_eq!(note_prompt(&off), "Notes from {{transcript}}. First words.");
+        let installed = run("installed", Value::Null).unwrap();
+        assert_eq!(
+            installed[0]["templates"]["notes"].as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn has_code_is_false_only_for_a_plugin_it_can_read_with_no_main_or_client() {
+        let env = testkit::env();
+        let dir = env.market.join("plugins/plain");
+        testkit::write_plain(&dir, manifest("plain", "1.0.0"));
+        write_kit_templates(&dir, "Plain words.");
+        testkit::write_catalog(&env.market, "local", &[("plain", "./plugins/plain")]);
+        market::add(&env.paths, &testkit::NoGit, env.market.to_str().unwrap()).unwrap();
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+
+        let shown = run("inspect", json!({"market": "local", "id": "plain"})).unwrap();
+        assert_eq!(shown["hasCode"], false);
+        assert_eq!(shown["sheet"], json!([]));
+        let out = run(
+            "install",
+            json!({"market": "local", "id": "plain", "agreed": [], "sheetHash": shown["sheetHash"]}),
+        )
+        .unwrap();
+        assert_eq!(out["plugin"]["hasCode"], false);
+        assert_eq!(
+            out["plugin"]["templates"]["notes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Its installed manifest can't be read: no templates, and it isn't said to have no code.
+        std::fs::write(
+            env.paths
+                .installed()
+                .join("plain/1.0.0")
+                .join(crate::plugins::manifest::MANIFEST_FILE),
+            "{",
+        )
+        .unwrap();
+        let installed = run("installed", Value::Null).unwrap();
+        assert!(installed[0]["problem"].is_string());
+        assert_eq!(installed[0]["hasCode"], true);
+        assert_eq!(
+            installed[0]["templates"],
+            json!({"automations": [], "notes": [], "problems": []})
         );
     }
 }

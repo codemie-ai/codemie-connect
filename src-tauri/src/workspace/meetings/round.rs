@@ -4,6 +4,7 @@
 use super::model::*;
 use super::notes_job::AutoNotes;
 use super::record::{has_link, parse, saved, slot, store};
+use super::templates;
 use super::transcripts;
 use crate::workspace::{
     graph,
@@ -237,7 +238,8 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
         saves += 1;
     }
     // Notes by themselves: the meeting's own switch, a rule or the setting.
-    let auto = AutoNotes::read(&r, &c, &jobs)?;
+    let templates = core.note_templates(&r.local_records(PERSONAL, templates::KIND)?);
+    let auto = AutoNotes::read(&r, &c, &jobs, templates)?;
     let mut waiting: Vec<(&String, &MeetingRecord)> = meetings
         .iter()
         .filter(|(_, (_, m))| m.state == MeetingState::Downloaded)
