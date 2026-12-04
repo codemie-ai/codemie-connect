@@ -11,6 +11,8 @@ import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
 import { MOD_THEN_SHIFT } from './platform.js';
+import { agentUpdates, decisionCount, failureText, isNewer, newerApp, unsignedText } from './updates-model.js';
+import { MIN_CLI, cliBelowMinimum } from './codemie/model.js';
 
 export const SETTINGS_TABS = [
   ['Workspace', 'general', 'General', 'settings'],
@@ -85,7 +87,7 @@ export function settings(s, ctx) {
     queues: () => queuesPanel(s),
     privacy: () => privacyPanel(s),
     activity: () => activityPanel(s),
-    updates: () => updatesPanel(state),
+    updates: () => updatesPanel(state, s, ctx),
   };
   // Settings → Plugins, a plugin's page there, or one of its own sections (drawn in its frame).
   const plugins = tab === 'plugins' && ctx.plugins
@@ -108,7 +110,9 @@ export function settings(s, ctx) {
     ? `<div class="ws-settings-subnav" aria-label="Plugin sections">${sections.map(x => `<button type="button" data-action="plugin-section" data-plugin-id="${e(x.plugin)}" data-section="${e(x.id)}" ${tab === 'plugins' && path?.id === x.plugin && path?.section === x.id ? 'aria-current="page"' : ''}><span>${e(x.label)}</span>${x.badge ? `<small class="ws-count">${e(x.badge)}</small>` : ''}</button>`).join('')}</div>`
     : '');
   const microsoftDot = s.connection?.status && s.connection.status !== 'connected' && s.connection.status !== 'disconnected';
-  const dot = id => (id === 'microsoft' && microsoftDot) || !!codemie?.tabDots?.has(id);
+  // Updates: while an update item asks for something (a quiet "updated" note doesn't).
+  const updatesDot = decisionCount(ctx.updates?.items || []) > 0;
+  const dot = id => (id === 'microsoft' && microsoftDot) || (id === 'updates' && updatesDot) || !!codemie?.tabDots?.has(id);
   // Header actions are markup from the CodeMie views, escaped there.
   const actions = tab.startsWith('cm-') || tab === 'ai' ? codemie?.headerActions?.(tab) || '' : ms?.actions || '';
   // The menu: groups that fold, Find a setting, and the shrunk rail of icons (device preferences).
@@ -340,15 +344,53 @@ function activityPanel(s) {
 
 // ---------------------------------------------------------------- Updates
 
-function updatesPanel(state) {
+/**
+ * Settings → Updates, one place for all updates (spec §6.4): Connect, the CodeMie CLI and the coding
+ * agents, with when each was last checked. `ctx.updates.cm` is the CodeMie state.
+ */
+function updatesPanel(state, s, ctx) {
+  const u = state.updates || {};
+  const cm = ctx.updates?.cm;
+  const zone = s.settings.timeZone;
+  const now = ctx.now ?? Date.now();
+  const checked = at => (Number.isFinite(at) ? ` · Checked ${agoLabel(at, zone, now)}` : '');
+  // CodeMie Connect: how the install or a check goes, why the last check failed, or the versions.
+  const app = u.app || {};
+  const latest = newerApp(u);
   // A copy no team signed (a dev build) can't update itself: it says so instead of offering Install.
-  const unsigned = !!state.latestVersion && state.updates?.installable === false;
-  const text = [state.updateStatus, unsigned && `This copy of Connect isn't signed, so it can't update itself. Download ${state.latestVersion} from the releases page.`]
-    .filter(Boolean).join(' ') || 'Connect checks for updates once a day.';
+  const unsigned = !!latest && u.installable === false;
+  const checking = !!(u.checking || state.updatesChecking);
+  const status = state.updateStatus || (checking ? 'Checking…' : failureText(u, now)
+    || (latest ? `${latest} is available` : `${app.current || state.appVersion || '…'}${checked(app.checkedAt)}`));
+  const notes = !!app.latest && app.latest === app.current && typeof app.notes === 'string' && !!app.notes.trim();
+  const connect = settingRow({
+    title: 'CodeMie Connect', text: [status, unsigned && unsignedText(latest)].filter(Boolean).join(' · '),
+    control: `${button('Check now', { action: 'update-check', disabled: state.updateBusy || checking })}${latest && !unsigned ? button(`Install ${latest}`, { action: 'update-install', variant: 'primary', disabled: state.updateBusy }) : ''}${notes ? button("What's new", { action: 'update-whats-new', variant: 'ghost' }) : ''}`,
+  });
+  // The CodeMie CLI: Connect's own copy, which it keeps up to date, or the person's npm copy.
+  const cli = u.cli || {};
+  const version = cm?.runtime?.version || cli.current;
+  const newer = !!cli.own && isNewer(version, cli.latest);
+  const below = cliBelowMinimum({ runtime: { version } });
+  const shadowed = cm?.runtime?.shadowed;
+  const cliText = !version ? 'Not read yet'
+    : shadowed?.message || `${version}, ${cli.own ? `your npm copy${newer ? ` · ${cli.latest} is available` : ''}` : 'kept up to date by Connect'}${below ? ` · the CodeMie server needs ${MIN_CLI} or later` : ''}${checked(cli.checkedAt)}`;
+  const cliRow = settingRow({
+    title: 'CodeMie CLI', text: cliText,
+    control: shadowed ? button('Check again', { action: 'cm-cli-check', disabled: !!cm?.busy?.cli })
+      : newer || below ? button('Update', { action: 'cm-cli-update', variant: 'primary', disabled: !!cm?.busy?.cli }) : '',
+  });
+  // Coding agents: the updates Settings → CodeMie → Coding agents offers.
+  const n = agentUpdates(cm).length;
+  const agentsText = cm?.agents === undefined ? 'Not read yet' : cm.agents === null ? "Couldn't read the coding agents"
+    : `${n ? `${n} update${n === 1 ? '' : 's'}` : 'All up to date'}${checked(cm.readAt?.agents)}`;
+  const agents = settingRow({ title: 'Coding agents', text: agentsText, control: n ? button('Review', { action: 'settings-tab', attrs: { 'data-tab': 'cm-agents' } }) : '' });
   return card({
     title: 'CodeMie Connect', iconName: 'spark',
     body: `<p>Your personal workspace for Today, Calendar and Inbox — plus CodeMie AI tools.</p>
-      <p class="ws-mono ws-muted">Version ${e(state.appVersion || '…')} · EPAM AI/Run CodeMie</p>
-      ${settingRow({ title: 'Application updates', text, control: `${button('Check now', { action: 'update-check', disabled: state.updateBusy })}${state.latestVersion && !unsigned ? button(`Install ${state.latestVersion}`, { action: 'update-install', variant: 'primary', disabled: state.updateBusy }) : ''}` })}`,
+      <p class="ws-mono ws-muted">Version ${e(state.appVersion || '…')} · EPAM AI/Run CodeMie</p>`,
+  }) + card({
+    title: 'Updates', iconName: 'update',
+    body: `<p class="ws-muted ws-hint">Connect checks for updates every 6 hours.</p>${connect}${cliRow}${agents}`,
   });
 }

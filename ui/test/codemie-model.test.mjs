@@ -173,6 +173,11 @@ test('cli_below_minimum_needs_attention', () => {
   assert.equal(item.title, 'CodeMie CLI 0.16.9 is too old');
   assert.deepEqual(item.action, { label: 'Update', action: 'cm-cli-update' });
   assert.ok(attention(old, new Set(['cli-old'])).some((a) => a.key === 'cli-old'));
+  // An update went in, yet the old copy still runs first: Update can't help, a check after the fix can.
+  old.runtime.shadowed = { version: '0.16.9', message: 'CodeMie 0.17.6 was installed, but Connect and Terminal still run 0.16.9 from your npm link.' };
+  const shadowed = attention(old).find((a) => a.key === 'cli-old');
+  assert.deepEqual(shadowed.action, { label: 'Check again', action: 'cm-cli-check' });
+  assert.equal(shadowed.text, old.runtime.shadowed.message);
   for (const v of ['0.17.2', '0.18.0', null]) {
     const cm = cmWith();
     cm.runtime.version = v;

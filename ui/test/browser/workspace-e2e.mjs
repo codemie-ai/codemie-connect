@@ -65,11 +65,12 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, updates = null }) {
+function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, updates = null, updatesStatus = null }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
   const NOT_CODEMIE = Symbol('not codemie');
+  let updateView = null;
   const cm = {
     profiles: codemie === 'fresh' ? [] : [{ name: 'prod', provider: 'ai-run-sso', model: 'claude-sonnet-4-5', codemieUrl: 'https://codemie.lab.epam.com', codemieProject: 'EPM-CDME' }],
     signedIn: codemie !== 'expired',
@@ -87,18 +88,42 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       case 'runtime_ready': return true;
       case 'ensure_runtime': window.__emitNative('runtime:progress', { phase: 'cli', fraction: 1 }); return null;
       case 'update_cli': return null;
-      // Connect's update schedule, shaped like the updates-status contract fixture; `updates`
-      // (updates-checks.mjs) puts its `app` fields and `installable` over it, and with
-      // `statusFails` the status read fails.
-      case 'updates_status': case 'updates_check': {
+      // Connect's update schedule: the updates-status contract fixture with its times moved to now
+      // (Connect 3.1.0 put off for a day, Connect's CLI copy just moved to 0.17.6). `updates`
+      // (updates-checks.mjs) puts its `app` and `cli` fields and its other fields over it; with
+      // `statusFails` the status read fails, with `hold` a check waits for `__finishCheck()`, and
+      // `afterCheck` is put over the view when a check ends (a failure, say). `updates_defer`
+      // keeps what it is sent, as Rust does.
+      case 'updates_status': case 'updates_check': case 'updates_defer': {
         if (updates?.statusFails && cmd === 'updates_status') throw new Error('Connect could not read its update schedule.');
-        const at = Math.floor(Date.now() / 1000);
-        const view = { app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: at, error: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null, checkedAt: at, error: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
-        if (updates) {
-          Object.assign(view.app, updates.app || {});
-          if ('installable' in updates) view.installable = updates.installable;
+        if (!updateView) {
+          const shift = Math.floor(Date.now() / 1000) - updatesStatus.cli.updatedAt;
+          const v = JSON.parse(JSON.stringify(updatesStatus));
+          for (const o of [v, v.app, v.cli]) for (const k of ['checkedAt', 'attemptedAt', 'nextCheckAt', 'updatedAt']) if (typeof o[k] === 'number') o[k] += shift;
+          for (const d of Object.values(v.deferred)) if (typeof d.until === 'number') d.until += shift;
+          const { app, cli, statusFails, hold, afterCheck, ...rest } = updates || {};
+          updateView = { ...v, ...rest, app: { ...v.app, ...app }, cli: { ...v.cli, ...cli } };
         }
-        return view;
+        if (cmd === 'updates_defer') {
+          calls.push(['updates_defer', args]);
+          const { key, until = null, skipVersion = null } = args;
+          if (until == null && skipVersion == null) delete updateView.deferred[key];
+          else updateView.deferred[key] = { ...(until != null && { until }), ...(skipVersion != null && { skip: skipVersion }) };
+        }
+        if (cmd === 'updates_check') {
+          calls.push(['updates_check', args]);
+          updateView.checking = true;
+          window.__emitNative('updates:changed', JSON.parse(JSON.stringify(updateView)));
+          if (updates?.hold) await new Promise(resolve => { window.__finishCheck = resolve; });
+          const at = Math.floor(Date.now() / 1000);
+          const { app = { checkedAt: at }, cli = { checkedAt: at }, ...rest } = updates?.afterCheck || { checkedAt: at, failures: 0, lastError: null, nextCheckAt: at + 21600 };
+          Object.assign(updateView, { checking: false, attemptedAt: at }, rest);
+          updateView.app = { ...updateView.app, ...app };
+          updateView.cli = { ...updateView.cli, ...cli };
+        }
+        const answer = JSON.parse(JSON.stringify(updateView));
+        if (cmd !== 'updates_status') window.__emitNative('updates:changed', answer);
+        return answer;
       }
       case 'check_handshake_state': return { global_found: false, global_version: null, bundled_takes_precedence: false };
       case 'codemie_org_defaults': return null;
@@ -1397,9 +1422,9 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (pluginRecords) connected.records.push(...pluginRecords(now));
   if (workspace) Object.assign(connected.workspaces.find(w => w.id === connected.settings.activeWorkspace), workspace);
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
-  const { testOk, testFail, draft, draftChat, jobFailed, summary } = contractFixtures();
+  const { testOk, testFail, draft, draftChat, jobFailed, summary, updatesStatus } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, updates })})`);
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, updates, updatesStatus })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);

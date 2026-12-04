@@ -159,8 +159,19 @@ pub fn run() {
                     install: Arc::new(|version: String| -> BoxFuture<'static, error::CmdResult<String>> {
                         Box::pin(async move { commands::runtime::install_cli_version(&version).await })
                     }),
-                    // Nobody is told yet: OS notifications come with the Inbox items.
-                    notify: Arc::new(|_: &str, _: &str| false),
+                    // One OS notification per new version while Settings → Notifications is on; a
+                    // click opens Inbox → Decisions.
+                    notify: updates::notifier(
+                        {
+                            let core = core.clone();
+                            move || core.as_ref().and_then(|c| c.repo().ok()).and_then(|r| r.settings().ok()).is_some_and(|s| s.notifications)
+                        },
+                        {
+                            use tauri_plugin_notification::NotificationExt;
+                            let app = app.handle().clone();
+                            move |n: &updates::Notice| app.notification().builder().title(&n.title).body(n.body).extra("route", n.route).show().is_ok()
+                        },
+                    ),
                     manifest_url: commands::app_updater::get_manifest_url(),
                     registry_url: commands::runtime::REGISTRY_LATEST.to_string(),
                     http: updates::http_client(),

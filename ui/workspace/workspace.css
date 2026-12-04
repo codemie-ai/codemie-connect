@@ -1026,6 +1026,7 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-list-more{padding:12px;text-align:center}
 .ws-decision{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px;border-bottom:1px solid var(--ws-border)}
 .ws-decision p{font-size:12px;color:var(--ws-muted)}
+.ws-decision-update .ws-actions{margin-top:8px}
 
 .ws-reader{flex:1;overflow:auto;min-height:0;min-width:0}
 .ws-reader-empty,.ws-reader>.ws-empty{height:100%;display:grid;place-items:center}

@@ -552,11 +552,14 @@ pub(crate) fn is_newer_version(current: &str, new: &str) -> bool {
 
 /// "Check now": checks at once, whatever the schedule says (`crate::updates`), and answers the
 /// newer release, if there is one. When the release manifest couldn't be read, it says why
-/// instead of "no update"; npm failing doesn't fail it.
+/// instead of "no update"; npm failing doesn't fail it. Only the legacy installer page asks (the
+/// workspace uses `updates_check`).
 #[tauri::command]
 pub async fn check_for_update(
+    call: tauri::ipc::Request<'_>,
     updates: State<'_, crate::updates::Updates>,
 ) -> CmdResult<Option<String>> {
+    crate::plugins::caller::require_main_frame(&call)?;
     let view = updates.check(true).await;
     if let Some(error) = view.app.error {
         return Err(InstallerError::Other(error));

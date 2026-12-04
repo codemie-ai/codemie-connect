@@ -101,11 +101,13 @@ function allAttention(cm) {
     });
   }
   if (cliBelowMinimum(cm)) {
+    // An update went in, yet the old copy still runs first: Update can't help, a check after the fix can.
+    const shadowed = cm.runtime.shadowed;
     out.push({
       key: 'cli-old',
       title: `CodeMie CLI ${cm.runtime.version} is too old`,
-      text: 'The CodeMie server accepts 0.17.2 or later, so sign-in, coding agents and connected apps fail until it is updated.',
-      action: { label: 'Update', action: 'cm-cli-update' },
+      text: shadowed?.message || `The CodeMie server accepts ${MIN_CLI} or later, so sign-in, coding agents and connected apps fail until it is updated.`,
+      action: shadowed ? { label: 'Check again', action: 'cm-cli-check' } : { label: 'Update', action: 'cm-cli-update' },
     });
   }
   const active = cm.config?.active;

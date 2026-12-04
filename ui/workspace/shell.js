@@ -105,14 +105,15 @@ export function pluginNav(activities = [], current = null, { rail = false, folde
   return navGroup(PLUGINS_GROUP, rows, { folded: groupFolded('plugins', folded, rows.length), rail, cls: ' ws-plugin-nav' });
 }
 
-// state: { snapshot, route, resolvedDark, plugins: {activities, current}, settingsDot, sidebarCollapsed, sidebarFolded, now } — settingsDot: CodeMie needs the person;
+// state: { snapshot, route, resolvedDark, plugins: {activities, current}, settingsDot, updates, sidebarCollapsed, sidebarFolded, now } — settingsDot: CodeMie or an update needs the person;
+// updates: the update items the bell counts with the decisions (updates-model.js `decisionCount`);
 // sidebarCollapsed: the menu is the 64 px rail of icons (a count becomes a dot); sidebarFolded: the
 // groups folded by hand ({work, ai, plugins}).
-export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null }) {
+export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null }) {
   const w = active(s);
   const c = s.connection;
   const replies = attentionMessages(s).length;
-  const pendingDecisions = decisions(s).length;
+  const pendingDecisions = decisions(s).length + updates;
   const toReview = s.records.filter(r => r.kind === 'commitment' && taskStatus(r) === 'review').length;
   // Meetings: transcripts to make notes from, and meetings that need the person.
   const meetingsWaiting = (({ process, attention }) => process + attention)(meetingCounts(s, now, undefined, meetingsHidden));

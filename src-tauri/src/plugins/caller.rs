@@ -354,11 +354,15 @@ mod tests {
                 "{name}"
             );
         }
-        // Connect's own update holds `installer_busy` and reads the update schedule.
+        // Connect's own update holds `installer_busy` and reads the update schedule; its check
+        // runs one.
         let app_updater = include_str!("../commands/app_updater.rs");
-        assert_eq!(
-            first_statement(app_updater, "download_and_install"),
-            "crate::plugins::caller::require_main_frame(&call)?;"
-        );
+        for name in ["download_and_install", "check_for_update"] {
+            assert_eq!(
+                first_statement(app_updater, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
     }
 }

@@ -159,6 +159,7 @@ export const contractFixtures = () => ({
   draft: contract('draft-ai'), draftChat: contract('draft-ai-chat'), summary: contract('summary'),
   jobSummaryFailed: contract('job-ai-summarize-failed'), jobSummaryRunning: contract('job-ai-summarize-running'),
   jobFailed: contract('job-ai-draft-failed'), jobConflict: contract('job-ai-draft-conflict'), jobRunning: contract('job-ai-draft-running'),
+  updatesStatus: contract('updates-status'),
 });
 
 /**

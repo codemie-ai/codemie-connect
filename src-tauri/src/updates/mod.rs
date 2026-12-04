@@ -460,6 +460,41 @@ fn news(f: &UpdatesFile, app_answered: bool, cli_answered: bool) -> Vec<(&'stati
         .collect()
 }
 
+/// One OS notification about a new version: the Inbox item's title, and where a click goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: &'static str,
+    /// The `route` extra: `workspace:notification-open` opens Inbox → Decisions with it.
+    pub route: &'static str,
+}
+
+/// The notification for `(key, version)`, `None` for a key nobody is notified about.
+fn notice(key: &str, version: &str) -> Option<Notice> {
+    let title = match key {
+        "update:app" => format!("CodeMie Connect {version} is available"),
+        "update:cli" => format!("CodeMie CLI {version} is available"),
+        _ => return None,
+    };
+    Some(Notice {
+        title,
+        body: "Open Inbox → Decisions to update when it suits you.",
+        route: "decisions",
+    })
+}
+
+/// The app's `Notify`: while `enabled` (Settings → Notifications) it `show`s one notification per
+/// new version and answers whether it was shown. Otherwise nobody is told, so the version is not
+/// recorded and a later check tells it.
+pub fn notifier(
+    enabled: impl Fn() -> bool + Send + Sync + 'static,
+    show: impl Fn(&Notice) -> bool + Send + Sync + 'static,
+) -> Notify {
+    Arc::new(move |key: &str, version: &str| {
+        enabled() && notice(key, version).is_some_and(|n| show(&n))
+    })
+}
+
 /// `latest` is a newer CLI than `current` in semver order, where a prerelease comes before its
 /// release (`0.18.0-beta.1` < `0.18.0`). Anything that isn't a version is never newer.
 fn is_newer_cli(current: &str, latest: &str) -> bool {
@@ -841,6 +876,76 @@ mod tests {
         assert!(state::load(&dir.path().join("updates.json"))
             .notified
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn notifies_once_per_version() {
+        let (base, _) = serve(Duration::ZERO).await;
+        let on = Arc::new(AtomicBool::new(true));
+        let shown: Arc<Mutex<Vec<Notice>>> = Arc::default();
+        // The app's notifier with Settings → Notifications and the OS call injected.
+        let with_notifier = |own_cli: bool| {
+            let mut d = deps(&base, own_cli, &Arc::default());
+            let (on, shown) = (on.clone(), shown.clone());
+            d.notify = notifier(
+                move || on.load(SeqCst),
+                move |n: &Notice| {
+                    shown.lock().unwrap().push(n.clone());
+                    true
+                },
+            );
+            d
+        };
+        let notice = |title: &str| Notice {
+            title: title.into(),
+            body: "Open Inbox → Decisions to update when it suits you.",
+            route: "decisions",
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let updates = open(dir.path(), with_notifier(true));
+        updates.check(true).await;
+        updates.check(true).await;
+        assert_eq!(
+            *shown.lock().unwrap(),
+            [
+                notice("CodeMie Connect 3.1.0 is available"),
+                notice("CodeMie CLI 0.17.6 is available"),
+            ],
+            "one notification per version"
+        );
+        let saved = state::load(&dir.path().join("updates.json"));
+        assert_eq!(
+            saved.notified.get("update:app").map(String::as_str),
+            Some("3.1.0")
+        );
+        assert_eq!(
+            saved.notified.get("update:cli").map(String::as_str),
+            Some("0.17.6")
+        );
+
+        // Connect's own CLI copy is updated, not announced.
+        shown.lock().unwrap().clear();
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path(), with_notifier(false)).check(true).await;
+        assert_eq!(
+            *shown.lock().unwrap(),
+            [notice("CodeMie Connect 3.1.0 is available")]
+        );
+
+        // Notifications off: nobody is told and nothing is recorded, so turning them on tells later.
+        shown.lock().unwrap().clear();
+        on.store(false, SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+        let updates = open(dir.path(), with_notifier(true));
+        updates.check(true).await;
+        assert!(shown.lock().unwrap().is_empty());
+        assert!(state::load(&dir.path().join("updates.json"))
+            .notified
+            .is_empty());
+        on.store(true, SeqCst);
+        updates.check(true).await;
+        assert_eq!(shown.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

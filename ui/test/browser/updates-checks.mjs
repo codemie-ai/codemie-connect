@@ -1,18 +1,32 @@
-// Browser checks of Connect's own update, run by workspace-e2e.mjs with its MOCKED native bridge:
-// `updates_status` answers with the `updates` scenario's `app` fields and `installable` over its
-// usual answer, `check_for_update` offers `updates.app.latest` when it isn't the running 2.2.0, and
-// `download_and_install` waits for `__updateProgress(percent)` and `__updateFail(sentence)`. It
-// proves the window's side (What's new once, the progress text, the refusals' sentences), never
-// the download, the signature check or the swap, which Rust's tests cover.
+// Browser checks of the updates, run by workspace-e2e.mjs with its MOCKED native bridge:
+// `updates_status` answers with the updates-status contract fixture (times moved to now) and the
+// `updates` scenario's fields over it, `updates_check` and `updates_defer` keep what they change,
+// `check_for_update` offers `updates.app.latest` when it isn't the running 2.2.0 (the legacy
+// installer page still asks), and `download_and_install` waits for `__updateProgress(percent)` and
+// `__updateFail(sentence)`. It proves the window's side (Inbox → Decisions, the bell, Settings →
+// Updates, What's new once, the progress text, the refusals' sentences), never the schedule, the
+// download, the signature check or the swap, which Rust's tests cover.
 
 const TITLE = "What's new in CodeMie Connect 2.2.0";
 const NOTES = '## Faster settings\n- **Check now** always checks.\n- Updates show their progress, as of [10:30].\n\n<img src="x" onerror="window.__injected = 1">';
 const BUSY = 'Connect is installing CodeMie tools. Update when that finishes.';
 const UNSIGNED = "This copy of Connect isn't signed, so it can't update itself. Download 2.3.0 from the releases page.";
+const GITHUB = "Couldn't check GitHub for a new Connect: error sending request";
+const CHECKED = /· Checked (just now|\d+ min ago)$/;
+const DAY = 24 * 60 * 60;
+const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 export async function updateChecks({ open, check, assert, shot }) {
   const shown = page => page.evaluate(() => localStorage.getItem('codemie.app.whatsNewShown'));
-  const row = page => page.locator('.ws-setting-row:has(strong:text-is("Application updates")) .ws-setting-copy p');
+  const rowOf = (page, name) => page.locator(`.ws-setting-row:has(strong:text-is("${name}")) .ws-setting-copy p`);
+  const row = page => rowOf(page, 'CodeMie Connect');
+  // A Settings → Updates row's text once it says `text` (a string, or a RegExp's source).
+  const rowSays = (page, name, text) => page.waitForFunction(([n, t]) => {
+    const p = [...document.querySelectorAll('.ws-setting-row')].find(r => r.querySelector('strong')?.textContent === n)?.querySelector('p');
+    return !!p && new RegExp(t).test(p.textContent);
+  }, [name, text]);
+  const bellCount = async page => (await page.locator('.ws-bell-dot').count() ? Number(await page.locator('.ws-bell-dot').innerText()) : 0);
+  const sent = (page, op) => page.evaluate(name => window.__bridgeCalls.filter(([o]) => o === name).map(([, args]) => args), op);
 
   for (const theme of ['dark', 'light']) {
     await check(`${theme} updates: What's new opens once after an update`, async () => {
@@ -104,5 +118,104 @@ export async function updateChecks({ open, check, assert, shot }) {
       assert(errors.length === 0, errors.join(' | '));
     });
     await unsigned.context.close().catch(() => {});
+
+    // The fixture's Connect 3.1.0 with nothing put off; Connect's CLI copy just moved to 0.17.6.
+    const decided = await open({ theme, updates: { deferred: {} } });
+    await check(`${theme} updates: Decisions leads with the Connect update and the bell counts it`, async () => {
+      const { page, errors } = decided;
+      // The OS notification's click opens Decisions.
+      await page.evaluate(() => window.__emitNative('workspace:notification-open', { route: 'decisions' }));
+      await page.waitForSelector('.ws-decision[data-update-key="update:app"]');
+      const first = page.locator('.ws-decision').first();
+      assert(await first.getAttribute('data-update-key') === 'update:app', `the first decision is ${await first.getAttribute('data-update-key')}`);
+      const text = await first.innerText();
+      assert(text.includes('CodeMie Connect 3.1.0 is available') && text.includes('Your workspace and tool configuration are kept.'), `the row says ${text}`);
+      for (const sel of ['button[data-action=update-install]', 'button[data-action=update-later][data-key="update:app"]', 'button[data-action=update-skip][data-key="update:app"][data-version="3.1.0"]']) {
+        assert(await first.locator(sel).count() === 1, `no ${sel}`);
+      }
+      // Connect's CLI copy moved by itself: a quiet row with nothing to press, not counted.
+      const quiet = page.locator('.ws-decision-quiet');
+      assert(await quiet.count() === 1 && (await quiet.innerText()).includes('CodeMie CLI updated to 0.17.6'), 'no quiet row for the CLI update');
+      assert(await quiet.locator('button').count() === 0, 'the quiet row has buttons');
+      const counted = (await page.locator('.ws-decision').count()) - 1;
+      assert(await bellCount(page) === counted, `the bell says ${await bellCount(page)} for ${counted} decisions`);
+      assert(Number(await page.locator('.ws-lane-decisions .ws-count').innerText()) === counted, 'the Decisions lane count is not the bell count');
+      assert(await page.locator('.ws-nav-gear .ws-dot-alert').count() === 1, 'no Settings dot');
+      await shot(page, `${theme}-updates-decisions`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+
+    await check(`${theme} updates: Later hides it and sends updates_defer with until`, async () => {
+      const { page, errors } = decided;
+      const before = await bellCount(page);
+      await page.click('.ws-decision[data-update-key="update:app"] button[data-action=update-later]');
+      await page.waitForSelector('.ws-decision[data-update-key="update:app"]', { state: 'detached' });
+      const defer = await sent(page, 'updates_defer');
+      assert(defer.length === 1 && defer[0].key === 'update:app' && defer[0].skipVersion == null, `sent ${JSON.stringify(defer)}`);
+      assert(Math.abs(defer[0].until - (nowSeconds() + DAY)) < 60, `until ${defer[0].until} is not a day from now`);
+      assert(await bellCount(page) === before - 1, `the bell still says ${await bellCount(page)}`);
+      assert(await page.locator('.ws-decision-quiet').count() === 1, 'the quiet row went too');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await decided.context.close().catch(() => {});
+
+    const center = await open({ theme, hash: '#/settings/updates', updates: { app: { current: '2.2.0', latest: '2.2.0' } } });
+    await check(`${theme} updates: Settings shows Connect, CLI and agents with when each was checked`, async () => {
+      const { page, errors } = center;
+      await page.waitForFunction(() => document.body.innerText.includes('Connect checks for updates every 6 hours.'));
+      const connect = await row(page).innerText();
+      assert(/^2\.2\.0 · Checked /.test(connect) && CHECKED.test(connect), `the Connect row says ${connect}`);
+      const cli = await rowOf(page, 'CodeMie CLI').innerText();
+      assert(/^0\.17\.6, kept up to date by Connect · Checked /.test(cli) && CHECKED.test(cli), `the CLI row says ${cli}`);
+      // The agents are read after the page opens.
+      await rowSays(page, 'Coding agents', CHECKED.source);
+      const agents = await rowOf(page, 'Coding agents').innerText();
+      assert(/^(All up to date|\d+ updates?) · Checked /.test(agents), `the agents row says ${agents}`);
+      assert(await page.locator('button[data-action=update-check]').count() === 1, 'no Check now');
+      assert(await page.locator('button[data-action=update-install]').count() === 0, 'Install offered for the version that runs');
+      await shot(page, `${theme}-updates-center`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await center.context.close().catch(() => {});
+
+    const checking = await open({ theme, hash: '#/settings/updates', updates: { app: { current: '2.2.0', latest: '2.2.0' }, hold: true, afterCheck: { app: { latest: '2.3.0' } } } });
+    await check(`${theme} updates: Check now sends updates_check force and shows Checking… then the result`, async () => {
+      const { page, errors } = checking;
+      await page.click('button[data-action=update-check]');
+      await page.waitForFunction(() => typeof window.__finishCheck === 'function');
+      await rowSays(page, 'CodeMie Connect', '^Checking…$');
+      assert(await page.locator('button[data-action=update-check][disabled]').count() === 1, 'Check now can be pressed again while it checks');
+      const asked = await sent(page, 'updates_check');
+      assert(asked.length === 1 && asked[0].force === true, `sent ${JSON.stringify(asked)}`);
+      await page.evaluate(() => window.__finishCheck());
+      await rowSays(page, 'CodeMie Connect', '^2\\.3\\.0 is available$');
+      assert(await page.locator('button[data-action=update-install]:has-text("Install 2.3.0")').count() === 1, 'no Install 2.3.0');
+      assert(await page.locator('button[data-action=update-check]:not([disabled])').count() === 1, 'Check now does not come back');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await checking.context.close().catch(() => {});
+
+    const failing = await open({ theme, hash: '#/settings/updates', updates: { app: { current: '2.2.0', latest: '2.2.0' }, afterCheck: { failures: 1, lastError: GITHUB, app: { error: GITHUB }, nextCheckAt: nowSeconds() + 15 * 60 } } });
+    await check(`${theme} updates: a failed check says why and when Connect tries again`, async () => {
+      const { page, errors } = failing;
+      await page.click('button[data-action=update-check]');
+      await rowSays(page, 'CodeMie Connect', 'Connect tries again in');
+      const text = await row(page).innerText();
+      assert(text === `${GITHUB}. Connect tries again in 15 minutes.`, `the row says ${text}`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await failing.context.close().catch(() => {});
+
+    // A newer Connect, which the window used to announce on every page.
+    const today = await open({ theme, updates: { app: { latest: '3.1.0' }, deferred: {} } });
+    await check(`${theme} updates: no update banner on Today`, async () => {
+      const { page, errors } = today;
+      await page.waitForSelector('.ws-bell .ws-bell-dot');
+      await page.waitForTimeout(500);
+      assert(await page.locator('.ws-banner:has-text("is available")').count() === 0, 'an update banner on Today');
+      assert(await page.locator('[data-action=update-dismiss]').count() === 0, 'the banner can still be dismissed');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await today.context.close().catch(() => {});
   }
 }

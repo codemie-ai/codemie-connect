@@ -686,6 +686,8 @@ export function createCodemieController(deps) {
   // ---------------------------------------------------------------- Overview: CLI, Health
 
   async function cliCheck(update) {
+    // Pressed again (or from Inbox → Decisions) while the CLI is being updated or checked.
+    if (cm.busy.cli) return;
     const before = cm.runtime.version;
     try {
       await (update ? service.updateCli() : service.checkCli());
