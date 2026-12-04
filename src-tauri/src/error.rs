@@ -12,6 +12,12 @@ pub enum InstallerError {
     Pty(String),
     #[error("{0}")]
     Other(String),
+    /// Windows: CLI `version` is installed and checked beside the one in use, which couldn't be
+    /// replaced yet. A later install of that version only switches; the update schedule tries
+    /// again at its next tick (`Updates::switch_waits`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    #[error("{message}")]
+    SwitchPending { version: String, message: String },
 }
 
 impl Serialize for InstallerError {

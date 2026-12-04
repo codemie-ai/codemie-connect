@@ -15,7 +15,7 @@ use futures_util::future::BoxFuture;
 use tauri::{AppHandle, Emitter};
 
 use crate::commands::app_updater::{is_newer_version, manifest_text, read_manifest};
-use crate::error::CmdResult;
+use crate::error::{CmdResult, InstallerError};
 use crate::workspace::models::{Result, Settings, WorkspaceError};
 use crate::workspace::schedules;
 use state::{next_check_at, should_notify, Deferral, UpdatesFile, UpdatesView};
@@ -109,8 +109,10 @@ struct State {
     /// Rounds started so far.
     started: u64,
     /// The version Connect's own CLI copy moves to once nothing CodeMie runs; at most once per
-    /// check.
+    /// check, or at every tick while it is installed and only its switch waits (Windows).
     install: Option<String>,
+    /// Why that switch waits, while `file.cli.error` says so.
+    waiting: Option<String>,
 }
 
 impl Updates {
@@ -384,11 +386,34 @@ impl Updates {
         let Some(version) = self.0.state.lock().unwrap().install.take() else {
             return;
         };
-        // A failed install is logged where it ran (`runtime::install_cli_version`); the next
-        // check finds the version again.
-        if let Ok(runs) = (self.0.deps.install)(version).await {
-            self.record_cli(runs);
+        match (self.0.deps.install)(version).await {
+            Ok(runs) => self.record_cli(runs),
+            Err(InstallerError::SwitchPending { version, message }) => {
+                self.switch_waits(version, message)
+            }
+            // Logged where it ran (`runtime::install_cli_version`); the next check finds the
+            // version again.
+            Err(_) => {}
         }
+    }
+
+    /// Windows: Connect's CLI copy has `version` installed and checked beside the one that runs,
+    /// which a process still uses. Every tick while CodeMie is free tries the switch again, with
+    /// no new install, and the window hears why the old one still runs (`cli.error`, with no
+    /// failed check counted).
+    pub fn switch_waits(&self, version: String, why: String) {
+        {
+            let mut s = self.0.state.lock().unwrap();
+            // A check meanwhile may have found a newer one: that one goes in instead.
+            s.install.get_or_insert(version);
+            if s.file.cli.error.as_ref() == Some(&why) {
+                return;
+            }
+            s.file.cli.error = Some(why.clone());
+            s.waiting = Some(why);
+            self.save(&s.file);
+        }
+        self.emit();
     }
 
     /// Connect's own CLI copy runs `version` now: after the schedule's install, or one Connect
@@ -408,6 +433,13 @@ impl Updates {
                 .is_some_and(|pending| !is_newer_cli(&version, pending))
             {
                 s.install = None;
+            }
+            // So is a switch that waited.
+            if s.waiting
+                .take()
+                .is_some_and(|why| cli.error.as_ref() == Some(&why))
+            {
+                cli.error = None;
             }
             cli.current = Some(version);
             self.save(&s.file);
@@ -925,6 +957,79 @@ mod tests {
         updates.tick(now() + 180);
         updates.settled().await;
         assert_eq!(fake.installs().len(), 1, "once per check");
+    }
+
+    /// Windows: the new CLI is installed and checked, but the one in use can't be replaced. The
+    /// next ticks only retry the switch, with no check and no failure counted, and the window
+    /// hears why until it lands.
+    #[tokio::test]
+    async fn a_switch_that_waits_is_retried_at_each_tick_without_a_new_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let mut d = deps(&base, false, &fake);
+        let in_use = Arc::new(AtomicBool::new(true));
+        let (busy, installs) = (in_use.clone(), fake.clone());
+        d.install = Arc::new(
+            move |version: String| -> BoxFuture<'static, CmdResult<String>> {
+                installs.installs.lock().unwrap().push(version.clone());
+                let waits = busy.load(SeqCst);
+                Box::pin(async move {
+                    if waits {
+                        Err(InstallerError::SwitchPending {
+                            message: format!(
+                                "CodeMie CLI {version} is ready, but the current one is in use."
+                            ),
+                            version,
+                        })
+                    } else {
+                        Ok(version)
+                    }
+                })
+            },
+        );
+        let updates = open(dir.path(), d);
+        let view = updates.check(true).await;
+        let why = "CodeMie CLI 0.17.6 is ready, but the current one is in use.";
+        assert_eq!(view.cli.error.as_deref(), Some(why));
+        assert_eq!((view.failures, view.last_error.as_deref()), (0, None));
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
+        let checked = hits.load(SeqCst);
+        let heard = updates.events().len();
+
+        // Still in use: the next tick tries again, and the window hears nothing new.
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert_eq!(fake.installs(), ["0.17.6", "0.17.6"]);
+        assert_eq!(updates.events().len(), heard);
+
+        // Free: the switch lands, the error goes, and no check ran meanwhile.
+        in_use.store(false, SeqCst);
+        updates.tick(now() + 120);
+        updates.settled().await;
+        let view = updates.view();
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.6"));
+        assert_eq!(view.cli.updated_from.as_deref(), Some("0.17.5"));
+        assert_eq!(view.cli.error, None);
+        assert_eq!(hits.load(SeqCst), checked);
+        updates.tick(now() + 180);
+        updates.settled().await;
+        assert_eq!(fake.installs().len(), 3, "nothing left to switch");
+    }
+
+    /// The "too old" Update in the window found the switch waiting: the schedule takes it over.
+    #[tokio::test]
+    async fn a_switch_the_window_left_waiting_is_retried_by_the_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(OFFLINE, false, &fake));
+        updates.switch_waits("0.17.6".into(), "in use".into());
+        assert_eq!(updates.view().cli.error.as_deref(), Some("in use"));
+        updates.tick(now() + 1);
+        updates.settled().await;
+        assert_eq!(fake.installs(), ["0.17.6"]);
+        let cli = updates.view().cli;
+        assert_eq!((cli.current.as_deref(), cli.error), (Some("0.17.6"), None));
     }
 
     #[tokio::test]

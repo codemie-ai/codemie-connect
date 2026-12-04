@@ -6,7 +6,7 @@
 // CLI from npm; the update schedule (`crate::updates`) moves it to newer ones.
 use tauri::AppHandle;
 
-use crate::error::CmdResult;
+use crate::error::{CmdResult, InstallerError};
 
 #[cfg(not(windows))]
 use mac as imp;
@@ -55,8 +55,13 @@ pub async fn update_cli(
 ) -> CmdResult<Option<String>> {
     let _guard = RUNTIME_OPERATION_LOCK.lock().await;
     let result = imp::update_cli(state.existing_cli_detected).await;
-    if let Ok(Some(version)) = &result {
-        updates.record_cli(version.clone());
+    match &result {
+        Ok(Some(version)) => updates.record_cli(version.clone()),
+        // Windows: installed beside the CLI in use; the schedule switches to it once it's free.
+        Err(InstallerError::SwitchPending { version, message }) => {
+            updates.switch_waits(version.clone(), message.clone())
+        }
+        _ => {}
     }
     result
 }
@@ -70,12 +75,23 @@ pub(crate) async fn install_cli_version(version: &str) -> CmdResult<String> {
         Ok(v) => {
             crate::commands::logger::write_line(&format!("CodeMie CLI updated to {v}"), "info")
         }
+        // Logged where it waits, with why.
+        Err(InstallerError::SwitchPending { .. }) => {}
         Err(e) => crate::commands::logger::write_line(
             &format!("CodeMie CLI update to {version} failed: {e}"),
             "stderr",
         ),
     }
     result
+}
+
+/// At launch, before anything uses the CLI: finishes a switch to a new CLI version that stopped
+/// half-way or couldn't run (Windows), also when the person has their own CLI. Answers the
+/// version it switched to. Only renames, so it is quick; `remove_stale_at_launch` deletes later.
+pub(crate) fn recover_at_launch() -> Option<String> {
+    // Nothing else runs this early, and the main thread never waits for this lock.
+    let _guard = RUNTIME_OPERATION_LOCK.try_lock().ok()?;
+    imp::recover_at_launch()
 }
 
 /// At launch: removes what earlier updates replaced and what an install quit half-way left, also
@@ -102,6 +118,569 @@ mod shared {
         let parse =
             |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
         parse(a) > parse(b)
+    }
+}
+
+/// Connect's CLI copy on Windows is `<runtime dir>\cli`, with no links to switch. A new version
+/// is installed into a stage beside the runtime dir (`<base>\.update-<version>-…\cli`), started
+/// once, marked validated, then switched in with two renames: the live folder aside to
+/// `.old-cli`, the new one in. A folder a process still uses can't be renamed, and Connect can
+/// stop between the renames, so a validated stage is kept until its switch lands, and `.old-cli`
+/// is only ever deleted next to a complete `cli`. Compiled everywhere so its tests run on every
+/// platform; only the Windows runtime uses it.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod swap {
+    use std::cmp::Ordering;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use super::shared::newer;
+    use crate::error::{CmdResult, InstallerError};
+
+    /// Written into a stage once its CLI ran and printed its version: that version.
+    const VALIDATED: &str = ".validated";
+    /// How a stage's name starts, beside the runtime dir.
+    const STAGE: &str = ".update-";
+    /// Where the live CLI goes during a switch; it stays there while a process still uses it.
+    const ASIDE: &str = ".old-cli";
+    /// Where an incomplete `cli` goes when `.old-cli` is put back.
+    const BROKEN: &str = ".broken-cli";
+
+    /// A rename; `retry` lets it wait out a virus scanner that holds the files (`rename_retry`).
+    pub type Rename<'a> = &'a dyn Fn(&Path, &Path, bool) -> std::io::Result<()>;
+
+    /// The rename the runtime uses: once, or with `rename_retry`'s waits.
+    pub fn rename(from: &Path, to: &Path, retry: bool) -> std::io::Result<()> {
+        if retry {
+            rename_retry(from, to)
+        } else {
+            std::fs::rename(from, to)
+        }
+    }
+
+    /// Renames with retries for virus-scanner hold windows.
+    pub fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+        let mut last = None;
+        for i in 0..5 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+            std::thread::sleep(Duration::from_millis(200 * (i + 1)));
+        }
+        Err(last.unwrap())
+    }
+
+    /// The CLI's entry file in a `cli` folder.
+    pub fn entry(cli: &Path) -> PathBuf {
+        package(cli).join("bin").join("codemie.js")
+    }
+
+    fn package(cli: &Path) -> PathBuf {
+        cli.join("node_modules").join("@codemieai").join("code")
+    }
+
+    /// A `cli` folder npm finished: its entry file is there.
+    fn complete(cli: &Path) -> bool {
+        entry(cli).is_file()
+    }
+
+    /// The CLI version installed in the runtime `dir`.
+    pub fn installed_version(dir: &Path) -> Option<String> {
+        version_in(&dir.join("cli"))
+    }
+
+    fn version_in(cli: &Path) -> Option<String> {
+        std::fs::read_to_string(package(cli).join("package.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["version"].as_str().map(str::to_string))
+    }
+
+    /// How a switch ended.
+    #[derive(Debug, PartialEq)]
+    pub enum Switch {
+        /// The new CLI runs now; its stage is gone.
+        Done,
+        /// The new CLI is still in its stage, validated, and why, for the log: the live one
+        /// couldn't be moved (a process uses it), or the new one couldn't be moved in, and the
+        /// old one went back or waits in `.old-cli` for `recover`.
+        Kept(String),
+    }
+
+    /// Puts `.old-cli` back when a switch stopped between its renames (Connect quit or was
+    /// killed, or the rollback failed): `cli` missing or incomplete, `.old-cli` complete. Runs
+    /// before anything deletes leftovers or switches.
+    pub fn recover(dir: &Path, rename: Rename) {
+        let (live, aside) = (dir.join("cli"), dir.join(ASIDE));
+        if complete(&live) || !complete(&aside) {
+            return;
+        }
+        if live.exists() {
+            let broken = dir.join(BROKEN);
+            let _ = std::fs::remove_dir_all(&broken);
+            if rename(&live, &broken, true).is_err() {
+                return;
+            }
+        }
+        let _ = rename(&aside, &live, true);
+    }
+
+    fn by_version(a: &str, b: &str) -> Ordering {
+        if newer(a, b) {
+            Ordering::Greater
+        } else if newer(b, a) {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        }
+    }
+
+    /// The stages beside `dir` whose CLI was installed and started, with their versions.
+    fn validated(dir: &Path) -> Vec<(PathBuf, String)> {
+        let Some(Ok(entries)) = dir.parent().map(std::fs::read_dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(STAGE))
+            .filter_map(|e| {
+                let version = std::fs::read_to_string(e.path().join(VALIDATED)).ok()?;
+                Some((e.path(), version.trim().to_string()))
+            })
+            .filter(|(stage, _)| complete(&stage.join("cli")))
+            .collect()
+    }
+
+    /// The stage validated for `version` beside `dir`, left by a switch that couldn't finish.
+    pub fn stage_for(dir: &Path, version: &str) -> Option<PathBuf> {
+        validated(dir)
+            .into_iter()
+            .find(|(_, v)| v == version)
+            .map(|(stage, _)| stage)
+    }
+
+    /// The newest validated stage newer than the CLI in `dir` (or the one waiting aside, while
+    /// it can't be put back): what the next switch moves in. None when `dir` holds no CLI, as
+    /// before a new runtime is installed: the stages there belong to another one.
+    fn pending(dir: &Path) -> Option<(PathBuf, String)> {
+        let current = installed_version(dir).or_else(|| version_in(&dir.join(ASIDE)))?;
+        validated(dir)
+            .into_iter()
+            .filter(|(_, v)| newer(v, &current))
+            .max_by(|(_, a), (_, b)| by_version(a, b))
+    }
+
+    /// Installs `version` into a new stage beside `dir` (`install`), checks it runs
+    /// (`validate`), marks it validated and switches it in. A failed install or check removes
+    /// the stage and leaves the live CLI as it was.
+    pub fn apply_update(
+        dir: &Path,
+        version: &str,
+        install: impl FnOnce(&Path) -> CmdResult<()>,
+        validate: impl FnOnce(&Path) -> bool,
+        rename: Rename,
+    ) -> CmdResult<Switch> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stage = dir.with_file_name(format!("{STAGE}{version}-{}-{nanos}", std::process::id()));
+        let staged = (|| {
+            let new = stage.join("cli");
+            std::fs::create_dir_all(&new).map_err(|e| {
+                InstallerError::Other(format!(
+                    "create the update folder failed at {}: {e}",
+                    new.display()
+                ))
+            })?;
+            install(&stage)?;
+            if !validate(&stage) {
+                return Err(InstallerError::Other(format!(
+                    "the downloaded CLI {version} does not report that version"
+                )));
+            }
+            std::fs::write(stage.join(VALIDATED), version).map_err(|e| {
+                InstallerError::Other(format!(
+                    "mark the update checked failed at {}: {e}",
+                    stage.display()
+                ))
+            })
+        })();
+        if let Err(e) = staged {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+        Ok(switch(dir, &stage, rename))
+    }
+
+    /// Switches the CLI in `dir` to the validated one in `stage`: the live folder aside, the new
+    /// one in, then both leftovers removed. The first rename is tried once: a folder a process
+    /// uses can't move, and the next attempt comes from a later tick, not from waiting here. If
+    /// the second fails, the old CLI goes back. Either way the stage stays for another attempt.
+    pub fn switch(dir: &Path, stage: &Path, rename: Rename) -> Switch {
+        recover(dir, rename);
+        let (live, aside, new) = (dir.join("cli"), dir.join(ASIDE), stage.join("cli"));
+        if !complete(&live) && complete(&aside) {
+            // `recover` couldn't put the old one back: it stays aside for the next attempt.
+            return Switch::Kept(format!(
+                "putting the old CLI back failed at {}",
+                aside.display()
+            ));
+        }
+        // What is left aside now is a leftover.
+        let _ = std::fs::remove_dir_all(&aside);
+        let moved_aside = live.exists();
+        if moved_aside {
+            if let Err(e) = rename(&live, &aside, false) {
+                return Switch::Kept(format!(
+                    "moving the CLI in use aside failed at {}: {e}",
+                    live.display()
+                ));
+            }
+        }
+        if let Err(e) = rename(&new, &live, true) {
+            let back = match moved_aside {
+                true => rename(&aside, &live, true)
+                    .err()
+                    .map(|b| format!("; putting the old one back failed too: {b}"))
+                    .unwrap_or_default(),
+                false => String::new(),
+            };
+            return Switch::Kept(format!(
+                "moving the new CLI into place failed at {}: {e}{back}",
+                live.display()
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&aside);
+        let _ = std::fs::remove_dir_all(stage);
+        Switch::Done
+    }
+
+    /// What updates left in and beside `dir`: `.old-cli` and `.broken-cli` once `cli` is
+    /// complete, and every stage but the one the next switch moves in.
+    pub fn remove_leftovers(dir: &Path) {
+        if complete(&dir.join("cli")) {
+            for name in [ASIDE, BROKEN] {
+                let _ = std::fs::remove_dir_all(dir.join(name));
+            }
+        }
+        let keep = pending(dir).map(|(stage, _)| stage);
+        let Some(Ok(entries)) = dir.parent().map(std::fs::read_dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(STAGE) && Some(e.path()) != keep {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
+    /// At launch, before anything uses the CLI: puts `.old-cli` back after a switch that stopped
+    /// half-way, then switches to the stage an earlier switch couldn't move in. Answers that
+    /// stage's version and how its switch went; `None` when there was none.
+    pub fn at_launch(dir: &Path, rename: Rename) -> Option<(String, Switch)> {
+        recover(dir, rename);
+        let (stage, version) = pending(dir)?;
+        Some((version, switch(dir, &stage, rename)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+
+        /// A complete `cli` folder of `version` in `dir`.
+        fn cli(dir: &Path, version: &str) {
+            let cli = dir.join("cli");
+            std::fs::create_dir_all(entry(&cli).parent().unwrap()).unwrap();
+            std::fs::write(entry(&cli), "x").unwrap();
+            std::fs::write(
+                package(&cli).join("package.json"),
+                format!(r#"{{"version":"{version}"}}"#),
+            )
+            .unwrap();
+        }
+
+        /// A runtime dir (`<t>\key`) with CLI 0.17.5.
+        fn runtime(t: &Path) -> PathBuf {
+            let dir = t.join("key");
+            cli(&dir, "0.17.5");
+            dir
+        }
+
+        /// A stage beside `dir` with a complete CLI of `version`, validated or not.
+        fn stage(dir: &Path, version: &str, checked: bool) -> PathBuf {
+            let stage = dir.with_file_name(format!("{STAGE}{version}-1-1"));
+            cli(&stage, version);
+            if checked {
+                std::fs::write(stage.join(VALIDATED), version).unwrap();
+            }
+            stage
+        }
+
+        fn names(t: &Path) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(t)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn real(from: &Path, to: &Path, _: bool) -> std::io::Result<()> {
+            std::fs::rename(from, to)
+        }
+
+        /// A rename that refuses the moves `refuse` names by folder name (`cli` -> `cli` is the
+        /// stage's CLI moving in), as Windows refuses to move a folder a process uses, and
+        /// records every attempt (`from`, `to`, `retry`).
+        struct Script {
+            refuse: Vec<(&'static str, &'static str)>,
+            tried: RefCell<Vec<(String, String, bool)>>,
+        }
+
+        impl Script {
+            fn refusing(refuse: &[(&'static str, &'static str)]) -> Self {
+                Self {
+                    refuse: refuse.to_vec(),
+                    tried: RefCell::default(),
+                }
+            }
+
+            fn rename(&self, from: &Path, to: &Path, retry: bool) -> std::io::Result<()> {
+                let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+                let (from_name, to_name) = (name(from), name(to));
+                let refused = self
+                    .refuse
+                    .iter()
+                    .any(|(f, t)| from_name == *f && to_name == *t);
+                self.tried.borrow_mut().push((from_name, to_name, retry));
+                if refused {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                std::fs::rename(from, to)
+            }
+        }
+
+        #[test]
+        fn an_update_swaps_in_the_new_cli_and_cleans_up() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let switched = apply_update(
+                &dir,
+                "0.18.0",
+                |s| {
+                    cli(s, "0.18.0");
+                    Ok(())
+                },
+                |_| true,
+                &real,
+            )
+            .unwrap();
+            assert_eq!(switched, Switch::Done);
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(names(t.path()), ["key"], "no stage left");
+            assert_eq!(names(&dir), ["cli"], "no .old-cli left");
+        }
+
+        #[test]
+        fn a_failed_install_or_check_keeps_the_old_cli_and_drops_the_stage() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let r = apply_update(
+                &dir,
+                "0.18.0",
+                |_| Err(InstallerError::Other("npm failed".into())),
+                |_| true,
+                &real,
+            );
+            assert!(r.is_err());
+            let r = apply_update(
+                &dir,
+                "0.18.0",
+                |s| {
+                    cli(s, "0.18.0");
+                    Ok(())
+                },
+                |_| false,
+                &real,
+            );
+            assert!(r.is_err());
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
+            assert_eq!(names(t.path()), ["key"]);
+        }
+
+        /// A1: a process uses the CLI, so it can't be moved aside. The checked install is kept,
+        /// and the next attempt only switches.
+        #[test]
+        fn a_cli_in_use_keeps_the_checked_stage_and_the_retry_only_switches() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let in_use = Script::refusing(&[("cli", ASIDE)]);
+            let switched = apply_update(
+                &dir,
+                "0.18.0",
+                |s| {
+                    cli(s, "0.18.0");
+                    Ok(())
+                },
+                |_| true,
+                &|f, to, r| in_use.rename(f, to, r),
+            )
+            .unwrap();
+            assert!(
+                matches!(&switched, Switch::Kept(why) if why.contains("moving the CLI in use aside")),
+                "{switched:?}"
+            );
+            assert_eq!(
+                *in_use.tried.borrow(),
+                [("cli".into(), ASIDE.into(), false)],
+                "tried once, without waiting"
+            );
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
+            let kept = stage_for(&dir, "0.18.0").expect("the checked stage is kept");
+            assert_eq!(stage_for(&dir, "0.18.1"), None);
+            // Nothing removes it while it is the one to switch to.
+            remove_leftovers(&dir);
+            assert!(kept.exists());
+
+            // Free now: only the switch runs.
+            assert_eq!(switch(&dir, &kept, &real), Switch::Done);
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(names(t.path()), ["key"]);
+            assert_eq!(names(&dir), ["cli"]);
+        }
+
+        /// A2: the new CLI can't be moved in, and neither can the old one be put back. The stage
+        /// is kept, and the next launch puts the old one back before switching again.
+        #[test]
+        fn when_the_new_cli_and_the_rollback_both_fail_nothing_is_lost() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let stuck = Script::refusing(&[("cli", "cli"), (ASIDE, "cli")]);
+            let switched = apply_update(
+                &dir,
+                "0.18.0",
+                |s| {
+                    cli(s, "0.18.0");
+                    Ok(())
+                },
+                |_| true,
+                &|f, to, r| stuck.rename(f, to, r),
+            )
+            .unwrap();
+            assert!(
+                matches!(&switched, Switch::Kept(why) if why.contains("putting the old one back failed too")),
+                "{switched:?}"
+            );
+            assert!(!dir.join("cli").exists(), "no CLI in place now");
+            assert!(complete(&dir.join(ASIDE)), "the old one waits aside");
+            assert!(stage_for(&dir, "0.18.0").is_some(), "the new one is kept");
+            // Cleaning up first (as an earlier launch did) deletes neither.
+            remove_leftovers(&dir);
+            assert!(complete(&dir.join(ASIDE)));
+            assert!(stage_for(&dir, "0.18.0").is_some());
+
+            let (version, switched) = at_launch(&dir, &real).expect("a switch to finish");
+            assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert_eq!(names(t.path()), ["key"]);
+            assert_eq!(names(&dir), ["cli"]);
+        }
+
+        /// A2: Connect stopped between the renames (killed, power lost): `cli` is gone, the old
+        /// one is aside and the new one still in its stage. The launch finishes the switch.
+        #[test]
+        fn a_switch_cut_between_its_renames_finishes_at_launch() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let new = stage(&dir, "0.18.0", true);
+            std::fs::rename(dir.join("cli"), dir.join(ASIDE)).unwrap();
+            let (version, switched) = at_launch(&dir, &real).unwrap();
+            assert_eq!((version.as_str(), switched), ("0.18.0", Switch::Done));
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.18.0"));
+            assert!(!new.exists());
+            assert_eq!(names(&dir), ["cli"]);
+        }
+
+        /// A2: when the stage can't go in at launch either, the old CLI is back in place.
+        #[test]
+        fn at_launch_the_old_cli_is_back_even_when_the_switch_waits() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            stage(&dir, "0.18.0", true);
+            std::fs::rename(dir.join("cli"), dir.join(ASIDE)).unwrap();
+            let in_use = Script::refusing(&[("cli", ASIDE)]);
+            let (_, switched) = at_launch(&dir, &|f, to, r| in_use.rename(f, to, r)).unwrap();
+            assert!(matches!(switched, Switch::Kept(_)), "{switched:?}");
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
+            assert!(stage_for(&dir, "0.18.0").is_some());
+        }
+
+        /// A2: `.old-cli` is deleted only once `cli` is complete; an incomplete `cli` gives way to
+        /// a complete `.old-cli`.
+        #[test]
+        fn the_old_cli_is_kept_until_a_complete_one_is_in_place() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            std::fs::rename(dir.join("cli"), dir.join(ASIDE)).unwrap();
+            // A `cli` with no entry file: an interrupted copy.
+            std::fs::create_dir_all(dir.join("cli").join("node_modules")).unwrap();
+            remove_leftovers(&dir);
+            assert!(complete(&dir.join(ASIDE)), "kept while `cli` is incomplete");
+
+            // While it can't be put back, a switch leaves it aside too.
+            let new = stage(&dir, "0.18.0", true);
+            let stuck = Script::refusing(&[(ASIDE, "cli")]);
+            let switched = switch(&dir, &new, &|f, to, r| stuck.rename(f, to, r));
+            assert!(matches!(switched, Switch::Kept(_)), "{switched:?}");
+            assert!(complete(&dir.join(ASIDE)));
+            assert!(stage_for(&dir, "0.18.0").is_some());
+            std::fs::remove_dir_all(&new).unwrap();
+
+            recover(&dir, &real);
+            assert_eq!(installed_version(&dir).as_deref(), Some("0.17.5"));
+            assert!(dir.join(BROKEN).exists());
+            remove_leftovers(&dir);
+            assert_eq!(names(&dir), ["cli"]);
+        }
+
+        #[test]
+        fn leftovers_keep_only_the_stage_to_switch_to_next() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = runtime(t.path());
+            let older = stage(&dir, "0.17.4", true);
+            let unchecked = stage(&dir, "0.18.2", false);
+            let next = stage(&dir, "0.18.1", true);
+            let superseded = stage(&dir, "0.18.0", true);
+            std::fs::create_dir_all(dir.join(ASIDE)).unwrap();
+            remove_leftovers(&dir);
+            assert!(next.exists(), "the newest checked one");
+            for gone in [older, unchecked, superseded] {
+                assert!(!gone.exists(), "{}", gone.display());
+            }
+            assert_eq!(names(&dir), ["cli"]);
+            // Nothing to switch to once the CLI runs that version.
+            std::fs::remove_dir_all(dir.join("cli")).unwrap();
+            cli(&dir, "0.18.1");
+            remove_leftovers(&dir);
+            assert_eq!(names(t.path()), ["key"]);
+            assert!(at_launch(&dir, &real).is_none());
+        }
+
+        /// The runtime of a new app version isn't installed yet: an older runtime's stage beside
+        /// it is not moved in at launch.
+        #[test]
+        fn no_switch_at_launch_into_a_runtime_not_installed_yet() {
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("new-key");
+            let kept = stage(&dir, "0.18.0", true);
+            assert!(at_launch(&dir, &real).is_none());
+            assert!(kept.exists());
+            assert!(!dir.exists());
+        }
     }
 }
 
@@ -361,6 +940,12 @@ mod mac {
     /// The CLI version Connect's copy runs: the finished dir the `cli` link points at.
     pub fn installed_cli_version() -> Option<String> {
         linked_version(&cli_link(&runtime_base(&home().ok()?)), "cli-")
+    }
+
+    /// Nothing to finish at launch: `switch_link` replaces the `cli` link in one
+    /// atomic rename, so no switch stops half-way.
+    pub fn recover_at_launch() -> Option<String> {
+        None
     }
 
     /// At launch: drops what a previous update replaced. ensure_runtime does the
@@ -800,6 +1385,7 @@ mod win {
     use crate::error::{CmdResult, InstallerError};
 
     use super::shared::{newer, reports_version, REGISTRY_LATEST};
+    use super::swap::{self, Switch};
 
     const RUNTIME_JSON: &str = include_str!("../../../runtime.json");
     const COMPLETE_MARKER: &str = ".complete";
@@ -858,12 +1444,7 @@ mod win {
     }
 
     pub fn cli_entry(dir: &Path) -> PathBuf {
-        dir.join("cli")
-            .join("node_modules")
-            .join("@codemieai")
-            .join("code")
-            .join("bin")
-            .join("codemie.js")
+        swap::entry(&dir.join("cli"))
     }
 
     fn connect_json_path(dir: &Path) -> PathBuf {
@@ -965,19 +1546,6 @@ mod win {
         }
     }
 
-    /// Renames with retries for virus-scanner hold windows.
-    fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
-        let mut last = None;
-        for i in 0..5 {
-            match std::fs::rename(from, to) {
-                Ok(()) => return Ok(()),
-                Err(e) => last = Some(e),
-            }
-            std::thread::sleep(Duration::from_millis(200 * (i + 1)));
-        }
-        Err(last.unwrap())
-    }
-
     /// Atomically promotes a verified staging tree into place. The marker is
     /// written inside staging first; an existing `dir` is moved aside before the
     /// rename so a crash never leaves `dir` without a complete runtime.
@@ -995,13 +1563,13 @@ mod win {
             at(
                 "move the old runtime aside",
                 dir.display(),
-                rename_retry(dir, &aside),
+                swap::rename_retry(dir, &aside),
             )?;
         }
         at(
             "move the runtime into place",
             format!("{} -> {}", staging.display(), dir.display()),
-            rename_retry(staging, dir),
+            swap::rename_retry(staging, dir),
         )?;
         let _ = std::fs::remove_dir_all(&aside);
         Ok(())
@@ -1019,53 +1587,6 @@ mod win {
                 let _ = std::fs::remove_dir_all(&p).or_else(|_| std::fs::remove_file(&p));
             }
         }
-    }
-
-    /// Installs a new CLI into a staging dir next to `dir`, validates it, then swaps
-    /// only `dir\cli`. Any failure leaves the live CLI as it was.
-    fn apply_update(
-        dir: &Path,
-        version: &str,
-        install: impl FnOnce(&Path) -> CmdResult<()>,
-        validate: impl FnOnce(&Path) -> bool,
-    ) -> CmdResult<()> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let stage = dir.with_file_name(format!(".update-{version}-{}-{nanos}", std::process::id()));
-        let result = (|| {
-            let (live, new) = (dir.join("cli"), stage.join("cli"));
-            let aside = dir.join(".old-cli");
-            at(
-                "create the update folder",
-                new.display(),
-                std::fs::create_dir_all(&new),
-            )?;
-            install(&stage)?;
-            if !validate(&stage) {
-                return Err(InstallerError::Other(format!(
-                    "the downloaded CLI {version} does not report that version"
-                )));
-            }
-            let _ = std::fs::remove_dir_all(&aside);
-            at(
-                "move the old CLI aside",
-                live.display(),
-                rename_retry(&live, &aside),
-            )?;
-            if let Err(e) = rename_retry(&new, &live) {
-                let _ = rename_retry(&aside, &live);
-                return Err(InstallerError::Other(format!(
-                    "move the new CLI into place failed at {}: {e}",
-                    live.display()
-                )));
-            }
-            let _ = std::fs::remove_dir_all(&aside);
-            Ok(())
-        })();
-        let _ = std::fs::remove_dir_all(&stage);
-        result
     }
 
     /// Streams `url` into `archive`, verifying the SHA-256 on completion.
@@ -1437,7 +1958,8 @@ mod win {
             Ok(Some(v)) => {
                 crate::commands::logger::write_line(&format!("CodeMie CLI updated to {v}"), "info")
             }
-            Ok(None) => {}
+            // Logged where it waits, with why.
+            Ok(None) | Err(InstallerError::SwitchPending { .. }) => {}
             Err(e) => crate::commands::logger::write_line(
                 &format!("CodeMie CLI update failed: {e}"),
                 "warn",
@@ -1446,49 +1968,46 @@ mod win {
         result
     }
 
-    /// What an update stopped half-way left in and beside `dir`.
-    fn remove_leftovers(dir: &Path) {
-        // A previous swap can leave `.old-cli` when a running CLI still locked it.
-        let _ = std::fs::remove_dir_all(dir.join(".old-cli"));
-        // A killed mid-update leaves a `.update-*` staging dir that remove_stale never reached.
-        if let Some(base) = dir.parent() {
-            if let Ok(entries) = std::fs::read_dir(base) {
-                for e in entries.flatten() {
-                    if e.file_name().to_string_lossy().starts_with(".update-") {
-                        let _ = std::fs::remove_dir_all(e.path());
-                    }
-                }
+    /// The CLI version Connect's copy runs.
+    pub fn installed_cli_version() -> Option<String> {
+        swap::installed_version(&runtime_dir().ok()?)
+    }
+
+    /// At launch, before anything uses the CLI: puts the old CLI back after a
+    /// switch that stopped half-way, then switches to a new version an earlier
+    /// switch couldn't move in. Answers the version it switched to.
+    pub fn recover_at_launch() -> Option<String> {
+        if smoke_mode() {
+            return None;
+        }
+        let dir = runtime_dir().ok()?;
+        let (version, switched) = swap::at_launch(&dir, &swap::rename)?;
+        match switched {
+            Switch::Done => {
+                crate::commands::logger::write_line(
+                    &format!("CodeMie CLI updated to {version} at launch"),
+                    "info",
+                );
+                Some(version)
+            }
+            Switch::Kept(why) => {
+                crate::commands::logger::write_line(
+                    &format!("CodeMie CLI {version} still waits for its switch: {why}"),
+                    "stderr",
+                );
+                None
             }
         }
     }
 
-    /// The CLI version installed in the runtime `dir`.
-    fn installed_version(dir: &Path) -> Option<String> {
-        let package_json = dir
-            .join("cli")
-            .join("node_modules")
-            .join("@codemieai")
-            .join("code")
-            .join("package.json");
-        std::fs::read_to_string(package_json)
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_string))
-    }
-
-    /// The CLI version Connect's copy runs.
-    pub fn installed_cli_version() -> Option<String> {
-        installed_version(&runtime_dir().ok()?)
-    }
-
     /// At launch: drops what an update stopped half-way left, also when the
-    /// person has their own CLI.
+    /// person has their own CLI. A new version waiting for its switch stays.
     pub async fn remove_stale_at_launch() {
         if smoke_mode() {
             return;
         }
         let Ok(dir) = runtime_dir() else { return };
-        let _ = tokio::task::spawn_blocking(move || remove_leftovers(&dir)).await;
+        let _ = tokio::task::spawn_blocking(move || swap::remove_leftovers(&dir)).await;
     }
 
     async fn check_and_update_cli(existing_cli: bool) -> CmdResult<Option<String>> {
@@ -1496,11 +2015,12 @@ mod win {
             return Ok(None);
         }
         let dir = runtime_dir()?;
+        swap::recover(&dir, &swap::rename);
         if !is_ready(&dir) {
             return Ok(None);
         }
-        remove_leftovers(&dir);
-        let Some(current) = installed_version(&dir) else {
+        swap::remove_leftovers(&dir);
+        let Some(current) = swap::installed_version(&dir) else {
             return Ok(None);
         };
         let client = reqwest::Client::builder()
@@ -1525,61 +2045,98 @@ mod win {
         install_cli_version(&latest).await.map(Some)
     }
 
+    /// What the window and the schedule hear when a new CLI is installed but the
+    /// one in use couldn't be replaced yet.
+    fn waits(version: &str) -> String {
+        format!(
+            "CodeMie CLI {version} is ready, but the current one is in use. Connect switches to it when the CLI is free."
+        )
+    }
+
     /// Installs `version` of the CLI from npm into a staging dir, checks it runs,
     /// then swaps it in, unless that version or a newer one is installed already.
     /// Returns the version installed now. A failed update leaves the current CLI
-    /// untouched.
+    /// untouched. One that is checked but can't be swapped in yet (the CLI is in
+    /// use) is kept, and a later call only swaps it in: `SwitchPending`.
     pub async fn install_cli_version(version: &str) -> CmdResult<String> {
         let dir = runtime_dir()?;
-        if !is_ready(&dir) {
+        let _guard = INSTALL_LOCK.lock().await;
+        let version = version.to_string();
+        tokio::task::spawn_blocking(move || install_cli_sync(&dir, &version))
+            .await
+            .map_err(|e| InstallerError::Other(e.to_string()))?
+    }
+
+    fn install_cli_sync(dir: &Path, version: &str) -> CmdResult<String> {
+        // A switch that stopped half-way left no `cli`: the old one goes back first.
+        swap::recover(dir, &swap::rename);
+        if !is_ready(dir) {
             return Err(InstallerError::Other(
                 "CodeMie isn't installed on this computer yet".into(),
             ));
         }
-        if let Some(current) = installed_version(&dir) {
+        if let Some(current) = swap::installed_version(dir) {
             if !newer(version, &current) {
                 return Ok(current);
             }
         }
-        let _guard = INSTALL_LOCK.lock().await;
-        let version = version.to_string();
-        let installed = version.clone();
-        tokio::task::spawn_blocking(move || {
-            let cfg = config();
-            let node = node_exe(&dir);
-            apply_update(
-                &dir,
-                &version,
-                |stage| {
-                    npm_install_cli(&cfg, &node_dir(&dir), &stage.join("cli"), &version)?;
-                    let connect = connect_json_path(stage);
-                    at(
-                        "write codemie-connect.json",
-                        connect.display(),
-                        std::fs::write(&connect, CONNECT_JSON),
-                    )
-                },
-                |stage| {
-                    output_timeout(
-                        std::process::Command::new(&node)
-                            .arg(cli_entry(stage))
-                            .arg("--version"),
-                        CLI_CHECK_TIMEOUT,
-                    )
-                    .is_ok_and(|o| {
-                        o.status.success()
-                            && reports_version(&String::from_utf8_lossy(&o.stdout), &version)
-                    })
-                },
-            )?;
-            if let Ok(base) = runtime_base() {
-                remove_stale(&base, &runtime_key(&cfg));
+        let cfg = config();
+        let kept = swap::stage_for(dir, version);
+        let retry = kept.is_some();
+        let switched = match kept {
+            // Installed and checked by an earlier call: only its switch is left.
+            Some(stage) => swap::switch(dir, &stage, &swap::rename),
+            None => {
+                let node = node_exe(dir);
+                swap::apply_update(
+                    dir,
+                    version,
+                    |stage| {
+                        npm_install_cli(&cfg, &node_dir(dir), &stage.join("cli"), version)?;
+                        let connect = connect_json_path(stage);
+                        at(
+                            "write codemie-connect.json",
+                            connect.display(),
+                            std::fs::write(&connect, CONNECT_JSON),
+                        )
+                    },
+                    |stage| {
+                        output_timeout(
+                            std::process::Command::new(&node)
+                                .arg(cli_entry(stage))
+                                .arg("--version"),
+                            CLI_CHECK_TIMEOUT,
+                        )
+                        .is_ok_and(|o| {
+                            o.status.success()
+                                && reports_version(&String::from_utf8_lossy(&o.stdout), version)
+                        })
+                    },
+                    &swap::rename,
+                )?
             }
-            Ok::<(), InstallerError>(())
-        })
-        .await
-        .map_err(|e| InstallerError::Other(e.to_string()))??;
-        Ok(installed)
+        };
+        match switched {
+            Switch::Done => {
+                if let Ok(base) = runtime_base() {
+                    remove_stale(&base, &runtime_key(&cfg));
+                }
+                Ok(version.to_string())
+            }
+            Switch::Kept(why) => {
+                // Once, not at every retry while the CLI stays in use.
+                if !retry {
+                    crate::commands::logger::write_line(
+                        &format!("CodeMie CLI {version} waits for its switch: {why}"),
+                        "stderr",
+                    );
+                }
+                Err(InstallerError::SwitchPending {
+                    version: version.to_string(),
+                    message: waits(version),
+                })
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1693,63 +2250,6 @@ mod win {
             assert!(!dir.join("stale-file").exists());
             assert!(!staging.exists());
             assert!(!t.path().join(".old-key").exists());
-        }
-
-        fn runtime_with_old_cli(t: &Path) -> PathBuf {
-            let dir = t.join("key");
-            std::fs::create_dir_all(dir.join("cli")).unwrap();
-            std::fs::write(dir.join("cli").join("marker.txt"), "old").unwrap();
-            dir
-        }
-
-        fn marker(dir: &Path) -> String {
-            std::fs::read_to_string(dir.join("cli").join("marker.txt")).unwrap()
-        }
-
-        fn only_key_left(t: &Path) {
-            let left: Vec<_> = std::fs::read_dir(t).unwrap().collect();
-            assert_eq!(left.len(), 1, "stage was left behind");
-        }
-
-        #[test]
-        fn apply_update_swaps_in_the_new_cli_and_cleans_up() {
-            let t = tempfile::tempdir().unwrap();
-            let dir = runtime_with_old_cli(t.path());
-            apply_update(
-                &dir,
-                "9.9.9",
-                |s| Ok(std::fs::write(s.join("cli").join("marker.txt"), "new")?),
-                |_| true,
-            )
-            .unwrap();
-            assert_eq!(marker(&dir), "new");
-            assert!(!dir.join(".old-cli").exists());
-            only_key_left(t.path());
-        }
-
-        #[test]
-        fn apply_update_keeps_the_old_cli_when_install_or_validation_fails() {
-            let t = tempfile::tempdir().unwrap();
-            let dir = runtime_with_old_cli(t.path());
-            let r = apply_update(
-                &dir,
-                "9.9.9",
-                |_| Err(InstallerError::Other("npm failed".into())),
-                |_| true,
-            );
-            assert!(r.is_err());
-            assert_eq!(marker(&dir), "old");
-            only_key_left(t.path());
-
-            let r = apply_update(
-                &dir,
-                "9.9.9",
-                |s| Ok(std::fs::write(s.join("cli").join("marker.txt"), "new")?),
-                |_| false,
-            );
-            assert!(r.is_err());
-            assert_eq!(marker(&dir), "old");
-            only_key_left(t.path());
         }
 
         #[test]

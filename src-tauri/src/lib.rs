@@ -42,6 +42,9 @@ pub fn run() {
                 &app.config().identifier,
                 &app.package_info().version.to_string(),
             );
+            // Before anything uses Connect's CLI copy: a switch to a new version that stopped
+            // half-way or had to wait is finished (Windows).
+            let cli_switched_to = commands::runtime::recover_at_launch();
             // PATH injection uses set_var and must run before any plugin starts a thread.
             let resolved = commands::pathman::apply_resolved_shell_path();
             // Capture PATH before injection so detection searches the pre-bundle PATH,
@@ -153,7 +156,7 @@ pub fn run() {
                 Some(core) => Arc::new(move || core.installer_busy.load(Ordering::SeqCst) || commands::app_updater::update_held()),
                 None => Arc::new(commands::app_updater::update_held),
             };
-            app.manage(updates::Updates::start(
+            let updates = updates::Updates::start(
                 app.handle(),
                 &default_root,
                 updates::UpdateDeps {
@@ -181,7 +184,11 @@ pub fn run() {
                     version_cmd: "codemie --version".to_string(),
                     team: Arc::new(commands::app_updater::running_team_id),
                 },
-            ));
+            );
+            if let Some(version) = cli_switched_to {
+                updates.record_cli(version);
+            }
+            app.manage(updates);
             // Earlier updates' CLI and Node folders are removed once, at launch.
             tauri::async_runtime::spawn(commands::runtime::remove_stale_at_launch());
             // Plugins start after Core, with the data folder it opened (DESIGN 7.2).
