@@ -2213,6 +2213,10 @@ test('Settings → Updates says a CodeMie CLI that waits for its switch after th
   const out = settings(s, { ...ctx({ settingsTab: 'updates', updates, appVersion: '2.2.0' }), updates: { items: [], cm: cmAt('0.17.5') } });
   assert.match(out, /<p>0\.17\.5, kept up to date by Connect · Checked [^<]*? · CodeMie CLI 0\.17\.6 is ready, but the current one is in use\. Connect switches to it when the CLI is free\.<\/p>/);
   assert.doesNotMatch(out, /Connect tries again in/, 'no failed check');
+  // The person's own npm copy never waits for Connect's switch.
+  const own = updatesView({ cli: { ...updatesView().cli, own: true, waiting } });
+  const mine = settings(s, { ...ctx({ settingsTab: 'updates', updates: own, appVersion: '2.2.0' }), updates: { items: [], cm: cmAt('0.17.5') } });
+  assert.doesNotMatch(mine, /is ready, but the current one is in use/);
 });
 
 test('Settings → Updates says how a CodeMie CLI update goes while it runs', () => {
