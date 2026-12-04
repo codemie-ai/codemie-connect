@@ -148,6 +148,12 @@ test('an_update_that_fails_away_from_the_page_that_shows_it_says_so_with_a_way_t
   assert.equal(seen[0][2].label, 'Details');
   await seen[0][2].run();
   assert.deepEqual(routes.at(-1), ['settings', 'cm-agents']);
+  // One that went in behind another copy on PATH says only that.
+  const shadowed = 'Gemini CLI was installed, but Connect and Terminal still run 0.15.4 from /opt/homebrew/bin/gemini, which comes first on your PATH. Update or remove that copy, then check again.';
+  service.updateAgent = async () => { throw Object.assign(new Error(shadowed), { cmd: 'codemie update gemini', output: '', shadowed: true }); };
+  await c.handle('cm-agent-update', el({ id: 'gemini' }));
+  assert.deepEqual(seen.at(-1).slice(0, 2), [shadowed, 'error']);
+  seen.pop();
   // On Coding agents the card shows it, without a toast.
   Object.assign(state, { route: 'settings', settingsTab: 'cm-agents' });
   await c.handle('cm-agent-update', el({ id: 'gemini' }));

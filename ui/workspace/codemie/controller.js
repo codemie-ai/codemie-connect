@@ -621,7 +621,8 @@ export function createCodemieController(deps) {
       if (err?.cmd === undefined) toast(err?.message || String(err));
       else {
         ui.agentErrors[command] = { kind, message: err.message, cmd: err.cmd, output: err.output ?? '' };
-        failedElsewhere('cm-agents', `${d.name} ${AGENT_KIND[kind][1]}. ${err.message}`);
+        // One that went in behind another copy says so itself.
+        failedElsewhere('cm-agents', err.shadowed ? err.message : `${d.name} ${AGENT_KIND[kind][1]}. ${err.message}`);
       }
     } finally {
       delete ui.agentKind[command];

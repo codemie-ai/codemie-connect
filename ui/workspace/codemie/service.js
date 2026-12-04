@@ -416,13 +416,27 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   function updateAgent(name) {
     return agentOperation(name, 'update', async () => {
       notes.delete(name);
+      const row = () => (cm.agents || []).find((a) => a.command === name);
+      const was = { version: row()?.version, latest: row()?.latest, old: !!row()?.belowMinimum };
+      let r;
       try {
-        await run(cmd.update(name), { stream: true, verb: 'Updating' });
-        const agent = (cm.agents || []).find((a) => a.command === name);
-        if (agent) delete agent.belowMinimum;
+        r = await run(cmd.update(name), { stream: true, verb: 'Updating' });
       } finally {
         await load({ force: true });
       }
+      // The new version went to ~/.codemie/agents, yet the one that runs is still old: another copy
+      // (Homebrew, npm) comes first on PATH. Say where, as for the CLI; the agent stays too old.
+      const agent = row();
+      const stale = !!agent?.installed && !!agent.version
+        && (was.latest ? agent.version.localeCompare(was.latest, undefined, { numeric: true }) < 0 : was.old && agent.version === was.version);
+      if (stale) {
+        const where = firstLine(await run(cmd.commandPath(name), { check: false }));
+        if (where && !/[\\/]\.codemie[\\/]agents[\\/]/.test(where)) {
+          const message = `${agent.name}${was.latest ? ` ${was.latest}` : ''} was installed, but Connect and Terminal still run ${agent.version} from ${where}, which comes first on your PATH. Update or remove that copy, then check again.`;
+          throw Object.assign(new Error(message), { cmd: cmd.update(name), output: r.output, shadowed: true });
+        }
+      }
+      if (agent) delete agent.belowMinimum;
     });
   }
 

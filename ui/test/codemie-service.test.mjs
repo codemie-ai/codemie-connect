@@ -425,6 +425,36 @@ test('remove_notes_a_copy_outside_codemie', async () => {
   assert.match(claude.note, /still installed at \/opt\/homebrew\/bin\/claude, outside CodeMie/);
 });
 
+test('an_agent_update_behind_a_copy_outside_codemie_says_which_copy_still_runs', async () => {
+  // Claude Code 2.1.0 from Homebrew comes first on PATH; the update goes to ~/.codemie/agents behind it.
+  const old = { code: 0, stdout: LIST.replace('Claude Code (2.1.269)', 'Claude Code (2.1.0)'), stderr: '' };
+  let where = '/opt/homebrew/bin/claude\n';
+  const h = harness({ capture: { 'codemie list': () => old, 'command -v claude': () => ({ code: 0, stdout: where, stderr: '' }) } });
+  await h.svc.load();
+  const claude = () => h.svc.state.agents.find((a) => a.command === 'claude');
+  claude().belowMinimum = true;
+  const err = await h.svc.updateAgent('claude').catch((e) => e);
+  assert.equal(err.message, 'Claude Code was installed, but Connect and Terminal still run 2.1.0 from /opt/homebrew/bin/claude, which comes first on your PATH. Update or remove that copy, then check again.');
+  assert.equal(err.cmd, 'codemie update claude', 'it shows on the agent’s card');
+  assert.equal(err.shadowed, true);
+  assert.equal(claude().belowMinimum, true, 'still too old: Decisions keeps asking');
+  assert.deepEqual(h.svc.state.errors.claude, { message: err.message, output: '' });
+
+  // CodeMie's own copy comes first: nothing outside it to name, and the mark goes.
+  where = '/Users/taylor/.codemie/agents/bin/claude\n';
+  await h.svc.updateAgent('claude');
+  assert.equal(claude().belowMinimum, undefined);
+
+  // The version that runs went up: no PATH lookup at all.
+  claude().belowMinimum = true;
+  old.stdout = LIST;
+  const before = h.calls.filter((c) => c.args.cmd?.startsWith('command -v')).length;
+  await h.svc.updateAgent('claude');
+  assert.equal(claude().belowMinimum, undefined);
+  assert.equal(claude().version, '2.1.269');
+  assert.equal(h.calls.filter((c) => c.args.cmd?.startsWith('command -v')).length, before);
+});
+
 test('an_agent_starts_in_connects_terminal_or_the_terminal_app', async () => {
   const h = harness();
   await h.svc.openInConnect({ folder: '/Users/taylor/atlas', launcher: 'codemie-claude', profile: 'prod', agent: 'Claude Code' });
