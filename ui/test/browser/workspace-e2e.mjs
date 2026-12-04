@@ -2757,11 +2757,18 @@ for (const theme of ['dark', 'light']) {
     // The row's actions take the pointer only while it is over the row: there first, as a person's.
     await page.hover('.ws-attention .ws-msg-row[data-id="c-reply-2"]', { position: { x: 20, y: 20 } });
     await action.hover();
-    // The pill fades in and its label slides open (a render under the pointer restarts both): wait
-    // for the label rather than a fixed time.
-    await page.waitForFunction(() => document.querySelector('.ws-attention [data-action="draft-reply"][data-id="c-reply-2"] span')?.getBoundingClientRect().width > 40, null, { timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(200);
-    assert(await action.evaluate(el => el.querySelector('span').getBoundingClientRect().width > 40), 'label shows on hover');
+    // The pill fades in and its label slides open (a render under the pointer restarts both, and
+    // Today can render again just after the route change): wait for the label to be open and still
+    // (two reads 100 ms apart), rather than reading it once after a fixed time.
+    const labelWidth = () => action.evaluate(el => el.querySelector('span').getBoundingClientRect().width).catch(() => 0);
+    let shown = false;
+    for (let i = 0, last = -1; i < 30 && !shown; i++) {
+      const w = await labelWidth();
+      shown = w > 40 && w === last;
+      last = w;
+      if (!shown) await page.waitForTimeout(100);
+    }
+    assert(shown, `label shows on hover (width ${await labelWidth()})`);
     // The text on the pill's line (the preview; the conversation sits on the name's line above it).
     const geo = await action.evaluate(el => {
       const item = el.closest('.ws-msg-item');
