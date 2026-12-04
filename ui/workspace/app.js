@@ -456,7 +456,8 @@ async function render() {
     today: { ...state.today, locked },
     dock: { layouts: Object.fromEntries(Object.keys(DOCKS).map(page => [page, docks.get(page)])), locked },
     codemie: { panel: codemie.panel, headerActions: codemie.headerActions, tabDots: codemie.tabDots(), signIn: codemie.signIn() },
-    updates: { items: updatesNow(), cm: codemieService.state },
+    // `installing`: how Connect's own install goes while it runs (Decisions shows it in its row).
+    updates: { items: updatesNow(), cm: codemieService.state, installing: state.updateBusy ? state.updateStatus : '' },
     menu: { ...settingsMenu(), folded: foldedGroups(), query: state.settingsQuery },
     layout: layoutContext(),
     codemieCard: codemie.todayCard(),
@@ -2051,11 +2052,16 @@ async function handle(action, el, ev) {
     case 'update-later': return deferUpdate(el.dataset.key, { until: laterUntil() });
     case 'update-skip': return deferUpdate(el.dataset.key, { skipVersion: el.dataset.version });
     case 'update-whats-new': return whatsNewSheet(state.updates?.app);
-    case 'update-install': return confirmModal({
-      title: 'Install update?', text: `Install CodeMie Connect ${newerApp(state.updates)} and restart. Your workspace and tool configuration are kept.`, confirm: 'Update and restart',
-      // The dialog closes and Settings → Updates shows how the download goes.
-      onConfirm: () => { installAppUpdate().catch(fail); },
-    });
+    // One install at a time: pressed again while it runs (from anywhere), it shows how it goes.
+    case 'update-install': if (state.updateBusy) return route('settings', 'updates');
+      return confirmModal({
+        title: 'Install update?', text: `Install CodeMie Connect ${newerApp(state.updates)} and restart. Your workspace and tool configuration are kept.`, confirm: 'Update and restart',
+        // The dialog closes and Settings → Updates shows how the download goes (from Decisions too).
+        onConfirm: () => {
+          installAppUpdate().catch(fail);
+          if (!(state.route === 'settings' && state.settingsTab === 'updates')) route('settings', 'updates').catch(fail);
+        },
+      });
 
     // Microsoft
     case 'graph-connect': return connectMicrosoft();
@@ -2954,15 +2960,18 @@ function updatesChanged() {
   if (!editing()) render().catch(fail);
 }
 
-/** Says how Connect's own update goes in Settings → Updates' row. */
+/** Says how Connect's own update goes in Settings → Updates' row and its Decisions row. */
 function showUpdateStatus(text) {
   state.updateStatus = text;
-  if (state.route === 'settings' && state.settingsTab === 'updates' && !modalOpen()) render().catch(fail);
+  const shown = (state.route === 'settings' && state.settingsTab === 'updates') || (state.route === 'inbox' && state.lane === 'decisions');
+  if (shown && !modalOpen()) render().catch(fail);
 }
 
 /** Downloads and installs the newest Connect, then restarts. Rust refuses first when this copy
  *  isn't signed or CodeMie tools are installing, and holds `installer_busy` while it works. */
 async function installAppUpdate() {
+  // Never a second download beside the first, and never `updateBusy` cleared under it.
+  if (state.updateBusy) return;
   const version = newerApp(state.updates);
   state.updateBusy = true;
   showUpdateStatus(`Downloading ${version}…`);

@@ -1,8 +1,8 @@
 // Update items for Inbox → Decisions, the bell and the Settings dot (spec §6.3), derived from the
 // update state Rust keeps (`UpdatesView`, times in seconds) and the CodeMie state, never stored.
 // Rust only keeps what "Later" and "Skip this version" were sent; what they hide is decided here.
-import { MIN_CLI, agentStatus, cliBelowMinimum } from './codemie/model.js';
-import { BUILTIN_AGENT, launcherFor } from './codemie/catalog.js';
+import { agentOldNotice, agentStatus, cliBelowMinimum, cliOldNotice } from './codemie/model.js';
+import { BUILTIN_AGENT } from './codemie/catalog.js';
 
 const DAY = 24 * 60 * 60;
 
@@ -26,6 +26,26 @@ export function isNewer(current, latest) {
 export function newerApp(updates) {
   const app = updates?.app;
   return app && isNewer(app.current, app.latest) ? app.latest : null;
+}
+
+/**
+ * The CodeMie CLI as Inbox → Decisions and Settings → Updates both read it: the version that runs
+ * (the last check's when none was read), npm's latest, whether it is the person's own npm copy and
+ * newer there, below the server's minimum, or `shadowed` (an update went in, yet an older copy
+ * still runs first).
+ */
+export function cliFacts(updates, cm) {
+  const cli = updates?.cli || {};
+  const version = cm?.runtime?.version || cli.current || null;
+  return {
+    version,
+    latest: cli.latest || null,
+    own: !!cli.own,
+    newer: !!cli.own && isNewer(version, cli.latest),
+    below: cliBelowMinimum({ runtime: { version } }),
+    shadowed: cm?.runtime?.shadowed || null,
+    checkedAt: Number.isFinite(cli.checkedAt) ? cli.checkedAt : null,
+  };
 }
 
 /** What the bell and the Decisions lane count: the items that ask for something. */
@@ -66,20 +86,18 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
   }
 
   const cli = u.cli || {};
-  const current = cm?.runtime?.version || cli.current || null;
-  const below = cliBelowMinimum({ runtime: { version: current } });
-  const newer = !!cli.own && isNewer(current, cli.latest);
-  const shadowed = cm?.runtime?.shadowed;
-  if (below || (newer && !hidden('update:cli', cli.latest))) {
-    const act = shadowed ? 'check-cli' : 'update-cli';
-    (below ? urgent : offers).push({
+  const f = cliFacts(u, cm);
+  if (f.below) {
+    // The Today banner's words and button.
+    const old = cliOldNotice(f.version, f.shadowed);
+    urgent.push({ key: 'update:cli', title: old.title, text: old.text, version: f.latest || f.version, actions: [old.canUpdate ? 'update-cli' : 'check-cli'] });
+  } else if (f.newer && !hidden('update:cli', f.latest)) {
+    offers.push({
       key: 'update:cli',
-      title: below ? `CodeMie CLI ${current} is too old` : `CodeMie CLI ${cli.latest} is available`,
-      text: shadowed?.message || (below
-        ? `The CodeMie server accepts ${MIN_CLI} or later, so sign-in, coding agents and connected apps fail until it is updated.`
-        : `You have ${current}, your npm copy. Profiles and agents are kept.`),
-      version: cli.latest || current,
-      actions: below ? [act] : [act, 'later', 'skip'],
+      title: `CodeMie CLI ${f.latest} is available`,
+      text: f.shadowed?.message || `You have ${f.version}, your npm copy. Profiles and agents are kept.`,
+      version: f.latest,
+      actions: [f.shadowed ? 'check-cli' : 'update-cli', 'later', 'skip'],
     });
   }
   if (!cli.own && cli.current && Number.isFinite(cli.updatedAt) && nowMs < (cli.updatedAt + DAY) * 1000) {
@@ -95,13 +113,7 @@ export function updateItems(updates, cm, nowMs = Date.now()) {
 
   const agents = (cm?.agents || []).filter(a => a.installed);
   for (const a of agents.filter(x => x.belowMinimum)) {
-    urgent.push({
-      key: `agent-old:${a.command}`,
-      title: `${a.name} needs an update`,
-      text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
-      version: a.version || undefined,
-      actions: ['update-agent'],
-    });
+    urgent.push({ key: `agent-old:${a.command}`, ...agentOldNotice(a), version: a.version || undefined, actions: ['update-agent'] });
   }
   const updatable = agents.filter(a => a.command !== BUILTIN_AGENT && agentStatus(a) === 'update');
   if (updatable.length && !hidden('update:agents')) {

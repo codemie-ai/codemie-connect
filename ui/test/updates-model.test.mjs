@@ -2,8 +2,8 @@
 // Rust keeps (`UpdatesView`, times in seconds) and the CodeMie state, never stored.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { updateItems, decisionCount, failureText, isNewer, laterUntil, newerApp } from '../workspace/updates-model.js';
-import { emptyCodemie } from '../workspace/codemie/model.js';
+import { updateItems, decisionCount, failureText, isNewer, laterUntil, newerApp, cliFacts } from '../workspace/updates-model.js';
+import { emptyCodemie, attention } from '../workspace/codemie/model.js';
 
 const NOW = 1_800_000_100_000;
 const SEC = NOW / 1000;
@@ -176,4 +176,35 @@ test('a_failed_check_says_why_per_source_and_when_it_tries_again', () => {
   // Without a source's sentence, the joined error; one minute at least.
   assert.equal(failureText(view({ failures: 2, lastError: 'no network', nextCheckAt: SEC - 5 }), NOW), "Couldn't check: no network. Connect tries again in 1 minute.");
   assert.equal(failureText(view(), NOW), '');
+});
+
+test('cli_facts_are_one_reading_for_decisions_and_settings', () => {
+  const own = { ...view().cli, current: '0.17.5', latest: '0.17.6', own: true };
+  assert.deepEqual(cliFacts(view({ cli: own }), cmWith({ version: '0.17.5' })), {
+    version: '0.17.5', latest: '0.17.6', own: true, newer: true, below: false, shadowed: null, checkedAt: SEC - 60,
+  });
+  // The version that runs wins over the one the last check read.
+  const old = cliFacts(view(), cmWith({ version: '0.16.3' }));
+  assert.equal(old.version, '0.16.3');
+  assert.equal(old.below, true);
+  assert.equal(old.newer, false, 'Connect keeps its own copy up to date');
+  const shadowed = { version: '0.17.5', message: 'Still runs 0.17.5.' };
+  assert.equal(cliFacts(view({ cli: own }), cmWith({ version: '0.17.5', shadowed })).shadowed, shadowed);
+  assert.deepEqual(cliFacts(null, emptyCodemie()), { version: null, latest: null, own: false, newer: false, below: false, shadowed: null, checkedAt: null });
+});
+
+test('below_minimum_items_say_what_the_today_banners_say', () => {
+  const agents = [agent('claude', 'Claude Code', { belowMinimum: true })];
+  for (const shadowed of [null, { version: '0.16.3', message: 'Still runs 0.16.3 from your npm link.' }]) {
+    const cm = cmWith({ version: '0.16.3', agents, shadowed });
+    const items = updateItems(view({ cli: { ...view().cli, current: '0.16.3', own: true } }), cm, NOW);
+    const notices = attention(cm);
+    for (const [key, notice] of [['update:cli', 'cli-old'], ['agent-old:claude', 'agent-old:claude']]) {
+      const item = items.find(i => i.key === key);
+      const banner = notices.find(n => n.key === notice);
+      assert.deepEqual([item.title, item.text], [banner.title, banner.text], key);
+    }
+    // Both offer the same button: Update, or Check again while an older copy runs first.
+    assert.equal(items[0].actions[0] === 'check-cli', notices.find(n => n.key === 'cli-old').action.action === 'cm-cli-check');
+  }
 });

@@ -206,6 +206,62 @@ export async function updateChecks({ open, check, assert, shot }) {
     });
     await failing.context.close().catch(() => {});
 
+    const fromInbox = await open({ theme, updates: { app: { current: '2.2.0', latest: '2.3.0' }, deferred: {} } });
+    await check(`${theme} updates: Update… in Decisions confirms, then Settings → Updates shows the download`, async () => {
+      const { page, errors } = fromInbox;
+      await page.evaluate(() => window.__emitNative('workspace:notification-open', { route: 'decisions' }));
+      const offer = page.locator('.ws-decision[data-update-key="update:app"]');
+      await offer.locator('button[data-action=update-install]').click();
+      await page.locator('.ws-modal[open] button[type=submit]').click();
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+      await rowSays(page, 'CodeMie Connect', '^Downloading 2\\.3\\.0…$');
+      assert(await page.evaluate(() => location.hash) === '#/settings/updates', `on ${await page.evaluate(() => location.hash)}`);
+      await page.waitForFunction(() => typeof window.__updateProgress === 'function');
+      await page.evaluate(() => window.__updateProgress(42));
+      await rowSays(page, 'CodeMie Connect', '^Downloading 2\\.3\\.0 · 42%$');
+      // Decisions shows how it goes too, with no Update… to press again.
+      await page.click('.ws-bell');
+      await page.waitForSelector('.ws-decision[data-update-key="update:app"]:has-text("Downloading 2.3.0 · 42%")');
+      assert(await offer.locator('button[data-action=update-install]').count() === 0, 'Update… while it downloads');
+      await page.evaluate(() => window.__updateProgress(60));
+      await page.waitForSelector('.ws-decision[data-update-key="update:app"]:has-text("Downloading 2.3.0 · 60%")');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+
+    await check(`${theme} updates: a second Install while it downloads never reaches Rust`, async () => {
+      const { page, errors } = fromInbox;
+      // An Install press that reaches the window anyway (a button drawn before the download began).
+      await page.evaluate(() => {
+        const b = Object.assign(document.createElement('button'), { type: 'button' });
+        b.dataset.action = 'update-install';
+        document.getElementById('workspace-page').append(b);
+        b.click();
+      });
+      await rowSays(page, 'CodeMie Connect', '^Downloading 2\\.3\\.0 · 60%$');
+      assert(await page.locator('.ws-modal[open]').count() === 0, 'it asked to install again');
+      const downloads = await sent(page, 'download_and_install');
+      assert(downloads.length === 1, `download_and_install was called ${downloads.length} times`);
+      assert(await page.locator('button[data-action=update-install][disabled]').count() === 1, 'Install can be pressed while it downloads');
+      assert(await page.locator('button[data-action=update-check][disabled]').count() === 1, 'Check now can be pressed while it downloads');
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await fromInbox.context.close().catch(() => {});
+
+    const offered = await open({ theme, hash: '#/settings/updates', updates: { app: { current: '2.2.0', latest: '2.3.0', notes: '## One place for updates\n- Decisions and Settings agree.' } } });
+    await check(`${theme} updates: What's new is offered beside Install with the offered release's notes`, async () => {
+      const { page, errors } = offered;
+      await page.waitForSelector('button[data-action=update-install]:has-text("Install 2.3.0")');
+      assert(await page.locator('.ws-modal[open]').count() === 0, "What's new opened by itself before the update");
+      await page.click('button[data-action=update-whats-new]');
+      const sheet = page.locator('.ws-modal[open]').filter({ has: page.locator('h2', { hasText: "What's new in CodeMie Connect 2.3.0" }) });
+      await sheet.waitFor();
+      assert((await sheet.locator('.ws-md').innerText()).includes('One place for updates'), 'the notes are not in the sheet');
+      await sheet.locator('button[type=submit]').click();
+      await sheet.waitFor({ state: 'detached' });
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await offered.context.close().catch(() => {});
+
     // A newer Connect, which the window used to announce on every page.
     const today = await open({ theme, updates: { app: { latest: '3.1.0' }, deferred: {} } });
     await check(`${theme} updates: no update banner on Today`, async () => {

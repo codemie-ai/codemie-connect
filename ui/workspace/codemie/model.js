@@ -51,6 +51,28 @@ export function cliBelowMinimum(cm) {
   return false;
 }
 
+/**
+ * What a CLI below MIN_CLI says, on Today and in Inbox → Decisions: `short` is Settings → Updates'
+ * row. `canUpdate` is false while an update went in yet an older copy still runs first (`shadowed`):
+ * Update can't help then, a check after the fix can.
+ */
+export function cliOldNotice(version, shadowed = null) {
+  return {
+    title: `CodeMie CLI ${version} is too old`,
+    text: shadowed?.message || `The CodeMie server accepts ${MIN_CLI} or later, so sign-in, coding agents and connected apps fail until it is updated.`,
+    short: `the CodeMie server needs ${MIN_CLI} or later`,
+    canUpdate: !shadowed,
+  };
+}
+
+/** What an agent below the CLI's minimum says, on Today and in Inbox → Decisions. */
+export function agentOldNotice(a) {
+  return {
+    title: `${a.name} needs an update`,
+    text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
+  };
+}
+
 /** Is the app pointed at CodeMie: the CLI's answer when it gave one, else the file check. */
 export const isConfigured = (cm, app) => cm.clients?.[app.id] ?? !!app.configured;
 
@@ -101,13 +123,10 @@ function allAttention(cm) {
     });
   }
   if (cliBelowMinimum(cm)) {
-    // An update went in, yet the old copy still runs first: Update can't help, a check after the fix can.
-    const shadowed = cm.runtime.shadowed;
+    const { title, text, canUpdate } = cliOldNotice(cm.runtime.version, cm.runtime.shadowed);
     out.push({
-      key: 'cli-old',
-      title: `CodeMie CLI ${cm.runtime.version} is too old`,
-      text: shadowed?.message || `The CodeMie server accepts ${MIN_CLI} or later, so sign-in, coding agents and connected apps fail until it is updated.`,
-      action: shadowed ? { label: 'Check again', action: 'cm-cli-check' } : { label: 'Update', action: 'cm-cli-update' },
+      key: 'cli-old', title, text,
+      action: canUpdate ? { label: 'Update', action: 'cm-cli-update' } : { label: 'Check again', action: 'cm-cli-check' },
     });
   }
   const active = cm.config?.active;
@@ -124,8 +143,7 @@ function allAttention(cm) {
       key: `agent-old:${a.command}`,
       // Closed for this version only: a later version that is still too old shows again.
       dismissKey: `agent-old:${a.command}@${a.version || ''}`,
-      title: `${a.name} needs an update`,
-      text: `${a.name}${a.version ? ` ${a.version}` : ''} is older than CodeMie supports, so ${launcherFor(a.command)} will not start.`,
+      ...agentOldNotice(a),
       action: { label: 'Update', action: 'cm-agent-update', id: a.command },
     });
   }

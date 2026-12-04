@@ -11,8 +11,8 @@ import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
 import { MOD_THEN_SHIFT } from './platform.js';
-import { agentUpdates, decisionCount, failureText, isNewer, newerApp, unsignedText } from './updates-model.js';
-import { MIN_CLI, cliBelowMinimum } from './codemie/model.js';
+import { agentUpdates, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
+import { cliOldNotice } from './codemie/model.js';
 
 export const SETTINGS_TABS = [
   ['Workspace', 'general', 'General', 'settings'],
@@ -362,23 +362,21 @@ function updatesPanel(state, s, ctx) {
   const checking = !!(u.checking || state.updatesChecking);
   const status = state.updateStatus || (checking ? 'Checking…' : failureText(u, now)
     || (latest ? `${latest} is available` : `${app.current || state.appVersion || '…'}${checked(app.checkedAt)}`));
-  const notes = !!app.latest && app.latest === app.current && typeof app.notes === 'string' && !!app.notes.trim();
+  // The notes of the release the last check read: the offered one before it is installed, the one
+  // that runs after (the sheet names the version).
+  const notes = !!app.latest && typeof app.notes === 'string' && !!app.notes.trim();
   const connect = settingRow({
     title: 'CodeMie Connect', text: [status, unsigned && unsignedText(latest)].filter(Boolean).join(' · '),
     control: `${button('Check now', { action: 'update-check', disabled: state.updateBusy || checking })}${latest && !unsigned ? button(`Install ${latest}`, { action: 'update-install', variant: 'primary', disabled: state.updateBusy }) : ''}${notes ? button("What's new", { action: 'update-whats-new', variant: 'ghost' }) : ''}`,
   });
   // The CodeMie CLI: Connect's own copy, which it keeps up to date, or the person's npm copy.
-  const cli = u.cli || {};
-  const version = cm?.runtime?.version || cli.current;
-  const newer = !!cli.own && isNewer(version, cli.latest);
-  const below = cliBelowMinimum({ runtime: { version } });
-  const shadowed = cm?.runtime?.shadowed;
-  const cliText = !version ? 'Not read yet'
-    : shadowed?.message || `${version}, ${cli.own ? `your npm copy${newer ? ` · ${cli.latest} is available` : ''}` : 'kept up to date by Connect'}${below ? ` · the CodeMie server needs ${MIN_CLI} or later` : ''}${checked(cli.checkedAt)}`;
+  const f = cliFacts(u, cm);
+  const cliText = !f.version ? 'Not read yet'
+    : f.shadowed?.message || `${f.version}, ${f.own ? `your npm copy${f.newer ? ` · ${f.latest} is available` : ''}` : 'kept up to date by Connect'}${f.below ? ` · ${cliOldNotice(f.version).short}` : ''}${checked(f.checkedAt)}`;
   const cliRow = settingRow({
     title: 'CodeMie CLI', text: cliText,
-    control: shadowed ? button('Check again', { action: 'cm-cli-check', disabled: !!cm?.busy?.cli })
-      : newer || below ? button('Update', { action: 'cm-cli-update', variant: 'primary', disabled: !!cm?.busy?.cli }) : '',
+    control: f.shadowed ? button('Check again', { action: 'cm-cli-check', disabled: !!cm?.busy?.cli })
+      : f.newer || f.below ? button('Update', { action: 'cm-cli-update', variant: 'primary', disabled: !!cm?.busy?.cli }) : '',
   });
   // Coding agents: the updates Settings → CodeMie → Coding agents offers.
   const n = agentUpdates(cm).length;
