@@ -185,8 +185,13 @@ pub fn run() {
                     team: Arc::new(commands::app_updater::running_team_id),
                 },
             );
-            if let Some(version) = cli_switched_to {
-                updates.record_cli(version);
+            match cli_switched_to {
+                Some(Ok(version)) => updates.record_cli(version),
+                // Still in use: the schedule tries again at each tick, and the window hears why.
+                Some(Err(crate::error::InstallerError::SwitchPending { version, message })) => {
+                    updates.switch_waits(version, message)
+                }
+                _ => {}
             }
             app.manage(updates);
             // Earlier updates' CLI and Node folders are removed once, at launch.

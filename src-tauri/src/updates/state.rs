@@ -44,6 +44,12 @@ pub struct CliVersions {
     pub checked_at: Option<i64>,
     /// Why the last check couldn't read it; cleared when one does.
     pub error: Option<String>,
+    /// Windows: why Connect's copy still runs this version though a newer one is installed and
+    /// checked beside it (a process uses the CLI), until the switch lands. Not a failed check.
+    /// Never read back from `updates.json`: each run of Connect learns it again, from the switch
+    /// at launch and then the schedule's.
+    #[serde(skip_deserializing)]
+    pub waiting: Option<String>,
 }
 
 /// "Later" (hidden until a time) or "Skip this version".
@@ -447,6 +453,7 @@ mod tests {
                 updated_at: Some(LAUNCH + 40),
                 checked_at: Some(LAUNCH + 30),
                 error: None,
+                waiting: None,
             },
             checked_at: Some(LAUNCH + 30),
             attempted_at: Some(LAUNCH + 30),

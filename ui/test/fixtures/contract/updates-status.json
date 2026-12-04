@@ -17,7 +17,8 @@
     "latest": "0.17.6",
     "own": false,
     "updatedAt": 1800000040,
-    "updatedFrom": "0.17.5"
+    "updatedFrom": "0.17.5",
+    "waiting": null
   },
   "deferred": {
     "update:app": {

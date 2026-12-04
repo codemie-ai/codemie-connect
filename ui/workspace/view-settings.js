@@ -371,8 +371,10 @@ function updatesPanel(state, s, ctx) {
   });
   // The CodeMie CLI: Connect's own copy, which it keeps up to date, or the person's npm copy.
   const f = cliFacts(u, cm);
+  // A newer version installed beside the one in use, until Connect can switch to it (Windows).
+  const waiting = u.cli?.waiting ? ` · ${u.cli.waiting}` : '';
   const cliText = cliBusyText(cm, f) || (!f.version ? 'Not read yet'
-    : f.shadowed?.message || `${f.version}, ${f.own ? `your npm copy${f.newer ? ` · ${f.latest} is available` : ''}` : 'kept up to date by Connect'}${f.below ? ` · ${cliOldNotice(f.version).short}` : ''}${checked(f.checkedAt)}`);
+    : f.shadowed?.message || `${f.version}, ${f.own ? `your npm copy${f.newer ? ` · ${f.latest} is available` : ''}` : 'kept up to date by Connect'}${f.below ? ` · ${cliOldNotice(f.version).short}` : ''}${checked(f.checkedAt)}${waiting}`);
   const cliRow = settingRow({
     title: 'CodeMie CLI', text: cliText,
     control: f.shadowed ? button('Check again', { action: 'cm-cli-check', disabled: !!cm?.busy?.cli })

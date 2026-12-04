@@ -111,7 +111,7 @@ struct State {
     /// The version Connect's own CLI copy moves to once nothing CodeMie runs; at most once per
     /// check, or at every tick while it is installed and only its switch waits (Windows).
     install: Option<String>,
-    /// Why that switch waits, while `file.cli.error` says so.
+    /// The version whose switch waits, while `file.cli.waiting` says why.
     waiting: Option<String>,
 }
 
@@ -399,18 +399,18 @@ impl Updates {
 
     /// Windows: Connect's CLI copy has `version` installed and checked beside the one that runs,
     /// which a process still uses. Every tick while CodeMie is free tries the switch again, with
-    /// no new install, and the window hears why the old one still runs (`cli.error`, with no
-    /// failed check counted).
+    /// no new install, and the window hears why the old one still runs (`cli.waiting`; no failed
+    /// check, so `cli.error` stays the checks' own).
     pub fn switch_waits(&self, version: String, why: String) {
         {
             let mut s = self.0.state.lock().unwrap();
             // A check meanwhile may have found a newer one: that one goes in instead.
-            s.install.get_or_insert(version);
-            if s.file.cli.error.as_ref() == Some(&why) {
+            s.install.get_or_insert(version.clone());
+            s.waiting = Some(version);
+            if s.file.cli.waiting.as_ref() == Some(&why) {
                 return;
             }
-            s.file.cli.error = Some(why.clone());
-            s.waiting = Some(why);
+            s.file.cli.waiting = Some(why);
             self.save(&s.file);
         }
         self.emit();
@@ -434,12 +434,13 @@ impl Updates {
             {
                 s.install = None;
             }
-            // So is a switch that waited.
+            // So is a switch that waited for it.
             if s.waiting
-                .take()
-                .is_some_and(|why| cli.error.as_ref() == Some(&why))
+                .as_deref()
+                .is_some_and(|waited| !is_newer_cli(&version, waited))
             {
-                cli.error = None;
+                s.waiting = None;
+                cli.waiting = None;
             }
             cli.current = Some(version);
             self.save(&s.file);
@@ -992,10 +993,10 @@ mod tests {
         let updates = open(dir.path(), d);
         let view = updates.check(true).await;
         let why = "CodeMie CLI 0.17.6 is ready, but the current one is in use.";
-        assert_eq!(view.cli.error.as_deref(), Some(why));
+        assert_eq!(view.cli.waiting.as_deref(), Some(why));
+        assert_eq!(view.cli.error, None, "not a failed check");
         assert_eq!((view.failures, view.last_error.as_deref()), (0, None));
         assert_eq!(view.cli.current.as_deref(), Some("0.17.5"));
-        let checked = hits.load(SeqCst);
         let heard = updates.events().len();
 
         // Still in use: the next tick tries again, and the window hears nothing new.
@@ -1003,6 +1004,12 @@ mod tests {
         updates.settled().await;
         assert_eq!(fake.installs(), ["0.17.6", "0.17.6"]);
         assert_eq!(updates.events().len(), heard);
+        // A check meanwhile says the same, with no error.
+        let view = updates.check(true).await;
+        assert_eq!(view.cli.waiting.as_deref(), Some(why));
+        assert_eq!(view.cli.error, None);
+        assert_eq!(fake.installs().len(), 3);
+        let checked = hits.load(SeqCst);
 
         // Free: the switch lands, the error goes, and no check ran meanwhile.
         in_use.store(false, SeqCst);
@@ -1011,11 +1018,11 @@ mod tests {
         let view = updates.view();
         assert_eq!(view.cli.current.as_deref(), Some("0.17.6"));
         assert_eq!(view.cli.updated_from.as_deref(), Some("0.17.5"));
-        assert_eq!(view.cli.error, None);
+        assert_eq!((view.cli.waiting, view.cli.error), (None, None));
         assert_eq!(hits.load(SeqCst), checked);
         updates.tick(now() + 180);
         updates.settled().await;
-        assert_eq!(fake.installs().len(), 3, "nothing left to switch");
+        assert_eq!(fake.installs().len(), 4, "nothing left to switch");
     }
 
     /// The "too old" Update in the window found the switch waiting: the schedule takes it over.
@@ -1025,12 +1032,19 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let updates = open(dir.path(), deps(OFFLINE, false, &fake));
         updates.switch_waits("0.17.6".into(), "in use".into());
-        assert_eq!(updates.view().cli.error.as_deref(), Some("in use"));
+        let cli = updates.view().cli;
+        assert_eq!((cli.waiting.as_deref(), cli.error), (Some("in use"), None));
+        // The next run of Connect learns it again; it never reads it back.
+        let next = open(dir.path(), deps(OFFLINE, false, &Arc::default()));
+        assert_eq!(next.view().cli.waiting, None);
         updates.tick(now() + 1);
         updates.settled().await;
         assert_eq!(fake.installs(), ["0.17.6"]);
         let cli = updates.view().cli;
-        assert_eq!((cli.current.as_deref(), cli.error), (Some("0.17.6"), None));
+        assert_eq!(
+            (cli.current.as_deref(), cli.waiting),
+            (Some("0.17.6"), None)
+        );
     }
 
     #[tokio::test]
@@ -1571,6 +1585,7 @@ mod tests {
                 updated_at: Some(checked + 40),
                 checked_at: Some(checked),
                 error: None,
+                waiting: None,
             },
             checked_at: Some(checked),
             attempted_at: Some(checked),

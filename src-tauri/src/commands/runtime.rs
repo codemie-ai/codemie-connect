@@ -90,8 +90,9 @@ pub(crate) async fn install_cli_version(version: &str) -> CmdResult<String> {
 
 /// At launch, before anything uses the CLI: finishes a switch to a new CLI version that stopped
 /// half-way or couldn't run (Windows), also when the person has their own CLI. Answers the
-/// version it switched to. Only renames, so it is quick; `remove_stale_at_launch` deletes later.
-pub(crate) fn recover_at_launch() -> Option<String> {
+/// version it switched to, or `SwitchPending` when the CLI is still in use; `None` when there was
+/// nothing to switch. Only renames, so it is quick; `remove_stale_at_launch` deletes later.
+pub(crate) fn recover_at_launch() -> Option<CmdResult<String>> {
     // Nothing else runs this early, and the main thread never waits for this lock.
     let _guard = RUNTIME_OPERATION_LOCK.try_lock().ok()?;
     imp::recover_at_launch()
@@ -1145,7 +1146,7 @@ mod mac {
 
     /// Nothing to finish at launch: `switch_link` replaces the `cli` link in one
     /// atomic rename, so no switch stops half-way.
-    pub fn recover_at_launch() -> Option<String> {
+    pub fn recover_at_launch() -> Option<CmdResult<String>> {
         None
     }
 
@@ -2176,8 +2177,9 @@ mod win {
 
     /// At launch, before anything uses the CLI: puts the old CLI back after a
     /// switch that stopped half-way, then switches to a new version an earlier
-    /// switch couldn't move in. Answers the version it switched to.
-    pub fn recover_at_launch() -> Option<String> {
+    /// switch couldn't move in. Answers the version it switched to, or
+    /// `SwitchPending` when it still waits, for the schedule to retry.
+    pub fn recover_at_launch() -> Option<CmdResult<String>> {
         if smoke_mode() {
             return None;
         }
@@ -2189,14 +2191,17 @@ mod win {
                     &format!("CodeMie CLI updated to {version} at launch"),
                     "info",
                 );
-                Some(version)
+                Some(Ok(version))
             }
             Switch::Kept(why) => {
                 crate::commands::logger::write_line(
                     &format!("CodeMie CLI {version} still waits for its switch: {why}"),
                     "stderr",
                 );
-                None
+                Some(Err(InstallerError::SwitchPending {
+                    message: waits(&version),
+                    version,
+                }))
             }
         }
     }
