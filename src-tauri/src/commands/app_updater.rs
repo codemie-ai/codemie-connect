@@ -689,8 +689,9 @@ async fn update_app(
 }
 
 /// After the swap: waits while the window or the schedule runs a CodeMie operation, which
-/// quitting would end, calling `waiting` once if it has to. The window's operations end within
-/// their time limit (`runner::STREAM_LIMIT`), so the wait does too.
+/// quitting would end, calling `waiting` once if it has to. The wait has no time limit: a guided
+/// setup (`spawn_pty` under `service.hold`) waits for the person as long as they take, and the
+/// update's row reads `WAITING` meanwhile.
 async fn wait_until_free(
     window: &AtomicBool,
     scheduled: &AtomicBool,
@@ -703,6 +704,34 @@ async fn wait_until_free(
     }
     waiting();
     while busy() {
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// Restarts Connect once nothing holds it open: waits (`wait_until_free`, saying `waiting` once
+/// at most), gives the installer `settle` to start, then asks to quit (`exit`) if nothing started
+/// meanwhile. An operation that starts as the quit is asked makes the exit gate refuse it, so it
+/// waits again and asks again; only the process ending stops it.
+async fn restart_when_free(
+    window: &AtomicBool,
+    scheduled: &AtomicBool,
+    poll: Duration,
+    settle: Duration,
+    waiting: impl FnOnce(),
+    exit: impl Fn(),
+) {
+    let mut waiting = Some(waiting);
+    loop {
+        wait_until_free(window, scheduled, poll, || {
+            if let Some(say) = waiting.take() {
+                say();
+            }
+        })
+        .await;
+        tokio::time::sleep(settle).await;
+        if !window.load(Ordering::SeqCst) && !scheduled.load(Ordering::SeqCst) {
+            exit();
+        }
         tokio::time::sleep(poll).await;
     }
 }
@@ -760,25 +789,25 @@ pub async fn download_and_install(
 
     // The new app is in place. A CodeMie operation the window started during the download ends
     // first (quitting would stop it); the update's row says why Connect hasn't restarted yet.
-    wait_until_free(
+    // Exiting releases file locks so the installer can proceed. The command never answers: the
+    // exit ends the process.
+    restart_when_free(
         window,
         updates.cli_installing(),
         Duration::from_millis(250),
+        Duration::from_millis(500),
         || {
             let _ = app.emit(
                 "engine:update-progress",
                 serde_json::json!({ "id": id, "message": WAITING }),
             );
         },
+        || {
+            eprintln!("[app-updater] Exiting app to release file locks. Installer will proceed...");
+            app.exit(0);
+        },
     )
     .await;
-
-    // Give the installer a moment to start
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    // Exit the app to release file locks and allow installer to proceed
-    eprintln!("[app-updater] Exiting app to release file locks. Installer will proceed...");
-    app.exit(0);
 
     Ok(())
 }
@@ -1481,6 +1510,72 @@ mod tests {
         )
         .await
         .expect("no wait");
+    }
+
+    /// Waits until the restart has asked to quit `n` times.
+    async fn asked(quits: &Mutex<Vec<bool>>, n: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while quits.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the quit was asked");
+    }
+
+    #[tokio::test]
+    async fn an_operation_starting_as_the_wait_ends_delays_the_restart_but_never_stops_it() {
+        let flags = Arc::new(Flags::default());
+        // The new app is in place: only a CodeMie operation holds Connect open now.
+        flags.update.store(true, SeqCst);
+        flags.quitting.store(true, SeqCst);
+        // Each quit asked, with what the exit gate answered.
+        let quits = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let told = Arc::new(AtomicUsize::new(0));
+        let restart = tokio::spawn({
+            let (flags, quits, told) = (flags.clone(), quits.clone(), told.clone());
+            async move {
+                let gate = flags.clone();
+                restart_when_free(
+                    &flags.window,
+                    &flags.scheduled,
+                    Duration::from_millis(10),
+                    Duration::from_millis(200),
+                    move || {
+                        told.fetch_add(1, SeqCst);
+                    },
+                    move || {
+                        let mut quits = quits.lock().unwrap();
+                        // The first quit races an install the window starts as it is asked.
+                        if quits.is_empty() {
+                            gate.window.store(true, SeqCst);
+                        }
+                        quits.push(gate.may_exit());
+                    },
+                )
+                .await;
+            }
+        });
+
+        // An install the window starts while the installer gets its moment: no quit is asked.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        flags.window.store(true, SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(quits.lock().unwrap().is_empty(), "no quit while it runs");
+        flags.window.store(false, SeqCst);
+
+        // The quit asked once it ended is refused: another install started as it was asked.
+        asked(&quits, 1).await;
+        assert_eq!(*quits.lock().unwrap(), [false]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(quits.lock().unwrap().len(), 1, "it waits again, not stuck");
+        flags.window.store(false, SeqCst);
+
+        // That one ends too: Connect quits to restart.
+        asked(&quits, 2).await;
+        assert_eq!(*quits.lock().unwrap(), [false, true]);
+        assert_eq!(told.load(SeqCst), 1, "the row heard why, once");
+        restart.abort();
     }
 
     #[test]

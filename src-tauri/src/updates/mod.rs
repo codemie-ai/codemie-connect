@@ -575,12 +575,26 @@ const NPM: Source = Source {
 };
 
 impl Source {
-    /// The sentence for the window; what went wrong (an address in it) goes to the log only.
+    /// The sentence for the window; what went wrong (an address in it) goes to the session log
+    /// only.
     fn unreached(&self, timed_out: bool, why: &dyn std::fmt::Display) -> String {
         let sentence = if timed_out { self.late } else { self.failed };
-        log::warn!("{sentence} {why}");
+        log_line(&format!("{sentence} {why}"));
         sentence.to_string()
     }
+}
+
+/// Lines of the session log the tests wrote instead (`log_line`).
+#[cfg(test)]
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A line a release build keeps: the session log (`logger::write_line`). Tests, whose failures
+/// are made up, keep it in `LOGGED`.
+fn log_line(line: &str) {
+    #[cfg(test)]
+    LOGGED.lock().unwrap().push(line.to_string());
+    #[cfg(not(test))]
+    crate::commands::logger::write_line(line, "stderr");
 }
 
 /// Connect's newest release, this platform's installer and the release notes, from the manifest
@@ -819,6 +833,27 @@ mod tests {
             view.last_error.as_deref(),
             Some("Couldn't reach the CodeMie Connect release page. Couldn't reach npm to check the CodeMie CLI.")
         );
+        // The session log, which a release build keeps, has each sentence with its reason.
+        for (sentence, url) in [
+            (
+                "Couldn't reach the CodeMie Connect release page. ",
+                "/manifest.json",
+            ),
+            (
+                "Couldn't reach npm to check the CodeMie CLI. ",
+                "/@codemieai/code/latest",
+            ),
+        ] {
+            let reason = format!("{OFFLINE}{url}");
+            assert!(
+                LOGGED
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l.starts_with(sentence) && l.contains(&reason)),
+                "{sentence}{reason}"
+            );
+        }
         assert_eq!(view.checked_at, None);
         let attempted = view.attempted_at.expect("attempted");
         assert_eq!(view.next_check_at, attempted + 900);

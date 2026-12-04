@@ -108,7 +108,7 @@ Frontend counterparts: `ui/workspace/settings-ai.js`, `draft-state.js`, `summary
 `Updates`, managed by Tauri even when no workspace opened (the recovery page), owns the version checks (spec `docs/superpowers/specs/2026-12-03-cli-and-app-updates-design.md` §6.2):
 
 - **Schedule.** Connect's release manifest, npm's latest CLI and `codemie --version`, side by side: 30 s after launch, then every 6 h; after a failed check 15 min, 1 h, then 6 h. `updates_check {force: true}` (Check now) ignores the schedule; one check runs at a time and a request during it gets the one after it.
-- **State.** `<default folder>/updates.json` (`state.rs::UpdatesFile`: versions, `checkedAt`, `attemptedAt`, `failures`, `lastError`, `notified`, `deferred`), never in a data folder the person chose. A failed source's `error` is one sentence (`RELEASES`, `NPM`); the reason goes to the log. Check times later than the launch are dropped at launch.
+- **State.** `<default folder>/updates.json` (`state.rs::UpdatesFile`: versions, `checkedAt`, `attemptedAt`, `failures`, `lastError`, `notified`, `deferred`), never in a data folder the person chose. A failed source's `error` is one sentence (`RELEASES`, `NPM`); the sentence with the reason goes to the session log (`commands::logger::write_line`). Check times later than the launch are dropped at launch.
 - **Commands and event.** `updates_status` (the state at once), `updates_check {force}`, `updates_defer {key, until?, skipVersion?}`, each `require_main_frame` first; `updates:changed` carries `UpdatesView` after every change. Connect's own install is `commands/app_updater.rs::download_and_install`.
 - **Managed CLI copy.** When a check finds a newer CLI and the CLI is Connect's own copy, the schedule installs it while `Busy` is false. The person's own npm CLI is only reported.
 
@@ -117,10 +117,10 @@ Frontend counterparts: `ui/workspace/settings-ai.js`, `draft-state.js`, `summary
 | Holder | Flag | Writer | Readers |
 |---|---|---|---|
 | The window's CodeMie operation (setup, an install) | `Core.installer_busy` | `workspace_installer_busy` (`codemie/service.js` guard, legacy `renderer.js`) | exit gate, the update (refuses, then waits after the swap), the schedule's `Busy`, `storage::commands::ensure_can_restart` |
-| The schedule's CLI install | `Updates::cli_installing` | `install_if_due`, around `(deps.install)(version)` | exit gate, the update (refuses) |
+| The schedule's CLI install | `Updates::cli_installing` | `install_if_due`, around `(deps.install)(version)` | exit gate, the update (refuses, then waits after the swap) |
 | Connect's own update | `app_updater::UPDATE_HELD` (process-wide), with `Core.quitting_for_update` once the new app is in place | `download_and_install` (compare-and-swap; a second press is refused) | exit gate, the schedule's `Busy`, `ensure_can_restart` |
 
-After the swap, `download_and_install` waits for a window operation started during the download, says so through `engine:update-progress {id, message}`, then exits to restart.
+After the swap, `download_and_install` (`restart_when_free`) waits while a window operation or the schedule's install runs, says so once through `engine:update-progress {id, message}`, then asks to quit; when an operation starts as it asks, the exit gate refuses and it waits and asks again, so the command never answers. The wait has no time limit: a guided setup waits for the person.
 
 ### Data root and private root
 
