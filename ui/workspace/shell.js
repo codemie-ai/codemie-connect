@@ -6,6 +6,7 @@ import { active, attentionMessages, decisions, syncShown } from './selectors.js'
 import { agoLabel } from './format.js';
 import { taskStatus } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
+import { pendingApprovalsCount } from './twin-model.js';
 import { MOD } from './platform.js';
 
 export const NAV = [['today', 'Today'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['meetings', 'Meetings'], ['tasks', 'Tasks'], ['automations', 'Automations'], ['analytics', 'Analytics']];
@@ -117,8 +118,10 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
   // Meetings: transcripts to make notes from, and meetings that need the person.
   const meetingsWaiting = (({ process, attention }) => process + attention)(meetingCounts(s, now, undefined, meetingsHidden));
   const cls = sidebarCollapsed ? 'ws-count ws-count-dot' : 'ws-count';
-  const counted = { inbox: replies, tasks: toReview, meetings: meetingsWaiting };
-  const countTitle = { tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"' };
+  // Automations: replies your Twin holds for your approval.
+  const held = pendingApprovalsCount(s);
+  const counted = { inbox: replies, tasks: toReview, meetings: meetingsWaiting, automations: held };
+  const countTitle = { tasks: ' title="Tasks to review"', meetings: ' title="Transcripts waiting for you"', automations: ` title="${held} ${held === 1 ? 'reply' : 'replies'} held for your approval"` };
   const count = id => (counted[id] ? `<small class="${cls}"${countTitle[id] || ''}>${counted[id]}</small>` : '');
   const pageRow = id => row(id, NAV_LABEL[id], `<button type="button" data-action="route" data-tip="${NAV_LABEL[id]}" data-route="${id}" ${id === route ? 'aria-current="page"' : ''}>${icon(id)}<span>${NAV_LABEL[id]}</span>${count(id)}</button>`, { current: id === route, badge: counted[id] || '' });
   const groups = NAV_GROUPS.map(g => navGroup(g, g.pages.map(pageRow), { folded: groupFolded(g.id, sidebarFolded), rail: sidebarCollapsed })).join('');
@@ -145,10 +148,21 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
         ${terminals?.count ? terminalButton(terminals) : ''}
         ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', title: 'Sync now', disabled: !c || c.status !== 'connected' })}
         ${button('', { action: 'theme-toggle', iconName: resolvedDark ? 'sun' : 'moon', variant: 'ghost', title: resolvedDark ? 'Switch to light theme' : 'Switch to dark theme' })}
-        <button type="button" class="ws-btn ws-btn-ghost ws-btn-icon ws-bell" data-action="route" data-route="inbox" data-lane="decisions" aria-label="Decisions${pendingDecisions ? `: ${pendingDecisions}` : ''}" title="Decisions and failed work">${icon('bell')}${pendingDecisions ? `<span class="ws-bell-dot">${pendingDecisions}</span>` : ''}</button>
+        ${bell(pendingDecisions, held)}
       </div>
     </header>
     <main class="ws-main" id="workspace-main"><div class="ws-page" id="workspace-page"></div></main>`;
+}
+
+/** The topbar bell: decisions and failed work, and the replies the Twin holds for approval. With
+ *  a held reply it opens Automations › Approvals & Catch-up, else the Inbox's Decisions. */
+export function bell(pendingDecisions, held) {
+  const total = pendingDecisions + held;
+  const heldWords = `${held} ${held === 1 ? 'reply' : 'replies'} held for your approval`;
+  const parts = [pendingDecisions ? `${pendingDecisions} ${pendingDecisions === 1 ? 'decision' : 'decisions'}` : '', held ? heldWords : ''].filter(Boolean);
+  const where = held ? 'data-route="automations" data-tab="catchup"' : 'data-route="inbox" data-lane="decisions"';
+  const title = held ? `${heldWords}${pendingDecisions ? ', and decisions in the Inbox' : ''}` : 'Decisions and failed work';
+  return `<button type="button" class="ws-btn ws-btn-ghost ws-btn-icon ws-bell" data-action="route" ${where} aria-label="Decisions${parts.length ? `: ${e(parts.join(', '))}` : ''}" title="${e(title)}">${icon('bell')}${total ? `<span class="ws-bell-dot">${total}</span>` : ''}</button>`;
 }
 
 /** The topbar's Terminal button (once a session has opened): shows or hides the dock; while it is

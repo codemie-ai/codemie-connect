@@ -86,13 +86,6 @@
           "profile": "claude",
           "sources": [
             {
-              "at": 1794996400,
-              "channel": "mail",
-              "id": "m0",
-              "kind": "message",
-              "title": "Q3 budget"
-            },
-            {
               "at": 1795000000,
               "id": "c1",
               "kind": "commitment",
@@ -124,6 +117,15 @@
           "automationName": "Morning brief",
           "connectionId": "acct",
           "costUsd": 0.021,
+          "coverage": {
+            "chats": [],
+            "from": null,
+            "given": {},
+            "sections": [
+              "needsReply"
+            ],
+            "to": 1795000480
+          },
           "delivered": [
             "today",
             "notification_queued"

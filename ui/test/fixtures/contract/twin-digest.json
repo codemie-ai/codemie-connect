@@ -1,0 +1,114 @@
+{
+  "generatedAt": 1795000000,
+  "handledEvents": [
+    {
+      "at": 1794999100,
+      "channel": "mail",
+      "confidence": 0.93,
+      "draftMessages": [
+        "Hi Sam,\n\nEU tenant sync p95 target remains under 2.5s for Q4.\n\nBest,\nTaylor"
+      ],
+      "id": "act-sam-draft",
+      "messages": [],
+      "outcome": "draft_saved",
+      "outcomeBadge": "Draft prepared",
+      "playbook": "formal-stakeholders",
+      "sentLines": 0,
+      "target": "Sam Okafor · Q4 Infrastructure Plan",
+      "triggerSender": "Sam Okafor",
+      "triggerText": "Can you share the updated latency targets for EU regions?",
+      "why": "Rule configured as Draft only for stakeholder email."
+    },
+    {
+      "at": 1794998800,
+      "channel": "chat",
+      "confidence": 0.91,
+      "draftMessages": [
+        "Room 4.12 is booked from 14:00 to 16:00."
+      ],
+      "id": "act-elena-collision",
+      "messages": [],
+      "outcome": "aborted_user_replied",
+      "outcomeBadge": "Collision prevented",
+      "playbook": "close-teammates",
+      "sentLines": 0,
+      "target": "Elena Varga",
+      "triggerSender": "Elena Varga",
+      "triggerText": "Is Room 4.12 confirmed for the workshop?",
+      "why": "Aborted automatically when live pre-send check saw your reply."
+    },
+    {
+      "at": 1794998260,
+      "channel": "chat",
+      "confidence": 0.94,
+      "draftMessages": [
+        "Yes — 24h staging soak passed with 0 delta resets.",
+        "Sharing the rollout checklist in #release-eng before standup."
+      ],
+      "id": "act-jordan-1",
+      "messages": [
+        "Yes — 24h staging soak passed with 0 delta resets.",
+        "Sharing the rollout checklist in #release-eng before standup."
+      ],
+      "outcome": "auto_sent",
+      "outcomeBadge": "Auto-replied",
+      "playbook": "close-teammates",
+      "sentLines": 2,
+      "target": "Jordan Lee",
+      "triggerSender": "Jordan Lee",
+      "triggerText": "Did the 24h staging soak pass with zero delta resets?",
+      "why": "Verified 24h soak status from local project FAQs."
+    }
+  ],
+  "openFollowups": [
+    {
+      "approvalId": "ap-release-chan",
+      "at": 1794999700,
+      "channel": "channel",
+      "draftPreview": "We can lock the EU cutover window once [Thursday 18:00 UTC / Friday 09:00 UTC] is confirmed with SRE.",
+      "eventId": "ap-release-chan",
+      "reason": "Reply contains unresolved bracketed placeholder",
+      "target": "Engineering · Release",
+      "triggerText": "@Taylor can we lock the production cutover window for [date]?"
+    },
+    {
+      "approvalId": "ap-roadmap-budget",
+      "at": 1794999400,
+      "channel": "mail",
+      "draftPreview": "Hi Priya,\n\n[Yes, we can allocate $15k / Let's review the Q4 budget cap first] before Thursday's sign-off.\n\nBest,\nTaylor",
+      "eventId": "ap-roadmap-budget",
+      "reason": "Risk flags: budget_or_spend, missing_fact",
+      "target": "Priya Natarajan · Review: Q4 workspace roadmap",
+      "triggerText": "Can we commit an extra $15k cloud test budget for Q4 load runs?"
+    },
+    {
+      "approvalId": null,
+      "at": 1794999100,
+      "channel": "mail",
+      "draftPreview": "Hi Sam,\n\nEU tenant sync p95 target remains under 2.5s for Q4.\n\nBest,\nTaylor",
+      "eventId": "act-sam-draft",
+      "reason": "Rule configured as Draft only for stakeholder email.",
+      "target": "Sam Okafor · Q4 Infrastructure Plan",
+      "triggerText": "Can you share the updated latency targets for EU regions?"
+    }
+  ],
+  "period": "24h",
+  "sinceAt": 1794913600,
+  "statedFacts": [
+    {
+      "at": 1794998260,
+      "channel": "chat",
+      "eventId": "act-jordan-1",
+      "target": "Jordan Lee",
+      "text": "Yes — 24h staging soak passed with 0 delta resets. / Sharing the rollout checklist in #release-eng before standup.",
+      "why": "Verified 24h soak status from local project FAQs."
+    }
+  ],
+  "stats": {
+    "autoSent": 1,
+    "collisionsPrevented": 1,
+    "draftsPrepared": 1,
+    "heldPending": 2
+  },
+  "summary": "Auto-replied in 1 thread, prepared 1 draft, prevented 1 collision and held 2 replies for you."
+}

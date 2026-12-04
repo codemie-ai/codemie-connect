@@ -52,7 +52,7 @@ export const WIDGETS = {
     options: [toggle('needsMe', 'Only meetings that need me', false)],
   },
   automations: {
-    icon: 'automations', title: 'Automation results', width: 6, h: 5, minW: 3, minH: 2, description: 'The latest result of each automation, with its sources.',
+    icon: 'automations', title: 'Automation results', width: 6, h: 5, minW: 3, minH: 2, description: 'Replies your Twin holds for you, the latest reports and the latest result of each automation.',
     options: [toggle('failures', 'Only failures', false)],
   },
   timer: {

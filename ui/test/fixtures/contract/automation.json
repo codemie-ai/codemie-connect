@@ -9,8 +9,11 @@
       "capUsd": null,
       "catchUp": false,
       "deliver": {
+        "createTasks": false,
         "draftReply": true,
         "notify": false,
+        "report": false,
+        "stageVaultNote": false,
         "today": true
       },
       "enabled": true,
@@ -18,11 +21,19 @@
       "name": "Draft replies to Ann",
       "prompt": "Draft a short reply to the message that started this run.",
       "read": {
+        "calendarPrep": false,
         "calendarToday": false,
+        "calendarWeek": false,
         "commitmentsNotes": false,
+        "knowledgeVault": false,
         "mailFromSenderDays": 7,
         "needsReply": false,
-        "triggerConversation": true
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": true,
+        "twinActivity": false,
+        "waiting": false
       },
       "trigger": {
         "event": "mail_from",
@@ -53,8 +64,11 @@
       "capUsd": 0.5,
       "catchUp": true,
       "deliver": {
+        "createTasks": false,
         "draftReply": false,
         "notify": true,
+        "report": false,
+        "stageVaultNote": false,
         "today": true
       },
       "enabled": true,
@@ -62,11 +76,19 @@
       "name": "Morning brief",
       "prompt": "Summarize my day and what needs a reply.",
       "read": {
+        "calendarPrep": false,
         "calendarToday": true,
+        "calendarWeek": false,
         "commitmentsNotes": true,
+        "knowledgeVault": false,
         "mailFromSenderDays": 0,
         "needsReply": true,
-        "triggerConversation": false
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
       },
       "trigger": {
         "days": [

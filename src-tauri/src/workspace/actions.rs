@@ -20,6 +20,136 @@ fn address(s: &str) -> Result<&str> {
     Ok(s)
 }
 
+pub fn mail_reply_endpoint(provider_id: &str, reply_all: bool) -> String {
+    let verb = if reply_all { "replyAll" } else { "reply" };
+    graph::endpoint(&format!("/me/messages/{}/{verb}", segment(provider_id)))
+}
+
+pub fn channel_reply_endpoint(team_id: &str, channel_id: &str, root_message_id: &str) -> String {
+    graph::endpoint(&format!(
+        "/teams/{}/channels/{}/messages/{}/replies",
+        segment(team_id),
+        segment(channel_id),
+        segment(root_message_id)
+    ))
+}
+
+fn recipient_email(entry: &Value) -> Option<&str> {
+    entry["emailAddress"]["address"]
+        .as_str()
+        .or_else(|| entry["address"].as_str())
+        .or_else(|| entry.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// The unique To and Cc addresses of a mail message, the user's own included.
+pub fn unique_mail_recipients(message_data: &Value) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for key in ["to", "cc", "toRecipients", "ccRecipients"] {
+        if let Some(list) = message_data[key].as_array() {
+            for item in list {
+                if let Some(addr) = recipient_email(item) {
+                    seen.insert(addr.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    seen.len()
+}
+
+/// Reply all when To and Cc hold 2 to 8 addresses, the user's included (so To: you, Cc: one
+/// other is Reply all; To: you alone is a reply), unless `reply_all` says otherwise.
+pub fn resolve_mail_reply_all(message_data: &Value, reply_all: Option<bool>) -> bool {
+    reply_all.unwrap_or_else(|| (2..=8).contains(&unique_mail_recipients(message_data)))
+}
+
+/// What a Teams reply's review is called: the chat's topic, else the chat as the Inbox names
+/// it (a one-to-one chat has no topic), so Decisions never lists an untitled "Prepared action".
+fn chat_review_title(details: &Value, source: &Record) -> String {
+    details["topic"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            source.data["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+        })
+        .unwrap_or("Teams chat")
+        .to_string()
+}
+
+/// The drafts a reply replaced, once it went out: the user's (`manual:<source>`) and Claude's for
+/// that conversation (`ai:<draft key>`), each when it says what was sent or was written before the
+/// send, so the reply box offers neither the sent words (a second Send would repeat them) nor an
+/// answer the person already gave another way. A draft written while it was on its way stays.
+fn forget_sent_drafts(
+    r: &mut repository::Repository,
+    c: &Connection,
+    wid: &str,
+    action: &Record,
+) -> Result<()> {
+    let Some(sid) = action.data["sourceId"].as_str() else {
+        return Ok(());
+    };
+    let sent = action.data["review"]["body"].as_str().unwrap_or("").trim();
+    if sent.is_empty() {
+        return Ok(());
+    }
+    let sent_at = action.data["dispatchedAt"].as_i64().unwrap_or(0);
+    let replaced = |d: &Record| {
+        d.updated_at <= sent_at || d.data["text"].as_str().unwrap_or("").trim() == sent
+    };
+    let manual = format!("manual:{sid}");
+    if r.record("draft", &manual, None, Some(wid))
+        .is_ok_and(|d| replaced(&d))
+    {
+        r.delete_local("draft", &manual, wid)?;
+    }
+    if let Ok(source) = r.record("message", sid, Some(&c.id), None) {
+        let ai = format!("ai:{}", super::ai_jobs::draft_key(&source));
+        if r.record("draft", &ai, Some(&c.id), Some(wid))
+            .is_ok_and(|d| replaced(&d))
+        {
+            r.delete_record("draft", &ai, &c.id, wid)?;
+        }
+    }
+    Ok(())
+}
+
+/// What an action whose request may have reached Microsoft says.
+const MAYBE_SENT: &str = "The request may have reached Microsoft. Check Outlook or Teams before preparing another action; this action will not retry automatically.";
+
+/// How a confirmed action ended, from its send's result (`Err(_, false)`: refused before the
+/// request left): `succeeded` (`accepted` for mail), `rejected` when nothing went out, else
+/// `unknown_outcome`, with the sentence Activity shows.
+fn send_outcome(
+    kind: Option<&str>,
+    result: &std::result::Result<Value, (WorkspaceError, bool)>,
+) -> (&'static str, String) {
+    match result {
+        Ok(_) if kind == Some("mail_reply") => (
+            "accepted",
+            "Sent. Outlook accepted it; that does not confirm delivery.".into(),
+        ),
+        Ok(_) if kind == Some("event") => ("succeeded", "Created in Outlook.".into()),
+        Ok(_) => ("succeeded", "Sent in Teams.".into()),
+        // Refused before anything went out, or Microsoft refused it: the person reviews it again.
+        Err((e, false)) => ("rejected", e.message.clone()),
+        Err((e, true))
+            if matches!(
+                e.code.as_str(),
+                "permission_required" | "needs_login" | "throttled"
+            ) =>
+        {
+            ("rejected", e.message.clone())
+        }
+        Err(_) => ("unknown_outcome", MAYBE_SENT.into()),
+    }
+}
+
 /// Who an Outlook reply goes to: the message's `replyTo`, else its sender, exactly as
 /// Microsoft returns them for the source message. Never taken from a draft or from Claude.
 pub(super) fn reply_recipients(message: &Value) -> Vec<Value> {
@@ -28,6 +158,33 @@ pub(super) fn reply_recipients(message: &Value) -> Vec<Value> {
         .filter(|a| !a.is_empty())
         .cloned()
         .unwrap_or_else(|| vec![message["from"].clone()])
+}
+
+fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
+    let me = me_email.trim();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entry in reply_recipients(message) {
+        if let Some(addr) = recipient_email(&entry) {
+            if seen.insert(addr.to_ascii_lowercase()) {
+                out.push(entry);
+            }
+        } else {
+            out.push(entry);
+        }
+    }
+    for key in ["toRecipients", "ccRecipients"] {
+        if let Some(list) = message[key].as_array() {
+            for entry in list {
+                if let Some(addr) = recipient_email(entry) {
+                    if !addr.eq_ignore_ascii_case(me) && seen.insert(addr.to_ascii_lowercase()) {
+                        out.push(entry.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Core {
@@ -48,15 +205,12 @@ impl Core {
                         "Select this calendar in workspace sources first.",
                     ));
                 }
-                let calendar = self
-                    .graph_get(
-                        &c,
-                        &graph::endpoint(&format!(
-                            "/me/calendars/{}?$select=id,name,canEdit",
-                            segment(cal)
-                        )),
-                    )
-                    .await?;
+                let cal_url = graph::endpoint(&format!(
+                    "/me/calendars/{}?$select=id,name,canEdit",
+                    segment(cal)
+                ));
+                graph::validate_graph_url(&cal_url)?;
+                let calendar = self.graph_reads.get(self, &c, &cal_url).await?;
                 if calendar["canEdit"] != true {
                     return Err(WorkspaceError::new(
                         "permission_required",
@@ -109,7 +263,7 @@ impl Core {
                     json!({"title":title,"start":start,"end":end,"timeZone":zone,"calendar":calendar["name"],"attendees":attendees,"body":text,"invitesAttendees":!attendees.is_empty()}),
                 )
             }
-            "mail_reply" | "chat_reply" => {
+            "mail_reply" | "chat_reply" | "channel_reply" => {
                 let rid = required(&req.data, "sourceId", 2000)?;
                 let source = self.repo()?.record("message", rid, Some(&c.id), None)?;
                 if !repository::source_available(&source)
@@ -132,24 +286,94 @@ impl Core {
                             "Choose an inbound Outlook message.",
                         ));
                     }
-                    let message = self
-                        .graph_get(
-                            &c,
-                            &graph::endpoint(&format!(
-                                "/me/messages/{}?$select=id,subject,from,replyTo,changeKey",
-                                segment(provider_id)
-                            )),
-                        )
-                        .await?;
-                    let recipients = reply_recipients(&message);
+                    let reply_all_override = match req.data.get("replyAll") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            return Err(WorkspaceError::new(
+                                "validation",
+                                "replyAll must be a boolean.",
+                            ))
+                        }
+                    };
+                    let use_reply_all = resolve_mail_reply_all(&source.data, reply_all_override);
+                    let select = if use_reply_all {
+                        "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey"
+                    } else {
+                        "id,subject,from,replyTo,changeKey"
+                    };
+                    let msg_url = graph::endpoint(&format!(
+                        "/me/messages/{}?$select={select}",
+                        segment(provider_id)
+                    ));
+                    graph::validate_graph_url(&msg_url)?;
+                    let message = self.graph_reads.get(self, &c, &msg_url).await?;
+                    let recipients = if use_reply_all {
+                        reply_all_recipients(&message, &c.email)
+                    } else {
+                        reply_recipients(&message)
+                    };
                     for to in &recipients {
                         address(to["emailAddress"]["address"].as_str().unwrap_or(""))?;
                     }
                     (
                         "mail_send",
-                        graph::endpoint(&format!("/me/messages/{}/reply", segment(provider_id))),
+                        mail_reply_endpoint(provider_id, use_reply_all),
                         json!({"comment":text}),
-                        json!({"title":message["subject"],"recipients":recipients,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
+                        json!({"title":message["subject"],"recipients":recipients,"replyAll":use_reply_all,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
+                    )
+                } else if kind == "channel_reply" {
+                    let is_channel = source.data["channel"] == "chat"
+                        && (source.source.starts_with("channel:")
+                            || source.data["chatKind"] == "team_channel");
+                    if !is_channel {
+                        return Err(WorkspaceError::new(
+                            "validation",
+                            "Choose an existing Teams channel thread.",
+                        ));
+                    }
+                    let (team_id, channel_id) = match (
+                        source.data["teamId"].as_str().filter(|s| !s.is_empty()),
+                        source.data["channelId"].as_str().filter(|s| !s.is_empty()),
+                    ) {
+                        (Some(t), Some(ch)) => (t.to_string(), ch.to_string()),
+                        _ => source
+                            .source
+                            .strip_prefix("channel:")
+                            .and_then(graph::parse_channel_ref)
+                            .ok_or_else(|| {
+                                WorkspaceError::new("validation", "Missing Teams channel.")
+                            })?,
+                    };
+                    let root_message_id = source.data["replyToId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(provider_id);
+                    let chan_url = graph::endpoint(&format!(
+                        "/teams/{}/channels/{}?$select=id,displayName,membershipType",
+                        segment(&team_id),
+                        segment(&channel_id)
+                    ));
+                    graph::validate_graph_url(&chan_url)?;
+                    let details = self.graph_reads.get(self, &c, &chan_url).await?;
+                    let title = source.data["title"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| details["displayName"].as_str());
+                    (
+                        "channel_send",
+                        channel_reply_endpoint(&team_id, &channel_id, root_message_id),
+                        json!({"body":{"contentType":"text","content":text}}),
+                        json!({
+                            "title": title,
+                            "channelName": details["displayName"],
+                            "membershipType": details["membershipType"],
+                            "body": text,
+                            "sourceId": rid,
+                            "teamId": team_id,
+                            "channelId": channel_id,
+                            "rootMessageId": root_message_id
+                        }),
                     )
                 } else {
                     if source.data["channel"] != "chat" {
@@ -162,17 +386,15 @@ impl Core {
                         .source
                         .strip_prefix("chat:")
                         .ok_or_else(|| WorkspaceError::new("validation", "Missing Teams chat."))?;
-                    let details = self
-                        .graph_get(
-                            &c,
-                            &graph::endpoint(&format!("/chats/{}?$expand=members", segment(chat))),
-                        )
-                        .await?;
+                    let chat_url =
+                        graph::endpoint(&format!("/chats/{}?$expand=members", segment(chat)));
+                    graph::validate_graph_url(&chat_url)?;
+                    let details = self.graph_reads.get(self, &c, &chat_url).await?;
                     (
                         "chat_send",
                         graph::endpoint(&format!("/chats/{}/messages", segment(chat))),
                         json!({"body":{"contentType":"text","content":text}}),
-                        json!({"title":details["topic"],"recipients":details["members"],"body":text,"sourceId":rid,"chatId":chat}),
+                        json!({"title":chat_review_title(&details, &source),"recipients":details["members"],"body":text,"sourceId":rid,"chatId":chat}),
                     )
                 }
             }
@@ -252,46 +474,10 @@ impl Core {
                 ));
             }
         }
-        // Re-read review metadata from Microsoft; a cached message version is not enough to validate recipients.
         if let Some(rid) = action.data["sourceId"].as_str() {
             let source = self.repo()?.record("message", rid, Some(&c.id), None)?;
             if !repository::source_available(&source) {
                 return Err(WorkspaceError::new("cancelled","This item moved or is unavailable in selected sources. Review it in the provider."));
-            }
-            if action.data["kind"] == "mail_reply" {
-                let provider = required(&source.data, "providerId", 2000)?;
-                let fresh = self
-                    .graph_get(
-                        &c,
-                        &graph::endpoint(&format!(
-                            "/me/messages/{}?$select=id,subject,from,replyTo,changeKey",
-                            segment(provider)
-                        )),
-                    )
-                    .await?;
-                let recipients = reply_recipients(&fresh);
-                if fresh["changeKey"] != action.data["review"]["providerRevision"]
-                    || json!(recipients) != action.data["review"]["recipients"]
-                {
-                    return Err(WorkspaceError::new(
-                        "conflict",
-                        "The Outlook message or reply destination changed. Review a new reply.",
-                    ));
-                }
-            } else {
-                let chat = required(&action.data["review"], "chatId", 2000)?;
-                let fresh = self
-                    .graph_get(
-                        &c,
-                        &graph::endpoint(&format!("/chats/{}?$expand=members", segment(chat))),
-                    )
-                    .await?;
-                if fresh["members"] != action.data["review"]["recipients"] {
-                    return Err(WorkspaceError::new(
-                        "conflict",
-                        "The Teams participants changed. Review a new reply.",
-                    ));
-                }
             }
         }
         // Serialize authorization and marking the durable action as consumed. A second click cannot dispatch it.
@@ -311,49 +497,680 @@ impl Core {
             r.put_record(&action)?;
         }
         self.emit("workspace:changed");
-        let result = self
-            .graph_post(
-                &c,
-                required(&action.data, "url", 8192)?,
-                &action.data["body"],
-                action_id,
-                &w.id,
-                &policy,
-            )
-            .await;
-        let mut r = self.repo()?;
-        // Even a successful late response cannot restore data to a revoked/disconnected account.
-        r.check_policy(Some(&w.id), Some(&c.id), &policy)?;
-        match result {
-            Ok(response) => {
-                action.data["state"] = if action.data["kind"] == "mail_reply" {
-                    "accepted"
-                } else {
-                    "succeeded"
-                }
-                .into();
-                action.data["providerId"] = response["id"].clone();
-                action.data["message"]="Microsoft accepted the action. Mail acceptance does not confirm recipient delivery.".into();
+        // The click returns here: the window closes the review at once and watches the action's
+        // record. Checking with Microsoft and sending take a second or more each.
+        let core = self.clone();
+        let wid = w.id.clone();
+        tokio::spawn(async move { core.finish_action(c, wid, action).await });
+        Ok(json!({"state":"dispatching","actionId":action_id}))
+    }
+
+    /// The background half of a confirmed action: Microsoft is asked again who it goes to (a
+    /// cached copy is not enough to validate recipients), then it is sent once. Its record ends
+    /// `succeeded` (`accepted` for mail), `rejected` with why when nothing was sent, or
+    /// `unknown_outcome` when the send may have reached Microsoft.
+    async fn finish_action(self: Arc<Self>, c: Connection, wid: String, mut action: Record) {
+        let started = std::time::Instant::now();
+        let policy = action.data["policy"].clone();
+        let checked = self.check_destination(&c, &action).await;
+        let check_took = started.elapsed();
+        let result = match checked {
+            Err(e) => Err((e, false)),
+            Ok(()) => match required(&action.data, "url", 8192) {
+                Ok(url) => self
+                    .graph_reads
+                    .post(
+                        &self,
+                        &c,
+                        url,
+                        &action.data["body"],
+                        &action.id,
+                        &wid,
+                        &policy,
+                    )
+                    .await
+                    .map_err(|mut f| {
+                        if !f.sent {
+                            f.error.message = format!("It was not sent: {}", f.error.message);
+                        }
+                        (f.error, f.sent)
+                    }),
+                Err(e) => Err((e, false)),
+            },
+        };
+        log::info!(
+            "Send {}: checked with Microsoft in {:.1} s, {} in {:.1} s",
+            action.data["kind"].as_str().unwrap_or("action"),
+            check_took.as_secs_f64(),
+            if matches!(result, Err((_, false))) {
+                "not sent"
+            } else {
+                "sent"
+            },
+            (started.elapsed() - check_took).as_secs_f64(),
+        );
+        // No repository: it was closed for a restart or a data-folder change (`quiesce` refuses
+        // while this action is `dispatching`, so that is a race lost). The next
+        // `Repository::open` ends the action as `unknown_outcome`.
+        let Ok(mut r) = self.repo() else { return };
+        let (state, message) = send_outcome(action.data["kind"].as_str(), &result);
+        // Access changed while it was checked or sent: it still ends, so the window stops
+        // waiting and a data-folder change can go ahead, but a late answer's provider data never
+        // reaches a revoked or disconnected account. Only a row still `dispatching` is touched.
+        if r.check_policy(Some(&wid), Some(&c.id), &policy).is_err() {
+            let (state, message) = match state {
+                "succeeded" | "accepted" => ("unknown_outcome", MAYBE_SENT.to_string()),
+                _ => (state, message),
+            };
+            if r.end_dispatching_action(&action, state, &message)
+                .unwrap_or(false)
+            {
+                drop(r);
+                self.emit("workspace:changed");
             }
-            Err(e) => {
-                action.data["state"] = if matches!(
-                    e.code.as_str(),
-                    "permission_required" | "needs_login" | "throttled"
-                ) {
-                    "rejected"
-                } else {
-                    "unknown_outcome"
-                }
-                .into();
-                action.data["message"] = if action.data["state"] == "unknown_outcome" {
-                    "The request may have reached Microsoft. Check Outlook or Teams before preparing another action; this action will not retry automatically.".into()
-                } else {
-                    e.message.into()
-                };
+            return;
+        }
+        action.data["state"] = state.into();
+        action.data["message"] = message.into();
+        if let Ok(response) = &result {
+            action.data["providerId"] = response["id"].clone();
+        }
+        if matches!(
+            action.data["state"].as_str(),
+            Some("succeeded" | "accepted")
+        ) {
+            if let Err(e) = forget_sent_drafts(&mut r, &c, &wid, &action) {
+                log::warn!("Send {}: its draft was kept: {}", action.id, e.message);
             }
         }
         action.updated_at = now();
-        r.put_record(&action)?;
-        Ok(json!({"state":action.data["state"],"message":action.data["message"]}))
+        if r.put_record(&action).is_ok() {
+            drop(r);
+            self.emit("workspace:changed");
+        }
+    }
+
+    /// Asks Microsoft again who a reply goes to; `conflict` when that changed since the review.
+    async fn check_destination(&self, c: &Connection, action: &Record) -> Result<()> {
+        if action.data["sourceId"].is_null() {
+            return Ok(());
+        }
+        let review = &action.data["review"];
+        if action.data["kind"] == "mail_reply" {
+            let rid = required(&action.data, "sourceId", 2000)?;
+            let source = self.repo()?.record("message", rid, Some(&c.id), None)?;
+            let provider = required(&source.data, "providerId", 2000)?;
+            let use_reply_all = review["replyAll"] == true;
+            let select = if use_reply_all {
+                "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey"
+            } else {
+                "id,subject,from,replyTo,changeKey"
+            };
+            let fresh_url = graph::endpoint(&format!(
+                "/me/messages/{}?$select={select}",
+                segment(provider)
+            ));
+            graph::validate_graph_url(&fresh_url)?;
+            let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
+            let recipients = if use_reply_all {
+                reply_all_recipients(&fresh, &c.email)
+            } else {
+                reply_recipients(&fresh)
+            };
+            if fresh["changeKey"] != review["providerRevision"]
+                || json!(recipients) != review["recipients"]
+            {
+                return Err(WorkspaceError::new(
+                    "conflict",
+                    "The Outlook message or reply destination changed. Review a new reply.",
+                ));
+            }
+        } else if action.data["kind"] == "channel_reply" {
+            let team_id = required(review, "teamId", 2000)?;
+            let channel_id = required(review, "channelId", 2000)?;
+            let fresh_url = graph::endpoint(&format!(
+                "/teams/{}/channels/{}?$select=id,displayName,membershipType",
+                segment(team_id),
+                segment(channel_id)
+            ));
+            graph::validate_graph_url(&fresh_url)?;
+            let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
+            if fresh["membershipType"] != review["membershipType"] {
+                return Err(WorkspaceError::new(
+                    "conflict",
+                    "The Teams channel access type changed. Review a new reply.",
+                ));
+            }
+        } else {
+            let chat = required(review, "chatId", 2000)?;
+            let fresh_url = graph::endpoint(&format!("/chats/{}?$expand=members", segment(chat)));
+            graph::validate_graph_url(&fresh_url)?;
+            let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
+            if fresh["members"] != review["recipients"] {
+                return Err(WorkspaceError::new(
+                    "conflict",
+                    "The Teams participants changed. Review a new reply.",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_reply_uses_reply_all_for_2_to_8_recipients_unless_overridden() {
+        assert!(mail_reply_endpoint("msg-1", true).ends_with("/me/messages/msg-1/replyAll"));
+        assert!(mail_reply_endpoint("msg-1", false).ends_with("/me/messages/msg-1/reply"));
+        assert_eq!(
+            channel_reply_endpoint("t1", "c2", "m3"),
+            "https://graph.microsoft.com/v1.0/teams/t1/channels/c2/messages/m3/replies"
+        );
+
+        let recip = |addr: &str| json!({"emailAddress": {"address": addr}});
+        // To: you alone is a reply to the sender, unless Reply all is chosen.
+        let msg_only_me = json!({"to": [recip("me@example.test")], "cc": []});
+        assert_eq!(unique_mail_recipients(&msg_only_me), 1);
+        assert!(!resolve_mail_reply_all(&msg_only_me, None));
+        assert!(resolve_mail_reply_all(&msg_only_me, Some(true)));
+
+        // To: you, Cc: one other is two addresses: Reply all, so the Cc is kept.
+        let msg_me_and_cc = json!({
+            "to": [recip("Me@Example.test")],
+            "cc": [recip("peer1@example.test"), recip("me@example.test")]
+        });
+        assert_eq!(unique_mail_recipients(&msg_me_and_cc), 2);
+        assert!(resolve_mail_reply_all(&msg_me_and_cc, None));
+
+        let msg_four = json!({
+            "to": [recip("me@example.test"), recip("peer1@example.test")],
+            "cc": [recip("peer2@example.test"), recip("peer3@example.test")]
+        });
+        assert!(resolve_mail_reply_all(&msg_four, None));
+        assert!(!resolve_mail_reply_all(&msg_four, Some(false)));
+
+        // You and 7 others is 8: Reply all; you and 8 others is 9: the sender alone.
+        let others = |n: usize| -> Vec<Value> {
+            (1..=n)
+                .map(|i| recip(&format!("person{i}@example.test")))
+                .collect()
+        };
+        let msg_eight = json!({"to": [recip("me@example.test")], "cc": others(7)});
+        assert!(resolve_mail_reply_all(&msg_eight, None));
+        let msg_nine = json!({"to": [recip("me@example.test")], "cc": others(8)});
+        assert!(!resolve_mail_reply_all(&msg_nine, None));
+    }
+
+    #[tokio::test]
+    async fn prepare_action_supports_channel_reply_and_mail_reply_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &graph::endpoint("/teams/team-1/channels/chan-9?$select=id,displayName,membershipType"),
+            json!({"id": "chan-9", "displayName": "General", "membershipType": "standard"}),
+        );
+        fake_graph.answer(
+            &graph::endpoint(
+                "/me/messages/prov-mail-3?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+            ),
+            json!({
+                "id": "prov-mail-3",
+                "subject": "Architecture sync",
+                "from": {"emailAddress": {"name": "Sam", "address": "sam@example.test"}},
+                "replyTo": [],
+                "toRecipients": [
+                    {"emailAddress": {"name": "Alex", "address": "me@example.test"}},
+                    {"emailAddress": {"name": "Casey", "address": "casey@example.test"}}
+                ],
+                "ccRecipients": [
+                    {"emailAddress": {"name": "Robin", "address": "robin@example.test"}}
+                ],
+                "changeKey": "ck-1"
+            }),
+        );
+
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let mut c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "me@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec![
+                "Mail.Read".into(),
+                "Mail.Send".into(),
+                "ChannelMessage.Read.All".into(),
+            ],
+            enabled: vec!["mail".into(), "mail_send".into(), "channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+
+            r.put_record(&Record {
+                id: "chan-msg-1".into(),
+                kind: "message".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "channel:team-1:chan-9".into(),
+                revision: "rev-1".into(),
+                updated_at: 100,
+                data: json!({
+                    "providerId": "reply-77",
+                    "channel": "chat",
+                    "chatKind": "team_channel",
+                    "teamId": "team-1",
+                    "channelId": "chan-9",
+                    "replyToId": "root-42",
+                    "conversationId": "channel:team-1:chan-9:root-42",
+                    "text": "Question on deployment"
+                }),
+            })
+            .unwrap();
+
+            r.put_record(&Record {
+                id: "mail-msg-3".into(),
+                kind: "message".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-m3".into(),
+                updated_at: 100,
+                data: json!({
+                    "providerId": "prov-mail-3",
+                    "channel": "mail",
+                    "isMine": false,
+                    "fromAddress": "sam@example.test",
+                    "to": [
+                        {"emailAddress": {"address": "me@example.test"}},
+                        {"emailAddress": {"address": "casey@example.test"}}
+                    ],
+                    "cc": [
+                        {"emailAddress": {"address": "robin@example.test"}}
+                    ]
+                }),
+            })
+            .unwrap();
+        }
+
+        // Without `channel_send`, `channel_reply` must be rejected with `permission_required`.
+        let denied = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({
+                    "kind": "channel_reply",
+                    "sourceId": "chan-msg-1",
+                    "body": "Looks good to ship."
+                }),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_required");
+
+        // Grant `channel_send` and verify prepared payload & URL.
+        c.scopes.push("ChannelMessage.Send".into());
+        c.enabled.push("channel_send".into());
+        c.policy_revision += 1;
+        core.repo().unwrap().save_connection(&c).unwrap();
+
+        let prepared_chan = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({
+                    "kind": "channel_reply",
+                    "sourceId": "chan-msg-1",
+                    "body": "Looks good to ship."
+                }),
+            ))
+            .await
+            .unwrap();
+        let chan_action = core
+            .repo()
+            .unwrap()
+            .record(
+                "action",
+                prepared_chan["actionId"].as_str().unwrap(),
+                Some(&c.id),
+                Some("personal"),
+            )
+            .unwrap();
+        assert_eq!(chan_action.data["capability"], "channel_send");
+        assert_eq!(
+            chan_action.data["url"],
+            "https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-9/messages/root-42/replies"
+        );
+        assert_eq!(
+            chan_action.data["body"],
+            json!({"body": {"contentType": "text", "content": "Looks good to ship."}})
+        );
+
+        // `mail_reply` with 3 unique To+Cc addresses (yours included) defaults to `/replyAll`.
+        let prepared_mail = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({
+                    "kind": "mail_reply",
+                    "sourceId": "mail-msg-3",
+                    "body": "Confirmed for Thursday."
+                }),
+            ))
+            .await
+            .unwrap();
+        let mail_action = core
+            .repo()
+            .unwrap()
+            .record(
+                "action",
+                prepared_mail["actionId"].as_str().unwrap(),
+                Some(&c.id),
+                Some("personal"),
+            )
+            .unwrap();
+        assert_eq!(
+            mail_action.data["url"],
+            "https://graph.microsoft.com/v1.0/me/messages/prov-mail-3/replyAll"
+        );
+        assert_eq!(mail_action.data["review"]["replyAll"], true);
+
+        // Confirm reads both from Microsoft again, after the click has returned. A channel made
+        // private since the review is refused, and the action stays unsent.
+        let confirm = |prepared: &Value| {
+            crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionConfirm,
+                json!({"actionId": prepared["actionId"], "nonce": prepared["nonce"]}),
+            )
+        };
+        fake_graph.answer(
+            &graph::endpoint("/teams/team-1/channels/chan-9?$select=id,displayName,membershipType"),
+            json!({"id": "chan-9", "displayName": "General", "membershipType": "private"}),
+        );
+        let answer = core.request(confirm(&prepared_chan)).await.unwrap();
+        assert_eq!(answer["state"], "dispatching");
+        let drift = settled(&core, &c, &prepared_chan).await;
+        assert_eq!(drift.data["state"], "rejected");
+        assert_eq!(
+            drift.data["message"],
+            "The Teams channel access type changed. Review a new reply."
+        );
+
+        // A Reply all whose Cc changed since the review (same changeKey) is refused too.
+        fake_graph.answer(
+            &graph::endpoint(
+                "/me/messages/prov-mail-3?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+            ),
+            json!({
+                "id": "prov-mail-3",
+                "subject": "Architecture sync",
+                "from": {"emailAddress": {"name": "Sam", "address": "sam@example.test"}},
+                "replyTo": [],
+                "toRecipients": [
+                    {"emailAddress": {"name": "Alex", "address": "me@example.test"}},
+                    {"emailAddress": {"name": "Casey", "address": "casey@example.test"}}
+                ],
+                "ccRecipients": [
+                    {"emailAddress": {"name": "Robin", "address": "robin@example.test"}},
+                    {"emailAddress": {"name": "Jordan", "address": "jordan@partner.example"}}
+                ],
+                "changeKey": "ck-1"
+            }),
+        );
+        core.request(confirm(&prepared_mail)).await.unwrap();
+        let drift = settled(&core, &c, &prepared_mail).await;
+        assert_eq!(drift.data["state"], "rejected");
+        assert_eq!(
+            drift.data["message"],
+            "The Outlook message or reply destination changed. Review a new reply."
+        );
+        // A used review cannot be sent again.
+        let again = core.request(confirm(&prepared_chan)).await.unwrap_err();
+        assert_eq!(again.code, "conflict");
+        for prepared in [&prepared_chan, &prepared_mail] {
+            let action = core
+                .repo()
+                .unwrap()
+                .record(
+                    "action",
+                    prepared["actionId"].as_str().unwrap(),
+                    Some(&c.id),
+                    Some("personal"),
+                )
+                .unwrap();
+            assert_eq!(action.data["state"], "rejected", "nothing was sent");
+        }
+        assert!(core.sent_graph_posts().is_empty());
+
+        // Send returns while Microsoft is still asked who it goes to; the reply goes out after.
+        let check =
+            graph::endpoint("/teams/team-1/channels/chan-9?$select=id,displayName,membershipType");
+        fake_graph.answer(
+            &check,
+            json!({"id": "chan-9", "displayName": "General", "membershipType": "standard"}),
+        );
+        // The user's draft says what is sent, Claude's older draft other words; a third draft is
+        // another message's.
+        let source = core
+            .repo()
+            .unwrap()
+            .record("message", "chan-msg-1", Some(&c.id), None)
+            .unwrap();
+        let ai_id = format!("ai:{}", crate::workspace::ai_jobs::draft_key(&source));
+        let draft = |id: &str, cid: Option<&str>, text: &str| Record {
+            id: id.into(),
+            kind: "draft".into(),
+            connection_id: cid.map(String::from),
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: id.into(),
+            updated_at: 100,
+            data: json!({"text": text, "sourceId": "chan-msg-1"}),
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&draft("manual:chan-msg-1", None, "Shipping now. "))
+                .unwrap();
+            r.put_record(&draft(&ai_id, Some(&c.id), "Not yet, tomorrow."))
+                .unwrap();
+            r.put_record(&draft("manual:mail-msg-3", None, "Shipping now."))
+                .unwrap();
+        }
+        let fresh = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({"kind": "channel_reply", "sourceId": "chan-msg-1", "body": "Shipping now."}),
+            ))
+            .await
+            .unwrap();
+        // The review has read the channel; the check after the click waits until released below.
+        let check_gate = fake_graph.block(&check);
+        let answer = core.request(confirm(&fresh)).await.unwrap();
+        // The click has its answer while the check is still blocked (released only below).
+        assert_eq!(answer["state"], "dispatching");
+        assert_eq!(stored(&core, &c, &fresh).data["state"], "dispatching");
+        assert!(
+            core.sent_graph_posts().is_empty(),
+            "not sent before the check"
+        );
+        check_gate.add_permits(1);
+        let sent = settled(&core, &c, &fresh).await;
+        assert_eq!(sent.data["state"], "succeeded");
+        assert_eq!(sent.data["message"], "Sent in Teams.");
+        assert_eq!(sent.data["providerId"], "twin-post-1");
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].url,
+            "https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-9/messages/root-42/replies"
+        );
+        assert_eq!(posts[0].operation_id, fresh["actionId"].as_str().unwrap());
+        let r = core.repo().unwrap();
+        assert!(r
+            .record("draft", "manual:chan-msg-1", None, Some("personal"))
+            .is_err());
+        assert!(r
+            .record("draft", &ai_id, Some(&c.id), Some("personal"))
+            .is_err());
+        assert!(
+            r.record("draft", "manual:mail-msg-3", None, Some("personal"))
+                .is_ok(),
+            "another message's draft stays"
+        );
+        drop(r);
+
+        // Access changes while Microsoft is asked: the send is refused before it leaves, and the
+        // action still ends (`rejected`), so the window stops waiting and a data-folder change
+        // is not refused for the rest of the session.
+        let late = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionPrepare,
+                json!({"kind": "channel_reply", "sourceId": "chan-msg-1", "body": "One more."}),
+            ))
+            .await
+            .unwrap();
+        let check_gate = fake_graph.block(&check);
+        assert_eq!(
+            core.request(confirm(&late)).await.unwrap()["state"],
+            "dispatching"
+        );
+        c.policy_revision += 1;
+        core.repo().unwrap().save_connection(&c).unwrap();
+        check_gate.add_permits(1);
+        let ended = settled(&core, &c, &late).await;
+        assert_eq!(ended.data["state"], "rejected");
+        assert_eq!(
+            ended.data["message"],
+            "It was not sent: Access or source selection changed."
+        );
+        assert!(ended.data["providerId"].is_null());
+        assert_eq!(core.sent_graph_posts().len(), 1, "nothing more was posted");
+        assert_eq!(core.repo().unwrap().dispatching_actions().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_post_refused_before_the_request_leaves_is_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::workspace::test_core(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            email: "me@example.test".into(),
+            generation: 1,
+            policy_revision: 1,
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+        }
+        // A token in hand, so no refusal below needs the network.
+        *core.session.lock().await = graph::Session {
+            access: Some("token".into()),
+            expires: now() + 3600,
+            connection_id: Some(c.id.clone()),
+        };
+        let policy = core
+            .repo()
+            .unwrap()
+            .policy(Some("personal"), Some(&c.id))
+            .unwrap();
+        let url = channel_reply_endpoint("t1", "c2", "m3");
+        let body = json!({"body": {"content": "Hi"}});
+        let post = |c: Connection, policy: Value| {
+            let core = core.clone();
+            let (url, body) = (url.clone(), body.clone());
+            async move {
+                core.graph_post(&c, &url, &body, "op-1", "personal", &policy)
+                    .await
+                    .unwrap_err()
+            }
+        };
+        // The workspace's access changed since the send was decided.
+        let changed = post(c.clone(), json!({"workspaceRevision": 0})).await;
+        assert_eq!(
+            (changed.error.code.as_str(), changed.sent),
+            ("cancelled", false)
+        );
+        // The account changed (signed in again) since.
+        let stale = Connection {
+            generation: 0,
+            ..c.clone()
+        };
+        let stale = post(stale, policy.clone()).await;
+        assert_eq!(
+            (stale.error.code.as_str(), stale.sent),
+            ("cancelled", false)
+        );
+        // Microsoft asked for a pause.
+        let mut paused = c.clone();
+        paused.retry_at = Some(now() + 60);
+        core.repo().unwrap().save_connection(&paused).unwrap();
+        let throttled = post(c.clone(), policy.clone()).await;
+        assert_eq!(
+            (throttled.error.code.as_str(), throttled.sent),
+            ("throttled", false)
+        );
+        // Each ends the action `rejected`, never `unknown_outcome`.
+        let (state, _) = send_outcome(Some("channel_reply"), &Err((changed.error, false)));
+        assert_eq!(state, "rejected");
+        let (state, _) = send_outcome(
+            Some("channel_reply"),
+            &Err((WorkspaceError::new("offline", "Timed out."), true)),
+        );
+        assert_eq!(state, "unknown_outcome", "after the request left");
+    }
+
+    /// The action as stored now.
+    fn stored(core: &Arc<Core>, c: &Connection, prepared: &Value) -> Record {
+        core.repo()
+            .unwrap()
+            .record(
+                "action",
+                prepared["actionId"].as_str().unwrap(),
+                Some(&c.id),
+                Some("personal"),
+            )
+            .unwrap()
+    }
+
+    /// The action once its background send has ended (no longer `dispatching`).
+    async fn settled(core: &Arc<Core>, c: &Connection, prepared: &Value) -> Record {
+        let id = prepared["actionId"].as_str().unwrap();
+        for _ in 0..400 {
+            let action = stored(core, c, prepared);
+            if action.data["state"] != "dispatching" {
+                return action;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("the send of {id} never ended");
     }
 }

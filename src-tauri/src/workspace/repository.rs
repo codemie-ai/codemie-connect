@@ -195,9 +195,13 @@ impl Repository {
             [encode(&personal)?],
         )?;
         // Core holds the exclusive owner.lock before opening this repository. No old executor can survive here.
-        db.execute("UPDATE jobs SET state='failed',lease_until=NULL,body=json_set(body,'$.state','failed','$.leaseUntil',NULL,'$.result','Interrupted OS/network submission; check Activity before creating a new occurrence') WHERE state='running' AND json_extract(body,'$.kind') IN ('notification','reminder','send')",[])?;
+        db.execute("UPDATE jobs SET state='failed',lease_until=NULL,body=json_set(body,'$.state','failed','$.leaseUntil',NULL,'$.result','Interrupted OS/network submission; check Activity before creating a new occurrence') WHERE state='running' AND json_extract(body,'$.kind') IN ('notification','reminder','send','twin_reply')",[])?;
+        // A workflow run that began posting may have posted: it is never run again on its own.
+        db.execute("UPDATE jobs SET state='failed',lease_until=NULL,body=json_set(body,'$.state','failed','$.leaseUntil',NULL,'$.result','Interrupted while posting; the post may already be out. Check the conversation before running it again.') WHERE state='running' AND json_extract(body,'$.kind')='automation_run' AND json_extract(body,'$.payload.dispatchStartedAt') IS NOT NULL",[])?;
         db.execute("UPDATE jobs SET state='queued',lease_until=NULL,body=json_set(body,'$.state','queued','$.leaseUntil',NULL,'$.result','Recovered after app restart') WHERE state='running'",[])?;
         db.execute("UPDATE records SET body=json_set(body,'$.state','unknown_outcome','$.message','Interrupted during dispatch. Check the provider before creating another action.') WHERE kind='action' AND json_extract(body,'$.state')='dispatching'",[])?;
+        // An approved Twin reply that was going out when Connect stopped: some lines may be out.
+        db.execute("UPDATE records SET body=json_set(body,'$.status','unknown_outcome','$.outcomeNote','Connect stopped while this reply was being sent, so some of it may already be out. Check the thread before sending again.') WHERE kind='twin_approval' AND json_extract(body,'$.status')='dispatching'",[])?;
         // Milestone 2 removed the per-workspace AI pin (`aiProfile`, only ever `claude-api`).
         // Drop it and cancel drafts that were queued for it; no other data is touched.
         db.execute("UPDATE workspaces SET body=json_remove(body,'$.aiProfile') WHERE json_type(body,'$.aiProfile') IS NOT NULL",[])?;
@@ -229,6 +233,7 @@ impl Repository {
         let _ = repo.bind_default_to_active();
         // Earlier builds kept every Teams message in the window; keep each chat's newest tail.
         let _ = repo.prune_chat_messages(None, super::graph::CHAT_KEEP_MESSAGES);
+        let _ = repo.prune_channel_messages(None, super::graph::CHANNEL_KEEP_MESSAGES);
         Ok(repo)
     }
     /// Closes the database file before a restart (best effort). Later calls fail.
@@ -243,6 +248,11 @@ impl Repository {
     #[cfg(test)]
     pub fn fail_writes(&self) {
         self.db.execute_batch("PRAGMA query_only=1").unwrap();
+    }
+    /// Test failpoint: runs `sql` (a temporary trigger that refuses one write, say).
+    #[cfg(test)]
+    pub fn execute_for_tests(&self, sql: &str) {
+        self.db.execute_batch(sql).unwrap();
     }
     /// Upgrade on open: earlier builds required manual binding and per-workspace source picking,
     /// which no longer has any UI. Every workspace on the active connected account switches to
@@ -281,15 +291,22 @@ impl Repository {
     /// Keeps the newest `keep` messages of one Teams chat (or every chat when `source` is None).
     /// Messages a person acted on (decision, draft, commitment or prepared action) are kept.
     pub fn prune_chat_messages(&mut self, source: Option<&str>, keep: i64) -> Result<usize> {
+        self.prune_messages("chat:%", source, keep)
+    }
+    /// The same for one watched Teams channel (or every channel when `source` is None).
+    pub fn prune_channel_messages(&mut self, source: Option<&str>, keep: i64) -> Result<usize> {
+        self.prune_messages("channel:%", source, keep)
+    }
+    fn prune_messages(&mut self, like: &str, source: Option<&str>, keep: i64) -> Result<usize> {
         let removed = self.db.execute(
             "DELETE FROM records WHERE rowid IN (
                SELECT rowid FROM (
                  SELECT rowid, id, ROW_NUMBER() OVER (PARTITION BY connection_id, source ORDER BY CAST(json_extract(body,'$.at') AS INTEGER) DESC) AS rn
-                 FROM records WHERE kind='message' AND source LIKE 'chat:%' AND (?1 IS NULL OR source=?1))
+                 FROM records WHERE kind='message' AND source LIKE ?3 AND (?1 IS NULL OR source=?1))
                WHERE rn > ?2
                  AND id NOT IN (SELECT id FROM records WHERE kind='decision')
                  AND id NOT IN (SELECT ifnull(json_extract(body,'$.sourceId'),'') FROM records WHERE kind IN ('draft','commitment','action')))",
-            params![source, keep],
+            params![source, keep, like],
         )?;
         if removed > 0 {
             self.db
@@ -347,13 +364,40 @@ impl Repository {
             .take(30)
             .collect()
     }
-    /// Sends that are on their way to Microsoft right now.
+    /// Sends that are on their way to Microsoft right now: confirmed actions and approved Twin
+    /// replies.
     pub fn dispatching_actions(&self) -> Result<i64> {
         Ok(self.db.query_row(
-            "SELECT count(*) FROM records WHERE kind='action' AND json_extract(body,'$.state')='dispatching'",
+            "SELECT count(*) FROM records WHERE (kind='action' AND json_extract(body,'$.state')='dispatching') OR (kind='twin_approval' AND json_extract(body,'$.status')='dispatching')",
             [],
             |r| r.get(0),
         )?)
+    }
+    /// Ends `action` with `state` and `message` alone (no provider data) when its row is still
+    /// `dispatching`; false when it is not (it ended another way, or went with its account).
+    pub fn end_dispatching_action(
+        &mut self,
+        action: &Record,
+        state: &str,
+        message: &str,
+    ) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let ended = tx.execute(
+            "UPDATE records SET updated_at=?1, body=json_set(body,'$.state',?2,'$.message',?3) WHERE kind='action' AND id=?4 AND connection_id=?5 AND workspace_id=?6 AND json_extract(body,'$.state')='dispatching'",
+            params![
+                now(),
+                state,
+                message,
+                action.id,
+                action.connection_id.as_deref().unwrap_or(""),
+                action.workspace_id.as_deref().unwrap_or("")
+            ],
+        )? > 0;
+        if ended {
+            bump(&tx)?;
+        }
+        tx.commit()?;
+        Ok(ended)
     }
     /// How many rows the database holds: records by kind, then `jobs`, `workspaces` and
     /// `connections` (the status smoke compares them before and after a data-folder move).
@@ -374,8 +418,9 @@ impl Repository {
         }
         Ok(counts)
     }
-    /// Deletes one record, whatever its account and workspace; true when there was one. Only the
-    /// status smoke uses it, to remove the AI draft and summary it made (`commands::status_smoke`).
+    /// Deletes one record, whatever its account and workspace; true when there was one. The status
+    /// smoke removes the AI draft and summary it made (`commands::status_smoke`), and a sent reply
+    /// its AI draft (`actions::forget_sent_drafts`).
     pub fn delete_record(
         &mut self,
         kind: &str,
@@ -612,7 +657,7 @@ impl Repository {
                     .collect::<std::result::Result<Vec<_>, _>>()?,
             );
         }
-        let mut provider_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} ORDER BY updated_at DESC"))?;
+        let mut provider_stmt=self.db.prepare(&format!("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))){wanted} ORDER BY updated_at DESC"))?;
         raw.extend(
             provider_stmt
                 .query_map(
@@ -1221,7 +1266,7 @@ impl Repository {
                     .collect();
                 tx.execute("DELETE FROM records WHERE connection_id=?1 AND source=?2 AND kind='event' AND CAST(strftime('%s',json_extract(body,'$.start')) AS INTEGER) < ?4 AND CAST(strftime('%s',json_extract(body,'$.end')) AS INTEGER) > ?3 AND id NOT IN (SELECT value FROM json_each(?5))",params![c.id,resource,start,end,encode(&kept)?])?;
             } else {
-                tx.execute("DELETE FROM records WHERE connection_id=?1 AND source=?2 AND kind IN ('event','message') AND EXISTS(SELECT 1 FROM records d WHERE d.kind='decision' AND d.connection_id=records.connection_id AND d.id=records.id AND json_extract(d.body,'$.lifecycle') IN ('archived','resolved')) AND NOT EXISTS(SELECT 1 FROM workspaces w WHERE json_extract(w.body,'$.connectionId')=records.connection_id AND ((json_extract(w.body,'$.sources.all')=1 AND (records.source LIKE 'mail:%' OR records.source LIKE 'chat:%' OR records.source LIKE 'calendar:%')) OR (records.source LIKE 'mail:%' AND json_extract(w.body,'$.sources.mail')=1) OR records.source IN(SELECT 'chat:'||value FROM json_each(w.body,'$.sources.chats'))) AND NOT EXISTS(SELECT 1 FROM records own WHERE own.kind='decision' AND own.id=records.id AND own.connection_id=records.connection_id AND own.workspace_id=w.id AND json_extract(own.body,'$.lifecycle') IN ('archived','resolved')))",params![c.id,resource])?;
+                tx.execute("DELETE FROM records WHERE connection_id=?1 AND source=?2 AND kind IN ('event','message') AND EXISTS(SELECT 1 FROM records d WHERE d.kind='decision' AND d.connection_id=records.connection_id AND d.id=records.id AND json_extract(d.body,'$.lifecycle') IN ('archived','resolved')) AND NOT EXISTS(SELECT 1 FROM workspaces w WHERE json_extract(w.body,'$.connectionId')=records.connection_id AND ((json_extract(w.body,'$.sources.all')=1 AND (records.source LIKE 'mail:%' OR records.source LIKE 'chat:%' OR records.source LIKE 'channel:%' OR records.source LIKE 'calendar:%')) OR (records.source LIKE 'mail:%' AND json_extract(w.body,'$.sources.mail')=1) OR records.source IN(SELECT 'chat:'||value FROM json_each(w.body,'$.sources.chats')) OR records.source IN(SELECT 'channel:'||value FROM json_each(w.body,'$.sources.channels'))) AND NOT EXISTS(SELECT 1 FROM records own WHERE own.kind='decision' AND own.id=records.id AND own.connection_id=records.connection_id AND own.workspace_id=w.id AND json_extract(own.body,'$.lifecycle') IN ('archived','resolved')))",params![c.id,resource])?;
             }
         }
         for id in removed {
@@ -1241,6 +1286,25 @@ impl Repository {
             if r.kind == "event" && same_body(&tx, r)? && same_revision(&tx, r)? {
                 continue;
             }
+            if r.kind == "message" {
+                if let Some((revision, stored)) = stored_body(&tx, r)? {
+                    let mut next = r.clone();
+                    for field in LOCAL_MESSAGE_FIELDS {
+                        if let Some(value) = stored.get(*field) {
+                            if next.data.get(*field).is_none() {
+                                next.data[*field] = value.clone();
+                            }
+                        }
+                    }
+                    // The same message as stored (a channel round reads every thread each time):
+                    // not written, so it is no change and keeps its `updated_at`.
+                    if revision == next.revision && stored == next.data {
+                        continue;
+                    }
+                    put_record(&tx, &next)?;
+                    continue;
+                }
+            }
             put_record(&tx, r)?;
         }
         if let Some(key) = cursor_resource {
@@ -1256,16 +1320,35 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// The chats catalog, and beside it [`CHAT_LANES`] when which chats are one-to-one changed:
+    /// that decides their messages' Inbox lanes, so only then does the window's next read
+    /// re-project every chat (changes.rs). The catalog itself changes with every chat's newest
+    /// message preview, about every sync round.
     pub fn commit_chat_catalog(
         &mut self,
         c: &Connection,
         record: &Record,
         next: Option<&str>,
     ) -> Result<()> {
+        let lanes = one_to_one_chats(&record.data);
+        let stored = self.record("catalog", CHAT_LANES, Some(&c.id), None).ok();
+        let mut records = vec![record.clone()];
+        if stored.is_none_or(|r| r.data["oneOnOne"] != lanes) {
+            records.push(Record {
+                id: CHAT_LANES.into(),
+                kind: "catalog".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: None,
+                source: "catalog".into(),
+                revision: id(),
+                updated_at: now(),
+                data: json!({ "oneOnOne": lanes }),
+            });
+        }
         self.commit_resource(
             c,
             "catalog",
-            std::slice::from_ref(record),
+            &records,
             &[],
             next,
             false,
@@ -1414,7 +1497,7 @@ impl Repository {
     }
     pub fn account_workspace_records(&self, cid: &str, wid: &str) -> Result<Vec<Record>> {
         let workspace = self.workspace(wid)?;
-        let mut stmt=self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action','decision') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))) ORDER BY updated_at DESC")?;
+        let mut stmt=self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND (workspace_id='' OR workspace_id=?2) AND (kind IN ('catalog','incident','action','decision') OR (json_extract(?3,'$.all')=1 AND (source LIKE 'mail:%' OR source LIKE 'chat:%' OR source LIKE 'channel:%' OR source LIKE 'calendar:%')) OR (source LIKE 'mail:%' AND json_extract(?3,'$.mail')=1) OR source IN(SELECT 'chat:'||value FROM json_each(?3,'$.chats')) OR source IN(SELECT 'channel:'||value FROM json_each(?3,'$.channels')) OR source IN(SELECT 'calendar:'||value FROM json_each(?3,'$.calendars'))) ORDER BY updated_at DESC")?;
         let records = stmt
             .query_map(params![cid, wid, encode(&workspace.sources)?], record_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1467,11 +1550,12 @@ impl Repository {
     pub fn claim_ready(&mut self, at: i64, allow_sync: bool) -> Result<Option<Job>> {
         let tx = self.db.transaction()?;
         // Ambiguous OS/network dispatch is never automatically repeated after a crash.
-        tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted after dispatch; check Activity before retrying') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind') IN ('send','notification','reminder')",[at])?;
+        tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted after dispatch; check Activity before retrying') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind') IN ('send','notification','reminder','twin_reply')",[at])?;
+        tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted while posting; the post may already be out. Check the conversation before running it again.') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind')='automation_run' AND json_extract(body,'$.payload.dispatchStartedAt') IS NOT NULL",[at])?;
         tx.execute("UPDATE jobs SET state='queued',body=json_set(body,'$.state','queued','$.leaseUntil',NULL) WHERE state='running' AND lease_until<?1",[at])?;
         let raw: Option<String> = tx
             .query_row(
-                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes'))<2) AND (NOT (json_extract(body,'$.kind')='automation_run' OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind')='automation_run' OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind')='automation_run' OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
+                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
                 params![at,allow_sync],
                 |r| r.get(0),
             )
@@ -1510,9 +1594,9 @@ impl Repository {
         if let Some((id, attempt)) = &c.job_fence {
             self.check_claim(id, *attempt)?;
             let job = self
-                .jobs()?
+                .jobs_by_id(&[id.as_str()])?
                 .into_iter()
-                .find(|j| j.id == *id)
+                .next()
                 .ok_or_else(|| WorkspaceError::new("cancelled", "Job no longer exists."))?;
             self.check_policy(
                 job.workspace_id.as_deref(),
@@ -1641,6 +1725,24 @@ fn same_body(tx: &Transaction<'_>, r: &Record) -> Result<bool> {
         source == r.source && body == encode(&r.data).unwrap_or_default()
     }))
 }
+/// What Connect itself writes into a stored provider message, which a sync round keeps: the
+/// Twin marks a channel thread it found relevant (`twin/engine.rs`), and the Inbox lane follows.
+const LOCAL_MESSAGE_FIELDS: &[&str] = &["twinRelevant"];
+/// `r` as stored now: its revision and body.
+fn stored_body(tx: &Transaction<'_>, r: &Record) -> Result<Option<(String, Value)>> {
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT revision,body FROM records WHERE id=?1 AND kind=?2 AND connection_id=?3 AND workspace_id=?4",
+            params![r.id, r.kind, r.connection_id.as_deref().unwrap_or(""), r.workspace_id.as_deref().unwrap_or("")],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(stored.and_then(|(revision, body)| {
+        serde_json::from_str(&body)
+            .ok()
+            .map(|body| (revision, body))
+    }))
+}
 /// Whether `r` is stored already with this revision (a provider's change key).
 fn same_revision(tx: &Transaction<'_>, r: &Record) -> Result<bool> {
     let stored: Option<String> = tx
@@ -1695,6 +1797,7 @@ pub fn record_selected(r: &Record, w: &Workspace) -> bool {
     if sources_all(&w.sources)
         && (r.source.starts_with("calendar:")
             || r.source.starts_with("chat:")
+            || r.source.starts_with("channel:")
             || r.source.starts_with("mail:"))
     {
         return true;
@@ -1711,6 +1814,12 @@ pub fn record_selected(r: &Record, w: &Workspace) -> bool {
                 .any(|v| v.as_str() == r.source.strip_prefix("chat:"))
         });
     }
+    if r.source.starts_with("channel:") {
+        return w.sources["channels"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|v| v.as_str() == r.source.strip_prefix("channel:"))
+        });
+    }
     if r.source.starts_with("mail:") {
         return w.sources["mail"].as_bool().unwrap_or(false);
     }
@@ -1719,9 +1828,29 @@ pub fn record_selected(r: &Record, w: &Workspace) -> bool {
 pub fn source_available(record: &Record) -> bool {
     record.data["unavailable"] != true && record.data["deleted"] != true
 }
+/// The catalog record that says which chats are one-to-one (see `commit_chat_catalog`).
+pub const CHAT_LANES: &str = "chat_lanes";
+
+/// The ids of the one-to-one chats in a chats catalog, sorted.
+fn one_to_one_chats(catalog: &Value) -> Value {
+    let mut ids: Vec<&str> = catalog["values"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|chat| chat["chatType"] == "oneOnOne")
+        .filter_map(|chat| chat["id"].as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    json!(ids)
+}
+
 pub fn source_permitted(r: &Record, c: &Connection) -> bool {
-    if r.kind == "catalog" && r.id == "chats" {
+    if r.kind == "catalog" && (r.id == "chats" || r.id == CHAT_LANES) {
         return super::graph::permitted(c, "chats");
+    }
+    if r.kind == "catalog" && r.id == "channels" {
+        return super::graph::permitted(c, "channels");
     }
     if r.kind == "catalog" && r.id == "calendars" {
         return super::graph::permitted(c, "calendar");
@@ -1732,6 +1861,8 @@ pub fn source_permitted(r: &Record, c: &Connection) -> bool {
         super::graph::permitted(c, "mail")
     } else if r.source.starts_with("chat:") {
         super::graph::permitted(c, "chats")
+    } else if r.source.starts_with("channel:") {
+        super::graph::permitted(c, "channels")
     } else {
         true
     }
@@ -2440,9 +2571,11 @@ mod tests {
             .into_iter()
             .map(|c| c.id)
             .collect();
+        // The first chats catalog says which chats are one-to-one beside it; neither is written
+        // again unchanged.
         assert_eq!(
             logged,
-            ["chats"],
+            ["chats", "chat_lanes"],
             "the unchanged calendars catalog is not written again"
         );
         // A changed one is.
@@ -2472,7 +2605,7 @@ mod tests {
             data: json!({"title": title, "start": "2026-11-25T10:00:00Z", "end": "2026-11-25T11:00:00Z"}),
         };
         let window = (1_795_564_800, 1_795_651_200); // 25 Nov 2026, the whole day (UTC)
-        let mut round = |r: &mut Repository, events: &[Record]| {
+        let round = |r: &mut Repository, events: &[Record]| {
             r.commit_calendar_round(
                 &c,
                 "calendar:cal-1",
@@ -2624,6 +2757,53 @@ mod tests {
         assert!(kept("m1"), "a message with a draft stays");
         assert!(kept("q0"), "other chats are untouched");
         assert_eq!(r.prune_chat_messages(None, 25).unwrap(), 0, "idempotent");
+    }
+    #[test]
+    fn channel_pruning_keeps_the_newest_of_each_channel_and_anything_acted_on() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&d.path().join("db")).unwrap();
+        let busy = "channel:team-core:19:ops@thread.tacv2";
+        for i in 0..30 {
+            r.put_record(&item(
+                "a",
+                &format!("c{i}"),
+                "message",
+                busy,
+                json!({"at": 1000 + i}),
+            ))
+            .unwrap();
+        }
+        r.put_record(&item(
+            "a",
+            "q0",
+            "message",
+            "channel:team-core:19:quiet@thread.tacv2",
+            json!({"at": 1}),
+        ))
+        .unwrap();
+        r.put_record(&item(
+            "a",
+            "chat0",
+            "message",
+            "chat:quiet",
+            json!({"at": 1}),
+        ))
+        .unwrap();
+        r.put_record(&item("a", "c0", "decision", busy, json!({"lane":"reply"})))
+            .unwrap();
+        assert_eq!(
+            r.prune_chat_messages(None, 25).unwrap(),
+            0,
+            "chat pruning leaves channels alone"
+        );
+        assert_eq!(r.prune_channel_messages(Some(busy), 25).unwrap(), 4);
+        let kept = |id: &str| r.record("message", id, Some("a"), None).is_ok();
+        assert!(kept("c29") && kept("c5"), "newest 25 stay");
+        assert!(!kept("c1") && !kept("c4"), "older ones go");
+        assert!(kept("c0"), "a message with a decision stays");
+        assert!(kept("q0"), "other channels are untouched");
+        assert!(kept("chat0"), "chats are untouched");
+        assert_eq!(r.prune_channel_messages(None, 25).unwrap(), 0, "idempotent");
     }
     #[test]
     fn accounts_and_disabled_capabilities_never_share_cached_content() {

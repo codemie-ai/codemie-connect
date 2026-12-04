@@ -1,0 +1,64 @@
+{
+  "activeExtraDirs": [
+    "/Users/taylor/work/codemie-wiki"
+  ],
+  "contextFiles": [
+    {
+      "key": "about-me",
+      "markdown": "# About Me & Red-Lines\n\n## Role & Responsibilities\n- Describe your role, team, and core areas of ownership here.\n\n## Communication Preferences\n- Preferred languages and tone per audience.\n- Working hours and response expectations.\n\n## Personal Red-Lines (Always Hold for Approval)\n- Budget, pricing, or headcount commitments.\n- Binding external deadlines or legal/HR matters.\n- Any question where local context has a gap or contradiction.\n",
+      "title": "About Me & Red-Lines"
+    },
+    {
+      "key": "projects-and-faqs",
+      "markdown": "# Projects & FAQs\n\n## Active Projects\n- Add current initiatives, owners, status links, and milestones.\n\n## Common Questions & Standard Answers\n- Add recurring questions and canonical answers with reference links.\n",
+      "title": "Projects & FAQs"
+    }
+  ],
+  "discoveredVaults": [],
+  "draftSkillReady": true,
+  "extraDirs": [
+    "/Users/taylor/work/codemie-wiki"
+  ],
+  "hasKbScript": false,
+  "mode": "standalone",
+  "playbooks": [
+    {
+      "audience": "Direct peers and engineering squad DMs",
+      "confidenceThreshold": 0.8500000238418579,
+      "delivery": "burst_short",
+      "language": "match_sender",
+      "markdown": "---\nname: Close Teammates\naudience: Direct peers and engineering squad DMs\nlanguage: match_sender\ndelivery: burst_short\nconfidence_threshold: 0.85\n---\n# Close Teammates\n\n- Match the sender's language naturally.\n- Put the direct answer or link in the first line without corporate filler.\n- Prefer short, conversational lines over long multi-paragraph blocks.\n",
+      "name": "Close Teammates",
+      "resolvedSourceExcerpt": null,
+      "slug": "close-teammates",
+      "sourceRef": null
+    },
+    {
+      "audience": "Cross-team leadership, stakeholders, and email threads",
+      "confidenceThreshold": 0.9200000166893004,
+      "delivery": "email_plain",
+      "language": "en",
+      "markdown": "---\nname: Formal Stakeholders\naudience: Cross-team leadership, stakeholders, and email threads\nlanguage: en\ndelivery: email_plain\nconfidence_threshold: 0.92\n---\n# Formal Stakeholders\n\n- Use clear, structured prose with explicit context and next steps.\n- Cite verified metrics or documents only; hold for review if any detail is uncertain.\n",
+      "name": "Formal Stakeholders",
+      "resolvedSourceExcerpt": null,
+      "slug": "formal-stakeholders",
+      "sourceRef": null
+    },
+    {
+      "audience": "Group chats and team channels",
+      "confidenceThreshold": 0.8799999952316284,
+      "delivery": "single",
+      "language": "match_sender",
+      "markdown": "---\nname: Project Channels\naudience: Group chats and team channels\nlanguage: match_sender\ndelivery: single\nconfidence_threshold: 0.88\n---\n# Project Channels\n\n- Lead with concrete status, root cause, or reference links.\n- Keep replies scannable and strictly scoped to owned topics.\n- Skip pure acknowledgements or side chatter not directed at the owner.\n",
+      "name": "Project Channels",
+      "resolvedSourceExcerpt": null,
+      "slug": "project-channels",
+      "sourceRef": null
+    }
+  ],
+  "primaryAvailable": true,
+  "root": "/Users/taylor/Library/Application Support/com.epam.codemie.installer/workspace/skills/reply-twin",
+  "skillDir": "/Users/taylor/Library/Application Support/com.epam.codemie.installer/workspace/skills/reply-twin",
+  "syncClaudeHome": false,
+  "warnings": []
+}

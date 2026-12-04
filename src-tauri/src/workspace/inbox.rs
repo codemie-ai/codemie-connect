@@ -4,7 +4,7 @@ use super::{
     repository::{record_selected, Repository},
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub fn project(
     repo: &Repository,
     w: &Workspace,
@@ -76,16 +76,90 @@ pub fn project_with(
         .find(|r| r.kind == "catalog" && r.id == "chats")
         .map(|r| r.data.clone())
         .unwrap_or(Value::Null);
+    let has_channel_messages = records.iter().any(|r| {
+        r.kind == "message"
+            && (r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel")
+    });
+    let mut twin_sources: HashSet<String> = HashSet::new();
+    let mut twin_convs: HashSet<String> = HashSet::new();
+    let mut relevant_channel_convs: HashSet<String> = HashSet::new();
+    if has_channel_messages {
+        let mut collect_acted = |item: &Record| {
+            if matches!(
+                item.kind.as_str(),
+                "draft" | "twin_approval" | "twin_activity"
+            ) {
+                if let Some(sid) = item.data["sourceId"].as_str().filter(|s| !s.is_empty()) {
+                    twin_sources.insert(sid.to_string());
+                }
+                if let Some(cid) = item.data["conversationId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    twin_convs.insert(cid.to_string());
+                }
+                if let Some(dk) = item.data["draftKey"]
+                    .as_str()
+                    .and_then(|k| k.strip_prefix("chat:"))
+                    .filter(|s| !s.is_empty())
+                {
+                    twin_convs.insert(dk.to_string());
+                }
+            }
+            if item.kind == "message"
+                && (item.data["mentionsMe"] == true || item.data["participatedInThread"] == true)
+            {
+                if let Some(cid) = item.data["conversationId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    relevant_channel_convs.insert(cid.to_string());
+                }
+            }
+        };
+        for item in records.iter() {
+            collect_acted(item);
+        }
+        for kind in ["draft", "twin_approval", "twin_activity"] {
+            for item in repo.local_records(&w.id, kind)? {
+                collect_acted(&item);
+            }
+        }
+        for m in messages {
+            if m.data["mentionsMe"] == true || m.data["participatedInThread"] == true {
+                if let Some(cid) = m.data["conversationId"].as_str().filter(|s| !s.is_empty()) {
+                    relevant_channel_convs.insert(cid.to_string());
+                }
+            }
+            if m.data["twinRelevant"] == true
+                || m.data["twinHandled"] == true
+                || m.data["twinActed"] == true
+                || !m.data["twinState"].is_null()
+                || !m.data["twinDecision"].is_null()
+                || !m.data["twinApprovalId"].is_null()
+                || !m.data["twinActivityId"].is_null()
+            {
+                if let Some(cid) = m.data["conversationId"].as_str().filter(|s| !s.is_empty()) {
+                    twin_convs.insert(cid.to_string());
+                }
+            }
+        }
+    }
     let rules = repo.local_records(&w.id, "rule")?;
     for r in records.iter_mut().filter(|r| r.kind == "message") {
+        let is_channel = r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel";
         if !record_selected(r, w) {
+            if is_channel {
+                r.data["lane"] = "low".into();
+                r.data["reason"] = "Unselected channel".into();
+                r.data["lifecycle"] = "filtered".into();
+            }
             continue;
         }
         let decision = decisions.get(&r.id);
         let sender = r.data["fromAddress"].as_str().unwrap_or("").to_lowercase();
-        let automated = ["noreply", "no-reply", "donotreply", "notifications@"]
-            .iter()
-            .any(|s| sender.contains(s));
+        // Notifications, alerts, digests and no-reply boxes: the Twin's own list.
+        let automated = super::twin::triage::automated_address(&sender);
         let text = r.data["text"].as_str().unwrap_or("");
         let combined = format!("{} {text}", r.data["title"].as_str().unwrap_or("")).to_lowercase();
         let matched_rule = rules.iter().find(|rule| {
@@ -98,15 +172,18 @@ pub fn project_with(
                     .as_str()
                     .is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case(&sender))
         });
+        let conv_id = r.data["conversationId"].as_str().unwrap_or("").to_string();
+        let conv_id = conv_id.as_str();
         let replied = latest_mine
-            .get(r.data["conversationId"].as_str().unwrap_or(""))
+            .get(conv_id)
             .is_some_and(|at| *at > r.data["at"].as_i64().unwrap_or(0));
         let chat_id = r.source.strip_prefix("chat:").unwrap_or("");
         let one_to_one = chat_catalog["values"].as_array().is_some_and(|a| {
             a.iter()
                 .any(|chat| chat["id"].as_str() == Some(chat_id) && chat["chatType"] == "oneOnOne")
         });
-        let direct = r.data["mentionsMe"] == true
+        let mentions_me = r.data["mentionsMe"] == true;
+        let direct = mentions_me
             || one_to_one
             || r.data["to"].as_array().is_some_and(|a| {
                 a.iter().any(|v| {
@@ -136,16 +213,34 @@ pub fn project_with(
             ]
             .iter()
             .any(|phrase| combined.contains(phrase));
+        let twin_relevant = r.data["twinRelevant"] == true;
+        let participated = r.data["participatedInThread"] == true
+            || (!conv_id.is_empty() && latest_mine.contains_key(conv_id));
+        let twin_acted = r.data["twinHandled"] == true
+            || r.data["twinActed"] == true
+            || !r.data["twinState"].is_null()
+            || !r.data["twinDecision"].is_null()
+            || !r.data["twinApprovalId"].is_null()
+            || !r.data["twinActivityId"].is_null()
+            || twin_sources.contains(&r.id)
+            || (!conv_id.is_empty() && twin_convs.contains(conv_id));
+        let channel_relevant = mentions_me
+            || twin_relevant
+            || participated
+            || twin_acted
+            || (!conv_id.is_empty() && relevant_channel_convs.contains(conv_id))
+            || decision.is_some()
+            || matched_rule.is_some()
+            || (!conv_id.is_empty() && waiting.contains_key(conv_id));
+
         let (lane, reason) = if automated {
             ("low", "Automated sender exclusion")
         } else if decision.is_some_and(|d| d["lane"] == "waiting")
-            && latest_inbound
-                .get(r.data["conversationId"].as_str().unwrap_or(""))
-                .is_some_and(|(at, _)| {
-                    *at > decision
-                        .and_then(|d| d["waitingSince"].as_i64().or(d["decisionAt"].as_i64()))
-                        .unwrap_or(i64::MAX)
-                })
+            && latest_inbound.get(conv_id).is_some_and(|(at, _)| {
+                *at > decision
+                    .and_then(|d| d["waitingSince"].as_i64().or(d["decisionAt"].as_i64()))
+                    .unwrap_or(i64::MAX)
+            })
         {
             (
                 "waiting",
@@ -158,7 +253,7 @@ pub fn project_with(
         } else if r.data["isMine"] != true
             && !replied
             && waiting
-                .get(r.data["conversationId"].as_str().unwrap_or(""))
+                .get(conv_id)
                 .is_some_and(|since| r.data["at"].as_i64().unwrap_or(0) > *since)
         {
             (
@@ -170,6 +265,24 @@ pub fn project_with(
                 "fyi",
                 "Sent by you; move to Waiting when you choose to follow up",
             )
+        } else if is_channel {
+            if (mentions_me || twin_relevant || participated) && !replied {
+                (
+                    "reply",
+                    "Watched channel thread mentioning you, matching Twin relevance, or with your participation",
+                )
+            } else if channel_relevant {
+                (
+                    "fyi",
+                    if replied {
+                        "A later reply from you was found"
+                    } else {
+                        "Handled in watched channel thread"
+                    },
+                )
+            } else {
+                ("low", "Filtered channel chatter")
+            }
         } else if direct && actionable && !replied {
             (
                 "reply",
@@ -201,15 +314,19 @@ pub fn project_with(
         r.data["reason"] = reason.into();
         r.data["responseSourceId"] = if lane == "waiting" && reason.starts_with("A new response") {
             latest_inbound
-                .get(r.data["conversationId"].as_str().unwrap_or(""))
+                .get(conv_id)
                 .map(|(_, id)| Value::String(id.clone()))
                 .unwrap_or(Value::Null)
         } else {
             Value::Null
         };
-        r.data["lifecycle"] = decision
-            .map(|d| d["lifecycle"].clone())
-            .unwrap_or("open".into());
+        r.data["lifecycle"] = if let Some(d) = decision {
+            d["lifecycle"].clone()
+        } else if is_channel && !channel_relevant {
+            "filtered".into()
+        } else {
+            "open".into()
+        };
         r.data["snoozedUntil"] = decision
             .map(|d| d["snoozedUntil"].clone())
             .unwrap_or(Value::Null);
@@ -233,4 +350,173 @@ fn records_incident(repo: &Repository, cid: &str, id: &str) -> Result<Value> {
         .ok()
         .map(|r| r.data["acknowledgedAt"].clone())
         .unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn channel_msg(id: &str, conv: &str, at: i64, extra: Value) -> Record {
+        let mut data = json!({
+            "channel": "chat",
+            "chatKind": "team_channel",
+            "teamId": "team-1",
+            "channelId": "chan-1",
+            "title": "Platform Engineering · #General",
+            "text": "Deployment update on cluster B",
+            "from": "Jordan Lee",
+            "fromId": "u-2",
+            "isMine": false,
+            "mentionsMe": false,
+            "at": at,
+            "conversationId": conv,
+        });
+        if let (Some(base), Some(patch)) = (data.as_object_mut(), extra.as_object()) {
+            for (k, v) in patch {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("conn-1".into()),
+            workspace_id: None,
+            source: "channel:team-1:chan-1".into(),
+            revision: "1".into(),
+            updated_at: at,
+            data,
+        }
+    }
+
+    #[test]
+    fn channel_messages_route_mentions_twin_relevant_and_participated_threads_to_reply_and_filter_chatter(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+
+        let mention_root = channel_msg(
+            "m-mention-root",
+            "channel:team-1:chan-1:r1",
+            95,
+            json!({"text": "Deploy window open"}),
+        );
+        let mentioned = channel_msg(
+            "m-mention",
+            "channel:team-1:chan-1:r1",
+            100,
+            json!({"mentionsMe": true, "text": "@Alex Ready?"}),
+        );
+        let mention_sibling = channel_msg(
+            "m-mention-sibling",
+            "channel:team-1:chan-1:r1",
+            105,
+            json!({"text": "Logs attached for context"}),
+        );
+        let twin_rel = channel_msg(
+            "m-twin",
+            "channel:team-1:chan-1:r2",
+            110,
+            json!({"twinRelevant": true}),
+        );
+        let my_earlier = channel_msg(
+            "m-mine",
+            "channel:team-1:chan-1:r3",
+            120,
+            json!({"isMine": true}),
+        );
+        let followup_in_my_thread =
+            channel_msg("m-followup", "channel:team-1:chan-1:r3", 130, json!({}));
+        let twin_handled = channel_msg(
+            "m-handled",
+            "channel:team-1:chan-1:r4",
+            140,
+            json!({"twinHandled": true}),
+        );
+        let part_flag_root = channel_msg(
+            "m-part-root",
+            "channel:team-1:chan-1:r6",
+            142,
+            json!({"text": "Thread started earlier"}),
+        );
+        let part_flag_msg = channel_msg(
+            "m-part-flag",
+            "channel:team-1:chan-1:r6",
+            145,
+            json!({"participatedInThread": true}),
+        );
+        let noisy_chatter = channel_msg(
+            "m-noise",
+            "channel:team-1:chan-1:r5",
+            150,
+            json!({"text": "Can someone check staging?"}),
+        );
+
+        let mut records = vec![
+            mention_root,
+            mentioned,
+            mention_sibling,
+            twin_rel,
+            my_earlier,
+            followup_in_my_thread,
+            twin_handled,
+            part_flag_root,
+            part_flag_msg,
+            noisy_chatter,
+        ];
+        for r in &records {
+            repo.put_record(r).unwrap();
+        }
+
+        project(&repo, &w, Some(&c), &mut records).unwrap();
+
+        let by_id = |id: &str| records.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(by_id("m-mention-root").data["lane"], "fyi");
+        assert_eq!(by_id("m-mention-root").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-mention").data["lane"], "reply");
+        assert_eq!(by_id("m-mention").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-mention-sibling").data["lane"], "fyi");
+        assert_eq!(by_id("m-mention-sibling").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-twin").data["lane"], "reply");
+        assert_eq!(by_id("m-twin").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-mine").data["lane"], "fyi");
+        assert_eq!(by_id("m-mine").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-followup").data["lane"], "reply");
+        assert_eq!(by_id("m-followup").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-handled").data["lifecycle"], "open");
+        assert_ne!(by_id("m-handled").data["lane"], "reply");
+
+        assert_eq!(by_id("m-part-root").data["lane"], "fyi");
+        assert_eq!(by_id("m-part-root").data["lifecycle"], "open");
+        assert_eq!(by_id("m-part-flag").data["lane"], "reply");
+        assert_eq!(by_id("m-part-flag").data["lifecycle"], "open");
+
+        assert_eq!(by_id("m-noise").data["lifecycle"], "filtered");
+        assert_ne!(by_id("m-noise").data["lane"], "reply");
+    }
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyOnboardingNav } from '../shell-nav.js';
 import { renderShell } from '../workspace/shell.js';
-import { buildSnapshot, withTasks, withMeetings } from './fixtures/workspace-fixture.mjs';
+import { buildSnapshot, withTasks, withMeetings, withTwin } from './fixtures/workspace-fixture.mjs';
 
 // A root holding the four sidebar entries, queried the way the module does.
 function makeRoot() {
@@ -112,6 +112,38 @@ test('a folded group adds up what it hides beside its label and keeps the page y
   assert.deepEqual(routes(html), ['today', 'tasks', 'automations', 'analytics'], 'Tasks is current and stays');
   // Folded with nothing current, the group draws only its label.
   assert.deepEqual(routes(renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW, sidebarFolded: { work: true, ai: true } })), ['today']);
+});
+
+test('Automations counts the replies held for your approval; a folded AI group adds them up', () => {
+  const s = withTwin(buildSnapshot(NOW, { photo: false }), NOW);
+  const html = renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW });
+  assert.match(html, /data-route="automations"[^>]*>[^]*?<span>Automations<\/span><small class="ws-count" title="2 replies held for your approval">2<\/small><\/button>/);
+  const folded = headOf(renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW, sidebarFolded: { ai: true } }), 'ai');
+  assert.match(folded, /<small class="ws-count">2<\/small>/, 'the held replies roll up into the folded group');
+  assert.match(folded, /aria-label="AI, 2 new"/);
+  // One held reply reads in the singular; none draws no count.
+  const approvals = s.records.filter(r => r.kind === 'twin_approval');
+  approvals[0].data.status = 'approved';
+  assert.match(renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW }), /<small class="ws-count" title="1 reply held for your approval">1<\/small>/);
+  approvals[1].data.status = 'dismissed';
+  assert.doesNotMatch(renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW }), /data-route="automations"[^>]*>(?:(?!<\/button>)[^])*ws-count/);
+});
+
+test('the bell counts held replies too, says so, and opens Approvals & Catch-up while any wait', () => {
+  const bellOf = html => html.match(/<button[^>]*class="[^"]*ws-bell"[^>]*>[^]*?<\/button>/)?.[0] || '';
+  const s = withTwin(buildSnapshot(NOW, { photo: false }), NOW);
+  const held = bellOf(renderShell({ snapshot: s, route: 'today', resolvedDark: true, now: NOW }));
+  assert.match(held, /data-route="automations" data-tab="catchup"/);
+  assert.match(held, /aria-label="Decisions: [^"]*2 replies held for your approval"/);
+  assert.match(held, /title="2 replies held for your approval/);
+  const decisionsOnly = s.records.filter(r => r.kind !== 'twin_approval');
+  const none = bellOf(renderShell({ snapshot: { ...s, records: decisionsOnly }, route: 'today', resolvedDark: true, now: NOW }));
+  assert.match(none, /data-route="inbox" data-lane="decisions"/);
+  assert.match(none, /title="Decisions and failed work"/);
+  assert.doesNotMatch(none, /held for your approval/);
+  // The dot adds the held replies to the decisions.
+  const dot = n => Number(n.match(/<span class="ws-bell-dot">(\d+)<\/span>/)?.[1] || 0);
+  assert.equal(dot(held) - dot(none), 2);
 });
 
 test('plugins: one row per plugin with its letter mark; a plugin’s pages nest only while one is open', () => {

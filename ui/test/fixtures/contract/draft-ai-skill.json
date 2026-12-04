@@ -1,0 +1,46 @@
+{
+  "connectionId": "acct",
+  "data": {
+    "aiSuggested": true,
+    "channel": "mail",
+    "conversationKey": "mail:conv-1",
+    "draftKey": "m3",
+    "options": {
+      "citations": [
+        "playbooks/formal-stakeholders.md",
+        "SKILL.md",
+        "context/about-me.md"
+      ],
+      "includeFreeTimes": false,
+      "intent": "reply",
+      "length": "short",
+      "playbookUsed": "formal-stakeholders",
+      "skill": true,
+      "tone": "formal",
+      "useSkill": true
+    },
+    "provenance": {
+      "at": 1795000500,
+      "costUsd": 0.01,
+      "durationMs": 3000,
+      "messageIds": [
+        "m1",
+        "m2",
+        "m3"
+      ],
+      "model": "claude-sonnet-4-5",
+      "partialText": false,
+      "profile": "claude"
+    },
+    "questions": [],
+    "sourceId": "m3",
+    "sourceRevision": "v1",
+    "text": "Hi Ann,\n\nYes, the Monday version goes out by Friday.\n\nBest,\nTaylor"
+  },
+  "id": "ai:m3",
+  "kind": "draft",
+  "revision": "rev-1",
+  "source": "mail:inbox",
+  "updatedAt": 1795000500,
+  "workspaceId": "personal"
+}

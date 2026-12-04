@@ -9,6 +9,7 @@
       "includeFreeTimes": true,
       "intent": "propose_times",
       "length": "short",
+      "skill": false,
       "tone": "friendly"
     },
     "provenance": {

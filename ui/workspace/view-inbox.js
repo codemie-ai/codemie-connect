@@ -5,14 +5,16 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob } from './selectors.js';
+import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
+  profileName, modelLabel,
 } from './draft-state.js';
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
+import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -135,7 +137,7 @@ function reader(s, m, zone, state = {}) {
   const laneOptions = LANES.filter(([k]) => k !== 'decisions');
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${badge(isChat ? 'Teams' : 'Outlook', 'neutral')}${d.lifecycle === 'archived' ? badge('Archived', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${badge(isChat ? 'Teams' : 'Outlook', 'neutral')}${d.lifecycle === 'archived' ? badge('Archived', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
         ${avatar({ name: d.from || '?', size: 40, seed: d.fromAddress || d.fromId || d.from })}
@@ -224,6 +226,31 @@ function summarySection(s, m, zone, state) {
   </section>`;
 }
 
+/**
+ * The Reply Twin's pill (spec 5.4): the rule native applies to this conversation, and a small menu
+ * to set its mode for just this conversation or open the rule. A click only opens the menu, so
+ * nothing starts sending by accident. None for a message no rule can name (your own mail).
+ */
+function twinPill(s, m) {
+  const target = conversationTarget(m);
+  if (!target) return '';
+  // A mail rule names the sender, so it answers all their mail, not this thread alone.
+  const scope = target.targetKind === 'mail' ? `Reply Twin for mail from ${String(m.data?.from || '').trim() || target.targetRef}` : 'Reply Twin for this conversation';
+  const rule = ruleForConversation(s, m);
+  const mode = rule?.mode || 'off';
+  const paused = mode === 'auto' && !autopilotArmed(s);
+  // A rule that picks its playbook itself names none here: "best match" said nothing.
+  const playbook = rule?.playbook && rule.playbook !== 'auto' ? ` · ${rule.playbook}` : '';
+  const text = mode === 'auto' ? `Auto-reply${paused ? ' (paused)' : ''}${playbook}` : mode === 'draft' ? `Auto-draft${playbook}` : mode === 'digest' ? 'Twin digest' : 'Twin off';
+  const title = paused ? 'Reply Twin: auto-replies are paused in Automations, so your Twin prepares drafts instead of sending'
+    : rule ? `Reply Twin: by the rule “${rule.label || rule.targetRef}”` : 'Reply Twin: no rule answers this conversation';
+  const items = PILL_MODES.map(([value, label]) => `<button type="button" class="ws-menu-item" role="menuitemradio" aria-checked="${value === mode}" data-action="twin-rule-mode" data-id="${e(m.id)}" data-mode="${value}">${value === mode ? icon('check') : '<span class="ws-twin-menu-pad"></span>'}<span>${e(label)}</span></button>`).join('');
+  return `<details class="ws-menu ws-twin-menu" data-menu="twin-${e(m.id)}"><summary class="ws-twin-pill ws-twin-${e(mode)}${paused ? ' ws-twin-paused' : ''}" title="${e(title)}" aria-label="${e(`Reply Twin: ${text}`)}">${icon('sparkles')}<span>${e(text)}</span>${icon('chevron-down')}</summary><div class="ws-menu-panel" role="menu" aria-label="${e(scope)}">
+      <div class="ws-menu-label" aria-hidden="true">${e(scope)}</div>${items}<hr role="separator">
+      <button type="button" class="ws-menu-item" role="menuitem" data-action="automations-tab" data-tab="rules"${rule ? ` data-rule="${e(rule.id)}"` : ''}>${icon('sliders')}<span>Open rule in Automations</span></button>
+    </div></details>`;
+}
+
 // ---------------------------------------------------------------- reply box and drafts (DESIGN 6.4)
 
 function replyForm(s, m, zone, state) {
@@ -243,9 +270,13 @@ function replyForm(s, m, zone, state) {
   // Own Outlook messages cannot be answered through Review & send, so there is nothing to draft.
   const draftable = isChat || !d.isMine;
   const popover = draftable && state.draftPopover?.key === key ? draftPopover(m, state) : '';
+  // Outlook mail to several people: who the reply goes to, as native would choose unless changed.
+  const people = !isChat && !d.isMine && canSend ? mailRecipientCount(d) : 0;
+  const replyAll = people >= 2 ? (state.replyAllChoice?.id === m.id ? state.replyAllChoice.all === true : replyAllDefault(people)) : null;
   return `<form class="ws-reply${showAi || running ? ' ws-reply-ai' : ''}" data-form="reply" data-id="${e(m.id)}" data-key="${e(key)}">
       <div class="ws-reply-head">
         <label class="ws-field-label" for="reply-body">${icon('reply')}Your reply</label>
+        ${replyAll === null ? '' : `<span class="ws-reply-to">${select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: 'reply-all', 'data-action': 'inbox-reply-all', 'data-id': m.id, 'aria-label': 'Send the reply to', title: `${people} people are on To and Cc` })}</span>`}
         ${draftable ? draftTrigger(m, state, { running, unavailable, open: !!popover }) : ''}
       </div>
       ${running ? runningRow(job) : ''}
@@ -294,6 +325,7 @@ function draftPopover(m, state) {
       <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
     </div>
     ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
+    ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
     <div class="ws-draft-field">
       <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">Instructions</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
       ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 2, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
@@ -342,8 +374,32 @@ function automationName(s, p) {
   return name ? `“${name}”` : 'an automation';
 }
 
+/** "Drafted by your Reply Twin · close-teammates · 91%" for a draft the Twin made (`options.twin`). */
+function twinLabel(options) {
+  const confidence = Number.isFinite(options.confidence) ? `${Math.round(options.confidence * 100)}%` : '';
+  return ['Drafted by your Reply Twin', String(options.playbookUsed || '').trim(), confidence].filter(Boolean).join(' · ');
+}
+
+/**
+ * "Drafted with your Reply skill · formal-stakeholders · Claude Code · Sonnet 4.5" for a Draft
+ * with AI that used the skill (`options.skill`): its playbook, then which Claude wrote it.
+ */
+function skillLabel(options, p) {
+  return ['Drafted with your Reply skill', String(options.playbookUsed || '').trim(), profileName(p.profile), modelLabel(p.model)].filter(Boolean).join(' · ');
+}
+
+/** The skill files a draft drew on, as plain text: never links. */
+function skillCitations(options) {
+  const paths = (Array.isArray(options.citations) ? options.citations : []).filter(c => typeof c === 'string' && c.trim());
+  return paths.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${paths.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
+}
+
 function provenanceRow(s, m, ai, ui, zone, running) {
   const p = ai.data.provenance || {};
+  const options = ai.data.options || {};
+  const twin = options.twin === true;
+  const skill = !twin && options.skill === true;
+  const label = twin ? twinLabel(options) : skill ? skillLabel(options, p) : provenanceLabel(p, 'Drafted', automationName(s, p));
   const used = (p.messageIds || []).map(id => s.records.find(r => r.kind === 'message' && r.id === id));
   const items = used.map(r => (r
     ? `<li>${avatar({ name: r.data.isMine ? (s.connection?.displayName || 'You') : r.data.from || '?', size: 20, seed: r.data.fromAddress || r.data.fromId || r.data.from })}<strong>${e(r.data.isMine ? 'You' : r.data.from || 'Unknown sender')}</strong><time>${e(formatDateTime(r.data.at, zone))}</time></li>`
@@ -351,14 +407,15 @@ function provenanceRow(s, m, ai, ui, zone, running) {
   const open = !!ui.contextOpen;
   return `<div class="ws-draft-provenance">
       <div class="ws-draft-provenance-row">
-        <span class="ws-draft-source">${icon('spark')}<span>${e(provenanceLabel(p, 'Drafted', automationName(s, p)))}</span>
-          <button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button></span>
+        <span class="ws-draft-source">${icon('spark')}<span>${e(label)}</span>
+          ${used.length ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
         ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
         <span class="ws-draft-provenance-actions">
           ${ui.restore ? `<span class="ws-draft-restore">${button('Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
           ${button('Regenerate', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
+      ${skill ? skillCitations(options) : ''}
       <ul id="draft-context" class="ws-draft-context" aria-label="Messages the draft was written from"${open ? '' : ' hidden'}>${items}</ul>
     </div>`;
 }
@@ -389,8 +446,14 @@ function decisionList(pending, zone) {
   if (!pending.length) {
     return `<div class="ws-inbox-empty">${emptyState({ iconName: 'shield', title: 'No decisions waiting', text: 'Prepared replies, events and work that needs a retry show up here. Nothing is sent automatically.' })}</div>`;
   }
-  const label = { sync: 'Refresh Microsoft sources', reminder: 'Reminder', notification: 'Critical alert', calendar_window: 'Calendar period' };
+  const label = { sync: 'Refresh Microsoft sources', reminder: 'Reminder', notification: 'Critical alert', calendar_window: 'Calendar period', transcript_check: 'Meeting transcript check' };
+  // A job kind no label names reads as words, never as its code ("twin_reply" → "Twin reply").
+  const named = kind => label[kind] || String(kind || 'Work').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+  // A reply on its way (sent from its review, finishing in the background) only says so.
+  const action = r => (r.data.state === 'dispatching'
+    ? `<div class="ws-decision">${badge('sending', 'info')}<div><strong>${e(r.data.review?.title || 'Reply')}</strong><p>On its way to Microsoft…</p></div></div>`
+    : `<div class="ws-decision">${badge(r.data.state.replace('_', ' '), r.data.state === 'prepared' ? 'info' : 'warning')}<div><strong>${e(r.data.review?.title || 'Prepared action')}</strong><p>${e(r.data.message || 'Review before it expires.')}</p></div>${button('Review', { action: 'action-detail', variant: 'primary', attrs: { 'data-id': r.id } })}</div>`);
   return `<div class="ws-inbox-items">${pending.map(r => r.kind === 'action'
-    ? `<div class="ws-decision">${badge(r.data.state.replace('_', ' '), r.data.state === 'prepared' ? 'info' : 'warning')}<div><strong>${e(r.data.review?.title || 'Prepared action')}</strong><p>${e(r.data.message || 'Review before it expires.')}</p></div>${button('Review', { action: 'action-detail', variant: 'primary', attrs: { 'data-id': r.id } })}</div>`
-    : `<div class="ws-decision">${badge(r.state, r.state === 'failed' ? 'error' : 'warning')}<div><strong>${e(tasksDueJob(r) ? 'Tasks due today' : label[r.kind] || r.kind)}</strong><p>${e(r.result || '')}</p><small class="ws-muted">${e(formatDateTime(r.dueAt, zone))}</small></div>${['notification', 'send', 'reminder'].includes(r.kind) ? button('Activity', { action: 'settings-tab', attrs: { 'data-tab': 'activity' } }) : button('Retry', { action: 'job-retry', attrs: { 'data-id': r.id } })}</div>`).join('')}</div>`;
+    ? action(r)
+    : `<div class="ws-decision">${badge(r.state, r.state === 'failed' ? 'error' : 'warning')}<div><strong>${e(tasksDueJob(r) ? 'Tasks due today' : named(r.kind))}</strong><p>${e(r.result || '')}</p><small class="ws-muted">${e(formatDateTime(r.dueAt, zone))}</small></div>${retryable(r) ? button('Retry', { action: 'job-retry', attrs: { 'data-id': r.id } }) : button('Activity', { action: 'settings-tab', attrs: { 'data-tab': 'activity' } })}</div>`).join('')}</div>`;
 }

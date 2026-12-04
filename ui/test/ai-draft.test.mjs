@@ -6,12 +6,13 @@ import { readFileSync } from 'node:fs';
 import {
   applyDraftResult, restoreText, claudeCheck, replyBox, runningLabel, provenanceLabel, modelLabel, providerLabel, reconcile, answer,
   draftError, choicesIn, gapsIn, chooseOption, unfinishedParts, draftChoices, readOptions, pickOption, draftRequest, defaultOptions,
+  replySkillReady, withSkillOption,
 } from '../workspace/draft-state.js';
 import { draftJob, latestDraft, draftKeyOf, decisions, conversation } from '../workspace/selectors.js';
 import { REBASE_SAFE } from '../workspace/store.js';
 import { inbox } from '../workspace/view-inbox.js';
 import { today } from '../workspace/view-today.js';
-import { buildSnapshot, aiStatus } from './fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, withTwin } from './fixtures/workspace-fixture.mjs';
 
 const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
 const NOW = Date.now();
@@ -351,6 +352,182 @@ test('without_send_permission_the_reply_can_be_copied', () => {
   const allowed = view(s);
   assert.doesNotMatch(allowed, /data-action="reply-copy"/);
   assert.match(allowed, /Review &amp; send/);
+});
+
+// ---------------------------------------------------------------- Reply Twin in the reading pane
+
+const pillOf = html => html.match(/<details class="ws-menu ws-twin-menu"[^]*?<\/details>/)?.[0] || '';
+const pillText = html => pillOf(html).match(/<summary[^>]*>[^]*?<span>([^<]*)<\/span>/)?.[1] || '';
+const ruleRecord = (s, id) => s.records.find(r => r.kind === 'comm_rule' && r.id === id);
+
+test('the reading pane shows the Reply Twin rule of the conversation as a pill with a small menu', () => {
+  const s = withTwin(snapshot(), NOW);
+  // Jordan's chat has its own rule: Auto-reply with the close-teammates playbook.
+  const jordan = pillOf(view(s));
+  assert.match(view(s), /<div class="ws-read-badges">[^]*?<details class="ws-menu ws-twin-menu" data-menu="twin-c-reply-1">/, 'in the header, beside the badges');
+  assert.equal(pillText(jordan), 'Auto-reply · close-teammates');
+  assert.match(jordan, /<summary class="ws-twin-pill ws-twin-auto"[^>]*aria-label="Reply Twin: Auto-reply · close-teammates"/);
+  // One click never arms anything: the pill only opens the menu.
+  assert.doesNotMatch(jordan.match(/<summary[^]*?<\/summary>/)[0], /data-action/);
+  // The menu: Auto-reply (current), Auto-draft, Off, then the rule in Automations.
+  assert.deepEqual([...jordan.matchAll(/data-action="twin-rule-mode" data-id="c-reply-1" data-mode="([a-z]+)"/g)].map(m => m[1]), ['auto', 'draft', 'off']);
+  assert.match(jordan, /role="menuitemradio" aria-checked="true" data-action="twin-rule-mode" data-id="c-reply-1" data-mode="auto"/);
+  assert.equal((jordan.match(/aria-checked="true"/g) || []).length, 1);
+  assert.match(jordan, /data-action="automations-tab" data-tab="rules" data-rule="rule-dm-jordan"[^>]*>[^]*?<span>Open rule in Automations<\/span>/);
+  // One menu for assistive tech: named by the panel, every control a menu item, a separator.
+  assert.match(jordan, /<div class="ws-menu-panel" role="menu" aria-label="Reply Twin for this conversation">/);
+  assert.match(jordan, /<div class="ws-menu-label" aria-hidden="true">Reply Twin for this conversation<\/div>/);
+  assert.match(jordan, /<hr role="separator">/);
+  assert.match(jordan, /<button type="button" class="ws-menu-item" role="menuitem" data-action="automations-tab" data-tab="rules"/);
+  assert.equal((jordan.match(/<button /g) || []).length, (jordan.match(/role="menuitem(?:radio)?"/g) || []).length, 'no button outside the menu roles');
+  // Autopilot paused: the pill says so, as the rule then only drafts.
+  s.records.find(r => r.kind === 'twin_settings').data.armed = false;
+  assert.equal(pillText(view(s)), 'Auto-reply (paused) · close-teammates');
+  assert.match(pillOf(view(s)), /title="[^"]*auto-replies are paused in Automations[^"]*"/);
+  // Priya's mail falls under the stakeholders' domain rule, which drafts.
+  const mail = pillOf(view(s, { selectedMessage: 'm-reply-1' }));
+  assert.equal(pillText(mail), 'Auto-draft · formal-stakeholders');
+  assert.match(mail, /aria-checked="true" data-action="twin-rule-mode" data-id="m-reply-1" data-mode="draft"/);
+  assert.match(mail, /data-action="automations-tab" data-tab="rules" data-rule="rule-mail-stakeholders"/);
+  // A mail rule answers the sender's mail, not this thread alone: the menu says whose.
+  assert.match(mail, /<div class="ws-menu-panel" role="menu" aria-label="Reply Twin for mail from Priya Natarajan">/);
+  assert.match(mail, /<div class="ws-menu-label" aria-hidden="true">Reply Twin for mail from Priya Natarajan<\/div>/);
+  // The group chat no rule names: Off, and Open rule goes to the Rules tab.
+  const group = pillOf(view(s, { selectedMessage: 'c-reply-2' }));
+  assert.equal(pillText(group), 'Twin off');
+  assert.match(group, /<summary class="ws-twin-pill ws-twin-off"/);
+  assert.match(group, /aria-checked="true" data-action="twin-rule-mode" data-id="c-reply-2" data-mode="off"/);
+  assert.match(group, /data-action="automations-tab" data-tab="rules"(?! data-rule)/);
+  // Digest, a rule set Off, the best-match playbook.
+  ruleRecord(s, 'rule-dm-jordan').data.mode = 'digest';
+  assert.equal(pillText(view(s)), 'Twin digest');
+  assert.doesNotMatch(pillOf(view(s)), /aria-checked="true"/, 'Digest is not one of the menu’s modes');
+  ruleRecord(s, 'rule-dm-jordan').data.mode = 'off';
+  assert.equal(pillText(view(s)), 'Twin off');
+  Object.assign(ruleRecord(s, 'rule-dm-jordan').data, { mode: 'draft', playbook: 'auto' });
+  assert.equal(pillText(view(s)), 'Auto-draft');
+  // Escaped like everything else.
+  ruleRecord(s, 'rule-dm-jordan').data.playbook = '<img src=x onerror=alert(1)>';
+  assert.doesNotMatch(pillOf(view(s)), /<img/);
+  assert.match(pillOf(view(s)), /&lt;img src=x/);
+  // Your own Outlook mail is not answered: no pill.
+  assert.equal(pillOf(view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' })), '');
+  assert.match(view(s, { lane: 'fyi', selectedMessage: 'm-thread-mine' }), /data-message-id="m-thread-mine"/);
+});
+
+test('Outlook mail to several people offers Reply all in the composer, as native would choose it', () => {
+  const s = snapshot();
+  const m = message(s, 'm-reply-1');
+  const choice = html => html.match(/<select[^>]*data-action="inbox-reply-all"[^>]*>[^]*?<\/select>/)?.[0] || '';
+  const mail = (state = {}) => view(s, { selectedMessage: 'm-reply-1', ...state });
+  s.connection.enabled.push('mail_send', 'chat_send');
+  // Only to you: nothing to choose.
+  assert.equal(choice(mail()), '');
+  // You and one other on Cc: Reply all, so the Cc is not dropped.
+  m.data.cc = [{ emailAddress: { name: 'Kim Park', address: 'kim@example.org' } }];
+  assert.match(choice(mail()), /<option value="all" selected>Reply all<\/option>/);
+  assert.match(choice(mail()), /title="2 people are on To and Cc"/);
+  // You and two others: Reply all, as native picks it for 2 to 8 people.
+  m.data.to = [...m.data.to, { emailAddress: { name: 'Ann Lee', address: 'ann@example.org' } }];
+  m.data.cc = [{ emailAddress: { name: 'Kim Park', address: 'kim@example.org' } }];
+  const two = choice(mail());
+  assert.match(two, /name="reply-all"[^>]*data-id="m-reply-1"|data-id="m-reply-1"[^>]*name="reply-all"/);
+  assert.match(two, /<option value="all" selected>Reply all<\/option>/);
+  assert.match(mail(), /<div class="ws-reply-head">[^]*?data-action="inbox-reply-all"/, 'in the composer’s head');
+  // The choice made for this message is kept across redraws; one made for another is not.
+  assert.match(choice(mail({ replyAllChoice: { id: 'm-reply-1', all: false } })), /<option value="sender" selected>Reply to sender<\/option>/);
+  assert.match(choice(mail({ replyAllChoice: { id: 'm-reply-2', all: false } })), /<option value="all" selected>/);
+  // Nine people: native answers the sender unless asked.
+  m.data.cc = Array.from({ length: 8 }, (_, i) => ({ emailAddress: { address: `person${i}@example.org` } }));
+  assert.match(choice(mail()), /<option value="sender" selected>/);
+  assert.match(choice(mail({ replyAllChoice: { id: 'm-reply-1', all: true } })), /<option value="all" selected>/);
+  // Teams chats have no such choice, nor does mail Connect may not send (the reply is copied).
+  assert.equal(choice(view(s)), '');
+  s.connection.enabled = s.connection.enabled.filter(c => c !== 'mail_send');
+  assert.equal(choice(mail()), '');
+});
+
+test('a draft your Reply Twin made says so, with its playbook and confidence', () => {
+  const s = withTwin(snapshot(), NOW);
+  s.records.push(aiDraftFor(s, 'c-reply-1', { options: { twin: true, ruleId: 'rule-dm-jordan', playbookUsed: 'close-teammates', confidence: 0.914 } }));
+  const provenance = view(s).match(/<div class="ws-draft-provenance"[\s\S]*?<\/ul>/)?.[0] || '';
+  assert.match(provenance, /<span>Drafted by your Reply Twin · close-teammates · 91%<\/span>/);
+  assert.match(provenance, /data-action="ai-draft-context"/, 'the messages it read are listed as for any draft');
+  // A draft kept from a held approval names no messages: no Context toggle.
+  const held = withTwin(snapshot(), NOW);
+  held.records.push(aiDraftFor(held, 'c-reply-1', { options: { twin: true, approvalId: 'ap-1', playbookUsed: '<b>x</b>', confidence: null }, provenance: { at: nowSec - 30 } }));
+  const kept = view(held).match(/<div class="ws-draft-provenance"[\s\S]*?<div class="ws-reply-actions">/)?.[0] || '';
+  assert.match(kept, /<span>Drafted by your Reply Twin · &lt;b&gt;x&lt;\/b&gt;<\/span>/, 'no confidence when there is none; every value escaped');
+  assert.doesNotMatch(kept, /data-action="ai-draft-context"/);
+  // A Draft with AI draft keeps its own line.
+  const manual = snapshot();
+  manual.records.push(aiDraftFor(manual, 'c-reply-1'));
+  assert.match(view(manual), /Drafted with Claude Code · Sonnet 4\.5 · 3 s · from 2 messages/);
+  assert.doesNotMatch(view(manual).match(/<div class="ws-draft-provenance"[\s\S]*?<\/ul>/)[0], /Reply Twin/);
+});
+
+test('the Draft with AI popover offers your Reply skill only when a skill pack is set up', () => {
+  // Native says whether a draft would use the pack (`draftSkillReady`): a granted vault without
+  // a Reply skill is `primaryAvailable` but not ready.
+  assert.equal(contract('twin-skill-pack').draftSkillReady, true);
+  assert.equal(replySkillReady(contract('twin-skill-pack')), true);
+  for (const pack of [{ primaryAvailable: true, draftSkillReady: false }, { primaryAvailable: true }, {}, null, undefined]) assert.equal(replySkillReady(pack), false);
+  // Shown: on by default, or as the user left it last time.
+  assert.deepEqual(withSkillOption(defaultOptions('mail'), true), { ...defaultOptions('mail'), useSkill: true });
+  assert.equal(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, true).useSkill, false);
+  // Not shown: the choice stays out of the popover and of the request.
+  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, false), defaultOptions('mail'));
+  // Status unread (`null`): a remembered "off" is still sent, so a failed read never turns the skill on.
+  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, null), { ...defaultOptions('mail'), useSkill: false });
+  for (const remembered of [true, undefined]) assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: remembered }, null), defaultOptions('mail'));
+  assert.equal(readOptions('{"useSkill":false}', 'mail').useSkill, false, 'remembered with the other options');
+  assert.equal('useSkill' in readOptions('{"useSkill":"yes"}', 'mail'), false);
+
+  const s = snapshot();
+  const pop = (options, skillShown) => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options, skillShown, instructions: '' } });
+  const box = /<input(?=[^>]*id="draft-use-skill")[^>]*>/;
+  const on = pop(withSkillOption(defaultOptions('chat'), true), true);
+  assert.match(on, /<input(?=[^>]*id="draft-use-skill")(?=[^>]*name="useSkill")(?=[^>]*data-action="ai-draft-skill")(?=[^>]*\bchecked\b)[^>]*>/);
+  assert.match(on, /Use my Reply skill &amp; voice/);
+  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useSkill: false }, true).match(box)[0], /\bchecked\b/);
+  assert.doesNotMatch(pop(defaultOptions('chat'), false), box, 'no skill pack, no box');
+  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useSkill: false }, false), box, 'a remembered "off" sent after a failed read shows no box');
+
+  // The request carries the box only when it was shown.
+  const m = message(s, 'c-reply-1');
+  assert.equal(draftRequest(m, withSkillOption(defaultOptions('chat'), true)).useSkill, true);
+  assert.equal(draftRequest(m, { ...defaultOptions('chat'), useSkill: false }).useSkill, false);
+  assert.equal('useSkill' in draftRequest(m, defaultOptions('chat')), false);
+  assert.equal('useSkill' in draftRequest(m, { ...defaultOptions('chat'), useSkill: 'yes' }), false);
+});
+
+test('a draft written with your Reply skill says so and lists the files it drew on as plain text', () => {
+  const provenanceOf = options => {
+    const s = snapshot();
+    s.records.push(aiDraftFor(s, 'c-reply-1', { options }));
+    return view(s).match(/<div class="ws-draft-provenance"[\s\S]*?<ul id="draft-context"/)?.[0] || '';
+  };
+  const made = provenanceOf(contract('draft-ai-skill').data.options);
+  // The playbook, then which Claude wrote it, as on any draft.
+  assert.match(made, /<span>Drafted with your Reply skill · formal-stakeholders · Claude Code · Sonnet 4\.5<\/span>/);
+  assert.equal((made.match(/class="ws-draft-source"/g) || []).length, 1, 'one provenance line');
+  const chips = [...made.matchAll(/<li class="ws-chip">([^<]*)<\/li>/g)].map(x => x[1]);
+  assert.deepEqual(chips, ['playbooks/formal-stakeholders.md', 'SKILL.md', 'context/about-me.md']);
+  assert.match(made, /<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">/);
+  assert.doesNotMatch(made, /<a\b/, 'a citation is never a link');
+
+  const hostile = provenanceOf({ skill: true, playbookUsed: '<b>x</b>', citations: ['<img src=x onerror=alert(1)>.md', 7, 'SKILL.md'] });
+  assert.match(hostile, /<span>Drafted with your Reply skill · &lt;b&gt;x&lt;\/b&gt; · Claude Code · Sonnet 4\.5<\/span>/);
+  assert.match(hostile, /<li class="ws-chip">&lt;img src=x onerror=alert\(1\)&gt;\.md<\/li><li class="ws-chip">SKILL\.md<\/li><\/ul>/);
+  assert.doesNotMatch(hostile, /<img|<b>/);
+
+  const bare = provenanceOf({ skill: true });
+  assert.match(bare, /<span>Drafted with your Reply skill · Claude Code · Sonnet 4\.5<\/span>/);
+  assert.doesNotMatch(bare, /ws-draft-cites/, 'no files, no list');
+  // Without the skill the line reads as before.
+  const plain = provenanceOf(contract('draft-ai-chat').data.options);
+  assert.match(plain, /Drafted with Claude Code · Sonnet 4\.5/);
+  assert.doesNotMatch(plain, /Reply skill|ws-draft-cites/);
 });
 
 // ---------------------------------------------------------------- Today

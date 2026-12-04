@@ -1,18 +1,52 @@
-// The Automations controller (DESIGN 6.6): the Run log pages, Run now, the editor dialog,
-// duplicate, delete and the links and sources of a run. app.js routes the `automation*` and
-// `run-*` actions here. Everything it touches is injected (the store, the app state, render,
-// route, the dialogs), so node:test drives it without a browser; only the editor's own form is
-// DOM.
+// The Automations controller (DESIGN 6.6, spec 5.6): the hub's six tabs — approvals and the
+// catch-up, reports, communication rules, workflows (the Audit Log's pages, Run now, the editor
+// dialog, duplicate, delete, the links and sources of a run), the reply skill — and the Thread
+// Inspector over them. app.js routes the `automation*` and `run-*` actions and `HUB_ACTIONS` here.
+// Everything it touches is injected (the store, the app state, render, route, the dialogs, focus,
+// Microsoft consent, the folder picker), so node:test drives it without a browser; only the
+// dialogs' own forms are DOM.
 import {
-  automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders, AUTOMATION_TABS, TEMPLATES,
+  automationEditor, draftFromAutomation, editorDraft, toAutomation, errorTarget, outputText, newAutomationDraft, duplicateDraft, needsSenders,
+  AUTOMATION_TABS, TEMPLATES, WORKFLOW_TEMPLATES, hubTab, ruleToSave, ruleForm, ruleDraft, learnForm, learnReview, approvalLines, approvalIsMail,
+  conversationRuleSave, ruleForTarget, namedChats,
 } from './view-automations.js';
 import { records } from './selectors.js';
 import { controlSelector, soleMatch } from './ui.js';
+import { unfinishedParts } from './draft-state.js';
+import { autopilotArmed, commRules, reportRuns, reportTasks, ruleForConversation } from './twin-model.js';
 
 /** Runs per Run log page (native allows up to 50). */
 export const RUNS_PAGE = 20;
-/** How long a new automation's row stays highlighted after it is created. */
+/** How long a new automation's row, or a rule opened from the inspector, stays highlighted. */
 export const HIGHLIGHT_MS = 3000;
+
+/** The hub's actions without the `automation` prefix, which app.js also routes here, and the
+ *  Inbox pill's `twin-rule-mode`. */
+export const HUB_ACTIONS = new Set([
+  'inspect-event', 'close-inspector', 'send-inspector-followup', 'approve-send', 'dismiss-approval', 'downgrade-rule',
+  'select-report', 'open-report', 'promote-report-tasks', 'rule-field', 'open-new-rule', 'open-learn-style', 'save-playbook', 'save-standalone',
+  'twin-rule-mode',
+]);
+
+/**
+ * The page's view state: the tab the hash names, the Audit Log's pages, the report read, the rule
+ * opened from the inspector, the filters, the catch-up (`twin_digest`) and the reply skill
+ * (`skill_pack_status`) as read, the open inspector, text typed into the page (kept across
+ * renders by `data-keep`), sentences at the place they are about and the reply-all choices.
+ */
+export function newAutomationsState(extra = {}) {
+  return {
+    tab: 'catchup', highlight: null,
+    runs: { items: null, next: null, error: '', filter: '', expanded: [], loadingMore: false },
+    report: null, rule: null, ruleFilter: 'all', logFilter: 'all',
+    digest: { period: '24h', data: null, loading: false, error: '', refreshing: false },
+    pack: { data: null, loading: false, error: '' },
+    playbook: null, inspector: null, text: {}, errors: {}, replyAll: {},
+    // Sends on their way (`followup:<event>`, `approval:<id>`): their buttons stay off until done.
+    sending: {},
+    ...extra,
+  };
+}
 
 /** What changes when a run starts, ends or is stored: the Run log reads its first page again. */
 export const runSignature = s => [
@@ -20,30 +54,58 @@ export const runSignature = s => [
   ...s.jobs.filter(j => j.kind === 'automation_run').map(j => `${j.id}:${j.state}`),
 ].sort().join('|');
 
-/** Where a clicked notification about an automation run goes: its run, open, in the Run log. */
+/** Where a clicked notification goes: a held reply to its approval in Approvals & Catch-up; an
+ *  automation run to its run, open, in the Run log. */
 export function notificationTarget(payload) {
+  if (payload?.approvalId) return { tab: 'catchup', approvalId: String(payload.approvalId) };
   if (!payload?.runId) return null;
   return { tab: 'runs', filter: payload.automationId || '', expanded: [payload.runId] };
 }
+
+/** The Microsoft permission a reply needs, by where it goes. */
+const SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+/** "New messages arrived …": native refused because the thread moved since it was read. */
+const MOVED = /^New messages arrived/;
+/** What `sendOnce` answers when the same send is already on its way. */
+const BUSY = Symbol('busy');
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const quote = id => String(id ?? '').replace(/["\\]/g, '\\$&');
+const messageOf = err => err?.message || String(err);
+const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
 
 /**
  * `state` is the app state (`state.route`, `state.ai`, `state.automations`); `snap()` the current
  * snapshot; `mutate(op, data)` a fenced write that re-renders; `route(name, tab)` navigation;
  * `render()` a re-render; `openModal`, `confirmModal` and `toast` the dialogs; `ensureClaudeChoice()`
  * asks which Claude writes (null when cancelled); `writeText` copies; `modalOpen()` says whether
- * a dialog is open; `dock.visible()` the page's section tabs in view.
+ * a dialog is open; `dock.visible()` the page's section tabs in view; `focus(selectors)` focuses
+ * the first that finds a control; `connect(caps)` asks Microsoft for permissions; `pickFolder()`
+ * answers a chosen folder's path (null when cancelled).
  */
 export function createAutomationsController({
   state, store, snap, mutate, route, render, openModal, confirmModal, toast, ensureClaudeChoice, writeText,
   modalOpen = () => false, later = (fn, ms) => setTimeout(fn, ms), dock = { visible: () => [] },
+  focus = () => {}, connect = async () => {}, pickFolder = async () => null,
 }) {
-  const ui = () => state.automations;
+  const ui = () => {
+    const u = state.automations;
+    for (const [key, value] of Object.entries(newAutomationsState())) if (u[key] === undefined) u[key] = value;
+    return u;
+  };
+  const hubOpen = () => state.route === 'automations';
+  /** Renders the page unless a dialog is open over it (which keeps its own state). */
+  const show = () => (hubOpen() && !modalOpen() ? render() : undefined);
   /** The Run log is in view, in whichever section holds it. */
-  const runLogOpen = () => state.route === 'automations' && dock.visible().includes('auto-runs');
+  const runLogOpen = () => hubOpen() && dock.visible().includes('auto-runs');
   const automation = id => snap().records.find(r => r.kind === 'automation' && r.id === id);
   const missing = () => new Error('This automation no longer exists. Refresh and try again.');
   let runLoads = 0;
+  let digestLoads = 0;
+  let packLoads = 0;
+  let inspectLoads = 0;
   let lastSignature = '';
+  /** The new rule dialog's state (its kind, the channel list's loading and error), while open. */
+  let ruleDialog = null;
 
   /**
    * Reads the Run log: the newest page (keeping as many runs as were shown, up to 50), or with
@@ -68,25 +130,63 @@ export function createAutomationsController({
       Object.assign(runs, { items: more ? [...(runs.items || []), ...page.runs] : page.runs, next: page.next, error: '', loadingMore: false });
     } catch (err) {
       if (load !== runLoads) return;
-      Object.assign(runs, { error: err?.message || String(err), loadingMore: false });
+      Object.assign(runs, { error: messageOf(err), loadingMore: false });
     }
     // The filter select keeps focus after a choice; render keeps it there.
     if (runLogOpen() && !modalOpen()) await render();
   }
 
+  /** Reads what the Twin handled in the chosen period (`twin_digest`, without asking Claude). */
+  async function loadDigest() {
+    const digest = ui().digest;
+    const load = ++digestLoads;
+    Object.assign(digest, { loading: true, error: '' });
+    try {
+      const data = await store.query('twin_digest', { period: digest.period });
+      if (load !== digestLoads) return;
+      Object.assign(digest, { data, loading: false });
+    } catch (err) {
+      if (load !== digestLoads) return;
+      Object.assign(digest, { error: messageOf(err), loading: false });
+    }
+    await show();
+  }
+
+  /** Reads the reply skill: its mode, playbooks, context cards and reference folders. */
+  async function loadPack() {
+    const pack = ui().pack;
+    const load = ++packLoads;
+    Object.assign(pack, { loading: true, error: '' });
+    try {
+      const data = await store.query('skill_pack_status', {});
+      if (load !== packLoads) return;
+      Object.assign(pack, { data, loading: false });
+    } catch (err) {
+      if (load !== packLoads) return;
+      Object.assign(pack, { error: messageOf(err), loading: false });
+    }
+    await show();
+  }
+  const unread = st => !st.data && !st.loading && !st.error;
+
   /**
    * The page's sections changed: the tab the hash names is the one `fresh` brought into view (a
    * tab chosen, moved or expanded there), or, when the one chosen last is out of view, the first
-   * in view; the Run log reads its newest page when it came into view.
+   * in view. The Audit Log reads its newest page when it came into view; the catch-up and the
+   * reply skill are read once, when a tab that shows them is first in view.
    */
   function follow(fresh = []) {
     const shown = dock.visible();
     const nameOf = id => AUTOMATION_TABS.find(([, tab]) => tab === id)?.[0];
     const came = fresh.filter(id => shown.includes(id));
-    const current = AUTOMATION_TABS.find(([id]) => id === ui().tab)?.[1];
+    const current = AUTOMATION_TABS.find(([id]) => id === hubTab(ui().tab))?.[1];
     if (came.length === 1) ui().tab = nameOf(came[0]);
     else if (shown.length && !shown.includes(current)) ui().tab = nameOf(shown[0]);
-    return came.includes('auto-runs') && runLogOpen() ? loadRuns() : undefined;
+    const loads = [];
+    if (came.includes('auto-runs') && runLogOpen()) loads.push(loadRuns());
+    if (hubOpen() && shown.includes('auto-catchup') && unread(ui().digest)) loads.push(loadDigest());
+    if (hubOpen() && (shown.includes('auto-studio') || shown.includes('auto-rules')) && unread(ui().pack)) loads.push(loadPack());
+    return loads.length ? Promise.all(loads) : undefined;
   }
 
   /** A new snapshot: the Run log reloads when a run started, ended or was stored. */
@@ -107,7 +207,7 @@ export function createAutomationsController({
     if (!rec) throw missing();
     if (!(await claudeReadyFor(rec.data))) return false;
     await mutate('automation_run_now', { id });
-    toast(`“${rec.data.name}” is running. Its result appears in the Run log${rec.data.deliver?.today ? ' and on Today' : ''}.`, 'success');
+    toast(`“${rec.data.name}” is running. Its result appears in the Audit Log${rec.data.deliver?.report ? ', in Reports & Briefings' : ''}${rec.data.deliver?.today ? ' and on Today' : ''}.`, 'success');
     return true;
   }
 
@@ -124,13 +224,13 @@ export function createAutomationsController({
     if (!rec) return undefined;
     return confirmModal({
       title: `Delete “${rec.data.name}”?`,
-      text: 'Its run log is deleted with it, and a run in progress stops. Reply drafts it prepared stay in your Inbox.',
-      confirm: 'Delete automation', variant: 'danger', initialFocus: 'cancel', guard: true,
+      text: 'Its runs and reports are deleted with it, and a run in progress stops. Reply drafts and tasks it made stay.',
+      confirm: 'Delete workflow', variant: 'danger', initialFocus: 'cancel', guard: true,
       onConfirm: async () => {
         await mutate('automation_delete', { id });
         const runs = ui().runs;
         runs.items = runs.items?.filter(r => r.data.automationId !== id) || null;
-        toast('Automation deleted.', 'success');
+        toast('Workflow deleted.', 'success');
       },
     });
   }
@@ -152,26 +252,26 @@ export function createAutomationsController({
     }
   }
 
-  /** Shows a new automation in the list for a moment. */
+  /** Shows a new workflow in the list for a moment. */
   async function showCreated(id) {
     ui().highlight = id;
-    await route('automations', 'automations');
+    await route('automations', 'workflows');
     later(() => {
       if (ui().highlight !== id) return;
       ui().highlight = null;
-      if (state.route === 'automations' && !modalOpen()) render();
+      show();
     }, HIGHLIGHT_MS);
   }
 
-  /** Opens a run in the Run log, filtered to its automation (Today's card, a notification). */
+  /** Opens a run in the Audit Log, filtered to its automation (Today's card, a notification). */
   async function openRun(runId, automationId = '') {
     Object.assign(ui().runs, { filter: automationId || '', items: null, next: null, expanded: [runId] });
     return route('automations', 'runs');
   }
 
-  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error });
+  const editorCtx = (error = null) => ({ zone: snap().settings.timeZone, ai: state.ai, error, chats: namedChats(snap()) });
 
-  /** Renders the editor again from its own form (a trigger, event, profile or reply-draft change, or an error). */
+  /** Renders the editor again from its own form (a family, event, profile, report or reply change, or an error). */
   function refreshEditor(form, change = {}, error = null) {
     const body = form?.querySelector('#automation-editor');
     if (!body) return null;
@@ -186,7 +286,7 @@ export function createAutomationsController({
     return body;
   }
 
-  /** The editor for a new or saved automation (`draft` from `draftFromAutomation`). */
+  /** The editor for a new or saved workflow (`draft` from `draftFromAutomation`). */
   async function openEditor(draft, { title } = {}) {
     // Profiles and models for the AI choice; a failure leaves "Default" to choose.
     if (state.ai?.status !== 'ready') {
@@ -194,10 +294,10 @@ export function createAutomationsController({
     }
     const creating = !draft.id;
     const dialog = openModal({
-      title: title || (creating ? 'New automation' : `Edit “${draft.name}”`),
-      subtitle: 'Claude prepares, you decide. Automations never send anything.',
+      title: title || (creating ? 'New workflow / report' : `Edit “${draft.name}”`),
+      subtitle: 'Claude reads only what you tick. Replies it sends go through your Twin’s checks.',
       body: `<div class="ws-auto-editor" id="automation-editor">${automationEditor(draft, editorCtx())}</div>`,
-      submit: creating ? 'Create automation' : 'Save changes',
+      submit: creating ? 'Create workflow' : 'Save changes',
       size: 'lg',
       onSubmit: async form => {
         const current = editorDraft(form);
@@ -212,7 +312,7 @@ export function createAutomationsController({
         const name = result.data.name.trim();
         toast(creating
           ? `“${name}” is ready${result.data.enabled ? '' : '. It stays off until you turn it on'}.${result.todayCard ? ' Its results appear in Automation results on Today.' : ''}`
-          : 'Automation saved.', 'success');
+          : 'Workflow saved.', 'success');
         if (creating && result.record?.id) {
           dialog.close();
           await showCreated(result.record.id);
@@ -222,23 +322,561 @@ export function createAutomationsController({
       },
     });
     dialog.classList.add('ws-auto-modal');
-    // The Draft replies template needs its senders first.
+    // The SLA and draft-reply templates need their senders first.
     if (needsSenders(draft)) dialog.querySelector('#auto-senders')?.focus({ preventScroll: true });
     return dialog;
   }
 
-  /** The `automation*` and `run-*` actions. `el` is the control (its dataset, value, checked). */
+  // ---------------------------------------------------------------- the Thread Inspector
+
+  /**
+   * Opens the inspector on a Twin event, an approval or a run (`twin_event_inspect`) and moves
+   * focus into it. `notice` is a sentence over its thread (with Send anyway); focus goes back to
+   * `opener` when it closes.
+   */
+  async function inspect(eventId, { notice = null, opener } = {}) {
+    const prev = ui().inspector;
+    const load = ++inspectLoads;
+    // A follow-up belongs to its thread: another event's drawer opens without it.
+    if (ui().text.followup && ui().text.followup.eventId !== eventId) delete ui().text.followup;
+    // `shown`: the drawer is on screen already, so a redraw does not slide it in again.
+    ui().inspector = {
+      eventId, loading: true, answer: null, error: '', notice, shown: !!prev,
+      opener: opener || (prev?.eventId === eventId && prev.opener) || `[data-action="inspect-event"][data-id="${quote(eventId)}"]`,
+    };
+    await show();
+    if (load === inspectLoads && ui().inspector) ui().inspector.shown = true;
+    try {
+      const answer = await store.query('twin_event_inspect', { eventId });
+      if (load !== inspectLoads || !ui().inspector) return;
+      Object.assign(ui().inspector, { answer, loading: false });
+    } catch (err) {
+      if (load !== inspectLoads || !ui().inspector) return;
+      Object.assign(ui().inspector, { error: messageOf(err), loading: false });
+    }
+    await show();
+    focus(['.ws-drawer [data-action="close-inspector"]']);
+  }
+
+  /** Closes the inspector; focus goes back to what opened it (unless `restore` is false). */
+  async function closeInspector({ restore = true } = {}) {
+    const st = ui().inspector;
+    if (!st) return false;
+    ui().inspector = null;
+    inspectLoads++;
+    await show();
+    if (restore && st.opener) focus([st.opener]);
+    return true;
+  }
+
+  /** Escape closes the inspector (an open menu has closed first). True when it did. */
+  async function key(ev) {
+    // Escape typed in a terminal session (or composing text) is the terminal's, not the inspector's.
+    if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || ev.target?.closest?.('.ws-term') || !ui().inspector) return false;
+    ev.preventDefault();
+    await closeInspector();
+    return true;
+  }
+
+  /** Sends a follow-up from the inspector, checked against the thread as it was read. */
+  async function sendFollowup(el) {
+    const st = ui().inspector;
+    if (!st) return undefined;
+    const eventId = el.dataset.id || st.eventId;
+    const typed = ui().text.followup;
+    const body = typed?.eventId === eventId ? String(typed.text ?? '').trim() : '';
+    if (!body) {
+      st.notice = { message: 'Write the follow-up first.' };
+      return show();
+    }
+    const seen = Number(el.dataset.inspectedAt);
+    const data = { eventId, body, ...(el.dataset.inspectedAt && Number.isFinite(seen) ? { inspectedAt: seen } : {}), ...(el.dataset.force === 'true' ? { forceAfterReview: true } : {}) };
+    // Nothing guards a forced follow-up natively: a second click while one is out sends nothing.
+    const failed = await sendOnce(`followup:${eventId}`, () => mutate('twin_followup_send', data));
+    if (failed === BUSY) return undefined;
+    if (failed) {
+      const err = failed;
+      const message = messageOf(err);
+      if (err?.code === 'conflict' && MOVED.test(message)) {
+        // The thread moved: read it again, the sentence and Send anyway above it.
+        return inspect(eventId, { notice: { message, force: { action: 'send-inspector-followup', id: eventId } }, opener: st.opener });
+      }
+      const channel = st.answer?.event?.channel || st.answer?.event?.targetKind;
+      st.notice = { message, ...(err?.code === 'permission_required' ? { consent: SEND_CAP[channel] || 'chat_send' } : {}) };
+      return show();
+    }
+    if (ui().text.followup?.eventId === eventId) delete ui().text.followup;
+    st.notice = null;
+    toast('Follow-up sent.', 'success');
+    return show();
+  }
+
+  /**
+   * Runs `send` unless the same send (`key`) is already on its way, with its buttons off (drawn
+   * from state, so a redraw keeps them off) until it is done. Returns BUSY when it didn't run,
+   * the error it failed with, or null.
+   */
+  async function sendOnce(key, send) {
+    if (ui().sending[key]) return BUSY;
+    ui().sending[key] = true;
+    try {
+      await show();
+      await send();
+      return null;
+    } catch (err) {
+      return err || new Error('The send failed.');
+    } finally {
+      delete ui().sending[key];
+    }
+  }
+
+  // ---------------------------------------------------------------- approvals
+
+  const approvalRecord = id => snap().records.find(r => r.kind === 'twin_approval' && r.id === id);
+  const sendCapOf = d => SEND_CAP[d.dispatchTarget?.kind || d.targetKind || d.channel] || 'chat_send';
+  /** Forgets an approval's typed lines, choice and sentence. */
+  function forgetApproval(id) {
+    const key = `approval:${id}`;
+    delete ui().errors[key];
+    delete ui().replyAll[id];
+    for (const k of Object.keys(ui().text)) if (k.startsWith(`${key}:`)) delete ui().text[k];
+  }
+
+  /** A refused resolve: at the card, and for a moved thread also in the inspector with Send anyway. */
+  async function approvalFailed(id, d, err, action) {
+    const key = `approval:${id}`;
+    const message = messageOf(err);
+    if (err?.code === 'conflict' && MOVED.test(message)) {
+      ui().errors[key] = { message, force: true };
+      return inspect(id, { notice: { message, force: { action, id } } });
+    }
+    if (err?.code === 'permission_required') ui().errors[key] = { message, consent: sendCapOf(d) };
+    else if (['conflict', 'validation', 'not_found'].includes(err?.code)) ui().errors[key] = { message };
+    else throw err;
+    return show();
+  }
+
+  /** Approve & send: the lines as edited (none of Claude's bracketed choices left), the reply-all
+   *  choice for mail; `force` after the person reviewed a thread that moved. */
+  async function approveSend(id, force) {
+    const rec = approvalRecord(id);
+    if (!rec) throw new Error('This approval has already been resolved.');
+    const d = rec.data || {};
+    const key = `approval:${id}`;
+    const original = approvalLines(d);
+    const lines = original.map((line, i) => ui().text[`${key}:${i}`] ?? line);
+    const open = lines.flatMap((line, i) => unfinishedParts(line, original[i]));
+    if (open.length) {
+      ui().errors[key] = { message: `Choose or fill in ${open.join(', ')} before you send.` };
+      return show();
+    }
+    const data = { approvalId: id, action: 'approve_send', editedMessages: lines };
+    if (approvalIsMail(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
+    if (force) data.forceAfterReview = true;
+    delete ui().errors[key];
+    const failed = await sendOnce(key, () => mutate('twin_approval_resolve', data));
+    if (failed === BUSY) return undefined;
+    if (failed) return approvalFailed(id, d, failed, 'approve-send');
+    forgetApproval(id);
+    if (ui().inspector?.eventId === id) await closeInspector({ restore: false });
+    toast(`Sent to ${d.targetLabel || 'the conversation'}.`, 'success');
+    return show();
+  }
+
+  /** Dismiss, or Switch rule to draft-only (the reply becomes a draft and its rule drafts from now on). */
+  async function resolveApproval(id, action) {
+    const rec = approvalRecord(id);
+    if (!rec) throw new Error('This approval has already been resolved.');
+    const failed = await sendOnce(`approval:${id}`, () => mutate('twin_approval_resolve', { approvalId: id, action }));
+    if (failed === BUSY) return undefined;
+    if (failed) return approvalFailed(id, rec.data || {}, failed, null);
+    forgetApproval(id);
+    if (ui().inspector?.eventId === id) await closeInspector({ restore: false });
+    const interrupted = rec.data?.status === 'unknown_outcome';
+    const workflow = String(rec.data?.ruleId || '').startsWith('workflow:');
+    toast(action === 'dismiss' ? (interrupted ? 'Dismissed.' : 'Dismissed. Nothing was sent.')
+      : workflow ? 'Kept as a draft in your Inbox; the automation no longer sends on its own.' : 'Kept as a draft in your Inbox; its rule drafts from now on.', 'success');
+    return show();
+  }
+
+  /** Opens the hub on an approval, its first line focused (Today's card, a notification). */
+  async function openApproval(id) {
+    await route('automations', 'catchup');
+    focus([`[data-keep="approval:${quote(id)}:0"]`, `[data-approval="${quote(id)}"] [data-action="approve-send"]`]);
+  }
+
+  // ---------------------------------------------------------------- the catch-up
+
+  async function refreshDigest() {
+    const digest = ui().digest;
+    if (!digest.data || digest.error) return loadDigest();
+    // The same counter as `loadDigest`: a period chosen meanwhile wins and this answer is dropped.
+    const load = ++digestLoads;
+    digest.refreshing = true;
+    await show();
+    try {
+      const data = await mutate('twin_digest', { period: digest.period, refresh: true });
+      if (load === digestLoads) digest.data = data;
+    } finally {
+      digest.refreshing = false;
+      await show();
+    }
+    return undefined;
+  }
+
+  // ---------------------------------------------------------------- reports
+
+  async function openReport(runId) {
+    ui().report = runId;
+    return route('automations', 'reports');
+  }
+
+  /** The report's suggested tasks that aren't in Tasks yet, added as yours; a second click while
+   *  they are on their way adds nothing. */
+  async function promoteReportTasks(id) {
+    const run = reportRuns(snap(), ui().runs.items || []).find(r => r.id === id);
+    if (!run) throw new Error('This report is no longer available.');
+    const name = automation(run.data.automationId)?.data.name || run.data.automationName || 'Workflow';
+    const pending = reportTasks(snap(), run).tasks.filter(t => !t.inTasks);
+    if (!pending.length) return toast('These tasks are already in Tasks.', 'info');
+    const failed = await sendOnce(`report-tasks:${id}`, async () => {
+      for (const t of pending) {
+        await mutate('task_save', { text: t.title, status: 'todo', owner: 'You', log: `Created by workflow "${name}"`, ...(t.due ? { due: t.due } : {}) });
+      }
+    });
+    if (failed === BUSY) return undefined;
+    if (failed) throw failed;
+    return toast(`${pending.length} task${pending.length === 1 ? '' : 's'} added to Tasks.`, 'success');
+  }
+
+  // ---------------------------------------------------------------- communication rules
+
+  const ruleOf = id => commRules(snap()).find(r => r.id === id);
+
+  /** Saves a whole rule; a sentence from native stays at the rule. */
+  async function saveRule(data, { revert } = {}) {
+    const key = `rule:${data.id}`;
+    delete ui().errors[key];
+    try {
+      await mutate('comm_rule_save', data);
+    } catch (err) {
+      revert?.();
+      if (!['validation', 'invalid_input', 'conflict', 'not_found'].includes(err?.code)) throw err;
+      ui().errors[key] = { message: messageOf(err) };
+    }
+    return show();
+  }
+
+  /** One field of a rule changed (a select, a number, the topics): the rule with that change. */
+  async function ruleField(el) {
+    const rule = ruleOf(el.dataset.id);
+    if (!rule) throw new Error('This rule no longer exists. Refresh and try again.');
+    const field = el.dataset.field;
+    let value = el.value;
+    if (field === 'settleSecs' || field === 'confidenceThreshold') {
+      value = Number(String(el.value).replace(',', '.'));
+      if (!String(el.value).trim() || !Number.isFinite(value)) {
+        ui().errors[`rule:${rule.id}`] = { message: field === 'settleSecs' ? 'Enter the settle time in seconds, from 15 to 300.' : 'Enter a confidence between 0.50 and 1.00.' };
+        return show();
+      }
+    }
+    if (field === 'topics') value = splitList(el.value);
+    if (field === 'mode' && value === 'auto' && rule.mode !== 'auto') {
+      // Sending on the person's behalf waits for their answer; the select shows the old mode until then.
+      el.value = rule.mode;
+      return confirmAutoReply(rule.label || rule.targetRef, rule.confidenceThreshold, () => saveRule({ ...ruleToSave(rule), mode: 'auto' }));
+    }
+    return saveRule({ ...ruleToSave(rule), [field]: value });
+  }
+
+  /**
+   * Asks before a rule replies on its own: what it sends, what still waits, and, while auto-replies
+   * are paused for every rule, that this turns them on (naming the other rules that start sending).
+   * `save` stores the rule; on Cancel nothing changes.
+   */
+  function confirmAutoReply(name, threshold, save) {
+    const s = snap();
+    const armed = autopilotArmed(s);
+    const others = commRules(s).filter(r => r.enabled && r.mode === 'auto').length;
+    const sure = Math.round((Number.isFinite(threshold) ? threshold : 0.85) * 100);
+    const paused = armed ? '' : ` Auto-replies are paused for every rule now, so this turns them on${others ? `: ${others === 1 ? '1 other rule' : `${others} other rules`} set to Auto-reply will start sending too` : ''}.`;
+    return confirmModal({
+      title: `Let your Twin reply on its own in “${name}”?`,
+      text: `It sends replies as you when it is at least ${sure}% sure. Replies with risk flags, lower confidence or a newer message in the conversation still wait for you in Approvals & Catch-up. You can pause all auto-replies at the top of Automations.${paused}`,
+      confirm: 'Turn on auto-reply',
+      onConfirm: async () => {
+        await save();
+        if (!armed) await mutate('autopilot_set', { armed: true });
+        toast(`Auto-reply on for “${name}”.`, 'success');
+      },
+    });
+  }
+
+  function confirmRuleDelete(id) {
+    const rule = ruleOf(id);
+    if (!rule) return undefined;
+    return confirmModal({
+      title: `Delete the rule for “${rule.label || rule.targetRef}”?`,
+      text: 'Your Twin then treats this conversation by your other rules. Replies it sent stay sent.',
+      confirm: 'Delete rule', variant: 'danger', initialFocus: 'cancel',
+      onConfirm: async () => {
+        await mutate('comm_rule_delete', { id });
+        delete ui().errors[`rule:${id}`];
+        toast('Rule deleted.', 'success');
+      },
+    });
+  }
+
+  /**
+   * The Inbox pill (spec 5.4): `mode` for the conversation of message `id`, saved as the Rules tab
+   * saves a rule (`comm_rule_save`). Its own rule changes, or a rule for just this conversation is
+   * added; the mode it already has writes nothing. A refusal goes to app.js, which shows it.
+   */
+  async function conversationMode(id, mode) {
+    const s = snap();
+    const message = s.records.find(r => r.kind === 'message' && r.id === id);
+    if (!message) throw new Error('This conversation is no longer in Connect. Refresh and try again.');
+    const rule = ruleForConversation(s, message);
+    if ((rule?.mode ?? 'off') === mode) return undefined;
+    const data = conversationRuleSave(s, message, mode);
+    if (!data) throw new Error('Your Twin cannot answer this conversation.');
+    if (mode === 'auto') {
+      // A mail rule names the sender: all their mail, not this thread alone.
+      const label = `${data.targetKind === 'mail' ? 'mail from ' : ''}${data.label || data.targetRef}`;
+      return confirmAutoReply(label, data.confidenceThreshold ?? rule?.confidenceThreshold, () => mutate('comm_rule_save', data));
+    }
+    await mutate('comm_rule_save', data);
+    const name = `${data.targetKind === 'mail' ? 'mail from ' : ''}“${data.label || data.targetRef}”`;
+    toast(mode === 'draft' ? `Auto-draft on for ${name}. Your Twin prepares replies here for you to send.` : `Reply Twin off for ${name}.`, 'success');
+    return undefined;
+  }
+
+  /** Inspector → Tune rule / playbook (and every other link to a tab): the drawer closes. */
+  async function openTab(el) {
+    const tab = hubTab(el.dataset.tab);
+    const rule = el.dataset.rule;
+    if (ui().inspector) await closeInspector({ restore: false });
+    if (rule) Object.assign(ui(), { rule, ruleFilter: 'all' });
+    await route('automations', tab);
+    if (!rule) return;
+    focus([`[data-action="automation-rule-toggle"][data-id="${quote(rule)}"]`]);
+    later(() => {
+      if (ui().rule !== rule) return;
+      ui().rule = null;
+      show();
+    }, HIGHLIGHT_MS);
+  }
+
+  /** The new rule dialog's body again, from its own form (the kind or "Reply when" changed). */
+  function refreshRuleForm(form, change = {}) {
+    const body = form?.querySelector?.('#rule-form');
+    if (!body || !ruleDialog) return;
+    const fd = new FormData(form);
+    const draft = ruleDialog.draft;
+    const now = ruleDraft(fd, { s: snap() });
+    // A new kind takes its own target and its own default for when to reply.
+    const kindChanged = now.targetKind !== draft.targetKind;
+    Object.assign(draft, {
+      targetKind: now.targetKind, label: String(fd.get('rule-label') || ''), mode: now.mode, playbook: now.playbook,
+      topics: splitList(fd.get('rule-topics')),
+      targetRef: kindChanged ? undefined : now.targetRef || draft.targetRef,
+      relevance: kindChanged ? undefined : now.relevance,
+      channelError: kindChanged ? null : draft.channelError,
+    }, change);
+    // The control just changed is replaced: focus goes back to its new copy.
+    const focused = form.ownerDocument.activeElement;
+    const selector = focused && body.contains(focused) ? controlSelector(focused) : null;
+    body.innerHTML = ruleForm(draft, { s: snap(), pack: ui().pack.data });
+    if (selector) soleMatch(body, selector)?.focus({ preventScroll: true });
+  }
+
+  function openNewRule() {
+    if (unread(ui().pack)) loadPack().catch(() => {});
+    ruleDialog = { draft: { targetKind: 'dm' } };
+    return openModal({
+      title: 'New communication rule',
+      subtitle: 'How your Twin treats one chat, channel or sender.',
+      body: `<div class="ws-auto2-rule-dialog" id="rule-form">${ruleForm(ruleDialog.draft, { s: snap(), pack: ui().pack.data })}</div>`,
+      submit: 'Add rule',
+      onClose: () => { ruleDialog = null; },
+      onSubmit: async form => {
+        const data = ruleDraft(form, { s: snap() });
+        if (!data.targetRef) throw new Error(data.targetKind === 'mail' ? 'Enter an address or a domain such as @example.com.' : 'Choose the chat or channel this rule is for.');
+        // One rule per chat, channel or sender: a second would only compete with the first.
+        const taken = ruleForTarget(snap(), data.targetKind, data.targetRef);
+        if (taken) throw new Error(`“${taken.label || data.label || data.targetRef}” has a rule already. Change it in the rules list.`);
+        // Auto-reply sends as the person: the rule starts as Auto-draft and asks before it sends.
+        const auto = data.mode === 'auto';
+        const result = await mutate('comm_rule_save', auto ? { ...data, mode: 'draft' } : data);
+        ruleDialog = null;
+        toast(`Rule added for “${data.label || data.targetRef}”.`, 'success');
+        // Native answers with the saved rule (its id and defaults) before the next snapshot lands.
+        const saved = auto && (result?.rule ? { ...result.rule, id: result.id } : ruleForTarget(snap(), data.targetKind, data.targetRef));
+        if (saved?.id) later(() => confirmAutoReply(saved.label || saved.targetRef, saved.confidenceThreshold, () => mutate('comm_rule_save', { ...ruleToSave(saved), mode: 'auto' })), 0);
+        return undefined;
+      },
+    });
+  }
+
+  /** Lists the Teams channels (`sources_more`) for the new rule dialog; a refusal offers access. */
+  async function loadChannels(form) {
+    if (!ruleDialog) ruleDialog = { draft: { targetKind: 'channel' } };
+    const draft = ruleDialog.draft;
+    Object.assign(draft, { targetKind: 'channel', channelsLoading: true, channelError: null });
+    refreshRuleForm(form, { channelsLoading: true });
+    try {
+      await mutate('sources_more', { kind: 'channels' });
+    } catch (err) {
+      draft.channelError = { message: messageOf(err), ...(err?.code === 'permission_required' ? { consent: 'channels' } : {}) };
+    }
+    draft.channelsLoading = false;
+    refreshRuleForm(form, { channelsLoading: false, channelError: draft.channelError });
+  }
+
+  // ---------------------------------------------------------------- Autopilot
+
+  function autopilot(el) {
+    if (el.checked) {
+      // Turning auto-replies on sends on the person's behalf: the switch waits for the answer.
+      el.checked = false;
+      const auto = commRules(snap()).filter(r => r.enabled && r.mode === 'auto');
+      const names = auto.slice(0, 3).map(r => `“${r.label || r.targetRef}”`).join(', ') + (auto.length > 3 ? ` and ${auto.length - 3} more` : '');
+      return confirmModal({
+        title: 'Turn auto-replies on?',
+        text: auto.length
+          ? `Only rules whose Mode is Auto-reply send on their own: ${names}. They send confident answers as you; replies with risk flags, lower confidence or a newer message in the conversation still wait for you. Every other rule keeps drafting.`
+          : 'No rule is set to Auto-reply yet, so nothing is sent until you set one rule’s Mode to Auto-reply. Every other rule keeps drafting.',
+        confirm: 'Turn on',
+        onConfirm: async () => {
+          await mutate('autopilot_set', { armed: true });
+          toast('Auto-replies on.', 'success');
+        },
+      });
+    }
+    return mutate('autopilot_set', { armed: false })
+      .then(() => toast('Auto-replies paused. Every rule prepares drafts for you.', 'success'))
+      .catch(err => { el.checked = true; throw err; });
+  }
+
+  // ---------------------------------------------------------------- the reply skill
+
+  /** A change to the reply skill (`skill_*`): the skill is read again after it. */
+  async function packChange(op, data, { errorKey, done } = {}) {
+    if (errorKey) delete ui().errors[errorKey];
+    let result;
+    try {
+      result = await mutate(op, data);
+    } catch (err) {
+      if (!errorKey) throw err;
+      ui().errors[errorKey] = { message: messageOf(err) };
+      return show();
+    }
+    if (result?.pack) ui().pack.data = result.pack;
+    done?.(result);
+    await loadPack();
+    return result;
+  }
+
+  async function savePlaybook(slug) {
+    const key = `playbook:${slug}`;
+    const current = ui().pack.data?.playbooks?.find(p => p.slug === slug);
+    const markdown = ui().text[key] ?? current?.markdown ?? '';
+    return packChange('skill_playbook_save', { slug, markdown }, {
+      errorKey: key,
+      done: () => { delete ui().text[key]; toast('Playbook saved.', 'success'); },
+    });
+  }
+
+  async function saveContext(name) {
+    const key = `context:${name}`;
+    const current = ui().pack.data?.contextFiles?.find(c => c.key === name);
+    const markdown = ui().text[key] ?? current?.markdown ?? '';
+    return packChange('skill_context_save', { key: name, markdown }, {
+      errorKey: key,
+      done: () => { delete ui().text[key]; toast('Saved.', 'success'); },
+    });
+  }
+
+  /** Learn my voice: which playbook and which sent messages, then the playbook Claude wrote to review. */
+  function openLearn() {
+    return openModal({
+      title: 'Learn my voice',
+      subtitle: 'Claude reads messages you sent and writes a playbook for you to review.',
+      body: learnForm(ui().pack.data),
+      submit: 'Read my messages',
+      onSubmit: async (form, dialog) => {
+        const slug = String(form.get('learn-slug') || '').trim();
+        if (!SLUG.test(slug)) throw new Error(`Invalid playbook slug "${slug}": use lowercase letters, digits, or hyphens.`);
+        const scopeKind = String(form.get('learn-scope') || 'auto');
+        const targetRef = String(form.get('learn-target') || '').trim() || '*';
+        const answer = await store.query('skill_learn_voice', { slug, scopeKind, targetRef });
+        dialog?.close?.();
+        openLearnReview({ ...answer, slug: answer?.slug || slug });
+        return undefined;
+      },
+    });
+  }
+
+  function openLearnReview(answer) {
+    const { slug } = answer;
+    return openModal({
+      title: `Review the “${slug}” playbook`,
+      subtitle: 'Saved to your reply skill. Your Twin uses it for the rules that name it, or when it fits best.',
+      body: learnReview(answer),
+      submit: 'Save playbook',
+      size: 'lg',
+      onSubmit: async form => {
+        const markdown = String(form.get('learn-markdown') ?? '');
+        await packChange('skill_playbook_save', { slug, markdown }, {
+          done: () => {
+            ui().playbook = slug;
+            delete ui().text[`playbook:${slug}`];
+            toast(`Playbook “${slug}” saved.`, 'success');
+          },
+        });
+        return undefined;
+      },
+    });
+  }
+
+  async function addFolder() {
+    const path = await pickFolder();
+    if (!path) return undefined;
+    return packChange('skill_ref_folder_add', { path });
+  }
+
+  // ---------------------------------------------------------------- actions
+
+  /** The text a control holds, kept across renders: `data-keep` fields and the inspector's follow-up. */
+  function input(el) {
+    const keep = el?.dataset?.keep;
+    if (keep) {
+      ui().text[keep] = el.value;
+      return true;
+    }
+    if (el?.id === 'inspector-followup') {
+      const eventId = ui().inspector?.eventId;
+      if (eventId) ui().text.followup = { eventId, text: el.value };
+      return true;
+    }
+    return false;
+  }
+
+  /** The `automation*`, `run-*` and `HUB_ACTIONS` actions. `el` is the control (its dataset, value, checked). */
   async function handle(action, el) {
     const id = el.dataset?.id;
-    el.closest?.('details')?.removeAttribute('open');
+    el.closest?.('details')?.removeAttribute?.('open');
     const runs = ui().runs;
+    const force = el.dataset?.force === 'true';
     switch (action) {
       // The section tab of that page tab (`runs` is `auto-runs` …), wherever it sits.
-      case 'automations-tab': return route('automations', el.dataset.tab);
+      case 'automations-tab': return openTab(el);
+      case 'twin-rule-mode': return conversationMode(id, el.dataset.mode);
       case 'automation-new': return openEditor(newAutomationDraft());
       case 'automation-template': {
-        const template = TEMPLATES.find(t => t.id === id);
-        return template ? openEditor(draftFromAutomation(template.automation), { title: `New automation: ${template.name}` }) : undefined;
+        const template = WORKFLOW_TEMPLATES.find(t => t.id === id) || TEMPLATES.find(t => t.id === id);
+        if (!template) return undefined;
+        return openEditor(draftFromAutomation(template.automation), { title: template.id === 'custom' ? 'New workflow / report' : `New workflow: ${template.name}` });
       }
       case 'automation-edit': {
         const rec = automation(id);
@@ -276,16 +914,82 @@ export function createAutomationsController({
         }
       }
       case 'run-link': return store.query('open_source', { kind: 'automation_run', id, link: Number(el.dataset.link) });
-      // Inside the editor: the trigger kind, the event, the profile or the reply draft changed.
+      // Inside the editor: the family, the event, the profile, the report or the reply changed.
       case 'automation-kind': {
         const form = el.closest('form');
-        refreshEditor(form, { kind: el.dataset.kind });
+        refreshEditor(form, { family: el.dataset.kind });
         return form?.querySelector(`[data-action="automation-kind"][data-kind="${el.dataset.kind}"]`)?.focus();
       }
       case 'automation-form': return refreshEditor(el.closest('form'));
+
+      // The heading.
+      case 'automation-autopilot': return autopilot(el);
+      case 'open-new-rule': return openNewRule();
+
+      // Approvals & Catch-up.
+      case 'approve-send': return approveSend(id, force);
+      case 'dismiss-approval': return resolveApproval(id, 'dismiss');
+      case 'downgrade-rule': return resolveApproval(id, 'draft_only');
+      case 'automation-reply-all':
+        ui().replyAll[id] = el.value === 'all';
+        return undefined;
+      case 'automation-consent': return connect([el.dataset.cap]);
+      case 'automation-digest-period':
+        Object.assign(ui().digest, { period: el.value, data: null, error: '' });
+        await show();
+        // The render read the new period already (`follow`) when the catch-up is in view.
+        return ui().digest.loading || ui().digest.data ? undefined : loadDigest();
+      case 'automation-digest-refresh': return refreshDigest();
+
+      // Reports & Briefings.
+      case 'select-report':
+        ui().report = id;
+        return show();
+      case 'open-report': return openReport(id);
+      case 'promote-report-tasks': return promoteReportTasks(id);
+
+      // Communication Rules.
+      case 'rule-field': return ruleField(el);
+      case 'automation-rule-toggle': {
+        const rule = ruleOf(id);
+        if (!rule) throw new Error('This rule no longer exists. Refresh and try again.');
+        return saveRule({ ...ruleToSave(rule), enabled: el.checked }, { revert: () => { el.checked = !el.checked; } });
+      }
+      case 'automation-rule-delete': return confirmRuleDelete(id);
+      case 'automation-rule-filter':
+        ui().ruleFilter = el.dataset.value || 'all';
+        return show();
+      case 'automation-rule-form': return refreshRuleForm(el.closest('form'));
+      case 'automation-load-channels': return loadChannels(el.closest?.('form'));
+
+      // Voice & Knowledge.
+      case 'open-learn-style': return openLearn();
+      case 'automation-pick-playbook':
+        ui().playbook = el.dataset.slug;
+        return show();
+      case 'save-playbook': return savePlaybook(el.dataset.slug);
+      case 'save-standalone': return saveContext(el.dataset.key);
+      case 'automation-ref-add': return addFolder();
+      case 'automation-ref-remove': return packChange('skill_ref_folder_add', { path: el.dataset.path, remove: true });
+      case 'automation-pack-sync':
+        return packChange('skill_ref_folder_add', { syncClaudeHome: !!el.checked }).catch(err => { el.checked = !el.checked; throw err; });
+      case 'automation-pack-create': return packChange('skill_ref_folder_add', { mode: 'standalone', scaffoldStandalone: true });
+      case 'automation-pack-vault': return packChange('skill_ref_folder_add', { mode: 'knowledge_vault', vaultRoot: el.dataset.path });
+      case 'automation-pack-reload': return loadPack();
+
+      // Audit Log and the inspector.
+      case 'automation-log-filter':
+        ui().logFilter = el.value || 'all';
+        return show();
+      case 'inspect-event': return inspect(id);
+      case 'close-inspector': return closeInspector();
+      case 'send-inspector-followup': return sendFollowup(el);
       default: return undefined;
     }
   }
 
-  return { loadRuns, snapshotChanged, follow, runNow, duplicate, confirmDelete, save, openEditor, openRun, handle, runLogOpen };
+  return {
+    loadRuns, snapshotChanged, follow, runNow, duplicate, confirmDelete, save, openEditor, openRun, handle, runLogOpen,
+    input, key, inspect, closeInspector, openReport, openApproval, ruleFormState: () => ruleDialog?.draft || null,
+  };
 }

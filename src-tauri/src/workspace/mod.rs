@@ -1,5 +1,5 @@
 //! Personal Workspace domain. Installer orchestration continues to belong to the existing JS Engine.
-mod actions;
+pub mod actions;
 mod ai;
 mod ai_jobs;
 pub(crate) mod analytics;
@@ -10,20 +10,22 @@ mod credentials;
 mod curl;
 pub mod geometry;
 pub mod graph;
-mod inbox;
+pub mod inbox;
 pub(crate) mod markdown;
 pub mod meetings;
 pub mod models;
 mod paths;
+mod pictures;
 mod plugin_calls;
 pub(crate) mod plugin_data;
 mod plugin_m365;
-mod prompts;
+pub mod prompts;
 pub mod repository;
 pub mod schedules;
 mod slots;
 pub(crate) mod tasks;
 mod today;
+pub mod twin;
 
 use crate::ai::{
     profiles::{DetectEnv, ProfileCache},
@@ -40,7 +42,7 @@ use std::{
     fs::File,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
@@ -57,6 +59,41 @@ pub struct WorkspaceState {
     pub resolved: Resolved,
     /// Held by one restart, data-folder change or old-copy removal at a time.
     pub folder_guard: crate::storage::commands::FolderGuard,
+}
+
+/// A wait for the repository, or a hold of it, this long is logged with where it happened: every
+/// window read waits for the repository, so a long hold is a slow window.
+const REPO_SLOW: Duration = Duration::from_millis(500);
+
+/// The repository, held. Dereferences to it; logs the place that held it [`REPO_SLOW`] or longer.
+pub struct RepoGuard<'a> {
+    guard: MutexGuard<'a, Repository>,
+    since: Instant,
+    by: &'static std::panic::Location<'static>,
+}
+impl std::ops::Deref for RepoGuard<'_> {
+    type Target = Repository;
+    fn deref(&self) -> &Repository {
+        &self.guard
+    }
+}
+impl std::ops::DerefMut for RepoGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Repository {
+        &mut self.guard
+    }
+}
+impl Drop for RepoGuard<'_> {
+    fn drop(&mut self) {
+        let held = self.since.elapsed();
+        if held >= REPO_SLOW {
+            log::info!(
+                "Repository held {:.1} s at {}:{}",
+                held.as_secs_f64(),
+                self.by.file(),
+                self.by.line()
+            );
+        }
+    }
 }
 
 pub struct Core {
@@ -98,6 +135,8 @@ pub struct Core {
     graph_children: Mutex<std::collections::HashMap<String, tokio::process::Child>>,
     /// `{connectionId}:{calendarId}` -> last full calendarView refresh (unix seconds).
     calendar_refreshed: Mutex<std::collections::HashMap<String, i64>>,
+    /// Connection id -> when finding its Teams channels last failed (unix seconds).
+    channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
     mutations: tokio::sync::Mutex<()>,
     pub stop: AtomicBool,
     pub installer_busy: AtomicBool,
@@ -112,6 +151,8 @@ pub struct Core {
     jobs_in_flight: AtomicUsize,
     /// `plugins_request` calls running (installs write into the data folder).
     plugin_ops: AtomicUsize,
+    /// Twin replies being sent ([`TwinSend`]): an approved burst, a follow-up, an automatic reply.
+    twin_sends: AtomicUsize,
     /// Where plugins hear what happened (`plugin_data`), once the plugin manager has started.
     events: std::sync::OnceLock<Arc<dyn EventSink>>,
     /// Async command caller into `PluginManager` (weakly bound, lock-free).
@@ -124,6 +165,8 @@ pub struct Core {
     /// The user's home folder, where the default meetings root lives. Tests use a folder inside
     /// their temp data folder, so they never write into the real home.
     home: Option<PathBuf>,
+    /// Pause in milliseconds between multi-line Reply Twin burst messages (~1400ms in app, 0ms in tests).
+    pub(crate) twin_burst_pause_ms: AtomicU64,
 }
 
 fn poisoned() -> WorkspaceError {
@@ -134,12 +177,24 @@ fn poisoned() -> WorkspaceError {
 /// be lost with the closed database.
 fn refuse_while_sending(repo: &Repository) -> Result<()> {
     if repo.dispatching_actions()? > 0 {
-        return Err(WorkspaceError::new(
-            "busy",
-            "A message is being sent. Wait for it to finish, then try again.",
-        ));
+        return Err(sending());
     }
     Ok(())
+}
+fn sending() -> WorkspaceError {
+    WorkspaceError::new(
+        "busy",
+        "A message is being sent. Wait for it to finish, then try again.",
+    )
+}
+
+/// Counts a Twin send as under way until it is dropped, for the whole burst: a data-folder
+/// change is refused meanwhile, as for a `dispatching` action.
+pub(in crate::workspace) struct TwinSend<'a>(&'a Core);
+impl Drop for TwinSend<'_> {
+    fn drop(&mut self) {
+        self.0.twin_sends.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Counts a claimed job as running until its executor is done.
@@ -208,6 +263,7 @@ impl Core {
         let home = paths::home_dir();
         #[cfg(any(test, feature = "test-support"))]
         let home = Some(paths.data.join("home"));
+        let burst_pause_ms = if app.is_some() { 1_400 } else { 0 };
         Ok(Arc::new(Self {
             repository: Mutex::new(Repository::open(&paths.database())?),
             paths: paths.clone(),
@@ -233,6 +289,7 @@ impl Core {
             analytics_log: Default::default(),
             graph_children: Default::default(),
             calendar_refreshed: Default::default(),
+            channel_discovery_failed: Default::default(),
             mutations: Default::default(),
             stop: AtomicBool::new(false),
             installer_busy: AtomicBool::new(false),
@@ -241,11 +298,13 @@ impl Core {
             loop_busy: AtomicBool::new(false),
             jobs_in_flight: AtomicUsize::new(0),
             plugin_ops: AtomicUsize::new(0),
+            twin_sends: AtomicUsize::new(0),
             events: std::sync::OnceLock::new(),
             plugin_caller: std::sync::OnceLock::new(),
             meetings_told: Default::default(),
             meeting_writes: Default::default(),
             home,
+            twin_burst_pause_ms: AtomicU64::new(burst_pause_ms),
         }))
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
@@ -262,6 +321,19 @@ impl Core {
         }
         Ok(op)
     }
+    /// Counts a Twin send as under way, or refuses it while the workspace is held for a
+    /// data-folder change; like [`Core::begin_plugin_op`], counted before `hold` is read.
+    pub(in crate::workspace) fn begin_twin_send(&self) -> Result<TwinSend<'_>> {
+        self.twin_sends.fetch_add(1, Ordering::SeqCst);
+        let send = TwinSend(self);
+        if self.is_held() {
+            return Err(WorkspaceError::new(
+                "busy",
+                "Connect is changing its data folder. Try again in a moment.",
+            ));
+        }
+        Ok(send)
+    }
     /// Holds the workspace still for a data-folder change: the loop stops claiming jobs,
     /// Microsoft reads and running AI jobs are cancelled (drafts and summaries can be asked for
     /// again), the remaining jobs finish, then the database is checkpointed and closed. Only a
@@ -270,7 +342,13 @@ impl Core {
     pub fn quiesce(&self, wait: Duration) -> Result<()> {
         // The decision comes first: nothing is stopped or cancelled while a send is under way.
         refuse_while_sending(&*self.repo()?)?;
+        // A Twin send counts itself before it reads `hold`, and `hold` is set here before the
+        // count is read: one of the two always sees the other.
         self.hold.store(true, Ordering::SeqCst);
+        if self.twin_sends.load(Ordering::SeqCst) > 0 {
+            self.hold.store(false, Ordering::SeqCst);
+            return Err(sending());
+        }
         self.kill_graph_reads();
         let result = self.close_when_idle(Instant::now() + wait);
         if result.is_err() {
@@ -403,8 +481,20 @@ impl Core {
             .as_ref()
             .ok_or_else(|| WorkspaceError::new("io", "This action needs the application window."))
     }
-    pub fn repo(&self) -> Result<MutexGuard<'_, Repository>> {
+    #[track_caller]
+    pub fn repo(&self) -> Result<RepoGuard<'_>> {
+        let by = std::panic::Location::caller();
+        let asked = Instant::now();
         let repo = self.repository.lock().map_err(|_| poisoned())?;
+        let waited = asked.elapsed();
+        if waited >= REPO_SLOW {
+            log::info!(
+                "Repository waited {:.1} s at {}:{}",
+                waited.as_secs_f64(),
+                by.file(),
+                by.line()
+            );
+        }
         // Read under the lock, so a request never sees the database `quiesce` just closed.
         if self.paused.load(Ordering::SeqCst) {
             return Err(WorkspaceError::new(
@@ -412,7 +502,11 @@ impl Core {
                 "Connect is changing its data folder and will restart in a moment.",
             ));
         }
-        Ok(repo)
+        Ok(RepoGuard {
+            guard: repo,
+            since: Instant::now(),
+            by,
+        })
     }
     pub fn emit(&self, event: &str) {
         if let Some(app) = &self.app {
@@ -480,6 +574,17 @@ impl Core {
             if let Err(e) = pruned {
                 eprintln!("workspace: the change log was not pruned: {}", e.message);
             }
+            // Every sync round leaves a finished job, over a thousand a day, and each read of the
+            // job list (the job loop, Today, the window's reads) pays for all of them: keep an hour.
+            let pruned = self
+                .repo()
+                .and_then(|mut r| r.prune_finished_jobs(&["sync"], now() - 3_600));
+            if let Err(e) = pruned {
+                eprintln!(
+                    "workspace: finished sync jobs were not pruned: {}",
+                    e.message
+                );
+            }
         }
         for _ in 0..8 {
             let job = {
@@ -507,8 +612,11 @@ impl Core {
             .and_then(|a| a.get_webview_window("main"))
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false);
-        if now() - *last_sync > sync_interval(self.repo().and_then(|r| r.settings()).ok(), visible)
-        {
+        let (settings, active_autopilot) = match self.repo() {
+            Ok(r) => (r.settings().ok(), autopilot_active(&r)),
+            Err(_) => (None, false),
+        };
+        if now() - *last_sync > sync_interval_with_autopilot(settings, visible, active_autopilot) {
             *last_sync = now();
             let _ = self.queue_sync();
         }
@@ -657,9 +765,12 @@ impl Core {
                 self.refresh_incidents()?;
                 // Plugins hear once per round which sources changed.
                 self.after_sync_round(started);
-                // New messages may start automations; a failure here must not fail the sync.
+                // New messages may start automations or Reply Twin settling; a failure here must not fail the sync.
                 if let Err(e) = self.automations_after_sync() {
                     eprintln!("automations: matching new messages failed: {}", e.message);
+                }
+                if let Err(e) = self.twin_after_sync() {
+                    eprintln!("twin: matching new messages failed: {}", e.message);
                 }
                 Ok("Sources refreshed".into())
             }
@@ -705,6 +816,7 @@ impl Core {
             "transcript_check" => self.run_transcript_check(job).await,
             "transcript_download" => self.run_transcript_download(job).await,
             "meeting_notes" => self.run_meeting_notes(job).await,
+            twin::JOB_TWIN_REPLY => self.run_twin_reply_job(job).await,
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }
@@ -809,6 +921,22 @@ impl Core {
         if req.op == Operation::AiTest {
             return self.ai_test(&req).await;
         }
+        if req.op == Operation::TwinEventInspect {
+            return self.twin_event_inspect(&req);
+        }
+        if req.op == Operation::SkillPackStatus {
+            return self.skill_pack_status(&req);
+        }
+        if req.op == Operation::SkillLearnVoice {
+            return self.skill_learn_voice(&req).await;
+        }
+        if req.op == Operation::TwinDigest
+            && req.data["refresh"].as_bool() != Some(true)
+            && req.data["markSeen"].as_bool() != Some(true)
+            && req.operation_id.is_none()
+        {
+            return self.twin_digest(&req).await;
+        }
         if req.op == Operation::GraphCancel {
             *self.auth_attempt.lock().await = None;
             return Ok(json!({"cancelled":true}));
@@ -864,6 +992,9 @@ impl Core {
                 | Operation::ActionPrepare
                 | Operation::ActionConfirm
                 | Operation::JobCancel
+                | Operation::TwinApprovalResolve
+                | Operation::TwinFollowupSend
+                | Operation::TwinDigest
         );
         let _mutation_guard = if synchronous {
             Some(self.mutations.lock().await)
@@ -1130,12 +1261,17 @@ impl Core {
             }
             Operation::SourcesMore => {
                 let (_, c) = self.active_workspace(&req, true)?;
-                self.discover_chats(
-                    &c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?,
-                    true,
-                )
-                .await?;
-                json!({"loaded":true})
+                let c =
+                    c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
+                if req.data["kind"].as_str() == Some("channels")
+                    || req.data["source"].as_str() == Some("channels")
+                {
+                    let catalog = self.discover_teams_channels(&c).await?;
+                    json!({"loaded":true,"channels":catalog})
+                } else {
+                    self.discover_chats(&c, true).await?;
+                    json!({"loaded":true})
+                }
             }
             Operation::SyncRequest => {
                 self.queue_sync_with(true)?;
@@ -1201,10 +1337,19 @@ impl Core {
                     })
                     .ok_or_else(|| WorkspaceError::new("not_found", "Job is unavailable."))?;
                 if req.op == Operation::JobRetry {
-                    if matches!(job.kind.as_str(), "notification" | "send" | "reminder") {
+                    if matches!(
+                        job.kind.as_str(),
+                        "notification" | "send" | "reminder" | twin::JOB_TWIN_REPLY
+                    ) {
                         return Err(WorkspaceError::new(
                             "review_required",
                             "Check the previous dispatch outcome before creating a new action.",
+                        ));
+                    }
+                    if job.kind == "automation_run" && job.payload["dispatchStartedAt"].is_i64() {
+                        return Err(WorkspaceError::new(
+                            "review_required",
+                            "This run may already have posted. Check the conversation before running it again.",
                         ));
                     }
                     r.check_policy(
@@ -1300,6 +1445,15 @@ impl Core {
             | Operation::MeetingRuleOrder
             | Operation::MeetingTextSave => self.library_op(&req)?,
             Operation::TaskSave | Operation::TaskDelete => self.task_op(&req)?,
+            Operation::CommRuleSave => self.comm_rule_save(&req)?,
+            Operation::CommRuleDelete => self.comm_rule_delete(&req)?,
+            Operation::AutopilotSet => self.autopilot_set(&req)?,
+            Operation::TwinApprovalResolve => self.twin_approval_resolve(&req).await?,
+            Operation::TwinFollowupSend => self.twin_followup_send(&req).await?,
+            Operation::TwinDigest => self.twin_digest(&req).await?,
+            Operation::SkillPlaybookSave => self.skill_playbook_save(&req)?,
+            Operation::SkillContextSave => self.skill_context_save(&req)?,
+            Operation::SkillRefFolderAdd => self.skill_ref_folder_add(&req)?,
             _ => return Err(WorkspaceError::new("validation", "Unsupported operation.")),
         };
         self.repo()?
@@ -1667,6 +1821,16 @@ impl Core {
                 ));
             }
         }
+        // A held reply handled before its notification went out needs none.
+        if let Some(aid) = job.payload["approvalId"].as_str() {
+            let wid = job.workspace_id.as_deref().unwrap_or("personal");
+            let pending = r
+                .record(twin::KIND_TWIN_APPROVAL, aid, None, Some(wid))
+                .is_ok_and(|a| a.data["status"].as_str().unwrap_or("pending") == "pending");
+            if !pending {
+                return Ok("Skipped: the held reply was already handled".into());
+            }
+        }
         if let Some(sid) = job.payload["scheduleId"].as_str() {
             let wid = job.workspace_id.as_deref().unwrap_or("personal");
             let schedule = r.record("schedule", sid, None, Some(wid))?;
@@ -1941,6 +2105,7 @@ fn notification_extras(job: &Job) -> Vec<(&'static str, Value)> {
         ("automationId", job.payload["automationId"].clone()),
         ("meetingId", job.payload["meetingId"].clone()),
         ("route", job.payload["route"].clone()),
+        ("approvalId", job.payload["approvalId"].clone()),
     ]
 }
 /// The `workspace:notification-open` payload for the extras of a clicked notification.
@@ -1948,7 +2113,7 @@ fn notification_open_payload(extra: &std::collections::HashMap<String, Value>) -
     let get = |key: &str| extra.get(key).cloned().unwrap_or(Value::Null);
     json!({"workspaceId": get("workspaceId"), "itemId": get("itemId"), "eventId": get("eventId"),
         "runId": get("runId"), "automationId": get("automationId"), "meetingId": get("meetingId"),
-        "route": get("route")})
+        "route": get("route"), "approvalId": get("approvalId")})
 }
 
 /// A notification's title and body: what the job names (an automation's name and result
@@ -2054,15 +2219,66 @@ fn valid_color(v: &str) -> Result<String> {
 }
 /// The background sync intervals Settings › Microsoft 365 offers, in minutes.
 const SYNC_EVERY_MIN: [i64; 5] = [1, 2, 5, 15, 30];
-/// Seconds between background syncs: the setting while the window is open, and never more often
-/// than every five minutes while it is hidden.
-fn sync_interval(settings: Option<Settings>, visible: bool) -> i64 {
+/// Seconds between background syncs: 25s while Autopilot is armed or has active auto/draft rules,
+/// otherwise the setting while the window is open and at least 300s while hidden.
+pub fn sync_interval_with_autopilot(
+    settings: Option<Settings>,
+    visible: bool,
+    autopilot_active: bool,
+) -> i64 {
+    if autopilot_active {
+        return 25;
+    }
     let every = settings.map_or(1, |s| s.sync_every_min).clamp(1, 30) * 60;
     if visible {
         every
     } else {
         every.max(300)
     }
+}
+#[cfg(test)]
+fn sync_interval(settings: Option<Settings>, visible: bool) -> i64 {
+    sync_interval_with_autopilot(settings, visible, false)
+}
+/// Whether Autopilot fast polling should stay active: `twin_settings` is armed or an enabled
+/// `comm_rule` is in `"auto"` or `"draft"` mode on an active workspace.
+pub(crate) fn autopilot_active(r: &Repository) -> bool {
+    let Ok(workspaces) = r.workspaces() else {
+        return false;
+    };
+    if r.local_records("", twin::KIND_TWIN_SETTINGS)
+        .ok()
+        .into_iter()
+        .flatten()
+        .any(|rec| rec.data["armed"] == true)
+    {
+        return true;
+    }
+    for w in workspaces
+        .into_iter()
+        .filter(|w| !w.archived && background_active(w))
+    {
+        if r.local_records(&w.id, twin::KIND_TWIN_SETTINGS)
+            .ok()
+            .into_iter()
+            .flatten()
+            .any(|rec| rec.data["armed"] == true)
+        {
+            return true;
+        }
+        if r.local_records(&w.id, twin::KIND_COMM_RULE)
+            .ok()
+            .into_iter()
+            .flatten()
+            .any(|rule| {
+                rule.data["enabled"] != false
+                    && matches!(rule.data["mode"].as_str(), Some("auto" | "draft"))
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 /// Read capabilities requested when sign-in names none: everything a workspace shows.
 const DEFAULT_CAPABILITIES: &[&str] = &["calendar", "mail", "chats"];
@@ -2166,7 +2382,15 @@ pub async fn workspace_request(
 ) -> Result<Value> {
     crate::plugins::caller::require_main_frame(&call)?;
     if let Some(core) = &state.core {
-        core.request(request).await
+        let op = format!("{:?}", request.op);
+        let started = std::time::Instant::now();
+        let answer = core.request(request).await;
+        // What the window waited a second or more for says so in the session log.
+        let took = started.elapsed();
+        if took >= Duration::from_secs(1) {
+            log::info!("Workspace {op} took {:.1} s", took.as_secs_f64());
+        }
+        answer
     } else {
         Err(WorkspaceError::new(
             "storage_unavailable",
@@ -2284,6 +2508,14 @@ fn test_core_with_graph(
     .unwrap()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Core {
+    /// Outward Microsoft Graph POSTs recorded during tests.
+    pub fn sent_graph_posts(&self) -> Vec<ai_jobs::SentGraphPost> {
+        self.graph_reads.sent_posts()
+    }
+}
+
 /// Opens a `Core` on `paths` with no window and a scripted runner, for tests outside this module.
 #[cfg(test)]
 pub(crate) fn open_for_tests(paths: &CorePaths) -> Result<Arc<Core>> {
@@ -2329,6 +2561,69 @@ mod tests {
         // Settings written before the field existed read as every minute.
         let old: Settings = serde_json::from_str(r#"{"syncDays":7}"#).unwrap();
         assert_eq!(sync_interval(Some(old), true), 60);
+    }
+
+    #[test]
+    fn watched_autopilot_keeps_fast_25s_poll_when_window_hidden() {
+        let every = |min: i64| Settings {
+            sync_every_min: min,
+            ..Default::default()
+        };
+        assert_eq!(
+            sync_interval_with_autopilot(Some(every(1)), false, true),
+            25
+        );
+        assert_eq!(
+            sync_interval_with_autopilot(Some(every(1)), false, false),
+            300
+        );
+        assert_eq!(
+            sync_interval_with_autopilot(Some(every(1)), true, false),
+            60
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("db")).unwrap();
+        assert!(!autopilot_active(&r));
+
+        r.put_record(&Record {
+            id: "settings".into(),
+            kind: twin::KIND_TWIN_SETTINGS.into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({"armed": true}),
+        })
+        .unwrap();
+        assert!(autopilot_active(&r));
+
+        r.put_record(&Record {
+            id: "settings".into(),
+            kind: twin::KIND_TWIN_SETTINGS.into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "2".into(),
+            updated_at: 2,
+            data: json!({"armed": false}),
+        })
+        .unwrap();
+        assert!(!autopilot_active(&r));
+
+        r.put_record(&Record {
+            id: "rule-1".into(),
+            kind: twin::KIND_COMM_RULE.into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: 3,
+            data: json!({"enabled": true, "mode": "draft"}),
+        })
+        .unwrap();
+        assert!(autopilot_active(&r));
     }
 
     #[tokio::test]
@@ -2640,6 +2935,33 @@ mod tests {
     }
 
     #[test]
+    fn quiesce_refuses_while_a_twin_reply_is_being_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = quiet_core(dir.path());
+        // An approved reply claimed for sending.
+        let mut approval = local_note("approval-1");
+        approval.kind = "twin_approval".into();
+        approval.data = json!({"status":"dispatching"});
+        core.repo().unwrap().put_record(&approval).unwrap();
+        assert_eq!(core.quiesce(SHORT).unwrap_err().message, sending().message);
+        approval.data = json!({"status":"pending"});
+        core.repo().unwrap().put_record(&approval).unwrap();
+        // A burst under way: refused before Microsoft reads are stopped, and nothing is held.
+        let send = core.begin_twin_send().unwrap();
+        let err = core.quiesce(SHORT).unwrap_err();
+        assert_eq!((err.code, err.message), ("busy".into(), sending().message));
+        assert!(!core.is_held());
+        assert!(!core.stopping());
+        drop(send);
+        core.quiesce(SHORT).unwrap();
+        // While held, a new send is refused and not counted.
+        assert_eq!(core.begin_twin_send().err().unwrap().code, "busy");
+        assert_eq!(core.twin_sends.load(Ordering::SeqCst), 0);
+        core.resume().unwrap();
+        assert!(core.begin_twin_send().is_ok());
+    }
+
+    #[test]
     fn quiesce_safety_net_gives_up_on_work_that_never_stops_and_resumes() {
         let dir = tempfile::tempdir().unwrap();
         let core = quiet_core(dir.path());
@@ -2883,8 +3205,16 @@ mod tests {
         assert_eq!(extra["workspaceId"], "personal");
         assert_eq!(
             notification_open_payload(&extra),
-            json!({"workspaceId": "personal", "itemId": null, "eventId": null, "runId": "run-1", "automationId": "auto-brief", "meetingId": null, "route": null})
+            json!({"workspaceId": "personal", "itemId": null, "eventId": null, "runId": "run-1", "automationId": "auto-brief", "meetingId": null, "route": null, "approvalId": null})
         );
+        // A held reply opens its approval.
+        let mut held = job.clone();
+        held.payload = json!({"title": "Reply held for your approval", "approvalId": "ap-1"});
+        let extra: std::collections::HashMap<String, Value> = notification_extras(&held)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(notification_open_payload(&extra)["approvalId"], "ap-1");
         // A critical alert still opens its message.
         let mut critical = job.clone();
         critical.payload = json!({"itemId": "m-1", "critical": true});
