@@ -47,7 +47,6 @@ async fn kill_tree(pid: Option<u32>) {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])

@@ -27,7 +27,9 @@ static UPDATE_HELD: AtomicBool = AtomicBool::new(false);
 pub(crate) fn update_held() -> bool {
     UPDATE_HELD.load(Ordering::SeqCst)
 }
-/// … and with this when the new app isn't signed by the running app's team.
+/// … and with this when the new app isn't signed by the running app's team (macOS checks it;
+/// the tests use it as any refusal).
+#[cfg(any(target_os = "macos", test))]
 const TEAM_MISMATCH: &str =
     "The downloaded app isn't signed by the same team as this one, so Connect didn't install it.";
 
