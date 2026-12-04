@@ -111,7 +111,7 @@ test('the Morning brief is made from the template, off so no schedule runs it', 
   assert.equal(a.name, 'Morning brief');
   assert.equal(a.enabled, false);
   assert.deepEqual(a.trigger, { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '08:45' });
-  assert.deepEqual(a.deliver, { today: true, notify: true, draftReply: false });
+  assert.deepEqual(a.deliver, { report: false, today: true, notify: true, draftReply: false, createTasks: false, stageVaultNote: false });
   assert.equal(a.read.needsReply, true);
 });
 

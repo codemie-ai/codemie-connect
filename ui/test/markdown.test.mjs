@@ -119,6 +119,19 @@ test('renderMarkdown keeps a heading that is not the title, and text without fro
   assert.match(renderMarkdown('## Only a section\n- a', { dropTitle: 'Philips sync' }), /<h3>Only a section<\/h3>/);
 });
 
+test('a backslash before punctuation is dropped, and an escaped marker stays text', () => {
+  const html = renderMarkdown('### Replies \\& Catch\\-up\n\n- \\*\\*not bold\\*\\* and `a\\-b` and C:\\Users\n- \\[09:30\\]');
+  assert.match(html, /<h4>Replies &amp; Catch-up<\/h4>/);
+  assert.match(html, /<li>\*\*not bold\*\* and <code>a\\-b<\/code> and C:\\Users<\/li>/, 'code and other backslashes are kept');
+  assert.match(html, /<li>\[09:30\]<\/li>/, 'an escaped time is no button');
+});
+
+test('times: false keeps [hh:mm] as text', () => {
+  assert.match(renderMarkdown('Decided at [09:30].'), /data-action="meeting-goto-line"/);
+  assert.equal(renderMarkdown('Decided at [09:30].', { times: false }), '<p>Decided at [09:30].</p>');
+  assert.equal(renderMarkdown('---\ntags: [a]\n---\nAt [10:00]', { front: 'tags', times: false }), '<p class="ws-md-tags"><span class="ws-md-tag">a</span></p><p>At [10:00]</p>');
+});
+
 test('the default still draws the whole front matter', () => {
   const html = renderMarkdown(NOTE);
   assert.match(html, /<dl class="ws-md-front">[^]*?<dt>summary<\/dt><dd>Agreed the export\.<\/dd>/);

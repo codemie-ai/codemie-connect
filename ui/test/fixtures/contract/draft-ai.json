@@ -9,6 +9,7 @@
       "includeFreeTimes": false,
       "intent": "reply",
       "length": "short",
+      "skill": false,
       "tone": "friendly"
     },
     "provenance": {

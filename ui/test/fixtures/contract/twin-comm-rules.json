@@ -1,0 +1,105 @@
+[
+  {
+    "connectionId": null,
+    "data": {
+      "armed": true,
+      "nameAliases": [
+        "Taylor",
+        "Taylor Reed"
+      ],
+      "pauseInCalls": true,
+      "quietHours": [
+        "22:00",
+        "08:00"
+      ],
+      "sendRevision": 3,
+      "skillPref": {
+        "extraDirs": [
+          "/Users/taylor/work/codemie-wiki"
+        ],
+        "mode": "standalone",
+        "syncClaudeHome": false,
+        "vaultRoot": null
+      }
+    },
+    "id": "autopilot",
+    "kind": "twin_settings",
+    "revision": "rev-autopilot",
+    "source": "local",
+    "updatedAt": 1795000000,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "confidenceThreshold": 0.8799999952316284,
+      "deliveryShape": "single",
+      "enabled": true,
+      "id": "rule-chan-release",
+      "label": "Engineering · Release",
+      "mode": "auto",
+      "playbook": "project-channels",
+      "relevance": "smart_topic",
+      "settleSecs": 60,
+      "targetKind": "channel",
+      "targetRef": "team-eng:chan-release",
+      "topics": [
+        "rollout",
+        "sync",
+        "release"
+      ]
+    },
+    "id": "rule-chan-release",
+    "kind": "comm_rule",
+    "revision": "rev-rule-1",
+    "source": "local",
+    "updatedAt": 1794999940,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "confidenceThreshold": 0.8500000238418579,
+      "deliveryShape": "burst",
+      "enabled": true,
+      "id": "rule-dm-jordan",
+      "label": "Jordan Lee",
+      "mode": "auto",
+      "playbook": "close-teammates",
+      "relevance": "direct",
+      "settleSecs": 45,
+      "targetKind": "dm",
+      "targetRef": "chat:chat-jordan",
+      "topics": []
+    },
+    "id": "rule-dm-jordan",
+    "kind": "comm_rule",
+    "revision": "rev-rule-2",
+    "source": "local",
+    "updatedAt": 1794999880,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "confidenceThreshold": 0.9200000166893004,
+      "deliveryShape": "single",
+      "enabled": true,
+      "id": "rule-mail-stakeholders",
+      "label": "Stakeholder mail",
+      "mode": "draft",
+      "playbook": "formal-stakeholders",
+      "relevance": "direct",
+      "settleSecs": 120,
+      "targetKind": "mail",
+      "targetRef": "@example.test",
+      "topics": []
+    },
+    "id": "rule-mail-stakeholders",
+    "kind": "comm_rule",
+    "revision": "rev-rule-3",
+    "source": "local",
+    "updatedAt": 1794999820,
+    "workspaceId": "personal"
+  }
+]

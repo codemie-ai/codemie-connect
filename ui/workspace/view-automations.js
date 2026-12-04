@@ -1,4 +1,6 @@
-// Automations (DESIGN 6.6): the list, the editor, the Run log, the templates and Today's
+// Automations (spec 5.6, DESIGN 6.6): the hub of six tabs — Approvals & Catch-up, Reports &
+// Briefings, Communication Rules, Workflows (the list, the starter templates and the trigger
+// builder), Voice & Knowledge and the Audit Log, with the Thread Inspector over them — and Today's
 // Automation results card. Pure HTML renderers and form logic, so node:test can import them.
 //
 // Run output is rendered only from `output.summaryBlocks` (ruling R26): every text is escaped,
@@ -6,43 +8,170 @@
 // `summaryMarkdown` is never parsed here (only copied).
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, checkbox, emptyState, field, select, textArea, textInput, toggle } from './ui.js';
+import { badge, button, card, checkbox, emptyState, field, segmented, select, textArea, textInput, toggle } from './ui.js';
 import { records } from './selectors.js';
-import { agoLabel, dateFromKey, dayKey, formatDateTime, formatTime, zonedParts } from './format.js';
+import { agoLabel, dateFromKey, dayKey, formatDateTime, zonedParts } from './format.js';
 import { draftError, modelLabel, profileName, providerLabel } from './draft-state.js';
-import { activateTab, normalizeDock, visibleTabs } from './dock-model.js';
+import { activateTab, normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
+import {
+  PILL_MODES, triggerWords, autopilotArmed, catchupCounts, catchupSince, commRules, conversationTarget, inspectorView, latestPinnedReports, mailRecipientCount,
+  matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
+  interruptedApprovals, interruptedNote, coverageLabel,
+} from './twin-model.js';
+import { renderReportsTab, renderThreadInspector } from './view-reports.js';
 
 /** The page's tabs as the hash names them (`#/automations/<tab>`), with their section tab. */
-export const AUTOMATION_TABS = [['automations', 'auto-list'], ['runs', 'auto-runs'], ['templates', 'auto-templates']];
-/** Automations' sections (spec "Page sections"): the list, pinned to Today as "Automation
- *  results" (the `automations` widget), the Run log and the templates, in one section at first. */
+export const AUTOMATION_TABS = [['catchup', 'auto-catchup'], ['reports', 'auto-reports'], ['rules', 'auto-rules'], ['workflows', 'auto-list'], ['studio', 'auto-studio'], ['runs', 'auto-runs']];
+/** v1's hash names: the list and its templates are Workflows now. */
+const OLD_TABS = { automations: 'workflows', templates: 'workflows' };
+/** The hub's tab for a hash name: an old one opens Workflows, an unknown one the first tab. */
+export function hubTab(name) {
+  const tab = OLD_TABS[name] || name;
+  return AUTOMATION_TABS.some(([id]) => id === tab) ? tab : AUTOMATION_TABS[0][0];
+}
+/** The hub's sections (spec 5.6), in one section at first. Workflows keeps v1's pin to Today
+ *  ("Automation results", the `automations` widget) and v1's `auto-list` id, the Audit Log v1's
+ *  `auto-runs`, so a saved layout keeps them; the new tabs join its last section. */
 export const AUTOMATIONS_DOCK = {
   title: 'Automations',
   tabs: {
-    'auto-list': { title: 'Automations', icon: 'automations', min: 420, w: 900, pin: 'automations', pinTitle: 'Automation results' },
-    'auto-runs': { title: 'Run log', icon: 'history', min: 380, w: 600 },
-    'auto-templates': { title: 'Templates', icon: 'spark', min: 380, w: 600 },
+    'auto-catchup': { title: 'Approvals & Catch-up', icon: 'inbox', min: 400, w: 900 },
+    'auto-reports': { title: 'Reports & Briefings', icon: 'book', min: 420, w: 900 },
+    'auto-rules': { title: 'Communication Rules', icon: 'sliders', min: 400, w: 900 },
+    'auto-list': { title: 'Workflows', icon: 'automations', min: 400, w: 900, pin: 'automations', pinTitle: 'Automation results' },
+    'auto-studio': { title: 'Voice & Knowledge', icon: 'skill', min: 400, w: 900 },
+    'auto-runs': { title: 'Audit Log', icon: 'history', min: 380, w: 700 },
   },
-  initial: [['auto-list', 'auto-runs', 'auto-templates']],
+  initial: [['auto-catchup', 'auto-reports', 'auto-rules', 'auto-list', 'auto-studio', 'auto-runs']],
 };
 export const NAME_MAX = 80;
 export const PROMPT_MAX = 4000;
 export const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const PLURAL_DAYS = { 1: 'Mondays', 2: 'Tuesdays', 3: 'Wednesdays', 4: 'Thursdays', 5: 'Fridays', 6: 'Saturdays', 7: 'Sundays' };
-export const EVENTS = [
-  ['mail_from', 'Mail arrives from…'],
-  ['chat_from', 'A Teams message arrives from…'],
-  ['critical', 'A critical item arrives'],
-  ['meeting_ended', 'A meeting ends'],
+
+/** The trigger builder's five families (spec 5.4.1): `[id, label, icon]`. */
+export const FAMILIES = [
+  ['schedule', 'Schedule', 'clock'],
+  ['message', 'Message', 'chat'],
+  ['meeting', 'Calendar & meetings', 'calendar-clock'],
+  ['flag', 'Tasks & flags', 'flag'],
+  ['manual', 'On demand', 'play'],
 ];
-/** Events a message starts (it has a sender and a conversation). */
-const MESSAGE_EVENTS = new Set(['mail_from', 'chat_from', 'critical']);
-/** Events whose message can get a prepared reply draft (the backend allows only these). */
-const REPLY_EVENTS = new Set(['mail_from', 'chat_from']);
+/** Native's events (`EventKind`): `[event, label, family]`. */
+export const EVENTS = [
+  ['mail_from', 'Outlook mail from…', 'message'],
+  ['chat_from', 'A Teams chat message from…', 'message'],
+  ['channel_message', 'A message in a team channel', 'message'],
+  ['critical', 'A critical item', 'message'],
+  ['meeting_soon', 'Before a meeting starts', 'meeting'],
+  ['meeting_ended', 'A meeting ends', 'meeting'],
+  ['meeting_transcript_ready', 'A meeting’s transcript is ready', 'meeting'],
+  ['message_flagged', 'A message is flagged', 'flag'],
+  ['task_overdue', 'A task becomes overdue', 'flag'],
+];
+const FAMILY_OF = Object.fromEntries(EVENTS.map(([event, , family]) => [event, family]));
+const FIRST_EVENT = { message: 'mail_from', meeting: 'meeting_soon', flag: 'message_flagged' };
+const eventsOf = family => EVENTS.filter(([, , f]) => f === family).map(([v, label]) => [v, label]);
+/** Events a message starts (native `is_message_event`): senders, @mentions, waits and replies. */
+const MESSAGE_EVENTS = new Set(['mail_from', 'chat_from', 'channel_message', 'critical', 'message_flagged']);
+/** Events whose senders native requires. */
+const FROM_PEOPLE = new Set(['mail_from', 'chat_from']);
+/** Where an event's message arrives, or whose task it is (native `scopes_for`); '' is any. */
+const ANYWHERE = [['', 'Anywhere'], ['dm', '1:1 chats'], ['group', 'Group chats'], ['channel', 'Team channels'], ['mail', 'Outlook mail']];
+export const SCOPES = {
+  chat_from: [['', 'Any chat'], ['dm', '1:1 chats'], ['group', 'Group chats']],
+  critical: ANYWHERE,
+  message_flagged: ANYWHERE,
+  task_overdue: [['', 'Any task'], ['mine', 'Mine'], ['theirs', 'Someone else’s'], ['delegated', 'Delegated by me']],
+};
+const EVERY = [15, 30, 60, 120, 240, 480];
+const BEFORE = [5, 10, 15, 30, 60, 120];
+// One thing a workflow does with what Claude wrote, as native runs it: a post to a chat or channel
+// takes the place of a reply in the thread, and one mode says whether it waits for approval.
+const REPLY_ACTIONS = [['off', 'Don’t reply or post'], ['draft', 'Prepare a reply draft for me'], ['reply', 'Reply in the thread'], ['post', 'Post the result to a chat or channel']];
+const POST_ACTIONS = [['off', 'Don’t post'], ['post', 'Post the result to a chat or channel']];
+const SEND_MODES = [['ask_approval', 'Hold for my approval'], ['auto_confident', 'Send when confident, hold the rest']];
+const CATEGORIES = [['', 'Not set'], ['daily', 'Daily plan'], ['weekly', 'Weekly wins'], ['meeting', 'Meeting'], ['custom', 'Custom']];
 
-// ---------------------------------------------------------------- templates (DESIGN 6.6)
+// ---------------------------------------------------------------- templates
 
+/** The starter workflows (spec 5.4.3), as `automation_save` takes them. */
+export const WORKFLOW_TEMPLATES = [
+  {
+    id: 'daily-9am', name: '09:00 Daily plan & prep', iconName: 'coffee',
+    description: 'Each weekday at 09:00: what came in overnight, what your Twin handled, the meetings to prepare for and the tasks due today.',
+    automation: {
+      name: '09:00 Daily plan & prep', templateId: 'daily-9am', category: 'daily',
+      trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '09:00' },
+      read: { calendarToday: true, calendarPrep: true, needsReply: true, overnightMessages: true, tasksDue: true, twinActivity: true },
+      prompt: 'Write my daily plan. Start with what arrived overnight that needs me, and what my Twin answered or held. Then list today’s meetings that need preparation and why. End with the tasks due today and the three things to do first. Suggest tasks for anything I should not forget.',
+      deliver: { report: true, today: true, notify: true }, catchUp: true,
+    },
+  },
+  {
+    id: 'friday-wins', name: 'Friday weekly wins', iconName: 'activity',
+    description: 'On Friday afternoon: what you finished and its impact, what your Twin handled, what is still open and what to carry into next week.',
+    automation: {
+      name: 'Friday weekly wins', templateId: 'friday-wins', category: 'weekly',
+      trigger: { kind: 'schedule', days: [5], time: '16:00' },
+      read: { calendarWeek: true, waiting: true, commitmentsNotes: true, tasksCompletedDays: 7, twinActivity: true },
+      prompt: 'Write my weekly wins. Group what I completed this week into achievements with their impact. Then name what is still open or waiting on others. End with up to three priorities for next week, as suggested tasks.',
+      deliver: { report: true, today: true }, catchUp: true,
+    },
+  },
+  {
+    id: 'pre-meeting-dossier', name: 'Pre-meeting dossier', iconName: 'users',
+    description: '15 minutes before a meeting: who is coming, your recent threads with them, open items and what to ask.',
+    automation: {
+      name: 'Pre-meeting dossier', templateId: 'pre-meeting-dossier', category: 'meeting',
+      trigger: { kind: 'event', event: 'meeting_soon', senders: [], keywords: [], beforeMins: 15 },
+      read: { triggerConversation: true, calendarPrep: true, commitmentsNotes: true },
+      prompt: 'Prepare me for the meeting that starts soon. Say who is attending and what each of them last discussed with me. List open items and promises that involve them, and suggest two or three questions to ask. Keep it to one screen.',
+      deliver: { report: true, notify: true }, catchUp: false,
+    },
+  },
+  {
+    id: 'post-meeting-tasks', name: 'After the meeting: tasks', iconName: 'tasks',
+    description: 'When a meeting’s transcript is ready: the decisions made and the action items, turned into tasks.',
+    automation: {
+      name: 'After the meeting: tasks', templateId: 'post-meeting-tasks', category: 'meeting',
+      trigger: { kind: 'event', event: 'meeting_transcript_ready', senders: [], keywords: [] },
+      read: { triggerConversation: true, commitmentsNotes: true },
+      prompt: 'Read the meeting that just ended. List the decisions made and the action items with their owners and due dates. Suggest a task for each action item that is mine.',
+      deliver: { report: true, today: true, createTasks: true }, catchUp: false,
+    },
+  },
+  {
+    id: 'sla-watchdog', name: 'SLA watchdog', iconName: 'alert',
+    description: 'When a critical message waits 30 minutes for your answer: a notification and a reply draft to review.',
+    automation: {
+      name: 'SLA watchdog', templateId: 'sla-watchdog', category: 'custom',
+      trigger: { kind: 'event', event: 'critical', senders: [], keywords: [], unansweredMins: 30 },
+      read: { triggerConversation: true, mailFromSenderDays: 7 },
+      prompt: 'A critical message has waited 30 minutes for my answer. Say in two sentences what it asks and why it matters. Then draft a short reply that acknowledges it and gives a next step. Leave a gap in square brackets for any fact you don’t have.',
+      deliver: { today: true, notify: true, draftReply: true }, catchUp: false,
+    },
+  },
+  {
+    id: 'chats-digest', name: 'Daily chats digest', iconName: 'chat',
+    description: 'Once a day: a summary of the Teams chats you choose, read in full, with decisions, questions to you and links worth opening.',
+    automation: {
+      name: 'Daily chats digest', templateId: 'chats-digest', category: 'daily',
+      trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '18:00' },
+      read: {},
+      prompt: 'Summarize each chosen chat for the period. For every chat give: the main topics in two or three bullets, decisions made, questions or requests addressed to me, and links or files worth opening (with their address). Skip small talk. Then list what needs my answer, most urgent first, as suggested tasks. Write in the language most of the chat uses.',
+      deliver: { report: true, today: true }, catchUp: true,
+    },
+  },
+  {
+    id: 'custom', name: 'Custom workflow', iconName: 'sliders',
+    description: 'A blank workflow: choose what starts it, what Claude reads and what it does with the result.',
+    automation: { name: '', trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '09:00' }, prompt: '', deliver: { today: true } },
+  },
+];
+
+/** v1's templates (DESIGN 6.6). Kept for the status smoke and old links; Workflows shows the six above. */
 export const TEMPLATES = [
   {
     id: 'morning-brief', name: 'Morning brief', iconName: 'coffee',
@@ -93,6 +222,8 @@ const listOf = (values, joiner = 'or') => {
   return `${values.slice(0, 2).join(', ')} ${joiner} ${values.length - 2} more`;
 };
 const quoted = values => values.map(v => `“${v}”`).join(' or ');
+/** "30 min", "2 h". */
+const minutes = m => (m % 60 === 0 ? `${m / 60} h` : `${m} min`);
 
 /** "Weekdays", "Fridays", "Every day", "Mon, Wed and Fri". */
 export function daysLabel(days = []) {
@@ -106,34 +237,56 @@ export function daysLabel(days = []) {
   return short.length > 1 ? `${short.slice(0, -1).join(', ')} and ${short.at(-1)}` : 'No days';
 }
 
+const SCOPE_WORDS = { dm: '1:1 ', group: 'group ' };
+const TASK_WORDS = { mine: 'one of your tasks', theirs: 'someone else’s task', delegated: 'a task you delegated' };
+
 /** The trigger as a sentence: "Weekdays at 08:45", "When mail arrives from @epam.com". */
 export function triggerSummary(a) {
   const t = a?.trigger || {};
-  if (t.kind !== 'event') return `${daysLabel(t.days)} at ${t.time || '--:--'}`;
+  if (t.kind === 'manual') return 'When you run it';
+  if (t.kind !== 'event') {
+    if (t.everyMins) return `${daysLabel(t.days)}, every ${minutes(Number(t.everyMins))} from ${t.time || '--:--'}${t.windowEnd ? ` to ${t.windowEnd}` : ''}`;
+    return `${daysLabel(t.days)} at ${t.time || '--:--'}`;
+  }
   const senders = listOf(t.senders || []);
   const about = (t.keywords || []).length ? ` about ${quoted(t.keywords)}` : '';
+  const named = t.mentionOrName ? ' that names you' : '';
+  const waits = t.unansweredMins ? `, unanswered for ${minutes(Number(t.unansweredMins))}` : '';
   switch (t.event) {
-    case 'chat_from': return `When a Teams message arrives from ${senders || 'the people you name'}${about}`;
-    case 'critical': return `When a critical item arrives${senders ? ` from ${senders}` : ''}${about}`;
+    case 'chat_from': return `When a ${SCOPE_WORDS[t.scope] || ''}Teams message${named} arrives from ${senders || 'the people you name'}${about}${waits}`;
+    case 'channel_message': return `When a message${named} arrives in ${listOf(t.channels || []) || 'a team channel'}${senders ? ` from ${senders}` : ''}${about}${waits}`;
+    case 'critical': return `When a critical item arrives${senders ? ` from ${senders}` : ''}${about}${waits}`;
     case 'meeting_ended': return `When a meeting${about} ends`;
-    default: return `When mail arrives from ${senders || 'the people you name'}${about}`;
+    case 'meeting_soon': return `${minutes(Number(t.beforeMins) || 15)} before a meeting${about} starts`;
+    case 'meeting_transcript_ready': return `When the transcript of a meeting${about} is ready`;
+    case 'message_flagged': return `When you flag a message${senders ? ` from ${senders}` : ''}${about}${waits}`;
+    case 'task_overdue': return `When ${TASK_WORDS[t.scope] || 'a task'}${about} becomes overdue`;
+    default: return `When mail${named} arrives from ${senders || 'the people you name'}${about}${waits}`;
   }
 }
 
-const DELIVER_LABELS = [['today', 'Today'], ['notify', 'Notification'], ['draftReply', 'Reply draft']];
-const DELIVER_WORDS = { today: 'Today', notify: 'a notification', draftReply: 'a reply draft' };
+/** The trigger's icon: its family's. */
+const triggerIcon = a => {
+  const t = a?.trigger || {};
+  if (t.kind === 'manual') return 'play';
+  if (t.kind !== 'event') return 'clock';
+  return FAMILY_OF[t.event] === 'meeting' ? 'calendar-clock' : FAMILY_OF[t.event] === 'flag' ? 'flag' : 'bell';
+};
+
+const DELIVER_LABELS = [['report', 'Report'], ['today', 'Today'], ['notify', 'Notification'], ['draftReply', 'Reply draft']];
+const DELIVER_WORDS = { report: 'a report', today: 'Today', notify: 'a notification', draftReply: 'a reply draft' };
 
 /** "Delivers to Today and a notification." */
 export function deliveriesSentence(deliver = {}) {
   const words = Object.keys(DELIVER_WORDS).filter(key => deliver[key]).map(key => DELIVER_WORDS[key]);
-  if (!words.length) return 'Kept in the Run log only.';
+  if (!words.length) return 'Kept in the Audit Log only.';
   return `Delivers to ${words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0]}.`;
 }
 
 /** When a schedule runs next, in the workspace zone: "Today 17:30", "Tomorrow 08:45", "Fri 16:00". */
 export function nextRunLabel(a, zone, nowMs = Date.now()) {
   const t = a?.trigger || {};
-  if (t.kind === 'event' || !/^\d{2}:\d{2}$/.test(t.time || '') || !(t.days || []).length) return '';
+  if (t.kind !== 'schedule' || !/^\d{2}:\d{2}$/.test(t.time || '') || !(t.days || []).length) return '';
   const [hh, mm] = t.time.split(':').map(Number);
   const p = zonedParts(nowMs, zone);
   const today = dateFromKey(dayKey(nowMs, zone));
@@ -181,15 +334,12 @@ export const activeRun = (s, id) => s.jobs.find(j => j.kind === 'automation_run'
 const STATUS = { ok: ['Done', 'success'], failed: ['Failed', 'error'], skipped: ['Skipped', 'neutral'], cancelled: ['Stopped', 'neutral'] };
 const statusBadge = run => badge(...(STATUS[run.data.status] || [run.data.status || 'Unknown', 'neutral']));
 
-const EVENT_RUN = { mail_from: 'Mail', chat_from: 'Teams message', critical: 'Critical item', meeting_ended: 'Meeting ended' };
 /** What started a run: "Run now", "Schedule · 08:45", "Mail from Ann Lee", "Meeting ended · Planning". */
 export function runTrigger(run, s) {
   const t = run.data.trigger || {};
   const zone = s?.settings?.timeZone;
-  if (t.kind === 'manual') return 'Run now';
-  if (t.kind === 'schedule') return `Schedule · ${formatTime(t.scheduledAt || run.data.startedAt, zone)}`;
-  if (t.kind === 'catch_up') return `Catch-up for ${formatTime(t.scheduledAt || run.data.startedAt, zone)}`;
-  const label = EVENT_RUN[t.event] || 'Event';
+  const label = triggerWords(t, run.data.startedAt, zone);
+  if (['manual', 'schedule', 'catch_up'].includes(t.kind)) return label;
   const source = t.sourceId && s?.records.find(r => r.id === t.sourceId && (r.kind === 'message' || r.kind === 'event'));
   if (source?.kind === 'message' && source.data.from) return `${label} from ${source.data.from}`;
   const title = source?.data.title || (run.data.sources || []).find(x => x.id === t.sourceId)?.title;
@@ -290,7 +440,7 @@ function errorBox(failure) {
     </div>`;
 }
 
-const DELIVERED = { today: 'Today', notification_queued: 'Notification', draft: 'Reply draft' };
+const DELIVERED = { today: 'Today', notification_queued: 'Notification', draft: 'Reply draft', report: 'Reports & Briefings', tasks_created: 'Tasks' };
 
 function runDetail(run, s, ai) {
   const d = run.data;
@@ -298,6 +448,8 @@ function runDetail(run, s, ai) {
   const failure = d.status === 'failed' ? runError(run, ai) : null;
   if (failure) parts.push(errorBox(failure));
   if (d.status === 'skipped') parts.push(`<p class="ws-inline-note">${icon('info')}<span>${e(d.reason || 'This run was skipped.')}</span></p>`);
+  // A step after a post went out that did not happen (the note, tasks or notification).
+  if (d.warning) parts.push(`<p class="ws-inline-note">${icon('alert')}<span>${e(d.warning)}</span></p>`);
   if (d.output) {
     parts.push(`<div class="ws-run-output">
       <h3 class="ws-run-title">${e(d.output.title || 'Result')}</h3>
@@ -309,8 +461,10 @@ function runDetail(run, s, ai) {
   if (sources.length) parts.push(`<div class="ws-run-sources"><span class="ws-field-label">Read · ${sources.length} source${sources.length === 1 ? '' : 's'}</span><div class="ws-chips">${sources.map(x => sourceChip(x, s)).join('')}</div></div>`);
   const delivered = (d.delivered || []).map(x => DELIVERED[x] || x);
   const meta = [
+    coverageLabel(run, s?.settings?.timeZone),
+    d.nothingNew ? 'Claude was not asked: nothing new' : '',
     d.profile ? `${profileName(d.profile)}${d.model ? ` · ${modelLabel(d.model)}` : ''}` : '',
-    delivered.length ? `Delivered to ${delivered.join(', ')}` : d.status === 'ok' ? 'Kept in the Run log only' : '',
+    delivered.length ? `Delivered to ${delivered.join(', ')}` : d.status === 'ok' ? 'Kept in the Audit Log only' : '',
   ].filter(Boolean);
   const draftSource = d.draftId && d.trigger?.sourceId && s?.records.some(r => r.kind === 'message' && r.id === d.trigger.sourceId);
   const exists = s?.records.some(r => r.kind === 'automation' && r.id === d.automationId);
@@ -319,7 +473,8 @@ function runDetail(run, s, ai) {
       <span class="ws-actions">
         ${draftSource ? button('Open reply draft', { action: 'open-message', size: 'sm', iconName: 'reply', attrs: { 'data-id': d.trigger.sourceId } }) : ''}
         ${d.output ? button('Copy output', { action: 'run-copy', size: 'sm', iconName: 'copy', attrs: { 'data-id': run.id } }) : ''}
-        ${exists ? button('Edit automation', { action: 'automation-edit', size: 'sm', variant: 'ghost', iconName: 'edit', attrs: { 'data-id': d.automationId } }) : ''}
+        ${button('Inspect', { action: 'inspect-event', size: 'sm', variant: 'ghost', iconName: 'eye', title: 'What it read, why and what it produced', attrs: { 'data-id': run.id } })}
+        ${exists ? button('Edit workflow', { action: 'automation-edit', size: 'sm', variant: 'ghost', iconName: 'edit', attrs: { 'data-id': d.automationId } }) : ''}
       </span>
     </footer>`);
   return parts.join('');
@@ -328,7 +483,7 @@ function runDetail(run, s, ai) {
 function runRow(run, { s, open, ai }) {
   const d = run.data;
   const zone = s?.settings?.timeZone;
-  const name = s?.records.find(r => r.kind === 'automation' && r.id === d.automationId)?.data.name || d.automationName || 'Automation';
+  const name = s?.records.find(r => r.kind === 'automation' && r.id === d.automationId)?.data.name || d.automationName || 'Workflow';
   const cost = costLabel(d.costUsd, d.profile);
   return `<article class="ws-run${open ? ' ws-open' : ''}">
     <button type="button" class="ws-run-row" data-action="run-toggle" data-id="${e(run.id)}" aria-expanded="${open}"${open ? ` aria-controls="run-${e(run.id)}"` : ''}>
@@ -346,53 +501,540 @@ function runRow(run, { s, open, ai }) {
 /** Runs as rows; the ids in `expanded` show their output, sources and error. */
 export function runLog(runs, { s, expanded = [], ai = {}, next = null, loading = false } = {}) {
   return `<div class="ws-card ws-run-log">
-    <div class="ws-run-head" aria-hidden="true"><span>When</span><span>Automation · trigger</span><span>Status</span><span>Duration</span><span>Cost</span><span></span></div>
+    <div class="ws-run-head" aria-hidden="true"><span>When</span><span>Workflow · trigger</span><span>Status</span><span>Duration</span><span>Cost</span><span></span></div>
     ${runs.map(run => runRow(run, { s, open: expanded.includes(run.id), ai })).join('')}
     ${next ? `<div class="ws-run-more">${button(loading ? 'Loading…' : 'Load older runs', { action: 'automation-runs-more', disabled: loading })}</div>` : ''}
   </div>`;
 }
 
+// ---------------------------------------------------------------- shared pieces of the hub
+
+const loadingBox = text => `<div class="ws-auto-loading"><span class="ws-spinner" role="status" aria-label="${e(text)}"></span>${e(text)}</div>`;
+const sectionHead = (title, actions = '', level = 2) => `<header class="ws-auto2-section-head"><h${level}>${e(title)}</h${level}>${actions ? `<div class="ws-actions">${actions}</div>` : ''}</header>`;
+const consentButton = cap => button('Allow in Microsoft 365', { action: 'automation-consent', size: 'sm', iconName: 'shield', attrs: { 'data-cap': cap } });
+
+/**
+ * A sentence from native at the place it is about (`role="alert"`). `err.force` offers Send
+ * anyway (`force`: `[action, id, extraAttrs]`) and Inspect thread (`inspect`: an event id);
+ * `err.consent` the Microsoft permission it needs.
+ */
+function errorNote(err, { force = null, inspect = null } = {}) {
+  if (!err?.message) return '';
+  const warn = err.force || err.consent;
+  const actions = [
+    err.force && force ? button('Send anyway', { action: force[0], variant: 'primary', size: 'sm', iconName: 'reply', attrs: { 'data-id': force[1], 'data-force': 'true', ...(force[2] || {}) } }) : '',
+    err.force && inspect ? button('Inspect thread', { action: 'inspect-event', size: 'sm', variant: 'ghost', iconName: 'eye', attrs: { 'data-id': inspect } }) : '',
+    err.consent ? consentButton(err.consent) : '',
+  ].join('');
+  return `<div class="ws-auto2-error ws-draft-error ws-draft-tone-${warn ? 'warning' : 'error'}" role="alert">${icon('alert')}<p>${e(err.message)}</p>${actions ? `<div class="ws-draft-error-actions">${actions}</div>` : ''}</div>`;
+}
+
+/** What a Twin event did, as a badge: `[label, tone]`. */
+const OUTCOMES = {
+  auto_sent: ['Auto-replied', 'success'], approved_sent: ['Sent after approval', 'success'], manual_followup: ['Follow-up sent', 'success'],
+  held_for_approval: ['Held for you', 'warning'], auto_sent_halted: ['Stopped mid-burst', 'warning'], dispatch_failed: ['Send failed', 'error'],
+  draft_saved: ['Draft prepared', 'info'], downgraded_to_draft: ['Switched to draft', 'info'],
+  aborted_user_replied: ['Collision prevented', 'info'], requeued_new_context: ['Re-read the thread', 'info'], dismissed: ['Dismissed', 'neutral'],
+  skipped: ['No reply needed', 'neutral'],
+};
+const outcomeOf = (outcome, fallback) => OUTCOMES[outcome] || [fallback || 'Activity', 'neutral'];
+const CHANNEL_ICON = { mail: 'mail', channel: 'users', chat: 'chat' };
+const eventAt = r => Number(r?.data?.createdAt) || Number(r?.data?.at) || Number(r?.updatedAt) || 0;
+
 // ---------------------------------------------------------------- the page
 
-/** The Automations page: its heading, then its sections as `ctx.dock` (`{layouts, locked}`) has
- *  them; without a stored layout, the designed one showing the tab chosen last. */
+/** The Automations hub: its heading (Autopilot, a rule, a workflow), then its sections as
+ *  `ctx.dock` (`{layouts, locked}`) has them, and the Thread Inspector when one is open. */
 export function automations(s, ctx = {}) {
   const ui = ctx.state?.automations || {};
-  const tab = AUTOMATION_TABS.find(([id]) => id === ui.tab)?.[1] || 'auto-list';
+  const tab = AUTOMATION_TABS.find(([id]) => id === hubTab(ui.tab))[1];
   const layout = ctx.dock?.layouts?.automations || activateTab(normalizeDock(AUTOMATIONS_DOCK, null), tab);
   const list = automationList(s);
+  const held = pendingApprovalsCount(s) + pendingTwinDrafts(s).length;
   const panels = {
-    'auto-list': () => listPanel(s, list, ui.highlight),
-    'auto-runs': () => runsPanel(s, list, ui.runs || {}, ctx.state?.ai),
-    'auto-templates': () => templatesPanel(),
+    'auto-catchup': () => catchupPanel(s, ui),
+    'auto-reports': () => renderReportsTab(s, { selected: ui.report, runs: ui.runs?.items || [], sending: ui.sending }),
+    'auto-rules': () => rulesPanel(s, ui),
+    'auto-list': () => workflowsPanel(s, list, ui.highlight),
+    'auto-studio': () => studioPanel(ui),
+    'auto-runs': () => auditPanel(s, list, ui, ctx.state?.ai),
   };
-  // The empty list offers its own two buttons; the heading doesn't repeat one of them.
-  const heading = visibleTabs(layout).includes('auto-list') && !list.length ? '' : button('New automation', { action: 'automation-new', variant: 'primary', iconName: 'plus' });
+  const armed = autopilotArmed(s);
+  const autoRules = commRules(s).filter(r => r.enabled && r.mode === 'auto').length;
+  const switchLabel = armed ? `Auto-replies on · ${autoRules === 1 ? '1 rule' : autoRules ? `${autoRules} rules` : 'no rule set to Auto-reply'}` : 'Auto-replies paused';
+  const switchTitle = armed
+    ? (autoRules ? 'Only rules whose Mode is Auto-reply send on their own. Turn this off to pause them all: every reply then waits as a draft.'
+      : 'Nothing sends on its own yet: set a rule’s Mode to Auto-reply in Communication Rules. Until then every reply waits as a draft.')
+    : 'Paused for every rule: replies wait as drafts. A rule sends on its own only when its Mode is Auto-reply and this is on.';
   return `<div class="ws-automations">
     <header class="ws-page-heading">
       <div>
         <h1>Automations</h1>
-        <p class="ws-description">Claude reads only what you tick, on a schedule or when something arrives, and leaves the result on Today, in a notification or as a reply draft. Automations never send anything.</p>
+        <p class="ws-description">Your Twin answers routine messages and holds the rest for you. Workflows read only what you tick, report and act on a schedule or when something arrives.</p>
       </div>
-      <div class="ws-actions">${heading}</div>
+      <div class="ws-actions ws-auto2-head-actions">
+        <span class="ws-auto2-autopilot${armed ? ' ws-auto2-armed' : ''}" title="${e(switchTitle)}">${toggle({ name: 'autopilot', id: 'auto-autopilot', checked: armed, action: 'automation-autopilot', label: switchLabel })}</span>
+        ${button('Add chat / channel rule', { action: 'open-new-rule', iconName: 'plus' })}
+        ${button('New workflow / report', { action: 'automation-new', variant: 'primary', iconName: 'plus' })}
+      </div>
     </header>
     ${ctx.banners || ''}
-    ${renderDock('automations', AUTOMATIONS_DOCK, layout, id => `<div class="ws-auto-panel">${panels[id]()}</div>`, { locked: !!ctx.dock?.locked, count: id => (id === 'auto-list' ? list.length : null) })}
+    ${renderDock('automations', AUTOMATIONS_DOCK, layout, id => `<div class="ws-auto-panel">${panels[id]()}</div>`, { locked: !!ctx.dock?.locked, count: id => (id === 'auto-list' ? list.length : id === 'auto-catchup' ? held : null) })}
+    ${inspectorHtml(s, ui)}
   </div>`;
 }
 
-function listPanel(s, list, highlight) {
-  if (!list.length) {
-    return card({
-      className: 'ws-auto-empty',
-      body: emptyState({
-        iconName: 'automations', title: 'No automations yet',
-        text: 'Start from a template such as Morning brief, or build your own. Each run reads only what you tick and never sends anything.',
-        actions: `${button('Start from a template', { action: 'automations-tab', variant: 'primary', iconName: 'spark', attrs: { 'data-tab': 'templates' } })}${button('New automation', { action: 'automation-new', variant: 'secondary', iconName: 'plus' })}`,
-      }),
-    });
+// ---------------------------------------------------------------- Approvals & Catch-up
+
+const PERIODS = [['since_last_seen', 'Since you last looked'], ['today', 'Today'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']];
+
+function catchupPanel(s, ui) {
+  const digest = ui.digest || {};
+  const data = digest.data;
+  const held = pendingApprovals(s);
+  const interrupted = interruptedApprovals(s);
+  const drafts = pendingTwinDrafts(s);
+  const zone = s.settings?.timeZone;
+  const stats = data?.stats || {};
+  const waiting = held.length + interrupted.length + drafts.length;
+  const kpi = (n, label) => `<div class="ws-auto2-kpi"><strong>${e(n ?? '—')}</strong><span>${e(label)}</span></div>`;
+  const kpis = `<div class="ws-auto2-kpis" role="group" aria-label="This period">${kpi(waiting, 'Needs you')}${kpi(stats.autoSent, 'Auto-replied')}${kpi(stats.draftsPrepared, 'Drafts prepared')}${kpi(stats.collisionsPrevented, 'Collisions prevented')}</div>`;
+  const draftList = drafts.length
+    ? `<div class="ws-auto2-subhead"><span class="ws-field-label">Drafts in your Inbox · not sent</span><span class="ws-muted ws-hint">Your Twin wrote them; you send or change them in the conversation.</span></div>
+      <div class="ws-auto2-pending-list">${drafts.map(x => pendingDraftRow(x, zone)).join('')}</div>`
+    : '';
+  const needs = waiting
+    ? `${held.length || interrupted.length ? `<div class="ws-auto2-approvals">${interrupted.map(r => interruptedCard(s, r, ui)).join('')}${held.map(r => approvalCard(s, r, ui)).join('')}</div>` : ''}${draftList}`
+    : commRules(s).length
+      ? `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'check-circle', title: 'Nothing needs you', text: 'Replies your Twin holds for your approval and drafts it leaves in your Inbox wait here until you send or dismiss them.' })}</div>`
+      // With no rule the Twin answers nothing, so "nothing needs you" would never change.
+      : `<div class="ws-card ws-auto2-quiet">${emptyState({
+        iconName: 'sliders', title: 'Your Twin has no rules yet',
+        text: 'It answers nothing until a rule names a chat, a channel or a sender. Set one from the Twin pill on a conversation in the Inbox, or add one here.',
+        actions: button('Add chat / channel rule', { action: 'open-new-rule', variant: 'primary', iconName: 'plus' }),
+      })}</div>`;
+  const tools = `${select(PERIODS, digest.period || '24h', { name: 'auto-digest-period', 'data-action': 'automation-digest-period', 'aria-label': 'Period' })}${button('Refresh', { action: 'automation-digest-refresh', variant: 'ghost', iconName: 'refresh', title: 'Read the period again and summarize it with Claude', disabled: !!digest.refreshing })}`;
+  let handled;
+  if (digest.error) handled = `<div class="ws-card ws-auto2-quiet"><p class="ws-inline-note ws-error">${icon('alert')}<span>${e(digest.error)}</span></p>${button('Try again', { action: 'automation-digest-refresh', iconName: 'refresh', size: 'sm' })}</div>`;
+  else if (!data) handled = `<div class="ws-card ws-auto2-quiet">${loadingBox('Reading what your Twin handled…')}</div>`;
+  else {
+    const events = data.handledEvents || [];
+    // The summary of an empty period only repeats the empty state under it.
+    handled = `${data.summary && events.length ? `<p class="ws-auto2-summary">${icon('sparkles')}<span>${e(data.summary)}</span></p>` : ''}
+      ${events.length ? `<div class="ws-auto2-history">${historyGroups(s, events).map(g => historyGroup(s, g, zone)).join('')}</div>` : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'history', title: 'Your Twin handled nothing in this period', text: 'Replies it sends, drafts it prepares and collisions it prevents show here, one line per conversation.' })}</div>`}`;
   }
-  return `<div class="ws-card ws-auto-list" role="list">${list.map(a => automationRow(s, a, a.id === highlight)).join('')}</div>`;
+  return `${kpis}
+    <section class="ws-auto2-section">${sectionHead(waiting ? `Needs you (${waiting})` : 'Needs you')}${needs}</section>
+    <section class="ws-auto2-section">${sectionHead('History', tools)}${handled}</section>`;
+}
+
+/** A Twin draft still waiting in the Inbox: who wrote what, the draft, and the way to it. */
+function pendingDraftRow({ draft, source }, zone) {
+  const d = source.data || {};
+  const where = String(d.title || '').trim() || String(d.from || '').trim() || 'Conversation';
+  return `<article class="ws-auto2-pending" data-twin-draft="${e(draft.id)}">
+    <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(where)}</strong></span>
+    <p class="ws-auto2-clamp"><span class="ws-muted">${e(String(d.from || 'They').trim())}:</span> ${e(oneLine(d.text))}</p>
+    <p class="ws-auto2-clamp ws-auto2-draft-line"><span class="ws-muted">Draft:</span> ${e(oneLine(draft.data?.text))}</p>
+    <time class="ws-muted ws-hint">${e(agoLabel(draft.updatedAt, zone))}</time>
+    ${button('Open draft', { action: 'open-message', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Open the conversation in the Inbox with the draft in its reply box', attrs: { 'data-id': source.id } })}
+  </article>`;
+}
+
+const oneLine = text => String(text || '').replace(/\s+/g, ' ').trim();
+
+/** Unique To and Cc addresses of the mail an approval answers, yours included. */
+function mailRecipients(s, d) {
+  const ids = [d.dispatchTarget?.providerId, d.sourceId, d.triggerMessageId].filter(Boolean);
+  const source = s.records.find(r => r.kind === 'message' && (ids.includes(r.id) || ids.includes(r.data?.providerId)));
+  return source ? mailRecipientCount(source.data) : 0;
+}
+
+/** The lines a held approval would send (`messages`, else the draft). */
+export const approvalLines = d => ((d?.messages?.length ? d.messages : d?.draftMessages) || []).map(String);
+/** Whether an approval answers Outlook mail. */
+export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.channel === 'mail' || d?.targetKind === 'mail';
+
+function approvalCard(s, rec, ui) {
+  const d = rec.data || {};
+  const id = rec.id;
+  const zone = s.settings?.timeZone;
+  const lines = approvalLines(d);
+  const mail = approvalIsMail(d);
+  const several = mail && mailRecipients(s, d) >= 2;
+  const replyAll = ui.replyAll?.[id] ?? (d.dispatchTarget?.replyAll ?? d.replyAll) === true;
+  const flags = (d.riskFlags || []).map(f => badge(String(f).replace(/_/g, ' '), 'warning', 'alert')).join('');
+  const confidence = Number.isFinite(d.confidence) ? badge(`Confidence ${Math.round(d.confidence * 100)}%`, 'info') : '';
+  const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}">
+    <header class="ws-auto2-approval-head">
+      <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
+      ${badge('Held for you', 'warning', 'clock')}
+      <time class="ws-muted ws-hint">${e(agoLabel(d.createdAt || rec.updatedAt, zone))}</time>
+    </header>
+    <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
+    <p class="ws-auto2-why">${icon('info')}<span>${e(d.holdReason || d.why || 'Held for your review.')}</span></p>
+    ${flags || confidence ? `<div class="ws-auto2-chips">${flags}${confidence}${d.playbookUsed ? badge(d.playbookUsed, 'neutral', 'skill') : ''}</div>` : ''}
+    <div class="ws-auto2-draft"><span class="ws-field-label">Your Twin’s draft${lines.length > 1 ? ` · ${lines.length} messages` : ''}</span>
+      ${lines.map((line, i) => textArea(ui.text?.[`approval:${id}:${i}`] ?? line, { name: 'approval-line', 'data-keep': `approval:${id}:${i}`, rows: mail ? 6 : 2, 'aria-label': lines.length > 1 ? `Reply message ${i + 1}` : 'Reply' })).join('')}
+    </div>
+    ${several ? `<div class="ws-auto2-send-to">${field('Send to', select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: `approval-reply-all-${id}`, 'data-action': 'automation-reply-all', 'data-id': id }))}</div>` : ''}
+    ${errorNote(ui.errors?.[`approval:${id}`], { force: ['approve-send', id], inspect: id })}
+    <footer class="ws-auto2-approval-foot">
+      ${button('Approve & send', { action: 'approve-send', variant: 'primary', iconName: 'check', attrs: { 'data-id': id } })}
+      ${!d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
+    ? button('Stop auto-sending', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox; the automation then holds its posts for your approval and drafts its replies', attrs: { 'data-id': id } })
+    : button('Switch rule to draft-only', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox, and make its rule draft instead of send', attrs: { 'data-id': id } })}
+      ${button('Dismiss', { action: 'dismiss-approval', variant: 'ghost', attrs: { 'data-id': id } })}
+      <span class="ws-spacer"></span>
+      ${button('Inspect thread', { action: 'inspect-event', variant: 'ghost', iconName: 'eye', attrs: { 'data-id': id } })}
+    </footer>
+  </article>`;
+  return ui.sending?.[`approval:${id}`] ? sendingOff(html, ['approve-send', 'downgrade-rule', 'dismiss-approval']) : html;
+}
+
+/** An approved reply whose sending stopped part-way: what went out and a note to check the
+ *  thread; Dismiss and Inspect only (no resend). */
+function interruptedCard(s, rec, ui) {
+  const d = rec.data || {};
+  const id = rec.id;
+  const zone = s.settings?.timeZone;
+  const sent = (d.sentMessages || []).map(String).filter(Boolean);
+  const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}" data-interrupted="true">
+    <header class="ws-auto2-approval-head">
+      <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
+      ${badge('Sending stopped', 'error', 'alert')}
+      <time class="ws-muted ws-hint">${e(agoLabel(d.dispatchedAt || d.createdAt || rec.updatedAt, zone))}</time>
+    </header>
+    <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
+    <p class="ws-auto2-why">${icon('alert')}<span>${e(interruptedNote(d))}</span></p>
+    ${sent.length ? `<div class="ws-auto2-replied"><span class="ws-field-label">Went out</span>${sent.map(l => `<p class="ws-auto2-line">${e(l)}</p>`).join('')}</div>` : ''}
+    ${errorNote(ui.errors?.[`approval:${id}`], { inspect: id })}
+    <footer class="ws-auto2-approval-foot">
+      ${button('Dismiss', { action: 'dismiss-approval', variant: 'ghost', attrs: { 'data-id': id } })}
+      <span class="ws-spacer"></span>
+      ${button('Inspect thread', { action: 'inspect-event', variant: 'ghost', iconName: 'eye', attrs: { 'data-id': id } })}
+    </footer>
+  </article>`;
+  return ui.sending?.[`approval:${id}`] ? sendingOff(html, ['dismiss-approval']) : html;
+}
+
+const DRAFTED = new Set(['draft_saved', 'downgraded_to_draft']);
+const SENT = new Set(['auto_sent', 'auto_sent_halted', 'approved_sent', 'manual_followup']);
+const PREVENTED = new Set(['aborted_user_replied', 'requeued_new_context']);
+/** The Twin read it and found nothing to answer (thanks, an FYI, a report). */
+const QUIET = new Set(['skipped']);
+
+/** The period's handled events by conversation (its `twin_activity` `conversationId`, else its
+ *  name), the newest conversation first, each with its events newest first. */
+export function historyGroups(s, events) {
+  const acts = new Map(records(s, 'twin_activity').map(r => [r.id, r.data || {}]));
+  const groups = new Map();
+  for (const ev of events) {
+    const act = acts.get(ev.id) || {};
+    const key = act.conversationId || `${ev.channel}:${ev.target}`;
+    if (!groups.has(key)) groups.set(key, { key, target: ev.target, channel: ev.channel, events: [] });
+    groups.get(key).events.push({ ...ev, act });
+  }
+  for (const g of groups.values()) g.events.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return [...groups.values()].sort((a, b) => (b.events[0].at || 0) - (a.events[0].at || 0));
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** "3 drafts · 1 sent · 1 collision prevented". */
+function groupCounts(events) {
+  const count = set => events.filter(ev => set.has(ev.outcome)).length;
+  const parts = [[count(SENT), 'sent', 'sent'], [count(DRAFTED), 'draft'], [count(PREVENTED), 'collision prevented', 'collisions prevented'], [count(QUIET), 'no reply needed', 'no reply needed']]
+    .filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many));
+  const rest = events.length - count(SENT) - count(DRAFTED) - count(PREVENTED) - count(QUIET);
+  if (rest > 0) parts.push(plural(rest, 'other event'));
+  return parts.join(' · ');
+}
+
+/** One conversation of the history: a line that folds open to its events. */
+function historyGroup(s, g, zone) {
+  const latest = g.events[0];
+  const [label, tone] = outcomeOf(latest.outcome, latest.outcomeBadge);
+  return `<details class="ws-auto2-group" data-menu="twin-history:${e(g.key)}">
+    <summary>
+      ${icon(CHANNEL_ICON[g.channel] || 'chat')}<strong>${e(g.target || 'Conversation')}</strong>
+      <span class="ws-muted ws-hint">${e(groupCounts(g.events))}</span>
+      <span class="ws-spacer"></span>${badge(latest.outcomeBadge || label, tone)}<time class="ws-muted ws-hint">${e(agoLabel(latest.at, zone))}</time>${icon('chevron-down')}
+    </summary>
+    <ol class="ws-auto2-events">${g.events.map((ev, i) => catchupRow(ev, zone, s, i === 0)).join('')}</ol>
+  </details>`;
+}
+
+/** One handled event, on two short lines: what they wrote, then what went out, the draft the Twin
+ *  left in your Inbox (the digest's `draftMessages`, else its `twin_activity` record), or why it
+ *  did nothing. A conversation keeps one draft, so only its newest event opens it. */
+function catchupRow(ev, zone, s, newest = true) {
+  const [label, tone] = outcomeOf(ev.outcome, ev.outcomeBadge);
+  const sent = SENT.has(ev.outcome) ? (ev.messages || []).map(String).filter(Boolean) : [];
+  const act = ev.act || records(s, 'twin_activity').find(r => r.id === ev.id)?.data || {};
+  const draftLines = (ev.draftMessages?.length ? ev.draftMessages : act.draftMessages) || [];
+  const drafted = !sent.length && DRAFTED.has(ev.outcome) ? draftLines.map(String).filter(x => x.trim()) : [];
+  const source = act.triggerMessageId || act.sourceId;
+  const openable = newest && drafted.length && source && s?.records.some(r => r.kind === 'message' && r.id === source);
+  const [lead, text] = sent.length ? ['Replied', sent.join(' / ')] : drafted.length ? ['Draft, not sent', drafted.join(' / ')]
+    : QUIET.has(ev.outcome) ? ['No reply needed', ev.why || 'Nothing in it asks you anything.'] : ['Did nothing', ev.why || label];
+  return `<li class="ws-auto2-event">
+    <time class="ws-muted ws-hint">${e(formatDateTime(ev.at, zone))}</time>
+    <div class="ws-auto2-event-text">
+      <p class="ws-auto2-clamp"><span class="ws-muted">${e(ev.triggerSender || 'They')}:</span> ${e(oneLine(ev.triggerText))}</p>
+      <p class="ws-auto2-clamp"><span class="ws-muted">${e(lead)}:</span> ${e(oneLine(text))}</p>
+    </div>
+    <span class="ws-auto2-event-actions">${badge(ev.outcomeBadge || label, tone)}${openable ? button('Open draft', { action: 'open-message', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Open the conversation in the Inbox with the draft in its reply box', attrs: { 'data-id': source } }) : ''}${button('Inspect', { action: 'inspect-event', variant: 'ghost', size: 'sm', iconName: 'eye', title: 'The thread, why and the exact reply', attrs: { 'data-id': ev.id } })}</span>
+  </li>`;
+}
+
+// ---------------------------------------------------------------- Communication Rules
+
+const KIND_LABEL = { dm: '1:1 chat', group: 'Group chat', channel: 'Team channel', mail: 'Outlook mail', fallback_dm: 'Every other 1:1 chat' };
+const RULE_FILTERS = [['all', 'All'], ['dm', 'DMs'], ['group', 'Groups'], ['channel', 'Channels'], ['mail', 'Outlook']];
+const RULE_MODES = [['auto', 'Auto-reply'], ['draft', 'Auto-draft'], ['digest', 'Digest only'], ['off', 'Off']];
+const RELEVANCE = [['direct', 'Every message'], ['mention_only', 'When @mentioned'], ['mention_or_name', '@mention or my name'], ['smart_topic', 'My topics']];
+const SHAPES = [['playbook_default', 'Playbook default'], ['single', 'One message'], ['burst', 'Short burst']];
+const TARGET_KINDS = ['dm', 'group', 'channel', 'mail', 'fallback_dm'];
+const RULE_KEYS = ['id', 'enabled', 'targetKind', 'targetRef', 'label', 'relevance', 'topics', 'playbook', 'mode', 'settleSecs', 'deliveryShape', 'confidenceThreshold'];
+
+/** What `comm_rule_save` gets for a rule (a `commRules` entry): its own fields, nothing the
+ *  window added; the confidence without its float noise. */
+export function ruleToSave(rule) {
+  const out = {};
+  for (const key of RULE_KEYS) if (rule?.[key] !== undefined) out[key] = rule[key];
+  if (Number.isFinite(out.confidenceThreshold)) out.confidenceThreshold = Math.round(out.confidenceThreshold * 100) / 100;
+  return out;
+}
+
+/** The newest Twin event a rule produced. */
+const latestActivity = (s, ruleId) => records(s, 'twin_activity').filter(r => r.data?.ruleId === ruleId).sort((a, b) => eventAt(b) - eventAt(a))[0] || null;
+const playbookChoices = (pack, current) => {
+  const list = [['auto', 'Auto (best match)'], ...(pack?.playbooks || []).map(p => [p.slug, p.name || p.slug])];
+  if (current && !list.some(([v]) => v === current)) list.push([current, current]);
+  return list;
+};
+
+function rulesPanel(s, ui) {
+  const all = commRules(s);
+  const filter = ui.ruleFilter || 'all';
+  const shown = all.filter(r => filter === 'all' || r.targetKind === filter || (filter === 'dm' && r.targetKind === 'fallback_dm'));
+  const armed = autopilotArmed(s);
+  if (!all.length) {
+    return card({ className: 'ws-auto2-quiet', body: emptyState({
+      iconName: 'sliders', title: 'No communication rules yet',
+      text: 'A rule tells your Twin how to treat a chat, a channel or a sender: reply on its own, prepare drafts or stay out.',
+      actions: button('Add chat / channel rule', { action: 'open-new-rule', variant: 'primary', iconName: 'plus' }),
+    }) });
+  }
+  const zone = s.settings?.timeZone;
+  const pack = ui.pack?.data;
+  return `<div class="ws-auto-toolbar">${segmented(RULE_FILTERS.map(([v, label]) => [v, label]), filter, 'automation-rule-filter', 'value', 'Show rules for')}<span class="ws-spacer"></span>${armed ? '' : `<span class="ws-muted ws-hint">${icon('info')} Auto-replies are paused: every rule drafts.</span>`}</div>
+    ${shown.length ? `<div class="ws-auto2-rules">${shown.map(r => ruleRow(s, r, { ui, zone, pack, armed })).join('')}</div>` : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'sliders', title: 'No rules of this kind', text: 'Add one with Add chat / channel rule.' })}</div>`}`;
+}
+
+function ruleRow(s, r, { ui, zone, pack, armed }) {
+  const act = latestActivity(s, r.id);
+  const name = r.label || r.targetRef || KIND_LABEL[r.targetKind];
+  const attrs = (field, label) => ({ 'data-id': r.id, 'data-field': field, 'aria-label': `${name}: ${label}` });
+  const change = (fieldName, label) => ({ 'data-change': 'rule-field', ...attrs(fieldName, label) });
+  const latest = act
+    ? button(`${outcomeOf(act.data?.outcome)[0]} · ${agoLabel(eventAt(act), zone)}`, { action: 'inspect-event', variant: 'ghost', size: 'sm', iconName: 'eye', title: 'The latest thread and the exact reply', attrs: { 'data-id': act.id } })
+    : '<span class="ws-muted ws-hint">No activity yet</span>';
+  const classes = ['ws-auto2-rule', r.id === ui.rule ? 'ws-auto2-highlight' : '', r.enabled ? '' : 'ws-off'].filter(Boolean).join(' ');
+  return `<article class="${classes}" data-rule-row="${e(r.id)}">
+    <header class="ws-auto2-rule-head">
+      ${toggle({ action: 'automation-rule-toggle', checked: r.enabled, attrs: { 'data-id': r.id, 'aria-label': `${name}: ${r.enabled ? 'on' : 'off'}` } })}
+      <div class="ws-auto2-rule-name"><strong>${e(name)}</strong>${r.enabled && r.mode === 'auto' ? badge(armed ? 'Sends on its own' : 'Auto-reply paused', armed ? 'success' : 'warning', armed ? 'reply' : 'clock') : ''}<span class="ws-muted ws-hint">${icon(r.targetKind === 'mail' ? 'mail' : r.targetKind === 'channel' ? 'users' : 'chat')}${e(KIND_LABEL[r.targetKind] || r.targetKind)}${r.targetKind === 'mail' && r.targetRef !== name ? ` · ${e(r.targetRef)}` : ''}</span></div>
+      <div class="ws-auto2-rule-latest">${latest}</div>
+      <details class="ws-menu ws-menu-right" data-menu="rule-${e(r.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More for ${e(name)}" title="More">${icon('dots')}</summary><div class="ws-menu-panel">
+        <button type="button" class="ws-menu-item ws-menu-danger" data-action="automation-rule-delete" data-id="${e(r.id)}">${icon('trash')}<span>Delete rule</span></button>
+      </div></details>
+    </header>
+    <div class="ws-auto2-rule-fields">
+      ${field('Mode', select(RULE_MODES, r.mode, { 'data-action': 'rule-field', ...attrs('mode', 'mode') }))}
+      ${field('Reply when', select(RELEVANCE, r.relevance || 'direct', { 'data-action': 'rule-field', ...attrs('relevance', 'reply when') }))}
+      ${field('Playbook', select(playbookChoices(pack, r.playbook), r.playbook || 'auto', { 'data-action': 'rule-field', ...attrs('playbook', 'playbook') }))}
+      ${field('Delivery', select(SHAPES, r.deliveryShape || 'playbook_default', { 'data-action': 'rule-field', ...attrs('deliveryShape', 'delivery') }))}
+      ${field('Settle (s)', textInput({ type: 'number', min: 15, max: 300, step: 5, value: r.settleSecs ?? 60, ...change('settleSecs', 'settle seconds') }))}
+      ${field('Confidence', textInput({ type: 'number', min: 0.5, max: 1, step: 0.01, value: Number.isFinite(r.confidenceThreshold) ? (Math.round(r.confidenceThreshold * 100) / 100).toFixed(2) : '0.85', ...change('confidenceThreshold', 'confidence threshold') }))}
+      ${r.relevance === 'smart_topic' ? field('Topics', textInput({ value: (r.topics || []).join(', '), placeholder: 'release, cutover', autocomplete: 'off', ...change('topics', 'topics') })) : ''}
+    </div>
+    ${errorNote(ui.errors?.[`rule:${r.id}`])}
+  </article>`;
+}
+
+/** When a new rule replies unless told otherwise: in groups and channels only when you are named. */
+const defaultRelevance = kind => (kind === 'group' || kind === 'channel' ? 'mention_or_name' : 'direct');
+
+/**
+ * Teams chats Connect knows (the `chats` catalog), newest activity first: `{id, label, type}`. A
+ * chat is named by its topic, else the other members, else whoever wrote in it; one nobody can
+ * name (a person who left, a chat with only you) is left out rather than shown as its raw id.
+ */
+export function namedChats(s) {
+  const c = s?.connection || {};
+  const chats = records(s, 'catalog').find(r => r.id === 'chats')?.data?.values || [];
+  const writers = new Map();
+  for (const m of records(s, 'message')) {
+    const d = m.data || {};
+    const from = String(d.from || '').trim();
+    if (d.channel === 'chat' && d.chatId && from && !d.isMine && from !== c.displayName && !writers.has(d.chatId)) writers.set(d.chatId, from);
+  }
+  return chats.map(x => {
+    const others = (x.members || []).filter(m => m.userId !== c.userId && m.displayName !== c.displayName).map(m => m.displayName).filter(Boolean);
+    const label = String(x.topic || '').trim() || others.join(', ') || writers.get(x.id) || '';
+    return label && x.id ? { id: String(x.id), label, type: x.chatType } : null;
+  }).filter(Boolean);
+}
+
+/** The rule dialog's chats of a rule kind: `[chat:<id>, label]`. */
+function chatChoices(s, kind) {
+  const types = kind === 'dm' ? ['oneOnOne'] : ['group', 'meeting'];
+  return namedChats(s).filter(x => types.includes(x.type)).map(x => [`chat:${x.id}`, x.label]);
+}
+
+/** A playbook's `delivery` in words: "One message", "Short burst"; an unknown value as it is. */
+const deliveryName = value => ({ single: 'One message', burst: 'Short burst' })[value] || String(value || '').trim();
+/** A playbook's `language` in words: the sender's language, else the language a code names ("ru" → "Russian"). */
+function languageName(value) {
+  const code = String(value || '').trim();
+  if (!code || code === 'match_sender') return code ? 'Replies in the sender’s language' : '';
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+/** The rule that already names this target, if any (the same kind and the same chat, channel or sender). */
+export function ruleForTarget(s, targetKind, targetRef) {
+  const ref = String(targetRef || '').trim().toLowerCase();
+  return commRules(s).find(r => r.targetKind === targetKind && String(r.targetRef || '').trim().toLowerCase() === ref) || null;
+}
+/** Team channels Connect has listed (`sources_more`, the `channels` catalog): `[team:channel, label]`. */
+function channelChoices(s) {
+  const values = records(s, 'catalog').find(r => r.id === 'channels')?.data?.values || [];
+  return values.map(v => [v.id || `${v.teamId}:${v.channelId}`, v.label || `${v.teamName || v.teamId} · #${v.channelName || v.displayName || v.channelId}`]).filter(([id]) => id && id.includes(':'));
+}
+
+/**
+ * The new rule dialog's body for `draft` (`targetKind`, `targetRef`, `label`, `mode`, `relevance`,
+ * `playbook`, `topics`; `channelError` and `channelsLoading` while the channel list loads).
+ * `ctx.s` is the snapshot (chats and channels), `ctx.pack` the skill pack (playbooks).
+ */
+export function ruleForm(draft = {}, { s, pack } = {}) {
+  const kind = TARGET_KINDS.includes(draft.targetKind) ? draft.targetKind : 'dm';
+  const kinds = [['dm', '1:1 chat'], ['group', 'Group chat'], ['channel', 'Team channel'], ['mail', 'Outlook sender or domain'], ['fallback_dm', 'Every other 1:1 chat']];
+  let target;
+  if (kind === 'dm' || kind === 'group') {
+    // A chat that already has a rule is changed in the rules list, not given a second rule.
+    const all = chatChoices(s, kind);
+    const chats = all.filter(([v]) => !ruleForTarget(s, kind, v));
+    const ruled = all.length - chats.length;
+    const hint = ruled ? `${ruled} chat${ruled === 1 ? ' has' : 's have'} a rule already: change ${ruled === 1 ? 'it' : 'them'} in the rules list.` : '';
+    target = chats.length
+      ? field('Chat', select([['', 'Choose a chat…'], ...chats], draft.targetRef || '', { name: 'rule-target-chat', id: 'rule-target' }), hint)
+      : `<p class="ws-inline-note">${icon('info')}<span>${all.length ? `Every ${kind === 'dm' ? '1:1' : 'group'} chat Connect knows has a rule already. Change one in the rules list.` : `No ${kind === 'dm' ? '1:1' : 'group'} chats yet. They appear once Teams has synced.`}</span></p>`;
+  } else if (kind === 'channel') {
+    const listed = channelChoices(s);
+    const channels = listed.filter(([v]) => !ruleForTarget(s, 'channel', v));
+    target = channels.length
+      ? field('Channel', select([['', 'Choose a channel…'], ...channels], draft.targetRef || '', { name: 'rule-target-channel', id: 'rule-target' }))
+      : listed.length ? `<p class="ws-inline-note">${icon('info')}<span>Every channel Connect listed has a rule already. Change one in the rules list.</span></p>`
+      : `<div class="ws-auto2-channel-load"><p class="ws-muted ws-hint">Connect needs your list of Teams channels first.</p>${button(draft.channelsLoading ? 'Loading channels…' : 'Load my channels', { action: 'automation-load-channels', iconName: 'refresh', size: 'sm', disabled: !!draft.channelsLoading })}</div>`;
+    target += errorNote(draft.channelError);
+  } else if (kind === 'mail') {
+    target = field('Sender or domain', textInput({ name: 'rule-target-mail', id: 'rule-target', value: draft.targetRef || '', placeholder: 'name@example.com or @example.com', autocomplete: 'off' }), 'An address, or a domain such as @example.com for everyone there.');
+  } else target = '<p class="ws-muted ws-hint">Applies to every 1:1 chat that no other rule names.</p>';
+  const relevance = draft.relevance || defaultRelevance(kind);
+  return `<div class="ws-auto2-rule-form">
+    ${field('Applies to', select(kinds, kind, { name: 'rule-kind', id: 'rule-kind', 'data-action': 'automation-rule-form' }))}
+    <div class="ws-auto2-rule-target">${target}</div>
+    ${field('Name (optional)', textInput({ name: 'rule-label', value: draft.label || '', maxlength: 200, placeholder: 'Shown in the rules list', autocomplete: 'off' }))}
+    <div class="ws-form-row">
+      ${field('Mode', select(RULE_MODES, draft.mode || 'draft', { name: 'rule-mode' }), 'Auto-reply sends confident answers as you, on its own (you confirm first); Auto-draft only prepares drafts; the rest waits for you.')}
+      ${field('Reply when', select(RELEVANCE, relevance, { name: 'rule-relevance', 'data-action': 'automation-rule-form' }))}
+    </div>
+    ${relevance === 'smart_topic' ? field('My topics', textInput({ name: 'rule-topics', value: (draft.topics || []).join(', '), placeholder: 'release, cutover, budget', autocomplete: 'off' }), 'Separated by commas. Claude checks a question against them before it answers.') : ''}
+    ${field('Playbook', select(playbookChoices(pack, draft.playbook), draft.playbook || 'auto', { name: 'rule-playbook' }))}
+  </div>`;
+}
+
+/** The new rule dialog's form (a FormData) as `comm_rule_save` takes it. */
+export function ruleDraft(form, { s } = {}) {
+  const str = name => String(form.get(name) ?? '').trim();
+  const targetKind = TARGET_KINDS.includes(str('rule-kind')) ? str('rule-kind') : 'dm';
+  let targetRef = '*';
+  let named = KIND_LABEL.fallback_dm;
+  if (targetKind === 'dm' || targetKind === 'group') {
+    targetRef = str('rule-target-chat');
+    named = chatChoices(s, targetKind).find(([v]) => v === targetRef)?.[1];
+  } else if (targetKind === 'channel') {
+    targetRef = str('rule-target-channel');
+    named = channelChoices(s).find(([v]) => v === targetRef)?.[1];
+  } else if (targetKind === 'mail') {
+    targetRef = str('rule-target-mail');
+    named = targetRef;
+  }
+  const relevance = RELEVANCE.some(([v]) => v === str('rule-relevance')) ? str('rule-relevance') : 'direct';
+  return {
+    targetKind, targetRef, label: str('rule-label') || named || '',
+    mode: RULE_MODES.some(([v]) => v === str('rule-mode')) ? str('rule-mode') : 'draft',
+    relevance, playbook: str('rule-playbook') || 'auto',
+    topics: relevance === 'smart_topic' ? splitList(form.get('rule-topics')) : [], enabled: true,
+  };
+}
+
+/** A conversation's name for a new rule: as the chats or channels catalog has it, else the message's. */
+function conversationLabel(s, message, target) {
+  const d = message.data || {};
+  const ref = target.targetRef.toLowerCase();
+  const listed = target.targetKind === 'channel' ? channelChoices(s) : target.targetKind === 'mail' ? [] : chatChoices(s, target.targetKind);
+  const named = listed.find(([v]) => String(v).toLowerCase() === ref)?.[1];
+  const own = target.targetKind === 'mail' ? d.from : (d.title && d.title !== 'Teams chat' ? d.title : d.from);
+  return String(named || own || target.targetRef).trim().slice(0, 200);
+}
+
+/**
+ * What `comm_rule_save` gets when the Inbox pill sets `mode` (`PILL_MODES`) for the conversation of
+ * `message`: the rule that names exactly this chat, channel or sender, whole, with that mode and on;
+ * else a new rule for just this conversation, its playbook, confidence and "Reply when" taken from
+ * the rule that applies now, else the Rules tab's defaults. Null when no rule can name it.
+ */
+export function conversationRuleSave(s, message, mode) {
+  const target = conversationTarget(message);
+  if (!target || !PILL_MODES.some(([v]) => v === mode)) return null;
+  const rules = commRules(s);
+  const like = matchRule(rules, message);
+  const own = like && sameTarget(like, target) ? like : rules.find(r => sameTarget(r, target));
+  if (own) return { ...ruleToSave(own), mode, enabled: true };
+  const relevance = like?.relevance || defaultRelevance(target.targetKind);
+  return {
+    ...target, label: conversationLabel(s, message, target), mode, enabled: true, relevance,
+    topics: relevance === 'smart_topic' ? like?.topics || [] : [], playbook: like?.playbook || 'auto',
+    ...(Number.isFinite(like?.confidenceThreshold) ? { confidenceThreshold: ruleToSave(like).confidenceThreshold } : {}),
+  };
+}
+
+// ---------------------------------------------------------------- Workflows
+
+function workflowsPanel(s, list, highlight) {
+  const body = list.length
+    ? `<div class="ws-card ws-auto-list" role="list">${list.map(a => automationRow(s, a, a.id === highlight)).join('')}</div>`
+    : card({ className: 'ws-auto-empty', body: emptyState({ iconName: 'automations', title: 'No workflows yet', text: 'Start from a template below, or build your own with New workflow / report. Each run reads only what you tick.' }) });
+  return `<section class="ws-auto2-section">${sectionHead('Your workflows')}${body}</section>
+    <section class="ws-auto2-section">${sectionHead('Start from a template')}<div class="ws-auto2-template-grid">${WORKFLOW_TEMPLATES.map(templateCard).join('')}</div></section>`;
+}
+
+function templateCard(t) {
+  const a = t.automation;
+  return `<article class="ws-card ws-auto2-template">
+    <header class="ws-auto2-template-head"><span class="ws-card-icon">${icon(t.iconName)}</span><h3>${e(t.name)}</h3></header>
+    <p class="ws-auto-trigger">${icon(triggerIcon(a))}<span>${e(t.id === 'custom' ? 'Any trigger you choose' : triggerSummary(a))}</span></p>
+    <p class="ws-muted ws-hint">${e(t.description)}</p>
+    <div class="ws-actions">${button('Use template', { action: 'automation-template', size: 'sm', attrs: { 'data-id': t.id } })}</div>
+  </article>`;
 }
 
 function automationRow(s, rec, highlight = false) {
@@ -400,30 +1042,33 @@ function automationRow(s, rec, highlight = false) {
   const zone = s.settings.timeZone;
   const job = activeRun(s, a.id);
   const run = latestRun(s, a.id);
-  const delivers = DELIVER_LABELS.filter(([key]) => a.deliver?.[key] && (key !== 'draftReply' || REPLY_EVENTS.has(a.trigger?.event)));
+  const report = reportRuns(s).find(r => r.data.automationId === a.id);
+  const delivers = DELIVER_LABELS.filter(([key]) => a.deliver?.[key] && (key !== 'draftReply' || MESSAGE_EVENTS.has(a.trigger?.event)));
   let last = '<span class="ws-muted">Not run yet</span>';
   if (job) {
     last = `${badge(job.state === 'running' ? 'Running' : 'Queued', 'info')}<span class="ws-muted">${job.state === 'running' ? 'Claude is working…' : 'Starts shortly'}</span>`;
   } else if (run) {
     const cost = costLabel(run.data.costUsd, run.data.profile);
     const why = run.data.error?.message || run.data.reason || '';
-    last = `<button type="button" class="ws-auto-last-run" data-action="automation-runs-of" data-id="${e(a.id)}" title="${e(why || 'Open in the Run log')}">${statusBadge(run)}<span>${e(agoLabel(run.data.startedAt, zone))}</span>${cost ? `<span class="ws-muted" title="${e(costTitle(run.data.profile))}">${e(cost)}</span>` : ''}</button>`;
+    last = `<button type="button" class="ws-auto-last-run" data-action="automation-runs-of" data-id="${e(a.id)}" title="${e(why || 'Open in the Audit Log')}">${statusBadge(run)}<span>${e(agoLabel(run.data.startedAt, zone))}</span>${cost ? `<span class="ws-muted" title="${e(costTitle(run.data.profile))}">${e(cost)}</span>` : ''}</button>`;
   }
+  const links = report || run ? `<span class="ws-auto2-row-links">${report ? button('Read report', { action: 'open-report', variant: 'ghost', size: 'sm', iconName: 'book', attrs: { 'data-id': report.id } }) : ''}${run ? button('Inspect output', { action: 'inspect-event', variant: 'ghost', size: 'sm', iconName: 'eye', attrs: { 'data-id': run.id } }) : ''}</span>` : '';
   const menuItem = (action, iconName, label, extra = '') => `<button type="button" class="ws-menu-item${extra}" data-action="${action}" data-id="${e(a.id)}">${icon(iconName)}<span>${label}</span></button>`;
   const next = a.enabled ? nextRunLabel(a, zone) : '';
   return `<div class="ws-auto-row${a.enabled ? '' : ' ws-off'}${highlight ? ' ws-auto-highlight' : ''}" role="listitem" data-automation="${e(a.id)}">
     ${toggle({ action: 'automation-toggle', checked: !!a.enabled, attrs: { 'data-id': a.id, 'aria-label': `${a.name}: ${a.enabled ? 'on' : 'off'}` } })}
     <div class="ws-auto-main">
-      <button type="button" class="ws-link-title ws-auto-name" data-action="automation-edit" data-id="${e(a.id)}">${e(a.name || 'Untitled automation')}</button>
-      <span class="ws-auto-meta"><span class="ws-auto-trigger">${icon(a.trigger?.kind === 'event' ? 'bell' : 'clock')}<span>${e(triggerSummary(a))}</span></span>${delivers.length ? `<span class="ws-auto-deliver">${icon('arrow')}<span>${e(delivers.map(([, label]) => label).join(' · '))}</span></span>` : ''}${next ? `<span class="ws-auto-next">Next: ${e(next)}</span>` : ''}</span>
+      <button type="button" class="ws-link-title ws-auto-name" data-action="automation-edit" data-id="${e(a.id)}">${e(a.name || 'Untitled workflow')}</button>
+      <span class="ws-auto-meta"><span class="ws-auto-trigger">${icon(triggerIcon(a))}<span>${e(triggerSummary(a))}</span></span>${delivers.length ? `<span class="ws-auto-deliver">${icon('arrow')}<span>${e(delivers.map(([, label]) => label).join(' · '))}</span></span>` : ''}${next ? `<span class="ws-auto-next">Next: ${e(next)}</span>` : ''}</span>
+      ${links}
     </div>
     <div class="ws-auto-last" aria-label="Last run">${last}</div>
     <div class="ws-auto-actions">
-      ${button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job, title: job ? 'This automation is running' : 'Run it once now', attrs: { 'data-id': a.id } })}
+      ${button('Run now', { action: 'automation-run', iconName: 'play', disabled: !!job, title: job ? 'This workflow is running' : 'Run it once now', attrs: { 'data-id': a.id } })}
       <details class="ws-menu ws-menu-right" data-menu="automation-${e(a.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-icon" aria-label="More for ${e(a.name)}" title="More">${icon('dots')}</summary><div class="ws-menu-panel">
         ${menuItem('automation-edit', 'edit', 'Edit')}
         ${menuItem('automation-duplicate', 'copy', 'Duplicate')}
-        ${menuItem('automation-runs-of', 'list', 'Run log')}
+        ${menuItem('automation-runs-of', 'list', 'Audit Log')}
         <hr>
         ${menuItem('automation-delete', 'trash', 'Delete', ' ws-menu-danger')}
       </div></details>
@@ -431,57 +1076,250 @@ function automationRow(s, rec, highlight = false) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- Voice & Knowledge
+
+const DEFAULT_CONTEXT = [{ key: 'about-me', title: 'About me & red lines', markdown: '' }, { key: 'projects-and-faqs', title: 'Projects & FAQs', markdown: '' }];
+
+function studioPanel(ui) {
+  const st = ui.pack || {};
+  const pack = st.data;
+  if (!pack) {
+    const body = st.error
+      ? `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(st.error)}</span></p>${button('Try again', { action: 'automation-pack-reload', iconName: 'refresh', size: 'sm' })}`
+      : loadingBox('Reading your reply skill…');
+    return `<div class="ws-card ws-auto2-quiet">${body}</div>`;
+  }
+  const vault = pack.mode === 'knowledge_vault';
+  const ready = pack.primaryAvailable !== false;
+  const head = `<header class="ws-auto2-studio-head">
+      <div><h2>${vault ? 'Knowledge vault playbooks' : 'Reply Skill Studio'}</h2><p class="ws-muted ws-hint">${vault ? 'Your Twin takes its voice and facts from your Knowledge vault.' : 'Your Twin’s voice and facts live in a reply skill Connect keeps for you.'}</p></div>
+      ${ready ? `<div class="ws-actions">${button('Learn my voice from sent messages', { action: 'open-learn-style', variant: 'magic', iconName: 'sparkles' })}</div>` : ''}
+    </header>`;
+  const warnings = (pack.warnings || []).map(w => `<p class="ws-inline-note">${icon('alert')}<span>${e(typeof w === 'string' ? w : w?.message || '')}</span></p>`).join('');
+  const vaultItems = paths => paths.map(p => `<li><code>${e(p)}</code>${button('Use this vault', { action: 'automation-pack-vault', size: 'sm', attrs: { 'data-path': p } })}</li>`).join('');
+  if (!ready) {
+    const vaults = vaultItems(pack.discoveredVaults || []);
+    return `<div class="ws-auto2-studio">${head}${warnings}
+      <div class="ws-card ws-auto2-quiet">${emptyState({
+        iconName: 'skill', title: vault ? 'Your Knowledge vault isn’t available' : 'No reply skill yet',
+        text: 'Create a reply skill with your voice, your projects and your red lines. Your Twin reads it before every reply.',
+        actions: button('Create my reply skill', { action: 'automation-pack-create', variant: 'primary', iconName: 'plus' }),
+      })}</div>
+      ${vaults ? `<section class="ws-auto2-section">${sectionHead('Knowledge vaults Connect found', '', 3)}<ul class="ws-auto2-paths">${vaults}</ul></section>` : ''}
+    </div>`;
+  }
+  const contexts = vault ? '' : (pack.contextFiles?.length ? pack.contextFiles : DEFAULT_CONTEXT).map(c => `<section class="ws-card ws-auto2-context">
+      <header class="ws-auto2-context-head"><h3>${e(c.title || c.key)}</h3>${button('Save', { action: 'save-standalone', size: 'sm', attrs: { 'data-key': c.key } })}</header>
+      ${textArea(ui.text?.[`context:${c.key}`] ?? c.markdown ?? '', { name: `context-${c.key}`, 'data-keep': `context:${c.key}`, rows: 8, spellcheck: 'false', 'aria-label': `${c.title || c.key} (Markdown)` })}
+      ${errorNote(ui.errors?.[`context:${c.key}`])}
+    </section>`).join('');
+  const playbooks = pack.playbooks || [];
+  const current = playbooks.find(p => p.slug === ui.playbook) || playbooks[0];
+  const nav = playbooks.map(p => `<button type="button" class="ws-auto2-pb" data-action="automation-pick-playbook" data-slug="${e(p.slug)}" aria-current="${p.slug === current?.slug}"><strong>${e(p.name || p.slug)}</strong>${p.audience ? `<span>${e(p.audience)}</span>` : ''}</button>`).join('');
+  const editor = current
+    ? `<div class="ws-auto2-pb-editor">
+        <header class="ws-auto2-context-head"><h3>${e(current.name || current.slug)}</h3><span class="ws-muted ws-hint">${e([deliveryName(current.delivery), languageName(current.language)].filter(Boolean).join(' · '))}</span></header>
+        ${textArea(ui.text?.[`playbook:${current.slug}`] ?? current.markdown ?? '', { name: 'playbook-markdown', 'data-keep': `playbook:${current.slug}`, rows: 14, spellcheck: 'false', 'aria-label': `${current.name || current.slug} playbook (Markdown)` })}
+        ${errorNote(ui.errors?.[`playbook:${current.slug}`])}
+        <div class="ws-actions">${button('Save playbook', { action: 'save-playbook', variant: 'primary', attrs: { 'data-slug': current.slug } })}</div>
+      </div>`
+    : emptyState({ iconName: 'skill', title: 'No playbooks yet', text: 'Learn your voice from sent messages to write the first one.' });
+  const dirs = pack.extraDirs || [];
+  const folders = `<section class="ws-auto2-section">${sectionHead('Reference folders', button('Add folder', { action: 'automation-ref-add', size: 'sm', iconName: 'folder-open' }), 3)}
+      <p class="ws-muted ws-hint">Claude may read these folders, never write to them, when it answers.</p>
+      ${dirs.length ? `<ul class="ws-auto2-paths">${dirs.map(p => `<li><code>${e(p)}</code>${button('Remove', { action: 'automation-ref-remove', variant: 'ghost', size: 'sm', attrs: { 'data-path': p } })}</li>`).join('')}</ul>` : '<p class="ws-muted ws-hint">No reference folders.</p>'}
+      <div class="ws-auto-switch">${toggle({ name: 'pack-sync', checked: !!pack.syncClaudeHome, action: 'automation-pack-sync', label: 'Also keep a copy in Claude’s skills folder' })}<small>So Claude Code finds the reply skill outside Connect too.</small></div>
+    </section>`;
+  // Where the voice lives, and the way to the other source: native `skill_ref_folder_add` with
+  // mode standalone (its files are written only where missing) or with a vault Connect found.
+  const others = vaultItems((pack.discoveredVaults || []).filter(p => !vault || p !== pack.root));
+  const source = vault || others
+    ? `<section class="ws-auto2-section ws-auto2-source">${sectionHead('Where your voice lives', '', 3)}
+      <p class="ws-muted ws-hint">${vault
+        ? `In your Knowledge vault${pack.root ? ` at <code>${e(pack.root)}</code>` : ''}. The standalone reply skill keeps its own files in Connect; switching keeps the files of both.`
+        : 'In the standalone reply skill Connect keeps. A Knowledge vault can hold your playbooks instead; switching keeps the files of both.'}</p>
+      ${vault ? `<div class="ws-actions">${button('Use the standalone reply skill', { action: 'automation-pack-create', size: 'sm', iconName: 'skill' })}</div>` : ''}
+      ${others ? `<ul class="ws-auto2-paths">${others}</ul>` : ''}
+    </section>`
+    : '';
+  return `<div class="ws-auto2-studio">${head}${warnings}
+    ${contexts ? `<div class="ws-auto2-contexts">${contexts}</div>` : ''}
+    <section class="ws-auto2-section">${sectionHead('Playbooks', '', 3)}<div class="ws-card ws-auto2-playbooks"><nav class="ws-auto2-pb-nav" aria-label="Playbooks">${nav}</nav>${editor}</div></section>
+    ${folders}
+    ${source}
+  </div>`;
+}
+
+const LEARN_SCOPES = [['auto', 'Wherever I write'], ['mail', 'Outlook mail'], ['dm', '1:1 chats'], ['group', 'Group chats'], ['channel', 'Team channels'], ['domain', 'Mail to a domain'], ['all', 'Everything I sent']];
+
+/** Learn my voice, step 1: which playbook and which sent messages. */
+export function learnForm(pack) {
+  const playbooks = (pack?.playbooks || []).map(p => [p.slug, p.name || p.slug]);
+  return `<div class="ws-auto2-learn">
+    ${field('Playbook', textInput({ name: 'learn-slug', id: 'learn-slug', value: playbooks[0]?.[0] || '', list: 'learn-playbooks', placeholder: 'close-teammates', autocomplete: 'off', required: true }), 'An existing playbook, or a new name in lowercase letters, digits and hyphens.')}
+    <datalist id="learn-playbooks">${playbooks.map(([slug, name]) => `<option value="${e(slug)}">${e(name)}</option>`).join('')}</datalist>
+    <div class="ws-form-row">
+      ${field('Learn from', select(LEARN_SCOPES, 'auto', { name: 'learn-scope' }))}
+      ${field('Only with (optional)', textInput({ name: 'learn-target', placeholder: 'chat:… or @example.com', autocomplete: 'off' }), 'Leave empty for everyone.')}
+    </div>
+    <p class="ws-muted ws-hint">${icon('lock')}<span>Claude reads your own sent messages only, to describe how you write. Nothing is sent.</span></p>
+  </div>`;
+}
+
+/** Learn my voice, step 2: the playbook Claude wrote, to edit before it is saved. */
+export function learnReview({ slug, draftMarkdown, sampleCount }) {
+  return `<div class="ws-auto2-learn">
+    <p class="ws-muted ws-hint">${icon('sparkles')}<span>Learned from ${e(sampleCount)} sent message${sampleCount === 1 ? '' : 's'}. Edit it before you save it as “${e(slug)}”.</span></p>
+    ${textArea(draftMarkdown || '', { name: 'learn-markdown', id: 'learn-markdown', rows: 16, spellcheck: 'false', 'aria-label': 'Playbook (Markdown)' })}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Audit Log
+
+const LOG_FILTERS = [['all', 'All events'], ['sent', 'Sent'], ['held', 'Held or failed'], ['drafts', 'Drafts'], ['prevented', 'Collisions prevented']];
+const LOG_GROUP = {
+  auto_sent: 'sent', approved_sent: 'sent', manual_followup: 'sent', held_for_approval: 'held', auto_sent_halted: 'held', dispatch_failed: 'held',
+  draft_saved: 'drafts', downgraded_to_draft: 'drafts', aborted_user_replied: 'prevented', requeued_new_context: 'prevented',
+};
+
+function auditPanel(s, list, ui, ai) {
+  const filter = ui.logFilter || 'all';
+  const zone = s.settings?.timeZone;
+  const events = records(s, 'twin_activity').filter(r => filter === 'all' || LOG_GROUP[r.data?.outcome] === filter).sort((a, b) => eventAt(b) - eventAt(a));
+  const rows = events.map(r => {
+    const d = r.data || {};
+    const [label, tone] = outcomeOf(d.outcome, d.outcomeBadge);
+    return `<li><button type="button" class="ws-auto2-log-row" data-action="inspect-event" data-id="${e(r.id)}" title="The thread, why and the exact reply">
+      <time>${e(formatDateTime(eventAt(r), zone))}</time>
+      <span class="ws-auto2-log-what">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong><span>${e([d.triggerSender, d.triggerText].filter(Boolean).join(': '))}</span></span>
+      ${badge(label, tone)}
+    </button></li>`;
+  }).join('');
+  const tools = select(LOG_FILTERS, filter, { name: 'auto-log-filter', 'data-action': 'automation-log-filter', 'aria-label': 'Show' });
+  const log = rows
+    ? `<ul class="ws-card ws-auto2-log">${rows}</ul>`
+    : `<div class="ws-card ws-auto2-quiet">${emptyState({ iconName: 'history', title: filter === 'all' ? 'No Twin activity yet' : 'Nothing of this kind', text: 'Every reply your Twin sends, holds or stops shows here, each with its thread.' })}</div>`;
+  return `<section class="ws-auto2-section">${sectionHead('Twin activity', tools)}${log}</section>
+    <section class="ws-auto2-section">${sectionHead('Workflow runs')}${runsPanel(s, list, ui.runs || {}, ai)}</section>`;
+}
+
 function runsPanel(s, list, ui, ai) {
-  const filter = select([['', 'All automations'], ...list.map(r => [r.id, r.data.name])], ui.filter || '', { name: 'auto-runs-filter', 'data-action': 'automation-runs-filter', 'aria-label': 'Show the runs of' });
-  const toolbar = `<div class="ws-auto-toolbar">${filter}<span class="ws-muted ws-hint">Runs are kept for 90 days, up to 200 per automation.</span><span class="ws-spacer"></span>${button('Refresh', { action: 'automation-runs-refresh', variant: 'ghost', iconName: 'refresh' })}</div>`;
+  const filter = select([['', 'All workflows'], ...list.map(r => [r.id, r.data.name])], ui.filter || '', { name: 'auto-runs-filter', 'data-action': 'automation-runs-filter', 'aria-label': 'Show the runs of' });
+  const toolbar = `<div class="ws-auto-toolbar">${filter}<span class="ws-muted ws-hint">Runs are kept for 90 days, up to 200 per workflow.</span><span class="ws-spacer"></span>${button('Refresh', { action: 'automation-runs-refresh', variant: 'ghost', iconName: 'refresh' })}</div>`;
   let body;
   if (ui.error) body = card({ body: `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(ui.error)}</span></p>${button('Try again', { action: 'automation-runs-refresh', iconName: 'refresh' })}` });
-  else if (!ui.items) body = card({ body: `<div class="ws-auto-loading"><span class="ws-spinner" role="status" aria-label="Loading runs"></span>Loading runs…</div>` });
+  else if (!ui.items) body = card({ body: loadingBox('Loading runs…') });
   else if (!ui.items.length) {
-    body = card({ body: emptyState({ iconName: 'list', title: 'No runs yet', text: ui.filter ? 'This automation hasn’t run yet. Use Run now to try it.' : 'Every run appears here with what it read, what it produced and what it cost.' }) });
+    body = card({ body: emptyState({ iconName: 'list', title: 'No runs yet', text: ui.filter ? 'This workflow hasn’t run yet. Use Run now to try it.' : 'Every run appears here with what it read, what it produced and what it cost.' }) });
   } else body = runLog(ui.items, { s, expanded: ui.expanded || [], ai, next: ui.next, loading: !!ui.loadingMore });
   return `${toolbar}${body}`;
 }
 
-function templatesPanel() {
-  return `<div class="ws-auto-templates">${TEMPLATES.map(t => {
-    const a = t.automation;
-    return `<article class="ws-card ws-auto-template">
-      <div class="ws-auto-template-head"><span class="ws-card-icon">${icon(t.iconName)}</span><div><h2>${e(t.name)}</h2><p class="ws-auto-trigger">${icon(a.trigger.kind === 'event' ? 'bell' : 'clock')}<span>${e(triggerSummary(a))}</span></p></div></div>
-      <p class="ws-auto-template-text">${e(t.description)}</p>
-      <p class="ws-muted ws-hint">${e(deliveriesSentence(a.deliver))}</p>
-      <div class="ws-actions">${button('Use template', { action: 'automation-template', variant: 'primary', attrs: { 'data-id': t.id } })}</div>
-    </article>`;
-  }).join('')}</div>`;
+// ---------------------------------------------------------------- the Thread Inspector
+
+/** A sentence over the inspector's thread, with Send anyway when the thread moved. */
+/** `html` with its `actions` buttons off while their request is on its way, so a redraw can't turn them back on. */
+const sendingOff = (html, actions) => html.replace(/<button\b[^>]*>/g, tag => {
+  const action = tag.match(/\sdata-action="([^"]*)"/)?.[1];
+  return actions.includes(action) && !/\sdisabled\b/.test(tag) ? tag.replace('<button', '<button disabled aria-busy="true"') : tag;
+});
+
+function noticeHtml(n, seenAt) {
+  if (!n?.message) return '';
+  const extra = n.force?.action === 'send-inspector-followup' && seenAt != null ? { 'data-inspected-at': seenAt } : {};
+  return errorNote({ message: n.message, force: !!n.force, consent: n.consent }, { force: n.force ? [n.force.action, n.force.id, extra] : null });
+}
+
+function inspectorHtml(s, ui) {
+  const st = ui.inspector;
+  if (!st) return '';
+  // Every render redraws the page: once the drawer is on screen it stays put instead of sliding in.
+  const still = html => st.shown ? html.replace('<aside class="ws-drawer"', '<aside class="ws-drawer ws-auto2-drawer-still"') : html;
+  const shell = (title, body, busy = false) => `<div class="ws-drawer-scrim" data-action="close-inspector" aria-hidden="true"></div><aside class="ws-drawer" role="dialog" aria-modal="false" aria-label="Thread and reply context"${busy ? ' aria-busy="true"' : ''}>
+      <header class="ws-drawer-head"><div class="ws-drawer-heading"><div class="ws-drawer-title"><h2>${e(title)}</h2></div></div>${button('', { action: 'close-inspector', variant: 'ghost', iconName: 'close', title: 'Close' })}</header>
+      <div class="ws-drawer-body"><section class="ws-drawer-sec">${body}</section></div>
+      <footer class="ws-drawer-foot"><span></span>${button('Done', { action: 'close-inspector', size: 'sm' })}</footer>
+    </aside>`;
+  if (st.error) return still(shell('Thread unavailable', `<p class="ws-inline-note ws-error" role="alert">${icon('alert')}<span>${e(st.error)}</span></p>${button('Try again', { action: 'inspect-event', size: 'sm', iconName: 'refresh', attrs: { 'data-id': st.eventId } })}`));
+  if (!st.answer) return still(shell('Reading the thread…', loadingBox('Reading the conversation…'), true));
+  const vm = inspectorView(st.answer, { eventId: st.eventId, zone: s.settings?.timeZone, me: myNames(s) });
+  let html = renderThreadInspector(vm);
+  // view-reports draws the drawer; what this page adds goes into it: the follow-up typed before
+  // a redraw, and a sentence from the last send.
+  const typed = ui.text?.followup?.eventId === st.eventId ? ui.text.followup.text : '';
+  if (typed) html = html.replace(/(<textarea[^>]*id="inspector-followup"[^>]*>)(<\/textarea>)/, (_, open, end) => `${open}${e(typed)}${end}`);
+  const notice = noticeHtml(st.notice, vm.seenAt);
+  if (notice) html = html.replace('<div class="ws-drawer-body">', () => `<div class="ws-drawer-body">${notice}`);
+  if (ui.sending?.[`followup:${st.eventId}`]) html = sendingOff(html, ['send-inspector-followup']);
+  if (ui.sending?.[`approval:${st.eventId}`]) html = sendingOff(html, ['approve-send']);
+  return still(html);
 }
 
 // ---------------------------------------------------------------- Today: Automation results
 
 /**
- * Today's card: the latest result on Today of each automation, newest first. When a newer run
- * failed or was skipped, a line above the result says so; an automation whose only runs failed
- * shows that line alone. `ai` is the `ai_status` answer, for the failure's action.
+ * Today's card: the replies your Twin holds for you, one line on what it did on its own since you
+ * last caught up and the newest reports sent to Today (spec 5.3), then the latest result on Today
+ * of each other automation, newest first. When a newer run failed or was skipped, a line above the
+ * result says so; an automation whose only runs failed shows that line alone. "Only failures"
+ * leaves the catch-up and the reports out, not what waits for you. `ai` is the `ai_status` answer,
+ * for the failure's action.
  */
-export function automationResultsCard(s, ai = {}, { failuresOnly = false } = {}) {
+export function automationResultsCard(s, ai = {}, { failuresOnly = false, nowMs = Date.now() } = {}) {
   const zone = s.settings.timeZone;
+  const held = pendingApprovalsCount(s);
+  const catchup = failuresOnly ? '' : catchupLine(s, Math.floor(nowMs / 1000));
+  const pinned = failuresOnly ? [] : latestPinnedReports(s, 2);
+  // A report on its own line is not shown again as a result; a newer failure of it still is.
+  const lined = new Set(pinned.map(r => r.id));
   const results = automationList(s)
     .map(a => {
       const run = latestTodayRun(s, a.id);
       const latest = latestRun(s, a.id);
       const problem = latest && latest.id !== run?.id && ['failed', 'skipped'].includes(latest.data.status) && started(latest) >= started(run) ? latest : null;
-      return { a, run, problem };
+      return { a, run: lined.has(run?.id) ? null : run, problem };
     })
     .filter(x => (x.run || x.problem) && (!failuresOnly || [x.run, x.problem].some(r => r?.data.status === 'failed')))
     .sort((x, y) => started(y.problem || y.run) - started(x.problem || x.run))
     .slice(0, 4);
-  const body = results.length
-    ? `<div class="ws-auto-results">${results.map(x => resultItem(x, s, zone, ai)).join('')}</div>`
+  const twin = held || catchup || pinned.length ? `<div class="ws-auto-twin">
+      ${held ? `<div class="ws-auto-held" role="status">${icon('clock')}<span>${held} ${held === 1 ? 'reply' : 'replies'} held for your approval</span>${button('Open approvals', { action: 'automations-tab', variant: 'secondary', size: 'sm', iconRight: 'arrow', title: 'Open approvals in Automations', attrs: { 'data-tab': 'catchup' } })}</div>` : ''}
+      ${catchup}
+      ${pinned.length ? `<ul class="ws-auto-pinned" aria-label="Reports on Today">${pinned.map(pinnedLine).join('')}</ul>` : ''}
+    </div>` : '';
+  const body = results.length || twin
+    ? `${twin}${results.length ? `<div class="ws-auto-results">${results.map(x => resultItem(x, s, zone, ai)).join('')}</div>` : ''}`
     : emptyState({ iconName: 'automations', title: 'Automation results land here', text: 'Morning brief and your other automations leave their latest result on Today.', actions: button('Open Automations', { action: 'route', variant: 'primary', attrs: { 'data-route': 'automations' } }) });
   return card({
     title: 'Automation results', iconName: 'automations', className: 'ws-auto-card',
-    actions: results.length ? button('Automations', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'automations' } }) : '',
+    actions: results.length || twin ? button('Automations', { action: 'route', variant: 'ghost', iconRight: 'arrow', attrs: { 'data-route': 'automations' } }) : '',
     body,
   });
+}
+
+/**
+ * "In the last 24 h: 1 sent · 1 drafted · 2 held · 1 collision prevented", or since the newest
+ * Catch-up refresh, with Catch up (→ Approvals & Catch-up). "Nothing new…" when the Twin did
+ * nothing then; no line when it is not set up and never acted.
+ */
+function catchupLine(s, nowSec) {
+  if (!twinInUse(s)) return '';
+  const { since, seen } = catchupSince(s, nowSec);
+  const c = catchupCounts(s, since);
+  const parts = [
+    c.sent && `${c.sent} sent`, c.drafted && `${c.drafted} drafted`, c.held && `${c.held} held`,
+    c.prevented && `${c.prevented} ${c.prevented === 1 ? 'collision' : 'collisions'} prevented`,
+  ].filter(Boolean);
+  const text = parts.length
+    ? `<strong>${seen ? 'Since you last caught up' : 'In the last 24 h'}:</strong> ${e(parts.join(' · '))}`
+    : e(`Nothing new from your Twin ${seen ? 'since you last caught up' : 'in the last 24 h'}.`);
+  return `<div class="ws-auto-catchup-line" role="status">${icon('sparkles')}<span>${text}</span>${button('Catch up', { action: 'automations-tab', variant: 'ghost', size: 'sm', iconRight: 'arrow', title: 'Open Approvals & Catch-up in Automations', attrs: { 'data-tab': 'catchup' } })}</div>`;
+}
+
+/** A report on Today in one line: its title and subtitle, and Read full report (→ Reports). */
+function pinnedLine(run) {
+  const o = run.data.output || {};
+  return `<li class="ws-auto-pinned-row">${icon('book')}<span class="ws-auto-pinned-text"><strong>${e(o.title || run.data.automationName || 'Report')}</strong>${o.subtitle ? `<span class="ws-muted">${e(o.subtitle)}</span>` : ''}</span>${button('Read full report', { action: 'open-report', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': run.id } })}</li>`;
 }
 
 /** "Latest run failed 5 min ago: Claude Code isn't signed in." with its action and its own Open run. */
@@ -495,7 +1333,7 @@ function problemLine(a, problem, zone, ai) {
   return `<div class="ws-auto-problem ws-draft-error ws-draft-tone-${tone}" role="status">
       ${icon(failed ? 'alert' : 'info')}
       <p><strong>Latest run ${failed ? 'failed' : 'was skipped'} ${e(when)}:</strong> ${e(sentence)}</p>
-      <div class="ws-draft-error-actions">${action ? button(action.label, { action: action.action, iconName: action.iconName, size: 'sm', attrs: action.attrs }) : ''}${button('Open run', { action: 'automation-open-run', variant: 'ghost', size: 'sm', iconRight: 'arrow', title: 'Open this run in the Run log', attrs: { 'data-id': problem.id, 'data-automation': a.id } })}</div>
+      <div class="ws-draft-error-actions">${action ? button(action.label, { action: action.action, iconName: action.iconName, size: 'sm', attrs: action.attrs }) : ''}${button('Open run', { action: 'automation-open-run', variant: 'ghost', size: 'sm', iconRight: 'arrow', title: 'Open this run in the Audit Log', attrs: { 'data-id': problem.id, 'data-automation': a.id } })}</div>
     </div>`;
 }
 
@@ -512,30 +1350,65 @@ function resultItem({ a, run, problem }, s, zone, ai) {
   </article>`;
 }
 
-// ---------------------------------------------------------------- the editor
+// ---------------------------------------------------------------- the editor (the trigger builder)
+
+const eventOf = draft => (['message', 'meeting', 'flag'].includes(draft.family) ? draft.events?.[draft.family] || FIRST_EVENT[draft.family] : null);
+/** The draft's one write action for its trigger: a reply draft or a reply only answers a message. */
+const writeAction = (d, message) => (d.reply === 'post' || (message && (d.reply === 'draft' || d.reply === 'reply')) ? d.reply : 'off');
+const positive = n => (Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0);
 
 /**
- * The editor's state: every field of the form, including those of the trigger kind that is not
- * shown, so switching back and forth keeps what was typed. `toAutomation` makes the saved shape.
+ * The editor's state: every field of the form, including those of the families not shown, so
+ * switching back and forth keeps what was typed. `toAutomation` makes the saved shape.
  */
 export function draftFromAutomation(a = {}) {
   const t = a.trigger || {};
-  const schedule = t.kind !== 'event';
   const r = a.read || {};
   const d = a.deliver || {};
+  const event = t.kind === 'event' && FAMILY_OF[t.event] ? t.event : null;
+  const family = t.kind === 'manual' ? 'manual' : event ? FAMILY_OF[event] : 'schedule';
+  const schedule = family === 'schedule';
+  const message = !!event && MESSAGE_EVENTS.has(event);
+  const mode = d.writeReplyMode || '';
+  const postTarget = String(d.postTarget || '').trim();
+  // With a target native posts there and never replies in the thread; its one mode is the post's.
+  let reply = 'off';
+  if (postTarget) reply = 'post';
+  else if (message && (d.draftReply || mode === 'draft_only')) reply = 'draft';
+  else if (message && mode) reply = 'reply';
   return {
-    id: a.id || '', enabled: a.enabled !== false, name: a.name || '', kind: schedule ? 'schedule' : 'event',
+    id: a.id || '', enabled: a.enabled !== false, name: a.name || '', family,
+    cadence: schedule && t.everyMins ? 'interval' : 'time',
     days: schedule && Array.isArray(t.days) ? t.days.map(Number) : [1, 2, 3, 4, 5],
     time: schedule && t.time ? t.time : '09:00',
-    event: !schedule && EVENTS.some(([v]) => v === t.event) ? t.event : 'mail_from',
-    senders: (t.senders || []).join(', '), keywords: (t.keywords || []).join(', '),
-    read: { calendarToday: !!r.calendarToday, needsReply: !!r.needsReply, triggerConversation: !!r.triggerConversation, senderMail: (r.mailFromSenderDays || 0) > 0, commitmentsNotes: !!r.commitmentsNotes },
+    everyMins: schedule && t.everyMins ? String(t.everyMins) : '60',
+    windowEnd: schedule && t.windowEnd ? t.windowEnd : '',
+    catchUp: !!a.catchUp,
+    events: { ...FIRST_EVENT, ...(event ? { [family]: event } : {}) },
+    scope: event && t.scope ? t.scope : '',
+    senders: (t.senders || []).join(', '), channels: (t.channels || []).join(', '), keywords: (t.keywords || []).join(', '),
+    mentionOrName: !!t.mentionOrName,
+    unanswered: t.unansweredMins != null, unansweredMins: t.unansweredMins != null ? String(t.unansweredMins) : '60',
+    beforeMins: t.beforeMins != null ? String(t.beforeMins) : '15',
+    read: {
+      calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
+      needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
+      triggerConversation: !!r.triggerConversation, senderMail: positive(r.mailFromSenderDays) > 0, commitmentsNotes: !!r.commitmentsNotes,
+      tasksDue: !!r.tasksDue, tasksCompleted: positive(r.tasksCompletedDays) > 0, twinActivity: !!r.twinActivity, knowledgeVault: !!r.knowledgeVault,
+    },
+    senderDays: positive(r.mailFromSenderDays) || 7, completedDays: positive(r.tasksCompletedDays) || 7,
+    extraRefDirs: (r.extraRefDirs || []).map(String),
+    chats: (r.chats || []).map(String), chatsDays: String(positive(r.chatsDays) || 1),
     prompt: a.prompt || '', profile: a.ai?.profile || '', model: a.ai?.model || '', cap: a.capUsd != null ? String(a.capUsd) : '',
-    deliver: { today: !!d.today, notify: !!d.notify, draftReply: !!d.draftReply }, catchUp: !!a.catchUp,
+    deliver: { report: !!d.report, today: !!d.today, notify: !!d.notify, createTasks: !!d.createTasks, stageVaultNote: !!d.stageVaultNote },
+    reply, replyMode: mode === 'auto_confident' ? 'auto_confident' : 'ask_approval', postTarget,
+    // Saved with a reply draft as well as a post: it opens as the post, and the editor says so.
+    both: !!postTarget && message && (!!d.draftReply || mode === 'draft_only'),
+    category: a.category || '', templateId: a.templateId || '',
   };
 }
 
-/** A blank automation: weekdays at 09:00, delivered to Today. */
+/** A blank workflow: weekdays at 09:00, delivered to Today. */
 export const newAutomationDraft = () => draftFromAutomation({ trigger: { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '09:00' }, deliver: { today: true } });
 
 /** A copy of a saved automation that stays off until it is turned on. */
@@ -549,48 +1422,112 @@ export function editorDraft(form) {
   const str = name => String(form.get(name) ?? '');
   const read = new Set(form.getAll('auto-read').map(String));
   const deliver = new Set(form.getAll('auto-deliver').map(String));
-  const event = str('auto-event');
+  const family = FAMILIES.some(([f]) => f === str('auto-family')) ? str('auto-family') : 'schedule';
+  const ev = fam => (FAMILY_OF[str(`auto-event-${fam}`)] === fam ? str(`auto-event-${fam}`) : FIRST_EVENT[fam]);
   return {
-    id: str('auto-id'), enabled: str('auto-enabled') !== 'false', name: str('auto-name'),
-    kind: str('auto-kind') === 'event' ? 'event' : 'schedule',
+    id: str('auto-id'), enabled: str('auto-enabled') !== 'false', name: str('auto-name'), family,
+    cadence: str('auto-cadence') === 'interval' ? 'interval' : 'time',
     days: form.getAll('auto-day').map(Number).filter(d => d >= 1 && d <= 7),
-    time: str('auto-time'), event: EVENTS.some(([v]) => v === event) ? event : 'mail_from',
-    senders: str('auto-senders'), keywords: str('auto-keywords'),
-    read: { calendarToday: read.has('calendarToday'), needsReply: read.has('needsReply'), triggerConversation: read.has('triggerConversation'), senderMail: read.has('senderMail'), commitmentsNotes: read.has('commitmentsNotes') },
+    time: str('auto-time'), everyMins: str('auto-every'), windowEnd: str('auto-window-end'), catchUp: form.has('auto-catchup'),
+    events: { message: ev('message'), meeting: ev('meeting'), flag: ev('flag') },
+    scope: str('auto-scope'), senders: str('auto-senders'), channels: str('auto-channels'), keywords: str('auto-keywords'),
+    mentionOrName: form.has('auto-mention'), unanswered: form.has('auto-unanswered-on'), unansweredMins: str('auto-unanswered'), beforeMins: str('auto-before'),
+    read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
+    senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
+    extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
+    chats: form.getAll('auto-chat').map(String).filter(Boolean), chatsDays: str('auto-chats-days') || '1',
     prompt: str('auto-prompt'), profile: str('auto-profile'), model: str('auto-model'), cap: str('auto-cap').trim(),
-    deliver: { today: deliver.has('today'), notify: deliver.has('notify'), draftReply: deliver.has('draftReply') },
-    catchUp: form.has('auto-catchup'),
+    deliver: { report: deliver.has('report'), today: deliver.has('today'), notify: deliver.has('notify'), createTasks: deliver.has('createTasks'), stageVaultNote: deliver.has('stageVaultNote') },
+    reply: REPLY_ACTIONS.some(([v]) => v === str('auto-reply')) ? str('auto-reply') : 'off',
+    replyMode: str('auto-reply-mode') === 'auto_confident' ? 'auto_confident' : 'ask_approval',
+    postTarget: str('auto-post-target'), both: form.has('auto-both'),
+    category: str('auto-category'), templateId: str('auto-template'),
   };
 }
 
 const splitList = text => String(text || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean);
+const invalidAt = (field, message) => Object.assign(new Error(message), { code: 'validation', field });
+/** A whole number from a field, or the backend's own sentence for that field. */
+function whole(value, field, message) {
+  const text = String(value ?? '').trim();
+  const n = Number(text);
+  if (!text || !Number.isInteger(n)) throw invalidAt(field, message);
+  return n;
+}
+
+function scheduleTrigger(d) {
+  const days = [...new Set(d.days.map(Number))].sort((a, b) => a - b);
+  if (d.cadence !== 'interval') return { kind: 'schedule', days, time: d.time };
+  const everyMins = whole(d.everyMins, 'everyMins', 'Choose an interval between 15 and 720 minutes.');
+  const windowEnd = String(d.windowEnd || '').trim();
+  return { kind: 'schedule', days, time: d.time, everyMins, ...(windowEnd ? { windowEnd } : {}) };
+}
+
+function eventTrigger(d, event) {
+  const people = MESSAGE_EVENTS.has(event);
+  const t = { kind: 'event', event, senders: people ? splitList(d.senders) : [] };
+  const channels = event === 'channel_message' ? splitList(d.channels) : [];
+  if (channels.length) t.channels = channels;
+  t.keywords = splitList(d.keywords);
+  if (people && d.unanswered) t.unansweredMins = whole(d.unansweredMins, 'unansweredMins', 'Choose an unanswered wait time between 5 and 720 minutes (12 hours).');
+  if (event === 'meeting_soon') t.beforeMins = whole(d.beforeMins, 'beforeMins', 'Choose a meeting lead time between 1 and 240 minutes.');
+  if ((SCOPES[event] || []).some(([v]) => v && v === d.scope)) t.scope = d.scope;
+  if (people && d.mentionOrName) t.mentionOrName = true;
+  return t;
+}
 
 /**
- * What `automation_save` gets: only what the trigger uses. A reply draft only for mail or Teams
- * messages, and then the triggering conversation is always read (the draft answers it).
- * Throws a sentence for a cost cap that is not a number; everything else the backend checks.
+ * What `automation_save` gets, exactly as native's `Automation` serialises it: only what the
+ * trigger uses. A reply only for a message trigger, and then the triggering conversation is
+ * always read (the reply answers it). Throws a sentence at its field for a number that is not
+ * one; everything else the backend checks.
  */
 export function toAutomation(d) {
-  const event = d.kind === 'event';
-  const message = event && MESSAGE_EVENTS.has(d.event);
-  const draftReply = event && REPLY_EVENTS.has(d.event) && !!d.deliver.draftReply;
+  const family = FAMILIES.some(([f]) => f === d.family) ? d.family : 'schedule';
+  const event = eventOf({ ...d, family });
+  const message = !!event && MESSAGE_EVENTS.has(event);
+  // One write action and one mode, as native has them: a post takes the place of a thread reply.
+  const action = writeAction(d, message);
+  const thread = action === 'draft' || action === 'reply';
+  const target = String(d.postTarget || '').trim();
+  if (thread && target) throw invalidAt('postTarget', 'Reply in the thread or post to a chat or channel, not both.');
+  if (action === 'post' && !target) throw invalidAt('postTarget', 'Name the chat or channel to post the result to.');
+  const postTarget = action === 'post' ? target : '';
+  const writeReplyMode = action === 'reply' || action === 'post' ? (d.replyMode === 'auto_confident' ? 'auto_confident' : 'ask_approval') : null;
   let capUsd = null;
   if (d.cap) {
     capUsd = Number(String(d.cap).replace(/^\$\s*/, '').replace(',', '.'));
-    if (!Number.isFinite(capUsd)) throw Object.assign(new Error('Enter the cost cap in US dollars, for example 0.50.'), { code: 'validation', field: 'capUsd' });
+    if (!Number.isFinite(capUsd)) throw invalidAt('capUsd', 'Enter the cost cap in US dollars, for example 0.50.');
   }
+  const trigger = family === 'manual' ? { kind: 'manual' } : family === 'schedule' ? scheduleTrigger(d) : eventTrigger(d, event);
+  const r = d.read || {};
+  const extraRefDirs = (d.extraRefDirs || []).filter(Boolean);
+  const chats = [...new Set((d.chats || []).map(String).filter(Boolean))];
+  // The chats digest has nothing to summarize without a chat.
+  if (d.templateId === 'chats-digest' && !chats.length) throw invalidAt('read', 'Choose at least one Teams chat to summarize.');
+  if (chats.length > CHATS_MAX) throw invalidAt('read', `Choose at most ${CHATS_MAX} Teams chats to read.`);
+  const read = {
+    calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
+    needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
+    triggerConversation: !!event && (!!r.triggerConversation || thread),
+    mailFromSenderDays: message && r.senderMail ? positive(d.senderDays) || 7 : 0,
+    commitmentsNotes: !!r.commitmentsNotes, tasksDue: !!r.tasksDue,
+    tasksCompletedDays: r.tasksCompleted ? positive(d.completedDays) || 7 : 0,
+    twinActivity: !!r.twinActivity, knowledgeVault: !!r.knowledgeVault,
+    ...(extraRefDirs.length ? { extraRefDirs } : {}),
+    ...(chats.length ? { chats, chatsDays: Math.min(7, positive(d.chatsDays) || 1) } : {}),
+  };
+  const dv = d.deliver || {};
+  const deliver = {
+    report: !!dv.report, today: !!dv.today, notify: !!dv.notify, draftReply: action === 'draft',
+    ...(writeReplyMode ? { writeReplyMode } : {}), ...(postTarget ? { postTarget } : {}),
+    createTasks: !!dv.report && !!dv.createTasks, stageVaultNote: !!dv.stageVaultNote,
+  };
   return {
-    id: d.id, name: d.name, enabled: d.enabled,
-    trigger: event
-      ? { kind: 'event', event: d.event, senders: d.event === 'meeting_ended' ? [] : splitList(d.senders), keywords: splitList(d.keywords) }
-      : { kind: 'schedule', days: [...new Set(d.days)].sort((a, b) => a - b), time: d.time },
-    read: {
-      calendarToday: !!d.read.calendarToday, needsReply: !!d.read.needsReply,
-      triggerConversation: event && (!!d.read.triggerConversation || draftReply),
-      mailFromSenderDays: message && d.read.senderMail ? 7 : 0, commitmentsNotes: !!d.read.commitmentsNotes,
-    },
+    id: d.id, name: d.name, enabled: d.enabled, trigger, read,
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
-    deliver: { today: !!d.deliver.today, notify: !!d.deliver.notify, draftReply }, catchUp: !event && !!d.catchUp,
+    deliver, catchUp: family === 'schedule' && !!d.catchUp,
+    ...(d.templateId ? { templateId: d.templateId } : {}), ...(d.category ? { category: d.category } : {}),
   };
 }
 
@@ -602,9 +1539,17 @@ const ERROR_FIELDS = [
   [/^Write the instructions|^Instructions can be up to/, 'auto-prompt'],
   [/^Choose at least one day|^Days run from/, 'auto-days'],
   [/^Enter the time as/, 'auto-time'],
+  [/^Choose an interval between/, 'auto-every'],
+  [/^Enter the end time as|^End time must be/, 'auto-window-end'],
+  [/^Use up to 50 channels/, 'auto-channels'],
   [/^Use up to 20 keywords/, 'auto-keywords'],
-  [/^Reply drafts are only available/, 'auto-deliver'],
-  [/^Read the sender/, 'auto-read'],
+  [/^Choose an unanswered wait time/, 'auto-unanswered'],
+  [/^Choose a meeting lead time/, 'auto-before'],
+  [/^Choose the trigger.s scope|^This trigger has no scope/, 'auto-scope'],
+  [/^Only a message trigger can wait/, 'auto-mention'],
+  [/^Choose daily, weekly, meeting, or custom/, 'auto-category'],
+  [/^Reply drafts are only available|^Reply actions are only available|^Choose auto_confident|^Tasks are made from a report|^Choose a valid chat or channel target/, 'auto-deliver'],
+  [/^Read the sender|^Read completed tasks|^Attach at most 20 reference folders|^Choose at most 20 Teams chats|^Choose the Teams chats|^Read the chosen chats|^Choose at least one Teams chat/, 'auto-read'],
   [/^The cost cap|^Enter the cost cap/, 'auto-cap'],
 ];
 /** The editor field a validation sentence is about, or null for the form as a whole. */
@@ -614,16 +1559,29 @@ export function fieldForError(message) {
 }
 
 /** Field names native puts on validation errors, as editor ids. */
-const FIELD_IDS = { name: 'auto-name', prompt: 'auto-prompt', days: 'auto-days', time: 'auto-time', senders: 'auto-senders', keywords: 'auto-keywords', deliver: 'auto-deliver', read: 'auto-read', capUsd: 'auto-cap' };
+const FIELD_IDS = {
+  name: 'auto-name', prompt: 'auto-prompt', days: 'auto-days', time: 'auto-time', everyMins: 'auto-every', windowEnd: 'auto-window-end',
+  senders: 'auto-senders', channels: 'auto-channels', keywords: 'auto-keywords', unansweredMins: 'auto-unanswered', beforeMins: 'auto-before',
+  scope: 'auto-scope', mentionOrName: 'auto-mention', category: 'auto-category', deliver: 'auto-deliver', read: 'auto-read', capUsd: 'auto-cap',
+  postTarget: 'auto-post-target',
+};
 
 /** Whether the editor shows the field `id` for this draft (a hidden or disabled one can't hold an error). */
 export function fieldShown(draft, id, ai = {}) {
-  const event = draft.kind === 'event';
+  const event = eventOf(draft);
+  const message = !!event && MESSAGE_EVENTS.has(event);
   switch (id) {
-    case 'auto-days': case 'auto-time': return !event;
-    case 'auto-senders': return event && MESSAGE_EVENTS.has(draft.event);
-    case 'auto-keywords': return event;
+    case 'auto-days': case 'auto-time': return draft.family === 'schedule';
+    case 'auto-every': case 'auto-window-end': return draft.family === 'schedule' && draft.cadence === 'interval';
+    case 'auto-senders': case 'auto-mention': return message;
+    case 'auto-unanswered': return message && !!draft.unanswered;
+    case 'auto-channels': return event === 'channel_message';
+    case 'auto-keywords': return !!event;
+    case 'auto-before': return event === 'meeting_soon';
+    case 'auto-scope': return !!SCOPES[event];
+    case 'auto-category': return !!draft.deliver?.report;
     case 'auto-cap': return !capOff(draft, ai);
+    case 'auto-post-target': return writeAction(draft, message) === 'post';
     default: return true;
   }
 }
@@ -635,8 +1593,8 @@ export function errorTarget(err, draft, ai = {}) {
   return field && fieldShown(draft, field, ai) ? { field, message: err.message } : null;
 }
 
-/** A mail or Teams trigger still without senders (the Draft replies template starts so). */
-export const needsSenders = draft => draft.kind === 'event' && REPLY_EVENTS.has(draft.event) && !String(draft.senders || '').trim();
+/** A mail or Teams trigger still without senders (the SLA and draft-reply templates start so). */
+export const needsSenders = draft => FROM_PEOPLE.has(eventOf(draft)) && !String(draft.senders || '').trim();
 
 const PROFILE_STATE = { not_installed: 'not installed', too_old: 'update needed', needs_login: 'sign in needed', not_configured: 'not set up', error: 'unavailable', checking: 'checking' };
 
@@ -684,6 +1642,14 @@ const errorText = (id, errorAt) => (errorAt?.field === id ? `<p class="ws-field-
 function errorField(label, control, hint, id, errorAt) {
   return `<div class="ws-field-wrap">${field(label, control, hint)}${errorText(id, errorAt)}</div>`;
 }
+/** A block of the form kept (hidden) when it doesn't apply, so switching back keeps its values. */
+const shownIf = (on, html, className = '') => `<div${className ? ` class="${className}"` : ''}${on ? '' : ' hidden'}>${html}</div>`;
+/** Minutes as options, with the current value when it is not one of them. */
+const minuteOptions = (values, current) => {
+  const list = values.map(m => [String(m), minutes(m)]);
+  if (current && !list.some(([v]) => v === String(current))) list.push([String(current), Number.isFinite(Number(current)) ? minutes(Number(current)) : String(current)]);
+  return list;
+};
 
 /** A switch with a one-line explanation under it. */
 function switchRow({ name, value, data, checked, label, hint, action, id }) {
@@ -692,78 +1658,158 @@ function switchRow({ name, value, data, checked, label, hint, action, id }) {
   return `<div class="ws-auto-switch">${toggle({ name, id, checked, action, label, attrs })}${hint ? `<small>${e(hint)}</small>` : ''}</div>`;
 }
 
+const READ_KEYS = ['calendarToday', 'calendarWeek', 'calendarPrep', 'needsReply', 'waiting', 'overnightMessages', 'triggerConversation', 'senderMail', 'commitmentsNotes', 'tasksDue', 'tasksCompleted', 'twinActivity', 'knowledgeVault'];
 const READS = {
   triggerConversation: ['The message that started it', 'And the conversation it belongs to, up to the newest 12 messages.'],
-  meeting: ['The meeting that ended', 'Its title, time, place and attendees.'],
+  meeting: ['The meeting', 'Its title, time, place and attendees.'],
+  task: ['The overdue task', 'Its text, owner and due date.'],
   senderMail: ['The sender’s mail from the last 7 days', 'Other Outlook messages from the same person.'],
   calendarToday: ['Today’s calendar', 'Your meetings today with times and places. Private events show only as busy.'],
+  calendarWeek: ['This week’s calendar', 'Your meetings for the rest of the week.'],
+  calendarPrep: ['Meeting prep', 'Who attends your next meetings and your recent threads with them.'],
   needsReply: ['Needs your reply', 'Outlook and Teams messages waiting for your answer.'],
+  waiting: ['Waiting on others', 'Threads where you wait for someone’s answer.'],
+  overnightMessages: ['Missed and overnight messages', 'Chats, channels and mail that arrived while you were away.'],
   commitmentsNotes: ['My commitments and notes', 'Open commitments and your notes from Today.'],
+  tasksDue: ['Tasks due', 'Open tasks that are due or overdue.'],
+  tasksCompleted: ['Tasks completed this week', 'What you finished in the last 7 days, for wins and retros.'],
+  twinActivity: ['What your Twin did', 'Replies it sent, held and prevented in the period.'],
+  knowledgeVault: ['Knowledge vault or reply skill', 'Your vault’s index and notes, or the reply skill’s context cards.'],
 };
 
+const CHAT_TYPE = { oneOnOne: '1:1', group: 'Group', meeting: 'Meeting chat' };
+export const CHATS_MAX = 20;
+const CHAT_DAYS = [['1', 'Last 24 hours'], ['2', 'Last 2 days'], ['3', 'Last 3 days'], ['7', 'Last 7 days']];
+
 /**
- * The editor form. `ctx.zone` is the workspace time zone, `ctx.ai` the `ai_status` answer and
- * `ctx.error` `{field, message}` a sentence from the backend to show at its field.
+ * "Teams chats I choose": the chats to read in full for a period, ticked in a list of the chats
+ * Connect knows (`chats`, from `namedChats`), chosen ones first, with a box to find one. A chosen
+ * chat no longer listed stays, named as such, so it can be unticked. Without a list (not signed
+ * in) it says how to get one.
  */
-export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null } = {}) {
-  const event = draft.kind === 'event';
-  const message = event && MESSAGE_EVENTS.has(draft.event);
-  const replies = event && REPLY_EVENTS.has(draft.event);
-  const lockConversation = replies && draft.deliver.draftReply;
+function chatPicker(draft, chats) {
+  const chosen = draft.chats || [];
+  const known = Array.isArray(chats) ? chats : [];
+  if (!known.length && !chosen.length) {
+    return `<div class="ws-auto-chats" id="auto-chats"><span class="ws-field-label">Teams chats I choose</span><p class="ws-muted ws-hint">${icon('info')}<span>Sign in to Microsoft 365 with Teams chats on to choose chats to read in full.</span></p></div>`;
+  }
+  const byId = new Map(known.map(x => [x.id, x]));
+  const rows = [...chosen.map(id => byId.get(id) || { id, label: 'A chat no longer in your list', type: '' }), ...known.filter(x => !chosen.includes(x.id))];
+  const row = x => {
+    const on = chosen.includes(x.id);
+    return `<label class="ws-auto-chat" data-filter-text="${e(x.label.toLowerCase())}"><input type="checkbox" name="auto-chat" value="${e(x.id)}"${on ? ' checked' : ''}><span>${e(x.label)}</span>${x.type ? `<small class="ws-muted">${e(CHAT_TYPE[x.type] || '')}</small>` : ''}</label>`;
+  };
+  const days = CHAT_DAYS.some(([v]) => v === String(draft.chatsDays)) ? String(draft.chatsDays) : '1';
+  return `<div class="ws-auto-chats" id="auto-chats">
+    <div class="ws-auto-label-row"><span class="ws-field-label" id="auto-chats-label">Teams chats I choose</span><span class="ws-muted ws-hint" data-chats-count>${chosen.length ? `${chosen.length} chosen` : 'None chosen'}</span></div>
+    <p class="ws-muted ws-hint">Every message of the period, read from Microsoft when it runs, with links, pictures and file names marked. Up to ${CHATS_MAX} chats.</p>
+    <div class="ws-form-row">
+      ${field('Find a chat', textInput({ type: 'search', id: 'auto-chats-find', 'data-filter-list': 'auto-chats', placeholder: 'Name or topic', autocomplete: 'off', 'aria-controls': 'auto-chats-list' }))}
+      ${field('Period', select(CHAT_DAYS, days, { id: 'auto-chats-days', name: 'auto-chats-days' }))}
+    </div>
+    <div class="ws-auto-chat-list" id="auto-chats-list" role="group" aria-labelledby="auto-chats-label">${rows.map(row).join('')}</div>
+  </div>`;
+}
+
+/**
+ * The editor form: the trigger builder (five families), what Claude reads, Claude itself and what
+ * the run delivers and does. `ctx.zone` is the workspace time zone, `ctx.ai` the `ai_status`
+ * answer and `ctx.error` `{field, message}` a sentence from the backend to show at its field.
+ */
+export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, chats = null } = {}) {
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const message = !!event && MESSAGE_EVENTS.has(event);
+  const interval = draft.cadence === 'interval';
+  const action = writeAction(draft, message);
+  const replying = action === 'draft' || action === 'reply';
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
-  const readBox = (key, readKey = key, shown = true) => {
-    const [label, hint] = READS[key];
+  const readBox = (key, shown = true, label = READS[key]) => {
+    const [text, hint] = label;
     // Boxes that don't apply to this trigger stay in the form, hidden, so switching back keeps them.
-    if (!shown) return `<div hidden>${checkbox({ name: 'auto-read', value: readKey, label, checked: !!draft.read[readKey], attrs: { 'data-read': readKey } })}</div>`;
-    // A reply draft answers the triggering message, so that box is ticked and locked.
-    if (readKey === 'triggerConversation' && lockConversation) {
-      return `${checkbox({ name: 'auto-read', value: readKey, label, hint: 'A reply draft needs the message it answers, so it is always read.', checked: true, attrs: { 'data-read': readKey, disabled: true } })}<input type="hidden" name="auto-read" value="triggerConversation">`;
+    if (!shown) return `<div hidden>${checkbox({ name: 'auto-read', value: key, label: text, checked: !!draft.read?.[key], attrs: { 'data-read': key } })}</div>`;
+    // A reply answers the triggering message, so that box is ticked and locked.
+    if (key === 'triggerConversation' && replying) {
+      return `${checkbox({ name: 'auto-read', value: key, label: text, hint: 'A reply needs the message it answers, so it is always read.', checked: true, attrs: { 'data-read': key, disabled: true } })}<input type="hidden" name="auto-read" value="triggerConversation">`;
     }
-    return checkbox({ name: 'auto-read', value: readKey, label, hint, checked: !!draft.read[readKey], attrs: { 'data-read': readKey } });
+    return checkbox({ name: 'auto-read', value: key, label: text, hint, checked: !!draft.read?.[key], attrs: { 'data-read': key } });
   };
   const senderHint = {
-    mail_from: ['From', 'Addresses or domains, separated by commas. For example ann@epam.com, @epam.com', 'name@epam.com, @epam.com'],
+    mail_from: ['From', 'Addresses or domains, separated by commas. For example ann@example.com, @example.com', 'name@example.com, @example.com'],
     chat_from: ['From', 'Names as Teams shows them, separated by commas. For example Ann Lee, Bob Stone', 'Ann Lee'],
-    critical: ['Only from (optional)', 'Addresses, domains or Teams names. Leave it empty for every critical item.', 'name@epam.com, Ann Lee'],
-  }[draft.event] || ['From', '', ''];
+    channel_message: ['Only from (optional)', 'Names as Teams shows them. Leave it empty for everyone in the channel.', 'Ann Lee'],
+    critical: ['Only from (optional)', 'Addresses, domains or Teams names. Leave it empty for every critical item.', 'name@example.com, Ann Lee'],
+    message_flagged: ['Only from (optional)', 'Addresses, domains or Teams names. Leave it empty for every flagged message.', 'name@example.com, Ann Lee'],
+  }[event] || ['From', '', ''];
+  const triggerLabel = FAMILY_OF[event] === 'meeting' ? READS.meeting : event === 'task_overdue' ? READS.task : READS.triggerConversation;
+  const senderLabel = [`The sender’s mail from the last ${draft.senderDays || 7} days`, READS.senderMail[1]];
+  const completedLabel = [draft.completedDays && draft.completedDays !== 7 ? `Tasks completed in the last ${draft.completedDays} days` : READS.tasksCompleted[0], READS.tasksCompleted[1]];
+  const scopes = SCOPES[event];
   const count = draft.prompt.length;
   return `<input type="hidden" name="auto-id" value="${e(draft.id)}">
     <input type="hidden" name="auto-enabled" value="${draft.enabled ? 'true' : 'false'}">
-    <input type="hidden" name="auto-kind" value="${event ? 'event' : 'schedule'}">
-    ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. Morning brief', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
+    <input type="hidden" name="auto-family" value="${family}">
+    <input type="hidden" name="auto-template" value="${e(draft.templateId || '')}">
+    <input type="hidden" name="auto-sender-days" value="${e(draft.senderDays || 7)}">
+    <input type="hidden" name="auto-completed-days" value="${e(draft.completedDays || 7)}">
+    ${(draft.extraRefDirs || []).map(p => `<input type="hidden" name="auto-ref-dir" value="${e(p)}">`).join('')}
+    ${errorField('Name', textInput({ id: 'auto-name', name: 'auto-name', value: draft.name, maxlength: NAME_MAX, placeholder: 'e.g. 09:00 Daily plan', autocomplete: 'off', ...invalid('auto-name', error) }), '', 'auto-name', error)}
 
     <fieldset class="ws-auto-section"><legend>When</legend>
-      <div class="ws-segmented ws-auto-kind" role="group" aria-label="When it runs">
-        <button type="button" data-action="automation-kind" data-kind="schedule" aria-pressed="${!event}">${icon('clock')}On a schedule</button>
-        <button type="button" data-action="automation-kind" data-kind="event" aria-pressed="${event}">${icon('bell')}When something happens</button>
+      <div class="ws-segmented ws-auto-kind ws-auto2-families" role="group" aria-label="What starts it">
+        ${FAMILIES.map(([f, label, iconName]) => `<button type="button" data-action="automation-kind" data-kind="${f}" aria-pressed="${f === family}">${icon(iconName)}${e(label)}</button>`).join('')}
       </div>
-      <div class="ws-auto-when" ${event ? 'hidden' : ''}>
+      ${shownIf(family === 'schedule', `
         <div class="ws-field-wrap"><span class="ws-field-label" id="auto-days-label">Days</span>
           <div class="ws-auto-days" role="group" aria-labelledby="auto-days-label" id="auto-days"${error?.field === 'auto-days' ? ' aria-invalid="true" aria-describedby="auto-days-error"' : ''}>${DAYS.map(([n, label]) => `<label class="ws-day"><input type="checkbox" name="auto-day" value="${n}" data-day="${n}"${draft.days.includes(n) ? ' checked' : ''}><span>${label}</span></label>`).join('')}</div>
           ${errorText('auto-days', error)}
         </div>
-        <div class="ws-auto-time-row">
-          ${errorField('Time', textInput({ id: 'auto-time', name: 'auto-time', type: 'time', value: draft.time, ...invalid('auto-time', error) }), '', 'auto-time', error)}
-          <p class="ws-muted ws-hint ws-auto-zone">${icon('clock')}<span>In ${e(zone)}, your workspace time zone (Settings → General).</span></p>
+        <div class="ws-form-row">
+          ${field('Runs', select([['time', 'At a set time'], ['interval', 'Again and again']], interval ? 'interval' : 'time', { id: 'auto-cadence', name: 'auto-cadence', 'data-action': 'automation-form' }))}
+          ${errorField(interval ? 'From' : 'Time', textInput({ id: 'auto-time', name: 'auto-time', type: 'time', value: draft.time, ...invalid('auto-time', error) }), '', 'auto-time', error)}
         </div>
+        ${shownIf(interval, `<div class="ws-form-row">
+          ${errorField('Every', select(minuteOptions(EVERY, draft.everyMins), draft.everyMins, { id: 'auto-every', name: 'auto-every', ...invalid('auto-every', error) }), '', 'auto-every', error)}
+          ${errorField('Until (optional)', textInput({ id: 'auto-window-end', name: 'auto-window-end', type: 'time', value: draft.windowEnd, ...invalid('auto-window-end', error) }), 'Leave empty to run until midnight.', 'auto-window-end', error)}
+        </div>`)}
+        <p class="ws-muted ws-hint ws-auto-zone">${icon('clock')}<span>In ${e(zone)}, your workspace time zone (Settings → General).</span></p>
         ${switchRow({ name: 'auto-catchup', id: 'auto-catchup', checked: draft.catchUp, label: 'Catch up on a missed run', hint: 'If Connect was closed or asleep at that time, it runs once when Connect is back, within 12 hours.' })}
-      </div>
-      <div class="ws-auto-when" ${event ? '' : 'hidden'}>
-        ${field('Event', select(EVENTS, draft.event, { id: 'auto-event', name: 'auto-event', 'data-action': 'automation-form' }))}
-        <div ${message ? '' : 'hidden'}>${errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error)}</div>
-        ${errorField(draft.event === 'meeting_ended' ? 'Only meetings whose title mentions (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
-      </div>
+      `, 'ws-auto-when')}
+      ${shownIf(family === 'message', field('Message', select(eventsOf('message'), draft.events?.message, { id: 'auto-event-message', name: 'auto-event-message', 'data-action': 'automation-form' })), 'ws-auto-when')}
+      ${shownIf(family === 'meeting', `${field('Meeting', select(eventsOf('meeting'), draft.events?.meeting, { id: 'auto-event-meeting', name: 'auto-event-meeting', 'data-action': 'automation-form' }))}
+        ${shownIf(event === 'meeting_soon', errorField('How long before', select(minuteOptions(BEFORE, draft.beforeMins), draft.beforeMins, { id: 'auto-before', name: 'auto-before', ...invalid('auto-before', error) }), '', 'auto-before', error))}`, 'ws-auto-when')}
+      ${shownIf(family === 'flag', field('Event', select(eventsOf('flag'), draft.events?.flag, { id: 'auto-event-flag', name: 'auto-event-flag', 'data-action': 'automation-form' })), 'ws-auto-when')}
+      ${shownIf(family === 'manual', `<p class="ws-muted ws-hint">${icon('play')}<span>Runs only when you choose Run now, here or in Reports &amp; Briefings.</span></p>`, 'ws-auto-when')}
+      ${shownIf(!!event, `
+        ${scopes ? errorField(event === 'task_overdue' ? 'Whose task' : 'Where', select(scopes, draft.scope || '', { id: 'auto-scope', name: 'auto-scope', ...invalid('auto-scope', error) }), '', 'auto-scope', error) : `<input type="hidden" name="auto-scope" value="${e(draft.scope || '')}">`}
+        ${shownIf(message, errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error))}
+        ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error))}
+        ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
+        ${shownIf(message, `${switchRow({ name: 'auto-mention', id: 'auto-mention', checked: draft.mentionOrName, label: 'Only when it @mentions me or uses my name', hint: 'Your names come from Autopilot’s settings and your account.' })}${errorText('auto-mention', error)}
+          <div class="ws-auto2-wait">${switchRow({ name: 'auto-unanswered-on', id: 'auto-unanswered-on', checked: draft.unanswered, action: 'automation-form', label: 'Only when I haven’t answered', hint: 'Waits this long after it arrives, then runs if you haven’t replied.' })}
+            ${shownIf(draft.unanswered, errorField('Wait', textInput({ id: 'auto-unanswered', name: 'auto-unanswered', type: 'number', min: 5, max: 720, step: 5, value: draft.unansweredMins, inputmode: 'numeric', ...invalid('auto-unanswered', error) }), 'Minutes, from 5 to 720.', 'auto-unanswered', error))}</div>`)}
+      `, 'ws-auto-filters')}
     </fieldset>
 
     <fieldset class="ws-auto-section" id="auto-read"><legend>Read</legend>
       <p class="ws-muted ws-hint ws-auto-privacy">${icon('lock')}<span>Claude reads only what you tick. Each run sends it to ${e(provider)}.</span></p>
       <div class="ws-auto-reads">
-        ${readBox(event && draft.event === 'meeting_ended' ? 'meeting' : 'triggerConversation', 'triggerConversation', event)}
-        ${readBox('senderMail', 'senderMail', message)}
+        ${readBox('triggerConversation', !!event, triggerLabel)}
+        ${readBox('senderMail', message, senderLabel)}
         ${readBox('calendarToday')}
+        ${readBox('calendarWeek')}
+        ${readBox('calendarPrep')}
         ${readBox('needsReply')}
+        ${readBox('waiting')}
+        ${readBox('overnightMessages')}
         ${readBox('commitmentsNotes')}
+        ${readBox('tasksDue')}
+        ${readBox('tasksCompleted', true, completedLabel)}
+        ${readBox('twinActivity')}
+        ${readBox('knowledgeVault')}
       </div>
+      ${(draft.extraRefDirs || []).length ? `<p class="ws-muted ws-hint">${icon('folder')}<span>Also reads ${draft.extraRefDirs.length} reference folder${draft.extraRefDirs.length === 1 ? '' : 's'}.</span></p>` : ''}
+      ${chatPicker(draft, chats)}
       ${errorText('auto-read', error)}
     </fieldset>
 
@@ -775,10 +1821,19 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null } 
 
     ${aiSection(draft, ai, error)}
 
-    <fieldset class="ws-auto-section" id="auto-deliver"><legend>Deliver</legend>
+    <fieldset class="ws-auto-section" id="auto-deliver"><legend>Deliver and act</legend>
+      ${switchRow({ name: 'auto-deliver', value: 'report', data: ['data-deliver', 'report'], checked: draft.deliver.report, action: 'automation-form', label: 'Publish a report', hint: 'In Reports & Briefings, with figures, sections and suggested tasks.' })}
+      ${shownIf(draft.deliver.report, `<div class="ws-form-row">${errorField('Report kind', select(CATEGORIES, draft.category || '', { id: 'auto-category', name: 'auto-category', ...invalid('auto-category', error) }), '', 'auto-category', error)}</div>
+        ${switchRow({ name: 'auto-deliver', value: 'createTasks', data: ['data-deliver', 'createTasks'], checked: draft.deliver.createTasks, label: 'Create tasks from its suggested tasks', hint: 'Added to Tasks as yours; a task you already have is not added twice.' })}`)}
       ${switchRow({ name: 'auto-deliver', value: 'today', data: ['data-deliver', 'today'], checked: draft.deliver.today, label: 'A card on Today', hint: 'The latest result shows in Automation results on Today.' })}
       ${switchRow({ name: 'auto-deliver', value: 'notify', data: ['data-deliver', 'notify'], checked: draft.deliver.notify, label: 'A notification', hint: 'Quiet hours and focus sessions hold it back.' })}
-      ${replies ? switchRow({ name: 'auto-deliver', value: 'draftReply', data: ['data-deliver', 'draftReply'], checked: draft.deliver.draftReply, action: 'automation-form', label: 'A reply draft on the conversation', hint: 'Prepared in the Inbox for you to review and send. Automations never send.' }) : ''}
+      ${switchRow({ name: 'auto-deliver', value: 'stageVaultNote', data: ['data-deliver', 'stageVaultNote'], checked: draft.deliver.stageVaultNote, label: 'Stage a note in the Knowledge vault', hint: 'A new file in its raw_inbox folder; nothing there is overwritten.' })}
+      ${field('Reply or post', select(message ? REPLY_ACTIONS : POST_ACTIONS, action, { id: 'auto-reply', name: 'auto-reply', 'data-action': 'automation-form' }), message ? 'One at a time. Replies and posts go through the Twin’s checks: confidence, risk flags and a live look for your own answer first.' : 'Only a message trigger has a thread to reply in. Posts go through the Twin’s checks first.')}
+      ${action === 'reply' || action === 'post' ? `<div class="ws-form-row">
+        ${action === 'post' ? errorField('Post to', textInput({ id: 'auto-post-target', name: 'auto-post-target', value: draft.postTarget, placeholder: 'chat:… or channel:team:channel:message', autocomplete: 'off', ...invalid('auto-post-target', error) }), `A chat or a channel thread you name${message ? ', instead of replying in the thread' : ''}. A workflow replies in a channel thread; it can’t start a new channel post.`, 'auto-post-target', error) : ''}
+        ${field('Sending', select(SEND_MODES, draft.replyMode || 'ask_approval', { id: 'auto-reply-mode', name: 'auto-reply-mode' }))}
+      </div>` : ''}
+      ${draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}
       ${errorText('auto-deliver', error)}
     </fieldset>`;
 }

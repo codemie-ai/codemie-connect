@@ -1,0 +1,443 @@
+[
+  {
+    "connectionId": null,
+    "data": {
+      "automationId": "auto-daily-plan",
+      "automationName": "09:00 Daily Plan & Prep",
+      "category": "daily",
+      "connectionId": "acct",
+      "costUsd": 0.029,
+      "coverage": {
+        "chats": [],
+        "from": null,
+        "given": {},
+        "sections": [
+          "needsReply",
+          "twinActivity"
+        ],
+        "to": 1795000595
+      },
+      "delivered": [
+        "report",
+        "today",
+        "notification_queued"
+      ],
+      "durationMs": 3800,
+      "model": "claude-sonnet-4-5",
+      "output": {
+        "generatedAt": 1795000595,
+        "items": [
+          {
+            "sourceId": "m-reply-1",
+            "text": "Confirm EU rollout checklist before Architecture review"
+          },
+          {
+            "sourceId": "m-reply-1",
+            "text": "Send section 3 roadmap notes to Priya"
+          }
+        ],
+        "kpis": [
+          {
+            "label": "Meetings",
+            "sub": "1 needs prep",
+            "value": "2"
+          },
+          {
+            "label": "Replies owed",
+            "sub": "Q4 roadmap",
+            "value": "1"
+          },
+          {
+            "label": "Twin activity",
+            "sub": "Auto-replied",
+            "value": "1"
+          },
+          {
+            "label": "Tasks due",
+            "sub": "Due tomorrow",
+            "value": "1"
+          }
+        ],
+        "linkedEvents": [
+          {
+            "eventId": "m-reply-1",
+            "label": "Priya Natarajan · Review: Q4 workspace roadmap"
+          },
+          {
+            "eventId": "act-jordan-1",
+            "label": "Jordan Lee · Reply Twin auto-replied"
+          }
+        ],
+        "sections": [
+          {
+            "bodyBlocks": [
+              {
+                "inlines": [
+                  {
+                    "bold": true,
+                    "text": "Architecture review: Connect sync"
+                  },
+                  {
+                    "text": " — confirm delta window parity and EU rollout checklist."
+                  }
+                ],
+                "type": "item"
+              }
+            ],
+            "bodyMarkdown": "- **Architecture review: Connect sync** — confirm delta window parity and EU rollout checklist.",
+            "heading": "Meeting Prep",
+            "items": [
+              {
+                "sourceId": "m-reply-1",
+                "text": "Confirm EU rollout checklist before Architecture review"
+              }
+            ]
+          },
+          {
+            "bodyBlocks": [
+              {
+                "inlines": [
+                  {
+                    "text": "Priya asked for feedback on "
+                  },
+                  {
+                    "bold": true,
+                    "text": "section 3"
+                  },
+                  {
+                    "text": " of the Q4 workspace roadmap."
+                  }
+                ],
+                "type": "item"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "Reply Twin confirmed staging soak status to Jordan Lee."
+                  }
+                ],
+                "type": "item"
+              }
+            ],
+            "bodyMarkdown": "- Priya asked for feedback on **section 3** of the Q4 workspace roadmap.\n- Reply Twin confirmed staging soak status to Jordan Lee.",
+            "heading": "Priority Replies & Twin Catch-up",
+            "items": [
+              {
+                "sourceId": "m-reply-1",
+                "text": "Send section 3 roadmap notes to Priya"
+              }
+            ]
+          }
+        ],
+        "subtitle": "Thursday · 2 meetings, 1 priority reply, 1 Twin update",
+        "suggestedTasks": [
+          {
+            "due": "2026-11-20",
+            "title": "Send Q4 roadmap section 3 comments to Priya"
+          },
+          {
+            "due": "2026-11-19",
+            "title": "Verify EU tenant rollout checklist"
+          }
+        ],
+        "summaryBlocks": [
+          {
+            "inlines": [
+              {
+                "text": "Meeting Prep"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "inlines": [
+              {
+                "bold": true,
+                "text": "Architecture review: Connect sync"
+              },
+              {
+                "text": " — confirm delta window parity and EU rollout checklist."
+              }
+            ],
+            "type": "item"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Priority Replies & Twin Catch-up"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Priya asked for feedback on "
+              },
+              {
+                "bold": true,
+                "text": "section 3"
+              },
+              {
+                "text": " of the Q4 workspace roadmap."
+              }
+            ],
+            "type": "item"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Reply Twin confirmed staging soak status to Jordan Lee."
+              }
+            ],
+            "type": "item"
+          }
+        ],
+        "summaryMarkdown": "### Meeting Prep\n\n- **Architecture review: Connect sync** — confirm delta window parity and EU rollout checklist.\n\n### Priority Replies \\& Twin Catch\\-up\n\n- Priya asked for feedback on **section 3** of the Q4 workspace roadmap.\n- Reply Twin confirmed staging soak status to Jordan Lee.",
+        "title": "09:00 Daily Plan & Prep"
+      },
+      "profile": "claude",
+      "sources": [
+        {
+          "at": 1794998200,
+          "channel": "mail",
+          "id": "m-reply-1",
+          "kind": "message",
+          "title": "Q3 budget"
+        },
+        {
+          "at": 1794996400,
+          "channel": "chat",
+          "id": "act-jordan-1",
+          "kind": "twin_activity",
+          "title": "Jordan Lee"
+        }
+      ],
+      "startedAt": 1795000595,
+      "status": "ok",
+      "summary": "### Meeting Prep\n\n- **Architecture review: Connect sync** — confirm delta window parity and EU rollout checklist.\n\n### Priority Replies \\& Twin Catch\\-up\n\n- Priya asked for feedback on **section 3** of the Q4 workspace roadmap.\n- Reply Twin confirmed staging soak status to Jordan Lee.",
+      "templateId": "daily-plan-prep",
+      "text": "### Meeting Prep\n\n- **Architecture review: Connect sync** — confirm delta window parity and EU rollout checklist.\n\n### Priority Replies \\& Twin Catch\\-up\n\n- Priya asked for feedback on **section 3** of the Q4 workspace roadmap.\n- Reply Twin confirmed staging soak status to Jordan Lee.",
+      "trigger": {
+        "kind": "manual"
+      }
+    },
+    "id": "run-report-daily",
+    "kind": "automation_run",
+    "revision": "rev-rep-1",
+    "source": "automation",
+    "updatedAt": 1795000600,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "automationId": "auto-weekly-wins",
+      "automationName": "Friday Weekly Output & Wins",
+      "category": "weekly",
+      "connectionId": null,
+      "costUsd": 0.032,
+      "coverage": {
+        "chats": [],
+        "from": null,
+        "given": {},
+        "sections": [
+          "twinActivity",
+          "completedTasks"
+        ],
+        "to": 1795000695
+      },
+      "delivered": [
+        "report",
+        "today"
+      ],
+      "durationMs": 4100,
+      "model": "claude-sonnet-4-5",
+      "output": {
+        "generatedAt": 1795000695,
+        "items": [
+          {
+            "sourceId": "act-jordan-1",
+            "text": "Post Friday engineering release recap"
+          }
+        ],
+        "kpis": [
+          {
+            "label": "Completed tasks",
+            "sub": "Last 7 days",
+            "value": "2"
+          },
+          {
+            "label": "Twin auto-replies",
+            "sub": "0 collisions",
+            "value": "1"
+          },
+          {
+            "label": "Open carry-overs",
+            "sub": "Next week",
+            "value": "1"
+          }
+        ],
+        "linkedEvents": [
+          {
+            "eventId": "act-jordan-1",
+            "label": "Jordan Lee · Reply Twin auto-replied"
+          }
+        ],
+        "sections": [
+          {
+            "bodyBlocks": [
+              {
+                "inlines": [
+                  {
+                    "text": "Shipped "
+                  },
+                  {
+                    "bold": true,
+                    "text": "Stage 6 live Graph collision lock"
+                  },
+                  {
+                    "text": " across chat, channel, and mail surfaces."
+                  }
+                ],
+                "type": "item"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "Completed "
+                  },
+                  {
+                    "bold": true,
+                    "text": "Dual-Path Skill Pack"
+                  },
+                  {
+                    "text": " standalone scaffolding and containment checks."
+                  }
+                ],
+                "type": "item"
+              }
+            ],
+            "bodyMarkdown": "- Shipped **Stage 6 live Graph collision lock** across chat, channel, and mail surfaces.\n- Completed **Dual\\-Path Skill Pack** standalone scaffolding and containment checks.",
+            "heading": "Key Achievements",
+            "items": [
+              {
+                "sourceId": "act-jordan-1",
+                "text": "Post Friday engineering release recap"
+              }
+            ]
+          },
+          {
+            "bodyBlocks": [
+              {
+                "inlines": [
+                  {
+                    "text": "Finalize Q4 workspace roadmap sign-off with Priya."
+                  }
+                ],
+                "type": "item"
+              }
+            ],
+            "bodyMarkdown": "- Finalize Q4 workspace roadmap sign\\-off with Priya.",
+            "heading": "Carry Into Next Week"
+          }
+        ],
+        "subtitle": "Week 47 · 2 milestones completed, 1 thread handled",
+        "suggestedTasks": [
+          {
+            "due": "2026-11-20",
+            "title": "Post Friday engineering release recap"
+          }
+        ],
+        "summaryBlocks": [
+          {
+            "inlines": [
+              {
+                "text": "Key Achievements"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Shipped "
+              },
+              {
+                "bold": true,
+                "text": "Stage 6 live Graph collision lock"
+              },
+              {
+                "text": " across chat, channel, and mail surfaces."
+              }
+            ],
+            "type": "item"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Completed "
+              },
+              {
+                "bold": true,
+                "text": "Dual-Path Skill Pack"
+              },
+              {
+                "text": " standalone scaffolding and containment checks."
+              }
+            ],
+            "type": "item"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Carry Into Next Week"
+              }
+            ],
+            "type": "heading"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Finalize Q4 workspace roadmap sign-off with Priya."
+              }
+            ],
+            "type": "item"
+          }
+        ],
+        "summaryMarkdown": "### Key Achievements\n\n- Shipped **Stage 6 live Graph collision lock** across chat, channel, and mail surfaces.\n- Completed **Dual\\-Path Skill Pack** standalone scaffolding and containment checks.\n\n### Carry Into Next Week\n\n- Finalize Q4 workspace roadmap sign\\-off with Priya.",
+        "title": "Friday Weekly Output & Wins"
+      },
+      "profile": "claude",
+      "sources": [
+        {
+          "at": 1794998200,
+          "channel": "chat",
+          "id": "act-jordan-1",
+          "kind": "twin_activity",
+          "title": "Jordan Lee"
+        },
+        {
+          "at": 1794996400,
+          "id": "commit-done-1",
+          "kind": "commitment",
+          "title": "Ship Stage 6 live Graph collision lock"
+        }
+      ],
+      "startedAt": 1795000695,
+      "status": "ok",
+      "summary": "### Key Achievements\n\n- Shipped **Stage 6 live Graph collision lock** across chat, channel, and mail surfaces.\n- Completed **Dual\\-Path Skill Pack** standalone scaffolding and containment checks.\n\n### Carry Into Next Week\n\n- Finalize Q4 workspace roadmap sign\\-off with Priya.",
+      "templateId": "weekly-achievements",
+      "text": "### Key Achievements\n\n- Shipped **Stage 6 live Graph collision lock** across chat, channel, and mail surfaces.\n- Completed **Dual\\-Path Skill Pack** standalone scaffolding and containment checks.\n\n### Carry Into Next Week\n\n- Finalize Q4 workspace roadmap sign\\-off with Priya.",
+      "trigger": {
+        "kind": "manual"
+      }
+    },
+    "id": "run-report-weekly",
+    "kind": "automation_run",
+    "revision": "rev-rep-2",
+    "source": "automation",
+    "updatedAt": 1795000700,
+    "workspaceId": "personal"
+  }
+]

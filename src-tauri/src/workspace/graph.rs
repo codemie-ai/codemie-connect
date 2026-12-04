@@ -1,5 +1,6 @@
 //! Native public-client Microsoft Graph session. Tokens never cross the webview boundary.
 use super::{
+    ai_jobs::PostError,
     credentials::{self, Credential},
     models::*,
     Core,
@@ -30,6 +31,15 @@ const CHAT_SYNC_LIMIT: usize = 40;
 /// Newest messages kept per Teams chat: enough for the Inbox thread and reply detection without
 /// shipping every group-chat message to the window on each refresh.
 pub const CHAT_KEEP_MESSAGES: i64 = 25;
+/// Newest messages kept per watched Teams channel: what one poll can bring (a page of thread
+/// roots and up to `CHANNEL_THREAD_FETCHES` reply pages). Fewer, and each poll would put back
+/// what the last one pruned, and the Reply Twin, which forgets pruned messages, would see them
+/// as new.
+pub const CHANNEL_KEEP_MESSAGES: i64 = CHAT_KEEP_MESSAGES * (1 + CHANNEL_THREAD_FETCHES as i64);
+/// Thread reply pages one channel poll fetches.
+const CHANNEL_THREAD_FETCHES: usize = 10;
+/// Seconds before a background round tries again to list Teams channels after it failed.
+const CHANNEL_DISCOVERY_RETRY: i64 = 1800;
 const CHAT_DISCOVERY: &str =
     "/me/chats?$top=50&$orderby=lastMessagePreview/createdDateTime%20desc&$expand=lastMessagePreview";
 const CHAT_MEMBERS: &str =
@@ -47,6 +57,9 @@ pub const CAPABILITIES: &[(&str, &str)] = &[
     // Find a Teams meeting by its join link, then list and read its transcripts (opt-in).
     ("meetings", "OnlineMeetings.Read"),
     ("transcripts", "OnlineMeetingTranscript.Read.All"),
+    // Read joined Teams channels and their threads, or reply in a channel thread (opt-in).
+    ("channels", "ChannelMessage.Read.All"),
+    ("channel_send", "ChannelMessage.Send"),
 ];
 
 #[derive(Default)]
@@ -114,8 +127,31 @@ pub fn permitted(c: &Connection, cap: &str) -> bool {
                     || cap == "mail" && s.eq_ignore_ascii_case("Mail.ReadWrite")
                     || cap == "chats" && s.eq_ignore_ascii_case("Chat.ReadWrite")
                     || cap == "meetings" && s.eq_ignore_ascii_case("OnlineMeetings.ReadWrite")
+                    || cap == "channels" && s.eq_ignore_ascii_case("ChannelMessage.ReadWrite.All")
             })
         })
+}
+/// OAuth scopes requested during progressive consent for the chosen capabilities.
+/// `channels` pairs `Team.ReadBasic.All` (joined teams) and `Channel.ReadBasic.All` (list and
+/// get channels) with `ChannelMessage.Read.All`; `channel_send` adds `Channel.ReadBasic.All` too,
+/// for the channel a reply's review and its send check read. None is in `BASE_SCOPES`, so an
+/// account without channels is asked for nothing new.
+pub fn consent_scopes(capabilities: &[String]) -> Vec<String> {
+    let mut scopes: Vec<String> = BASE_SCOPES.iter().map(|s| s.to_string()).collect();
+    for cap in capabilities {
+        if let Some(scope) = scope_for(cap) {
+            scopes.push(scope.to_string());
+        }
+        if cap == "channels" {
+            scopes.push("Team.ReadBasic.All".into());
+        }
+        if cap == "channels" || cap == "channel_send" {
+            scopes.push("Channel.ReadBasic.All".into());
+        }
+    }
+    scopes.sort();
+    scopes.dedup();
+    scopes
 }
 /// Teams transcripts can be read: both the meeting lookup and the transcript reads are allowed.
 pub fn transcripts_permitted(c: &Connection) -> bool {
@@ -133,6 +169,14 @@ fn read_label(path: &str) -> &'static str {
         "Calendar list"
     } else if path.contains("/onlineMeetings") {
         "Teams transcripts"
+    } else if path.contains("/teams/")
+        && (path.ends_with("/messages") || path.ends_with("/replies"))
+    {
+        "Teams channels"
+    } else if path.ends_with("/joinedTeams")
+        || path.contains("/teams/") && path.ends_with("/channels")
+    {
+        "Teams channel list"
     } else if path.ends_with("/messages") {
         "Teams conversations"
     } else if path.ends_with("/chats") {
@@ -142,14 +186,30 @@ fn read_label(path: &str) -> &'static str {
     }
 }
 pub fn validate_graph_url(input: &str) -> Result<Url> {
+    let raw_before_query = input.split(['?', '#']).next().unwrap_or("");
+    let raw_has_traversal = raw_before_query.split('/').any(|seg| {
+        seg == "."
+            || seg == ".."
+            || seg.eq_ignore_ascii_case("%2e")
+            || seg.eq_ignore_ascii_case("%2e%2e")
+            || seg.eq_ignore_ascii_case(".%2e")
+            || seg.eq_ignore_ascii_case("%2e.")
+    });
     let u = Url::parse(input)
         .map_err(|_| WorkspaceError::new("provider", "Microsoft returned an invalid page URL."))?;
-    if u.scheme() != "https"
+    let path = u.path();
+    let allowed_prefix = path == "/v1.0/me"
+        || path.starts_with("/v1.0/me/")
+        || path.starts_with("/v1.0/chats/")
+        || path.starts_with("/v1.0/teams/");
+    if raw_has_traversal
+        || u.scheme() != "https"
         || u.host_str() != Some("graph.microsoft.com")
         || u.port_or_known_default() != Some(443)
         || !u.username().is_empty()
         || u.password().is_some()
-        || !u.path().starts_with("/v1.0/me") && !u.path().starts_with("/v1.0/chats/")
+        || path.split('/').any(|seg| seg == "." || seg == "..")
+        || !allowed_prefix
     {
         return Err(WorkspaceError::new(
             "provider",
@@ -189,15 +249,7 @@ impl Core {
         let verifier = random();
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let state = random();
-        let mut scopes: Vec<String> = BASE_SCOPES.iter().map(|s| s.to_string()).collect();
-        scopes.extend(
-            capabilities
-                .iter()
-                .filter_map(|s| scope_for(s))
-                .map(String::from),
-        );
-        scopes.sort();
-        scopes.dedup();
+        let scopes = consent_scopes(&capabilities);
         let mut auth = Url::parse(&format!("{}/authorize", authority(&settings.tenant)))
             .map_err(|_| WorkspaceError::new("auth", "Invalid authority."))?;
         auth.query_pairs_mut().extend_pairs([
@@ -468,6 +520,11 @@ impl Core {
     pub async fn graph_get_text(&self, c: &Connection, url: &str) -> Result<String> {
         self.graph_read(c, url, PREFER, graph_text_response).await
     }
+    /// A read whose answer is bytes (a picture in a Teams message). Fenced, throttled and
+    /// labelled like [`Core::graph_get`].
+    pub async fn graph_get_bytes(&self, c: &Connection, url: &str) -> Result<Vec<u8>> {
+        self.graph_read(c, url, PREFER, graph_bytes_response).await
+    }
     /// One Graph GET: backoff, URL check, the job row's label, a token, the account fence, the
     /// transport (curl on macOS), `decode` for the answer, and the backoff Microsoft asked for.
     async fn graph_read<T>(
@@ -507,7 +564,7 @@ impl Core {
             {
                 let mut r = self.repo()?;
                 r.check_claim(jid, *attempt)?;
-                if let Some(mut job) = r.jobs()?.into_iter().find(|j| j.id == *jid) {
+                if let Some(mut job) = r.jobs_by_id(&[jid.as_str()])?.into_iter().next() {
                     job.result = Some(format!("Refreshing {label}…"));
                     r.save_job(&job)?;
                 }
@@ -516,7 +573,9 @@ impl Core {
         }
         Ok(())
     }
-    pub async fn graph_post(
+    /// One outward POST. A refusal before the request leaves (backoff, the URL, sign-in, access
+    /// or the account changed) is `sent: false`; anything after it may have reached Microsoft.
+    pub(super) async fn graph_post(
         &self,
         c: &Connection,
         url: &str,
@@ -524,14 +583,18 @@ impl Core {
         operation_id: &str,
         wid: &str,
         policy: &Value,
-    ) -> Result<Value> {
-        self.check_backoff(c)?;
-        let url = validate_graph_url(url)?;
-        let token = self.access(c).await?;
-        self.repo()?.check_policy(Some(wid), Some(&c.id), policy)?;
-        check_connection(&self.repo()?.connection(&c.id)?, c)?;
+    ) -> std::result::Result<Value, PostError> {
+        let (url, token, client) = async {
+            self.check_backoff(c)?;
+            let url = validate_graph_url(url)?;
+            let token = self.access(c).await?;
+            self.check_before_post(c, wid, policy)?;
+            Ok((url, token, client()?))
+        }
+        .await
+        .map_err(PostError::unsent)?;
         let result = read_json(
-            client()?
+            client
                 .request(Method::POST, url)
                 .bearer_auth(token)
                 .header("client-request-id", operation_id)
@@ -540,8 +603,20 @@ impl Core {
                 .await,
         )
         .await;
-        self.remember_backoff(c, &result)?;
-        result
+        let sent = |error| PostError { error, sent: true };
+        self.remember_backoff(c, &result).map_err(sent)?;
+        result.map_err(sent)
+    }
+    /// What [`Core::graph_post`] checks last before a request leaves: the workspace's and the
+    /// account's access are as they were when the send was decided.
+    pub(super) fn check_before_post(
+        &self,
+        c: &Connection,
+        wid: &str,
+        policy: &Value,
+    ) -> Result<()> {
+        self.repo()?.check_policy(Some(wid), Some(&c.id), policy)?;
+        check_connection(&self.repo()?.connection(&c.id)?, c)
     }
     fn check_backoff(&self, c: &Connection) -> Result<()> {
         self.repo()?.validate_claim(c)?;
@@ -717,6 +792,23 @@ impl Core {
                     .sync_chat(&c, &chat_id, &chat, max_seen, window_start)
                     .await
                 {
+                    failures.push(e.message);
+                }
+            }
+        }
+        if permitted(&c, "channels") {
+            let watched = watched_channels_for_connection(&*self.repo()?, &c.id)?;
+            if !watched.is_empty() {
+                let has_catalog = self
+                    .repo()?
+                    .record("catalog", "channels", Some(&c.id), None)
+                    .is_ok();
+                if !has_catalog {
+                    self.discover_channels_when_due(&c, force).await;
+                }
+                let window_start = now() - 86400 * sync_days.clamp(1, CHAT_WINDOW_MAX_DAYS);
+                let since_iso = rfc3339(window_start)?;
+                if let Err(e) = self.sync_watched_channels(&c, &watched, &since_iso).await {
                     failures.push(e.message);
                 }
             }
@@ -1030,6 +1122,415 @@ impl Core {
         repo.prune_chat_messages(Some(&source), CHAT_KEEP_MESSAGES)?;
         Ok(())
     }
+    /// A chat's own messages written since `since`, oldest first, read page by page from
+    /// Microsoft (the Inbox keeps only a chat's newest messages). At most `max_pages` pages of
+    /// 50; the flag says older messages of the period were left unread. System events and
+    /// deleted messages are left out. Nothing is stored.
+    pub(in crate::workspace) async fn chat_messages_since(
+        &self,
+        c: &Connection,
+        chat_id: &str,
+        since: i64,
+        max_pages: usize,
+    ) -> Result<(Vec<Value>, bool)> {
+        let mut url = Some(format!(
+            "{GRAPH}/chats/{}/messages?$top=50&$orderby=lastModifiedDateTime%20desc&$filter=lastModifiedDateTime%20gt%20{}",
+            segment(chat_id),
+            segment(&rfc3339(since)?)
+        ));
+        let mut out = Vec::new();
+        let mut pages = 0;
+        while let Some(next) = url.take() {
+            if pages == max_pages {
+                url = Some(next);
+                break;
+            }
+            pages += 1;
+            let page = self.graph_reads.get(self, c, &next).await?;
+            let items = page["value"].as_array().ok_or_else(|| {
+                WorkspaceError::new("provider", "Microsoft returned an incomplete Teams page.")
+            })?;
+            out.extend(
+                items
+                    .iter()
+                    .filter(|m| {
+                        m["messageType"].as_str().unwrap_or("message") == "message"
+                            && m["deletedDateTime"].is_null()
+                            && timestamp(m["createdDateTime"].as_str().unwrap_or("")) >= since
+                    })
+                    .cloned(),
+            );
+            url = page["@odata.nextLink"].as_str().map(String::from);
+        }
+        out.sort_by_key(|m| timestamp(m["createdDateTime"].as_str().unwrap_or("")));
+        Ok((out, url.is_some()))
+    }
+
+    /// Finds the account's Teams channels for a sync round that has none: at once on a manual
+    /// sync, else not again until [`CHANNEL_DISCOVERY_RETRY`] after a failure (a joined-teams
+    /// read and one per team, which would fail the same way every round). A failure is logged
+    /// when it starts, not on each retry.
+    pub(super) async fn discover_channels_when_due(&self, c: &Connection, force: bool) {
+        let failed_at = self
+            .channel_discovery_failed
+            .lock()
+            .ok()
+            .and_then(|failed| failed.get(&c.id).copied());
+        if !force && failed_at.is_some_and(|at| now() - at < CHANNEL_DISCOVERY_RETRY) {
+            return;
+        }
+        let result = self.discover_teams_channels(c).await;
+        let Ok(mut failed) = self.channel_discovery_failed.lock() else {
+            return;
+        };
+        match result {
+            Ok(_) => {
+                failed.remove(&c.id);
+            }
+            Err(e) => {
+                if failed.insert(c.id.clone(), now()).is_none() {
+                    log::warn!(
+                        "workspace: Teams channels could not be listed ({}): {}",
+                        e.code,
+                        e.message
+                    );
+                }
+            }
+        }
+    }
+
+    pub async fn discover_teams_channels(&self, c: &Connection) -> Result<Value> {
+        if !permitted(c, "channels") {
+            return Err(WorkspaceError::new(
+                "permission_required",
+                "Enable Teams channel read access first.",
+            ));
+        }
+        let joined_url = endpoint("/me/joinedTeams");
+        validate_graph_url(&joined_url)?;
+        let teams_raw = match self.graph_reads.get(self, c, &joined_url).await {
+            Ok(page) => page["value"].as_array().cloned().ok_or_else(|| {
+                WorkspaceError::new(
+                    "provider",
+                    "Microsoft returned an incomplete joined Teams list.",
+                )
+            })?,
+            Err(e) if e.code == "permission_required" => {
+                let member_url = endpoint("/me/memberOf");
+                validate_graph_url(&member_url)?;
+                let page = self.graph_reads.get(self, c, &member_url).await?;
+                let items = page["value"].as_array().ok_or_else(|| {
+                    WorkspaceError::new(
+                        "provider",
+                        "Microsoft returned an incomplete group membership list.",
+                    )
+                })?;
+                items
+                    .iter()
+                    .filter(|item| {
+                        item["resourceProvisioningOptions"]
+                            .as_array()
+                            .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("Team")))
+                    })
+                    .cloned()
+                    .collect()
+            }
+            Err(e) => return Err(e),
+        };
+
+        let mut values = Vec::new();
+        let mut teams = Vec::new();
+        let mut tried = 0usize;
+        let mut succeeded = 0usize;
+        let mut first_error: Option<WorkspaceError> = None;
+
+        for team in teams_raw.into_iter().take(100) {
+            let Some(team_id) = team["id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let team_name = team["displayName"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Teams");
+            let chan_url = endpoint(&format!(
+                "/teams/{}/channels?$select=id,displayName,membershipType",
+                segment(team_id)
+            ));
+            validate_graph_url(&chan_url)?;
+            tried += 1;
+            let page = match self.graph_reads.get(self, c, &chan_url).await {
+                Ok(page) => page,
+                Err(e)
+                    if matches!(
+                        e.code.as_str(),
+                        "cancelled" | "needs_login" | "throttled" | "offline" | "unknown_outcome"
+                    ) =>
+                {
+                    return Err(e);
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                    continue;
+                }
+            };
+            succeeded += 1;
+            let raw_channels = page["value"].as_array().cloned().unwrap_or_default();
+            let mut team_channels = Vec::new();
+            for ch in raw_channels {
+                let Some(channel_id) = ch["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let channel_name = ch["displayName"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("General");
+                let membership = ch["membershipType"].clone();
+                values.push(json!({
+                    "id": format!("{team_id}:{channel_id}"),
+                    "teamId": team_id,
+                    "channelId": channel_id,
+                    "teamName": team_name,
+                    "channelName": channel_name,
+                    "displayName": channel_name,
+                    "membershipType": membership,
+                    "label": format!("{team_name} · #{channel_name}"),
+                }));
+                team_channels.push(json!({
+                    "id": channel_id,
+                    "displayName": channel_name,
+                    "membershipType": ch["membershipType"],
+                }));
+            }
+            teams.push(json!({
+                "id": team_id,
+                "displayName": team_name,
+                "channels": team_channels,
+            }));
+        }
+
+        if tried > 0 && succeeded == 0 {
+            if let Some(err) = first_error {
+                return Err(err);
+            }
+        }
+
+        let data = json!({
+            "values": values,
+            "teams": teams,
+        });
+        let catalog = Record {
+            id: "channels".into(),
+            kind: "catalog".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: id(),
+            updated_at: now(),
+            data: data.clone(),
+        };
+        self.repo()?
+            .commit_sync(c, "catalog", &[catalog], &[], None, false)?;
+        Ok(data)
+    }
+
+    pub async fn sync_watched_channels(
+        &self,
+        c: &Connection,
+        watched: &[(String, String)],
+        since_iso: &str,
+    ) -> Result<usize> {
+        if watched.is_empty() {
+            return Ok(0);
+        }
+        if !permitted(c, "channels") {
+            return Err(WorkspaceError::new(
+                "permission_required",
+                "Enable Teams channel read access first.",
+            ));
+        }
+        let catalog = self
+            .repo()?
+            .record("catalog", "channels", Some(&c.id), None)
+            .map(|r| r.data)
+            .unwrap_or(Value::Null);
+        let since_at = timestamp(since_iso);
+        let mut seen_pairs = std::collections::HashSet::new();
+        let mut synced = 0usize;
+        let mut tried = 0usize;
+        let mut succeeded = 0usize;
+        let mut first_error: Option<WorkspaceError> = None;
+
+        for (team_id, channel_id) in watched {
+            let team_id = team_id.trim();
+            let channel_id = channel_id.trim();
+            if team_id.is_empty()
+                || channel_id.is_empty()
+                || team_id.contains('/')
+                || channel_id.contains('/')
+                || team_id.contains("..")
+                || channel_id.contains("..")
+                || !seen_pairs.insert((team_id.to_string(), channel_id.to_string()))
+            {
+                continue;
+            }
+
+            let (team_name, channel_name) =
+                channel_names_from_catalog(&catalog, team_id, channel_id);
+            let root_url = endpoint(&format!(
+                "/teams/{}/channels/{}/messages?$top={CHAT_KEEP_MESSAGES}",
+                segment(team_id),
+                segment(channel_id)
+            ));
+            validate_graph_url(&root_url)?;
+            tried += 1;
+            let page = match self.graph_reads.get(self, c, &root_url).await {
+                Ok(page) => page,
+                Err(e)
+                    if matches!(
+                        e.code.as_str(),
+                        "cancelled" | "needs_login" | "throttled" | "offline" | "unknown_outcome"
+                    ) =>
+                {
+                    return Err(e);
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                    continue;
+                }
+            };
+            let Some(roots) = page["value"].as_array().cloned() else {
+                first_error.get_or_insert_with(|| {
+                    WorkspaceError::new(
+                        "provider",
+                        "Microsoft returned an incomplete Teams channel page.",
+                    )
+                });
+                continue;
+            };
+            succeeded += 1;
+
+            let source = format!("channel:{team_id}:{channel_id}");
+            let mut records = Vec::new();
+            let mut thread_fetches = 0usize;
+
+            for root in roots {
+                if !root["messageType"].is_null() && root["messageType"] != "message" {
+                    continue;
+                }
+                let Some(root_id) = root["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let root_created = timestamp(root["createdDateTime"].as_str().unwrap_or(""));
+                let root_modified = timestamp(
+                    root["lastModifiedDateTime"]
+                        .as_str()
+                        .or(root["createdDateTime"].as_str())
+                        .unwrap_or(""),
+                );
+                let recent_thread = since_at <= 0
+                    || (root_created == 0 && root_modified == 0)
+                    || root_modified >= since_at
+                    || root_created >= since_at;
+                if !recent_thread {
+                    continue;
+                }
+
+                let replies = if let Some(inline) = root["replies"].as_array() {
+                    inline.clone()
+                } else if thread_fetches < CHANNEL_THREAD_FETCHES {
+                    thread_fetches += 1;
+                    let replies_url = endpoint(&format!(
+                        "/teams/{}/channels/{}/messages/{}/replies?$top={CHAT_KEEP_MESSAGES}",
+                        segment(team_id),
+                        segment(channel_id),
+                        segment(root_id)
+                    ));
+                    validate_graph_url(&replies_url)?;
+                    match self.graph_reads.get(self, c, &replies_url).await {
+                        Ok(reply_page) => {
+                            reply_page["value"].as_array().cloned().unwrap_or_default()
+                        }
+                        Err(e)
+                            if matches!(e.code.as_str(), "not_found" | "permission_required") =>
+                        {
+                            Vec::new()
+                        }
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    Vec::new()
+                };
+
+                let mut matching_replies = Vec::new();
+                for reply in replies {
+                    if !reply["messageType"].is_null() && reply["messageType"] != "message" {
+                        continue;
+                    }
+                    if reply["id"].as_str().is_none_or(|id| id.is_empty()) {
+                        continue;
+                    }
+                    let reply_time = timestamp(
+                        reply["lastModifiedDateTime"]
+                            .as_str()
+                            .or(reply["createdDateTime"].as_str())
+                            .unwrap_or(""),
+                    );
+                    if since_at <= 0 || reply_time == 0 || reply_time >= since_at {
+                        matching_replies.push(reply);
+                    }
+                }
+
+                let include_root = since_at <= 0
+                    || root_created == 0
+                    || root_created >= since_at
+                    || !matching_replies.is_empty();
+                if include_root {
+                    let mapped = map_channel_message(
+                        team_id,
+                        channel_id,
+                        &team_name,
+                        &channel_name,
+                        &root,
+                        &c.user_id,
+                    );
+                    records.push(base_record(&c.id, &source, "message", &root, mapped));
+                }
+                for reply in matching_replies {
+                    let mut reply_item = reply;
+                    if reply_item["replyToId"]
+                        .as_str()
+                        .is_none_or(|s| s.is_empty())
+                    {
+                        reply_item["replyToId"] = Value::String(root_id.to_string());
+                    }
+                    let mapped = map_channel_message(
+                        team_id,
+                        channel_id,
+                        &team_name,
+                        &channel_name,
+                        &reply_item,
+                        &c.user_id,
+                    );
+                    records.push(base_record(&c.id, &source, "message", &reply_item, mapped));
+                }
+            }
+
+            synced += records.len();
+            let mut repo = self.repo()?;
+            repo.commit_sync(c, &source, &records, &[], None, false)?;
+            repo.prune_channel_messages(Some(&source), CHANNEL_KEEP_MESSAGES)?;
+        }
+
+        if tried > 0 && succeeded == 0 {
+            if let Some(err) = first_error {
+                return Err(err);
+            }
+        }
+
+        Ok(synced)
+    }
 }
 
 pub fn parse_callback(request: &str, state: &str) -> Result<String> {
@@ -1159,6 +1660,13 @@ pub(super) fn graph_text_response(status: u16, retry: &str, bytes: &[u8]) -> Res
     String::from_utf8(bytes.to_vec())
         .map_err(|_| WorkspaceError::new("provider", "Microsoft returned text Connect can’t read."))
 }
+/// [`graph_response`] for a read whose answer is bytes: the same status mapping.
+pub(super) fn graph_bytes_response(status: u16, retry: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    if !(200..300).contains(&status) {
+        return Err(graph_error(status, retry, bytes));
+    }
+    Ok(bytes.to_vec())
+}
 /// A 401 or 403 body is read (a little of it) for Microsoft's reason.
 const ERROR_BODY_MAX: usize = 64 * 1024;
 /// The status, `Retry-After` and body of a response; a body over the page limit is refused.
@@ -1221,16 +1729,20 @@ pub fn timestamp(v: &str) -> i64 {
 }
 pub fn plain_html(v: &str) -> String {
     let mut output = String::new();
-    let mut tag = false;
+    let mut tag: Option<String> = None;
     for ch in v.chars().take(100_000) {
-        match ch {
-            '<' => tag = true,
-            '>' => {
-                tag = false;
+        match (&mut tag, ch) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                // A Teams emoji is a tag: keep it as its character.
+                if let Some(alt) = super::automations::chats::emoji_alt(t) {
+                    output.push_str(&alt);
+                }
                 output.push(' ');
+                tag = None;
             }
-            _ if !tag => output.push(ch),
-            _ => {}
+            (Some(t), c) => t.push(c),
+            (None, c) => output.push(c),
         }
     }
     output
@@ -1239,6 +1751,44 @@ pub fn plain_html(v: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+}
+/// A Teams message's text with what it carries besides words, one line each, so a message that
+/// is only a file or a card is not blank to the person or to Claude: `[file: name]`, `[card]`.
+/// A quoted message (`messageReference`) is in the body's text already.
+fn with_attachments(text: String, m: &Value) -> String {
+    let lines: Vec<String> = m["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let kind = a["contentType"].as_str().unwrap_or("");
+            let name = a["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+            match kind {
+                "messageReference" => None,
+                "reference" => Some(format!("[file: {}]", name.unwrap_or("attachment"))),
+                k if k.contains(".card") => Some(match name {
+                    Some(n) => format!("[card: {n}]"),
+                    None => "[card]".into(),
+                }),
+                _ => Some(format!("[attachment: {}]", name.unwrap_or("file"))),
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        // Only a picture Teams does not store with the message (a GIF, a sticker): say so. One it
+        // stores is shown as a picture (`pictures::stored_pictures`).
+        let html = m["body"]["content"].as_str().unwrap_or("");
+        if text.trim().is_empty() && html.contains("<img") && !html.contains("/hostedContents/") {
+            return "[image]".into();
+        }
+        return text;
+    }
+    let lines = lines.join("\n");
+    if text.trim().is_empty() {
+        lines
+    } else {
+        format!("{}\n{lines}", text.trim_end())
+    }
 }
 pub fn canonical_id(source: &str, kind: &str, provider_id: &str) -> String {
     let scope = if source.starts_with("mail:") {
@@ -1263,7 +1813,13 @@ pub(super) fn check_connection(current: &Connection, expected: &Connection) -> R
     }
     Ok(())
 }
-fn base_record(cid: &str, source: &str, kind: &str, item: &Value, mut data: Value) -> Record {
+pub(in crate::workspace) fn base_record(
+    cid: &str,
+    source: &str,
+    kind: &str,
+    item: &Value,
+    mut data: Value,
+) -> Record {
     data["providerId"] = item["id"].clone();
     Record {
         id: canonical_id(source, kind, item["id"].as_str().unwrap_or("")),
@@ -1321,7 +1877,7 @@ fn normalize_event(cid: &str, source: &str, v: Value) -> Record {
     }
     record
 }
-fn normalize_mail(cid: &str, source: &str, v: Value, me: &str) -> Record {
+pub(in crate::workspace) fn normalize_mail(cid: &str, source: &str, v: Value, me: &str) -> Record {
     let from = &v["from"]["emailAddress"];
     let received = v["receivedDateTime"]
         .as_str()
@@ -1336,7 +1892,7 @@ fn normalize_mail(cid: &str, source: &str, v: Value, me: &str) -> Record {
     )
 }
 /// Chat name as Teams shows it: the topic, else the other people in a 1:1 or group chat.
-fn chat_title(chat: &Value, me: &str) -> String {
+pub(in crate::workspace) fn chat_title(chat: &Value, me: &str) -> String {
     if let Some(topic) = chat["topic"]
         .as_str()
         .map(str::trim)
@@ -1359,14 +1915,185 @@ fn chat_title(chat: &Value, me: &str) -> String {
     }
     "Teams chat".into()
 }
-fn normalize_chat(cid: &str, source: &str, v: Value, me: &str, chat: &Value) -> Record {
+pub(in crate::workspace) fn normalize_chat(
+    cid: &str,
+    source: &str,
+    v: Value,
+    me: &str,
+    chat: &Value,
+) -> Record {
     base_record(
         cid,
         source,
         "message",
         &v,
-        json!({"channel":"chat","title":chat_title(chat, me),"chatType":chat["chatType"],"chatId":source.strip_prefix("chat:").unwrap_or(source),"text":plain_html(v["body"]["content"].as_str().unwrap_or("")),"from":v["from"]["user"]["displayName"],"fromId":v["from"]["user"]["id"],"isMine":v["from"]["user"]["id"].as_str()==Some(me),"at":timestamp(v["createdDateTime"].as_str().unwrap_or("")),"conversationId":source,"mentionsMe":v["mentions"].as_array().is_some_and(|m|m.iter().any(|m|m["mentioned"]["user"]["id"].as_str()==Some(me))),"url":v["webUrl"],"deleted":!v["deletedDateTime"].is_null()}),
+        json!({"channel":"chat","title":chat_title(chat, me),"chatType":chat["chatType"],"chatId":source.strip_prefix("chat:").unwrap_or(source),"text":with_attachments(plain_html(v["body"]["content"].as_str().unwrap_or("")), &v),"pictures":super::pictures::stored_pictures(&v, &super::pictures::PictureHome::chat(source.strip_prefix("chat:").unwrap_or(source), v["id"].as_str().unwrap_or(""))),"from":v["from"]["user"]["displayName"],"fromId":v["from"]["user"]["id"],"isMine":v["from"]["user"]["id"].as_str()==Some(me),"at":timestamp(v["createdDateTime"].as_str().unwrap_or("")),"conversationId":source,"mentionsMe":v["mentions"].as_array().is_some_and(|m|m.iter().any(|m|m["mentioned"]["user"]["id"].as_str()==Some(me))),"url":v["webUrl"],"deleted":!v["deletedDateTime"].is_null()}),
     )
+}
+pub fn map_channel_message(
+    team_id: &str,
+    channel_id: &str,
+    team_name: &str,
+    channel_name: &str,
+    m: &Value,
+    my_id: &str,
+) -> Value {
+    let root_id = m["replyToId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| m["id"].as_str().filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let raw_body = m["body"]["content"].as_str().unwrap_or("");
+    let text = with_attachments(
+        if m["body"]["contentType"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case("text"))
+        {
+            raw_body.to_string()
+        } else {
+            plain_html(raw_body)
+        },
+        m,
+    );
+    let t_trim = team_name.trim();
+    let c_trim = channel_name.trim();
+    let title = match (!t_trim.is_empty(), !c_trim.is_empty()) {
+        (true, true) => format!("{t_trim} · #{c_trim}"),
+        (false, true) => format!("#{c_trim}"),
+        (true, false) => t_trim.to_string(),
+        (false, false) => "Teams channel".into(),
+    };
+    let from_name = m["from"]["user"]["displayName"]
+        .as_str()
+        .or_else(|| m["from"]["application"]["displayName"].as_str());
+    let from_id = m["from"]["user"]["id"].clone();
+    let is_mine = !my_id.is_empty() && m["from"]["user"]["id"].as_str() == Some(my_id);
+    let mentions_me = !my_id.is_empty()
+        && m["mentions"].as_array().is_some_and(|ms| {
+            ms.iter()
+                .any(|x| x["mentioned"]["user"]["id"].as_str() == Some(my_id))
+        });
+    json!({
+        "providerId": m["id"],
+        "channel": "chat",
+        "chatKind": "team_channel",
+        "chatType": "channel",
+        "teamId": team_id,
+        "channelId": channel_id,
+        "teamName": team_name,
+        "channelName": channel_name,
+        "title": title,
+        "subject": m["subject"],
+        "replyToId": if root_id.is_empty() { Value::Null } else { Value::String(root_id.into()) },
+        "conversationId": format!("channel:{team_id}:{channel_id}:{root_id}"),
+        "text": text,
+        "pictures": super::pictures::stored_pictures(
+            m,
+            &super::pictures::PictureHome::channel(
+                team_id,
+                channel_id,
+                root_id,
+                m["id"].as_str().unwrap_or(""),
+            ),
+        ),
+        "from": from_name,
+        "fromId": from_id,
+        "isMine": is_mine,
+        "at": timestamp(m["createdDateTime"].as_str().unwrap_or("")),
+        "mentionsMe": mentions_me,
+        "url": m["webUrl"],
+        "deleted": !m["deletedDateTime"].is_null(),
+    })
+}
+pub fn parse_channel_ref(value: &str) -> Option<(String, String)> {
+    let (team_id, channel_id) = value.split_once(':')?;
+    let team_id = team_id.trim();
+    let channel_id = channel_id.trim();
+    if team_id.is_empty()
+        || channel_id.is_empty()
+        || team_id.contains('/')
+        || channel_id.contains('/')
+        || team_id.contains("..")
+        || channel_id.contains("..")
+    {
+        return None;
+    }
+    Some((team_id.to_string(), channel_id.to_string()))
+}
+pub fn watched_channels_for_connection(
+    repo: &super::repository::Repository,
+    cid: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut push_pair = |pair: Option<(String, String)>| {
+        if let Some(pair) = pair {
+            if seen.insert(pair.clone()) {
+                out.push(pair);
+            }
+        }
+    };
+    for w in repo
+        .workspaces()?
+        .into_iter()
+        .filter(|w| !w.archived && w.connection_id.as_deref() == Some(cid))
+    {
+        for rule in repo.local_records(&w.id, "comm_rule")? {
+            if rule.data["enabled"] == false || rule.data["mode"].as_str() == Some("off") {
+                continue;
+            }
+            if rule.data["targetKind"].as_str() == Some("channel") {
+                let parsed = rule.data["targetRef"]
+                    .as_str()
+                    .and_then(parse_channel_ref)
+                    .or_else(|| {
+                        let t = rule.data["teamId"].as_str()?;
+                        let ch = rule.data["channelId"].as_str()?;
+                        parse_channel_ref(&format!("{t}:{ch}"))
+                    });
+                push_pair(parsed);
+            }
+        }
+        for auto in repo.local_records(&w.id, "automation")? {
+            if auto.data["enabled"] == false {
+                continue;
+            }
+            if let Some(channels) = auto.data["trigger"]["channels"].as_array() {
+                for entry in channels {
+                    let parsed = entry.as_str().and_then(parse_channel_ref).or_else(|| {
+                        let t = entry["teamId"].as_str()?;
+                        let ch = entry["channelId"].as_str()?;
+                        parse_channel_ref(&format!("{t}:{ch}"))
+                    });
+                    push_pair(parsed);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+fn channel_names_from_catalog(
+    catalog: &Value,
+    team_id: &str,
+    channel_id: &str,
+) -> (String, String) {
+    if let Some(values) = catalog["values"].as_array() {
+        if let Some(found) = values.iter().find(|v| {
+            v["teamId"].as_str() == Some(team_id) && v["channelId"].as_str() == Some(channel_id)
+        }) {
+            let t = found["teamName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Teams");
+            let ch = found["channelName"]
+                .as_str()
+                .or_else(|| found["displayName"].as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("General");
+            return (t.to_string(), ch.to_string());
+        }
+    }
+    ("Teams".into(), "General".into())
 }
 /// User messages only (system events such as "member added" are skipped), plus the newest
 /// `lastModifiedDateTime` seen across every returned item for the incremental cursor.
@@ -1756,6 +2483,77 @@ mod tests {
             "count survives later discovery rounds"
         );
         assert_eq!(again[0]["lastMessagePreview"]["id"], "q");
+    }
+    #[test]
+    fn a_teams_message_that_is_only_an_emoji_keeps_it() {
+        assert_eq!(
+            plain_html(r#"<p><emoji id="1f602" alt="😂" title="Laugh"></emoji></p>"#).trim(),
+            "😂"
+        );
+        assert_eq!(
+            plain_html(r#"ok <img itemtype="http://schema.skype.com/Emoji" alt="👍" src="x">"#)
+                .trim(),
+            "ok 👍"
+        );
+        // Other pictures and tags still say nothing; their alt text is not the sender's words.
+        assert_eq!(
+            plain_html(r#"<img alt="image" src="x"><b>hi</b>"#).trim(),
+            "hi"
+        );
+    }
+    #[test]
+    fn a_teams_message_that_is_only_a_file_or_a_card_says_so() {
+        let only = normalize_chat(
+            "account",
+            "chat:a",
+            json!({"id":"7","body":{"contentType":"html","content":"<attachment id=\"f1\"></attachment> "},
+            "attachments":[
+                {"id":"f1","contentType":"reference","name":"plan.pdf"},
+                {"contentType":"application/vnd.microsoft.card.adaptive","name":null},
+                {"contentType":"messageReference","name":"quoted"}
+            ]}),
+            "me",
+            &Value::Null,
+        );
+        assert_eq!(only.data["text"], "[file: plan.pdf]\n[card]");
+        let words = normalize_chat(
+            "account",
+            "chat:a",
+            json!({"id":"8","body":{"content":"<p>see this</p>"},
+                "attachments":[{"contentType":"reference","name":"plan.pdf"}]}),
+            "me",
+            &Value::Null,
+        );
+        assert_eq!(words.data["text"], " see this\n[file: plan.pdf]");
+        let plain = normalize_chat(
+            "account",
+            "chat:a",
+            json!({"id":"9","body":{"content":" ok "},"attachments":[]}),
+            "me",
+            &Value::Null,
+        );
+        assert_eq!(
+            plain.data["text"], " ok ",
+            "text without attachments is as before"
+        );
+        let gif = normalize_chat(
+            "account",
+            "chat:a",
+            json!({"id":"10","body":{"content":"<p><img src=\"https://media.example.com/a.gif\" alt=\"GIF\"></p>"},"attachments":[]}),
+            "me",
+            &Value::Null,
+        );
+        assert_eq!(gif.data["text"], "[image]", "a picture Teams does not keep");
+        let post = map_channel_message(
+            "team-1",
+            "chan-9",
+            "Team",
+            "General",
+            &json!({"id":"5","body":{"contentType":"html","content":""},
+                "attachments":[{"contentType":"reference","name":"deck.pptx"}]}),
+            "me",
+        );
+        assert_eq!(post["text"], "[file: deck.pptx]");
     }
     #[test]
     fn chat_title_uses_topic_then_other_members_excluding_me() {
@@ -2203,5 +3001,640 @@ mod tests {
             local_response("202 Accepted", "", vec![]).await.unwrap()["accepted"],
             true
         );
+    }
+
+    fn sample_graph_channel_msg() -> Value {
+        json!({
+            "id": "reply-77",
+            "replyToId": "root-42",
+            "messageType": "message",
+            "createdDateTime": "2026-12-03T10:05:00Z",
+            "lastModifiedDateTime": "2026-12-03T10:05:00Z",
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">Alex</at> Can we ship build 14?</p>" },
+            "from": { "user": { "id": "user-2", "displayName": "Jordan Lee" } },
+            "mentions": [
+                { "id": 0, "mentioned": { "user": { "id": "me-id", "displayName": "Alex" } } }
+            ],
+            "webUrl": "https://teams.microsoft.com/l/message/chan-9/reply-77"
+        })
+    }
+
+    #[test]
+    fn channel_message_maps_team_channel_and_reply_root_ids() {
+        let msg = map_channel_message(
+            "team-1",
+            "chan-9",
+            "Platform/Ops Guild",
+            "General",
+            &sample_graph_channel_msg(),
+            "me-id",
+        );
+        assert_eq!(msg["channel"], "chat");
+        assert_eq!(msg["chatKind"], "team_channel");
+        assert_eq!(msg["teamId"], "team-1");
+        assert_eq!(msg["channelId"], "chan-9");
+        assert_eq!(msg["teamName"], "Platform/Ops Guild");
+        assert_eq!(msg["channelName"], "General");
+        assert_eq!(msg["replyToId"], "root-42");
+        assert_eq!(msg["conversationId"], "channel:team-1:chan-9:root-42");
+        assert_eq!(msg["mentionsMe"], true);
+        assert_eq!(msg["isMine"], false);
+
+        let root_raw = json!({
+            "id": "root-42",
+            "replyToId": null,
+            "messageType": "message",
+            "createdDateTime": "2026-12-03T10:00:00Z",
+            "body": { "contentType": "text", "content": "Release checklist" },
+            "from": { "user": { "id": "me-id", "displayName": "Alex" } },
+            "mentions": []
+        });
+        let root_mapped = map_channel_message(
+            "team-2",
+            "chan-3",
+            "Platform Engineering",
+            "Releases",
+            &root_raw,
+            "me-id",
+        );
+        assert_eq!(root_mapped["replyToId"], "root-42");
+        assert_eq!(
+            root_mapped["conversationId"],
+            "channel:team-2:chan-3:root-42"
+        );
+        assert_eq!(root_mapped["isMine"], true);
+        assert_eq!(root_mapped["mentionsMe"], false);
+    }
+
+    #[test]
+    fn channel_capabilities_are_opt_in_and_progressive_consent_requests_team_and_channel_scopes() {
+        assert_eq!(scope_for("channels"), Some("ChannelMessage.Read.All"));
+        assert_eq!(scope_for("channel_send"), Some("ChannelMessage.Send"));
+        assert!(!BASE_SCOPES.contains(&"ChannelMessage.Read.All"));
+        assert!(!BASE_SCOPES.contains(&"Team.ReadBasic.All"));
+        assert!(!BASE_SCOPES.contains(&"ChannelMessage.Send"));
+
+        assert!(!BASE_SCOPES.contains(&"Channel.ReadBasic.All"));
+
+        // An account without channels is asked for what it had already granted, nothing new,
+        // and what it has stays allowed.
+        let caps: Vec<String> = ["calendar", "mail", "chats", "chat_send", "mail_send"]
+            .map(String::from)
+            .to_vec();
+        let base_only = consent_scopes(&caps);
+        assert_eq!(
+            base_only,
+            [
+                "Calendars.Read",
+                "Chat.Read",
+                "ChatMessage.Send",
+                "Mail.Read",
+                "Mail.Send",
+                "User.Read",
+                "offline_access",
+                "openid",
+                "profile"
+            ]
+        );
+        let granted = Connection {
+            scopes: base_only.clone(),
+            enabled: caps.clone(),
+            ..Default::default()
+        };
+        assert!(caps.iter().all(|cap| permitted(&granted, cap)));
+
+        let with_channels = consent_scopes(&["channels".into()]);
+        assert!(with_channels.iter().any(|s| s == "Team.ReadBasic.All"));
+        assert!(with_channels.iter().any(|s| s == "Channel.ReadBasic.All"));
+        assert!(with_channels.iter().any(|s| s == "ChannelMessage.Read.All"));
+        let send_only = consent_scopes(&["channel_send".into()]);
+        assert!(send_only.iter().any(|s| s == "Channel.ReadBasic.All"));
+        assert!(send_only.iter().any(|s| s == "ChannelMessage.Send"));
+        assert!(!send_only.iter().any(|s| s == "Team.ReadBasic.All"));
+
+        assert!(validate_graph_url(
+            "https://graph.microsoft.com/v1.0/teams/team-1/channels/chan-9/messages?$top=25"
+        )
+        .is_ok());
+        for bad in [
+            "https://graph.microsoft.com/v1.0/teams/team-1/../other/channels",
+            "https://graph.microsoft.com/v1.0/teams/team-1/%2e%2e/other/channels",
+            "https://evil.example/v1.0/teams/team-1/channels",
+        ] {
+            assert!(validate_graph_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn discover_teams_channels_falls_back_to_member_of_on_403_and_saves_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.fail(
+            &endpoint("/me/joinedTeams"),
+            WorkspaceError::new(
+                "permission_required",
+                "Forbidden: Missing Team.ReadBasic.All",
+            ),
+        );
+        fake_graph.answer(
+            &endpoint("/me/memberOf"),
+            json!({
+                "value": [
+                    {
+                        "id": "team-eng",
+                        "displayName": "Platform Engineering",
+                        "resourceProvisioningOptions": ["Team"]
+                    },
+                    {
+                        "id": "group-sec",
+                        "displayName": "Security Distribution",
+                        "resourceProvisioningOptions": []
+                    }
+                ]
+            }),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-eng/channels?$select=id,displayName,membershipType"),
+            json!({
+                "value": [
+                    {
+                        "id": "19:general@thread.tacv2",
+                        "displayName": "General",
+                        "membershipType": "standard"
+                    }
+                ]
+            }),
+        );
+
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let c = {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            r.connection(&c.id).unwrap()
+        };
+
+        let catalog = core.discover_teams_channels(&c).await.unwrap();
+        let values = catalog["values"].as_array().unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0]["id"], "team-eng:19:general@thread.tacv2");
+        assert_eq!(values[0]["teamId"], "team-eng");
+        assert_eq!(values[0]["channelId"], "19:general@thread.tacv2");
+        assert_eq!(values[0]["teamName"], "Platform Engineering");
+        assert_eq!(values[0]["channelName"], "General");
+
+        let stored = core
+            .repo()
+            .unwrap()
+            .record("catalog", "channels", Some(&c.id), None)
+            .unwrap();
+        assert_eq!(stored.data["values"], catalog["values"]);
+    }
+
+    #[tokio::test]
+    async fn failed_channel_discovery_waits_before_a_background_round_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let joined = endpoint("/me/joinedTeams");
+        fake_graph.fail(
+            &joined,
+            WorkspaceError::new("provider", "Microsoft is unavailable."),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let c = {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.connection(&c.id).unwrap()
+        };
+        let tries = || fake_graph.calls().iter().filter(|u| **u == joined).count();
+        core.discover_channels_when_due(&c, false).await;
+        assert_eq!(tries(), 1);
+        // The next rounds wait; a manual sync tries at once.
+        core.discover_channels_when_due(&c, false).await;
+        assert_eq!(tries(), 1);
+        core.discover_channels_when_due(&c, true).await;
+        assert_eq!(tries(), 2);
+        core.discover_channels_when_due(&c, false).await;
+        assert_eq!(tries(), 2);
+        // Half an hour on, a round tries again; once it works, the wait is forgotten.
+        *core
+            .channel_discovery_failed
+            .lock()
+            .unwrap()
+            .get_mut(&c.id)
+            .unwrap() -= CHANNEL_DISCOVERY_RETRY;
+        fake_graph.answer(&joined, json!({"value": []}));
+        core.discover_channels_when_due(&c, false).await;
+        assert_eq!(tries(), 3);
+        assert!(core.channel_discovery_failed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sync_watched_channels_polls_only_rule_and_automation_channels_and_fetches_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.answer(
+            &endpoint("/teams/team-1/channels/19%3Aops%40thread.tacv2/messages?$top=25"),
+            json!({
+                "value": [
+                    {
+                        "id": "root-1",
+                        "replyToId": null,
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:00:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:10:00Z",
+                        "body": { "contentType": "text", "content": "Deploy window open" },
+                        "from": { "user": { "id": "u-1", "displayName": "Sam Rivera" } },
+                        "mentions": []
+                    }
+                ]
+            }),
+        );
+        fake_graph.answer(
+            &endpoint(
+                "/teams/team-1/channels/19%3Aops%40thread.tacv2/messages/root-1/replies?$top=25",
+            ),
+            json!({
+                "value": [
+                    {
+                        "id": "reply-2",
+                        "replyToId": "root-1",
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:10:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:10:00Z",
+                        "body": { "contentType": "html", "content": "<at id=\"0\">Alex</at> Ready?" },
+                        "from": { "user": { "id": "u-2", "displayName": "Casey Kim" } },
+                        "mentions": [
+                            { "id": 0, "mentioned": { "user": { "id": "me-id", "displayName": "Alex" } } }
+                        ]
+                    }
+                ]
+            }),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-2/channels/chan-rel/messages?$top=25"),
+            json!({ "value": [] }),
+        );
+
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            r.put_record(&Record {
+                id: "rule-ops".into(),
+                kind: "comm_rule".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({
+                    "enabled": true,
+                    "targetKind": "channel",
+                    "targetRef": "team-1:19:ops@thread.tacv2",
+                    "mode": "auto"
+                }),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "rule-disabled".into(),
+                kind: "comm_rule".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({
+                    "enabled": false,
+                    "targetKind": "channel",
+                    "targetRef": "team-3:chan-noisy",
+                    "mode": "auto"
+                }),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "auto-rel".into(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "1".into(),
+                updated_at: 1,
+                data: json!({
+                    "enabled": true,
+                    "trigger": {
+                        "kind": "event",
+                        "channels": ["team-2:chan-rel"]
+                    }
+                }),
+            })
+            .unwrap();
+        }
+        let c = core.repo().unwrap().connection(&c.id).unwrap();
+
+        let watched = watched_channels_for_connection(&core.repo().unwrap(), &c.id).unwrap();
+        assert_eq!(
+            watched,
+            vec![
+                ("team-1".to_string(), "19:ops@thread.tacv2".to_string()),
+                ("team-2".to_string(), "chan-rel".to_string()),
+            ]
+        );
+
+        let count = core
+            .sync_watched_channels(&c, &watched, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+
+        let calls = fake_graph.calls();
+        assert!(!calls.iter().any(|u| u.contains("team-3")));
+
+        let msgs = core
+            .repo()
+            .unwrap()
+            .provider_records(&c.id, "message")
+            .unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs
+            .iter()
+            .all(|m| m.source == "channel:team-1:19:ops@thread.tacv2"));
+        assert!(msgs
+            .iter()
+            .all(|m| m.data["conversationId"] == "channel:team-1:19:ops@thread.tacv2:root-1"));
+
+        // The next round reads the same thread: nothing is written, so nothing is a change.
+        let before = core.repo().unwrap().revision().unwrap();
+        let first = msgs.clone();
+        core.sync_watched_channels(&c, &watched, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap();
+        let r = core.repo().unwrap();
+        assert!(r.changes_since_rows(before).unwrap().is_empty());
+        let by_id = |records: &[Record]| -> std::collections::BTreeMap<String, Value> {
+            records.iter().map(|m| (m.id.clone(), json!(m))).collect()
+        };
+        assert_eq!(
+            by_id(&r.provider_records(&c.id, "message").unwrap()),
+            by_id(&first),
+            "updated_at included"
+        );
+        drop(r);
+
+        // The Twin marks the reply's thread relevant; the reply is edited in Teams later. The
+        // edit is stored and the mark stays.
+        let mut reply = first
+            .iter()
+            .find(|m| m.data["providerId"] == "reply-2")
+            .unwrap()
+            .clone();
+        reply.data["twinRelevant"] = true.into();
+        core.repo().unwrap().put_record(&reply).unwrap();
+        fake_graph.answer(
+            &endpoint(
+                "/teams/team-1/channels/19%3Aops%40thread.tacv2/messages/root-1/replies?$top=25",
+            ),
+            json!({
+                "value": [
+                    {
+                        "id": "reply-2",
+                        "replyToId": "root-1",
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:10:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:12:00Z",
+                        "body": { "contentType": "text", "content": "Ready? Window closes at 11." },
+                        "from": { "user": { "id": "u-2", "displayName": "Casey Kim" } },
+                        "mentions": [
+                            { "id": 0, "mentioned": { "user": { "id": "me-id", "displayName": "Alex" } } }
+                        ]
+                    }
+                ]
+            }),
+        );
+        let before = core.repo().unwrap().revision().unwrap();
+        core.sync_watched_channels(&c, &watched, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap();
+        let r = core.repo().unwrap();
+        let changed: Vec<String> = r
+            .changes_since_rows(before)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(changed, vec![reply.id.clone()], "only the edited reply");
+        let edited = r.record("message", &reply.id, Some(&c.id), None).unwrap();
+        assert_eq!(edited.data["text"], "Ready? Window closes at 11.");
+        assert_eq!(edited.revision, "2026-12-03T10:12:00Z");
+        assert_eq!(edited.data["twinRelevant"], true);
+    }
+
+    #[tokio::test]
+    async fn sync_watched_channels_isolates_per_channel_403_and_continues_remaining_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        fake_graph.fail(
+            &endpoint("/teams/team-1/channels/19%3Aprivate%40thread.tacv2/messages?$top=25"),
+            WorkspaceError::new(
+                "permission_required",
+                "Forbidden: Shared/private channel requires extra membership scope",
+            ),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-2/channels/chan-std/messages?$top=25"),
+            json!({
+                "value": [
+                    {
+                        "id": "root-10",
+                        "replyToId": null,
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:00:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:05:00Z",
+                        "body": { "contentType": "text", "content": "Restricted thread root" },
+                        "from": { "user": { "id": "u-1", "displayName": "Sam Rivera" } },
+                        "mentions": []
+                    },
+                    {
+                        "id": "root-11",
+                        "replyToId": null,
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:02:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:06:00Z",
+                        "body": { "contentType": "text", "content": "Standard release thread" },
+                        "from": { "user": { "id": "u-2", "displayName": "Casey Kim" } },
+                        "mentions": []
+                    }
+                ]
+            }),
+        );
+        fake_graph.fail(
+            &endpoint("/teams/team-2/channels/chan-std/messages/root-10/replies?$top=25"),
+            WorkspaceError::new("permission_required", "Forbidden: Replies restricted"),
+        );
+        fake_graph.answer(
+            &endpoint("/teams/team-2/channels/chan-std/messages/root-11/replies?$top=25"),
+            json!({
+                "value": [
+                    {
+                        "id": "reply-12",
+                        "replyToId": "root-11",
+                        "messageType": "message",
+                        "createdDateTime": "2026-12-03T10:06:00Z",
+                        "lastModifiedDateTime": "2026-12-03T10:06:00Z",
+                        "body": { "contentType": "text", "content": "Green on staging" },
+                        "from": { "user": { "id": "u-3", "displayName": "Robin Patel" } },
+                        "mentions": []
+                    }
+                ]
+            }),
+        );
+
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph,
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["ChannelMessage.Read.All".into()],
+            enabled: vec!["channels".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        let c = {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            r.connection(&c.id).unwrap()
+        };
+
+        let watched = vec![
+            ("team-1".to_string(), "19:private@thread.tacv2".to_string()),
+            ("team-2".to_string(), "chan-std".to_string()),
+        ];
+        let count = core
+            .sync_watched_channels(&c, &watched, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(count, 3);
+
+        let msgs = core
+            .repo()
+            .unwrap()
+            .provider_records(&c.id, "message")
+            .unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert!(msgs.iter().all(|m| m.source == "channel:team-2:chan-std"));
+
+        // A channel keeps its newest messages, as a chat does: the old ones go after a poll.
+        let source = "channel:team-2:chan-std";
+        {
+            let mut r = core.repo().unwrap();
+            for i in 0..CHANNEL_KEEP_MESSAGES {
+                let mut old = base_record(
+                    &c.id,
+                    source,
+                    "message",
+                    &json!({"id": format!("old-{i}")}),
+                    json!({"at": 1_000 + i}),
+                );
+                old.data["channel"] = "chat".into();
+                r.put_record(&old).unwrap();
+            }
+        }
+        core.sync_watched_channels(&c, &watched, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap();
+        let msgs = core
+            .repo()
+            .unwrap()
+            .provider_records(&c.id, "message")
+            .unwrap();
+        assert_eq!(msgs.len() as i64, CHANNEL_KEEP_MESSAGES);
+        let has = |pid: &str| msgs.iter().any(|m| m.data["providerId"] == pid);
+        assert!(
+            has("root-10") && has("root-11") && has("reply-12"),
+            "the poll's messages stay"
+        );
+        assert!(
+            !has("old-0") && !has("old-2") && has("old-3"),
+            "the oldest three go"
+        );
+
+        // When every watched channel fails with 403, surface the first error.
+        let only_forbidden = vec![("team-1".to_string(), "19:private@thread.tacv2".to_string())];
+        let err = core
+            .sync_watched_channels(&c, &only_forbidden, "2026-12-03T09:00:00Z")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_required");
     }
 }

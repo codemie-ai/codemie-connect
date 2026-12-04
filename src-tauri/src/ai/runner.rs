@@ -249,7 +249,7 @@ mod unix_run {
         // Input is written by its own task, so a child that does not read stdin can
         // never stall cancel or timeout. Stdin closes when the task ends.
         let mut stdin = child.stdin.take().expect("piped");
-        let input = spec.input.to_string();
+        let input = crate::ai::command::stdin_payload(&spec);
         let _stdin_task = AbortOnDrop(tokio::spawn(async move {
             if let Err(e) = stdin.write_all(input.as_bytes()).await {
                 log::warn!("ai: cannot write run input: {e}");
@@ -377,6 +377,7 @@ mod tests {
             cap_usd: None,
             staging_root: root.to_path_buf(),
             folder: None,
+            images: Vec::new(),
         }
     }
 
@@ -776,6 +777,7 @@ mod live {
             cap_usd: None,
             staging_root: std::env::temp_dir().join("codemie-ai-live"),
             folder: None,
+            images: Vec::new(),
         }
     }
 

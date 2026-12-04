@@ -153,6 +153,18 @@ pub enum Operation {
     AnalyticsSession,
     AnalyticsReport,
     AnalyticsApp,
+    CommRuleSave,
+    CommRuleDelete,
+    AutopilotSet,
+    TwinApprovalResolve,
+    TwinEventInspect,
+    TwinFollowupSend,
+    TwinDigest,
+    SkillPackStatus,
+    SkillPlaybookSave,
+    SkillContextSave,
+    SkillRefFolderAdd,
+    SkillLearnVoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,7 +372,36 @@ pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {
     Ok(v)
 }
 pub fn now() -> i64 {
+    #[cfg(test)]
+    if let Some(at) = PINNED_NOW.with(|p| p.get()) {
+        return at;
+    }
     chrono::Utc::now().timestamp()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test clock: `Some(t)` makes [`now`] answer `t` on this thread. Set it with [`pin_now`].
+    static PINNED_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stops [`now`] at `at` on this thread until the guard drops. A `#[tokio::test]` runs the jobs
+/// it drives on its own thread, so they see the pinned time; `spawn_blocking` work does not.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn pin_now(at: i64) -> PinnedNow {
+    PINNED_NOW.with(|p| p.set(Some(at)));
+    PinnedNow
+}
+
+#[cfg(test)]
+pub(crate) struct PinnedNow;
+
+#[cfg(test)]
+impl Drop for PinnedNow {
+    fn drop(&mut self) {
+        PINNED_NOW.with(|p| p.set(None));
+    }
 }
 pub fn id() -> String {
     uuid::Uuid::new_v4().to_string()

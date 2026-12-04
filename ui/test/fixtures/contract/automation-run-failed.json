@@ -16,13 +16,6 @@
     "profile": "claude",
     "sources": [
       {
-        "at": 1794996400,
-        "channel": "mail",
-        "id": "m0",
-        "kind": "message",
-        "title": "Q3 budget"
-      },
-      {
         "at": 1795000000,
         "id": "c1",
         "kind": "commitment",

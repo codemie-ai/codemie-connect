@@ -19,10 +19,16 @@
 // Sending: `action_prepare` reads the source as it is when it runs and keeps its revision, and the
 // person reviews what will go out; `action_confirm` sends only that reviewed action and refuses
 // (`conflict`) when it was used, expired or its source changed since (actions.rs `confirm_action`).
+// It answers once the action is claimed; the check with Microsoft and the send finish in the
+// background, and the action's record says how it went.
 // Sync now, Retry, a calendar range and a test notification act on things as they are when they run.
+// The Twin's writes (Automations, spec 5.6) change only what the person picked: a rule or a
+// setting as a whole, a playbook or context file, a folder. Sending an approval or a follow-up
+// checks the thread itself (`conflict` when a newer message arrived since it was read), so a
+// sync that moved the revision does not make it unsafe.
 import { applyChanges } from './changes.js';
 
-export const REBASE_SAFE = new Set(['action_prepare', 'action_confirm', 'sync_request', 'job_retry', 'calendar_window', 'notification_test', 'settings_update', 'layout_save', 'local_save', 'local_delete', 'inbox_decision', 'draft_save', 'schedule_save', 'schedule_delete', 'workspace_select', 'ai_settings_save', 'ai_draft', 'ai_summarize', 'job_cancel', 'automation_save', 'automation_delete', 'automation_toggle', 'automation_run_now', 'task_save', 'task_delete', 'meeting_check', 'meeting_download', 'meeting_import', 'meeting_speakers', 'meeting_notes', 'meeting_set', 'meeting_doc', 'meeting_rule_save', 'meeting_rule_delete', 'meeting_rule_order', 'template_save', 'template_delete', 'meeting_text_save']);
+export const REBASE_SAFE = new Set(['action_prepare', 'action_confirm', 'sync_request', 'job_retry', 'calendar_window', 'notification_test', 'settings_update', 'layout_save', 'local_save', 'local_delete', 'inbox_decision', 'draft_save', 'schedule_save', 'schedule_delete', 'workspace_select', 'ai_settings_save', 'ai_draft', 'ai_summarize', 'job_cancel', 'automation_save', 'automation_delete', 'automation_toggle', 'automation_run_now', 'task_save', 'task_delete', 'meeting_check', 'meeting_download', 'meeting_import', 'meeting_speakers', 'meeting_notes', 'meeting_set', 'meeting_doc', 'meeting_rule_save', 'meeting_rule_delete', 'meeting_rule_order', 'template_save', 'template_delete', 'meeting_text_save', 'comm_rule_save', 'comm_rule_delete', 'autopilot_set', 'twin_approval_resolve', 'twin_followup_send', 'twin_digest', 'skill_playbook_save', 'skill_context_save', 'skill_ref_folder_add', 'sources_more']);
 
 /** How long after a workspace:changed the window reads again, `elapsed` ms after its last read:
  *  at most 300 ms after it (a sync round announces each Graph request; a delta costs

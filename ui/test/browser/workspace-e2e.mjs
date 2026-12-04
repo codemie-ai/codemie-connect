@@ -9,12 +9,13 @@ import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, meetingFolders, meetingContract } from '../fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, meetingFolders, meetingContract, withTwin, twinContract } from '../fixtures/workspace-fixture.mjs';
 import { pluginChecks } from './plugins-checks.mjs';
 import { meetingChecks } from './meetings-checks.mjs';
 import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
 import { layoutChecks } from './layout-checks.mjs';
 import { analyticsChecks } from './analytics-checks.mjs';
+import { automationsV2Checks } from './automations-v2-checks.mjs';
 
 const UI = fileURLToPath(new URL('../../', import.meta.url));
 const OUT = fileURLToPath(new URL('../../../output/playwright/workspace-e2e/', import.meta.url));
@@ -64,7 +65,7 @@ await mkdir(OUT, { recursive: true });
 
 // ---------------------------------------------------------------- mocked native bridge
 
-function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null }) {
+function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFail, draft: mailDraft, draftChat: chatDraft, jobFailed: jobTemplate, summary: summaryTemplate, storage, unavailable, location: locationInit, checks, automation: automationTemplates, plugins: pluginInit, frameBase, codemie = 'ready', folders: folderInit = {}, notesJob = null, glossaryText = '', analytics = null, twin }) {
   // Connect's window only: a plugin frame gets nothing of the native bridge.
   if (window.top !== window) return;
   // ---- CodeMie CLI, mocked by scenario: 'fresh' (nothing set up), 'ready', 'expired' (signed out).
@@ -406,7 +407,32 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (!s.connection.enabled.includes(d.kind === 'chat_reply' ? 'chat_send' : 'mail_send')) fail('permission_required', 'Allow replies in Settings first.');
       return { actionId: 'action-1', nonce: 'nonce-1', workspaceId: 'personal', account: s.connection.email, review: { title: `Reply to ${m.data.from}`, recipients: [{ emailAddress: { name: m.data.from, address: m.data.fromAddress || m.data.fromId } }], body: d.body } };
     },
-    action_confirm: d => { calls.push(['action_confirm', d]); return { message: 'Sent for delivery.' }; },
+    // Like native: Send claims the action and returns; it goes out in the background, and its
+    // record says how it went (`window.__sendOutcome` for another ending). A reply that went out
+    // takes with it the drafts it replaced: the user's and Claude's for that conversation, when
+    // older than the send or saying the sent words (`actions::forget_sent_drafts`).
+    action_confirm: (d, wid) => {
+      calls.push(['action_confirm', d]);
+      const prepared = [...calls].reverse().find(([op]) => op === 'action_prepare')?.[1] || {};
+      s.records = s.records.filter(r => !(r.kind === 'action' && r.id === d.actionId));
+      const action = { id: d.actionId, kind: 'action', source: 'action', connectionId: s.connection?.id ?? null, workspaceId: wid, revision: d.actionId, updatedAt: now(), data: { state: 'dispatching', dispatchedAt: now(), sourceId: prepared.sourceId ?? null, review: { title: 'Reply' } } };
+      s.records.push(action);
+      setTimeout(() => {
+        const outcome = window.__sendOutcome || { state: 'succeeded', message: 'Sent in Teams.' };
+        action.data = { ...action.data, ...outcome };
+        action.updatedAt = now();
+        if (outcome.state === 'succeeded') {
+          const m = find('message', prepared.sourceId);
+          const key = m?.data.channel === 'chat' ? `chat:${m.data.conversationId || m.source}` : m?.id;
+          const ids = [`manual:${prepared.sourceId}`, `ai:${key}`];
+          const replaced = r => r.updatedAt <= action.data.dispatchedAt || String(r.data.text).trim() === String(prepared.body).trim();
+          s.records = s.records.filter(r => !(r.kind === 'draft' && ids.includes(r.id) && replaced(r)));
+        }
+        s.revision++;
+        emit('workspace:changed');
+      }, 1500);
+      return { state: 'dispatching', actionId: d.actionId };
+    },
     // AI drafts: queued → running (profile, model, startedAt) → a draft record, or the failure
     // in `window.__draftPlan`; `hold` keeps it running until `window.__finishDraft(plan)`.
     ai_draft: d => {
@@ -563,6 +589,72 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const next = runs.length > from + limit ? `${startedOf(page.at(-1))}:${page.at(-1).id}` : null;
       return { runs: page, next };
     },
+  });
+  // Reply Twin (the Automations hub, the Inbox pill): answers from the Rust contract fixtures
+  // (`twin`, with `on` when the snapshot carries the Twin's records; otherwise the catch-up is
+  // empty). Writes change what native would: a saved rule is a `comm_rule` record, Autopilot its
+  // settings, a resolved approval leaves the held list, the reply skill (`window.__twinPack`) its
+  // mode and folders.
+  const tw = clone(twin);
+  const pack = tw.pack;
+  const standaloneRoot = pack.root;
+  window.__twinPack = pack;
+  const ruleDefaults = { enabled: true, label: '', relevance: 'direct', topics: [], playbook: 'auto', mode: 'draft', settleSecs: 60, deliveryShape: 'playbook_default', confidenceThreshold: 0.85 };
+  Object.assign(ops, {
+    twin_digest: d => { calls.push(['twin_digest', clone(d)]); return tw.on ? tw.digest : { ...tw.digest, summary: '', handledEvents: [], openFollowups: [], statedFacts: [] }; },
+    twin_event_inspect: d => { calls.push(['twin_event_inspect', clone(d)]); return tw.inspect; },
+    // `__packDelay` (ms) makes the read slow, `__packFail` makes it fail as an unreadable pack does.
+    skill_pack_status: async () => {
+      if (window.__packDelay) await new Promise(r => setTimeout(r, window.__packDelay));
+      if (window.__packFail) throw { code: 'permission_required', message: 'Skill pack root is unavailable.' };
+      return pack;
+    },
+    skill_learn_voice: d => ({ slug: d.slug, draftMarkdown: '---\nname: Close teammates\n---\nShort and direct.', sampleCount: 12 }),
+    // `__resolveDelay` (ms) keeps a resolve on its way, as a slow Microsoft answer does.
+    twin_approval_resolve: async d => {
+      calls.push(['twin_approval_resolve', clone(d)]);
+      if (window.__resolveDelay) await new Promise(r => setTimeout(r, window.__resolveDelay));
+      const r = find('twin_approval', d.approvalId);
+      const outcome = { approve_send: 'approved_sent', draft_only: 'downgraded_to_draft', dismiss: 'dismissed' }[d.action] || 'dismissed';
+      if (r) Object.assign(r, { revision: crypto.randomUUID(), updatedAt: now(), data: { ...r.data, status: outcome === 'approved_sent' ? 'sent' : outcome } });
+      return { resolved: true, outcome, approvalId: d.approvalId };
+    },
+    // twin/digest.rs `comm_rule_save`: the fields native requires, then the record, new or replaced.
+    comm_rule_save: d => {
+      calls.push(['comm_rule_save', clone(d)]);
+      const data = { ...ruleDefaults, ...d };
+      if (data.targetKind !== 'fallback_dm' && !String(data.targetRef || '').trim()) refuse('targetRef', 'Specify a chat, channel, sender, or email domain for this rule.');
+      if (data.targetKind === 'channel' && !String(data.targetRef).includes(':')) refuse('targetRef', 'Channel target must include teamId:channelId.');
+      data.id = d.id || crypto.randomUUID();
+      const record = { id: data.id, kind: 'comm_rule', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data };
+      s.records = s.records.filter(r => !(r.kind === 'comm_rule' && r.id === data.id)).concat(record);
+      return { id: data.id, rule: data, record };
+    },
+    comm_rule_delete: d => {
+      calls.push(['comm_rule_delete', clone(d)]);
+      const previous = find('comm_rule', d.id)?.data || null;
+      s.records = s.records.filter(r => !(r.kind === 'comm_rule' && r.id === d.id));
+      return { deleted: true, id: d.id, rule: previous };
+    },
+    autopilot_set: d => {
+      calls.push(['autopilot_set', clone(d)]);
+      let r = find('twin_settings', 'autopilot');
+      if (!r) s.records.push(r = { id: 'autopilot', kind: 'twin_settings', source: 'local', connectionId: null, workspaceId: 'personal', revision: '', updatedAt: now(), data: { armed: false } });
+      Object.assign(r, { revision: crypto.randomUUID(), updatedAt: now(), data: { ...r.data, ...d } });
+      return { settings: r.data };
+    },
+    twin_followup_send: d => { calls.push(['twin_followup_send', clone(d)]); return { sent: true }; },
+    skill_playbook_save: d => { calls.push(['skill_playbook_save', clone(d)]); return { saved: true, pack }; },
+    skill_context_save: d => { calls.push(['skill_context_save', clone(d)]); return { saved: true, pack }; },
+    skill_ref_folder_add: d => {
+      calls.push(['skill_ref_folder_add', clone(d)]);
+      // As native: a vault's root, or the standalone skill's own (created where missing).
+      if (d.mode) Object.assign(pack, { mode: d.mode, primaryAvailable: true, root: d.mode === 'standalone' ? standaloneRoot : d.vaultRoot || pack.root });
+      if (d.path) pack.extraDirs = d.remove ? pack.extraDirs.filter(p => p !== d.path) : [...new Set([...pack.extraDirs, d.path])];
+      if (typeof d.syncClaudeHome === 'boolean') pack.syncClaudeHome = d.syncClaudeHome;
+      return { saved: true, pack };
+    },
+    sources_more: d => { calls.push(['sources_more', clone(d)]); return { kind: d.kind, added: 0 }; },
   });
   // Meetings (Tasks 1, 3, 4): the operations answer as native does (contract fixtures), and the
   // background work they start runs here: a check finds the transcript, a save writes the folder
@@ -1279,7 +1371,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const op = ops[r.op];
         if (!op) throw { code: 'validation', message: `Mock does not implement ${r.op}` };
         const result = await op(r.data || {}, r.workspaceId);
-        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
+        if (r.op !== 'snapshot' && !['revision', 'changes_since', 'ai_status', 'ai_usage', 'ai_test', 'analytics_status', 'analytics_view', 'analytics_session', 'analytics_app', 'analytics_report', 'analytics_refresh', 'analytics_retry', 'automation_runs', 'meeting_read', 'meeting_text', 'meeting_skills', 'meetings_reveal', 'twin_digest', 'twin_event_inspect', 'skill_pack_status', 'skill_learn_voice'].includes(r.op)) { s.revision++; emit('workspace:changed'); }
         return clone(result);
       },
     },
@@ -1346,7 +1438,7 @@ const quiet = (page, limit = 2000) => page.evaluate(limit => new Promise(resolve
   timer = setTimeout(done, 150);
 }), limit).catch(() => {});
 
-async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null } = {}) {
+async function open({ theme = 'dark', width = 1440, height = 900, start = 'connected', hash = '#/today', ai = 'both', aiDefault, enable = [], longThread = false, storage = storageOf('ready', { dataRoot: DEFAULT_ROOT, custom: false }), unavailable = false, location = 'default', automations = false, tasks = false, meetings = false, transcriptsOff = false, pluginRecords = null, codemie = 'ready', localPrefs = null, workspace = null, analytics = null, twin = false } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -1364,6 +1456,14 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (automations) withAutomations(connected, now);
   if (tasks) withTasks(connected, now);
   if (meetings) withMeetings(connected, now);
+  // The Reply Twin's records (rules, held replies, activity, reports); Priya's roadmap mail goes to
+  // two more people, so its approval and the composer offer Reply all.
+  if (twin) {
+    withTwin(connected, now);
+    connected.records.find(r => r.id === 'm-reply-1').data.cc = [{ emailAddress: { name: 'Sam Okafor', address: 'sam.okafor@example.test' } }, { emailAddress: { name: 'Elena Varga', address: 'elena.varga@example.test' } }];
+  }
+  const { digest, inspect, pack } = twinContract();
+  const twinAnswers = { on: !!twin, digest, inspect, pack: { ...pack, ...(twin?.pack || {}) } };
   if (transcriptsOff) {
     connected.connection.enabled = connected.connection.enabled.filter(c => c !== 'meetings' && c !== 'transcripts');
     connected.connection.scopes = connected.connection.scopes.filter(x => !/^OnlineMeeting/.test(x));
@@ -1373,7 +1473,7 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   const snapshot = start === 'connected' ? connected : buildSnapshot(now, { connected: false, theme, zone: 'Europe/Kyiv' });
   const { testOk, testFail, draft, draftChat, jobFailed, summary } = contractFixtures();
   const checks = Object.fromEntries(CHECKS.map(name => [name, folderCheck(name)]));
-  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics })})`);
+  await page.addInitScript(`(${installBridge})(${JSON.stringify({ snapshot, connected, ai: aiStatus(ai, aiDefault === undefined ? {} : { defaultProfile: aiDefault }), usage: aiUsage(), testOk, testFail, draft, draftChat, jobFailed, summary, storage, unavailable, location: dataLocation(location), checks, automation: automationContract(), plugins: pluginContract(), codemie, frameBase: `${base.replace(/index\.html$/, '')}plugin-frames/`, folders: meetings ? meetingFolders(now) : {}, notesJob: meetingContract().job, glossaryText: '## Products\n- **CodeMie** — heard as “code me”\n', analytics, twin: twinAnswers })})`);
   // Preferences Connect keeps in the window's localStorage (e.g. CodeMie setup already introduced).
   if (localPrefs) await page.addInitScript(prefs => { if (window.top === window) for (const [k, v] of Object.entries(prefs)) localStorage.setItem(k, v); }, localPrefs);
   await page.goto(base + hash);
@@ -1390,9 +1490,10 @@ const text = (page, selector) => page.locator(selector).first().innerText();
 /** What the mock recorded for native operation `op` (e.g. `layout_save`), oldest first. */
 const bridgeCalls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
 
-// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`) runs those checks alone (they run last otherwise).
-if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics'].includes(process.env.WORKSPACE_E2E_ONLY)) {
+// `WORKSPACE_E2E_ONLY=plugins` (or `meetings`, `meetings-settings`, `layout`, `analytics`, `automations-v2`) runs those checks alone (they run last otherwise).
+if (['plugins', 'meetings', 'meetings-settings', 'layout', 'analytics', 'automations-v2'].includes(process.env.WORKSPACE_E2E_ONLY)) {
   if (process.env.WORKSPACE_E2E_ONLY === 'analytics') await analyticsChecks({ open, check, assert, shot, settled, OUT });
+  else if (process.env.WORKSPACE_E2E_ONLY === 'automations-v2') await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings') await meetingChecks({ open, check, assert, shot, settled, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'meetings-settings') await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
   else if (process.env.WORKSPACE_E2E_ONLY === 'layout') await layoutChecks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
@@ -1805,6 +1906,7 @@ for (const theme of ['dark', 'light']) {
     assert(Math.abs(r - geometry.trigger[2]) < 2 && (t >= geometry.trigger[3] || b <= geometry.trigger[1]), `popover not anchored ${JSON.stringify(geometry)}`);
     await page.click('[data-draft-intent="propose_times"]');
     assert(await page.locator('#draft-free-times').isChecked(), 'Propose times suggests free times');
+    assert(await page.locator('#draft-use-skill').isChecked(), 'a set-up Reply skill is used by default');
     await page.click('[data-draft-tone="friendly"]');
     await page.fill('#draft-instructions', 'Offer Thursday or Friday afternoon');
     await shot(page, `${theme}-draft-options`);
@@ -1812,9 +1914,9 @@ for (const theme of ['dark', 'light']) {
     await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
+    assert(call.sourceId === 'c-reply-1' && call.intent === 'propose_times' && call.tone === 'friendly' && call.includeFreeTimes === true && call.useSkill === true && call.instructions === 'Offer Thursday or Friday afternoon', JSON.stringify(call));
     const remembered = await page.evaluate(() => JSON.parse(localStorage.getItem('codemie.draft.options.chat')));
-    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && !('instructions' in remembered), JSON.stringify(remembered));
+    assert(remembered.intent === 'propose_times' && remembered.tone === 'friendly' && remembered.useSkill === true && !('instructions' in remembered), JSON.stringify(remembered));
     await page.waitForSelector('.ws-draft-running:has-text("Drafting with Claude Code · Sonnet 4.5")', { timeout: 4000 });
     await page.waitForTimeout(2100);
     assert(/\d+ s/.test(await text(page, '.ws-draft-running')), 'elapsed seconds');
@@ -1877,14 +1979,50 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-modal[open]:has-text("Review before sending")');
     await page.evaluate(() => { window.__syncBump = true; });
     await page.click('.ws-modal[open] button[type=submit]');
-    await page.waitForSelector('.ws-toast:has-text("Sent for delivery")');
+    // Send closes the review at once; the reply finishes on its way in the background.
+    await page.waitForSelector('.ws-modal[open]', { state: 'detached', timeout: 400 });
+    await page.waitForSelector('.ws-toast:has-text("Sending…")');
+    // A second Review while it is on its way does not prepare another send.
+    await page.click('.ws-reply button[type=submit]');
+    await page.waitForSelector('.ws-toast:has-text("Your reply is on its way.")');
+    assert(await page.locator('.ws-modal[open]').count() === 0, 'a second review opened while sending');
+    await page.waitForSelector('.ws-toast:has-text("Sent in Teams.")');
+    assert(await page.locator('.ws-toast:has-text("Sending…")').count() === 0, 'the Sending toast stayed');
     assert(await page.locator('.ws-toasts .ws-toast-error').count() === 0, `an error toast appeared: ${await page.locator('.ws-toasts .ws-toast-error').allInnerTexts()}`);
     assert((await lastCall(page, 'action_confirm'))?.actionId, 'the mock bridge got the confirm');
+    // The sent words leave the reply box: a second Review & send cannot send them again.
+    await page.evaluate(() => window.__workspace.render());
+    assert((await page.locator('#reply-body').inputValue()).trim() === '', `the sent reply stayed in the box: ${await page.locator('#reply-body').inputValue()}`);
+  });
+
+  await check(`${theme}: a reply refused on its way says why and keeps the words`, async () => {
+    await page.evaluate(() => { window.__sendOutcome = { state: 'rejected', message: 'The Teams participants changed. Review a new reply.' }; });
+    try {
+      await page.fill('#reply-body', 'Running five minutes late.');
+      await page.click('.ws-reply button[type=submit]');
+      await page.waitForSelector('.ws-modal[open]:has-text("Review before sending")');
+      await page.click('.ws-modal[open] button[type=submit]');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached', timeout: 400 });
+      await page.waitForSelector('.ws-toast-error:has-text("The Teams participants changed")');
+      assert(await page.locator('.ws-toast:has-text("Sending…")').count() === 0, 'the Sending toast stayed');
+      await page.evaluate(() => window.__workspace.render());
+      assert((await page.locator('#reply-body').inputValue()).trim() === 'Running five minutes late.', 'the refused reply left the box');
+      // Nothing is on its way any more: Review opens again.
+      await page.click('.ws-reply button[type=submit]');
+      await page.waitForSelector('.ws-modal[open]:has-text("Review before sending")');
+      await page.click('.ws-modal[open] button:has-text("Cancel")');
+      await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
+    } finally {
+      await page.evaluate(() => { delete window.__sendOutcome; });
+    }
   });
 
   await check(`${theme}: a draft arriving while you type asks first, in the same box; Restore survives edits`, async () => {
     await plan(page, { outcome: 'hold' });
-    await page.click('[data-action="ai-draft-regenerate"]');
+    // The reply sent earlier took Claude's draft with it: there is nothing to regenerate.
+    assert(await page.locator('[data-action="ai-draft-regenerate"]').count() === 0, 'the sent reply left a draft to regenerate');
+    await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft"]');
     await page.waitForSelector('.ws-draft-running:has-text("Drafting with")', { timeout: 4000 });
     // Type in the reply box while Claude writes; the box must stay the same element, focused.
     await page.fill('#reply-body', '');
@@ -1987,9 +2125,36 @@ for (const theme of ['dark', 'light']) {
     await action.click();
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-running');
     const call = await lastCall(page, 'ai_draft');
-    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly', `remembered options not used ${JSON.stringify(call)}`);
+    assert(call.sourceId === 'c-reply-2' && call.intent === 'propose_times' && call.tone === 'friendly' && call.useSkill === true, `remembered options not used ${JSON.stringify(call)}`);
     await page.evaluate(() => window.__finishDraft({ outcome: 'ok' }));
     await page.waitForSelector('.ws-read[data-message-id="c-reply-2"] .ws-draft-provenance', { timeout: 5000 });
+  });
+
+  await check(`${theme}: Draft with AI opens only for the message still selected, and a failed skill read keeps "off"`, async () => {
+    // The skill status takes a moment to read; the user moves to another message meanwhile.
+    await page.evaluate(() => { window.__packDelay = 800; });
+    await page.click('.ws-read[data-message-id="c-reply-2"] [data-action="ai-draft-options"]');
+    await page.click('.ws-inbox-row[data-id="c-reply-1"]');
+    await page.waitForSelector('.ws-read[data-message-id="c-reply-1"]');
+    await page.waitForTimeout(1100);
+    assert(await page.locator('#draft-options').count() === 0, 'a popover opened for a message the user left');
+    // A popover left open for c-reply-2 would hold renders and swallow the next click: Draft
+    // with AI on c-reply-1 must open at once. The read fails: no box, and the user's remembered
+    // "off" still goes with the request.
+    await page.evaluate(() => {
+      window.__packDelay = 0;
+      window.__packFail = true;
+      localStorage.setItem('codemie.draft.options.chat', JSON.stringify({ intent: 'reply', tone: 'neutral', length: 'short', includeFreeTimes: false, useSkill: false }));
+    });
+    await openOptions(page);
+    assert(await page.locator('#draft-use-skill').count() === 0, 'the box is offered without a status');
+    await plan(page, { outcome: 'hold' });
+    await page.click('#draft-options [data-action="ai-draft"]');
+    await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running');
+    const call = await lastCall(page, 'ai_draft');
+    assert(call.sourceId === 'c-reply-1' && call.useSkill === false, `a failed read turned the skill on ${JSON.stringify(call)}`);
+    await page.evaluate(() => { window.__packFail = false; window.__finishDraft({ outcome: 'ok' }); });
+    await page.waitForSelector('.ws-read[data-message-id="c-reply-1"] .ws-draft-running', { state: 'detached', timeout: 5000 });
   });
 
   await check(`${theme}: ai draft no page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
@@ -2650,8 +2815,8 @@ for (const theme of ['dark', 'light']) {
   await context.close().catch(() => {});
 }
 
-// Automations (DESIGN 6.6): create from a template, run, see it on Today, turn off; the editor,
-// its validation and the Run log; both themes at 1440, 1000 and 1680 px.
+// Automations (DESIGN 6.6, the 7b hub): create from a Workflows template, run, see it on Today,
+// turn off; the editor, its validation and the Audit Log; both themes at 1440, 1000 and 1680 px.
 const noOverflow = async (page, what) => {
   const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-modal[open] .ws-modal-body')].map(el => el.scrollWidth - el.clientWidth)));
   assert(overflow <= 0, `${what} overflows by ${overflow}px`);
@@ -2689,23 +2854,27 @@ for (const theme of ['dark', 'light']) {
     const tag = `${theme}-${width}`;
     const { page, context, errors } = await open({ theme, width, height, hash: '#/automations' });
 
-    await check(`${tag}: automations create from Morning brief, run, show on Today and turn off`, async () => {
-      await page.waitForSelector('.ws-page-automations .ws-auto-empty');
+    // The hub opens on Approvals & Catch-up; Workflows holds the list and the six templates.
+    await check(`${tag}: automations create from the 09:00 Daily plan template, run, show on Today and turn off`, async () => {
+      await page.waitForSelector('.ws-page-automations .ws-automations');
       assert(await page.locator('.ws-nav button[data-route=automations][aria-current=page]').count() === 1, 'sidebar entry not current');
-      assert(await page.locator('[data-action="automation-new"]').count() === 1, 'New automation offered twice');
+      assert(await page.locator('[data-action="automation-new"]').count() === 1, 'New workflow offered twice on Approvals & Catch-up');
+      await page.click('[data-action="dock-tab"][data-tab="auto-list"]');
+      await page.waitForSelector('.ws-page-automations .ws-auto-empty');
+      // The empty Workflows list offers no second New workflow; the heading's is the one.
+      assert(await page.locator('[data-action="automation-new"]').count() === 1, 'New workflow offered twice on the empty Workflows list');
       await noOverflow(page, 'empty list');
       await shot(page, `${tag}-automations-empty`);
-      await page.click('[data-action="dock-tab"][data-tab="auto-templates"]');
-      await page.waitForSelector('[data-action="automation-template"][data-id="morning-brief"]');
-      assert(await page.locator('.ws-auto-template').count() === 4, 'four templates');
+      assert(await page.locator('.ws-auto2-template').count() === 7, 'seven templates');
+      await page.locator('[data-action="automation-template"][data-id="daily-9am"]').scrollIntoViewIfNeeded();
       await noOverflow(page, 'templates');
       await shot(page, `${tag}-automations-templates`);
-      await page.click('[data-action="automation-template"][data-id="morning-brief"]');
+      await page.click('[data-action="automation-template"][data-id="daily-9am"]');
       await editorOpen(page);
-      assert(await page.inputValue('#auto-name') === 'Morning brief', 'name prefilled');
-      assert(await page.inputValue('#auto-time') === '08:45', 'time prefilled');
+      assert(await page.inputValue('#auto-name') === '09:00 Daily plan & prep', 'name prefilled');
+      assert(await page.inputValue('#auto-time') === '09:00', 'time prefilled');
       assert(await page.locator('[data-day]:checked').count() === 5, 'weekdays');
-      assert(await page.locator('[data-deliver="draftReply"]').count() === 0, 'no reply draft for a schedule');
+      assert(await page.locator('.ws-modal[open] #auto-reply option[value="draft"]').count() === 0, 'no reply draft for a schedule');
       assert((await text(page, '.ws-modal[open]')).includes('Europe/Kyiv'), 'zone shown');
       await noOverflow(page, 'schedule editor');
       await shot(page, `${tag}-automation-editor-schedule`);
@@ -2718,10 +2887,10 @@ for (const theme of ['dark', 'light']) {
       await page.waitForSelector('.ws-auto-row.ws-auto-highlight');
       await shot(page, `${tag}-automations-created`);
       const row = await text(page, '.ws-auto-row');
-      assert(row.includes('Weekdays at 08:45') && /Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 08:45/.test(row), row);
+      assert(row.includes('Weekdays at 09:00') && /Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(row), row);
       await page.waitForSelector('.ws-auto-row:not(.ws-auto-highlight)', { timeout: 10000 });
       const saved = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'automation_save').at(-1)[1];
-      assert(saved.trigger.time === '08:45' && saved.deliver.today && saved.read.calendarToday && !saved.deliver.draftReply, JSON.stringify(saved));
+      assert(saved.trigger.time === '09:00' && saved.deliver.today && saved.read.calendarToday && !saved.deliver.draftReply, JSON.stringify(saved));
       const layout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
       assert(layout.includes('automations'), `Today card added: ${layout}`);
       assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the save itself');
@@ -2754,14 +2923,20 @@ for (const theme of ['dark', 'light']) {
       assert(id, 'saved automation id');
     });
 
+    // The 7b editor: a Message trigger with "Prepare a reply draft for me" in Reply or post. No
+    // Workflows template opens on mail with no senders, so the senders' error is the backend's.
     await check(`${tag}: the editor locks the conversation for reply drafts and shows backend sentences inline`, async () => {
-      await page.click('[data-action="dock-tab"][data-tab="auto-templates"]');
-      await page.click('[data-action="automation-template"][data-id="draft-replies"]');
+      await page.click('[data-action="automation-new"]');
       await editorOpen(page);
-      assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'senders first');
-      const conversation = page.locator('[data-read="triggerConversation"]');
+      await page.fill('#auto-name', 'Draft replies to Ann');
+      await page.fill('#auto-prompt', 'Draft a reply to the message that started this run.');
+      await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
+      await page.waitForSelector('.ws-modal[open] select#auto-event-message');
+      assert(await page.inputValue('.ws-modal[open] select#auto-event-message') === 'mail_from', 'event');
+      await page.selectOption('.ws-modal[open] #auto-reply', 'draft');
+      await page.waitForFunction(() => document.querySelector('.ws-modal[open] [data-read="triggerConversation"]')?.disabled === true);
+      const conversation = page.locator('.ws-modal[open] [data-read="triggerConversation"]');
       assert(await conversation.isChecked() && await conversation.isDisabled(), 'triggering conversation not locked');
-      assert(await page.locator('select[name="auto-event"]').inputValue() === 'mail_from', 'event');
       await noOverflow(page, 'event editor');
       await shot(page, `${tag}-automation-editor-event`);
       await page.click('.ws-modal[open] button[type=submit]');
@@ -2770,31 +2945,32 @@ for (const theme of ['dark', 'light']) {
       assert(await page.evaluate(() => document.activeElement?.id) === 'auto-senders', 'focus on the field');
       await shot(page, `${tag}-automation-editor-error`);
       // Turning the reply draft off unlocks the conversation; a schedule has no reply draft.
-      await page.locator('.ws-modal[open] [data-deliver="draftReply"]').locator('xpath=..').click();
-      await page.waitForFunction(() => !document.querySelector('[data-read="triggerConversation"]').disabled);
-      await page.click('[data-action="automation-kind"][data-kind="schedule"]');
+      await page.selectOption('.ws-modal[open] #auto-reply', 'off');
+      await page.waitForFunction(() => !document.querySelector('.ws-modal[open] [data-read="triggerConversation"]').disabled);
+      await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="schedule"]');
       await page.waitForSelector('#auto-time:visible');
-      assert(await page.locator('[data-deliver="draftReply"]').count() === 0, 'reply draft on a schedule');
-      await page.click('[data-action="automation-kind"][data-kind="event"]');
+      assert(await page.locator('.ws-modal[open] #auto-reply option[value="draft"]').count() === 0, 'reply draft on a schedule');
+      await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
       await page.fill('#auto-senders', 'ann@example.test');
       await page.click('.ws-modal[open] button[type=submit]');
       await page.waitForSelector('.ws-modal[open]', { state: 'detached' });
       const saved = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'automation_save').at(-1)[1];
-      assert(saved.trigger.senders[0] === 'ann@example.test' && saved.deliver.draftReply === false && saved.read.triggerConversation === true, JSON.stringify(saved));
+      assert(saved.trigger.event === 'mail_from' && saved.trigger.senders[0] === 'ann@example.test' && saved.deliver.draftReply === false && saved.read.triggerConversation === true, JSON.stringify(saved));
     });
 
     // A Teams message carries the sender's name and no address: its From asks for names only, and
     // the critical trigger's "Only from" takes addresses, domains or Teams names.
     await check(`${tag}: the Teams and critical sender fields say what they match`, async () => {
-      await page.click('[data-action="dock-tab"][data-tab="auto-templates"]');
-      await page.click('[data-action="automation-template"][data-id="draft-replies"]');
+      await page.click('[data-action="automation-new"]');
       await editorOpen(page);
+      await page.click('.ws-modal[open] [data-action="automation-kind"][data-kind="message"]');
+      await page.waitForSelector('.ws-modal[open] select#auto-event-message');
       const hintOf = () => page.evaluate(() => document.querySelector('.ws-modal[open] #auto-senders')?.closest('.ws-field')?.querySelector('.ws-field-hint')?.textContent || '');
       for (const [event, hint, name] of [
         ['chat_from', 'Names as Teams shows them, separated by commas. For example Ann Lee, Bob Stone', 'chat'],
         ['critical', 'Addresses, domains or Teams names. Leave it empty for every critical item.', 'critical'],
       ]) {
-        await page.selectOption('.ws-modal[open] select[name="auto-event"]', event);
+        await page.selectOption('.ws-modal[open] select#auto-event-message', event);
         await page.waitForFunction(h => document.querySelector('.ws-modal[open] #auto-senders')?.closest('.ws-field')?.textContent.includes(h), hint);
         assert(await hintOf() === hint, `${event} hint: ${await hintOf()}`);
         await noOverflow(page, `${event} editor`);
@@ -2893,20 +3069,23 @@ for (const theme of ['dark', 'light']) {
     await logged.context.close().catch(() => {});
   }
 }
-// Page sections (spec "Page sections"), once: the Run log beside the list reads its runs whenever
+// Page sections (spec "Page sections"), once: the Audit Log beside the list reads its runs whenever
 // it comes into view, and the hash names the tab chosen last.
 {
   const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/automations/runs', automations: true });
-  await check('automations sections: the Run log beside the list loads whenever it comes into view', async () => {
+  await check('automations sections: the Audit Log beside the list loads whenever it comes into view', async () => {
     await page.waitForSelector('.ws-page-automations .ws-automations > .ws-dock .ws-run-log .ws-run');
-    assert(await page.locator('.ws-auto-list').count() === 0, 'the list is behind the Run log');
+    assert(await page.locator('.ws-auto-list').count() === 0, 'the list is behind the Audit Log');
     const menu = '.ws-pane:has(.ws-dock-tab[data-tab="auto-runs"]) .ws-dock-menu';
     await page.click(`${menu} > summary`);
     await page.click(`${menu} [data-action="dock-beside"]`);
+    // Beside the tab before it (Voice & Knowledge); Workflows is chosen in that section.
+    await page.waitForSelector('.ws-pane:not(:has(.ws-dock-tab[data-tab="auto-runs"])) [data-action="dock-tab"][data-tab="auto-list"]');
+    await page.click('.ws-pane:not(:has(.ws-dock-tab[data-tab="auto-runs"])) [data-action="dock-tab"][data-tab="auto-list"]');
     await page.waitForSelector('.ws-auto-list .ws-auto-row');
-    assert(await page.locator('.ws-run-log .ws-run').count() === 3, 'the Run log beside it');
-    await page.waitForFunction(() => location.hash === '#/automations');
-    await noOverflow(page, 'Run log beside the list');
+    assert(await page.locator('.ws-run-log .ws-run').count() === 3, 'the Audit Log beside it');
+    await page.waitForFunction(() => location.hash === '#/automations/workflows');
+    await noOverflow(page, 'Audit Log beside the list');
     await shot(page, 'dark-1440-automations-sections');
     // Collapsed, then opened again from its rail: it reads its newest page again (the runs read
     // before are dropped meanwhile, so only a new read shows them).
@@ -3187,6 +3366,10 @@ await meetingSettingsChecks({ open, check, assert, shot, quiet, settled, OUT });
 // Analytics: Overview, filters, the notice, Refresh and its progress, first open, failed days, an
 // old CLI and an empty Mac, sessions and the drawer, the App tab, and the looks in both themes.
 await analyticsChecks({ open, check, assert, shot, settled, OUT });
+
+// Automations hub and the Reply Twin (spec 5.3–5.6): the six tabs, Reports, the Thread Inspector,
+// Voice & Knowledge, the Inbox pill and Reply all, Today's card and the sidebar count.
+await automationsV2Checks({ open, check, assert, shot, settled, OUT, calls: bridgeCalls });
 
 // Plugins (DESIGN 7.3, Tasks 23–24): add a marketplace, install the synthetic hello plugin, its
 // page and Settings section in their sandboxed frame, Today's plugin widgets, turn it off.

@@ -1,0 +1,102 @@
+[
+  {
+    "connectionId": null,
+    "data": {
+      "abortedMessages": [],
+      "channel": "channel",
+      "citations": [],
+      "confidence": 0.81,
+      "conversationId": "channel:team-eng:chan-release:root-rel-1",
+      "createdAt": 1794999700,
+      "dispatchTarget": {
+        "channelId": "chan-release",
+        "kind": "channel",
+        "rootMessageId": "root-rel-1",
+        "teamId": "team-eng"
+      },
+      "draftMessages": [
+        "We can lock the EU cutover window once [Thursday 18:00 UTC / Friday 09:00 UTC] is confirmed with SRE."
+      ],
+      "holdReason": "Reply contains unresolved bracketed placeholder",
+      "id": "ap-release-chan",
+      "language": "en",
+      "messages": [
+        "We can lock the EU cutover window once [Thursday 18:00 UTC / Friday 09:00 UTC] is confirmed with SRE."
+      ],
+      "outcome": "held_for_approval",
+      "playbookUsed": "project-channels",
+      "precedingThread": [],
+      "replyAll": false,
+      "riskFlags": [
+        "deadline_or_staffing_commitment",
+        "unresolved_placeholder"
+      ],
+      "ruleId": "rule-chan-release",
+      "sourceId": "ap-release-chan",
+      "status": "pending",
+      "targetKind": "channel",
+      "targetLabel": "Engineering · Release",
+      "triggerAt": 1794999670,
+      "triggerMessageId": "ap-release-chan",
+      "triggerSender": "Sam Okafor",
+      "triggerText": "@Taylor can we lock the production cutover window for [date]?",
+      "why": "Reply contains unresolved bracketed placeholder"
+    },
+    "id": "ap-release-chan",
+    "kind": "twin_approval",
+    "revision": "rev-ap-2",
+    "source": "local",
+    "updatedAt": 1794999700,
+    "workspaceId": "personal"
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "abortedMessages": [],
+      "channel": "mail",
+      "citations": [],
+      "confidence": 0.78,
+      "conversationId": "mail:conv-m-reply-1",
+      "createdAt": 1794999400,
+      "dispatchTarget": {
+        "conversationId": "conv-m-reply-1",
+        "kind": "mail",
+        "providerId": "m-reply-1",
+        "replyAll": false
+      },
+      "draftMessages": [
+        "Hi Priya,\n\n[Yes, we can allocate $15k / Let's review the Q4 budget cap first] before Thursday's sign-off.\n\nBest,\nTaylor"
+      ],
+      "holdReason": "Risk flags: budget_or_spend, missing_fact",
+      "id": "ap-roadmap-budget",
+      "language": "en",
+      "messages": [
+        "Hi Priya,\n\n[Yes, we can allocate $15k / Let's review the Q4 budget cap first] before Thursday's sign-off.\n\nBest,\nTaylor"
+      ],
+      "outcome": "held_for_approval",
+      "playbookUsed": "formal-stakeholders",
+      "precedingThread": [],
+      "replyAll": false,
+      "riskFlags": [
+        "budget_or_spend",
+        "missing_fact"
+      ],
+      "ruleId": "rule-mail-stakeholders",
+      "sourceId": "ap-roadmap-budget",
+      "status": "pending",
+      "targetKind": "mail",
+      "targetLabel": "Priya Natarajan · Review: Q4 workspace roadmap",
+      "triggerAt": 1794999370,
+      "triggerMessageId": "ap-roadmap-budget",
+      "triggerSender": "Priya Natarajan",
+      "triggerText": "Can we commit an extra $15k cloud test budget for Q4 load runs?",
+      "why": "Risk flags: budget_or_spend, missing_fact"
+    },
+    "id": "ap-roadmap-budget",
+    "kind": "twin_approval",
+    "revision": "rev-ap-1",
+    "source": "local",
+    "updatedAt": 1794999400,
+    "workspaceId": "personal"
+  }
+]

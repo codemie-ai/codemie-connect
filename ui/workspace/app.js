@@ -18,6 +18,7 @@ import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from
 import { inbox, filteredMessages, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
+  replySkillReady, withSkillOption,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { trackPress } from './press.js';
@@ -26,8 +27,8 @@ import { createCodemieController } from './codemie/controller.js';
 import { createRunLog } from './codemie/run-log.js';
 import { createSetupSession } from './codemie/setup-session.js';
 import { startSetup, cancelSetup } from '../setup-driver.js';
-import { automations, AUTOMATION_TABS, AUTOMATIONS_DOCK } from './view-automations.js';
-import { createAutomationsController, notificationTarget } from './automations-controller.js';
+import { automations, AUTOMATION_TABS, AUTOMATIONS_DOCK, hubTab } from './view-automations.js';
+import { createAutomationsController, notificationTarget, newAutomationsState, HUB_ACTIONS } from './automations-controller.js';
 import { analyticsView, analyticsCharts } from './view-analytics.js';
 import { createAnalyticsController, attachAnalyticsTips } from './analytics-controller.js';
 import { SESSIONS_PAGE } from './analytics-model.js';
@@ -87,6 +88,8 @@ const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
   lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
+  // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
+  replyAllChoice: null,
   appVersion: '', latestVersion: null, updateStatus: '', updateBusy: false,
   ai: { status: 'idle', profiles: [], settings: { defaultProfile: null, routes: {} }, usage: null, error: '', tests: {}, testModels: {} },
   // Settings → General → Data location: the `data_location_get` answer (null until read).
@@ -94,8 +97,9 @@ const state = {
   // Reply drafts: this session's reply-box decisions per draft key (see `replyBox`), the open
   // options popover, and failed drafts the user dismissed.
   drafts: {}, summaryUi: {}, draftPopover: null, draftDismissed: localJson('codemie.draft.dismissed', []),
-  // Automations: the open tab and the Run log pages read with `automation_runs` (null until read).
-  automations: { tab: 'automations', highlight: null, runs: { items: null, next: null, error: '', filter: '', expanded: [], loadingMore: false } },
+  // Automations: the open tab, the Audit Log pages read with `automation_runs` (null until read),
+  // the catch-up, the reply skill, the open Thread Inspector and text typed into the hub.
+  automations: newAutomationsState(),
   // Tasks: board or list, filters, the open drawer and quick add (view state only; tasks are native's).
   tasks: newTasksView(localPref('codemie.tasks.view', 'board')),
   // Meetings: the list's filter and search, the selected meeting and tab, the hidden list, the
@@ -188,8 +192,11 @@ let layoutHolds = 0;
 // replace the control under the pointer and lose the click, so it waits for the mouseup.
 let pressing = false;
 const replyInFlight = new Set();
+// Replies on their way: Send closes the review at once, and Microsoft is asked and the reply sent
+// in the background. Action id → {sourceId, onSent, note}, until its record says how it went.
+const sending = new Map();
 const asksSaving = new Set();
-const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
@@ -313,6 +320,9 @@ function captureScroll() {
     anDrawer: q('.ws-an-db')?.scrollTop || 0,
     anSide: q('.ws-an-side')?.scrollTop || 0,
     anSession: q('.ws-an-drawer') ? analyticsUi?.data.session?.id : null,
+    // The Thread Inspector keeps its place while the same event shows (a sync re-renders it).
+    inspector: q('.ws-drawer-body')?.scrollTop || 0,
+    inspectorId: q('.ws-drawer[data-event]')?.dataset.event,
     meetingList: q('.ws-mtg-list-body')?.scrollTop || 0,
     // Meetings: each meeting tab in view scrolls on its own, kept by meeting and tab.
     meetingTabs: Object.fromEntries([...root.querySelectorAll('.ws-mtg-detail[data-panel]')].map(el => [`${el.dataset.meeting}|${el.dataset.panel}`, el.scrollTop])),
@@ -331,6 +341,7 @@ function restoreScroll(saved) {
   if (q('.ws-main-nav')) q('.ws-main-nav').scrollTop = saved.menu;
   if (q('.ws-task-board')) q('.ws-task-board').scrollLeft = saved.board;
   if (q('.ws-task-drawer-body') && saved.drawerId === state.tasks.drawer) q('.ws-task-drawer-body').scrollTop = saved.drawer;
+  if (saved.inspectorId && q('.ws-drawer[data-event]')?.dataset.event === saved.inspectorId) q('.ws-drawer-body').scrollTop = saved.inspector;
   if (saved.anSession && saved.anSession === analyticsUi?.data.session?.id) {
     if (q('.ws-an-db')) q('.ws-an-db').scrollTop = saved.anDrawer;
     if (q('.ws-an-side')) q('.ws-an-side').scrollTop = saved.anSide;
@@ -445,13 +456,15 @@ async function render() {
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
   };
   if (state.route === 'inbox') ensureSelection(s);
+  // A Reply all choice belongs to the message it was made for.
+  if (state.replyAllChoice && state.replyAllChoice.id !== state.selectedMessage) state.replyAllChoice = null;
   // The hash names the meeting shown, also when the list picked it, and the tab chosen last, one
   // in view (`#/meetings/<id>/<tab>`, `#/automations/<tab>`).
   if (state.route === 'meetings') {
     meetingsUi.ensureSelection();
     meetingsUi.follow();
   }
-  if (state.route === 'automations') automationsUi.follow();
+  if (state.route === 'automations') automationsUi.follow()?.catch(fail);
   if (['meetings', 'automations'].includes(state.route) && location.hash !== routeHash()) history.replaceState(null, '', routeHash());
   if (['inbox', 'today', 'automations'].includes(state.route)) readClaude();
   const pageClass = `ws-page ws-page-${state.route}`;
@@ -640,6 +653,8 @@ async function saveNote(el) {
 async function route(name, tab, pluginPath = null) {
   await savePendingNote();
   state.meetings.rowMenu = null;
+  // The Thread Inspector belongs to the Automations page: leaving it closes the drawer.
+  if (name !== 'automations') state.automations.inspector = null;
   state.route = ROUTES.includes(name) ? name : 'today';
   // Tasks opens on the board; the Archive is a step inside the page.
   if (state.route === 'tasks') state.tasks.archive = false;
@@ -673,7 +688,7 @@ async function route(name, tab, pluginPath = null) {
 /** The hash of the page open now: `#/route/tab`, `#/meetings/<id>/<tab>` for a meeting. */
 function routeHash() {
   if (state.route === 'meetings') return meetingHash(state.meetings.selected, state.meetings.tab);
-  return `#/${state.route}${state.route === 'settings' ? `/${state.settingsTab}` : state.route === 'automations' && state.automations.tab !== 'automations' ? `/${state.automations.tab}` : ''}`;
+  return `#/${state.route}${state.route === 'settings' ? `/${state.settingsTab}` : state.route === 'automations' && state.automations.tab !== 'catchup' ? `/${state.automations.tab}` : ''}`;
 }
 
 // ---------------------------------------------------------------- plugins
@@ -1072,6 +1087,9 @@ function renderAround(container, next, keep) {
 
 const draftUi = key => (state.drafts[key] ||= {});
 const rememberedOptions = channel => readOptions(localPref(optionsKey(channel), null), channel);
+
+/** Whether a draft would use the Reply skill (spec 5.2); null when the status could not be read. */
+const replySkillStatus = () => store.query('skill_pack_status', {}).then(replySkillReady, () => null);
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
 /** What re-renders the open reply box even while the user types in it: its draft job and draft. */
@@ -1186,7 +1204,11 @@ function placeDraftPopover() {
 }
 
 async function openDraftPopover(m) {
-  state.draftPopover = { key: draftKeyOf(m), id: m.id, options: rememberedOptions(m.data.channel), instructions: '' };
+  const ready = await replySkillStatus();
+  // The read takes a moment: open nothing for a message the user has left meanwhile.
+  if (state.draftPopover || state.route !== 'inbox' || state.selectedMessage !== m.id) return;
+  const options = withSkillOption(rememberedOptions(m.data.channel), ready);
+  state.draftPopover = { key: draftKeyOf(m), id: m.id, options, skillShown: ready === true, instructions: '' };
   await render();
   document.querySelector('#draft-options [data-action="ai-draft"]')?.focus();
 }
@@ -1297,12 +1319,15 @@ const automationsUi = store && createAutomationsController({
   state, store, snap, mutate, route, render, openModal, confirmModal, toast, ensureClaudeChoice, modalOpen,
   writeText: text => navigator.clipboard.writeText(text),
   dock: dockFor('automations'),
+  focus: selectors => focusFirst(selectors),
+  connect: caps => connectMicrosoft(caps),
+  pickFolder: () => invoke('pick_project_folder'),
 });
 
 /** Automations' tab `tab` (`runs` …), as a hash names it: the tab chosen last, shown in whichever
- *  section holds it. */
+ *  section holds it. v1's `automations` and `templates` open Workflows. */
 function showAutomationsTab(tab) {
-  const [name, id] = AUTOMATION_TABS.find(([x]) => x === tab) || AUTOMATION_TABS[0];
+  const [name, id] = AUTOMATION_TABS.find(([x]) => x === hubTab(tab));
   state.automations.tab = name;
   showDockTab('automations', id);
 }
@@ -1836,7 +1861,39 @@ function newEventDialog() {
   });
 }
 
-function reviewAction(result, { onSent } = {}) {
+/** Watches a send that went on its way in the background (`action_confirm` answered `dispatching`). */
+function watchSend(actionId, { sourceId = null, onSent, event = false } = {}) {
+  const note = toast(event ? 'Creating the event in Outlook…' : 'Sending…', 'info');
+  sending.set(actionId, { sourceId, onSent, note });
+  settleSends(snap());
+}
+
+/** Native writes a send's outcome within seconds; one still `dispatching` after this long never will. */
+const SEND_STUCK_SECS = 120;
+
+/**
+ * Ends each watched send whose action record says how it went: the toast, and `onSent` for one
+ * that went out. A record that is gone (another account or workspace now) or stuck says the
+ * outcome is not known, so the reply is not held as "on its way" for the rest of the session.
+ */
+function settleSends(snapshot) {
+  for (const [id, w] of sending) {
+    const a = snapshot?.records?.find(r => r.kind === 'action' && r.id === id);
+    const st = a?.data?.state;
+    const since = a?.data?.dispatchedAt;
+    const stuck = st === 'dispatching' && since != null && Date.now() / 1000 - since > SEND_STUCK_SECS;
+    if (a && (st === 'dispatching' || st === 'prepared') && !stuck) continue;
+    sending.delete(id);
+    w.note?.remove();
+    if (st === 'succeeded' || st === 'accepted') {
+      w.onSent?.();
+      toast(a.data.message || 'Sent.', 'success');
+    } else if (!a || stuck) toast('Connect could not tell whether it went out. Check Teams or Outlook before sending again.', 'error');
+    else toast(a.data.message || 'It was not sent. Review it again.', 'error');
+  }
+}
+
+function reviewAction(result, { onSent, sourceId = null } = {}) {
   const review = result.review || {};
   const people = review.recipients || review.attendees || [];
   openModal({
@@ -1854,8 +1911,10 @@ function reviewAction(result, { onSent } = {}) {
     workspaceId: result.workspaceId,
     onSubmit: async () => {
       const r = await mutate('action_confirm', { actionId: result.actionId, nonce: result.nonce });
+      // Claimed: the review closes now, and the outcome arrives on the action's record.
+      if (r?.state === 'dispatching') return watchSend(result.actionId, { sourceId, onSent, event: !!review.start });
       onSent?.();
-      toast(r.message || 'Sent for delivery.', 'success');
+      toast(r?.message || 'Sent for delivery.', 'success');
     },
   });
 }
@@ -1958,7 +2017,7 @@ async function handle(action, el, ev) {
   if (action.startsWith('dock-')) return dockUi.handle(action, el, ev);
   // Data location works from the recovery page too, where there is no snapshot.
   if (action.startsWith('data-')) return storageAction(action, el);
-  if (action.startsWith('automation') || action.startsWith('run-')) return automationsUi.handle(action, el);
+  if (action.startsWith('automation') || action.startsWith('run-') || HUB_ACTIONS.has(action)) return automationsUi.handle(action, el);
   if (action.startsWith('analytics-')) return analyticsUi.handle(action, el);
   // Today's task rows open the task on the Tasks page.
   if (action === 'task-open-today') {
@@ -1986,7 +2045,7 @@ async function handle(action, el, ev) {
         state.lane = el.dataset.lane;
         state.selectedMessage = null;
       }
-      return route(el.dataset.route || 'today');
+      return route(el.dataset.route || 'today', el.dataset.tab);
     case 'sidebar-toggle': return toggleSidebar();
     case 'sidebar-fold': return foldSidebarGroup(el.dataset.group);
     case 'settings-group': return foldGroup(el.dataset.group, !!ev?.altKey);
@@ -2150,6 +2209,10 @@ async function handle(action, el, ev) {
       await run();
       return toast('Snoozed.', 'success');
     }
+    // The composer's Reply to sender / Reply all: kept for this message until another one opens.
+    case 'inbox-reply-all':
+      state.replyAllChoice = { id, all: el.value === 'all' };
+      return undefined;
     case 'message-lane': {
       const m = getRecord('message', id);
       const lane = el.value;
@@ -2177,7 +2240,7 @@ async function handle(action, el, ev) {
       if (!m) return toast('This message is no longer available. Refresh and try again.', 'error');
       Object.assign(state, { lane: m.data.lane || 'reply', channel: 'all', search: '', selectedMessage: id, selectedKey: messageKey(m) });
       await route('inbox');
-      await startDraft(m, rememberedOptions(m.data.channel));
+      await startDraft(m, withSkillOption(rememberedOptions(m.data.channel), await replySkillStatus()));
       document.getElementById('reply-body')?.focus({ preventScroll: true });
       return;
     }
@@ -2196,12 +2259,14 @@ async function handle(action, el, ev) {
       return;
     }
     case 'ai-draft-free-times': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, includeFreeTimes: el.checked }; return;
+    case 'ai-draft-skill': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useSkill: el.checked }; return;
     case 'ai-draft-cancel': return closeDraftPopover();
     case 'ai-draft': {
       const pop = state.draftPopover;
       if (!pop) return;
       const m = getRecord('message', pop.id);
-      setLocalPref(optionsKey(m?.data.channel), JSON.stringify(pop.options));
+      // A skill choice made earlier is kept while the box is not shown.
+      setLocalPref(optionsKey(m?.data.channel), JSON.stringify({ ...rememberedOptions(m?.data.channel), ...pop.options }));
       closeDraftPopover(false);
       await startDraft(m, pop.options, pop.instructions);
       document.getElementById('reply-body')?.focus({ preventScroll: true });
@@ -2306,7 +2371,7 @@ async function handle(action, el, ev) {
     }
     case 'action-detail': {
       const r = getRecord('action', id);
-      if (r.data.state === 'prepared') return reviewAction({ actionId: r.id, workspaceId: r.workspaceId, nonce: r.data.nonce, account: r.data.account, review: r.data.review });
+      if (r.data.state === 'prepared') return reviewAction({ actionId: r.id, workspaceId: r.workspaceId, nonce: r.data.nonce, account: r.data.account, review: r.data.review }, { sourceId: r.data.sourceId || null });
       return openModal({ title: 'Action outcome', body: `${badge(r.data.state, 'warning')}<p class="ws-modal-text">${e(r.data.message || 'This action was interrupted. Check Outlook or Teams before trying again.')}</p>`, submit: null, cancel: 'Close', size: 'sm' });
     }
 
@@ -2363,6 +2428,7 @@ async function submitForm(form) {
       const key = form.dataset.key || id;
       // A re-render can replace the form mid-request; never prepare two sends for one reply.
       if (replyInFlight.has(key)) return undefined;
+      if ([...sending.values()].some(w => w.sourceId === id)) return toast('Your reply is on its way.', 'info');
       const body = String(f.get('body') || '');
       const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
       if (open.length) return confirmUnfinished(open, { submit: 'Review anyway', then: () => prepareReply(id, body) });
@@ -2380,10 +2446,27 @@ async function submitForm(form) {
 async function prepareReply(id, body) {
   const m = getRecord('message', id);
   if (!body.trim()) throw new Error('Write a reply first.');
-  await mutate('draft_save', { text: body, sourceId: id, sourceRevision: m.revision });
-  const result = await mutate('action_prepare', { kind: m.data.channel === 'mail' ? 'mail_reply' : 'chat_reply', sourceId: id, body });
-  // Once the reply is sent there is nothing left to restore.
-  return reviewAction(result, { onSent: () => { if (state.drafts[draftKeyOf(m)]) state.drafts[draftKeyOf(m)].restore = null; } });
+  const mail = m.data.channel === 'mail';
+  // Reply all / Reply to sender goes along only when the person chose it; native decides otherwise.
+  const chosen = mail && state.replyAllChoice?.id === id ? { replyAll: state.replyAllChoice.all === true } : {};
+  // The draft is kept and the review prepared back to back: the store sends both, then reads once.
+  // A review that was prepared opens even when keeping the draft failed.
+  const [saved, prepared] = await Promise.allSettled([
+    mutate('draft_save', { text: body, sourceId: id, sourceRevision: m.revision }),
+    mutate('action_prepare', { kind: mail ? 'mail_reply' : 'chat_reply', sourceId: id, body, ...chosen }),
+  ]);
+  if (prepared.status === 'rejected') throw prepared.reason;
+  if (saved.status === 'rejected') toast('Your reply was not kept as a draft, but its review is ready.', 'info');
+  const key = draftKeyOf(m);
+  return reviewAction(prepared.value, { sourceId: id, onSent: () => {
+    // Once the reply is sent there is nothing left to restore, and the box no longer offers it.
+    if (state.drafts[key]) state.drafts[key].restore = null;
+    const field = document.getElementById('reply-body');
+    if (field && field.closest('form')?.dataset.key === key && field.value.trim() === body.trim()) {
+      field.value = '';
+      syncReplyBox(field);
+    }
+  } });
 }
 
 // ---------------------------------------------------------------- events
@@ -2460,6 +2543,20 @@ document.addEventListener('submit', async ev => {
 
 document.addEventListener('input', ev => {
   if (codemie.input(ev.target)) return;
+  // A list's find box (the workflow editor's chats): rows that don't match hide; ticked rows stay.
+  if (ev.target.matches?.('[data-filter-list]')) {
+    const list = document.getElementById(ev.target.getAttribute('aria-controls'));
+    const q = ev.target.value.trim().toLowerCase();
+    for (const row of list?.querySelectorAll('[data-filter-text]') || []) row.hidden = !!q && !row.dataset.filterText.includes(q) && !row.querySelector('input:checked');
+    return;
+  }
+  if (ev.target.name === 'auto-chat') {
+    const box = ev.target.closest('.ws-auto-chats');
+    const n = box?.querySelectorAll('input[name="auto-chat"]:checked').length || 0;
+    const count = box?.querySelector('[data-chats-count]');
+    if (count) count.textContent = n ? `${n} chosen` : 'None chosen';
+    return;
+  }
   if (ev.target.matches?.('[data-settings-find]') && !ev.isComposing) {
     state.settingsQuery = ev.target.value;
     render().catch(fail);
@@ -2522,6 +2619,7 @@ document.addEventListener('input', ev => {
   }
   if (meetingsUi?.input(ev.target)) return;
   if (meetingsSettingsUi?.input(ev.target)) return;
+  if (automationsUi?.input(ev.target)) return;
   if (ev.target.id === 'reply-body') syncReplyBox(ev.target);
   if (ev.target.id === 'auto-prompt') {
     const count = ev.target.closest('form')?.querySelector('[data-auto-count]');
@@ -2633,6 +2731,12 @@ document.addEventListener('keydown', ev => {
   // A drawer field being edited saves (on its change or when it is left) before the drawer closes.
   if (ev.key === 'Escape' && (field?.dataset?.change || field?.dataset?.commit)) field.blur();
   tasksUi.key(ev).catch(fail);
+});
+
+// Automations: Escape closes the Thread Inspector (an open menu has closed first, above).
+document.addEventListener('keydown', ev => {
+  if (!ready || state.route !== 'automations' || modalOpen() || sheetOpen()) return;
+  automationsUi.key(ev).catch(fail);
 });
 
 // Analytics: Escape closes the session drawer (an open menu has closed first, above).
@@ -2751,8 +2855,10 @@ async function openNotification(payload) {
   if (payload.meetingId) return meetingsUi.open(payload.meetingId, 'notes');
   // Tasks due today.
   if (payload.route === 'tasks') return route('tasks');
-  // An automation's result or failure: its run, open in the Run log.
+  // A reply held for approval: the approval. An automation's result or failure: its run, open
+  // in the Run log.
   const run = notificationTarget(payload);
+  if (run?.approvalId) return automationsUi.openApproval(run.approvalId);
   if (run) return automationsUi.openRun(run.expanded[0], run.filter);
   return route('settings', 'activity');
 }
@@ -3019,6 +3125,7 @@ async function boot() {
   store.subscribe(result => {
     applyTheme(result.snapshot.settings.theme);
     if (!ready) return;
+    settleSends(result.snapshot);
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.

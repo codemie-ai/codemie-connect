@@ -282,6 +282,7 @@ impl Core {
                 .ensure_staging()
                 .map_err(|_| AiError::new(ErrorClass::Failed))?,
             folder: run.folder.clone(),
+            images: Vec::new(),
         };
         let started = Instant::now();
         let result = self

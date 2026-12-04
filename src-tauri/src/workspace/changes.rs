@@ -7,15 +7,24 @@ use super::{
     ai_jobs, inbox, meetings,
     models::*,
     prompts,
-    repository::{job_shown, scope_hash_of, ChangeRow, RecordKey, Repository},
+    repository::{job_shown, scope_hash_of, ChangeRow, RecordKey, Repository, CHAT_LANES},
     Core,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// Kinds the Inbox projection reads across a conversation: a change to one sends its whole
-/// conversation's messages and summaries again, projected.
-const INBOX: [&str; 4] = ["message", "decision", "incident", "summary"];
+/// conversation's messages and summaries again, projected. A draft or a Twin approval or
+/// activity puts a channel thread in its lane (inbox.rs `twin_sources`).
+const INBOX: [&str; 7] = [
+    "message",
+    "decision",
+    "incident",
+    "summary",
+    "draft",
+    "twin_approval",
+    "twin_activity",
+];
 
 /// The conversations (`conversationId`, "" for none, as `inbox::project` groups them) that
 /// changed inbox rows touch, and the summary keys changed summaries hold; `None` when one can't
@@ -42,6 +51,40 @@ fn touched(
             }
             // A decision is named by its message.
             "decision" => convs.extend(conversation_of(&row.id)),
+            // As the Inbox reads them: the conversation they name, and their message's
+            // (`sourceId`). One that went is read from its key: `manual:<message>` or
+            // `ai:chat:<conversation>` (`ai:<message>` for mail).
+            "draft" | "twin_approval" | "twin_activity" => {
+                convs.extend(row.conversation.clone().filter(|c| !c.is_empty()));
+                let stored = (!row.deleted)
+                    .then(|| {
+                        let scope = |s: &str| (!s.is_empty()).then(|| s.to_string());
+                        repo.record(
+                            &row.kind,
+                            &row.id,
+                            scope(&row.connection_id).as_deref(),
+                            scope(&row.workspace_id).as_deref(),
+                        )
+                        .ok()
+                    })
+                    .flatten();
+                let source = match &stored {
+                    Some(r) => r.data["sourceId"].as_str().map(String::from),
+                    None => row.id.strip_prefix("manual:").map(String::from),
+                };
+                convs.extend(source.as_deref().and_then(conversation_of));
+                let key = match &stored {
+                    Some(r) => r.data["draftKey"].as_str().map(String::from),
+                    None => row.id.strip_prefix("ai:").map(String::from),
+                };
+                match key.as_deref().map(|k| k.strip_prefix("chat:").ok_or(k)) {
+                    Some(Ok(conversation)) => {
+                        convs.insert(conversation.to_string());
+                    }
+                    Some(Err(message)) => convs.extend(conversation_of(message)),
+                    None => {}
+                }
+            }
             "incident" => {
                 if row.deleted {
                     return Ok(None);
@@ -84,9 +127,9 @@ fn touched(
 
 /// More changed records than this: the window reads the whole snapshot instead.
 const MAX_RECORDS: usize = 2000;
-/// Kinds that re-project every message (the critical rules): one changed resets. The chat
-/// catalog (which chats are one-to-one) re-projects the chats instead; the calendars catalog is
-/// an ordinary record.
+/// Kinds that re-project every message (the critical rules): one changed resets. Which chats
+/// are one-to-one (`CHAT_LANES`) re-projects the chats instead; the chats catalog itself (its
+/// previews change every sync round) and the calendars one are ordinary records.
 const RESETTING: [&str; 1] = ["rule"];
 
 fn key_of(c: &ChangeRow) -> RecordKey {
@@ -181,7 +224,7 @@ impl Core {
                 .collect();
             let chats_catalog = record_rows
                 .iter()
-                .any(|c| c.kind == "catalog" && c.id == "chats");
+                .any(|c| c.kind == "catalog" && c.id == CHAT_LANES);
             if let (true, Some(c)) = (
                 !inbox_rows.is_empty() || chats_catalog,
                 scope.visible.as_ref(),
@@ -555,21 +598,30 @@ mod tests {
         let delta = since(&core, &before).await;
         assert_eq!(delta["reset"], false, "{delta}");
         assert_eq!(ids(&delta, "records"), ["calendars"]);
-        // The chats catalog says which chats are one-to-one: their messages come re-projected.
+        // Which chats are one-to-one decides their lanes: their messages come re-projected.
+        let catalog = |values: Value| {
+            let c = core.repo().unwrap().connection(ACCT).unwrap();
+            let chats = provider("chats", "catalog", "catalog", json!({ "values": values }));
+            core.repo()
+                .unwrap()
+                .commit_chat_catalog(&c, &chats, None)
+                .unwrap();
+        };
         let before = snapshot(&core).await;
-        put(
-            &core,
-            provider(
-                "chats",
-                "catalog",
-                "catalog",
-                json!({"values": [{"id": "chat-a", "chatType": "oneOnOne"}]}),
-            ),
-        );
+        catalog(json!([{"id": "chat-a", "chatType": "oneOnOne"}]));
         let delta = since(&core, &before).await;
         assert_eq!(delta["reset"], false, "{delta}");
         assert_eq!(messages(&delta), ["c1"], "the chats, not the mail");
         assert_eq!(record(&delta, "message", "c1")["data"]["lane"], "reply");
+        let applied = apply(&before, &delta).unwrap();
+        assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
+        // A newer preview (every sync round) is the catalog alone: no chat is read again.
+        let before = snapshot(&core).await;
+        catalog(json!([{"id": "chat-a", "chatType": "oneOnOne",
+            "lastMessagePreview": {"createdDateTime": "2026-11-18T10:00:00Z"}}]));
+        let delta = since(&core, &before).await;
+        assert_eq!(delta["reset"], false, "{delta}");
+        assert_eq!(ids(&delta, "records"), ["chats"]);
         let applied = apply(&before, &delta).unwrap();
         assert_eq!(sorted(&applied), sorted(&snapshot(&core).await));
     }
@@ -989,6 +1041,38 @@ mod tests {
         let (_dir, core) = core();
         connect(&core);
         waiting_thread(&core);
+        // A watched Teams channel thread nobody mentioned the user in: its Inbox lane follows
+        // the drafts, approvals and activity that name it (inbox.rs `twin_sources`).
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection(ACCT).unwrap();
+            c.scopes.push("ChannelMessage.Read.All".into());
+            c.enabled.push("channels".into());
+            r.save_connection(&c).unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.sources["channels"] = json!(["team-1:chan-1"]);
+            r.save_workspace(&w).unwrap();
+        }
+        let thread = "channel:team-1:chan-1:ch1";
+        put(
+            &core,
+            provider(
+                "ch1",
+                "message",
+                "channel:team-1:chan-1",
+                json!({"channel": "chat", "chatKind": "team_channel", "conversationId": thread, "at": 1500, "isMine": false, "text": "Deploy at noon"}),
+            ),
+        );
+        let twin = |kind: &str, id: &str, data: Value| Record {
+            id: id.into(),
+            kind: kind.into(),
+            connection_id: None,
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: id.into(),
+            updated_at: 1,
+            data,
+        };
         let mut rng = Lcg(7);
         let mut tasks: Vec<String> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
@@ -997,7 +1081,22 @@ mod tests {
         let mut base = snapshot(&core).await;
         for step in 0..60 {
             let n = step as i64;
-            match rng.below(14) {
+            match rng.below(17) {
+                // A draft, an approval or an activity for the channel thread comes or goes.
+                13..=15 => {
+                    let (kind, id, data) = [
+                        ("draft", "manual:ch1", json!({"text": "On it", "sourceId": "ch1"})),
+                        ("twin_approval", "approval-ch1", json!({"status": "pending", "sourceId": "ch1", "conversationId": thread})),
+                        ("twin_activity", "activity-ch1", json!({"outcome": "digest", "sourceId": "ch1", "conversationId": thread})),
+                    ][rng.below(3) as usize]
+                        .clone();
+                    let mut r = core.repo().unwrap();
+                    if r.record(kind, id, None, Some("personal")).is_ok() {
+                        r.delete_local(kind, id, "personal").unwrap();
+                    } else {
+                        r.put_record(&twin(kind, id, data)).unwrap();
+                    }
+                }
                 0 | 1 => {
                     let saved = write(&core, Operation::LocalSave, json!({"kind": "commitment", "text": format!("Task {n}"), "status": "todo"})).await;
                     tasks.push(saved["id"].as_str().unwrap().into());

@@ -5,6 +5,15 @@
     "automationName": "Morning brief",
     "connectionId": "acct",
     "costUsd": 0.021,
+    "coverage": {
+      "chats": [],
+      "from": null,
+      "given": {},
+      "sections": [
+        "needsReply"
+      ],
+      "to": 1795000480
+    },
     "delivered": [
       "today",
       "notification_queued"

@@ -312,6 +312,7 @@ impl Core {
             cap_usd: None,
             staging_root: self.paths.ensure_staging()?,
             folder: None,
+            images: Vec::new(),
         };
         let started = std::time::Instant::now();
         let ledger_spec = spec.clone();
@@ -657,6 +658,7 @@ pub(super) mod tests {
                 cap_usd: None,
                 staging_root: dir.path().join("s"),
                 folder: None,
+                images: Vec::new(),
             };
             let before: Vec<String> = core
                 .repo()

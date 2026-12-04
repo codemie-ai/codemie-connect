@@ -84,12 +84,24 @@ export const INLINE_AI_JOBS = new Set(['ai_draft', 'ai_summarize', 'automation_r
 
 /** The daily "tasks due today" reminder: a notification job, but no critical alert. */
 export const tasksDueJob = job => job.kind === 'notification' && String(job.key || '').startsWith('tasks_due:');
+/** Whether Retry may run `job` again: never a dispatch that may already be out (a send, a
+ *  notification, a reminder, a Reply Twin reply, or a workflow run that began posting). */
+export const retryable = job => !['notification', 'send', 'reminder', 'twin_reply'].includes(job.kind)
+  && !(job.kind === 'automation_run' && Number.isFinite(job.payload?.dispatchStartedAt));
 
-/** Prepared actions and failed/blocked work that need a human decision. */
+/** How long failed or blocked work stays a decision: older failures are history (Settings ›
+ *  Activity, Meetings' own Retry), not something to decide now. */
+export const DECISION_JOB_DAYS = 3;
+
+/** Prepared actions and failed/blocked work that need a human decision. A review that expired
+ *  (native refuses to send it) is not one: it would ask "Review before it expires" forever. */
 export function decisions(s) {
+  const now = Date.now() / 1000;
+  const expired = r => r.data.state === 'prepared' && Number.isFinite(r.data.expiresAt) && r.data.expiresAt <= now;
+  const recent = j => !Number.isFinite(j.dueAt) || j.dueAt >= now - DECISION_JOB_DAYS * 86400;
   return [
-    ...records(s, 'action').filter(r => ['prepared', 'dispatching', 'unknown_outcome', 'rejected'].includes(r.data.state)),
-    ...s.jobs.filter(j => ['failed', 'blocked'].includes(j.state) && j.kind !== 'sync' && !INLINE_AI_JOBS.has(j.kind) && currentJobPolicy(s, j)),
+    ...records(s, 'action').filter(r => ['prepared', 'dispatching', 'unknown_outcome', 'rejected'].includes(r.data.state) && !expired(r)),
+    ...s.jobs.filter(j => ['failed', 'blocked'].includes(j.state) && j.kind !== 'sync' && !INLINE_AI_JOBS.has(j.kind) && recent(j) && currentJobPolicy(s, j)),
   ];
 }
 

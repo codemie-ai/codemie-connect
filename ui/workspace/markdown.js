@@ -9,12 +9,14 @@ const TIME = /\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g;
 const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TABLE_RULE = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
-/** Bold, italic and time references in text that is already escaped. */
+/** Bold, italic and time references in text that is already escaped; last, a backslash before
+ *  punctuation (`Catch\-up`, `\*`) is dropped, as Markdown does, so it never shows. */
 function format(html) {
   return html
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(“"'])\*(?=[^\s*])([^*]+?)(?<=[^\s*])\*(?=$|[\s).,;:!?”"'])/g, '$1<em>$2</em>')
-    .replace(TIME, '<button type="button" class="ws-md-ts" data-action="meeting-goto-line" data-t="$1" title="Show in the transcript">$1</button>');
+    .replace(TIME, '<button type="button" class="ws-md-ts" data-action="meeting-goto-line" data-t="$1" title="Show in the transcript">$1</button>')
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
 /** One line of inline Markdown: `code` spans are kept as they are, the rest is formatted. */
@@ -156,14 +158,16 @@ function blocks(lines) {
   return out.join('');
 }
 
+const TS_BUTTON = /<button type="button" class="ws-md-ts"[^>]*>([^<]*)<\/button>/g;
+
 /** The notes as HTML: front matter between the first two `---` lines, then the blocks.
  *  `front: 'tags'` draws only the front matter's tags; `dropTitle` leaves out a first `# `
- *  heading that repeats it. */
-export function renderMarkdown(md, { front = 'all', dropTitle = '' } = {}) {
+ *  heading that repeats it; `times: false` keeps `[hh:mm]` as text (no transcript to open). */
+export function renderMarkdown(md, { front = 'all', dropTitle = '', times = true } = {}) {
   const lines = String(md ?? '').replace(/\r\n?/g, '\n').split('\n');
-  if (lines[0]?.trim() === '---') {
-    const end = lines.findIndex((l, i) => i > 0 && l.trim() === '---');
-    if (end > 0) return frontMatter(lines.slice(1, end), front) + blocks(withoutTitle(lines.slice(end + 1), dropTitle));
-  }
-  return blocks(withoutTitle(lines, dropTitle));
+  const end = lines[0]?.trim() === '---' ? lines.findIndex((l, i) => i > 0 && l.trim() === '---') : -1;
+  const html = end > 0
+    ? frontMatter(lines.slice(1, end), front) + blocks(withoutTitle(lines.slice(end + 1), dropTitle))
+    : blocks(withoutTitle(lines, dropTitle));
+  return times ? html : html.replace(TS_BUTTON, '[$1]');
 }

@@ -241,6 +241,7 @@ pub async fn run(s: &Services, p: &Granted, opts: &Value) -> Result<Value, HostE
     let folder = place.as_ref().map(|(mode, at)| FolderRun {
         dir: snap.as_ref().map_or_else(|| at.clone(), |x| x.dir.clone()),
         edit: mode != "read",
+        extra_dirs: Vec::new(),
     });
     let tools = match &place {
         Some((mode, _)) => mode.clone(),

@@ -54,6 +54,23 @@ impl FakeRunner {
         (runner, gate)
     }
 
+    /// Appends a scripted JSON structured response to the runner queue.
+    pub fn push_json(&self, structured: serde_json::Value) {
+        let text = structured.to_string();
+        self.script.lock().unwrap().push_back(Ok(RunOutcome {
+            structured: Some(structured),
+            text,
+            usage: super::stream::Usage {
+                input_tokens: 400,
+                output_tokens: 80,
+                ..Default::default()
+            },
+            cost_usd: Some(0.008),
+            duration_ms: 850,
+            model: Some("claude-sonnet-4-5".into()),
+        }));
+    }
+
     /// Every spec that was run, in order.
     pub fn calls(&self) -> Vec<RunSpec> {
         self.calls.lock().unwrap().clone()

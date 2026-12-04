@@ -269,7 +269,7 @@ button.ws-sync-pill:hover{border-color:var(--ws-border);color:var(--ws-text)}
 .ws-link-title:hover{color:var(--ws-link)}
 
 /* ------------------------------------------------------------------ form controls */
-.ws-field{display:grid;gap:6px;min-width:0}
+.ws-field{display:grid;gap:6px;min-width:0;align-content:start}
 .ws-field-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;font-weight:600;color:var(--ws-muted)}
 .ws-field-label .ws-icon{width:14px;height:14px}
 .ws-field-hint{font-size:11px;line-height:16px;color:var(--ws-faint)}
@@ -1028,10 +1028,23 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-decision p{font-size:12px;color:var(--ws-muted)}
 
 .ws-reader{flex:1;overflow:auto;min-height:0;min-width:0}
-.ws-reader-empty,.ws-reader>.ws-empty{height:100%;display:grid;place-items:center}
+.ws-reader-empty,.ws-reader>.ws-empty{height:100%;display:grid;place-items:center;align-content:center}
 .ws-read{max-width:880px;margin:0 auto;padding:24px 32px 40px;display:grid;gap:16px}
 .ws-read-head{display:grid;gap:14px}
 .ws-read-badges{display:flex;gap:6px;flex-wrap:wrap}
+/* The Reply Twin pill among the badges (spec 5.4): the conversation's rule; a click opens its menu. */
+.ws-twin-menu{display:inline-flex;min-width:0}
+.ws-twin-pill{display:inline-flex;align-items:center;gap:4px;height:20px;max-width:min(320px,100%);box-sizing:border-box;padding:0 6px 0 8px;border-radius:10px;border:1px solid var(--ws-border);background:var(--ws-raised);color:var(--ws-muted);font-size:11px;font-weight:600;line-height:18px;white-space:nowrap;cursor:pointer}
+.ws-twin-pill>span{overflow:hidden;text-overflow:ellipsis}
+.ws-twin-pill .ws-icon{width:12px;height:12px}
+.ws-twin-pill:hover{color:var(--ws-text)}
+.ws-twin-pill:focus-visible{outline:2px solid var(--ws-accent);outline-offset:2px}
+.ws-twin-auto{color:var(--ws-green);background:var(--ws-green-bg);border-color:color-mix(in srgb,var(--ws-green) 45%,transparent)}
+.ws-twin-draft{color:var(--ws-blue);background:var(--ws-blue-bg);border-color:color-mix(in srgb,var(--ws-blue) 45%,transparent)}
+.ws-twin-digest{color:var(--ws-purple);background:var(--ws-purple-bg);border-color:color-mix(in srgb,var(--ws-purple) 45%,transparent)}
+.ws-twin-auto.ws-twin-paused{color:var(--ws-amber);background:var(--ws-amber-bg);border-color:color-mix(in srgb,var(--ws-amber) 45%,transparent)}
+.ws-twin-menu .ws-menu-panel{min-width:240px}
+.ws-twin-menu-pad{width:16px;flex-shrink:0}
 .ws-read-head h2{font-size:20px;line-height:28px;letter-spacing:-.4px;overflow-wrap:anywhere}
 .ws-read-from{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
 .ws-read-from>div{display:grid;line-height:18px;min-width:0}
@@ -1055,6 +1068,10 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 /* ------------------------------------------------------------------ Reply drafts with Claude */
 .ws-reply.ws-reply-ai{border-color:transparent;background:linear-gradient(var(--ws-card),var(--ws-card)) padding-box,var(--ws-primary-border) border-box}
 .ws-reply-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:28px}
+/* Reply to sender / Reply all sits beside Draft with AI, and the head wraps when they don't fit. */
+.ws-reply-head:has(.ws-reply-to){flex-wrap:wrap;row-gap:8px}
+.ws-reply-to{margin-left:auto}
+.ws-reply-to .ws-select{height:28px;font-size:12px;font-weight:600}
 /* The reply box grows with its text (88–360 px), so it is not resized by hand. */
 .ws-reply #reply-body{resize:none;overflow-y:auto}
 .ws-reply-head .ws-btn-magic .ws-icon:last-child{width:12px;height:12px;margin-left:-2px;opacity:.85}
@@ -1105,6 +1122,9 @@ ul.ws-draft-context[hidden]{display:none}
 .ws-draft-partial .ws-icon{width:12px;height:12px}
 .ws-draft-provenance-actions{display:flex;align-items:center;gap:2px;margin-left:auto}
 .ws-draft-restore{display:inline-flex;align-items:center;padding-right:6px;margin-right:4px;border-right:1px solid var(--ws-border)}
+/* The Reply skill files a draft drew on: plain text chips, never links. */
+ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
+.ws-draft-cites .ws-chip{display:inline-block;max-width:100%;height:20px;padding:0 8px;line-height:18px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-draft-todo{display:grid;gap:10px;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
 .ws-draft-todo[hidden],[data-draft-checks]:empty{display:none}
 [data-draft-checks]{display:grid;gap:8px}
@@ -1498,6 +1518,33 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-auto-problem{align-items:flex-start}
 .ws-auto-problem>.ws-icon{margin-top:1px}
 .ws-auto-problem p strong{font-weight:600}
+/* Above the results: the replies your Twin holds, what it did on its own since you last caught up,
+   then the reports sent to Today, one line each. */
+.ws-auto-twin{display:grid;gap:8px;min-width:0}
+.ws-auto-twin+.ws-auto-results{margin-top:10px}
+.ws-auto-held{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--ws-amber) 45%,transparent);border-radius:10px;background:var(--ws-amber-bg);font-size:13px;line-height:18px;font-weight:600;min-width:0}
+.ws-auto-held>.ws-icon{color:var(--ws-amber)}
+.ws-auto-held>span{flex:1 1 140px;min-width:0}
+.ws-auto-catchup-line{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;padding:6px 6px 6px 10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2);font-size:13px;line-height:18px}
+.ws-auto-catchup-line>.ws-icon{color:var(--ws-purple)}
+.ws-auto-catchup-line>span{flex:1 1 160px;min-width:0}
+.ws-auto-catchup-line strong{font-weight:600}
+.ws-auto-pinned{list-style:none;margin:0;padding:0;display:grid;gap:6px;min-width:0}
+.ws-auto-pinned-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;padding:6px 6px 6px 10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-auto-pinned-row>.ws-icon{color:var(--ws-muted)}
+.ws-auto-pinned-text{flex:1 1 160px;min-width:0;display:grid;font-size:13px;line-height:18px}
+.ws-auto-pinned-text>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-auto-pinned-text .ws-muted{font-size:12px;line-height:16px}
+/* At the widget's smallest height the report lines give way; what waits for you stays first, then
+   the catch-up, each on one line with its button as an arrow. */
+@container ws-tile (max-height:199px){
+  .ws-auto-pinned{display:none}
+  .ws-auto-card>.ws-tile-body{padding:6px 10px}
+  .ws-auto-twin{gap:4px}
+  .ws-auto-held,.ws-auto-catchup-line{flex-wrap:nowrap;gap:6px;padding:1px 1px 1px 8px}
+  .ws-auto-held>span,.ws-auto-catchup-line>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ws-auto-held .ws-btn>span,.ws-auto-catchup-line .ws-btn>span{display:none}
+}
 
 /* editor */
 .ws-auto-modal .ws-modal-body{gap:0}
@@ -1542,6 +1589,178 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
   .ws-run-head,.ws-run-row{grid-template-columns:124px minmax(0,1fr) 84px 60px 68px 16px;gap:10px}
 }
 @media (min-width:1600px){.ws-auto-templates{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+/* ------------------------------------------------------------------ the Automations hub (spec 5.6)
+   Approvals & Catch-up, Communication Rules, Workflows' templates, Voice & Knowledge and the Audit
+   Log's Twin activity. Tokens only, so both themes follow; every grid can shrink to its section. */
+.ws-auto2-head-actions{justify-content:flex-end}
+.ws-drawer.ws-auto2-drawer-still{animation:none}
+.ws-auto2-autopilot{display:inline-flex;align-items:center;height:32px;padding:0 12px 0 10px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card)}
+.ws-auto2-autopilot .ws-switch-label{font-size:13px;font-weight:600;color:var(--ws-muted);white-space:nowrap}
+.ws-auto2-armed{border-color:color-mix(in srgb,var(--ws-green) 55%,var(--ws-border));background:color-mix(in srgb,var(--ws-green) 10%,var(--ws-card))}
+.ws-auto2-armed .ws-switch-label{color:var(--ws-green)}
+.ws-auto2-section{display:grid;gap:10px;min-width:0}
+.ws-auto2-section+.ws-auto2-section{margin-top:20px}
+.ws-auto2-section-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;min-height:32px}
+.ws-auto2-section-head h2{font-size:14px;line-height:20px}
+.ws-auto2-section-head h3{font-size:13px;line-height:18px}
+.ws-auto2-section-head .ws-select-wrap{width:200px}
+.ws-auto2-quiet .ws-empty{padding:28px 16px}
+.ws-auto2-quiet{padding:4px 16px}
+.ws-auto2-quiet>.ws-inline-note{margin:12px 0}
+.ws-auto2-quiet>.ws-btn{margin-bottom:12px}
+/* KPIs */
+.ws-auto2-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:20px}
+.ws-auto2-kpi{display:grid;gap:2px;min-width:0;padding:12px 14px;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card)}
+.ws-auto2-kpi strong{font-size:22px;line-height:28px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ws-text)}
+.ws-auto2-kpi span{font-size:12px;line-height:16px;color:var(--ws-muted)}
+/* approvals */
+.ws-auto2-approvals{display:grid;gap:12px}
+.ws-auto2-approval{display:grid;gap:10px;min-width:0;padding:14px 16px;border-left:3px solid var(--ws-amber)}
+.ws-auto2-approval-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
+.ws-auto2-where{display:inline-flex;align-items:center;gap:8px;flex:1 1 200px;min-width:0}
+.ws-auto2-where strong{font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.ws-auto2-where .ws-icon{width:15px;height:15px;flex-shrink:0;color:var(--ws-muted)}
+.ws-auto2-asked,.ws-auto2-replied{display:grid;gap:4px;min-width:0}
+.ws-auto2-asked p,.ws-auto2-replied p{margin:0;font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.ws-auto2-asked p strong{font-weight:600;color:var(--ws-text)}
+.ws-auto2-asked{padding:8px 10px;border-radius:8px;background:var(--ws-card-2)}
+.ws-auto2-why{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12px;line-height:18px;color:var(--ws-muted);overflow-wrap:anywhere}
+.ws-auto2-why .ws-icon{width:14px;height:14px;margin-top:2px;flex-shrink:0}
+.ws-auto2-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ws-auto2-draft{display:grid;gap:6px;min-width:0}
+.ws-auto2-draft .ws-textarea{min-height:56px;font-size:13px;line-height:20px}
+.ws-auto2-send-to .ws-field{max-width:240px}
+.ws-auto2-approval-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+/* a sentence from native, at the place it is about */
+.ws-auto2-error{flex-wrap:wrap;align-items:flex-start}
+.ws-auto2-error>.ws-icon{margin-top:1px}
+.ws-auto2-error p{flex:1 1 220px;color:var(--ws-text);overflow-wrap:anywhere}
+.ws-auto2-error .ws-draft-error-actions{flex-wrap:wrap}
+/* catch-up */
+.ws-auto2-summary{display:flex;align-items:flex-start;gap:8px;margin:0;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--ws-purple) 8%,var(--ws-card));font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text-2);overflow-wrap:anywhere}
+.ws-auto2-summary .ws-icon{width:15px;height:15px;margin-top:2px;flex-shrink:0;color:var(--ws-purple)}
+.ws-auto2-catchup{display:grid;gap:10px}
+.ws-auto2-catchup-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;min-width:0;padding:12px 14px;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card)}
+.ws-auto2-replied{padding:8px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--ws-green) 35%,var(--ws-border));background:color-mix(in srgb,var(--ws-green) 6%,var(--ws-card))}
+.ws-auto2-line+.ws-auto2-line{margin-top:4px}
+.ws-auto2-catchup-foot{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
+.ws-auto2-catchup-foot .ws-hint{min-width:0;overflow-wrap:anywhere}
+/* Needs you: Twin drafts not sent yet, one compact row each */
+.ws-auto2-subhead{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-top:4px}
+.ws-auto2-pending-list{display:grid;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card);overflow:hidden}
+.ws-auto2-pending{display:grid;grid-template-columns:minmax(140px,220px) minmax(0,1fr) auto auto;grid-template-rows:auto auto;align-items:center;gap:2px 14px;min-width:0;padding:10px 14px}
+.ws-auto2-pending+.ws-auto2-pending{border-top:1px solid var(--ws-border)}
+.ws-auto2-pending .ws-auto2-where{grid-row:1/3}
+.ws-auto2-pending time{grid-column:3;grid-row:1/3;white-space:nowrap}
+.ws-auto2-pending .ws-btn{grid-column:4;grid-row:1/3}
+.ws-auto2-clamp{margin:0;min-width:0;font-size:13px;line-height:20px;color:var(--ws-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-auto2-draft-line{color:var(--ws-text)}
+/* History: one line per conversation, folding open to its events */
+.ws-auto2-history{display:grid;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card);overflow:hidden}
+.ws-auto2-group+.ws-auto2-group{border-top:1px solid var(--ws-border)}
+.ws-auto2-group>summary{display:flex;align-items:center;gap:8px;min-width:0;padding:10px 14px;cursor:pointer;list-style:none}
+.ws-auto2-group>summary::-webkit-details-marker{display:none}
+.ws-auto2-group>summary:hover{background:var(--ws-card-2)}
+.ws-auto2-group>summary .ws-icon{width:15px;height:15px;flex-shrink:0;color:var(--ws-muted)}
+.ws-auto2-group>summary strong{font-size:14px;line-height:20px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-auto2-group>summary>.ws-hint{white-space:nowrap}
+.ws-auto2-group>summary time{white-space:nowrap}
+.ws-auto2-group[open]>summary>.ws-icon:last-child{transform:rotate(180deg)}
+.ws-auto2-events{display:grid;margin:0;padding:0 14px 8px 37px;list-style:none}
+.ws-auto2-event{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 12px;min-width:0;padding:8px 0}
+.ws-auto2-event+.ws-auto2-event{border-top:1px dashed var(--ws-border)}
+.ws-auto2-event time{white-space:nowrap}
+.ws-auto2-event-text{display:grid;min-width:0}
+.ws-auto2-event-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+/* The workflow editor's "Teams chats I choose" */
+.ws-auto-chats{display:grid;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-auto-chats p{margin:0}
+.ws-auto-chat-list{display:grid;max-height:220px;overflow:auto;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card)}
+.ws-auto-chat{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 10px;font-size:13px;line-height:18px;cursor:pointer}
+.ws-auto-chat+.ws-auto-chat{border-top:1px solid var(--ws-border)}
+.ws-auto-chat:hover{background:var(--ws-card-2)}
+.ws-auto-chat span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-auto-chat small{flex-shrink:0;font-size:11px}
+.ws-auto-chat[hidden]{display:none}
+/* Communication Rules */
+.ws-auto2-rules{display:grid;gap:10px}
+.ws-auto2-rule{display:grid;gap:12px;min-width:0;padding:12px 14px;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card)}
+.ws-auto2-rule.ws-off .ws-auto2-rule-name,.ws-auto2-rule.ws-off .ws-auto2-rule-fields{opacity:.6}
+.ws-auto2-highlight{border-color:var(--ws-accent);box-shadow:inset 3px 0 0 var(--ws-accent);background:color-mix(in srgb,var(--ws-accent) 8%,var(--ws-card))}
+.ws-auto2-rule-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0}
+.ws-auto2-rule-name{display:grid;gap:2px;flex:1 1 220px;min-width:0}
+.ws-auto2-rule-name strong{font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.ws-auto2-rule-name .ws-hint{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.ws-auto2-rule-name .ws-icon{width:13px;height:13px;flex-shrink:0}
+.ws-auto2-rule-latest{display:flex;align-items:center;min-width:0}
+.ws-auto2-rule-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px 12px}
+.ws-auto2-rule-fields .ws-select-wrap,.ws-auto2-rule-fields .ws-input{width:100%}
+.ws-auto2-rule-form{display:grid;gap:14px;min-width:0}
+.ws-auto2-rule-target{display:grid;gap:8px;min-width:0}
+.ws-auto2-rule-target .ws-select-wrap,.ws-auto2-rule-form .ws-select-wrap{width:100%}
+.ws-auto2-channel-load{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+/* Workflows' templates */
+.ws-auto2-template-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.ws-auto2-template{display:flex;flex-direction:column;gap:8px;min-width:0;padding:14px 16px}
+.ws-auto2-template-head{display:flex;align-items:center;gap:10px;min-width:0}
+.ws-auto2-template-head h3{font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.ws-auto2-template .ws-auto-trigger{font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-auto2-template .ws-auto-trigger .ws-icon{width:13px;height:13px;flex-shrink:0}
+.ws-auto2-template .ws-auto-trigger span{white-space:normal}
+.ws-auto2-template>.ws-hint{flex:1;font-size:12.5px;line-height:18px}
+.ws-auto2-row-links{display:flex;flex-wrap:wrap;gap:4px;margin-left:-8px}
+/* Voice & Knowledge */
+.ws-auto2-studio{display:grid;gap:16px;min-width:0}
+.ws-auto2-studio-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px 16px}
+.ws-auto2-studio-head h2{font-size:16px;line-height:22px}
+.ws-auto2-studio>.ws-inline-note{margin:0}
+.ws-auto2-contexts{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.ws-auto2-context{display:grid;gap:8px;min-width:0;padding:12px 14px}
+.ws-auto2-context-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+.ws-auto2-context-head h3{font-size:13px;line-height:18px}
+.ws-auto2-context .ws-textarea,.ws-auto2-pb-editor .ws-textarea,.ws-auto2-learn .ws-textarea{font-family:var(--font-mono);font-size:12px;line-height:18px}
+.ws-auto2-playbooks{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:0;min-width:0;overflow:hidden}
+.ws-auto2-pb-nav{display:grid;align-content:start;gap:2px;padding:8px;border-right:1px solid var(--ws-border);background:var(--ws-card-2)}
+.ws-auto2-pb{display:grid;gap:2px;width:100%;min-width:0;padding:8px 10px;border:1px solid transparent;border-radius:8px;background:none;color:var(--ws-text);text-align:left}
+.ws-auto2-pb:hover{background:var(--ws-hover)}
+.ws-auto2-pb[aria-current="true"]{background:var(--ws-selected);border-color:var(--ws-accent)}
+.ws-auto2-pb strong{font-size:13px;line-height:18px;font-weight:600;overflow-wrap:anywhere}
+.ws-auto2-pb span{font-size:11.5px;line-height:16px;color:var(--ws-muted);overflow-wrap:anywhere}
+.ws-auto2-pb-editor{display:grid;gap:10px;align-content:start;min-width:0;padding:12px 14px}
+.ws-auto2-paths{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.ws-auto2-paths li{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 6px 6px 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card)}
+.ws-auto2-paths code{flex:1;min-width:0;font-family:var(--font-mono);font-size:12px;line-height:18px;color:var(--ws-text-2);overflow-wrap:anywhere}
+.ws-auto2-learn{display:grid;gap:12px;min-width:0}
+.ws-auto2-learn>.ws-hint{display:flex;align-items:flex-start;gap:6px}
+.ws-auto2-learn .ws-icon{width:14px;height:14px;flex-shrink:0;margin-top:2px}
+/* Audit Log: Twin activity */
+.ws-auto2-log{display:grid;margin:0;padding:0;list-style:none;overflow:hidden}
+.ws-auto2-log li+li{border-top:1px solid var(--ws-border)}
+.ws-auto2-log-row{display:grid;grid-template-columns:140px minmax(0,1fr) auto;align-items:center;gap:12px;width:100%;padding:10px 16px;border:0;background:none;color:var(--ws-text);font-size:13px;line-height:18px;text-align:left}
+.ws-auto2-log-row:hover{background:var(--ws-card-2)}
+.ws-auto2-log-row time{font-size:12px;color:var(--ws-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ws-auto2-log-what{display:flex;align-items:center;gap:8px;min-width:0}
+.ws-auto2-log-what .ws-icon{width:14px;height:14px;flex-shrink:0;color:var(--ws-muted)}
+.ws-auto2-log-what strong{flex-shrink:0;max-width:45%;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-auto2-log-what span{min-width:0;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the trigger builder */
+.ws-auto2-families{flex-wrap:wrap;height:auto}
+.ws-auto2-wait{display:grid;gap:10px}
+/* A narrow section: one column for the catch-up, the playbooks and the log. */
+@container (max-width:640px){
+  .ws-auto2-catchup-row{grid-template-columns:minmax(0,1fr)}
+  .ws-auto2-pending{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:none}
+  .ws-auto2-pending .ws-auto2-where,.ws-auto2-pending time,.ws-auto2-pending .ws-btn{grid-column:auto;grid-row:auto}
+  .ws-auto2-event{grid-template-columns:minmax(0,1fr)}
+  .ws-auto2-event-actions{justify-content:flex-start}
+  .ws-auto2-events{padding-left:14px}
+  .ws-auto2-playbooks{grid-template-columns:minmax(0,1fr)}
+  .ws-auto2-pb-nav{border-right:0;border-bottom:1px solid var(--ws-border)}
+  .ws-auto2-log-row{grid-template-columns:minmax(0,1fr) auto}
+  .ws-auto2-log-row time{grid-column:1/-1}
+}
+@media (max-width:1100px){.ws-automations .ws-page-heading{flex-wrap:wrap;align-items:flex-start}}
 
 /* ------------------------------------------------------------------ plugins (DESIGN 7.3)
    Plugin frames live in a layer over the page (outside #workspace-app, which is redrawn); each
@@ -3403,6 +3622,104 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 @media (max-width:900px){.ws-an-trace-grid{grid-template-columns:minmax(0,1fr)}.ws-an-side{position:static;max-height:none}.ws-an-kpis.ws-an-dstats{grid-template-columns:repeat(3,minmax(0,1fr))}.ws-an-dstats .ws-an-kpi:nth-child(4){border-left:0}.ws-an-dstats .ws-an-kpi:nth-child(n+4){border-top:1px solid var(--ws-border)}.ws-an-dgrid3{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:760px){.ws-an-tl-axis,.ws-an-tl-row,.ws-an-tl-lane{grid-template-columns:120px minmax(0,1fr) 54px}}
 
+/* Reports & Briefings reader (view-reports.js `renderReportsTab`): the report history beside the
+   report being read; one column in a narrow window or a narrow section. --ws-* tokens only. */
+.ws-reports{min-width:0}
+.ws-reports-empty .ws-empty{padding:40px 16px}
+.ws-reports-shell{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:16px;align-items:start}
+.ws-reports-nav{display:grid;gap:8px;min-width:0}
+.ws-reports-nav-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
+.ws-reports-nav-head h2{font-size:13px;line-height:18px}
+.ws-reports-list{display:grid;gap:6px;min-width:0}
+.ws-reports-entry{display:grid;gap:4px;width:100%;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);color:var(--ws-text);text-align:left;transition:background .12s ease,border-color .12s ease}
+.ws-reports-entry:hover{background:var(--ws-hover)}
+.ws-reports-entry[aria-current="true"]{background:var(--ws-selected);border-color:var(--ws-accent)}
+.ws-reports-entry-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.ws-reports-entry-top time{font-size:11px;line-height:16px;color:var(--ws-muted);white-space:nowrap}
+.ws-reports-entry-title{font-size:13px;line-height:18px;font-weight:600;overflow-wrap:anywhere}
+.ws-reports-entry-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-reports-doc{min-width:0;border:1px solid var(--ws-border);border-radius:var(--ws-radius-lg);background:var(--ws-card);overflow:hidden}
+.ws-reports-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;padding:16px 18px;border-bottom:1px solid var(--ws-border);background:var(--ws-card-2)}
+.ws-reports-head-main{display:grid;gap:4px;flex:1 1 260px;min-width:0}
+.ws-reports-head .ws-actions{flex-wrap:wrap}
+.ws-reports-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-reports-title{font-size:18px;line-height:24px;overflow-wrap:anywhere}
+.ws-reports-subtitle{font-size:13px;line-height:18px;color:var(--ws-muted);overflow-wrap:anywhere}
+.ws-reports-body{display:grid;gap:18px;padding:18px}
+.ws-reports-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.ws-reports-kpi{display:grid;align-content:start;gap:2px;min-width:0;padding:10px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-reports-kpi-label{font-size:11.5px;line-height:16px;color:var(--ws-muted)}
+.ws-reports-kpi-value{font-family:var(--font-mono);font-size:22px;line-height:28px;font-weight:650;color:var(--ws-text);overflow-wrap:anywhere}
+.ws-reports-kpi-sub{font-size:11.5px;line-height:16px;color:var(--ws-faint)}
+.ws-reports-sec{display:grid;gap:10px;min-width:0}
+.ws-reports-sec-title{padding-bottom:6px;border-bottom:1px solid var(--ws-border);font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.ws-reports-text{display:grid;gap:6px;font-family:var(--font-sans);font-size:14px;line-height:21px;color:var(--ws-text-2);overflow-wrap:anywhere}
+.ws-reports-text p{margin:0}
+.ws-reports-bullets{display:grid;gap:4px;margin:0;padding-left:20px}
+.ws-reports-subhead{margin:4px 0 0;font-family:var(--font-ui);font-size:13px;line-height:18px;font-weight:600;color:var(--ws-text)}
+.ws-reports-points,.ws-reports-events,.ws-reports-tasks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.ws-reports-point,.ws-reports-task{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:8px 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
+.ws-reports-point-text,.ws-reports-task-title{flex:1 1 220px;min-width:0;font-family:var(--font-sans);font-size:13px;line-height:20px;color:var(--ws-text);overflow-wrap:anywhere}
+.ws-reports-task>.ws-icon{color:var(--ws-muted)}
+.ws-reports-task-due{font-size:12px;line-height:16px;color:var(--ws-muted);white-space:nowrap}
+.ws-reports-event{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2);color:var(--ws-text);font-size:13px;line-height:18px;text-align:left}
+button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-hover)}
+.ws-reports-event>.ws-icon{color:var(--ws-muted)}
+.ws-reports-event-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.ws-reports-event-go{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--ws-link);white-space:nowrap}
+.ws-reports-event-go .ws-icon{width:13px;height:13px}
+.ws-reports-event-gone{color:var(--ws-muted)}
+.ws-reports-foot{display:flex;justify-content:flex-end}
+.ws-reports-note{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-reports-note .ws-icon{width:14px;height:14px;color:var(--ws-green)}
+@media (max-width:980px){.ws-reports-shell{grid-template-columns:minmax(0,1fr)}.ws-reports-list{max-height:240px;overflow:auto}}
+@container (max-width:720px){.ws-reports-shell{grid-template-columns:minmax(0,1fr)}.ws-reports-list{max-height:240px;overflow:auto}}
+
+/* Thread & Reply Inspector (view-reports.js `renderThreadInspector`): a slide-over above the page,
+   as the task and session drawers are, over the terminal's row. */
+.ws-drawer-scrim{position:fixed;inset:0;bottom:var(--ws-term-h);z-index:40;background:color-mix(in srgb,var(--ws-scrim) 44%,transparent)}
+.ws-drawer{position:fixed;z-index:41;top:0;right:0;bottom:var(--ws-term-h);width:min(600px,94vw);display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--ws-border);background:var(--ws-card);box-shadow:var(--ws-shadow);color:var(--ws-text);animation:ws-task-drawer-in .18s ease}
+@media (prefers-reduced-motion:reduce){.ws-drawer{animation:none}}
+.ws-drawer-head{display:flex;align-items:flex-start;gap:12px;padding:16px 14px 14px 20px;border-bottom:1px solid var(--ws-border)}
+.ws-drawer-avatar{margin-top:2px}
+.ws-drawer-icon{display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;border-radius:10px;background:var(--ws-raised);color:var(--ws-text)}
+.ws-drawer-heading{display:grid;gap:4px;flex:1;min-width:0}
+.ws-drawer-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
+.ws-drawer-title h2{font-size:16px;line-height:22px;overflow-wrap:anywhere}
+.ws-drawer-sub{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.ws-drawer-sub .ws-icon{width:13px;height:13px}
+.ws-drawer-sub span{overflow-wrap:anywhere}
+.ws-drawer-body{flex:1;min-height:0;overflow:auto;display:grid;align-content:start;gap:16px;padding:16px 20px}
+.ws-drawer-sec{display:grid;gap:10px;min-width:0}
+.ws-drawer-sec-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+.ws-drawer-sec-head h3{display:inline-flex;align-items:center;gap:7px;font-size:13px;line-height:18px}
+.ws-drawer-chips,.ws-drawer-flags{display:flex;flex-wrap:wrap;gap:6px}
+.ws-drawer-why,.ws-drawer-followup{padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.ws-drawer-why-text{font-family:var(--font-sans);font-size:13px;line-height:19px;color:var(--ws-text-2);overflow-wrap:anywhere}
+.ws-drawer-kb{display:grid;gap:6px}
+.ws-drawer-kb-item{display:grid;gap:3px;margin:0;padding:8px 10px;border:1px solid var(--ws-border);border-left:3px solid var(--ws-accent);border-radius:8px;background:var(--ws-card)}
+.ws-drawer-kb-item code{font-family:var(--font-mono);font-size:11px;line-height:16px;color:var(--ws-link);overflow-wrap:anywhere}
+.ws-drawer-kb-item p{font-family:var(--font-sans);font-size:12.5px;line-height:18px;color:var(--ws-text-2);overflow-wrap:anywhere}
+.ws-drawer-followup-row{display:flex;align-items:flex-end;gap:8px}
+.ws-drawer-followup-row .ws-textarea{flex:1;min-width:0;min-height:56px;font-size:13px;line-height:19px}
+.ws-drawer-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:12px 20px;border-top:1px solid var(--ws-border)}
+.ws-drawer-foot .ws-actions{flex-wrap:wrap}
+/* the conversation: what came before, the trigger, the Twin's lines (or yours, a held draft or a
+   cancelled one) indented, then what came after */
+.ws-tl-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.ws-tl-msg{display:grid;gap:4px;min-width:0;padding:9px 12px;border:1px solid var(--ws-border);border-radius:10px}
+.ws-tl-context,.ws-tl-after{background:var(--ws-card-2)}
+.ws-tl-trigger{border-color:color-mix(in srgb,var(--ws-amber) 55%,var(--ws-border));background:color-mix(in srgb,var(--ws-amber) 8%,var(--ws-card))}
+.ws-tl-twin,.ws-tl-mine,.ws-tl-held,.ws-tl-aborted{margin-left:24px}
+.ws-tl-twin{border-color:color-mix(in srgb,var(--ws-green) 55%,var(--ws-border));background:color-mix(in srgb,var(--ws-green) 10%,var(--ws-card))}
+.ws-tl-mine{border-color:color-mix(in srgb,var(--ws-accent) 55%,var(--ws-border));background:color-mix(in srgb,var(--ws-accent) 10%,var(--ws-card))}
+.ws-tl-held{border-style:dashed;border-color:color-mix(in srgb,var(--ws-amber) 55%,var(--ws-border));background:var(--ws-card-2)}
+.ws-tl-aborted{border-style:dashed;border-color:var(--ws-border-strong);background:var(--ws-card-2);opacity:.75}
+.ws-tl-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;font-size:12px;line-height:16px}
+.ws-tl-who{font-weight:600;overflow-wrap:anywhere}
+.ws-tl-at{margin-left:auto;color:var(--ws-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ws-tl-text{font-family:var(--font-sans);font-size:13px;line-height:19px;color:var(--ws-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+/* end Reports & Briefings, Thread Inspector */
 /* ------------------------------------------------------------------ Meetings ↔ Knowledge */
 .ws-kn-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--ws-radius);border:1px solid var(--ws-border-strong);background:var(--ws-card-2);color:var(--ws-text-2);font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;list-style:none;user-select:none;transition:background .12s,border-color .12s}
 .ws-kn-pill::-webkit-details-marker{display:none}
@@ -3436,3 +3753,17 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-make-kn-sub .ws-check-text span{font-size:12px;color:var(--ws-muted)}
 .ws-ms-rule-kn{display:inline-flex;align-items:center;gap:6px}
 .ws-kn-rule-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;border:1px solid color-mix(in srgb,var(--ws-purple) 40%,var(--ws-border));background:var(--ws-purple-bg);color:var(--ws-purple);font-size:11px;font-weight:500;white-space:nowrap}
+
+/* The run Inspector's sources, folded under the output (a brief reads dozens of them). */
+.ws-drawer-sources>summary{display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none}
+.ws-drawer-sources>summary::-webkit-details-marker{display:none}
+.ws-drawer-sources>summary .ws-icon{width:14px;height:14px;transform:rotate(-90deg);transition:transform .12s ease}
+.ws-drawer-sources[open]>summary .ws-icon{transform:none}
+@media (prefers-reduced-motion:reduce){.ws-drawer-sources>summary .ws-icon{transition:none}}
+
+/* A run's output Markdown inside its timeline bubble, then the points to act on under it. */
+.ws-tl-md{white-space:normal;padding:0;max-width:none}
+.ws-tl-md>:first-child{margin-top:0}
+.ws-tl-md>:last-child{margin-bottom:0}
+.ws-tl-md h2,.ws-tl-md h3,.ws-tl-md h4,.ws-tl-md h5,.ws-tl-md h6{font-size:13px;line-height:19px;margin:10px 0 2px;padding:0;border:0;letter-spacing:0}
+.ws-tl-items{display:grid;gap:6px;margin-top:12px}

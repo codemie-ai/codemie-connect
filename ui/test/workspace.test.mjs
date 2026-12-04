@@ -9,7 +9,7 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, connectionState, decisions, sourceCounts, conversation, collapseChats } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -703,6 +703,26 @@ test('connection state distinguishes sign-in, re-auth and other accounts', () =>
   assert.equal(decisions(s).length, 0, 'succeeded sync jobs are not decisions');
 });
 
+test('a review that expired is no longer a decision', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Math.floor(Date.now() / 1000);
+  const action = (id, data) => ({ id, kind: 'action', source: 'action', connectionId: null, workspaceId: 'personal', revision: id, updatedAt: 1, data });
+  s.records.push(
+    action('fresh', { state: 'prepared', expiresAt: now + 200 }),
+    action('expired', { state: 'prepared', expiresAt: now - 1 }),
+    action('refused', { state: 'rejected', expiresAt: now - 1 }),
+  );
+  assert.deepEqual(decisions(s).map(r => r.id), ['fresh', 'refused']);
+});
+
+test('only recent failed work is a decision', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Math.floor(Date.now() / 1000);
+  const job = (id, dueAt) => ({ id, kind: 'meeting_notes', state: 'failed', dueAt, workspaceId: 'personal', connectionId: null, result: 'Failed.' });
+  s.jobs = [job('today', now - 3600), job('last-week', now - 6 * 86400)];
+  assert.deepEqual(decisions(s).filter(d => d.kind === 'meeting_notes').map(j => j.id), ['today']);
+});
+
 test('inbox filters by channel and search without changing lanes', () => {
   const s = buildSnapshot(Date.now(), { photo: false });
   const base = { showArchived: false, showSnoozed: false, search: '', channel: 'all' };
@@ -1385,6 +1405,50 @@ test('Activity and the decisions call the due-today reminder by its name, not a 
   s.jobs.push(job('due-2', 'tasks_due:2026-11-19', 'failed', 'OS notification submission failed.'));
   const decisions = inbox(s, ctx({ lane: 'decisions' }));
   assert.match(decisions, /<strong>Tasks due today<\/strong><p>OS notification submission failed\.<\/p>/);
+});
+
+test('Retry is offered only for work that cannot have reached anyone yet', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Math.floor(Date.now() / 1000);
+  const job = (id, kind, payload = {}) => ({ id, workspaceId: 'personal', connectionId: null, kind, key: id, state: 'failed', dueAt: now - 60, leaseUntil: null, attempts: 1, policy: null, payload, result: `${id} failed` });
+  s.jobs.push(
+    job('sync-1', 'sync'),
+    job('twin-1', 'twin_reply'),
+    job('run-held', 'automation_run'),
+    job('run-posted', 'automation_run', { dispatchStartedAt: now - 30 }),
+  );
+  assert.equal(retryable(s.jobs.find(j => j.id === 'sync-1')), true);
+  assert.equal(retryable(s.jobs.find(j => j.id === 'twin-1')), false);
+  assert.equal(retryable(s.jobs.find(j => j.id === 'run-held')), true);
+  assert.equal(retryable(s.jobs.find(j => j.id === 'run-posted')), false);
+  const activity = settings(s, ctx({ settingsTab: 'activity' }));
+  const row = id => activity.split('<div class="ws-row">').find(r => r.includes(`${id} failed`)) || '';
+  assert.match(row('sync-1'), /data-action="job-retry"/);
+  assert.match(row('run-held'), /data-action="job-retry"/);
+  assert.doesNotMatch(row('twin-1'), /job-retry/);
+  assert.doesNotMatch(row('run-posted'), /job-retry/);
+  const decisions = inbox(s, ctx({ lane: 'decisions' }));
+  const card = text => decisions.split('class="ws-decision"').find(d => d.includes(text)) || '';
+  assert.match(card('twin-1 failed'), /data-tab="activity"/);
+  assert.doesNotMatch(card('twin-1 failed'), /job-retry/);
+  // A failed job reads in words, never as its code.
+  assert.match(card('twin-1 failed'), /<strong>Twin reply<\/strong>/);
+  s.jobs.push(job('check-1', 'transcript_check'));
+  assert.match(inbox(s, ctx({ lane: 'decisions' })), /<strong>Meeting transcript check<\/strong><p>check-1 failed<\/p>/);
+});
+
+test('A reply on its way shows as sending, with nothing to review; a refused one says why', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const action = (id, data) => ({ id, kind: 'action', source: 'action', connectionId: null, workspaceId: 'personal', revision: id, updatedAt: 1, data });
+  s.records.push(
+    action('a-going', { state: 'dispatching', review: { title: 'Reply to Ann' } }),
+    action('a-refused', { state: 'rejected', review: { title: 'Reply to Bob' }, message: 'The Teams participants changed. Review a new reply.' }),
+  );
+  const decisions = inbox(s, ctx({ lane: 'decisions' }));
+  const card = text => decisions.split('class="ws-decision"').find(d => d.includes(text)) || '';
+  assert.match(card('Reply to Ann'), /sending[\s\S]*On its way to Microsoft/);
+  assert.doesNotMatch(card('Reply to Ann'), /action-detail|Review before it expires/);
+  assert.match(card('Reply to Bob'), /The Teams participants changed\. Review a new reply\.[\s\S]*data-action="action-detail"/);
 });
 
 // ---------------------------------------------------------------- meetings

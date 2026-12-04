@@ -231,6 +231,66 @@ export function withAutomations(snapshot, nowMs) {
   return snapshot;
 }
 
+// ---------------------------------------------------------------- Reply Twin (Automations hub)
+// Written by the Rust twin contract tests: comm rules and Autopilot settings, held approvals,
+// the period digest, an inspected event, the skill pack status and two report runs.
+
+export const twinContract = () => ({
+  rules: contract('twin-comm-rules'), approvals: contract('twin-approvals'), digest: contract('twin-digest'),
+  inspect: contract('twin-inspect'), pack: contract('twin-skill-pack'), reports: contract('automation-report-runs'),
+});
+
+/**
+ * The Twin's records moved to `nowMs`: Autopilot settings and three Communication Rules, two
+ * approvals held 5 and 15 minutes ago, three activity events (Jordan's auto-reply an hour ago,
+ * Sam's draft and Elena's prevented collision), the daily and weekly report runs with their two
+ * workflows, and the Teams channel list `sources_more` caches. Every person is invented.
+ */
+export function twinRecords(nowMs) {
+  const now = Math.floor(nowMs / 1000);
+  const { rules, approvals, digest, inspect, reports } = twinContract();
+  const at = (r, ago, data = {}) => ({ ...r, updatedAt: now - ago, data: { ...r.data, ...data } });
+  const settings = rules.filter(r => r.kind === 'twin_settings').map(r => at(r, 86_400));
+  const commRules = rules.filter(r => r.kind === 'comm_rule').map((r, i) => at(r, 3600 * (i + 2)));
+  const held = approvals.map((r, i) => at(r, [300, 900][i] ?? 1200, { createdAt: now - ([300, 900][i] ?? 1200), triggerAt: now - ([330, 930][i] ?? 1230) }));
+  const activity = (id, ago, data) => ({ id, kind: 'twin_activity', source: 'local', connectionId: null, workspaceId: 'personal', revision: `l-${id}`, updatedAt: now - ago, data: { id, ...data, createdAt: now - ago, triggerAt: now - ago - 60 } });
+  const handled = Object.fromEntries(digest.handledEvents.map(ev => [ev.id, ev]));
+  const fromDigest = (ev, extra) => ({
+    outcome: ev.outcome, channel: ev.channel, targetLabel: ev.target, triggerSender: ev.triggerSender, triggerText: ev.triggerText,
+    why: ev.why, confidence: ev.confidence, playbookUsed: ev.playbook, messages: ev.messages, sentLines: ev.sentLines, riskFlags: [], ...extra,
+  });
+  const events = [
+    activity('act-jordan-1', 3600, { ...inspect.event }),
+    activity('act-sam-draft', 5400, fromDigest(handled['act-sam-draft'], { ruleId: 'rule-mail-stakeholders', targetKind: 'mail', triggerMessageId: 'm-critical', draftMessages: ['Hi Sam, the EU tenant sync p95 target stays under 2.5 s for Q4.'] })),
+    activity('act-elena-collision', 7200, fromDigest(handled['act-elena-collision'], { ruleId: null, targetKind: 'dm' })),
+  ];
+  const runs = reports.map((r, i) => {
+    const ago = [1800, 4 * 86_400][i] ?? 86_400;
+    return { ...r, updatedAt: now - ago + 5, data: { ...r.data, startedAt: now - ago } };
+  });
+  const { schedule } = contract('automation');
+  const workflow = (id, name, days, time, category) => ({
+    ...schedule, id, updatedAt: now - 86_400,
+    data: { ...schedule.data, id, name, trigger: { kind: 'schedule', days, time }, category, templateId: category === 'daily' ? 'daily-9am' : 'friday-wins', deliver: { ...schedule.data.deliver, report: true } },
+  });
+  const workflows = [workflow('auto-daily-plan', '09:00 Daily plan & prep', [1, 2, 3, 4, 5], '09:00', 'daily'), workflow('auto-weekly-wins', 'Friday weekly wins', [5], '16:00', 'weekly')];
+  const channels = {
+    id: 'channels', kind: 'catalog', source: 'catalog', connectionId: CID, workspaceId: null, revision: 'r-channels', updatedAt: now - 600,
+    data: { values: [
+      { id: 'team-eng:chan-release', teamId: 'team-eng', channelId: 'chan-release', teamName: 'Engineering', channelName: 'Release', displayName: 'Release', membershipType: 'standard', label: 'Engineering · #Release' },
+      { id: 'team-eng:chan-design', teamId: 'team-eng', channelId: 'chan-design', teamName: 'Engineering', channelName: 'Design', displayName: 'Design', membershipType: 'standard', label: 'Engineering · #Design' },
+    ] },
+  };
+  return { settings, rules: commRules, approvals: held, activity: events, runs, workflows, channels };
+}
+
+/** `snapshot` with the Twin's records (`twinRecords`). */
+export function withTwin(snapshot, nowMs) {
+  const t = twinRecords(nowMs);
+  snapshot.records.push(...t.settings, ...t.rules, ...t.approvals, ...t.activity, ...t.runs, ...t.workflows, t.channels);
+  return snapshot;
+}
+
 // ---------------------------------------------------------------- tasks
 // Written by the Rust test `contract_fixtures_match_the_real_tasks` (task-records.json,
 // task-delete.json): the body of a task as `task_save` stores it, and the `task_delete` answer.
