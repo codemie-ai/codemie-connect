@@ -24,23 +24,41 @@ pub fn runtime_ready(state: tauri::State<'_, crate::state::AppState>) -> CmdResu
 /// First launch (or an app update that pins a newer Node or CLI): installs what
 /// is missing. Emits `runtime:progress`.
 #[tauri::command]
-pub async fn ensure_runtime(app: AppHandle) -> CmdResult<()> {
+pub async fn ensure_runtime(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    updates: tauri::State<'_, crate::updates::Updates>,
+) -> CmdResult<()> {
     let _guard = RUNTIME_OPERATION_LOCK.lock().await;
     let result = imp::ensure_runtime(app).await;
-    if let Err(e) = &result {
-        crate::commands::logger::write_line(&format!("runtime install failed: {e}"), "stderr");
+    match &result {
+        Err(e) => {
+            crate::commands::logger::write_line(&format!("runtime install failed: {e}"), "stderr")
+        }
+        // The update schedule learns the version from the install itself: no CLI run, no check.
+        Ok(()) if !state.existing_cli_detected => {
+            if let Some(version) = imp::installed_cli_version() {
+                updates.record_cli(version);
+            }
+        }
+        Ok(()) => {}
     }
     result
 }
 
-/// Called after the app is up: installs a newer CLI from npm, if there is one.
+/// Installs a newer CLI from npm, if there is one ("too old → Update").
 /// Returns the version it moved to.
 #[tauri::command]
 pub async fn update_cli(
     state: tauri::State<'_, crate::state::AppState>,
+    updates: tauri::State<'_, crate::updates::Updates>,
 ) -> CmdResult<Option<String>> {
     let _guard = RUNTIME_OPERATION_LOCK.lock().await;
-    imp::update_cli(state.existing_cli_detected).await
+    let result = imp::update_cli(state.existing_cli_detected).await;
+    if let Ok(Some(version)) = &result {
+        updates.record_cli(version.clone());
+    }
+    result
 }
 
 /// Installs `version` of Connect's own CLI copy and switches to it; the update schedule calls
@@ -338,6 +356,11 @@ mod mac {
             ),
         }
         result
+    }
+
+    /// The CLI version Connect's copy runs: the finished dir the `cli` link points at.
+    pub fn installed_cli_version() -> Option<String> {
+        linked_version(&cli_link(&runtime_base(&home().ok()?)), "cli-")
     }
 
     /// At launch: drops what a previous update replaced. ensure_runtime does the
@@ -1442,6 +1465,11 @@ mod win {
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["version"].as_str().map(str::to_string))
+    }
+
+    /// The CLI version Connect's copy runs.
+    pub fn installed_cli_version() -> Option<String> {
+        installed_version(&runtime_dir().ok()?)
     }
 
     /// At launch: drops what an update stopped half-way left, also when the

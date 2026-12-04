@@ -12,7 +12,7 @@ pub const CHECK_EVERY: i64 = 6 * 60 * 60;
 /// After one, two, three or more failed checks in a row.
 const RETRY_AFTER: [i64; 3] = [15 * 60, 60 * 60, 6 * 60 * 60];
 
-/// Connect itself: the version that runs and the newest release.
+/// Connect itself: the version that runs and the newest release (GitHub).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppVersions {
@@ -22,6 +22,10 @@ pub struct AppVersions {
     pub url: Option<String>,
     /// The release notes the manifest carries, for "What's new".
     pub notes: Option<String>,
+    /// The last check that read the release manifest.
+    pub checked_at: Option<i64>,
+    /// Why the last check couldn't read it; cleared when one does.
+    pub error: Option<String>,
 }
 
 /// The CodeMie CLI Connect runs: the version on PATH and the newest on npm.
@@ -36,6 +40,10 @@ pub struct CliVersions {
     pub updated_from: Option<String>,
     /// … at this time.
     pub updated_at: Option<i64>,
+    /// The last check that read npm's latest version.
+    pub checked_at: Option<i64>,
+    /// Why the last check couldn't read it; cleared when one does.
+    pub error: Option<String>,
 }
 
 /// "Later" (hidden until a time) or "Skip this version".
@@ -54,13 +62,13 @@ pub struct Deferral {
 pub struct UpdatesFile {
     pub app: AppVersions,
     pub cli: CliVersions,
-    /// The last check that worked.
+    /// The last check where every source answered.
     pub checked_at: Option<i64>,
     /// The last check, whatever came of it.
     pub attempted_at: Option<i64>,
-    /// Checks that failed in a row.
+    /// Checks in a row where a source failed, in this run of Connect.
     pub failures: u32,
-    /// Why the last check failed; a check that works clears it.
+    /// What failed in the last check, a sentence per source; a check that works clears it.
     pub last_error: Option<String>,
     /// Update key -> the version the person was told about.
     pub notified: BTreeMap<String, String>,
@@ -102,6 +110,68 @@ impl UpdatesView {
             installable,
         }
     }
+}
+
+/// What one check learned from each source, or the sentence saying why it couldn't.
+pub struct Answers {
+    /// Connect's newest release and this platform's installer, from the manifest on GitHub.
+    pub app: Result<(String, String), String>,
+    /// The CLI's newest version on npm.
+    pub cli: Result<String, String>,
+    /// The CLI on PATH, when it answered.
+    pub cli_current: Option<String>,
+}
+
+/// Records a check made `at`: a source that answered updates its own fields even when the other
+/// failed. Either failing counts the round as failed for the backoff, and both are checked again
+/// together.
+pub fn record(f: &mut UpdatesFile, at: i64, answers: &Answers) {
+    f.attempted_at = Some(at);
+    match &answers.app {
+        Ok((latest, url)) => {
+            f.app.latest = Some(latest.clone());
+            f.app.url = Some(url.clone());
+            f.app.checked_at = Some(at);
+            f.app.error = None;
+        }
+        Err(e) => f.app.error = Some(e.clone()),
+    }
+    match &answers.cli {
+        Ok(latest) => {
+            f.cli.latest = Some(latest.clone());
+            f.cli.checked_at = Some(at);
+            f.cli.error = None;
+        }
+        Err(e) => f.cli.error = Some(e.clone()),
+    }
+    if let Some(current) = &answers.cli_current {
+        f.cli.current = Some(current.clone());
+    }
+    let errors: Vec<&str> = [&f.app.error, &f.cli.error]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    if errors.is_empty() {
+        f.checked_at = Some(at);
+        f.failures = 0;
+        f.last_error = None;
+    } else {
+        f.failures += 1;
+        f.last_error = Some(errors.join(" "));
+    }
+}
+
+/// The saved state as a launch at `started_at` starts from it: what failed in an earlier run of
+/// Connect is history, so the backoff starts at 15 minutes again and no old error shows.
+pub fn for_launch(mut f: UpdatesFile, started_at: i64) -> UpdatesFile {
+    if f.attempted_at.is_none_or(|at| at < started_at) {
+        f.failures = 0;
+        f.last_error = None;
+        f.app.error = None;
+        f.cli.error = None;
+    }
+    f
 }
 
 /// When the next check is due, for a Connect launched at `started_at`: 30 s after launch, then
@@ -190,6 +260,66 @@ mod tests {
         assert_eq!(next_check_at(&failed(at, 9), LAUNCH), at + 6 * 3600);
     }
 
+    fn answers(app: bool, cli: bool) -> Answers {
+        Answers {
+            app: if app {
+                Ok(("3.1.0".into(), "https://example.test/3.1.0.dmg".into()))
+            } else {
+                Err("GitHub: offline.".into())
+            },
+            cli: if cli {
+                Ok("0.17.6".into())
+            } else {
+                Err("npm: offline.".into())
+            },
+            cli_current: Some("0.17.5".into()),
+        }
+    }
+
+    #[test]
+    fn failures_from_an_earlier_launch_start_the_backoff_over() {
+        // Quit offline after three failed checks, launched offline again.
+        let mut f = failed(LAUNCH - 60, 3);
+        f.cli.error = Some("npm: offline.".into());
+        let mut f = for_launch(f, LAUNCH);
+        assert_eq!((f.failures, f.last_error.as_deref()), (0, None));
+        assert_eq!(f.cli.error, None, "yesterday's error doesn't show");
+        assert_eq!(f.checked_at, Some(LAUNCH - 3600), "what was learned stays");
+        record(&mut f, LAUNCH + 30, &answers(false, false));
+        assert_eq!(f.failures, 1);
+        assert_eq!(next_check_at(&f, LAUNCH), LAUNCH + 30 + 15 * 60);
+        // Failures of this launch carry on.
+        assert_eq!(for_launch(failed(LAUNCH + 30, 2), LAUNCH).failures, 2);
+    }
+
+    #[test]
+    fn a_source_that_answered_is_kept_when_the_other_failed() {
+        // The manifest is down, npm answers.
+        let mut f = UpdatesFile::default();
+        record(&mut f, LAUNCH + 30, &answers(false, true));
+        assert_eq!(f.cli.latest.as_deref(), Some("0.17.6"));
+        assert_eq!(f.cli.checked_at, Some(LAUNCH + 30));
+        assert_eq!(f.cli.error, None);
+        assert_eq!(f.app.error.as_deref(), Some("GitHub: offline."));
+        assert_eq!(f.app.checked_at, None);
+        assert_eq!((f.failures, f.checked_at), (1, None));
+        assert_eq!(f.last_error.as_deref(), Some("GitHub: offline."));
+
+        // The reverse, in the next round: each source keeps what it last learned.
+        record(&mut f, LAUNCH + 930, &answers(true, false));
+        assert_eq!(f.app.latest.as_deref(), Some("3.1.0"));
+        assert_eq!(f.app.checked_at, Some(LAUNCH + 930));
+        assert_eq!(f.app.error, None);
+        assert_eq!(f.cli.latest.as_deref(), Some("0.17.6"));
+        assert_eq!(f.cli.checked_at, Some(LAUNCH + 30));
+        assert_eq!(f.cli.error.as_deref(), Some("npm: offline."));
+        assert_eq!((f.failures, f.checked_at), (2, None));
+
+        record(&mut f, LAUNCH + 4530, &answers(true, true));
+        assert_eq!((f.failures, f.checked_at), (0, Some(LAUNCH + 4530)));
+        assert_eq!((f.last_error, f.cli.error), (None, None));
+    }
+
     #[test]
     fn long_sleep_runs_one_overdue_check() {
         // Checked 30 s after launch, then the Mac slept for three days.
@@ -243,6 +373,8 @@ mod tests {
                 latest: Some("3.1.0".into()),
                 url: Some("https://example.test/CodeMie-Connect-3.1.0-aarch64.dmg".into()),
                 notes: Some("Faster CodeMie settings.".into()),
+                checked_at: Some(LAUNCH + 30),
+                error: None,
             },
             cli: CliVersions {
                 current: Some("0.17.6".into()),
@@ -250,6 +382,8 @@ mod tests {
                 own: false,
                 updated_from: Some("0.17.5".into()),
                 updated_at: Some(LAUNCH + 40),
+                checked_at: Some(LAUNCH + 30),
+                error: None,
             },
             checked_at: Some(LAUNCH + 30),
             attempted_at: Some(LAUNCH + 30),

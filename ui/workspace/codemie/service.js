@@ -291,9 +291,9 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
   }
 
   /**
-   * What Connect's update schedule last found: the CLI that runs, npm's latest and when it checked.
-   * The start of a round (`checking`) only repeats what is known, so it is skipped: it could undo a
-   * version this page read itself since. A new CLI reads the agents again.
+   * What Connect's update schedule last found: the CLI that runs, npm's latest and when npm last
+   * answered. The start of a round (`checking`) only repeats what is known, so it is skipped: it
+   * could undo a version this page read itself since. A new CLI reads the agents again.
    */
   function applyUpdates(view, { reload = true } = {}) {
     const cli = view?.cli;
@@ -301,7 +301,7 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     const before = cm.runtime.version;
     if (typeof cli.current === 'string' && VERSION.test(cli.current)) cm.runtime.version = cli.current;
     cm.runtime.latest = typeof cli.latest === 'string' && VERSION.test(cli.latest) ? cli.latest : null;
-    if (Number.isFinite(view.checkedAt)) cm.runtime.checkedAt = view.checkedAt * 1000;
+    if (Number.isFinite(cli.checkedAt)) cm.runtime.checkedAt = cli.checkedAt * 1000;
     const changed = !!before && cm.runtime.version !== before;
     if (cm.runtime.shadowed && cm.runtime.version !== cm.runtime.shadowed.version) cm.runtime.shadowed = null;
     writeCache();
@@ -333,9 +333,9 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
         un();
         ensuring = null;
       }
+      // The download told the schedule which CLI it installed (`updates:changed`); the schedule
+      // moves it to a newer one in its own time, not on top of setup.
       await load({ force: true });
-      // A fresh download may hold an older CLI: check now rather than at the next scheduled round.
-      invoke('updates_check', { force: true }).then((view) => applyUpdates(view)).catch(() => {});
     })();
     return ensuring;
   }
@@ -346,9 +346,12 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     const hs = await invoke('check_handshake_state').catch(() => null);
     if (hs?.global_found) cm.runtime.ownCli = { version: hs.global_version || null, bundledFirst: !!hs.bundled_takes_precedence };
     cm.org = (await invoke('codemie_org_defaults').catch(() => null)) || null;
-    // The CLI's version comes from Connect's update schedule, never a CLI run at launch.
-    applyUpdates(await invoke('updates_status').catch(() => null), { reload: false });
-    await listen('updates:changed', (e) => applyUpdates(e?.payload));
+    // The CLI's version comes from Connect's update schedule, never a CLI run at launch. Heard
+    // first: every change after that is sent, so a change heard before the status answer is newer.
+    let heard = false;
+    await listen('updates:changed', (e) => { heard = true; applyUpdates(e?.payload); });
+    const status = await invoke('updates_status').catch(() => null);
+    if (!heard) applyUpdates(status, { reload: false });
     if (!ready) ensureRuntime().catch(() => {});
     else cm.runtime.state = 'ready';
     // Boot resumes once config is read; the CLI reads carry on behind it.
@@ -518,6 +521,9 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
           throw Object.assign(new Error(message), { output: r.output });
         }
         cm.runtime.shadowed = null;
+        // The schedule never installs over the person's CLI, so this is a plain check: it learns
+        // the version that runs now, which the next launch draws.
+        invoke('updates_check', { force: true }).then((view) => applyUpdates(view)).catch(() => {});
       }
       await load({ force: true });
     }, { busy: own ? 'install' : true });
@@ -532,7 +538,8 @@ export function createCodemieService({ invoke, listen, runLog, platform, now = D
     return operation('cli', async () => {
       const view = await invoke('updates_check', { force: true });
       applyUpdates(view);
-      if (view?.failures > 0) throw new Error(view.lastError || 'Connect couldn’t check for a new CodeMie CLI.');
+      // Only npm failing fails this check; GitHub (Connect's own release) is not the CLI's.
+      if (view?.cli?.error) throw new Error(view.cli.error);
     }, { blocksQuit: false });
   }
 

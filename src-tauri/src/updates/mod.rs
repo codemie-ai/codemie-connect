@@ -31,6 +31,8 @@ pub type Busy = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type Install = Arc<dyn Fn(String) -> BoxFuture<'static, CmdResult<String>> + Send + Sync>;
 /// Tells the person about `(key, version)`; answers whether anyone was told.
 pub type Notify = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+/// The client for the checks, or why there is none.
+pub type Http = std::result::Result<reqwest::Client, String>;
 
 /// What the service needs from the app; tests set every field.
 pub struct UpdateDeps {
@@ -41,20 +43,24 @@ pub struct UpdateDeps {
     pub manifest_url: String,
     /// The CLI's latest version on npm.
     pub registry_url: String,
-    pub http: reqwest::Client,
+    pub http: Http,
     /// `AppState.existing_cli_detected`: the person's own CLI, which Connect never installs over.
     pub own_cli: bool,
     /// Prints the version of the CLI on PATH (`codemie --version`).
     pub version_cmd: String,
 }
 
-/// The client for the checks: 10 s to connect, 30 s for the whole answer.
-pub fn http_client() -> reqwest::Client {
+/// The client for the checks: 10 s to connect, 30 s for the whole answer. One that can't be built
+/// is an error every check reports, never a client without those limits.
+pub fn http_client() -> Http {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()
-        .unwrap_or_default()
+        .map_err(|e| {
+            log::error!("update checks have no HTTP client: {e}");
+            format!("Connect couldn't set up its network client ({e}).")
+        })
 }
 
 /// Unix seconds.
@@ -122,7 +128,7 @@ impl Updates {
         app_version: &str,
     ) -> Self {
         let path = default_root.join(FILE_NAME);
-        let mut file = state::load(&path);
+        let mut file = state::for_launch(state::load(&path), started_at);
         file.app.current = Some(app_version.into());
         file.cli.own = deps.own_cli;
         Self(Arc::new(Inner {
@@ -226,6 +232,7 @@ impl Updates {
     }
 
     async fn rounds(self, mut check: bool) {
+        let mut stopped = Stopped(Some(self.clone()));
         loop {
             if check {
                 self.check_now().await;
@@ -243,9 +250,39 @@ impl Updates {
             };
             match next {
                 Some(next_checks) => check = next_checks,
-                None => return,
+                None => break,
             }
         }
+        stopped.0 = None;
+    }
+
+    /// A round panicked: ends it and the one asked for after it as failed, so the schedule goes
+    /// on and whoever waits gets an answer.
+    fn stopped(&self) {
+        let error = "Connect's update check stopped unexpectedly. It tries again later.";
+        self.0.state.clear_poison();
+        {
+            let mut s = self
+                .0
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.running = false;
+            s.checking = false;
+            s.install = None;
+            if s.again.take().is_some() {
+                s.started += 1;
+            }
+            self.0.ended.send_replace(s.started);
+            let f = &mut s.file;
+            f.attempted_at = Some(now());
+            f.failures += 1;
+            f.last_error = Some(error.into());
+            f.app.error = Some(error.into());
+            f.cli.error = Some(error.into());
+            self.save(&s.file);
+        }
+        self.emit();
     }
 
     async fn ended(&self, round: u64) {
@@ -259,48 +296,29 @@ impl Updates {
         self.0.state.lock().unwrap().checking = true;
         self.emit();
         let d = &self.0.deps;
-        let (app, cli_latest, cli_current) = tokio::join!(
-            fetch_manifest(&d.http, &d.manifest_url),
+        let (app, cli, cli_current) = tokio::join!(
+            app_latest(&d.http, &d.manifest_url),
             registry_latest(&d.http, &d.registry_url),
             cli_version(&d.version_cmd),
         );
-        let at = now();
+        let answers = state::Answers {
+            app,
+            cli,
+            cli_current,
+        };
         let news = {
             let mut s = self.0.state.lock().unwrap();
-            let f = &mut s.file;
-            let mut errors = Vec::new();
-            f.attempted_at = Some(at);
-            match app {
-                Ok((latest, url)) => {
-                    f.app.latest = Some(latest);
-                    f.app.url = Some(url);
-                }
-                Err(e) => errors.push(e.to_string()),
-            }
-            match &cli_latest {
-                Ok(latest) => f.cli.latest = Some(latest.clone()),
-                Err(e) => errors.push(e.clone()),
-            }
-            if let Some(current) = &cli_current {
-                f.cli.current = Some(current.clone());
-            }
-            if errors.is_empty() {
-                f.checked_at = Some(at);
-                f.failures = 0;
-                f.last_error = None;
-            } else {
-                f.failures += 1;
-                f.last_error = Some(errors.join(" "));
-            }
+            state::record(&mut s.file, now(), &answers);
+            let f = &s.file;
             // Connect's own copy moves to the newest CLI when this check read both versions; the
             // person's own is only reported.
-            let install = match (&cli_latest, &cli_current) {
-                (Ok(latest), Some(current)) if !f.cli.own && is_newer_version(current, latest) => {
+            let install = match (&answers.cli, &answers.cli_current) {
+                (Ok(latest), Some(current)) if !f.cli.own && is_newer_cli(current, latest) => {
                     Some(latest.clone())
                 }
                 _ => None,
             };
-            let news = news(f);
+            let news = news(f, answers.app.is_ok(), answers.cli.is_ok());
             s.install = install;
             s.checking = false;
             self.save(&s.file);
@@ -326,25 +344,35 @@ impl Updates {
         if (self.0.deps.busy)() {
             return;
         }
-        let (version, from) = {
-            let mut s = self.0.state.lock().unwrap();
-            let Some(version) = s.install.take() else {
-                return;
-            };
-            (version, s.file.cli.current.clone())
+        let Some(version) = self.0.state.lock().unwrap().install.take() else {
+            return;
         };
         // A failed install is logged where it ran (`runtime::install_cli_version`); the next
         // check finds the version again.
-        let Ok(runs) = (self.0.deps.install)(version).await else {
-            return;
-        };
+        if let Ok(runs) = (self.0.deps.install)(version).await {
+            self.record_cli(runs);
+        }
+    }
+
+    /// Connect's own CLI copy runs `version` now: after the schedule's install, or one Connect
+    /// ran outside it (the first download, the "too old" Update). Saved and sent, with no check.
+    pub fn record_cli(&self, version: String) {
         {
-            let mut s = self.0.state.lock().unwrap();
-            if from.as_deref() != Some(runs.as_str()) {
-                s.file.cli.updated_from = from;
-                s.file.cli.updated_at = Some(now());
+            let mut guard = self.0.state.lock().unwrap();
+            let s = &mut *guard;
+            let cli = &mut s.file.cli;
+            if cli.current.as_ref().is_some_and(|from| *from != version) {
+                cli.updated_from = cli.current.clone();
+                cli.updated_at = Some(now());
             }
-            s.file.cli.current = Some(runs);
+            // An install a check found for this version or an older one is done.
+            if s.install
+                .as_deref()
+                .is_some_and(|pending| !is_newer_cli(&version, pending))
+            {
+                s.install = None;
+            }
+            cli.current = Some(version);
             self.save(&s.file);
         }
         self.emit();
@@ -378,25 +406,46 @@ impl Updates {
     }
 }
 
-/// The new versions to tell the person about: a newer Connect, and a newer CLI when it is their
-/// own (Connect updates its own copy itself).
-fn news(f: &UpdatesFile) -> Vec<(&'static str, String)> {
-    let newer = |current: &Option<String>, latest: &Option<String>| match (current, latest) {
-        (Some(current), Some(latest)) if is_newer_version(current, latest) => Some(latest.clone()),
+/// Clears the rounds when one panics (dropped with the task), unless they ended on their own.
+struct Stopped(Option<Updates>);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if let Some(updates) = self.0.take() {
+            updates.stopped();
+        }
+    }
+}
+
+/// The new versions to tell the person about, from the sources that answered this check: a newer
+/// Connect, and a newer CLI when it is their own (Connect updates its own copy itself).
+fn news(f: &UpdatesFile, app_answered: bool, cli_answered: bool) -> Vec<(&'static str, String)> {
+    let app = match (&f.app.current, &f.app.latest) {
+        (Some(current), Some(latest)) if app_answered && is_newer_version(current, latest) => {
+            Some(("update:app", latest.clone()))
+        }
         _ => None,
     };
-    let app = newer(&f.app.current, &f.app.latest).map(|v| ("update:app", v));
-    let cli = f
-        .cli
-        .own
-        .then(|| newer(&f.cli.current, &f.cli.latest))
-        .flatten()
-        .map(|v| ("update:cli", v));
+    let cli = match (&f.cli.current, &f.cli.latest) {
+        (Some(current), Some(latest))
+            if cli_answered && f.cli.own && is_newer_cli(current, latest) =>
+        {
+            Some(("update:cli", latest.clone()))
+        }
+        _ => None,
+    };
     [app, cli]
         .into_iter()
         .flatten()
         .filter(|(key, version)| should_notify(f, key, version))
         .collect()
+}
+
+/// `latest` is a newer CLI than `current` in semver order, where a prerelease comes before its
+/// release (`0.18.0-beta.1` < `0.18.0`). Anything that isn't a version is never newer.
+fn is_newer_cli(current: &str, latest: &str) -> bool {
+    let parse = |v: &str| semver::Version::parse(v.strip_prefix('v').unwrap_or(v));
+    matches!((parse(current), parse(latest)), (Ok(current), Ok(latest)) if latest > current)
 }
 
 /// The keys update items go by.
@@ -413,23 +462,34 @@ fn is_update_key(key: &str) -> bool {
     })
 }
 
-/// The CLI's latest version on npm.
-async fn registry_latest(http: &reqwest::Client, url: &str) -> std::result::Result<String, String> {
-    let failed = |e: reqwest::Error| format!("Failed to fetch the latest CodeMie CLI version: {e}");
+/// Connect's newest release and this platform's installer, from the manifest on GitHub; an error
+/// is a sentence naming GitHub.
+async fn app_latest(http: &Http, url: &str) -> std::result::Result<(String, String), String> {
+    let failed =
+        |e: &dyn std::fmt::Display| format!("Couldn't check GitHub for a new Connect: {e}");
+    let http = http.as_ref().map_err(|e| failed(e))?;
+    fetch_manifest(http, url).await.map_err(|e| failed(&e))
+}
+
+/// The CLI's latest version on npm; an error is a sentence naming npm.
+async fn registry_latest(http: &Http, url: &str) -> std::result::Result<String, String> {
+    let failed =
+        |e: &dyn std::fmt::Display| format!("Couldn't check npm for a new CodeMie CLI: {e}");
+    let http = http.as_ref().map_err(|e| failed(e))?;
     let answer: serde_json::Value = http
         .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(failed)?
+        .map_err(|e| failed(&e))?
         .json()
         .await
-        .map_err(failed)?;
+        .map_err(|e| failed(&e))?;
     answer["version"]
         .as_str()
         .filter(|v| semver::Version::parse(v).is_ok())
         .map(str::to_string)
-        .ok_or_else(|| "The npm registry named no CodeMie CLI version.".to_string())
+        .ok_or_else(|| failed(&"its answer named no version."))
 }
 
 /// The version of the CLI on PATH, through the time-limited runner; `None` when it doesn't answer.
@@ -566,11 +626,11 @@ mod tests {
             }),
             manifest_url: format!("{base}/manifest.json"),
             registry_url: format!("{base}/@codemieai/code/latest"),
-            http: reqwest::Client::builder()
+            http: Ok(reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(10))
                 .build()
-                .unwrap(),
+                .unwrap()),
             own_cli,
             version_cmd: "echo 0.17.5".into(),
         }
@@ -621,7 +681,18 @@ mod tests {
         let view = updates.check(true).await;
         assert_eq!(view.failures, 1);
         let error = view.last_error.clone().expect("a reason");
-        assert!(error.contains("manifest"), "{error}");
+        // A sentence per source, naming it.
+        assert!(
+            error.contains("Couldn't check GitHub for a new Connect")
+                && error.contains("Couldn't check npm for a new CodeMie CLI"),
+            "{error}"
+        );
+        assert!(view
+            .app
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("GitHub")));
+        assert!(view.cli.error.as_deref().is_some_and(|e| e.contains("npm")));
         assert_eq!(view.checked_at, None);
         let attempted = view.attempted_at.expect("attempted");
         assert_eq!(view.next_check_at, attempted + 900);
@@ -748,6 +819,125 @@ mod tests {
             .is_empty());
     }
 
+    #[tokio::test]
+    async fn manifest_down_npm_up_still_moves_the_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        let mut d = deps(&base, false, &fake);
+        d.manifest_url = format!("{OFFLINE}/manifest.json");
+        let updates = open(dir.path(), d);
+        let view = updates.check(true).await;
+        assert_eq!(view.cli.latest.as_deref(), Some("0.17.6"));
+        assert!(view.cli.checked_at.is_some());
+        assert_eq!(view.cli.error, None);
+        assert!(view
+            .app
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("GitHub")));
+        assert_eq!((view.failures, view.checked_at), (1, None));
+        assert_eq!(fake.installs(), ["0.17.6"], "npm answered");
+    }
+
+    #[tokio::test]
+    async fn a_failed_round_tells_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        // An earlier check found both, and nobody was told then.
+        let saved = UpdatesFile {
+            app: state::AppVersions {
+                latest: Some("3.1.0".into()),
+                ..Default::default()
+            },
+            cli: state::CliVersions {
+                current: Some("0.17.5".into()),
+                latest: Some("0.17.6".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state::save(&dir.path().join("updates.json"), &saved).unwrap();
+        let fake = Arc::new(Fake::default());
+        let updates = open(dir.path(), deps(OFFLINE, true, &fake));
+        let view = updates.check(true).await;
+        assert_eq!(view.failures, 1);
+        assert!(fake.told().is_empty(), "nothing this check learned");
+    }
+
+    #[tokio::test]
+    async fn an_install_connect_ran_elsewhere_is_recorded_without_a_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::ZERO).await;
+        let fake = Arc::new(Fake::default());
+        fake.busy.store(true, SeqCst);
+        let updates = open(dir.path(), deps(&base, false, &fake));
+        // A check found 0.17.6 while setup ran, so its install waits.
+        updates.check(true).await;
+        let checked = hits.load(SeqCst);
+        // The "too old" Update installs it first.
+        updates.record_cli("0.17.6".into());
+        let view = updates.view();
+        assert_eq!(view.cli.current.as_deref(), Some("0.17.6"));
+        assert_eq!(view.cli.updated_from.as_deref(), Some("0.17.5"));
+        assert!(view.cli.updated_at.is_some());
+        let heard = updates.events().last().unwrap().clone();
+        assert_eq!(heard.cli.current.as_deref(), Some("0.17.6"));
+        let saved = state::load(&dir.path().join("updates.json"));
+        assert_eq!(saved.cli.current.as_deref(), Some("0.17.6"));
+        assert_eq!(hits.load(SeqCst), checked, "no check");
+        // The install the check found is done: nothing runs once CodeMie is free.
+        fake.busy.store(false, SeqCst);
+        updates.tick(now() + 60);
+        updates.settled().await;
+        assert!(fake.installs().is_empty());
+
+        // A first download, with nothing known yet: only the version.
+        let dir = tempfile::tempdir().unwrap();
+        let updates = open(dir.path(), deps(OFFLINE, false, &Arc::default()));
+        updates.record_cli("0.17.5".into());
+        let cli = updates.view().cli;
+        assert_eq!(cli.current.as_deref(), Some("0.17.5"));
+        assert_eq!((cli.updated_from, cli.updated_at), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_round_ends_and_the_schedule_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, hits) = serve(Duration::ZERO).await;
+        let mut d = deps(&base, false, &Arc::default());
+        d.install = Arc::new(|_: String| -> BoxFuture<'static, CmdResult<String>> {
+            Box::pin(async { panic!("the install blew up") })
+        });
+        let updates = open(dir.path(), d);
+        let answer = |updates: Updates| async move {
+            tokio::time::timeout(Duration::from_secs(10), updates.check(true))
+                .await
+                .expect("the waiter got an answer")
+        };
+        let view = answer(updates.clone()).await;
+        let error = view.last_error.clone().unwrap_or_default();
+        assert!(error.contains("stopped unexpectedly"), "{error}");
+        assert!(view.app.error.is_some() && view.cli.error.is_some());
+        assert!(!view.checking);
+        // The schedule isn't stuck: the next check runs.
+        let view = answer(updates.clone()).await;
+        assert_eq!(hits.load(SeqCst), 4);
+        assert!(!view.checking);
+    }
+
+    #[test]
+    fn cli_versions_order_prereleases_before_their_release() {
+        assert!(is_newer_cli("0.18.0-beta.1", "0.18.0"));
+        assert!(!is_newer_cli("0.18.0", "0.18.0-beta.1"));
+        assert!(is_newer_cli("0.17.6", "0.18.0-beta.1"));
+        assert!(!is_newer_cli("0.18.0-beta.1", "0.17.9"));
+        assert!(is_newer_cli("0.17.9", "0.17.10"));
+        assert!(!is_newer_cli("0.17.6", "0.17.6"));
+        assert!(!is_newer_cli("0.17.6", "latest"));
+        // What the numeric compare got wrong: it reads 0.18.0-beta.1 as 0.18.1.
+        assert!(is_newer_version("0.18.0", "0.18.0-beta.1"));
+    }
+
     #[test]
     fn defer_keeps_later_and_skip_and_refuses_other_keys() {
         let dir = tempfile::tempdir().unwrap();
@@ -807,6 +997,8 @@ mod tests {
                 latest: Some("3.1.0".into()),
                 url: Some("https://github.com/codemie-ai/codemie-connect/releases/download/v3.1.0/CodeMie-Connect-3.1.0-aarch64.dmg".into()),
                 notes: None,
+                checked_at: Some(checked),
+                error: None,
             },
             cli: state::CliVersions {
                 current: Some("0.17.6".into()),
@@ -814,6 +1006,8 @@ mod tests {
                 own: false,
                 updated_from: Some("0.17.5".into()),
                 updated_at: Some(checked + 40),
+                checked_at: Some(checked),
+                error: None,
             },
             checked_at: Some(checked),
             attempted_at: Some(checked),

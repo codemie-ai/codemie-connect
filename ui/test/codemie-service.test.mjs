@@ -474,11 +474,15 @@ test('own_cli_linked_to_a_checkout_names_the_folder', async () => {
 
 // Connect's update schedule (Rust) reads the CLI's version and the registry's latest; the page
 // draws what it last found and never starts a CLI process for it at launch.
-const updatesView = ({ current = '0.17.6', latest = '0.17.6', own = false, checkedAt = 1_800_000_000, checking = false, failures = 0, lastError = null } = {}) => ({
-  app: { current: '3.0.0', latest: null, url: null, notes: null },
-  cli: { current, latest, own, updatedFrom: null, updatedAt: null },
-  checkedAt, attemptedAt: checkedAt, failures, lastError, deferred: {}, checking, nextCheckAt: checkedAt + 21_600, installable: true,
-});
+const updatesView = ({ current = '0.17.6', latest = '0.17.6', own = false, checkedAt = 1_800_000_000, cliCheckedAt = checkedAt, checking = false, appError = null, cliError = null } = {}) => {
+  const failed = !!(appError || cliError);
+  return {
+    app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: appError ? null : checkedAt, error: appError },
+    cli: { current, latest, own, updatedFrom: null, updatedAt: null, checkedAt: cliCheckedAt, error: cliError },
+    checkedAt: failed ? null : checkedAt, attemptedAt: checkedAt, failures: failed ? 1 : 0, lastError: [appError, cliError].filter(Boolean).join(' ') || null,
+    deferred: {}, checking, nextCheckAt: checkedAt + (failed ? 900 : 21_600), installable: true,
+  };
+};
 
 test('check_again_forgets_the_shadow_once_a_new_version_runs', async () => {
   let running = '0.17.1';
@@ -529,9 +533,36 @@ test('own_cli_check_uses_updates_check', async () => {
   assert.deepEqual(h.calls.filter((c) => c.name === 'updates_check').map((c) => c.args), [{ force: true }]);
   assert.ok(!names(h.calls).some((n) => /self-update|--version/.test(n)), 'no CLI process for a check');
   assert.deepEqual([h.svc.state.runtime.latest, h.svc.state.runtime.checkedAt], ['0.17.6', 1_800_000_200_000]);
-  answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, failures: 1, lastError: 'Failed to fetch the latest CodeMie CLI version: offline' });
-  await assert.rejects(() => h.svc.checkCli(), /offline/);
+  answer = updatesView({ current: '0.17.5', latest: '0.17.6', own: true, cliError: 'Couldn’t check npm for a new CodeMie CLI: offline' });
+  await assert.rejects(() => h.svc.checkCli(), /npm for a new CodeMie CLI: offline/);
   assert.match(h.svc.state.errors.cli.message, /offline/);
+});
+
+test('cli_check_succeeds_when_only_connect_failed', async () => {
+  const appError = 'Couldn’t check GitHub for a new Connect: offline';
+  const h = harness({ direct: { updates_check: updatesView({ current: '0.17.5', latest: '0.17.6', own: true, cliCheckedAt: 1_800_000_300, appError }) } });
+  ownCli(h, '0.17.5', null);
+  await h.svc.checkCli();
+  assert.equal(h.svc.state.errors.cli, undefined, 'GitHub failing is not the CLI’s problem');
+  assert.deepEqual([h.svc.state.runtime.latest, h.svc.state.runtime.checkedAt], ['0.17.6', 1_800_000_300_000], 'Checked is when npm answered');
+});
+
+test('ensure_runtime_does_not_force_a_check', async () => {
+  // The download tells the schedule what it installed (Rust); the schedule moves the CLI later.
+  const h = harness({ capture: PROXY, direct: { runtime_ready: false, ensure_runtime: () => { h.emit('updates:changed', updatesView({ current: '0.17.5' })); return null; } } });
+  await h.svc.boot();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(h.svc.state.runtime.state, 'ready');
+  assert.equal(h.svc.state.runtime.version, '0.17.5', 'the version the download recorded');
+  assert.ok(!names(h.calls).includes('updates_check'), 'no check right after the download');
+  assert.ok(!names(h.calls).includes('update_cli'), 'no second install');
+});
+
+test('an_update_heard_during_boot_is_kept', async () => {
+  // The schedule's answer lands while boot reads the status: the newer one stays.
+  const h = harness({ capture: PROXY, direct: { runtime_ready: true, updates_status: () => { h.emit('updates:changed', updatesView({ current: '0.17.7' })); return updatesView({ current: '0.17.6' }); } } });
+  await h.svc.boot();
+  assert.equal(h.svc.state.runtime.version, '0.17.7');
 });
 
 test('own_cli_update_that_takes_is_quiet', async () => {
@@ -545,6 +576,8 @@ test('own_cli_update_that_takes_is_quiet', async () => {
   await h.svc.updateCli();
   assert.equal(h.svc.state.errors.cli, undefined);
   assert.equal(h.svc.state.runtime.version, '0.17.2');
+  // The schedule never installs over the person's CLI, so this is a plain check: it learns 0.17.2.
+  assert.deepEqual(h.calls.filter((c) => c.name === 'updates_check').map((c) => c.args), [{ force: true }]);
 });
 
 test('prefCache_treats_unreadable_values_as_no_cache', () => {

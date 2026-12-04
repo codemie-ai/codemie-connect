@@ -89,7 +89,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       // Connect's update schedule, shaped like the updates-status contract fixture.
       case 'updates_status': case 'updates_check': {
         const at = Math.floor(Date.now() / 1000);
-        return { app: { current: '3.0.0', latest: null, url: null, notes: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
+        return { app: { current: '3.0.0', latest: null, url: null, notes: null, checkedAt: at, error: null }, cli: { current: '0.17.5', latest: '0.17.5', own: false, updatedFrom: null, updatedAt: null, checkedAt: at, error: null }, checkedAt: at, attemptedAt: at, failures: 0, lastError: null, deferred: {}, checking: false, nextCheckAt: at + 21600, installable: true };
       }
       case 'check_handshake_state': return { global_found: false, global_version: null, bundled_takes_precedence: false };
       case 'codemie_org_defaults': return null;
