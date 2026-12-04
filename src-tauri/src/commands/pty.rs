@@ -67,9 +67,19 @@ fn pty_env_pairs_for(home: &str, existing_path: &str, windows: bool) -> Vec<(Str
     pairs
 }
 
-/// Reads the platform's home-dir env var and delegates to `pty_env_pairs_for`.
-/// This is the only place in this module that touches the process
-/// environment for home-dir resolution. `spawn_pty` is a spawn path
+/// `spawn_pty`'s environment: the PTY's (`pty_env_pairs_for`), with the CLI's check for a newer
+/// copy of itself turned off (`runner::NO_UPDATE_CHECK`). Guided setup runs `codemie setup` there
+/// headlessly (`ui/setup-driver.js`), where the person would never see the CLI update itself.
+/// The dock's terminals (`terminal.rs`) are the person's own and keep the check.
+fn spawn_env_pairs_for(home: &str, existing_path: &str, windows: bool) -> Vec<(String, String)> {
+    let (name, value) = crate::commands::runner::NO_UPDATE_CHECK;
+    let mut pairs = pty_env_pairs_for(home, existing_path, windows);
+    pairs.push((name.to_string(), value.to_string()));
+    pairs
+}
+
+/// Reads the platform's home-dir env var and delegates to `pty_env_pairs_for`:
+/// the environment of the dock's terminals (`terminal.rs`), a spawn path
 /// independent of `runner.rs::shell_cmd`, so it needs the shared npm_env
 /// helper wired in separately.
 pub(crate) fn pty_env_pairs(existing_path: &str) -> Vec<(String, String)> {
@@ -107,7 +117,7 @@ pub fn spawn_pty(
         let mut b = CommandBuilder::new("/bin/zsh");
         b.arg("-lc");
         b.arg(&cmd);
-        for (k, v) in pty_env_pairs(&path) {
+        for (k, v) in spawn_env_pairs_for(&home, &path, false) {
             b.env(k, v);
         }
         if !home.is_empty() {
@@ -121,7 +131,7 @@ pub fn spawn_pty(
         let profile = std::env::var("USERPROFILE").unwrap_or_default();
         let mut b = CommandBuilder::new("powershell.exe");
         b.args(["-NoProfile", "-Command", &cmd]);
-        for (k, v) in pty_env_pairs(&path) {
+        for (k, v) in spawn_env_pairs_for(&profile, &path, true) {
             b.env(k, v);
         }
         if !profile.is_empty() {
@@ -315,6 +325,28 @@ mod tests_pty_env {
         assert_eq!(prefix.1, "/Users/test/.codemie/agents");
         let path = pairs.iter().find(|(k, _)| k == "PATH").unwrap();
         assert_eq!(path.1, "/usr/bin:/Users/test/.codemie/agents/bin");
+    }
+
+    #[test]
+    fn spawned_cli_never_checks_for_its_own_update() {
+        use crate::commands::runner::NO_UPDATE_CHECK;
+        let no_check = (NO_UPDATE_CHECK.0.to_string(), NO_UPDATE_CHECK.1.to_string());
+        for windows in [false, true] {
+            // `spawn_pty`: guided setup runs `codemie setup` there, where nobody sees it.
+            let pairs = spawn_env_pairs_for("/Users/test", "/usr/bin", windows);
+            assert!(pairs.contains(&no_check), "{pairs:?}");
+            // The rest is the PTY's own.
+            assert_eq!(
+                pairs[..pairs.len() - 1],
+                pty_env_pairs_for("/Users/test", "/usr/bin", windows)
+            );
+        }
+        // The dock's terminals (`terminal.rs`) are the person's own: their CLI checks as usual.
+        let dock = pty_env_pairs_for("/Users/test", "/usr/bin", false);
+        assert!(
+            !dock.iter().any(|(k, _)| k == NO_UPDATE_CHECK.0),
+            "{dock:?}"
+        );
     }
 
     #[cfg(windows)]

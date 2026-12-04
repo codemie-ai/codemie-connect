@@ -111,6 +111,18 @@ test('parse_proxy_clients_maps_the_four_apps', () => {
   });
 });
 
+test('parse_proxy_clients_skips_an_entry_that_says_neither_connected_nor_not', () => {
+  // A client the CLI couldn't read carries `error` and no boolean `connected`: the file check
+  // answers for it (`isConfigured`), so it is left out rather than called disconnected.
+  const clients = JSON.stringify({ clients: [
+    { id: 'claude-desktop', connected: true },
+    { id: 'vscode', error: 'EACCES: permission denied' },
+    { id: 'vscode-claude-code', connected: 'yes' },
+    { id: 'codex-desktop', connected: null, error: 'unreadable' },
+  ] });
+  assert.deepEqual(parseProxyClients(clients), { 'claude-desktop': true });
+});
+
 test('parse_proxy_clients_returns_null_without_a_clients_list', () => {
   assert.equal(parseProxyClients("error: unknown command 'clients'"), null);
   assert.equal(parseProxyClients('{"status":"healthy"}'), null);
