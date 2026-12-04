@@ -16,7 +16,16 @@ fn up_to_date(current: &str) -> String {
     format!("CodeMie Connect {current} is already up to date.")
 }
 /// … and says this while the new app waits for a CodeMie operation the window started meanwhile.
+#[cfg(not(windows))]
 const WAITING: &str = "Installed. Connect restarts when the CodeMie install finishes.";
+/// Windows: the installer only runs once Connect quits (`run_pending_installer`).
+#[cfg(windows)]
+const WAITING: &str =
+    "Downloaded. Connect installs it and restarts when the CodeMie install finishes.";
+/// Windows: a download that isn't a Windows program is never run.
+#[cfg(any(windows, test))]
+const NOT_AN_INSTALLER: &str =
+    "The downloaded update isn't a Windows installer, so Connect didn't install it.";
 
 /// Connect's own update holds this from before it reads the manifest until it fails, or until
 /// Connect quits once the new app is in place. `download_and_install` is its one writer. Process-
@@ -59,19 +68,60 @@ fn log_line(line: &str) {
     }
 }
 
-/// Launches the installer and lets the NSIS installer handle the rest (including uninstall).
+/// Windows: the installer an update downloaded, which runs as Connect exits.
+#[cfg(windows)]
+static PENDING_INSTALLER: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Windows: only checks the download and keeps it. The NSIS installer closes a running Connect,
+/// so it starts as Connect exits (`run_pending_installer`), after `restart_when_free` waited for
+/// the CodeMie operations quitting would end.
 #[cfg(target_os = "windows")]
 fn launch_installer(installer_path: &Path, _team: Option<&str>) -> CmdResult<()> {
-    eprintln!(
-        "[app-updater] Launching installer: {}",
-        installer_path.display()
-    );
+    keep_installer(installer_path, &PENDING_INSTALLER)
+}
 
-    Command::new(installer_path)
-        .spawn()
-        .map_err(|e| InstallerError::Other(format!("Failed to spawn installer: {e}")))?;
-
+/// Keeps `path` in `pending` if it is a Windows program (it starts with `MZ`).
+#[cfg(any(windows, test))]
+fn keep_installer(path: &Path, pending: &std::sync::Mutex<Option<PathBuf>>) -> CmdResult<()> {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    let program = std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == b"MZ";
+    if !program {
+        return Err(InstallerError::Other(NOT_AN_INSTALLER.into()));
+    }
+    *pending.lock().unwrap() = Some(path.to_path_buf());
     Ok(())
+}
+
+/// The NSIS installer as an in-place update (tauri-bundler's `installer.nsi`, as
+/// tauri-plugin-updater runs it): `/UPDATE` skips the old copy's uninstaller, whose hook deletes
+/// the CLI runtime, `/P` installs with no pages and closes Connect without asking, `/R` starts
+/// the new Connect when it is done.
+#[cfg(any(windows, test))]
+fn installer_command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.args(["/UPDATE", "/P", "/R"]);
+    cmd
+}
+
+/// Windows: starts the installer an update downloaded, if there is one. Called on
+/// `RunEvent::Exit`, which nothing refuses, so the installer never closes a Connect that still
+/// runs a CodeMie operation.
+#[cfg(windows)]
+pub(crate) fn run_pending_installer() {
+    let Some(installer) = PENDING_INSTALLER.lock().unwrap().take() else {
+        return;
+    };
+    eprintln!("[app-updater] Launching installer: {}", installer.display());
+    if let Err(e) = installer_command(&installer).spawn() {
+        crate::commands::logger::write_line(
+            &format!("The update's installer didn't start: {e}"),
+            "stderr",
+        );
+    }
 }
 
 /// A DMG cannot be run like the Windows setup exe. Mount it, swap the running
@@ -850,6 +900,34 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A6: on Windows the update only checks and keeps the installer; it runs as Connect exits.
+    #[test]
+    fn the_windows_installer_is_kept_for_the_exit_only_if_it_is_a_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = Mutex::new(None);
+        let page = dir.path().join("setup-page.exe");
+        std::fs::write(&page, "<html>Not found</html>").unwrap();
+        let empty = dir.path().join("setup-empty.exe");
+        std::fs::write(&empty, "").unwrap();
+        for bad in [&page, &empty, &dir.path().join("gone.exe")] {
+            let err = keep_installer(bad, &pending).unwrap_err();
+            assert_eq!(err.to_string(), NOT_AN_INSTALLER, "{}", bad.display());
+        }
+        assert_eq!(*pending.lock().unwrap(), None);
+        let setup = dir.path().join("CodeMie-Connect-3.1.0-x64-setup.exe");
+        std::fs::write(&setup, b"MZ\x90\x00").unwrap();
+        keep_installer(&setup, &pending).unwrap();
+        assert_eq!(*pending.lock().unwrap(), Some(setup));
+    }
+
+    /// B1: as an in-place update, passive, restarting Connect after.
+    #[test]
+    fn the_windows_installer_runs_as_an_update() {
+        let cmd = installer_command(Path::new("setup.exe"));
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(args, ["/UPDATE", "/P", "/R"]);
+    }
 
     #[test]
     fn version_comparison_basic() {

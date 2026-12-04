@@ -322,6 +322,9 @@ pub fn run() {
             // Quitting ends the dock's sessions, as closing Terminal.app does.
             if matches!(event,tauri::RunEvent::Exit) {
                 if let Some(t)=app.try_state::<commands::terminal::Terminals>(){t.close_all();}
+                // Windows: an update's installer starts now, once nothing can keep Connect open.
+                #[cfg(windows)]
+                commands::app_updater::run_pending_installer();
             }
             if let tauri::RunEvent::ExitRequested{api,..}=event {
                 if let Some(state)=app.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{
