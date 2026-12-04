@@ -854,7 +854,9 @@ test('Today shows the live meeting, a join action, attention and commitments', (
 });
 
 test('Today stays calm: the meeting on now is marked, the pill turns amber only near its end, Next is one line', () => {
-  const now = Date.now();
+  // A fixed midday: the fixture's next meeting starts an hour from now, which near midnight is
+  // tomorrow, and Today's Next only names today's.
+  const now = Date.parse('2026-11-16T12:00:00Z');
   const s = buildSnapshot(now, { photo: false });
   const at = ms => ({ ...ctx(), now: ms });
   const html = today(s, at(now));
