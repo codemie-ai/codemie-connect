@@ -575,12 +575,24 @@ mod tests {
     fn meeting_settings_validate_every_field() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_string_lossy().to_string();
+        // Full paths on this platform (`/Users/…` has no drive on Windows).
+        let (glossary, tags) = if cfg!(windows) {
+            (
+                r"C:\Users\taylor\TERMS_TAXONOMY.md",
+                r"C:\Users\taylor\TAG_TAXONOMY.md",
+            )
+        } else {
+            (
+                "/Users/taylor/TERMS_TAXONOMY.md",
+                "/Users/taylor/TAG_TAXONOMY.md",
+            )
+        };
         let mut s = MeetingSettings::default();
         s.apply(&json!({"root": folder, "folderPattern": "title-date", "checkEveryMin": 5,
             "autoNotes": "all", "waitMin": 0, "skipShort": false, "keepVtt": false, "keepVersions": false,
             "review": false, "onlyAttendees": false, "weMe": false, "askSpeakers": false,
-            "glossarySource": "file", "glossaryFile": "/Users/taylor/TERMS_TAXONOMY.md",
-            "tagsFile": "/Users/taylor/TAG_TAXONOMY.md", "defaultTemplate": "short-summary",
+            "glossarySource": "file", "glossaryFile": glossary,
+            "tagsFile": tags, "defaultTemplate": "short-summary",
             "columns": {"review": "Inbox", "done": " Shipped "}, "doneDays": 30, "remind": false,
             "dueOnlySaid": false}))
             .unwrap();
@@ -592,14 +604,8 @@ mod tests {
         assert!(!s.skip_short && !s.keep_vtt && !s.keep_versions && !s.review);
         assert!(!s.only_attendees && !s.we_me && !s.ask_speakers && !s.remind && !s.due_only_said);
         assert_eq!(s.glossary_source, "file");
-        assert_eq!(
-            s.glossary_file.as_deref(),
-            Some("/Users/taylor/TERMS_TAXONOMY.md")
-        );
-        assert_eq!(
-            s.tags_file.as_deref(),
-            Some("/Users/taylor/TAG_TAXONOMY.md")
-        );
+        assert_eq!(s.glossary_file.as_deref(), Some(glossary));
+        assert_eq!(s.tags_file.as_deref(), Some(tags));
         assert_eq!(s.default_template, "short-summary");
         assert_eq!(s.columns.get("done").map(String::as_str), Some("Shipped"));
         assert_eq!(s.done_days, 30);
@@ -643,11 +649,16 @@ mod tests {
             assert_eq!(copy, before, "a refused update changes nothing: {data}");
         }
         // The stored root is not checked again when other fields change (the disk may be out).
+        let gone_root = if cfg!(windows) {
+            r"Z:\Gone\Meetings"
+        } else {
+            "/Volumes/Gone/Meetings"
+        };
         let mut gone = MeetingSettings {
-            root: Some("/Volumes/Gone/Meetings".into()),
+            root: Some(gone_root.into()),
             ..Default::default()
         };
-        gone.apply(&json!({"root": "/Volumes/Gone/Meetings", "waitMin": 20}))
+        gone.apply(&json!({"root": gone_root, "waitMin": 20}))
             .unwrap();
         assert_eq!(gone.wait_min, 20);
     }

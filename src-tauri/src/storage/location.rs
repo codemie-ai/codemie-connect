@@ -673,7 +673,12 @@ mod tests {
         assert!(cloud(&home.join("Dropbox/x"), &home, &root));
         assert!(cloud(&home.join("Google Drive/x"), &home, &root));
         // Not-yet-existing paths and `..` tricks are caught too.
-        assert!(cloud(Path::new("/Users/a/Dropbox/x"), &home, &root));
+        let elsewhere = if cfg!(windows) {
+            r"C:\Users\a\Dropbox\x"
+        } else {
+            "/Users/a/Dropbox/x"
+        };
+        assert!(cloud(Path::new(elsewhere), &home, &root));
         assert!(cloud(
             &home.join("Library/../Library/Mobile Documents/x"),
             &home,
@@ -786,11 +791,17 @@ mod tests {
     #[test]
     fn write_location_is_atomic() {
         let d = tempfile::tempdir().unwrap();
+        // Full paths on this platform: a `dataDir` that isn't one reads as no pointer.
+        let (data_dir, previous) = if cfg!(windows) {
+            (r"C:\a\CodeMie Connect Data", r"C:\old")
+        } else {
+            ("/a/CodeMie Connect Data", "/old")
+        };
         let a = LocationFile {
             version: 1,
-            data_dir: Some("/a/CodeMie Connect Data".into()),
+            data_dir: Some(data_dir.into()),
             marker_id: Some("m".into()),
-            previous: Some("/old".into()),
+            previous: Some(previous.into()),
             previous_copied: true,
         };
         write_location(d.path(), &a).unwrap();

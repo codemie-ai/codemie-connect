@@ -30,6 +30,30 @@ pub fn env() -> Env {
     }
 }
 
+/// Puts a made-up path (`shown`) in place of each temporary folder (`real`) in every string of
+/// `value`, in the order given, so the more specific folder goes first. On Windows the rest of
+/// such a path then takes `/`, so a fixture written there is the one written on macOS.
+pub fn pin_paths(value: &mut Value, places: &[(&Path, &str)]) {
+    match value {
+        Value::String(s) => {
+            let mut pinned = false;
+            for (real, shown) in places {
+                let real = real.to_string_lossy();
+                if s.contains(real.as_ref()) {
+                    *s = s.replace(real.as_ref(), shown);
+                    pinned = true;
+                }
+            }
+            if pinned && cfg!(windows) {
+                *s = s.replace('\\', "/");
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| pin_paths(v, places)),
+        Value::Object(fields) => fields.values_mut().for_each(|v| pin_paths(v, places)),
+        _ => {}
+    }
+}
+
 /// Checks `ui/test/fixtures/contract/<name>` against a real answer, or writes it with
 /// `UPDATE_CONTRACT_FIXTURES=1` (the UI's fixtures and the browser mock read these files).
 pub fn contract_fixture(name: &str, value: &Value) {

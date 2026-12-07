@@ -2331,11 +2331,15 @@ async fn contract_fixtures_match_the_real_meetings() {
             d["start"] = "2026-11-04T09:00:00Z".into();
             d["end"] = "2026-11-04T09:30:00Z".into();
         }
-        let text = serde_json::to_string(&v)
-            .unwrap()
-            .replace(&home.to_string_lossy().to_string(), "/Users/taylor")
-            .replace(&data.to_string_lossy().to_string(), "/Users/taylor/Work");
-        records.push(serde_json::from_str::<Value>(&text).unwrap());
+        let mut v = v;
+        crate::plugins::testkit::pin_paths(
+            &mut v,
+            &[
+                (home.as_path(), "/Users/taylor"),
+                (data.as_path(), "/Users/taylor/Work"),
+            ],
+        );
+        records.push(v);
     }
     let states: Vec<&str> = records
         .iter()

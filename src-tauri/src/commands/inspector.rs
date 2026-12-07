@@ -151,15 +151,17 @@ fn parse_profile_status(stdout: &str, stderr: &str) -> ProfileStatus {
 }
 
 /// Runs `codemie profile status` and reports whether the active profile is
-/// authenticated. On macOS stdin is closed (`< /dev/null`) so the CLI's
-/// interactive re-auth prompt cannot hang the capture. On Windows the redirect
-/// is omitted (PowerShell does not support it) and the command exits on its own.
+/// authenticated. Its stdin is closed (`< /dev/null`, `< NUL`: commands run
+/// through `cmd.exe /c` on Windows, as `cli.js` does for every other call) so
+/// the CLI's re-auth handling cannot hang the capture. On Windows a profile that
+/// needs signing in again left it spinning forever without the redirect, and
+/// with it CodeMie's whole load in Settings, version included.
 #[tauri::command]
 pub async fn check_profile_status() -> ProfileStatusRun {
     #[cfg(not(windows))]
     let status_cmd = "codemie profile status < /dev/null";
     #[cfg(windows)]
-    let status_cmd = "codemie profile status";
+    let status_cmd = "codemie profile status < NUL";
     let r = capture(status_cmd, None).await;
     ProfileStatusRun {
         status: parse_profile_status(&r.stdout, &r.stderr),

@@ -500,7 +500,8 @@ async fn skill_template_reads_skill_md_each_run() {
         outcome("# Two", json!([])),
     ]);
     let e = &n.e;
-    let skills = e.core.home.clone().unwrap().join(".claude/skills");
+    // Joined part by part, so the expected path has this platform's separators.
+    let skills = e.core.home.clone().unwrap().join(".claude").join("skills");
     let folder = skills.join("interview-review");
     std::fs::create_dir_all(&folder).unwrap();
     let skill = folder.join("SKILL.md");
@@ -1463,7 +1464,6 @@ async fn changing_the_meetings_folder_brings_the_glossary_and_tags_along() {
 
 #[tokio::test]
 async fn a_glossary_that_cannot_be_read_whole_is_never_written_over() {
-    use std::os::unix::fs::PermissionsExt;
     let e = env();
     let root = default_root(&e.core);
     std::fs::create_dir_all(&root).unwrap();
@@ -1493,20 +1493,25 @@ async fn a_glossary_that_cannot_be_read_whole_is_never_written_over() {
     assert_eq!(refused.code, "too_large", "{refused:?}");
     assert!(refused.message.contains("glossary.md"), "{refused:?}");
     assert_eq!(text(&root.join("glossary.md")), long);
-    // A file Connect may not read: an error that names it, and nothing is written over it.
     let tags = root.join("tags.md");
-    std::fs::write(&tags, "- `meeting`\n- `pilot`\n").unwrap();
-    std::fs::set_permissions(&tags, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let read_error = text_of("tags").await;
-    let save_error = save("tags", "").await;
-    std::fs::set_permissions(&tags, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let read_error = read_error.unwrap_err();
-    assert_eq!(read_error.code, "unreadable");
-    assert!(read_error.message.contains("tags.md"), "{read_error:?}");
-    assert_eq!(save_error.unwrap_err().code, "unreadable");
-    assert_eq!(text(&tags), "- `meeting`\n- `pilot`\n");
+    // A file Connect may not read: an error that names it, and nothing is written over it (mode
+    // bits; Windows denies reads through ACLs instead).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&tags, "- `meeting`\n- `pilot`\n").unwrap();
+        std::fs::set_permissions(&tags, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read_error = text_of("tags").await;
+        let save_error = save("tags", "").await;
+        std::fs::set_permissions(&tags, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let read_error = read_error.unwrap_err();
+        assert_eq!(read_error.code, "unreadable");
+        assert!(read_error.message.contains("tags.md"), "{read_error:?}");
+        assert_eq!(save_error.unwrap_err().code, "unreadable");
+        assert_eq!(text(&tags), "- `meeting`\n- `pilot`\n");
+        std::fs::remove_file(&tags).unwrap();
+    }
     // A folder where the file should be.
-    std::fs::remove_file(&tags).unwrap();
     std::fs::create_dir(&tags).unwrap();
     assert_eq!(text_of("tags").await.unwrap_err().code, "unreadable");
     assert_eq!(save("tags", "- `x`").await.unwrap_err().code, "unreadable");
@@ -1569,11 +1574,9 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
     job["leaseUntil"] = 1_795_000_700.into();
     job["payload"]["startedAt"] = 1_795_000_401.into();
     let home = e.core.home.clone().unwrap();
-    let pin = |v: Value| -> Value {
-        let text = serde_json::to_string(&v)
-            .unwrap()
-            .replace(&home.to_string_lossy().to_string(), "/Users/taylor");
-        serde_json::from_str(&text).unwrap()
+    let pin = |mut v: Value| -> Value {
+        crate::plugins::testkit::pin_paths(&mut v, &[(home.as_path(), "/Users/taylor")]);
+        v
     };
     let record = e
         .core

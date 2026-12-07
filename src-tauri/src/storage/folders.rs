@@ -73,8 +73,15 @@ pub(super) fn flush_file(file: &fs::File) -> io::Result<()> {
 }
 
 /// [`flush_file`] for the file at `path`. Any failure is reported: the bytes may not be on disk.
+/// Windows flushes only through a handle that may write (`FlushFileBuffers` needs
+/// `GENERIC_WRITE`; a read-only one is "Access is denied"), so the file is opened for writing
+/// there, which changes nothing in it.
 pub(super) fn flush(path: &Path) -> io::Result<()> {
-    flush_file(&fs::File::open(path)?)
+    #[cfg(windows)]
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(not(windows))]
+    let file = fs::File::open(path)?;
+    flush_file(&file)
 }
 
 /// Flushes a folder's entries (new files, a rename) to disk. Only a failure that means the

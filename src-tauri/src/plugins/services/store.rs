@@ -162,8 +162,15 @@ fn plain_top(rel: &str) -> Result<(), HostError> {
 fn ensure_dirs(base: &Path, path: &Path) -> Result<(), HostError> {
     let parent = path.parent().unwrap_or(base);
     std::fs::create_dir_all(parent).map_err(|e| io_failed("make its folder", &e))?;
-    let rel = parent.strip_prefix(base).unwrap_or(Path::new(""));
-    inside(base, &rel.to_string_lossy(), true).map(|_| ())
+    // Joined with `/`, the separator `relative` takes: `to_string_lossy` gives `a\b` on Windows,
+    // which `relative` refuses as a backslash.
+    let rel: Vec<String> = parent
+        .strip_prefix(base)
+        .unwrap_or(Path::new(""))
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    inside(base, &rel.join("/"), true).map(|_| ())
 }
 
 /// A file's text (`null` when it isn't there).

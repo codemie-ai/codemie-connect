@@ -48,6 +48,7 @@ pub fn validate_launch(folder: &Path, launcher: &str, profile: &str) -> Result<(
 
 /// The `.command` file Terminal runs. It deletes itself first, so a second
 /// launch never reads a half-written script.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Terminal.app only
 pub fn command_script(folder: &Path, launcher: &str, profile: &str) -> String {
     let quoted = folder.to_string_lossy().replace('\'', r"'\''");
     format!(
@@ -58,6 +59,7 @@ pub fn command_script(folder: &Path, launcher: &str, profile: &str) -> String {
 /// The `.command` file for a Claude Code session a plugin's page asked for (Knowledge's "Ask the
 /// vault"): every word single-quoted, so nothing in a folder's name or an argument reaches the
 /// shell as anything but text.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Terminal.app only
 pub fn session_script(folder: &Path, argv: &[String]) -> String {
     let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
     let words: Vec<String> = argv.iter().map(|a| quote(a)).collect();

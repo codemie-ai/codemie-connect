@@ -836,11 +836,13 @@ mod tests {
     #[tokio::test]
     async fn memory_limit_is_per_plugin() {
         let s = Setup::new(quick());
+        // The bomb allocates 8 MB typed arrays: filling plain arrays one element at a time in a
+        // debug build ran past the 0.3 s slice on a slower machine before memory ran out.
         let main = r#"
             export function apply(ctx) {
               const held = []
               ctx.command('hold', (mb) => { held.push(new Uint8Array(mb << 20)); return held.length })
-              ctx.command('bomb', () => { const k = []; for (;;) k.push(new Array(1 << 20).fill(1.5)) })
+              ctx.command('bomb', () => { const k = []; for (;;) k.push(new Float64Array(1 << 20)) })
               ctx.command('ping', () => ctx.id)
             }
         "#;

@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// Keeps non-JSON lines and stderr only for classification.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 const NOISE_CAP: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +70,7 @@ impl std::fmt::Display for AiError {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunEvent {
     Started {
@@ -103,6 +105,7 @@ pub struct RunOutcome {
 }
 
 /// Sorts error text (a result message, a CodeMie message, stderr) into a class.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 pub fn classify_text(text: &str) -> Option<ErrorClass> {
     let t = text.to_lowercase();
     let has = |n: &str| t.contains(n);
@@ -126,6 +129,7 @@ pub fn classify_text(text: &str) -> Option<ErrorClass> {
 
 /// A standalone `429` next to HTTP-ish words; digits inside other numbers (a node
 /// warning like `(node:42913)`) do not count.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 fn has_http_429(t: &str) -> bool {
     let b = t.as_bytes();
     let standalone = t.match_indices("429").any(|(i, _)| {
@@ -139,15 +143,18 @@ fn has_http_429(t: &str) -> bool {
             .any(|w| t.contains(w))
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 fn status_blocks(status: &str) -> bool {
     !matches!(status, "allowed" | "allowed_warning")
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 fn u64_at(v: &Value, k: &str) -> u64 {
     v.get(k).and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// Incremental reader: feed lines as they arrive, then `finish`.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 #[derive(Default)]
 pub struct StreamParser {
     model: Option<String>,
@@ -156,6 +163,7 @@ pub struct StreamParser {
     noise: String,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner reads the stream until Windows runs Claude
 impl StreamParser {
     pub fn new() -> Self {
         Self::default()

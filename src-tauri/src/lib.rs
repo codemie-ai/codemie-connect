@@ -71,11 +71,17 @@ pub fn run() {
                 &own_dirs,
             );
 
-            // Detect a *working* CodeMie CLI before touching PATH ourselves.
-            // File-existence alone is not enough: the old PowerShell shim can be on
-            // PATH but broken (exits 1). Only a passing --version counts (EPMCDME-15257).
+            // Detect a *working* CodeMie CLI before touching PATH ourselves, without running
+            // it (EPMCDME-15257): on Windows an npm shim whose script is gone (a half-removed
+            // install, an `npm link` to a checkout that moved) is not one, so the app installs
+            // and runs its own copy instead of a `codemie` that only crashes.
             let existing_cli_detected =
                 commands::handshake::find_working_global_codemie(&pre_injection_path).is_some();
+            let broken_global_cli = !existing_cli_detected
+                && commands::handshake::probe_global_codemie(
+                    &pre_injection_path,
+                    &|p: &std::path::Path| p.exists(),
+                );
 
             // Commands run through a login shell, which reads ~/.zprofile again,
             // so the blocks earlier launches wrote must not put the wrong
@@ -216,6 +222,11 @@ pub fn run() {
             if existing_cli_detected {
                 commands::logger::write_line(
                     "Existing CodeMie CLI detected on PATH — using it instead of installing the bundled CLI.",
+                    "info",
+                );
+            } else if broken_global_cli {
+                commands::logger::write_line(
+                    "A CodeMie CLI on PATH can't start (its script is missing) — using Connect's own copy instead.",
                     "info",
                 );
             }

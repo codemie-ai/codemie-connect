@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Variables removed for every run, so the run does not think it is inside Claude Code.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 pub const SESSION_ENV_REMOVE: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -24,14 +25,20 @@ pub const NATIVE_ENV_REMOVE: &[&str] = &[
     "ANTHROPIC_BASE_URL",
 ];
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const SETTINGS_JSON: &str = r#"{"disableAllHooks":true,"claudeMdExcludes":["**"]}"#;
 /// A folder run reads the folder's own CLAUDE.md files, never its hooks.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_SETTINGS_JSON: &str = r#"{"disableAllHooks":true}"#;
 /// What Claude may do in a folder run: read and search it and use its skills; edit a copy of it.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_READ_TOOLS: &str = "Read,Grep,Glob,Skill";
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_EDIT_TOOLS: &str = "Read,Grep,Glob,Skill,Edit,Write";
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const MCP_JSON: &str = r#"{"mcpServers":{}}"#;
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 #[derive(Debug, Clone)]
 pub struct RunSpec {
     pub purpose: String,
@@ -111,6 +118,7 @@ pub struct FolderRun {
     pub extra_dirs: Vec<PathBuf>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandPlan {
     pub program: PathBuf,
@@ -122,6 +130,7 @@ pub struct CommandPlan {
 
 /// The command for one run. For a CodeMie profile the wrapper options come first and
 /// the wrapper supplies `ANTHROPIC_*` itself, so those are left alone.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 pub fn build_command(spec: &RunSpec, profile: &AiProfile, bin: &Path, cwd: &Path) -> CommandPlan {
     let mut args: Vec<String> = Vec::new();
     let model = spec.model.as_ref().filter(|m| !m.is_empty());

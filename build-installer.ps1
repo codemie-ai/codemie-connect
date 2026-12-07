@@ -13,6 +13,9 @@ $Cfg        = Get-Content (Join-Path $Root "runtime.json") -Raw | ConvertFrom-Js
 $Key        = "$($Cfg.cliVersion)-node$($Cfg.nodeVersion)"   # must match runtime_key() in runtime.rs
 $KeyFile    = Join-Path $Root "assets\windows\bin\runtime-key"
 $ReleaseDir = Join-Path $Root "src-tauri\target\release"
+# The Tauri CLI CI builds with (.github/workflows/ci.yaml). It isn't a repo dependency, and a bare
+# `npx tauri` would fetch the unrelated npm package named `tauri`.
+$TauriCli   = "@tauri-apps/cli@2.12.2"
 
 function Fail([string]$msg) { Write-Host ""; Write-Error "[build] $msg"; exit 1 }
 function Step([string]$msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan }
@@ -26,7 +29,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path $KeyFile) | Out-Null
 Step "[2/3] Building NSIS installer via Tauri"
 Push-Location $Root
 try {
-    npx tauri build --bundles nsis
+    npx --yes $TauriCli build --bundles nsis
     if ($LASTEXITCODE -ne 0) { Fail "tauri build failed with exit code $LASTEXITCODE" }
 } finally { Pop-Location }
 

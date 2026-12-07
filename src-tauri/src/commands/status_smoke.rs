@@ -746,16 +746,23 @@ mod tests {
         assert_eq!(parse_mode(None, false), Ok(None));
         assert_eq!(parse_mode(Some("status"), false), Ok(Some(Mode::Status)));
         assert_eq!(parse_mode(Some(" live "), false), Ok(Some(Mode::Live)));
+        // A full path on this platform (`/tmp/…` has no drive on Windows).
+        let elsewhere = if cfg!(windows) {
+            r"C:\elsewhere"
+        } else {
+            "/tmp/elsewhere"
+        };
+        let move_to = format!("move:{elsewhere}");
         assert_eq!(
-            parse_mode(Some("move:/tmp/elsewhere"), true),
-            Ok(Some(Mode::Move(PathBuf::from("/tmp/elsewhere"))))
+            parse_mode(Some(&move_to), true),
+            Ok(Some(Mode::Move(PathBuf::from(elsewhere))))
         );
         assert_eq!(
             parse_mode(Some("default"), true),
             Ok(Some(Mode::UseDefault))
         );
         // A data-folder change runs on a test data root only, never on the user's own folder.
-        for value in ["move:/tmp/elsewhere", "default"] {
+        for value in [move_to.as_str(), "default"] {
             let why = parse_mode(Some(value), false).unwrap_err();
             assert!(why.contains("CODEMIE_WORKSPACE_TEST_DIR"), "{value}: {why}");
         }

@@ -416,6 +416,24 @@ pub fn io_error(what: &str, e: &io::Error) -> WorkspaceError {
 mod tests {
     use super::*;
 
+    /// Sets a folder's modified time. Windows opens a folder only with backup semantics, and
+    /// only a handle that may write attributes can change it.
+    fn set_folder_modified(dir: &Path, then: std::time::SystemTime) {
+        #[cfg(windows)]
+        let folder = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let folder = File::open(dir).unwrap();
+        folder.set_modified(then).unwrap();
+    }
+
     #[test]
     fn concurrent_registry_writes_are_serialised() {
         let dir = tempfile::tempdir().unwrap();
@@ -536,13 +554,13 @@ mod tests {
         std::fs::create_dir_all(old.join("clone")).unwrap();
         std::fs::create_dir_all(&young).unwrap();
         let then = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
-        File::open(&old).unwrap().set_modified(then).unwrap();
+        set_folder_modified(&old, then);
         drop(lock(&paths).unwrap());
         assert!(!old.exists());
         assert!(young.is_dir());
         // Only once per data root in a process.
         std::fs::create_dir_all(&old).unwrap();
-        File::open(&old).unwrap().set_modified(then).unwrap();
+        set_folder_modified(&old, then);
         drop(lock(&paths).unwrap());
         assert!(old.is_dir());
     }

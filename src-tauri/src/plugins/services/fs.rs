@@ -1097,10 +1097,15 @@ mod tests {
         // which: a program name only.
         // Found where installed (a path), else null; never an error for a plain name.
         let sh = which("sh").unwrap();
-        assert!(
-            sh.is_null() || sh.as_str().is_some_and(|p| p.ends_with("/sh")),
-            "{sh}"
-        );
+        // `…/bin/sh`, or on Windows a program such as Git's `…\usr\bin\sh.exe`.
+        let is_sh = |p: &str| {
+            p.ends_with("/sh")
+                || (cfg!(windows)
+                    && std::path::Path::new(p)
+                        .file_stem()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("sh")))
+        };
+        assert!(sh.is_null() || sh.as_str().is_some_and(is_sh), "{sh}");
         for bad in ["", "../sh", "a b", "/bin/sh", ".hidden"] {
             assert!(which(bad).is_err(), "{bad}");
         }

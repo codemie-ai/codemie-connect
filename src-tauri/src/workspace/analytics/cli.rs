@@ -527,7 +527,10 @@ impl AnalyticsCli for FakeAnalyticsCli {
     }
 }
 
-#[cfg(test)]
+// Every test here runs a fake `#!/bin/sh` CLI and checks process groups with signals. Windows has
+// no process group to kill yet (`kill_group` does nothing there); its twins come with the Windows
+// process-tree kill (Job Objects).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
