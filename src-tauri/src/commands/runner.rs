@@ -561,10 +561,7 @@ mod tests_windows {
             ),
         )
         .unwrap();
-        let cmd = format!(
-            "start /B {} & ping -n 300 127.0.0.1 >NUL",
-            script.display()
-        );
+        let cmd = format!("start /B {} & ping -n 300 127.0.0.1 >NUL", script.display());
         // The real PATH: `ping` lives in System32.
         let path = std::env::var("PATH").unwrap_or_default();
         let r = capture_command_within(

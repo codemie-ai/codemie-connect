@@ -1877,7 +1877,10 @@ source_ref: knowledge/profile/escaped.md\n\
             resolve_pack_with_home(&data_root, &priv_root, Some(&home_dir), None).unwrap();
         assert_eq!(auto_resolved.mode, SkillMode::KnowledgeVault);
         assert!(auto_resolved.primary_available);
-        assert_eq!(auto_resolved.root, dunce::canonicalize(&safe_vault).unwrap());
+        assert_eq!(
+            auto_resolved.root,
+            dunce::canonicalize(&safe_vault).unwrap()
+        );
     }
 
     #[test]
