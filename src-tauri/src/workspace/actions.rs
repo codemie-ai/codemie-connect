@@ -612,9 +612,10 @@ impl Core {
                         let core = self.clone();
                         let c = c.clone();
                         let cal_id = cal_id.to_string();
+                        let action_id = action.id.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = core.graph_reads.sync_calendar(&c, &cal_id, None).await {
-                                log::warn!("Event {}: calendar sync after creation failed: {}", action.id, e.message);
+                            if let Err(e) = core.sync_calendar(&c, &cal_id, None).await {
+                                log::warn!("Event {}: calendar sync after creation failed: {}", action_id, e.message);
                             }
                         });
                     }
