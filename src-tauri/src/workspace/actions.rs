@@ -6,15 +6,19 @@ fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// Extracts the calendar ID from a URL like "/me/calendars/{calendarId}/events"
-fn extract_calendar_id_from_url(url: &str) -> Option<&str> {
+/// Extracts the calendar ID from a URL like "/me/calendars/{calendarId}/events", decoded as
+/// `segment` encoded it, so it matches the ID the regular sync uses.
+fn extract_calendar_id_from_url(url: &str) -> Option<String> {
     let parts: Vec<&str> = url.split('/').collect();
     // Expected format: .../me/calendars/{id}/events
     if parts.len() >= 5
         && parts[parts.len() - 3] == "calendars"
         && parts[parts.len() - 1] == "events"
     {
-        return Some(parts[parts.len() - 2]);
+        // `segment` encodes `&` and `=`, so the segment parses as one key.
+        return url::form_urlencoded::parse(parts[parts.len() - 2].as_bytes())
+            .next()
+            .map(|(id, _)| id.into_owned());
     }
     None
 }
@@ -614,7 +618,6 @@ impl Core {
                     if let Some(cal_id) = extract_calendar_id_from_url(url) {
                         let core = self.clone();
                         let c = c.clone();
-                        let cal_id = cal_id.to_string();
                         let action_id = action.id.clone();
                         tokio::spawn(async move {
                             if let Err(e) = core.sync_calendar(&c, &cal_id, None).await {
@@ -701,6 +704,21 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sync after creating an event takes the calendar id the event was created in, as the
+    /// regular sync knows it: Outlook ids end in `=`, which the event's address carries as `%3D`.
+    #[test]
+    fn the_calendar_id_comes_back_from_the_events_address_as_it_was() {
+        for id in ["AAMkADk2=", "AQMk+a/b c==", "plain"] {
+            let url = graph::endpoint(&format!("/me/calendars/{}/events", segment(id)));
+            assert_eq!(
+                extract_calendar_id_from_url(&url).as_deref(),
+                Some(id),
+                "{url}"
+            );
+        }
+        assert_eq!(extract_calendar_id_from_url("/me/events"), None);
+    }
 
     #[test]
     fn mail_reply_uses_reply_all_for_2_to_8_recipients_unless_overridden() {
