@@ -9,7 +9,7 @@ import {
 import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
-import { attentionMessages, messageTitle, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
+import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
 import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
@@ -2225,4 +2225,20 @@ test('Settings → Updates says how a CodeMie CLI update goes while it runs', ()
   cm.busy = { cli: true };
   const out = settings(s, { ...ctx({ settingsTab: 'updates', updates: updatesView(), appVersion: '2.2.0' }), updates: { items: [], cm } });
   assert.match(out, /CodeMie CLI[^]*?Checking…/);
+});
+
+test('Teams sticker, GIF and picture-only messages read [image] in Inbox list, reader and search', () => {
+  assert.equal(messageText({ text: '[image]', pictures: [] }), '[image]');
+  assert.equal(messageText({ text: '   ', pictures: ['https://graph.microsoft.com/v1.0/chats/19:a/messages/1/hostedContents/h/$value'] }), '[image]');
+  assert.equal(messageText({ text: '', pictures: [] }), '');
+
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const chatMsg = s.records.find(r => r.kind === 'message' && r.data.channel === 'chat' && r.data.lane === 'reply');
+  chatMsg.data.text = '   ';
+  chatMsg.data.pictures = ['https://graph.microsoft.com/v1.0/chats/19:a/messages/1/hostedContents/h/$value'];
+  const state = { lane: 'reply', channel: 'chat', search: '', showArchived: false, showSnoozed: false, inboxLimit: 50, selectedMessage: chatMsg.id };
+  const sections = inboxSections(s, { state, auth: { status: 'connected' }, banners: '' });
+  assert.match(sections['inbox-list'], /<span class="ws-msg-preview">\[image\]<\/span>/);
+  assert.match(sections['inbox-reader'], /<div class="ws-bubble-body">\[image\]<\/div>/);
+  assert.ok(filteredMessages(s, { ...state, search: '[image]' }).some(m => m.id === chatMsg.id));
 });

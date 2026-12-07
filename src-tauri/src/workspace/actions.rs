@@ -410,7 +410,7 @@ impl Core {
                 "permission_required",
                 format!(
                     "Authorize {} in Microsoft settings, then review again.",
-                    graph::scope_for(cap).unwrap_or(cap)
+                    graph::scope_label(cap).unwrap_or(cap)
                 ),
             ));
         }

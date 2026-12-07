@@ -650,14 +650,37 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       return pack;
     },
     skill_learn_voice: d => ({ slug: d.slug, draftMarkdown: '---\nname: Close teammates\n---\nShort and direct.', sampleCount: 12 }),
-    // `__resolveDelay` (ms) keeps a resolve on its way, as a slow Microsoft answer does.
+    // Like native (`twin/digest.rs`): `approve_send` claims the approval as `dispatching` and
+    // returns at once; the live check and post finish in the background (`window.__resolveDelay`,
+    // `window.__approvalOutcome`). `draft_only` and `dismiss` finish immediately.
     twin_approval_resolve: async d => {
       calls.push(['twin_approval_resolve', clone(d)]);
-      if (window.__resolveDelay) await new Promise(r => setTimeout(r, window.__resolveDelay));
       const r = find('twin_approval', d.approvalId);
-      const outcome = { approve_send: 'approved_sent', draft_only: 'downgraded_to_draft', dismiss: 'dismissed' }[d.action] || 'dismissed';
-      if (r) Object.assign(r, { revision: crypto.randomUUID(), updatedAt: now(), data: { ...r.data, status: outcome === 'approved_sent' ? 'sent' : outcome } });
-      return { resolved: true, outcome, approvalId: d.approvalId };
+      if (d.action !== 'approve_send') {
+        if (window.__resolveDelay) await new Promise(res => setTimeout(res, window.__resolveDelay));
+        const outcome = d.action === 'draft_only' ? 'downgraded_to_draft' : 'dismissed';
+        if (r) Object.assign(r, { revision: crypto.randomUUID(), updatedAt: now(), data: { ...r.data, status: outcome } });
+        return { resolved: true, outcome, approvalId: d.approvalId };
+      }
+      if (!r || r.data.status !== 'pending') fail('conflict', 'This approval is already sending or resolved.');
+      const startedAt = now();
+      Object.assign(r, {
+        revision: crypto.randomUUID(),
+        updatedAt: startedAt,
+        data: { ...r.data, status: 'dispatching', dispatchedAt: startedAt, lastError: null, proposedMessages: d.editedMessages || r.data.proposedMessages },
+      });
+      const delay = window.__resolveDelay || 40;
+      setTimeout(() => {
+        const outcome = window.__approvalOutcome || { status: 'sent', lastError: null };
+        Object.assign(r, {
+          revision: crypto.randomUUID(),
+          updatedAt: now() + 1,
+          data: { ...r.data, ...outcome, dispatchedAt: null },
+        });
+        s.revision++;
+        emit('workspace:changed');
+      }, delay);
+      return { state: 'dispatching', resolved: false, outcome: 'dispatching', approvalId: d.approvalId };
     },
     // twin/digest.rs `comm_rule_save`: the fields native requires, then the record, new or replaced.
     comm_rule_save: d => {
@@ -1580,18 +1603,17 @@ for (const theme of ['dark', 'light']) {
   // and CodeMie setup has not started, the reader's action bar keeps its commitment button beside
   // the lane picker.
   const introduced = { 'codemie.setup.introduced': '1' };
-  for (const [width, height] of [[1000, 760], [1440, 900]]) await check(`${theme} ${width}px: Today and Inbox polish`, async () => {
+  for (const [width, height] of [[1000, 760], [1280, 800], [1440, 900]]) await check(`${theme} ${width}px: Today and Inbox polish`, async () => {
     const n = await open({ theme, width, height, codemie: 'fresh', localPrefs: introduced });
     const p = n.page;
     await p.waitForTimeout(500);
     assert(await p.locator('.ws-banner:has-text("Bring your AI coding tools")').count() === 0, 'the old setup banner is back');
     assert(await p.locator('.cm-today-setup').count() === 0, 'setup card shows although a Claude is ready');
     // Measured in the page's own font (the fallback is narrower) and to the subpixel: the whole
-    // text's width against its box. The ellipsis is off while measuring, since Chromium lays out
-    // only the part it shows, and what it hides can be less than one whole pixel.
+    // text's width against its box, including two-unit durations like "7 h 35 min".
     const cut = await p.evaluate(async () => {
       await document.fonts.ready;
-      return [...document.querySelectorAll('.ws-stat strong, .ws-stat > span:last-child')].filter(el => {
+      const checkOverflow = () => [...document.querySelectorAll('.ws-stat strong, .ws-stat > span:last-child')].filter(el => {
         el.style.textOverflow = 'clip';
         const text = document.createRange();
         text.selectNodeContents(el);
@@ -1599,6 +1621,16 @@ for (const theme of ['dark', 'light']) {
         el.style.textOverflow = '';
         return over;
       }).map(el => el.textContent);
+      const initial = checkOverflow();
+      if (initial.length) return initial;
+      const focusStrong = document.querySelectorAll('.ws-stat strong')[1];
+      const orig = focusStrong?.textContent;
+      if (focusStrong) focusStrong.textContent = '7 h 35 min';
+      try {
+        return checkOverflow();
+      } finally {
+        if (focusStrong && orig != null) focusStrong.textContent = orig;
+      }
     });
     assert(!cut.length, `Day at a glance text is cut: ${cut}`);
     const z = await p.evaluate(() => {

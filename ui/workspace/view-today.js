@@ -3,7 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon, microsoftLogo, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, button, card, emptyState, badge } from './ui.js';
 import { eventsOnDay, layoutColumns, freeSlots, visibleEvents, calendarColors } from './calendar-model.js';
-import { attentionMessages, records, active, connectionState, messageTitle, decisions, draftKeyOf } from './selectors.js';
+import { attentionMessages, records, active, connectionState, messageTitle, messageText, decisions, draftKeyOf } from './selectors.js';
 import { claudeAvailable } from './draft-state.js';
 import { decisionCount } from './updates-model.js';
 import { dayKey, addDaysToKey, formatDate, formatTime, durationLabel, countdownLabel, greeting, firstName, zonedParts, relativeAge, hourLabel } from './format.js';
@@ -432,7 +432,7 @@ function messageRow(s, msg, zone, canDraft) {
   return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}"><button type="button" class="ws-msg-row" data-action="open-message" data-id="${e(msg.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>
     <span class="ws-msg-main"><span class="ws-msg-top"><strong>${e(d.from || 'Unknown sender')}</strong><span class="ws-msg-title">${d.lane === 'critical' ? badge('Critical', 'error') : ''}<span class="ws-ellipsis">${e(listTitle(msg, s))}</span></span><time>${e(relativeAge(d.at, zone))}</time></span>
-    <span class="ws-msg-preview">${e(d.text || '')}</span></span>
+    <span class="ws-msg-preview">${e(messageText(d))}</span></span>
   </button>${draft}</div>`;
 }
 

@@ -186,8 +186,14 @@ impl Core {
                 return Ok(json!({"reset": true}));
             }
             let rows = repo.changes_since_rows(since)?;
-            let (record_rows, job_rows): (Vec<&ChangeRow>, Vec<&ChangeRow>) =
+            let (mut record_rows, job_rows): (Vec<&ChangeRow>, Vec<&ChangeRow>) =
                 rows.iter().partition(|c| c.tbl == "record");
+            record_rows.retain(|c| {
+                !matches!(
+                    c.kind.as_str(),
+                    "automation_state" | "twin_state" | "ai_run"
+                )
+            });
             if record_rows.len() > MAX_RECORDS
                 || record_rows
                     .iter()

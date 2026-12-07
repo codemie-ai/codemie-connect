@@ -171,6 +171,13 @@ pub struct Core {
     home: Option<PathBuf>,
     /// Pause in milliseconds between multi-line Reply Twin burst messages (~1400ms in app, 0ms in tests).
     pub(crate) twin_burst_pause_ms: AtomicU64,
+    /// `(connectionId, workspaceId)` -> `(revision, scope_fingerprint)` last checked by `refresh_incidents`.
+    incident_cursors: Mutex<std::collections::HashMap<(String, String), (i64, Value)>>,
+    /// `(job_id, attempt)` pairs currently executing in this process so background ticks renew
+    /// their leases before `claim_ready` can expire them across system sleep or long runs.
+    running_claims: Mutex<std::collections::HashSet<(String, i64)>>,
+    /// Heartbeat interval (ms) for renewing active job claims (`15_000` in app; adjustable in tests).
+    pub(crate) claim_renew_ms: AtomicU64,
 }
 
 fn poisoned() -> WorkspaceError {
@@ -198,6 +205,27 @@ pub(in crate::workspace) struct TwinSend<'a>(&'a Core);
 impl Drop for TwinSend<'_> {
     fn drop(&mut self) {
         self.0.twin_sends.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Owned [`TwinSend`] for background tasks spawned via `tokio::spawn` (`twin_approval_resolve`).
+pub(in crate::workspace) struct OwnedTwinSend(Arc<Core>);
+impl Drop for OwnedTwinSend {
+    fn drop(&mut self) {
+        self.0.twin_sends.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Tracks an in-flight `(job_id, attempt)` claim in [`Core::running_claims`] until dropped.
+pub(in crate::workspace) struct ActiveClaimGuard<'a> {
+    core: &'a Core,
+    key: (String, i64),
+}
+impl Drop for ActiveClaimGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.core.running_claims.lock() {
+            set.remove(&self.key);
+        }
     }
 }
 
@@ -310,6 +338,9 @@ impl Core {
             meeting_writes: Default::default(),
             home,
             twin_burst_pause_ms: AtomicU64::new(burst_pause_ms),
+            incident_cursors: Default::default(),
+            running_claims: Default::default(),
+            claim_renew_ms: AtomicU64::new(15_000),
         }))
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
@@ -338,6 +369,29 @@ impl Core {
             ));
         }
         Ok(send)
+    }
+    /// Owned [`Core::begin_twin_send`] for background sends (`tokio::spawn`).
+    pub(in crate::workspace) fn begin_owned_twin_send(self: &Arc<Self>) -> Result<OwnedTwinSend> {
+        self.twin_sends.fetch_add(1, Ordering::SeqCst);
+        let send = OwnedTwinSend(self.clone());
+        if self.is_held() {
+            return Err(WorkspaceError::new(
+                "busy",
+                "Connect is changing its data folder. Try again in a moment.",
+            ));
+        }
+        Ok(send)
+    }
+    pub(in crate::workspace) fn track_active_claim(
+        &self,
+        job_id: &str,
+        attempt: i64,
+    ) -> ActiveClaimGuard<'_> {
+        let key = (job_id.to_string(), attempt);
+        if let Ok(mut set) = self.running_claims.lock() {
+            set.insert(key.clone());
+        }
+        ActiveClaimGuard { core: self, key }
     }
     /// Holds the workspace still for a data-folder change: the loop stops claiming jobs,
     /// Microsoft reads and running AI jobs are cancelled (drafts and summaries can be asked for
@@ -602,6 +656,18 @@ impl Core {
                 );
             }
         }
+        let active_claims: Vec<(String, i64)> = self
+            .running_claims
+            .lock()
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default();
+        if !active_claims.is_empty() {
+            if let Ok(mut repo) = self.repo() {
+                for (jid, attempt) in &active_claims {
+                    let _ = repo.renew_claim(jid, *attempt, 300);
+                }
+            }
+        }
         for _ in 0..8 {
             let job = {
                 let Ok(mut repo) = self.repo() else { break };
@@ -658,21 +724,53 @@ impl Core {
         });
     }
     pub(crate) async fn run_claimed_job(self: Arc<Self>, job: Job) {
+        let _claim_guard = self.track_active_claim(&job.id, job.attempts);
+        let renew_ms = self.claim_renew_ms.load(Ordering::Relaxed).max(50);
+        let renew_every = std::time::Duration::from_millis(renew_ms);
         let result = {
             let execute = self.execute_job(&job);
             tokio::pin!(execute);
-            let mut pulse = tokio::time::interval(std::time::Duration::from_secs(15));
+            let mut pulse =
+                tokio::time::interval_at(tokio::time::Instant::now() + renew_every, renew_every);
             loop {
                 tokio::select! {
-                    result=&mut execute=>break result,
-                    _=pulse.tick()=>{
-                        let valid=if let Ok(mut repo)=self.repo(){
-                            let current=repo.jobs().ok().and_then(|jobs|jobs.into_iter().find(|j|j.id==job.id));
-                            if let Some(mut current)=current.filter(|j|j.state=="running"&&j.attempts==job.attempts){
-                                if repo.check_policy(job.workspace_id.as_deref(),job.connection_id.as_deref(),&job.policy).is_ok(){current.lease_until=Some(now()+300);repo.save_job(&current).is_ok()}else{false}
-                            }else{false}
-                        }else{false};
-                        if !valid {break Err(WorkspaceError::new("cancelled","Job was cancelled or its access changed."));}
+                    result = &mut execute => break result,
+                    _ = pulse.tick() => {
+                        let keep_running = match self.repo() {
+                            Ok(mut repo) => {
+                                let current = repo
+                                    .jobs_by_id(&[job.id.as_str()])
+                                    .ok()
+                                    .and_then(|jobs| jobs.into_iter().next());
+                                if let Some(current) = current
+                                    .filter(|j| j.state == "running" && j.attempts == job.attempts)
+                                {
+                                    let already_posting = current.payload["dispatchStartedAt"].is_i64();
+                                    let policy_ok = repo
+                                        .check_policy(
+                                            job.workspace_id.as_deref(),
+                                            job.connection_id.as_deref(),
+                                            &job.policy,
+                                        )
+                                        .is_ok();
+                                    if policy_ok || already_posting {
+                                        repo.renew_claim(&job.id, job.attempts, 300).unwrap_or(true)
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            // Transient repository contention does not cancel an active job.
+                            Err(_) => true,
+                        };
+                        if !keep_running {
+                            break Err(WorkspaceError::new(
+                                "cancelled",
+                                "Job was cancelled or its access changed.",
+                            ));
+                        }
                     }
                 }
             }
@@ -680,9 +778,9 @@ impl Core {
         if let Ok(mut repo) = self.repo() {
             // The stored copy, so progress the executor saved (AI run details) is kept.
             if let Some(mut job) = repo
-                .jobs()
+                .jobs_by_id(&[job.id.as_str()])
                 .ok()
-                .and_then(|jobs| jobs.into_iter().find(|j| j.id == job.id))
+                .and_then(|jobs| jobs.into_iter().next())
                 .filter(|j| j.state == "running" && j.attempts == job.attempts)
             {
                 match result {
@@ -1960,67 +2058,201 @@ impl Core {
         Ok("OS submission requested; display depends on OS Focus and notification settings".into())
     }
     fn refresh_incidents(&self) -> Result<()> {
-        let mut r = self.repo()?;
-        let workspaces = r.workspaces()?;
-        let Some(c) = r
-            .settings()?
-            .active_connection
-            .and_then(|id| r.connection(&id).ok())
-        else {
-            return Ok(());
+        let (revision, changes_from, c, active_workspaces) = {
+            let r = self.repo()?;
+            let revision = r.revision()?;
+            let changes_from = r.changes_from()?;
+            let workspaces = r.workspaces()?;
+            let Some(c) = r
+                .settings()?
+                .active_connection
+                .and_then(|id| r.connection(&id).ok())
+            else {
+                return Ok(());
+            };
+            let active: Vec<Workspace> = workspaces
+                .into_iter()
+                .filter(|w| {
+                    !w.archived && background_active(w) && w.connection_id.as_deref() == Some(&c.id)
+                })
+                .collect();
+            (revision, changes_from, c, active)
         };
-        for w in workspaces.iter().filter(|w| {
-            !w.archived && background_active(w) && w.connection_id.as_deref() == Some(&c.id)
-        }) {
-            let mut messages = r.account_workspace_records(&c.id, &w.id)?;
-            inbox::project(&r, w, Some(&c), &mut messages)?;
-            messages.sort_by_key(|m| std::cmp::Reverse(m.data["at"].as_i64().unwrap_or(0)));
-            for message in messages.iter().filter(|m| {
-                m.kind == "message"
-                    && repository::record_selected(m, w)
-                    && repository::source_permitted(m, &c)
-                    && m.data["isMine"] != true
-                    && repository::source_available(m)
-                    && m.data["lane"] == "critical"
-            }) {
-                let incident_id = required(&message.data, "incidentId", 100)?;
-                let previous = r.record("incident", incident_id, Some(&c.id), None).ok();
-                let at = message.data["at"].as_i64().unwrap_or(0);
-                if let Some(previous) = &previous {
-                    let ack = previous.data["acknowledgedAt"].as_i64();
-                    if ack.is_none()
-                        || !ack.is_some_and(|ack| {
-                            at > ack + 900 && at > previous.data["sourceAt"].as_i64().unwrap_or(0)
-                        })
+        for w in &active_workspaces {
+            let fp = json!([
+                c.generation,
+                c.policy_revision,
+                c.source_revision,
+                w.access_revision,
+                w.sources
+            ]);
+            let prev_cursor = self
+                .incident_cursors
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&(c.id.clone(), w.id.clone())).cloned());
+            if let Some((last_rev, last_fp)) = &prev_cursor {
+                if *last_rev == revision && *last_fp == fp {
+                    continue;
+                }
+            }
+
+            let work = {
+                let r = self.repo()?;
+                let incremental_convs: Option<Vec<String>> = match &prev_cursor {
+                    Some((last_rev, last_fp))
+                        if *last_rev >= changes_from && *last_rev < revision && *last_fp == fp =>
                     {
-                        continue;
+                        let rows = r.changes_since_rows(*last_rev)?;
+                        let rule_changed = rows
+                            .iter()
+                            .any(|row| row.tbl == "record" && row.kind == "rule");
+                        if rule_changed {
+                            None
+                        } else {
+                            let mut convs = std::collections::HashSet::new();
+                            let mut need_full = false;
+                            for row in rows.iter().filter(|row| row.tbl == "record") {
+                                match row.kind.as_str() {
+                                    "message" => {
+                                        convs.insert(row.conversation.clone().unwrap_or_default());
+                                    }
+                                    "decision" => {
+                                        if let Ok(m) =
+                                            r.record("message", &row.id, Some(&c.id), None)
+                                        {
+                                            convs.insert(
+                                                m.data["conversationId"]
+                                                    .as_str()
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                            );
+                                        }
+                                    }
+                                    "incident" => {
+                                        if row.deleted {
+                                            need_full = true;
+                                            break;
+                                        }
+                                        let found = r
+                                            .record("incident", &row.id, Some(&c.id), None)
+                                            .ok()
+                                            .and_then(|inc| {
+                                                inc.data["itemId"].as_str().and_then(|mid| {
+                                                    r.record("message", mid, Some(&c.id), None).ok()
+                                                })
+                                            });
+                                        if let Some(m) = found {
+                                            convs.insert(
+                                                m.data["conversationId"]
+                                                    .as_str()
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                            );
+                                        } else {
+                                            need_full = true;
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if need_full {
+                                None
+                            } else {
+                                Some(convs.into_iter().collect())
+                            }
+                        }
                     }
-                }
-                let episode = id();
-                let incident = Record {
-                    id: incident_id.into(),
-                    kind: "incident".into(),
-                    connection_id: Some(c.id.clone()),
-                    workspace_id: None,
-                    source: message.source.clone(),
-                    revision: episode.clone(),
-                    updated_at: now(),
-                    data: json!({"title":message.data["title"],"acknowledgedAt":null,"detectedAt":now(),"sourceAt":at,"sourceRevision":message.revision,"itemId":message.id,"snoozedUntil":null}),
+                    _ => None,
                 };
-                let policy = r.policy(Some(&w.id), Some(&c.id))?;
-                let mut occurrences = Vec::new();
-                for (index, delay) in [0, 120].into_iter().enumerate() {
-                    if index == 1 && !r.settings()?.critical_repeat {
+
+                if let Some(convs) = &incremental_convs {
+                    if convs.is_empty() {
+                        if let Ok(mut map) = self.incident_cursors.lock() {
+                            map.insert((c.id.clone(), w.id.clone()), (revision, fp));
+                        }
                         continue;
                     }
-                    let rule_id = message.data["criticalRule"].as_str().unwrap_or("manual");
-                    let rule_revision = r
-                        .record("rule", rule_id, None, Some(&w.id))
-                        .ok()
-                        .map(|r| r.revision);
-                    occurrences.push(new_job("notification",format!("critical:{incident_id}:{episode}:{index}"),Some(w.id.clone()),Some(c.id.clone()),now()+delay,policy.clone(),json!({"itemId":message.id,"incidentId":incident_id,"ruleId":rule_id,"ruleRevision":rule_revision,"critical":true,"title":message.data["title"],"expiresAt":now()+7200})));
                 }
-                r.commit_incident(&incident, &occurrences)?;
+
+                let mut records = match incremental_convs {
+                    Some(convs) => r.provider_messages_of_conversations(&c.id, &convs)?,
+                    None => r.provider_records(&c.id, "message")?,
+                };
+                records.extend(r.workspace_decisions(&c.id, &w.id)?);
+                if let Ok(lanes) = r.record("catalog", repository::CHAT_LANES, Some(&c.id), None) {
+                    records.push(lanes);
+                } else if let Ok(chats) = r.record("catalog", "chats", Some(&c.id), None) {
+                    records.push(chats);
+                }
+                let inputs =
+                    inbox::load_inputs(&r, w, &c, inbox::has_channel_messages_in(&records))?;
+                (records, inputs)
+            };
+
+            let (mut messages, inputs) = work;
+            inbox::project_in_memory(w, &c, &mut messages, None, &inputs);
+            messages.sort_by_key(|m| std::cmp::Reverse(m.data["at"].as_i64().unwrap_or(0)));
+            let candidates: Vec<&Record> = messages
+                .iter()
+                .filter(|m| {
+                    m.kind == "message"
+                        && repository::record_selected(m, w)
+                        && repository::source_permitted(m, &c)
+                        && m.data["isMine"] != true
+                        && repository::source_available(m)
+                        && m.data["lane"] == "critical"
+                })
+                .collect();
+
+            if !candidates.is_empty() {
+                let mut r = self.repo()?;
+                let critical_repeat = r.settings()?.critical_repeat;
+                let policy = r.policy(Some(&w.id), Some(&c.id))?;
+                for message in candidates {
+                    let incident_id = required(&message.data, "incidentId", 100)?;
+                    let previous = r.record("incident", incident_id, Some(&c.id), None).ok();
+                    let at = message.data["at"].as_i64().unwrap_or(0);
+                    if let Some(previous) = &previous {
+                        let ack = previous.data["acknowledgedAt"].as_i64();
+                        if ack.is_none()
+                            || !ack.is_some_and(|ack| {
+                                at > ack + 900
+                                    && at > previous.data["sourceAt"].as_i64().unwrap_or(0)
+                            })
+                        {
+                            continue;
+                        }
+                    }
+                    let episode = id();
+                    let incident = Record {
+                        id: incident_id.into(),
+                        kind: "incident".into(),
+                        connection_id: Some(c.id.clone()),
+                        workspace_id: None,
+                        source: message.source.clone(),
+                        revision: episode.clone(),
+                        updated_at: now(),
+                        data: json!({"title":message.data["title"],"acknowledgedAt":null,"detectedAt":now(),"sourceAt":at,"sourceRevision":message.revision,"itemId":message.id,"snoozedUntil":null}),
+                    };
+                    let mut occurrences = Vec::new();
+                    for (index, delay) in [0, 120].into_iter().enumerate() {
+                        if index == 1 && !critical_repeat {
+                            continue;
+                        }
+                        let rule_id = message.data["criticalRule"].as_str().unwrap_or("manual");
+                        let rule_revision = r
+                            .record("rule", rule_id, None, Some(&w.id))
+                            .ok()
+                            .map(|r| r.revision);
+                        occurrences.push(new_job("notification",format!("critical:{incident_id}:{episode}:{index}"),Some(w.id.clone()),Some(c.id.clone()),now()+delay,policy.clone(),json!({"itemId":message.id,"incidentId":incident_id,"ruleId":rule_id,"ruleRevision":rule_revision,"critical":true,"title":message.data["title"],"expiresAt":now()+7200})));
+                    }
+                    r.commit_incident(&incident, &occurrences)?;
+                }
+            }
+            if let Ok(mut map) = self.incident_cursors.lock() {
+                map.insert((c.id.clone(), w.id.clone()), (revision, fp));
             }
         }
         Ok(())

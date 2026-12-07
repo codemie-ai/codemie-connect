@@ -13,6 +13,8 @@ pub const CATCH_UP_SECS: i64 = 12 * 3600;
 /// How long a transcript that became ready still starts the automations held back from it:
 /// time for a dozen of them, one per cooldown.
 pub const TRANSCRIPT_OFFER_SECS: i64 = 2 * 3600;
+/// How long `fired_source_at` and `seen_transcript_at` retain inactive entries before age pruning.
+pub const TRACKING_RETENTION_SECS: i64 = 14 * 86_400;
 /// After an unanswered wait ends, the message may still start the run for this long, so a
 /// 15-second round or a short sleep that skips the exact minute does not miss it.
 pub const UNANSWERED_GRACE_SECS: i64 = 3600;
@@ -277,8 +279,11 @@ pub struct State {
     pub seen_flagged: Vec<String>,
     #[serde(default)]
     pub transcripts_initialized: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seen_transcripts: Vec<String>,
+    /// Seen meeting transcripts mapped to when Connect first observed them ready (pruned by age).
+    #[serde(default)]
+    pub seen_transcript_at: BTreeMap<String, i64>,
     /// Transcripts that became ready in the last [`TRANSCRIPT_OFFER_SECS`], by meeting id, with
     /// when Connect saw them ready: each round offers them again, so an automation held back
     /// from one starts for it later.
@@ -288,7 +293,11 @@ pub struct State {
     /// The latest scheduled time each schedule automation has been handled for.
     pub last_slot: BTreeMap<String, i64>,
     pub fired: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fired_sources: Vec<String>,
+    /// `(automation_id:source_id)` pairs mapped to last active/fired timestamp (pruned by age).
+    #[serde(default)]
+    pub fired_source_at: BTreeMap<String, i64>,
     pub runs: Vec<i64>,
     pub skipped: Vec<Skip>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
@@ -870,6 +879,7 @@ impl State {
             self.seen_flagged.clear();
             self.transcripts_initialized = false;
             self.seen_transcripts.clear();
+            self.seen_transcript_at.clear();
             self.transcripts_ready_at.clear();
             self.connection_id = Some(connection_id.into());
         }
@@ -899,6 +909,7 @@ impl State {
         self.in_progress.remove(id);
         let prefix = format!("{id}:");
         self.fired_sources.retain(|k| !k.starts_with(&prefix));
+        self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
         self.skipped.retain(|s| s.automation_id != id);
     }
     pub fn skip(&mut self, id: &str, source: &str, reason: &str, now: i64) {
@@ -912,11 +923,35 @@ impl State {
             self.skipped.remove(0);
         }
     }
-    fn remember_source(&mut self, key: String) {
-        self.fired_sources.push(key);
-        if self.fired_sources.len() > 2000 {
-            self.fired_sources.drain(..500);
+    fn has_fired_source(&self, key: &str) -> bool {
+        self.fired_source_at.contains_key(key) || self.fired_sources.iter().any(|k| k == key)
+    }
+    fn remember_source(&mut self, key: String, now: i64) {
+        self.fired_source_at.insert(key, now);
+    }
+    /// Migrates legacy `fired_sources`, refreshes timestamps for still-active state-derived
+    /// sources (such as open overdue tasks so they never re-fire), and prunes expired entries.
+    pub fn prune_fired_sources(&mut self, active_sources: &HashSet<&str>, now: i64) {
+        for legacy in self.fired_sources.drain(..) {
+            self.fired_source_at.entry(legacy).or_insert(now);
         }
+        for (key, at) in &mut self.fired_source_at {
+            if let Some((_, src)) = key.split_once(':') {
+                if active_sources.contains(src) && now > *at {
+                    *at = now;
+                }
+            }
+        }
+        self.fired_source_at
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+    }
+    /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
+    pub fn prune_seen_transcripts(&mut self, now: i64) {
+        for legacy in self.seen_transcripts.drain(..) {
+            self.seen_transcript_at.entry(legacy).or_insert(now);
+        }
+        self.seen_transcript_at
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
     }
 }
 
@@ -1030,6 +1065,21 @@ pub fn match_event_batch(
     state: &mut State,
     now: i64,
 ) -> Vec<(String, String)> {
+    let mut active_state_sources: HashSet<&str> = HashSet::new();
+    for t in batch.overdue_tasks {
+        active_state_sources.insert(t.id.as_str());
+    }
+    for ev in batch.upcoming_events {
+        active_state_sources.insert(ev.id.as_str());
+    }
+    for m in batch.ready_transcripts {
+        active_state_sources.insert(m.id.as_str());
+    }
+    for m in batch.unanswered_messages {
+        active_state_sources.insert(m.id.as_str());
+    }
+    state.prune_fired_sources(&active_state_sources, now);
+
     let empty_critical = HashSet::new();
     let critical_set = batch.critical_ids.unwrap_or(&empty_critical);
     let mut out = Vec::new();
@@ -1152,11 +1202,11 @@ pub fn match_event_batch(
             );
         for source in sources {
             let key = format!("{}:{source}", a.id);
-            if state.fired_sources.contains(&key) {
+            if state.has_fired_source(&key) {
                 continue;
             }
             if !from_state {
-                state.remember_source(key.clone());
+                state.remember_source(key.clone(), now);
             }
             if let Some(reason) = state.refusal(&a.id, true, now) {
                 let noted = from_state
@@ -1170,7 +1220,7 @@ pub fn match_event_batch(
                 continue;
             }
             if from_state {
-                state.remember_source(key);
+                state.remember_source(key, now);
             }
             state.started(&a.id, now);
             out.push((a.id.clone(), source.to_string()));
@@ -2336,5 +2386,88 @@ mod tests {
         );
         let err = validate(&meeting).unwrap_err();
         assert_eq!(err.field.as_deref(), Some("mentionOrName"));
+    }
+
+    #[test]
+    fn tracking_lists_prune_stale_entries_by_age_without_refiring_still_open_overdue_tasks() {
+        let mut state = State {
+            fired_sources: vec!["auto-1:legacy-msg".into(), "auto-1:task-open".into()],
+            seen_transcripts: vec!["mtg-old".into(), "mtg-recent".into()],
+            ..State::default()
+        };
+        let t0 = 1_700_000_000;
+        let overdue = [TaskIn {
+            id: "task-open".into(),
+            text: "Ship release".into(),
+            is_mine: true,
+        }];
+        let a = Automation {
+            id: "auto-1".into(),
+            name: "Overdue".into(),
+            enabled: true,
+            trigger: Trigger::Event {
+                event: EventKind::TaskOverdue,
+                senders: vec![],
+                channels: vec![],
+                keywords: vec![],
+                unanswered_mins: None,
+                before_mins: None,
+                scope: None,
+                mention_or_name: false,
+            },
+            prompt: "Check".into(),
+            ..Automation::default()
+        };
+
+        // Migrates legacy lists into timestamped maps at t0.
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t0,
+        )
+        .is_empty());
+        state.prune_seen_transcripts(t0);
+        assert!(state.fired_sources.is_empty());
+        assert!(state.seen_transcripts.is_empty());
+        // Age `mtg-old` back before t0 so after retention only `mtg-recent` updated later stays.
+        state.seen_transcript_at.insert("mtg-old".into(), t0);
+
+        // Advance 10 days: `task-open` is still overdue so its timestamp refreshes; `mtg-recent` seen now.
+        let t1 = t0 + 10 * 86_400;
+        state.seen_transcript_at.insert("mtg-recent".into(), t1);
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t1,
+        )
+        .is_empty());
+
+        // Advance past 14d from t0 (16d after t0, 6d after t1):
+        // - `auto-1:legacy-msg` and `mtg-old` are pruned by age.
+        // - `auto-1:task-open` stays and NEVER re-fires while `task-open` remains open!
+        let t2 = t0 + 16 * 86_400;
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t2,
+        )
+        .is_empty());
+        state.prune_seen_transcripts(t2);
+        assert!(!state.fired_source_at.contains_key("auto-1:legacy-msg"));
+        assert!(state.fired_source_at.contains_key("auto-1:task-open"));
+        assert!(!state.seen_transcript_at.contains_key("mtg-old"));
+        assert!(state.seen_transcript_at.contains_key("mtg-recent"));
     }
 }

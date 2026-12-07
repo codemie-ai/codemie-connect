@@ -195,6 +195,7 @@ impl Core {
 
     /// The messages and meetings plugins may read: exactly what the active workspace shows
     /// (its selected sources of the account it is bound to).
+    #[cfg(test)]
     pub(crate) fn plugin_sources(&self) -> Result<Vec<Record>> {
         self.plugin_sources_of(&["message", "event"])
     }
@@ -325,14 +326,21 @@ impl Core {
         if !self.heard("sources_changed") {
             return;
         }
-        let Ok(sources) = self.plugin_sources() else {
-            return;
+        let changed: Vec<String> = {
+            let Ok(r) = self.repo() else { return };
+            let Ok(scope) = r.snapshot_scope() else {
+                return;
+            };
+            let Ok(rows) =
+                r.visible_records_of_kinds_updated_since(&scope, &["message", "event"], started)
+            else {
+                return;
+            };
+            rows.into_iter()
+                .filter(|rec| rec.connection_id.is_some())
+                .map(|rec| plugin_source_id(&rec))
+                .collect()
         };
-        let changed: Vec<String> = sources
-            .iter()
-            .filter(|r| r.updated_at >= started)
-            .map(plugin_source_id)
-            .collect();
         if !changed.is_empty() {
             self.tell(
                 "sources_changed",

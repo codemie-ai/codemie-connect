@@ -5,7 +5,7 @@ import { normalizeDock } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import { icon, teamsGlyph, outlookGlyph } from './icons.js';
 import { avatar, badge, button, emptyState, segmented, checkbox, select, textArea } from './ui.js';
-import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
+import { LANES, laneLabel, visibleMessages, decisions, connectionState, messageTitle, messageText, conversation, can, collapseChats, draftKeyOf, draftJob, latestDraft, savedReply, summaryKeyOf, summaryFor, summaryJob, records, tasksDueJob, retryable } from './selectors.js';
 import { formatDateTime, relativeAge } from './format.js';
 import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
@@ -24,7 +24,7 @@ export function filteredMessages(s, state) {
   const all = visibleMessages(s, { archived: state.showArchived, snoozed: state.showSnoozed });
   const q = state.search.trim().toLowerCase();
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
-    && (!q || [m.data.title, m.data.text, m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
+    && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
 }
 
 /** Inbox's sections (spec "Page sections"): the messages, pinned to Today as "Needs your reply"
@@ -106,7 +106,7 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
     <span class="ws-msg-main">
       <span class="ws-msg-top"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${count > 1 ? `<span class="ws-thread-count" title="${count} messages in this chat">${count}</span>` : ''}<time title="${e(formatDateTime(d.at, zone))}">${e(relativeAge(d.at, zone))}</time></span>
       <span class="ws-msg-title">${d.importance === 'high' ? `<span class="ws-imp" title="High importance">!</span>` : ''}<span class="ws-ellipsis">${e(listTitle(m, s))}</span></span>
-      <span class="ws-msg-preview">${e(d.text || '')}</span>
+      <span class="ws-msg-preview">${e(messageText(d))}</span>
       ${flags ? `<span class="ws-msg-flags">${flags}</span>` : ''}
     </span>
     ${unread ? '<span class="ws-unread-dot" aria-label="Unread"></span>' : ''}
@@ -161,7 +161,7 @@ function reader(s, m, zone, state = {}) {
     ${summarySection(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
-      <div class="ws-bubble-body">${e(t.data.text || '(No preview available — open the original for full content.)')}</div>
+      <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
     </div>`).join('')}</div>
     ${replyForm(s, m, zone, state)}
   </article>`;

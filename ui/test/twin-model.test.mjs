@@ -168,21 +168,23 @@ test('rule precedence: channel > chat id > sender > mail domain > fallback DM', 
     rule('fallback-dm', 'fallback_dm', '*', { mode: 'draft' }),
     rule('mail-domain', 'mail', '*@partner.example', { mode: 'digest' }),
     rule('mail-sender', 'mail', 'cto@partner.example'),
-    rule('dm-sender-name', 'dm', 'Robin Hale', { mode: 'draft' }),
+    rule('dm-sender-name-ignored', 'dm', 'Robin Hale', { mode: 'auto' }),
+    rule('dm-sender-id', 'dm', 'aad-robin-1', { mode: 'draft' }),
     rule('dm-thread', 'dm', '19:vip-thread'),
     rule('group-thread', 'group', 'chat:19:squad-group'),
     rule('chan-eng', 'channel', 'team-core:chan-arch'),
   ] });
   const pick = m => matchRule(rules, m)?.id ?? null;
   // 1. A channel post matches its channel rule, never a DM sender or the fallback.
-  assert.equal(pick(msg('c', 'channel:team-core:chan-arch', { channel: 'chat', chatKind: 'team_channel', teamId: 'team-core', channelId: 'chan-arch', from: 'Robin Hale' })), 'chan-eng');
-  assert.equal(pick(msg('c2', 'channel:team-core:chan-other', { channel: 'chat', chatKind: 'team_channel', from: 'Robin Hale' })), null);
-  // 2. The chat id beats the sender's name and the fallback.
-  assert.equal(pick(msg('d', 'chat:19:vip-thread', { channel: 'chat', chatType: 'oneOnOne', chatId: '19:vip-thread', conversationId: 'chat:19:vip-thread', from: 'Robin Hale' })), 'dm-thread');
-  assert.equal(pick(msg('g', 'chat:19:squad-group', { channel: 'chat', chatType: 'group', chatId: '19:squad-group', from: 'Robin Hale' })), 'group-thread');
-  // 3. The sender's name (any case) beats the fallback; in a group it does not apply.
-  assert.equal(pick(msg('n', 'chat:19:other', { channel: 'chat', chatType: 'oneOnOne', from: 'robin HALE' })), 'dm-sender-name');
-  assert.equal(pick(msg('ng', 'chat:19:crowd', { channel: 'chat', chatType: 'group', from: 'Robin Hale' })), null);
+  assert.equal(pick(msg('c', 'channel:team-core:chan-arch', { channel: 'chat', chatKind: 'team_channel', teamId: 'team-core', channelId: 'chan-arch', from: 'Robin Hale', fromId: 'aad-robin-1' })), 'chan-eng');
+  assert.equal(pick(msg('c2', 'channel:team-core:chan-other', { channel: 'chat', chatKind: 'team_channel', from: 'Robin Hale', fromId: 'aad-robin-1' })), null);
+  // 2. The chat id beats the sender's Microsoft user id and the fallback.
+  assert.equal(pick(msg('d', 'chat:19:vip-thread', { channel: 'chat', chatType: 'oneOnOne', chatId: '19:vip-thread', conversationId: 'chat:19:vip-thread', from: 'Robin Hale', fromId: 'aad-robin-1' })), 'dm-thread');
+  assert.equal(pick(msg('g', 'chat:19:squad-group', { channel: 'chat', chatType: 'group', chatId: '19:squad-group', from: 'Robin Hale', fromId: 'aad-robin-1' })), 'group-thread');
+  // 3. The sender's Microsoft user id (any case) beats the fallback; display name alone never matches; in a group it does not apply.
+  assert.equal(pick(msg('n', 'chat:19:other', { channel: 'chat', chatType: 'oneOnOne', from: 'Robin (Renamed)', fromId: 'AAD-ROBIN-1' })), 'dm-sender-id');
+  assert.equal(pick(msg('n-same-name', 'chat:19:stranger', { channel: 'chat', chatType: 'oneOnOne', from: 'robin HALE', fromId: 'aad-someone-else' })), 'fallback-dm');
+  assert.equal(pick(msg('ng', 'chat:19:crowd', { channel: 'chat', chatType: 'group', from: 'Robin Hale', fromId: 'aad-robin-1' })), null);
   // 3–4. The sender's address beats the domain; "Name <address>" is read.
   assert.equal(pick(msg('m1', 'mail:inbox', { channel: 'mail', from: 'Chief', fromAddress: 'CTO@partner.example' })), 'mail-sender');
   assert.equal(pick(msg('m2', 'mail:inbox', { channel: 'mail', from: '"Dana Sterling" <dana@partner.example>' })), 'mail-domain');
