@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { badge, button, card, checkbox, spinner } from './ui.js';
 import { formatDate } from './format.js';
 import { USE_DEFAULT_WARNING } from './recovery.js';
-import { FILE_MANAGER } from './platform.js';
+import { FILE_MANAGER, THIS_COMPUTER } from './platform.js';
 
 export const ACK_LABEL = 'I understand others with access to this drive can read my workspace';
 const DATA_DIR = 'CodeMie Connect Data';
@@ -71,7 +71,7 @@ export function storageCard(info, { error = '', restarting = false } = {}) {
     return card({ ...base, body });
   }
   const off = restarting;
-  const kind = info.custom ? 'A folder you chose.' : 'Connect’s own folder on this Mac.';
+  const kind = info.custom ? 'A folder you chose.' : `Connect’s own folder on ${THIS_COMPUTER}.`;
   const body = `<div class="ws-storage-folder">
       <div class="ws-storage-folder-head"><span class="ws-storage-label">Data folder</span><span class="ws-storage-size">${e(formatBytes(info.sizeBytes))}</span></div>
       ${path(info.dataRoot, ' id="data-location-path"')}
@@ -79,7 +79,7 @@ export function storageCard(info, { error = '', restarting = false } = {}) {
       <div class="ws-storage-tools">${button('Copy path', { action: 'data-copy-path', variant: 'ghost', iconName: 'copy', disabled: off })}${reveal('data', off)}</div>
     </div>
     <div class="ws-storage-rows">
-      ${placeRow({ iconName: 'lock', title: 'Private sign-in data', place: info.privateRoot, which: 'private', disabled: off, text: 'Your Microsoft sign-in and plugin secrets, kept in Connect’s own folder on this Mac. It never moves.' })}
+      ${placeRow({ iconName: 'lock', title: 'Private sign-in data', place: info.privateRoot, which: 'private', disabled: off, text: `Your Microsoft sign-in and plugin secrets, kept in Connect’s own folder on ${THIS_COMPUTER}. It never moves.` })}
       ${placeRow({ iconName: 'note', title: 'Logs', place: info.logs, which: 'logs', disabled: off, text: 'What Connect did, for troubleshooting.' })}
       ${previousRow(info, off)}
     </div>
@@ -103,7 +103,7 @@ const NEXT = {
   inside_private: 'Choose a folder outside it.',
   inside_app: 'Choose a folder outside the app.',
   cloud_synced: 'Choose a folder that isn’t synced, for example one in your home folder or on an external drive.',
-  network_volume: 'Choose a folder on this Mac or on a drive plugged into it.',
+  network_volume: `Choose a folder on ${THIS_COMPUTER} or on a drive plugged into it.`,
   unsupported_volume: 'Choose another drive, or format this one as APFS in Disk Utility.',
   current_folder: 'Nothing needs to change.',
 };
@@ -219,10 +219,10 @@ function pickBody(f) {
   const lead = f.recovery
     ? `<p class="ws-modal-text">Choose the folder that holds your Connect data to use it again, or an empty folder to start a new workspace there.</p>
       ${note('Your workspace isn’t open, so Connect can’t copy your data from here. Nothing is moved or deleted.')}`
-    : `<p class="ws-modal-text">Choose a folder on this Mac or on a drive connected to it. Connect keeps your data in a “${DATA_DIR}” folder inside it.</p>
+    : `<p class="ws-modal-text">Choose a folder on ${THIS_COMPUTER} or on a drive connected to it. Connect keeps your data in a “${DATA_DIR}” folder inside it.</p>
       <div class="ws-dl-split">
         <div>${icon('arrow')}<strong>Moves</strong><span>Your workspace database, plugins and automations.</span></div>
-        <div>${icon('lock')}<strong>Stays on this Mac</strong><span>Your sign-in data, kept private, and the logs.</span></div>
+        <div>${icon('lock')}<strong>Stays on ${THIS_COMPUTER}</strong><span>Your sign-in data, kept private, and the logs.</span></div>
       </div>
       ${f.info?.dataRoot ? `<div class="ws-dl-folder"><span class="ws-storage-label">Your data is in</span>${path(f.info.dataRoot)}</div>` : ''}`;
   return `${errorNote(f.error)}${lead}

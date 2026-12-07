@@ -10,6 +10,7 @@ import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { stackedColumns, tipHtml } from './analytics-charts.js';
 import { RUNS_PAGE, presetRange, usd, usdAxis, pct, n0, dur, plural, dShort, dLong, weekday, hm, dayName, dayKeyIn, modelLabel } from './analytics-model.js';
+import { THIS_COMPUTER } from './platform.js';
 
 /** The features in the order the backend lists them; the terminal is kept apart. */
 const FEATURES = {
@@ -60,8 +61,8 @@ function kpis(d) {
   const o = d.outcomes || {};
   // The headline and its share are Connect's background runs; the share with the terminal sessions
   // counted in is said apart, in the hint.
-  const share = finite(t.backgroundShareOfAll) ? `<span>${pct(t.backgroundShareOfAll)} of all AI cost on this Mac</span>` : '<span>share of all AI cost unknown</span>';
-  const withTerminal = finite(t.shareOfAll) ? ` Counting the Claude Code sessions started in Connect’s terminal as well, Connect’s share is ${pct(t.shareOfAll)} of all AI cost on this Mac.` : '';
+  const share = finite(t.backgroundShareOfAll) ? `<span>${pct(t.backgroundShareOfAll)} of all AI cost on ${THIS_COMPUTER}</span>` : '<span>share of all AI cost unknown</span>';
+  const withTerminal = finite(t.shareOfAll) ? ` Counting the Claude Code sessions started in Connect’s terminal as well, Connect’s share is ${pct(t.shareOfAll)} of all AI cost on ${THIS_COMPUTER}.` : '';
   return `<div class="ws-an-kpis">
     ${kpi('AI spent from Connect', e(usd(t.costUsd, true)), share, `What Connect’s own background runs cost: meeting notes, drafts, summaries, automations and plugins, from its run log.${withTerminal}`)}
     ${kpi('Runs', n0(t.runs), `<span>+ ${n0(t.terminalSessions)} terminal ${plural(t.terminalSessions, 'session')} · ${e(usd(t.terminalCostUsd))}</span>`, 'Each time Connect asked Claude for something in the background. Terminal sessions are Claude Code sessions started in Connect’s terminal, found in CodeMie analytics.')}

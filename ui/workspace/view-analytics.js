@@ -20,6 +20,7 @@ import {
   usd, usdAxis, tok, dur, pct, pctPoints, n0, plural, dShort, dLong, weekday, hm, dayName, dayKeyIn, dayKeyLabel,
   agentLabel, modelLabel, projectName, startedInConnect, failedDays, failedReason,
 } from './analytics-model.js';
+import { THIS_COMPUTER } from './platform.js';
 
 /** Said when the CLI answers `view` in a shape this Connect wasn't built for (`cli_incompatible`). */
 export const INCOMPATIBLE = "This CodeMie CLI answers in a format this Connect doesn't read yet. Update Connect.";
@@ -121,7 +122,7 @@ function chip(name, key, value, panel) {
 function filters(ui, data) {
   const range = presetRange(ui.range, data.now, data.zone);
   const date = `<details class="ws-menu ws-an-menu" data-menu="analytics-date"><summary class="ws-an-fbtn">${icon('calendar')}<span class="ws-an-v">${e(range.label)}</span>${icon('chevron-down', 'ws-an-caret')}</summary><div class="ws-menu-panel ws-an-pop"><div class="ws-menu-label">Date range</div>${PRESETS.map(p => menuItem('analytics-range', p.id, p.label, ui.range === p.id)).join('')}</div></details>`;
-  if (ui.mode === 'app') return `<div class="ws-an-filters">${date}<span class="ws-spacer"></span><span class="ws-an-faint">From Connect's own records on this Mac</span></div>`;
+  if (ui.mode === 'app') return `<div class="ws-an-filters">${date}<span class="ws-spacer"></span><span class="ws-an-faint">From Connect's own records on ${THIS_COMPUTER}</span></div>`;
   const s = data.summary;
   const agents = s?.agentsUsed || [];
   const projects = s?.projects || [];
@@ -141,7 +142,7 @@ function counted(ui, data, where) {
     : '<summary class="ws-btn ws-btn-ghost ws-btn-sm">What&#39;s counted</summary>';
   const rows = (data.summary?.coverage || []).map(c => `<div class="ws-an-pop-row">${e(agentLabel(c.agentName))}<span>${n0(c.sessions)} ${plural(c.sessions, 'session')}${c.withLog < c.sessions ? ` · <span class="ws-an-warn-text">${n0(c.withLog)} with a log</span>` : ''}</span></div>`).join('');
   return `<details class="ws-menu ws-menu-right ws-an-menu" data-menu="analytics-counted-${where}">${opener}<div class="ws-menu-panel ws-an-pop ws-an-pop-wide"><div class="ws-an-pop-body"><h4>What&#39;s counted</h4>
-    <p>Coding-agent sessions CodeMie finds on this Mac${st?.storedFrom ? ` since ${e(dayKeyLabel(st.storedFrom))}` : ''}, sessions started outside CodeMie (plain claude or codex runs) included.</p>
+    <p>Coding-agent sessions CodeMie finds on ${THIS_COMPUTER}${st?.storedFrom ? ` since ${e(dayKeyLabel(st.storedFrom))}` : ''}, sessions started outside CodeMie (plain claude or codex runs) included.</p>
     ${rows ? `<div class="ws-an-pop-sub">${e(range.label)}</div>${rows}` : ''}
     <p class="ws-an-pop-gap"><b>Not counted:</b> other computers, logs an agent already deleted, and chats in the browser or IDE.</p></div>
     ${ui.noticeHidden ? `<hr><button type="button" class="ws-menu-item" ${act('analytics-notice', 'show')}>${icon('eye')}<span>Show the notice again</span></button>` : ''}
@@ -151,10 +152,10 @@ function counted(ui, data, where) {
 function notice(ui, data) {
   if (ui.mode === 'app' || !data.status) return '';
   if (data.status.state === 'needs_cli') {
-    return `<div class="ws-an-notice ws-an-warn" role="status"><span class="ws-an-notice-ic">${icon('alert')}</span><div class="ws-an-notice-tx"><b>Analytics needs a newer CodeMie CLI.</b> The CodeMie CLI on this Mac can&#39;t read sessions for Connect. Update it in Settings → CodeMie; your sessions stay where they are.</div><div class="ws-an-notice-acts">${button('Open Settings → CodeMie', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'cm-overview' } })}</div></div>`;
+    return `<div class="ws-an-notice ws-an-warn" role="status"><span class="ws-an-notice-ic">${icon('alert')}</span><div class="ws-an-notice-tx"><b>Analytics needs a newer CodeMie CLI.</b> The CodeMie CLI on ${THIS_COMPUTER} can&#39;t read sessions for Connect. Update it in Settings → CodeMie; your sessions stay where they are.</div><div class="ws-an-notice-acts">${button('Open Settings → CodeMie', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'cm-overview' } })}</div></div>`;
   }
   if (ui.noticeHidden) return '';
-  return `<div class="ws-an-notice" role="note"><span class="ws-an-notice-ic">${icon('info')}</span><div class="ws-an-notice-tx"><b>Based on sessions saved on this Mac.</b> Numbers come from the coding-agent logs CodeMie finds here. Other computers, logs an agent has already deleted, and chats in the browser or IDE aren&#39;t counted, so your real usage can be higher.</div><div class="ws-an-notice-acts">${counted(ui, data, 'notice')}<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" ${act('analytics-notice', 'hide')} title="Hide the notice" aria-label="Hide the notice">${icon('close')}</button></div></div>`;
+  return `<div class="ws-an-notice" role="note"><span class="ws-an-notice-ic">${icon('info')}</span><div class="ws-an-notice-tx"><b>Based on sessions saved on ${THIS_COMPUTER}.</b> Numbers come from the coding-agent logs CodeMie finds here. Other computers, logs an agent has already deleted, and chats in the browser or IDE aren&#39;t counted, so your real usage can be higher.</div><div class="ws-an-notice-acts">${counted(ui, data, 'notice')}<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" ${act('analytics-notice', 'hide')} title="Hide the notice" aria-label="Hide the notice">${icon('close')}</button></div></div>`;
 }
 
 /** The fetch's progress, or the days it couldn't read: their count opens the list of them with
@@ -193,7 +194,7 @@ function incompatibleState() {
 }
 
 function emptyMac() {
-  return `<section class="ws-an-card ws-an-empty-mac">${emptyState({ iconName: 'terminal', title: 'No coding-agent sessions on this Mac yet', text: "Sessions from Claude Code, codemie-claude or Connect's terminal show up here after a refresh." })}</section>`;
+  return `<section class="ws-an-card ws-an-empty-mac">${emptyState({ iconName: 'terminal', title: `No coding-agent sessions on ${THIS_COMPUTER} yet`, text: "Sessions from Claude Code, codemie-claude or Connect's terminal show up here after a refresh." })}</section>`;
 }
 
 function emptyRange(ui, data) {

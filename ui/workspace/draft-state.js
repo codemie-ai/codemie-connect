@@ -1,6 +1,8 @@
 // Reply drafts with Claude (DESIGN 6.4): the options, the words the composer shows, and what
 // happens to the reply box when a draft arrives. Pure, so every decision is unit tested.
 
+import { THIS_COMPUTER } from './platform.js';
+
 export const INTENTS = [['reply', 'Reply'], ['acknowledge', 'Acknowledge'], ['decline', 'Decline politely'], ['ask', 'Ask for details'], ['propose_times', 'Propose times']];
 export const TONES = [['neutral', 'Neutral'], ['friendly', 'Friendly'], ['formal', 'Formal']];
 export const LENGTHS = [['short', 'Short'], ['medium', 'Medium'], ['detailed', 'Detailed']];
@@ -180,7 +182,7 @@ export function draftError(job, { profiles = [], settings = {}, kind = 'draft' }
       return isCodeMie(profileId)
         ? { tone: 'warning', sentence: `${label} isn't signed in.`, action: signInAction(profileId) }
         : { tone: 'warning', sentence: "Claude Code isn't signed in.", action: { label: 'Copy sign-in steps', action: 'ai-copy-login', iconName: 'link' } };
-    case 'not_installed': return { tone: 'warning', sentence: "Claude Code isn't installed on this Mac.", action: settingsAction };
+    case 'not_installed': return { tone: 'warning', sentence: `Claude Code isn't installed on ${THIS_COMPUTER}.`, action: settingsAction };
     case 'too_old': return { tone: 'warning', sentence: `This Claude Code is too old to ${task}.`, action: settingsAction };
     case 'not_configured': return { tone: 'warning', sentence: "This CodeMie profile isn't fully set up.", action: setupAction };
     case 'codemie_outdated': return { tone: 'warning', sentence: `This CodeMie CLI is too old to ${task}.`, action: updateCodemieAction };

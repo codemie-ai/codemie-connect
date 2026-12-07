@@ -8,6 +8,7 @@ import { createAnalyticsController } from '../workspace/analytics-controller.js'
 import { analyticsView, analyticsCharts } from '../workspace/view-analytics.js';
 import { newAnalyticsView, presetRange, usd, pct, n0, dur, plural, modelLabel, hm, dayName, PREFS_KEY } from '../workspace/analytics-model.js';
 import { escapeHtml as e } from '../workspace/store.js';
+import { THIS_COMPUTER } from '../workspace/platform.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL(`fixtures/contract/${name}`, import.meta.url), 'utf8'));
 const app = fixture('analytics-app.json');
@@ -83,9 +84,9 @@ test('app tab: KPIs, by feature, by profile and what Connect did come from analy
   // The headline is Connect's background runs, and so is its share; the share with the terminal
   // sessions counted in says so, in the hint.
   const headline = kpiOf(html, 'AI spent from Connect');
-  assert.ok(headline.sub.includes(`${pct(t.backgroundShareOfAll)} of all AI cost on this Mac`));
+  assert.ok(headline.sub.includes(`${pct(t.backgroundShareOfAll)} of all AI cost on ${THIS_COMPUTER}`));
   assert.ok(!headline.sub.includes(`${pct(t.shareOfAll)} `));
-  assert.ok(headline.all.includes(`terminal as well, Connect’s share is ${pct(t.shareOfAll)} of all AI cost on this Mac`));
+  assert.ok(headline.all.includes(`terminal as well, Connect’s share is ${pct(t.shareOfAll)} of all AI cost on ${THIS_COMPUTER}`));
   assert.ok(html.includes(`+ ${n0(t.terminalSessions)} terminal ${plural(t.terminalSessions, 'session')} · ${e(usd(t.terminalCostUsd))}`));
   assert.ok(html.includes(`of ${n0(t.runs)} ${plural(t.runs, 'run')}`));
   assert.ok(html.includes(e(usd(o.perNoteUsd))) && html.includes(`${e(usd(o.perSentUsd))} per sent reply`));
@@ -114,7 +115,7 @@ test('app tab: KPIs, by feature, by profile and what Connect did come from analy
   assert.ok(outcomes.includes(`of ${n0(o.autoRuns)} finished`) && outcomes.includes(`>${n0(o.autoOk)}<`));
   // Nothing to compare against, or nothing to divide by: the backend's null shows as a dash.
   const unknown = appTab(data({ totals: { ...t, shareOfAll: null, backgroundShareOfAll: null }, outcomes: { ...o, perNoteUsd: null, perSentUsd: null } }), ui());
-  assert.ok(!unknown.includes('of all AI cost on this Mac'));
+  assert.ok(!unknown.includes(`of all AI cost on ${THIS_COMPUTER}`));
   assert.ok(kpiOf(unknown, 'AI spent from Connect').sub.includes('share of all AI cost unknown'));
   assert.ok(unknown.includes('no replies sent'));
   // Recent runs: when, what, profile and model, time and cost.

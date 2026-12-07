@@ -6,6 +6,7 @@ import { badge, button, card, emptyState, select, settingRow, spinner } from '..
 import { APPS } from './catalog.js';
 import { appState, isConfigured } from './model.js';
 import { problem } from './view-common.js';
+import { THIS_COMPUTER, IS_WINDOWS } from '../platform.js';
 
 export function appsPanel(cm, ui = {}) {
   if (!cm.profiles.length) {
@@ -31,7 +32,7 @@ function gatewayCard(cm) {
     title: 'CodeMie gateway', iconName: 'cpu', attrs: { style: 'margin-bottom:14px' },
     actions: running ? badge('Running', 'success', 'check') : unhealthy ? badge('Not answering', 'warning', 'alert') : badge('Stopped', 'warning', 'alert'),
     body: `${settingRow({ title: 'Profile for connected apps', text: 'Every connected app answers with this profile’s models and usage.', control: select(options, profile, { 'data-action': 'cm-gateway-profile', 'aria-label': 'Profile for connected apps', disabled: busy }) })}
-      ${settingRow({ title: running ? `Running on this Mac${g.port ? ` · port ${g.port}` : ''}` : unhealthy ? 'Running, but not answering' : 'Not running', text: running ? 'Your connected apps reach CodeMie through it.' : 'Your apps cannot reach CodeMie until it runs. This usually happens after the Mac restarts.', control })}
+      ${settingRow({ title: running ? `Running on ${THIS_COMPUTER}${g.port ? ` · port ${g.port}` : ''}` : unhealthy ? 'Running, but not answering' : 'Not running', text: running ? 'Your connected apps reach CodeMie through it.' : `Your apps cannot reach CodeMie until it runs. This usually happens after ${IS_WINDOWS ? 'the PC' : 'the Mac'} restarts.`, control })}
       ${error}`,
   });
 }
@@ -44,8 +45,8 @@ function appRow(cm, a, ui) {
   const states = {
     connected: ['cm-app-ok', badge('Connected', 'success', 'check'), a.text],
     disconnected: ['cm-app-warn', badge('Not answering', 'warning', 'alert'), 'Set up, but the CodeMie gateway is not running.'],
-    not_set: ['', badge('Not connected', 'neutral'), `Found on this Mac. ${a.text}`],
-    not_installed: ['', badge('Not on this Mac', 'neutral'), `Install it first, then connect it here. ${a.text}`],
+    not_set: ['', badge('Not connected', 'neutral'), `Found on ${THIS_COMPUTER}. ${a.text}`],
+    not_installed: ['', badge(`Not on ${THIS_COMPUTER}`, 'neutral'), `Install it first, then connect it here. ${a.text}`],
   };
   const [cls, chip, text] = states[state];
   const actions = busy ? `<span class="cm-status">${spinner('Working')}<span>${e(busy)}</span></span>`

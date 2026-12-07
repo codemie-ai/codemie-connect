@@ -8,6 +8,7 @@ import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { appState, setupProgress } from './model.js';
 import { DEFAULT_CODEMIE_URL } from './url.js';
 import { hostOf, logBlock, plural } from './view-common.js';
+import { THIS_COMPUTER } from '../platform.js';
 
 const FLOW = {
   setup: [['signin', 'Sign in', 'Your work account'], ['project', 'Project & model', 'What CodeMie uses'], ['agents', 'Coding agents', 'Claude Code and others'], ['apps', 'Your apps', 'Optional']],
@@ -19,9 +20,9 @@ const FLOW = {
 export const OTHER_PROVIDERS = {
   litellm: { name: 'LiteLLM proxy', text: 'OpenAI, Azure OpenAI, Vertex and others through your LiteLLM proxy.',
     fields: [{ key: 'endpoint', label: 'LiteLLM proxy URL', placeholder: 'http://localhost:4000' }, { key: 'key', label: 'API key', secret: true, hint: 'Leave empty if your proxy does not need one.' }] },
-  bedrock: { name: 'AWS Bedrock', text: 'Uses an AWS profile from this Mac, or an access key.',
+  bedrock: { name: 'AWS Bedrock', text: `Uses an AWS profile from ${THIS_COMPUTER}, or an access key.`,
     fields: [{ key: 'awsRegion', label: 'AWS region', placeholder: 'us-east-1' }, { key: 'awsAccessKey', label: 'Access key ID', hint: 'Only if you sign in with an access key instead of an AWS profile.' }, { key: 'awsSecret', label: 'Secret access key', secret: true }] },
-  ollama: { name: 'Ollama on this Mac', text: 'Models running locally. Nothing leaves this Mac.',
+  ollama: { name: `Ollama on ${THIS_COMPUTER}`, text: `Models running locally. Nothing leaves ${THIS_COMPUTER}.`,
     fields: [{ key: 'endpoint', label: 'Ollama address', placeholder: 'http://localhost:11434' }] },
 };
 
@@ -29,8 +30,8 @@ const PICK = {
   codemieProject: ['CodeMie project', 'Which project?', 'Usage and budgets count against the project. These are the ones your account can use.'],
   integration: ['AI gateway', 'Which AI gateway?', 'Your project has more than one. The default suits most people.'],
   model: ['Default model', 'Which model?', 'Agents can still pick another model when they start.'],
-  bedrockAuth: ['AWS sign-in', 'How should CodeMie sign in to AWS?', 'An AWS profile from this Mac is the simplest.'],
-  awsProfile: ['AWS profile', 'Which AWS profile?', 'The profiles in ~/.aws on this Mac.'],
+  bedrockAuth: ['AWS sign-in', 'How should CodeMie sign in to AWS?', `An AWS profile from ${THIS_COMPUTER} is the simplest.`],
+  awsProfile: ['AWS profile', 'Which AWS profile?', `The profiles in ~/.aws on ${THIS_COMPUTER}.`],
 };
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
@@ -149,7 +150,7 @@ const STEP_VIEWS = {
       const urlLine = `<span class="cm-inline">Address <strong>${e(hostOf(main))}</strong>${preset ? '<span>· set by your IT team</span>' : ''}</span>`;
       const recent = [...new Set(cm.profiles.filter((p) => p.provider === 'ai-run-sso' && p.codemieUrl && p.codemieUrl !== main).map((p) => p.codemieUrl))];
       const orgPanel = `${field('CodeMie address', textInput({ value: d.orgUrl, 'data-draft': 'orgUrl', placeholder: 'https://codemie.your-company.com', spellcheck: 'false', autocomplete: 'off', inputmode: 'url' }), 'The address you open CodeMie at in the browser. Your administrator can tell you. Connect checks it before you sign in.')}
-        ${recent.length ? `<span class="cm-inline">Used before on this Mac: ${recent.map((u) => `<button type="button" class="cm-link" data-action="cm-org-pick" data-url="${e(u)}">${e(hostOf(u))}</button>`).join(' ')}</span>` : ''}`;
+        ${recent.length ? `<span class="cm-inline">Used before on ${THIS_COMPUTER}: ${recent.map((u) => `<button type="button" class="cm-link" data-action="cm-org-pick" data-url="${e(u)}">${e(hostOf(u))}</button>`).join(' ')}</span>` : ''}`;
       const subAgent = d.sub === 'moonshot-subscription' ? ['kimi', 'Kimi Code'] : ['claude', 'Claude Code'];
       const hasAgent = (cm.agents || []).some((a) => a.command === subAgent[0] && a.installed);
       const subPanel = `${field('Subscription', select([['anthropic-subscription', 'Claude (Pro or Max)'], ['moonshot-subscription', 'Kimi']], d.sub, { 'data-action': 'cm-draft-select', 'data-key': 'sub', 'aria-label': 'Subscription' }))}
@@ -173,7 +174,7 @@ const STEP_VIEWS = {
       eyebrow: relogin ? `Profile ${sh.profile}` : sh.mode === 'add' ? 'New profile · step 1 of 2' : 'Step 1 of 4',
       title: relogin ? 'Sign in to CodeMie again' : 'How should CodeMie reach a model?',
       text: relogin ? 'Your previous sign-in expired. This renews it in your browser.'
-        : cm.org ? `Your IT team set up ${e(cm.org.organizationName || 'a')} CodeMie for this Mac. You can add other profiles later.` : 'Most people sign in to CodeMie with their work account. You can add other profiles later.',
+        : cm.org ? `Your IT team set up ${e(cm.org.organizationName || 'a')} CodeMie for ${THIS_COMPUTER}. You can add other profiles later.` : 'Most people sign in to CodeMie with their work account. You can add other profiles later.',
       body,
       left: busy ? button('Cancel', { action: 'cm-signin-cancel', variant: 'ghost' }) : sh.mode === 'setup' && !cm.profiles.length ? button('Back', { action: 'cm-sheet-go', variant: 'ghost', attrs: { 'data-step': 'welcome' } }) : '',
       note: busy ? '' : relogin ? 'Runs codemie profile login' : 'Runs codemie setup — Connect answers its questions',
@@ -261,10 +262,10 @@ const STEP_VIEWS = {
       body = `<div class="cm-choices">${APPS.map((a) => {
         const st = appState(cm, a.id);
         const on = st === 'connected' || !!d.apps[a.id];
-        const side = st === 'connected' ? badge('Connected', 'success') : st === 'not_installed' ? badge('Not on this Mac', 'neutral') : '';
+        const side = st === 'connected' ? badge('Connected', 'success') : st === 'not_installed' ? badge(`Not on ${THIS_COMPUTER}`, 'neutral') : '';
         return `<label class="cm-choice"><input type="checkbox" data-action="cm-app-pick" data-id="${e(a.id)}" ${on ? 'checked' : ''} ${st === 'connected' || st === 'not_installed' ? 'disabled' : ''}><span class="cm-choice-mark cm-choice-check">${icon('check')}</span><span class="cm-app-icon" style="width:32px;height:32px">${icon(a.icon)}</span><span class="cm-choice-copy"><strong>${e(a.name)} ${side}</strong><span>${e(st === 'not_installed' ? 'Install it first — you can connect it later from Settings.' : a.text)}</span></span></label>`;
       }).join('')}</div>
-      <p class="ws-muted ws-hint" style="margin-top:12px">They all use one small CodeMie gateway on this Mac with your active profile.</p>`;
+      <p class="ws-muted ws-hint" style="margin-top:12px">They all use one small CodeMie gateway on ${THIS_COMPUTER} with your active profile.</p>`;
     }
     const picked = APPS.filter((a) => d.apps[a.id] && appState(cm, a.id) === 'not_set');
     const right = run?.state === 'running' ? button('Connecting…', { variant: 'primary', disabled: true })
@@ -273,7 +274,7 @@ const STEP_VIEWS = {
           : button('Continue', { action: 'cm-apps-skip', variant: 'primary', iconRight: 'arrow' });
     return {
       eyebrow: 'Step 4 of 4 · optional', title: 'Use CodeMie in the apps you already have',
-      text: 'Apps found on this Mac are listed. Restart an app after connecting it to see CodeMie models.',
+      text: `Apps found on ${THIS_COMPUTER} are listed. Restart an app after connecting it to see CodeMie models.`,
       body,
       left: run?.state === 'running' ? '' : `${button('Back', { action: 'cm-sheet-go', variant: 'ghost', attrs: { 'data-step': 'agents' } })}${!run && picked.length ? button('Skip', { action: 'cm-apps-skip', variant: 'ghost' }) : ''}`,
       note: picked.length && !run ? `Runs codemie proxy connect ${picked.map((a) => a.connectFlag).join(' ')}` : '',

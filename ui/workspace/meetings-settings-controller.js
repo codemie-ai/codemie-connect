@@ -18,6 +18,7 @@ import {
 } from './settings-meetings-editors.js';
 import { newMeetingsSettingsView, tryableMeetings } from './view-settings-meetings.js';
 import { plural } from './view-meeting-tabs.js';
+import { THIS_COMPUTER } from './platform.js';
 
 export { newMeetingsSettingsView };
 
@@ -402,13 +403,13 @@ export function createMeetingsSettingsController({
     const have = new Set(templatesOf(snap()).filter(t => t.kind === 'skill').map(t => t.skillPath));
     const free = skills.filter(x => !have.has(x.path));
     const list = skills.length
-      ? `<div class="ws-ms-skill-list" role="radiogroup" aria-label="Skills on this Mac">${skills.map(x => {
+      ? `<div class="ws-ms-skill-list" role="radiogroup" aria-label="Skills on ${THIS_COMPUTER}">${skills.map(x => {
         const added = have.has(x.path);
         return `<label class="ws-ms-skill-opt${added ? ' ws-ms-off' : ''}"><input type="radio" name="skill" value="${e(x.path)}"${added ? ' disabled' : x === free[0] ? ' checked' : ''}><span class="ws-tpl-icon">${icon('skill')}</span><span><strong>${e(x.name)}${added ? badge('Added', 'success') : ''}</strong>${x.description ? `<small>${e(x.description)}</small>` : ''}<code>${e(x.path)}</code></span></label>`;
       }).join('')}</div>`
       : '<p class="ws-muted ws-hint">No Claude Code skills in ~/.claude/skills yet. Type the full path of a skill’s SKILL.md below.</p>';
     return openModal({
-      title: 'Use a skill as a note template', subtitle: 'Claude Code skills on this Mac. A skill’s own instructions decide the notes.', size: 'md', submit: 'Add as template',
+      title: 'Use a skill as a note template', subtitle: `Claude Code skills on ${THIS_COMPUTER}. A skill’s own instructions decide the notes.`, size: 'md', submit: 'Add as template',
       body: `${list}
         <label class="ws-field ws-ms-skill-path"><span class="ws-field-label">${skills.length ? 'Or the full path of a SKILL.md' : 'Full path of a SKILL.md'}</span><input class="ws-input ws-ms-mono" name="path" placeholder="/Users/you/.claude/skills/my-skill/SKILL.md" spellcheck="false" autocomplete="off"><p class="ws-field-error" role="alert" data-error-for="skillPath" hidden></p></label>
         <p class="ws-hint ws-muted">It runs with the Claude chosen for Meeting notes, with the meeting’s transcript as its input. Its output becomes the notes, and tasks are read from it the same way.</p>`,

@@ -10,6 +10,7 @@ import { agoLabel, durationLabel, formatTime } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
+import { THIS_COMPUTER } from './platform.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -236,7 +237,7 @@ const skeleton = (n = 9) => `<div class="ws-mtg-skeleton" aria-hidden="true">${A
 const words = text => String(text || '').split(/\s+/).filter(Boolean).length;
 const docKey = (meetingId, docId) => `${meetingId}:${docId}`;
 /** Which Claude wrote a document: Claude Code on this Mac, or a CodeMie profile. */
-const profileLabel = id => (!id ? '' : id === 'claude' ? 'Claude Code on this Mac' : String(id).startsWith('codemie:') ? `CodeMie “${String(id).slice(8)}”` : String(id));
+const profileLabel = id => (!id ? '' : id === 'claude' ? `Claude Code on ${THIS_COMPUTER}` : String(id).startsWith('codemie:') ? `CodeMie “${String(id).slice(8)}”` : String(id));
 const DOC_TEXT = { folder_missing: 'The meeting folder is gone, so this document can’t be read. Download the transcript again or import it; your notes are not in Connect.' };
 
 /** The text of a document (or an earlier version) as read: `{text}`, `{error}` or undefined. */

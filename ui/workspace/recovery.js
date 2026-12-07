@@ -6,13 +6,14 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { button } from './ui.js';
+import { THIS_COMPUTER } from './platform.js';
 
 export const USE_DEFAULT_WARNING = 'Data there may be older or empty.';
 
 const SENTENCES = {
   missing: 'Connect can’t find your data folder: its drive may be disconnected, or the folder was moved or renamed.',
   no_marker: 'The folder is there, but Connect’s data isn’t in it.',
-  marker_mismatch: 'The folder holds a different Connect workspace from the one this Mac was using.',
+  marker_mismatch: `The folder holds a different Connect workspace from the one ${THIS_COMPUTER} was using.`,
   not_writable: 'Connect can’t save to your data folder; it may be read-only or on a locked drive.',
   pointer_unreadable: 'Connect couldn’t read where your data is kept.',
   ready: 'Connect can’t use your workspace right now.',

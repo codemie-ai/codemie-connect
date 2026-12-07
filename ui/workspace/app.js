@@ -55,6 +55,7 @@ import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
+import { MENU_BAR } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
 const root = document.getElementById('workspace-app');
@@ -1953,7 +1954,7 @@ function scheduleDialog() {
       ${field('Label', textInput({ name: 'label', value: 'Plan my day', required: true, maxlength: 120 }))}
       <div class="ws-form-row">${field('Time', textInput({ name: 'time', type: 'time', value: '09:00', required: true }))}${field('Time zone', textInput({ name: 'timeZone', value: s.settings.timeZone, required: true }))}</div>
       ${checkbox({ name: 'weekdays', label: 'Weekdays only', checked: true })}
-      <p class="ws-muted ws-hint">Runs while Connect is open or in the menu bar.</p>`,
+      <p class="ws-muted ws-hint">Runs while Connect is open or in the ${MENU_BAR}.</p>`,
     submit: 'Add schedule',
     onSubmit: async f => mutate('schedule_save', { kind: f.get('kind'), label: f.get('label'), time: f.get('time'), timeZone: f.get('timeZone'), weekdays: f.has('weekdays'), enabled: true }),
   });

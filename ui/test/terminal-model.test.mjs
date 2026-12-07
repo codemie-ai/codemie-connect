@@ -7,6 +7,7 @@ import {
   MIN_HEIGHT, PAGE_LEFT, DEFAULT_HEIGHT,
 } from '../workspace/terminal-model.js';
 import { terminalButton } from '../workspace/shell.js';
+import { THIS_COMPUTER } from '../workspace/platform.js';
 
 const info = (id, extra = {}) => ({
   id, key: `plugin:obsidian:/Users/taylor/${id}`, title: id, detail: 'Knowledge', program: 'Claude Code', folder: `/Users/taylor/${id}`,
@@ -69,7 +70,7 @@ test('an ended session says what happened and what to do next', () => {
   assert.deepEqual(endedText(info('t1', { running: false, code: 0 })), { title: 'Claude Code ended', detail: 'Start again to go on with the conversation.', tone: 'quiet' });
   assert.deepEqual(endedText(info('t1', { running: false, code: 1, resumable: false, program: 'Gemini CLI' })), { title: 'Gemini CLI stopped (exit 1)', detail: 'Start it again when you need it.', tone: 'warning' });
   const missing = endedText(info('t1', { running: false, code: 127 }));
-  assert.equal(missing.title, 'Connect couldn’t find Claude Code on this Mac');
+  assert.equal(missing.title, `Connect couldn’t find Claude Code on ${THIS_COMPUTER}`);
   assert.equal(missing.detail, 'Install it in Settings → Claude, then start again.');
   assert.equal(missing.tone, 'error');
   assert.match(endedText(info('t1', { code: 127, program: 'Codex' })).detail, /Settings → CodeMie/);

@@ -2,6 +2,7 @@
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { badge, button, card, emptyState, select, settingRow, spinner } from './ui.js';
+import { THIS_COMPUTER } from './platform.js';
 
 export const PRIVACY_NOTE = 'The message text you draft from is sent to this provider.';
 export const LOGIN_STEPS = 'Open Terminal and run claude, then type /login';
@@ -27,7 +28,7 @@ const STATE_CHIP = {
 const STATE_TEXT = {
   ready: 'Ready to draft and summarize.',
   needs_login: 'Sign in before Connect can use this profile.',
-  not_installed: 'This profile is not installed on this Mac.',
+  not_installed: `This profile is not installed on ${THIS_COMPUTER}.`,
   too_old: 'This version is too old for AI features.',
   not_configured: 'This profile is not fully set up yet.',
   checking: 'Checking this profile…',

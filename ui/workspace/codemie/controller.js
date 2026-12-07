@@ -17,6 +17,7 @@ import { healthPanel } from './view-health.js';
 import { profilesPanel } from './view-profiles.js';
 import { agentsPanel, KIND as AGENT_KIND } from './view-agents.js';
 import { appsPanel } from './view-apps.js';
+import { THIS_COMPUTER, IS_WINDOWS, MENU_BAR } from '../platform.js';
 
 const PREF = {
   introduced: 'codemie.setup.introduced',
@@ -167,7 +168,7 @@ export function createCodemieController(deps) {
 
   /** A failure the CLI shows on screen (`detectFailure`: `{ id, message, line }`), in our words. */
   function failureNotice(f) {
-    if (f.id === 'ollamaDown') return `${(f.message || 'Ollama is not running').replace(/\.\s*$/, '')}. Open the Ollama app (it sits in the menu bar), then try again.`;
+    if (f.id === 'ollamaDown') return `${(f.message || 'Ollama is not running').replace(/\.\s*$/, '')}. Open the Ollama app (it sits in the ${MENU_BAR}), then try again.`;
     return `CodeMie could not check your project’s settings${f.message ? ` (${f.message})` : ''}. Setup carries on.`;
   }
 
@@ -409,7 +410,7 @@ export function createCodemieController(deps) {
     const d = s.d;
     const picked = APPS.filter((a) => d.apps[a.id] && appState(cm, a.id) === 'not_set');
     if (!picked.length) return;
-    const run = { state: 'running', failed: null, tasks: [{ label: 'Start the CodeMie gateway on this Mac', state: 'running' }, ...picked.map((a) => ({ label: `Point ${a.name} at CodeMie`, state: 'running' }))] };
+    const run = { state: 'running', failed: null, tasks: [{ label: `Start the CodeMie gateway on ${THIS_COMPUTER}`, state: 'running' }, ...picked.map((a) => ({ label: `Point ${a.name} at CodeMie`, state: 'running' }))] };
     d.appsRun = run;
     await render();
     try {
@@ -569,7 +570,7 @@ export function createCodemieController(deps) {
     const whereRow = ownTerminal
       ? `<fieldset class="cm-where"><legend>Open it in</legend><div class="cm-choices cm-choices-2">
           ${whereChoice('connect', 'terminal', 'Connect', 'A tab in Connect’s terminal, under your pages')}
-          ${whereChoice('app', 'external', 'Terminal app', 'A window of macOS Terminal')}
+          ${whereChoice('app', 'external', IS_WINDOWS ? 'Command Prompt' : 'Terminal app', IS_WINDOWS ? 'A Command Prompt window' : 'A window of macOS Terminal')}
         </div></fieldset>`
       : '';
     openModal({
@@ -637,7 +638,7 @@ export function createCodemieController(deps) {
     if (!row) return undefined;
     const d = agentDisplay(row);
     return confirmModal({
-      title: `Remove ${d.name}?`, text: `${d.launcher} stops working on this Mac. Your projects and CodeMie profiles are not touched. You can install it again any time.`,
+      title: `Remove ${d.name}?`, text: `${d.launcher} stops working on ${THIS_COMPUTER}. Your projects and CodeMie profiles are not touched. You can install it again any time.`,
       confirm: 'Remove', variant: 'danger', initialFocus: 'cancel', guard: true,
       onConfirm: () => { agentJob(command, 'remove'); },
     });
@@ -880,7 +881,7 @@ export function createCodemieController(deps) {
       ? next ? `“${p.name}” is the active profile. After deleting it, “${next.name}” becomes active.` : 'This is your only profile. Coding agents stop working until you sign in again.'
       : 'Your CodeMie account and project are not affected.')
       + (usedByApps && next ? ` Connected apps switch to “${next.name}”.` : '')
-      + ' Its sign-in is removed from this Mac. This cannot be undone.';
+      + ` Its sign-in is removed from ${THIS_COMPUTER}. This cannot be undone.`;
     return confirmModal({
       title: `Delete profile “${p.name}”?`, text, confirm: 'Delete profile', variant: 'danger', initialFocus: 'cancel', guard: true,
       onConfirm: async () => {

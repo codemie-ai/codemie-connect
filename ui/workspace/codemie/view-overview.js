@@ -8,6 +8,7 @@ import { APPS, BUILTIN_AGENT, agentDisplay, providerShort } from './catalog.js';
 import { appState, attention, agentStatus, isConfigured, setupProgress } from './model.js';
 import { isNewer } from '../updates-model.js';
 import { banner, code, logBlock, markupRow, plural } from './view-common.js';
+import { THIS_COMPUTER, IS_WINDOWS } from '../platform.js';
 
 const activeProfile = (cm) => cm.profiles.find((p) => p.name === cm.config.active) || null;
 const installed = (cm) => (cm.agents || []).filter((a) => a.installed && a.command !== BUILTIN_AGENT);
@@ -87,7 +88,7 @@ function startCoding(cm, ui) {
   const launcher = agentDisplay(pick).launcher;
   return card({
     title: 'Start coding', iconName: 'rocket',
-    body: `<p class="ws-muted ws-hint" style="margin-bottom:12px">Coding agents run in a terminal, inside your project folder. Connect starts one for you with CodeMie already signed in: in its own terminal or in the Terminal app.</p>
+    body: `<p class="ws-muted ws-hint" style="margin-bottom:12px">Coding agents run in a terminal, inside your project folder. Connect starts one for you with CodeMie already signed in: in its own terminal or in ${IS_WINDOWS ? 'a Command Prompt window' : 'the Terminal app'}.</p>
       <div class="cm-agent-run">
         ${select(agents.map((a) => [a.command, agentDisplay(a).name]), pick.command, { 'data-action': 'cm-start-agent', 'aria-label': 'Agent to start' })}
         <span>runs ${code(launcher)} with profile <strong>${e(cm.config.active)}</strong></span>
@@ -104,7 +105,7 @@ function cliCard(cm) {
   const version = r.version || r.ownCli?.version || '';
   let status = '';
   if (r.state === 'downloading') {
-    status = `<div class="cm-agent-busy" style="padding-top:4px"><span>Downloading CodeMie for this Mac · ${percent(cm)}% — this happens once</span><div class="cm-progress"><span style="width:${percent(cm)}%"></span></div></div>`;
+    status = `<div class="cm-agent-busy" style="padding-top:4px"><span>Downloading CodeMie for ${THIS_COMPUTER} · ${percent(cm)}% — this happens once</span><div class="cm-progress"><span style="width:${percent(cm)}%"></span></div></div>`;
   }
   if (r.state === 'failed') {
     const text = r.network

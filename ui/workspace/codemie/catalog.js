@@ -4,6 +4,8 @@
 // Providers per agent are the plugins' `supportedProviders` (@codemieai/code 0.16); ACP variants
 // declare none, so they work with every provider.
 
+import { THIS_COMPUTER } from '../platform.js';
+
 const ALL = ['ai-run-sso', 'litellm', 'bedrock', 'ollama', 'anthropic-subscription', 'moonshot-subscription'];
 
 export const BUILTIN_AGENT = 'codemie-code';
@@ -131,7 +133,7 @@ export const PROVIDERS = [
   ['ai-run-sso', 'EPAM AI/Run CodeMie', 'CodeMie SSO'],
   ['litellm', 'LiteLLM proxy', 'LiteLLM'],
   ['bedrock', 'AWS Bedrock', 'AWS Bedrock'],
-  ['ollama', 'Ollama on this Mac', 'Ollama'],
+  ['ollama', `Ollama on ${THIS_COMPUTER}`, 'Ollama'],
   ['anthropic-subscription', 'Claude subscription (Pro or Max)', 'Claude subscription'],
   ['moonshot-subscription', 'Kimi subscription', 'Kimi subscription'],
 ];

@@ -11,10 +11,11 @@ import { icon } from './icons.js';
 import { badge, button, card, emptyState, settingRow, toggle, spinner } from './ui.js';
 import { agoLabel } from './format.js';
 import { hostWords } from '../plugins/frame/host-words.js';
+import { THIS_COMPUTER, OS_NAME } from './platform.js';
 
 export const UNVERIFIED = 'Unverified package · installs run with the access you approve';
 export const KNOWLEDGE_LATER = 'Coming later — needs Connect’s Knowledge engine';
-export const PROXY_NOTE = 'Git marketplaces are cloned over HTTPS with the proxy set in Connect’s environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY). The macOS system proxy settings aren’t used.';
+export const PROXY_NOTE = `Git marketplaces are cloned over HTTPS with the proxy set in Connect’s environment (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY). The ${OS_NAME} system proxy settings aren’t used.`;
 
 /** How far Connect supports a sheet line: its marker's words, tone and icon, in sheet order. */
 export const SUPPORT = {
@@ -67,13 +68,13 @@ export function consentBody(lines, { fresh = [], intro } = {}) {
 
 export function removeBody(name) {
   return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
-    <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on this Mac.</small></span></label>`;
+    <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on ${THIS_COMPUTER}.</small></span></label>`;
 }
 
 export function marketBody() {
   return `<label class="ws-field"><span class="ws-field-label">Marketplace</span>
       <span class="ws-market-source"><input class="ws-input" name="source" id="market-source" required autocomplete="off" spellcheck="false" placeholder="owner/repo, https://… or a folder" aria-label="Marketplace address or folder">${button('Choose folder…', { action: 'market-pick', iconName: 'folder' })}</span>
-      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on this Mac with an echo-marketplace.json.</small></label>
+      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on ${THIS_COMPUTER} with an echo-marketplace.json.</small></label>
     <p class="ws-muted ws-hint">${e(PROXY_NOTE)}</p>`;
 }
 
@@ -146,7 +147,7 @@ function unreadableCard(ui) {
   return card({
     title: 'Your list of plugins can’t be read', iconName: 'alert', className: 'ws-registry-card',
     body: `<p class="ws-inline-note ws-error">${icon('alert')}<span>${e(ui.unreadable.message)}</span></p>
-      <p class="ws-modal-text">Reset starts a new list. The file that can’t be read is kept next to it, the plugins installed on this Mac are taken back turned off, and each asks you to agree to its permissions again when you turn it on. Marketplaces you added need adding again.</p>
+      <p class="ws-modal-text">Reset starts a new list. The file that can’t be read is kept next to it, the plugins installed on ${THIS_COMPUTER} are taken back turned off, and each asks you to agree to its permissions again when you turn it on. Marketplaces you added need adding again.</p>
       <div class="ws-actions">${button(ui.busy.reset ? 'Resetting…' : 'Reset the list', { action: 'plugins-reset', variant: 'danger', iconName: 'refresh', disabled: !!ui.busy.reset })}</div>`,
   });
 }
@@ -312,7 +313,7 @@ export function installedDetail(ui, id, status) {
         : button(busy[`signin:${p.id}`] ? 'Signing in…' : 'Sign in with GitHub', { action: 'plugin-signin', variant: 'primary', iconName: 'user', disabled: !!busy[`signin:${p.id}`] || !p.enabled, attrs: { 'data-plugin-id': p.id, 'data-host': s.host } });
     return settingRow({
       iconName: 'user', title: `Sign-in to ${s.host}`,
-      text: s.signedIn ? (s.from === 'gh' ? 'Signed in with the GitHub CLI’s sign-in on this Mac.' : 'Signed in with a sign-in the plugin keeps.') : `Uses the GitHub CLI’s sign-in on this Mac (gh auth login). ${p.name} can send it to the places it talks to.`,
+      text: s.signedIn ? (s.from === 'gh' ? `Signed in with the GitHub CLI’s sign-in on ${THIS_COMPUTER}.` : 'Signed in with a sign-in the plugin keeps.') : `Uses the GitHub CLI’s sign-in on ${THIS_COMPUTER} (gh auth login). ${p.name} can send it to the places it talks to.`,
       control,
     });
   }).join('');

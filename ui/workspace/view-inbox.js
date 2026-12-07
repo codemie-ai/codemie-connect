@@ -16,6 +16,7 @@ import {
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
+import { THIS_COMPUTER } from './platform.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -302,7 +303,7 @@ function replyForm(s, m, zone, state) {
 
 function draftTrigger(m, state, { running, unavailable, open }) {
   if (!claudeAvailable(state.ai)) {
-    return button('Set up Claude', { action: 'ai-open-settings', variant: 'secondary', iconName: 'spark', title: 'No Claude is ready to draft on this Mac yet' });
+    return button('Set up Claude', { action: 'ai-open-settings', variant: 'secondary', iconName: 'spark', title: `No Claude is ready to draft on ${THIS_COMPUTER} yet` });
   }
   return button('Draft with AI', {
     action: 'ai-draft-options', variant: 'magic', iconName: 'spark', iconRight: 'chevron-down', disabled: running || unavailable,

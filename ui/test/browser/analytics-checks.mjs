@@ -155,7 +155,7 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
     });
 
     await check(`A3 ${theme}: the notice hides, survives a reload as a chip, "What's counted" lists coverage, and it comes back`, async () => {
-      assert(/Based on sessions saved on this Mac/.test(await page.locator('.ws-an-notice').innerText()), 'the notice shows first');
+      assert(/Based on sessions saved on this (Mac|PC)/.test(await page.locator('.ws-an-notice').innerText()), 'the notice shows first');
       await page.click('.ws-an-notice [data-action="analytics-notice"][data-value="hide"]');
       await settled(page);
       assert(await page.locator('.ws-an-notice').count() === 0, 'the notice is hidden');
@@ -353,7 +353,7 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
       await settled(e.page);
       await check(`A7 ${theme}: an empty Mac shows the empty copy, Refresh works, and the App tab still shows Connect's data`, async () => {
         const text = await e.page.locator('.ws-an-empty-mac').innerText();
-        assert(text.includes('No coding-agent sessions on this Mac yet') && text.includes("Sessions from Claude Code, codemie-claude or Connect's terminal show up here after a refresh."), `empty copy ${JSON.stringify(text)}`);
+        assert(/No coding-agent sessions on this (Mac|PC) yet/.test(text) && text.includes("Sessions from Claude Code, codemie-claude or Connect's terminal show up here after a refresh."), `empty copy ${JSON.stringify(text)}`);
         assert(await e.page.locator('.ws-an-refresh').isEnabled(), 'Refresh is enabled');
         await shot(e.page, `analytics-${theme}-a7-empty`);
         await e.page.click('[data-action="analytics-mode"][data-value="app"]');

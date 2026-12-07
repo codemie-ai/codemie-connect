@@ -1,6 +1,7 @@
 // Connect's terminal dock without the DOM: its tabs, the output each tab still has to write, the
 // keys a Mac user expects, the links in a line, the colours and what an ended session says.
 // terminal-dock.js draws it with xterm.js; Rust runs the sessions (src-tauri/src/commands/terminal.rs).
+import { THIS_COMPUTER } from './platform.js';
 
 /** The dock's height: at least this, and it leaves this much of the page above it. */
 export const MIN_HEIGHT = 160;
@@ -78,7 +79,7 @@ export function endedText(info) {
   const program = info.program || 'The program';
   if (info.code === 127) {
     return {
-      title: `Connect couldn’t find ${program} on this Mac`,
+      title: `Connect couldn’t find ${program} on ${THIS_COMPUTER}`,
       detail: program === 'Claude Code' ? 'Install it in Settings → Claude, then start again.' : 'Install it in Settings → CodeMie, then start again.',
       tone: 'error',
     };

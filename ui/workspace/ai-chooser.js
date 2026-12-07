@@ -3,6 +3,7 @@ import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { button } from './ui.js';
 import { PRIVACY_NOTE, isNative } from './settings-ai.js';
+import { THIS_COMPUTER } from './platform.js';
 
 export const CHOOSER_TITLE = 'Choose which Claude writes for you';
 
@@ -18,7 +19,7 @@ function option(p) {
 export function chooserBody(profiles = []) {
   const ready = profiles.filter(p => p.state === 'ready');
   if (!ready.length) {
-    return `<p class="ws-modal-text">No Claude is ready on this Mac yet. Connect needs either Claude Code with your subscription or a CodeMie profile.</p>
+    return `<p class="ws-modal-text">No Claude is ready on ${THIS_COMPUTER} yet. Connect needs either Claude Code with your subscription or a CodeMie profile.</p>
       <ol class="ws-ai-setup"><li>Install and sign in to Claude Code (open Terminal, run <code>claude</code>, then type <code>/login</code>), or set up a CodeMie profile in Settings → CodeMie.</li><li>Open <strong>Settings → Claude</strong> and check again.</li></ol>
       <div class="ws-actions">${button('Open Claude settings', { action: 'ai-open-settings', variant: 'primary', iconName: 'settings' })}</div>`;
   }

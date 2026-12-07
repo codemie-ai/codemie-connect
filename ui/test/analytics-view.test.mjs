@@ -10,6 +10,7 @@ import {
   newAnalyticsView, usd, tok, dur, n0, pct, pctPoints, plural, modelLabel, projectName, agentLabel, dayKeyIn, dayKeyLabel, failedReason,
 } from '../workspace/analytics-model.js';
 import { escapeHtml as e } from '../workspace/store.js';
+import { THIS_COMPUTER } from '../workspace/platform.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL(`fixtures/contract/${name}`, import.meta.url), 'utf8'));
 const summary = fixture('analytics-summary.json');
@@ -150,7 +151,7 @@ test('needs_cli renders the update state and no data cards', () => {
 
 test('an empty Mac says where sessions come from, with Refresh on', () => {
   const html = analyticsView(ui(), data({ status: { ...status, state: 'empty', sessions: 0 }, summary: null }));
-  assert.ok(html.includes('No coding-agent sessions on this Mac yet'));
+  assert.ok(html.includes(`No coding-agent sessions on ${THIS_COMPUTER} yet`));
   assert.ok(html.includes(e("Sessions from Claude Code, codemie-claude or Connect's terminal show up here after a refresh.")));
   assert.match(html, /<button [^>]*data-action="analytics-refresh"(?![^>]*disabled)/);
   assert.ok(!html.includes('ws-an-kpis'));
@@ -236,11 +237,11 @@ test('the CLI report shows busy while the CLI writes it', () => {
 
 test('the notice hides into a "Local sessions only" chip', () => {
   const shown = analyticsView(ui(), data());
-  assert.ok(shown.includes('Based on sessions saved on this Mac.'));
+  assert.ok(shown.includes(`Based on sessions saved on ${THIS_COMPUTER}.`));
   assert.ok(shown.includes('data-action="analytics-notice" data-value="hide"'));
   assert.ok(!shown.includes('Local sessions only'));
   const hidden = analyticsView(ui({ noticeHidden: true }), data());
-  assert.ok(!hidden.includes('Based on sessions saved on this Mac.'));
+  assert.ok(!hidden.includes(`Based on sessions saved on ${THIS_COMPUTER}.`));
   assert.ok(hidden.includes('Local sessions only'));
   assert.ok(hidden.includes('data-action="analytics-notice" data-value="show"'));
   // What's counted: coverage per agent, sessions started outside CodeMie included, no toggle.

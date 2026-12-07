@@ -13,6 +13,7 @@ import { REBASE_SAFE } from '../workspace/store.js';
 import { inbox } from '../workspace/view-inbox.js';
 import { today } from '../workspace/view-today.js';
 import { buildSnapshot, aiStatus, withTwin } from './fixtures/workspace-fixture.mjs';
+import { THIS_COMPUTER } from '../workspace/platform.js';
 
 const contract = name => JSON.parse(readFileSync(new URL(`./fixtures/contract/${name}.json`, import.meta.url), 'utf8'));
 const NOW = Date.now();
@@ -219,7 +220,7 @@ test('each_error_class_shows_its_sentence_and_action', () => {
   const cases = [
     [{ errorClass: 'needs_login', errorCode: 'needs_login', state: 'blocked' }, 'claude', "Claude Code isn't signed in.", 'ai-copy-login', 'Copy sign-in steps'],
     [{ errorClass: 'needs_login', errorCode: 'needs_login', state: 'blocked' }, 'codemie:staging', "CodeMie · staging isn't signed in.", 'cm-profile-login', 'Sign in'],
-    [{ errorClass: 'not_installed', errorCode: 'not_installed', state: 'failed' }, 'claude', "Claude Code isn't installed on this Mac.", 'ai-open-settings', 'Open Claude settings'],
+    [{ errorClass: 'not_installed', errorCode: 'not_installed', state: 'failed' }, 'claude', `Claude Code isn't installed on ${THIS_COMPUTER}.`, 'ai-open-settings', 'Open Claude settings'],
     [{ errorClass: 'too_old', errorCode: 'too_old', state: 'failed' }, 'claude', 'This Claude Code is too old to draft replies.', 'ai-open-settings', 'Open Claude settings'],
     [{ errorClass: 'not_configured', errorCode: 'not_configured', state: 'failed' }, 'codemie:prod', "This CodeMie profile isn't fully set up.", 'cm-setup-open', 'Set up CodeMie'],
     [{ errorClass: 'codemie_outdated', errorCode: 'codemie_outdated', state: 'failed' }, 'codemie:prod', 'This CodeMie CLI is too old to draft replies.', 'setup-tools', 'Update CodeMie'],

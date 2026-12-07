@@ -1,6 +1,7 @@
 // Pure derivations over the CodeMie state (`cm`, owned by service.js): how far setup got, what
 // each agent and app is doing, what needs the person, and where the setup sheet starts.
 import { APPS, BUILTIN_AGENT, agentDisplay, launcherFor } from './catalog.js';
+import { THIS_COMPUTER } from '../platform.js';
 
 /** The CodeMie state before anything has been read. */
 export function emptyCodemie() {
@@ -156,7 +157,7 @@ function allAttention(cm) {
       key: 'gateway-stopped',
       dismissKey: 'gateway-stopped',
       title: `${names} can’t reach CodeMie`,
-      text: 'The CodeMie gateway on this Mac is not running — usually after a restart. Starting it takes a second.',
+      text: `The CodeMie gateway on ${THIS_COMPUTER} is not running — usually after a restart. Starting it takes a second.`,
       action: { label: 'Start gateway', action: 'cm-gateway-start' },
     });
   }

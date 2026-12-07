@@ -10,7 +10,7 @@ import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
-import { MOD_THEN_SHIFT } from './platform.js';
+import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
@@ -160,9 +160,9 @@ function generalPanel(s, storage = {}) {
     body: `<form class="ws-inline-form" data-form="time-zone">
         ${field('Time zone', `${textInput({ name: 'timeZone', value: s.settings.timeZone, list: 'ws-zones', required: true, autocomplete: 'off', spellcheck: 'false' })}<datalist id="ws-zones">${zones.map(z => `<option value="${e(z)}">`).join('')}</datalist>`, 'Calendar, reminders and schedules use this zone.')}
         ${button('Save', { type: 'submit', variant: 'primary' })}
-        ${button('Use this Mac’s zone', { action: 'zone-detect', variant: 'ghost' })}
+        ${button(`Use ${THIS_COMPUTER}’s zone`, { action: 'zone-detect', variant: 'ghost' })}
       </form>
-      ${settingRow({ title: 'Keep running in the menu bar', text: 'Closing the window keeps Connect syncing and reminding. Quit from the menu bar stops it.', control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': 'Keep running in the menu bar' } }) })}
+      ${settingRow({ title: `Keep running in the ${MENU_BAR}`, text: `Closing the window keeps Connect syncing and reminding. Quit from the ${MENU_BAR} stops it.`, control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': `Keep running in the ${MENU_BAR}` } }) })}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
@@ -277,11 +277,11 @@ function appearancePanel(s) {
 // ---------------------------------------------------------------- Notifications
 
 function notificationsPanel(s) {
-  const permission = { granted: ['Allowed', 'success'], os_managed: ['Managed by macOS', 'success'], denied: ['Blocked', 'error'], not_requested: ['Not requested', 'neutral'] }[s.settings.notificationPermission] || ['Unknown', 'neutral'];
+  const permission = { granted: ['Allowed', 'success'], os_managed: [`Managed by ${OS_NAME}`, 'success'], denied: ['Blocked', 'error'], not_requested: ['Not requested', 'neutral'] }[s.settings.notificationPermission] || ['Unknown', 'neutral'];
   return card({
     title: 'Desktop notifications', iconName: 'bell',
     actions: badge(permission[0], permission[1]),
-    body: `${settingRow({ title: 'System permission', text: 'macOS Focus and Do Not Disturb decide what appears on screen.', control: `${button('Allow notifications', { action: 'notification-permission', variant: 'primary' })}${button('Send test', { action: 'notification-test', variant: 'ghost' })}` })}
+    body: `${settingRow({ title: 'System permission', text: `${OS_NAME} Focus and Do Not Disturb decide what appears on screen.`, control: `${button('Allow notifications', { action: 'notification-permission', variant: 'primary' })}${button('Send test', { action: 'notification-test', variant: 'ghost' })}` })}
       ${settingRow({ title: 'Desktop reminders', text: 'Meeting reminders and scheduled reminders. Each one is also kept in Activity.', control: toggle({ action: 'setting-toggle', checked: s.settings.notifications, attrs: { 'data-key': 'notifications', 'aria-label': 'Desktop reminders' } }) })}
       ${settingRow({ title: 'Repeat critical alerts once', text: 'One more reminder two minutes later unless you acknowledge it.', control: toggle({ action: 'setting-toggle', checked: s.settings.criticalRepeat, attrs: { 'data-key': 'criticalRepeat', 'aria-label': 'Repeat critical alerts' } }) })}
       ${settingRow({ title: 'Show message previews', text: 'Off keeps titles private on the lock screen.', control: toggle({ action: 'setting-toggle', checked: s.settings.notificationPreview, attrs: { 'data-key': 'notificationPreview', 'aria-label': 'Show message previews' } }) })}
@@ -290,7 +290,7 @@ function notificationsPanel(s) {
         ${field('until', textInput({ type: 'time', name: 'quietEnd', value: s.settings.quietEnd, required: true }))}
         ${button('Save', { type: 'submit' })}
       </form>
-      <p class="ws-muted ws-hint">Critical alerts can bypass Connect’s quiet hours, never macOS Focus.</p>`,
+      <p class="ws-muted ws-hint">Critical alerts can bypass Connect’s quiet hours, never ${OS_NAME} Focus.</p>`,
   });
 }
 
