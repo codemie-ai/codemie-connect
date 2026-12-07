@@ -9,6 +9,7 @@ import {
 } from './terminal-model.js';
 import { icon } from './icons.js';
 import { escapeHtml as e } from './store.js';
+import { IS_WINDOWS, hasMod } from './platform.js';
 
 const FONT = '"GeistMono", "SF Mono", Menlo, monospace';
 const HEIGHT_PREF = 'ws-terminal-height';
@@ -219,7 +220,7 @@ export function createTerminalDock({
           text: l.url,
           decorations: { pointerCursor: true, underline: true },
           activate: (ev, url) => openLink(ev, url),
-          hover: () => { pane.title = '⌘-click to open in your browser'; },
+          hover: () => { pane.title = `${IS_WINDOWS ? 'Ctrl+click' : '⌘-click'} to open in your browser`; },
           leave: () => { pane.title = ''; },
         })));
       },
@@ -270,7 +271,8 @@ export function createTerminalDock({
   }
 
   function openLink(ev, url) {
-    if (!ev?.metaKey) return;
+    // ⌘-click on a Mac, Ctrl+click on Windows (where the Windows key never reaches the page).
+    if (!ev || !hasMod(ev)) return;
     invoke('terminal_open_link', { url }).catch(err => toast(err?.message || String(err), 'error'));
   }
 
@@ -330,7 +332,8 @@ export function createTerminalDock({
       </div>`;
     }).join('');
     const info = model.get(active);
-    root.querySelector('[data-term="move"]').hidden = !info;
+    // Only macOS's Terminal can take a session over (terminal_launch.rs `open_session`).
+    root.querySelector('[data-term="move"]').hidden = !info || IS_WINDOWS;
     onLayout();
   }
 

@@ -666,6 +666,13 @@ pub fn terminal_move_out(
     id: String,
 ) -> CmdResult<()> {
     main_only(&window, &call)?;
+    // Only Terminal.app can take a session over (`open_session`). Elsewhere the tab stays: taking
+    // it first would end a running session and open nothing.
+    if !cfg!(target_os = "macos") {
+        return Err(InstallerError::Other(
+            "A session moves to Terminal on macOS only.".into(),
+        ));
+    }
     let launch = terminals
         .take(&id)
         .ok_or_else(|| InstallerError::Other("That session is gone.".into()))?;
