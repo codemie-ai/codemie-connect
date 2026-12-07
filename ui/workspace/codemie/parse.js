@@ -14,7 +14,10 @@ export function failureMessage(lines, verb = 'This') {
   const text = lines.join('\n');
   if (NO_NETWORK.test(text)) return `${verb} needs a connection. Check your internet connection or VPN, then try again.`;
   const timedOut = text.match(/timed out after (\d+)\s*ms/i);
-  if (timedOut) return `Took longer than ${Math.max(1, Math.round(Number(timedOut[1]) / 60000))} minutes. Check your connection and try again.`;
+  if (timedOut) {
+    const minutes = Math.max(1, Math.round(Number(timedOut[1]) / 60000));
+    return `Took longer than ${minutes} minute${minutes === 1 ? '' : 's'}. Check your connection and try again.`;
+  }
   const failures = lines.filter((l) => ERROR_LINE.test(l));
   if (failures.length) return failures[failures.length - 1].replace(ERROR_GLYPH, '').trim();
   const last = [...lines].reverse().find((l) => l && l.trim());

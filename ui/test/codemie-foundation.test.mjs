@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeCodemieUrl, DEFAULT_CODEMIE_URL, isEpamUrl } from '../workspace/codemie/url.js';
 import { assertSafe, cliCommands, SAFE } from '../workspace/codemie/cli.js';
-import { parseProxyClients } from '../workspace/codemie/parse.js';
+import { parseProxyClients, failureMessage } from '../workspace/codemie/parse.js';
 import { createRunLog, redact } from '../workspace/codemie/run-log.js';
 import { AGENT_INFO, APPS, PROVIDERS, BUILTIN_AGENT, SUBSCRIPTION_MODELS } from '../workspace/codemie/catalog.js';
 
@@ -127,4 +127,9 @@ test('parse_proxy_clients_returns_null_without_a_clients_list', () => {
   assert.equal(parseProxyClients("error: unknown command 'clients'"), null);
   assert.equal(parseProxyClients('{"status":"healthy"}'), null);
   assert.equal(parseProxyClients(''), null);
+});
+
+test('a_timed_out_cli_call_names_its_minutes', () => {
+  assert.equal(failureMessage(['✗ Failed to update CodeMie CLI', 'Error: Command timed out after 60000ms']), 'Took longer than 1 minute. Check your connection and try again.');
+  assert.equal(failureMessage(['Error: Command timed out after 300000 ms']), 'Took longer than 5 minutes. Check your connection and try again.');
 });
