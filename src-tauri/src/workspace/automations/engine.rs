@@ -1,0 +1,2292 @@
+//! Engine glue: persistence, the job queue and the operations. The decisions are in `rules`.
+use super::rules::*;
+use crate::workspace::models::*;
+use crate::workspace::{
+    inbox, new_job,
+    repository::{record_selected, source_available, source_permitted, Repository},
+    twin::{
+        digest::bump_send_revision,
+        engine::{build_me_aliases, load_autopilot_settings},
+    },
+    workspace_id_active, Core, MAX_WIDGETS,
+};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+const PERSONAL: &str = "personal";
+const STATE_ID: &str = "state";
+const MAX_AUTOMATIONS: usize = 50;
+/// How often the background loop looks at schedules and ended meetings, in loop ticks (1 s).
+pub const ROUND_TICKS: u64 = 15;
+
+/// When this launch of Connect began; schedule times before it were missed while it was closed.
+static STARTED_AT: OnceLock<i64> = OnceLock::new();
+/// One writer of the `automation_state` record at a time (the loop and the sync job).
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+fn load_automations(r: &Repository) -> Result<Vec<(Record, Automation)>> {
+    Ok(r.local_records(PERSONAL, "automation")?
+        .into_iter()
+        .filter_map(|rec| {
+            let mut a: Automation = serde_json::from_value(rec.data.clone()).ok()?;
+            a.id = rec.id.clone();
+            Some((rec, a))
+        })
+        .collect())
+}
+
+fn load_state(r: &Repository, jobs: &[Job]) -> State {
+    let mut state = r
+        .record("automation_state", STATE_ID, None, Some(PERSONAL))
+        .ok()
+        .and_then(|rec| serde_json::from_value::<State>(rec.data).ok())
+        .unwrap_or_default();
+    state.in_progress = jobs
+        .iter()
+        .filter(|j| j.kind == "automation_run" && matches!(j.state.as_str(), "queued" | "running"))
+        .filter_map(|j| j.payload["automationId"].as_str().map(String::from))
+        .collect();
+    state
+}
+
+/// Writes the state without a revision bump: it is bookkeeping, not something a view shows.
+fn save_state(r: &mut Repository, state: &State) -> Result<()> {
+    r.put_record_unversioned(&Record {
+        id: STATE_ID.into(),
+        kind: "automation_state".into(),
+        connection_id: None,
+        workspace_id: Some(PERSONAL.into()),
+        source: "local".into(),
+        revision: id(),
+        updated_at: now(),
+        data: serde_json::to_value(state)
+            .map_err(|_| WorkspaceError::new("storage", "Automation state could not be saved."))?,
+    })
+}
+
+fn event_name(a: &Automation) -> Value {
+    match &a.trigger {
+        Trigger::Event { event, .. } => serde_json::to_value(event).unwrap_or(Value::Null),
+        Trigger::Schedule { .. } | Trigger::Manual => Value::Null,
+    }
+}
+
+/// Queues one run. The execution key makes a second enqueue of the same run a no-op.
+fn enqueue_run(r: &mut Repository, a: &Automation, key: String, trigger: Value) -> Result<String> {
+    let policy = r.policy(Some(PERSONAL), None)?;
+    let job = new_job(
+        "automation_run",
+        key,
+        Some(PERSONAL.into()),
+        None,
+        now(),
+        policy,
+        json!({"automationId": a.id, "title": a.name, "trigger": trigger}),
+    );
+    r.enqueue(&job)?;
+    Ok(job.id)
+}
+
+/// The user's names for `mentionOrName` triggers, as the Twin matches them: Autopilot's name
+/// aliases with the account's first and display name. Empty when no automation asks for them.
+fn me_aliases(
+    r: &Repository,
+    account: Option<&Connection>,
+    automations: &[Automation],
+) -> Result<Vec<String>> {
+    let wanted = automations.iter().any(|a| {
+        matches!(
+            a.trigger,
+            Trigger::Event {
+                mention_or_name: true,
+                ..
+            }
+        )
+    });
+    match account {
+        Some(c) if wanted => Ok(build_me_aliases(c, &load_autopilot_settings(r, PERSONAL)?)),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn invalid_form() -> WorkspaceError {
+    invalid(
+        "Some automation fields are missing or have the wrong type. Check the form and try again.",
+    )
+}
+
+impl Core {
+    /// The background loop's look at schedules and ended meetings.
+    pub(in crate::workspace) fn automations_round(&self) -> Result<()> {
+        let now = now();
+        let started = *STARTED_AT.get_or_init(|| now);
+        self.automations_round_at(now, started)
+    }
+
+    fn automations_round_at(&self, now: i64, started: i64) -> Result<()> {
+        if !workspace_id_active(PERSONAL) {
+            return Ok(());
+        }
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let automations: Vec<_> = load_automations(&r)?
+            .into_iter()
+            .filter(|(_, a)| a.enabled)
+            .collect();
+        let jobs = r.jobs()?;
+        let mut state = load_state(&r, &jobs);
+        let before = serde_json::to_value(&state).unwrap_or(Value::Null);
+        state.prune_seen_transcripts(now);
+        if automations.is_empty() {
+            state.prune_fired_sources(&HashSet::new(), now);
+            if state.last_meeting_check.is_some() {
+                state.last_meeting_check = Some(now);
+            }
+        } else {
+            let settings = r.settings()?;
+            let zone = settings.time_zone.clone();
+            for (rec, a) in automations
+                .iter()
+                .filter(|(_, a)| matches!(a.trigger, Trigger::Schedule { .. }))
+            {
+                let last = state
+                    .last_slot
+                    .get(&a.id)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(rec.updated_at);
+                // One rule for fixed times and intervals (see `due`).
+                let kind = match due(a, last, now, &zone, started) {
+                    Due::No => continue,
+                    Due::Now => "schedule",
+                    Due::CatchUp => "catch_up",
+                };
+                let Some(slot) = latest_slot(a, last, now, &zone) else {
+                    continue;
+                };
+                // Handled either way, so a held-back or catch-up slot is never retried later.
+                state.last_slot.insert(a.id.clone(), slot);
+                if let Some(reason) = state.refusal(&a.id, false, now) {
+                    state.skip(&a.id, &format!("schedule:{slot}"), reason, now);
+                    continue;
+                }
+                enqueue_run(
+                    &mut r,
+                    a,
+                    format!("automation:{}:{slot}", a.id),
+                    json!({"kind": kind, "scheduledAt": slot}),
+                )?;
+                state.started(&a.id, now);
+            }
+
+            let wants_ended = automations.iter().any(|(_, a)| {
+                matches!(
+                    a.trigger,
+                    Trigger::Event {
+                        event: EventKind::MeetingEnded,
+                        ..
+                    }
+                )
+            });
+            let max_soon_mins = automations
+                .iter()
+                .filter_map(|(_, a)| match &a.trigger {
+                    Trigger::Event {
+                        event: EventKind::MeetingSoon,
+                        before_mins,
+                        ..
+                    } => Some(before_mins.unwrap_or(15)),
+                    _ => None,
+                })
+                .max();
+            let wants_transcript = automations.iter().any(|(_, a)| {
+                matches!(
+                    a.trigger,
+                    Trigger::Event {
+                        event: EventKind::MeetingTranscriptReady,
+                        ..
+                    }
+                )
+            });
+            let wants_overdue = automations.iter().any(|(_, a)| {
+                matches!(
+                    a.trigger,
+                    Trigger::Event {
+                        event: EventKind::TaskOverdue,
+                        ..
+                    }
+                )
+            });
+            let max_look_back = automations
+                .iter()
+                .filter_map(|(_, a)| match &a.trigger {
+                    Trigger::Event {
+                        unanswered_mins: Some(mins),
+                        ..
+                    } => Some(unanswered_look_back(*mins)),
+                    _ => None,
+                })
+                .max();
+
+            if wants_ended
+                || max_soon_mins.is_some()
+                || wants_transcript
+                || wants_overdue
+                || max_look_back.is_some()
+            {
+                let since = state
+                    .last_meeting_check
+                    .unwrap_or(now)
+                    .max(now - CATCH_UP_SECS);
+                let ended = if wants_ended {
+                    self.ended_meetings_since(&r, since, now)?
+                } else {
+                    Vec::new()
+                };
+                let upcoming = if let Some(lead_mins) = max_soon_mins {
+                    self.upcoming_meetings_at(&r, now, i64::from(lead_mins) * 60)?
+                } else {
+                    Vec::new()
+                };
+                let ready_transcripts = if wants_transcript {
+                    let earliest_rule_at = automations
+                        .iter()
+                        .filter(|(_, a)| {
+                            matches!(
+                                a.trigger,
+                                Trigger::Event {
+                                    event: EventKind::MeetingTranscriptReady,
+                                    ..
+                                }
+                            )
+                        })
+                        .map(|(rec, _)| rec.updated_at)
+                        .min()
+                        .unwrap_or(now);
+                    self.newly_ready_transcripts(&r, &mut state, earliest_rule_at, now)?
+                } else {
+                    Vec::new()
+                };
+                let overdue_tasks = if wants_overdue {
+                    self.overdue_tasks_at(&r, &settings, now)?
+                } else {
+                    Vec::new()
+                };
+                let (unanswered_messages, critical_ids) = if let Some(look_back) = max_look_back {
+                    self.unanswered_messages_at(&r, now, look_back)?
+                } else {
+                    (Vec::new(), HashSet::new())
+                };
+                let list: Vec<Automation> = automations.iter().map(|(_, a)| a.clone()).collect();
+                let account = settings
+                    .active_connection
+                    .as_deref()
+                    .and_then(|id| r.connection(id).ok())
+                    .filter(|c| c.status == "connected");
+                let aliases = me_aliases(&r, account.as_ref(), &list)?;
+                let batch = EventBatch {
+                    unanswered_messages: &unanswered_messages,
+                    critical_ids: Some(&critical_ids),
+                    upcoming_events: &upcoming,
+                    ended_meetings: &ended,
+                    ready_transcripts: &ready_transcripts,
+                    overdue_tasks: &overdue_tasks,
+                    me_aliases: &aliases,
+                    ..EventBatch::default()
+                };
+                for (aid, source) in match_event_batch(&list, &batch, &mut state, now) {
+                    if let Some(a) = list.iter().find(|a| a.id == aid) {
+                        enqueue_run(
+                            &mut r,
+                            a,
+                            format!("automation:{aid}:event:{source}"),
+                            json!({"kind": "event", "event": event_name(a), "sourceId": source}),
+                        )?;
+                    }
+                }
+            }
+            state.last_meeting_check = Some(now);
+        }
+        if serde_json::to_value(&state).unwrap_or(Value::Null) != before {
+            save_state(&mut r, &state)?;
+        }
+        Ok(())
+    }
+
+    fn ended_meetings_since(&self, r: &Repository, since: i64, now: i64) -> Result<Vec<MeetingIn>> {
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(Vec::new());
+        };
+        let w = r.workspace(PERSONAL)?;
+        let events: Vec<Record> = r
+            .provider_records(&c.id, "event")?
+            .into_iter()
+            .filter(|e| record_selected(e, &w) && source_permitted(e, &c))
+            .collect();
+        Ok(ended_meetings(&events, since, now))
+    }
+
+    fn upcoming_meetings_at(
+        &self,
+        r: &Repository,
+        now: i64,
+        max_lead_secs: i64,
+    ) -> Result<Vec<UpcomingMeetingIn>> {
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(Vec::new());
+        };
+        let w = r.workspace(PERSONAL)?;
+        let events: Vec<Record> = r
+            .provider_records(&c.id, "event")?
+            .into_iter()
+            .filter(|e| record_selected(e, &w) && source_permitted(e, &c))
+            .collect();
+        Ok(upcoming_meetings(&events, now, max_lead_secs))
+    }
+
+    fn newly_ready_transcripts(
+        &self,
+        r: &Repository,
+        state: &mut State,
+        earliest_rule_at: i64,
+        now: i64,
+    ) -> Result<Vec<MeetingIn>> {
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(Vec::new());
+        };
+        let w = r.workspace(PERSONAL)?;
+        let meetings: Vec<Record> = r
+            .provider_records(&c.id, "meeting")?
+            .into_iter()
+            .filter(|m| {
+                record_selected(m, &w)
+                    && matches!(m.data["state"].as_str(), Some("downloaded" | "ready"))
+            })
+            .collect();
+        state.prune_seen_transcripts(now);
+        let mut out = Vec::new();
+        let first = !state.transcripts_initialized;
+        state.transcripts_initialized = true;
+        // A transcript is offered from the round that first sees it ready until
+        // TRANSCRIPT_OFFER_SECS later; `fired_source_at` keeps each automation to one run of it.
+        state
+            .transcripts_ready_at
+            .retain(|_, at| now - *at < TRANSCRIPT_OFFER_SECS);
+        for m in &meetings {
+            if !state.seen_transcript_at.contains_key(&m.id) {
+                state.seen_transcript_at.insert(m.id.clone(), now);
+                if (first && m.updated_at < earliest_rule_at)
+                    || (m.updated_at > 0 && now - m.updated_at > CATCH_UP_SECS)
+                {
+                    continue;
+                }
+                state.transcripts_ready_at.insert(m.id.clone(), now);
+            } else if !state.transcripts_ready_at.contains_key(&m.id) {
+                continue;
+            }
+            let title = m.data["title"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    r.record("event", &m.id, Some(&c.id), None)
+                        .ok()
+                        .and_then(|ev| ev.data["title"].as_str().map(String::from))
+                })
+                .unwrap_or_default();
+            out.push(MeetingIn {
+                id: m.id.clone(),
+                title,
+            });
+        }
+        Ok(out)
+    }
+
+    fn overdue_tasks_at(
+        &self,
+        r: &Repository,
+        settings: &Settings,
+        now: i64,
+    ) -> Result<Vec<TaskIn>> {
+        let tz: chrono_tz::Tz = settings.time_zone.parse().unwrap_or(chrono_tz::UTC);
+        let today = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+        if today.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = settings
+            .active_connection
+            .as_deref()
+            .and_then(|id| r.connection(id).ok())
+            .map(|c| self.me_alias(&c, &settings.meetings))
+            .unwrap_or_default();
+        Ok(r.local_records(PERSONAL, crate::workspace::tasks::KIND)?
+            .into_iter()
+            .filter(|t| crate::workspace::tasks::is_open(&t.data))
+            .filter_map(|t| {
+                let due = t.data["due"].as_str()?.trim();
+                (due.len() == 10
+                    && chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d").is_ok()
+                    && due < today.as_str())
+                .then(|| TaskIn {
+                    id: t.id,
+                    text: t.data["text"].as_str().unwrap_or("").to_string(),
+                    is_mine: crate::workspace::tasks::is_mine(&t.data, &me),
+                })
+            })
+            .collect())
+    }
+
+    /// Messages no one answered, up to `look_back` seconds old (the longest wait's look-back).
+    fn unanswered_messages_at(
+        &self,
+        r: &Repository,
+        now: i64,
+        look_back: i64,
+    ) -> Result<(Vec<MessageIn>, HashSet<String>)> {
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok((Vec::new(), HashSet::new()));
+        };
+        let w = r.workspace(PERSONAL)?;
+        if w.archived || w.connection_id.as_deref() != Some(&c.id) {
+            return Ok((Vec::new(), HashSet::new()));
+        }
+        let mut records = r.account_workspace_records(&c.id, PERSONAL)?;
+        inbox::project_all(r, &w, Some(&c), &mut records)?;
+        let critical: HashSet<String> = records
+            .iter()
+            .filter(|m| m.kind == "message" && m.data["lane"] == "critical")
+            .map(|m| m.id.clone())
+            .collect();
+        // Latest user reply timestamp per conversation so answered threads never fire unanswered triggers.
+        let mut latest_mine_by_conv: std::collections::HashMap<String, i64> =
+            std::collections::HashMap::new();
+        for m in records
+            .iter()
+            .filter(|m| m.kind == "message" && m.data["isMine"] == true)
+        {
+            let conv = crate::workspace::prompts::conversation_key(m);
+            let at = m.data["at"].as_i64().unwrap_or(0);
+            let entry = latest_mine_by_conv.entry(conv).or_insert(0);
+            if at > *entry {
+                *entry = at;
+            }
+        }
+        let unanswered = records
+            .iter()
+            .filter(|m| {
+                m.kind == "message"
+                    && m.data["isMine"] != true
+                    && m.data["lifecycle"] != "archived"
+                    && record_selected(m, &w)
+                    && source_permitted(m, &c)
+                    && source_available(m)
+            })
+            .filter(|m| {
+                let at = m.data["at"].as_i64().unwrap_or(0);
+                if at <= 0 || now - at > look_back {
+                    return false;
+                }
+                let conv = crate::workspace::prompts::conversation_key(m);
+                latest_mine_by_conv
+                    .get(&conv)
+                    .is_none_or(|&mine_at| mine_at < at)
+            })
+            .map(MessageIn::from_record)
+            .collect();
+        Ok((unanswered, critical))
+    }
+
+    /// After a sync round committed: the messages first seen in it (or newly flagged) may start
+    /// event automations. The first round after install only records what is already there.
+    pub(in crate::workspace) fn automations_after_sync(&self) -> Result<()> {
+        if !workspace_id_active(PERSONAL) {
+            return Ok(());
+        }
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let Some(c) = r
+            .settings()?
+            .active_connection
+            .and_then(|id| r.connection(&id).ok())
+            .filter(|c| c.status == "connected")
+        else {
+            return Ok(());
+        };
+        let w = r.workspace(PERSONAL)?;
+        if w.archived || w.connection_id.as_deref() != Some(&c.id) {
+            return Ok(());
+        }
+        let jobs = r.jobs()?;
+        let mut state = load_state(&r, &jobs);
+        let before = serde_json::to_value(&state).unwrap_or(Value::Null);
+        state.follow_account(&c.id);
+        // "Seen" is every message in the cache, not what this view shows, so a message that leaves
+        // the view (source change, outage) and returns is never new again. Ids are dropped only
+        // when the record leaves the cache.
+        let cached_flags = r.provider_message_flags(&c.id)?;
+        let cached: HashSet<String> = cached_flags.iter().map(|(id, _)| id.clone()).collect();
+        let known: HashSet<String> = state.seen_messages.iter().cloned().collect();
+        let added: Vec<String> = cached.difference(&known).cloned().collect();
+        state.seen_messages.retain(|id| cached.contains(id));
+        state.seen_messages.extend(added.iter().cloned());
+
+        let flagged_cached: HashSet<String> = cached_flags
+            .into_iter()
+            .filter(|(_, flagged)| *flagged)
+            .map(|(id, _)| id)
+            .collect();
+        let known_flagged: HashSet<String> = state.seen_flagged.iter().cloned().collect();
+        let added_flagged: Vec<String> =
+            flagged_cached.difference(&known_flagged).cloned().collect();
+        state.seen_flagged.retain(|id| flagged_cached.contains(id));
+        state.seen_flagged.extend(added_flagged.iter().cloned());
+
+        let first_round = !state.initialized;
+        state.initialized = true;
+        if !first_round && (!added.is_empty() || !added_flagged.is_empty()) {
+            let automations: Vec<Automation> = load_automations(&r)?
+                .into_iter()
+                .map(|(_, a)| a)
+                .filter(|a| a.enabled)
+                .collect();
+            if !automations.is_empty() {
+                let mut wanted_ids: Vec<String> = added.to_vec();
+                for fid in &added_flagged {
+                    if !wanted_ids.contains(fid) {
+                        wanted_ids.push(fid.clone());
+                    }
+                }
+                let mut candidate_records: Vec<Record> = r
+                    .provider_records_by_ids(&c.id, "message", &wanted_ids)?
+                    .into_iter()
+                    .filter(|m| {
+                        record_selected(m, &w) && source_permitted(m, &c) && source_available(m)
+                    })
+                    .collect();
+
+                if !candidate_records.is_empty() {
+                    let added_set: HashSet<&str> = added.iter().map(String::as_str).collect();
+                    let flagged_set: HashSet<&str> =
+                        added_flagged.iter().map(String::as_str).collect();
+
+                    // Project only the conversations of newly arrived messages so `lane == "critical"`
+                    // matches the Inbox projection without scanning the entire message table.
+                    if candidate_records
+                        .iter()
+                        .any(|m| added_set.contains(m.id.as_str()))
+                    {
+                        let convs: Vec<String> = candidate_records
+                            .iter()
+                            .filter(|m| added_set.contains(m.id.as_str()))
+                            .map(|m| m.data["conversationId"].as_str().unwrap_or("").to_string())
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let conv_messages = r.provider_messages_of_conversations(&c.id, &convs)?;
+                        let mut proj_records = candidate_records.clone();
+                        proj_records.extend(r.workspace_decisions(&c.id, PERSONAL)?);
+                        if let Ok(lanes) = r.record(
+                            "catalog",
+                            crate::workspace::repository::CHAT_LANES,
+                            Some(&c.id),
+                            None,
+                        ) {
+                            proj_records.push(lanes);
+                        } else if let Ok(chats) = r.record("catalog", "chats", Some(&c.id), None) {
+                            proj_records.push(chats);
+                        }
+                        inbox::project_with(&r, &w, &c, &mut proj_records, &conv_messages)?;
+                        candidate_records = proj_records
+                            .into_iter()
+                            .filter(|rec| rec.kind == "message")
+                            .collect();
+                    }
+
+                    let new: Vec<&Record> = candidate_records
+                        .iter()
+                        .filter(|m| added_set.contains(m.id.as_str()))
+                        .collect();
+                    let newly_flagged: Vec<&Record> = candidate_records
+                        .iter()
+                        .filter(|m| flagged_set.contains(m.id.as_str()))
+                        .collect();
+                    if !new.is_empty() || !newly_flagged.is_empty() {
+                        let inputs: Vec<MessageIn> =
+                            new.iter().map(|m| MessageIn::from_record(m)).collect();
+                        let flagged_inputs: Vec<MessageIn> = newly_flagged
+                            .iter()
+                            .map(|m| MessageIn::from_record(m))
+                            .collect();
+                        let critical: HashSet<String> = new
+                            .iter()
+                            .filter(|m| m.data["lane"] == "critical")
+                            .map(|m| m.id.clone())
+                            .collect();
+                        let aliases = me_aliases(&r, Some(&c), &automations)?;
+                        let batch = EventBatch {
+                            new_messages: &inputs,
+                            newly_flagged: &flagged_inputs,
+                            critical_ids: Some(&critical),
+                            me_aliases: &aliases,
+                            ..EventBatch::default()
+                        };
+                        for (aid, source) in
+                            match_event_batch(&automations, &batch, &mut state, now())
+                        {
+                            if let Some(a) = automations.iter().find(|a| a.id == aid) {
+                                enqueue_run(
+                                    &mut r,
+                                    a,
+                                    format!("automation:{aid}:event:{source}"),
+                                    json!({"kind": "event", "event": event_name(a), "sourceId": source}),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if serde_json::to_value(&state).unwrap_or(Value::Null) != before {
+            save_state(&mut r, &state)?;
+        }
+        Ok(())
+    }
+
+    /// `automation_save`, `automation_delete`, `automation_toggle` and `automation_run_now`.
+    pub(in crate::workspace) fn automation_op(&self, req: &Request) -> Result<Value> {
+        // Same order as the background rounds (state lock, then the repository).
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        match req.op {
+            Operation::AutomationSave => {
+                let mut a: Automation =
+                    serde_json::from_value(req.data.clone()).map_err(|_| invalid_form())?;
+                a.normalize();
+                validate(&a)?;
+                if a.id.is_empty() {
+                    a.id = req.operation_id.clone().unwrap_or_else(id);
+                } else if a.id.chars().count() > 200 {
+                    return Err(invalid_form());
+                }
+                let previous = match r.record("automation", &a.id, None, Some(PERSONAL)) {
+                    Ok(rec) => Some(rec),
+                    Err(e) if e.code == "not_found" => None,
+                    Err(e) => return Err(e),
+                };
+                if previous.is_none()
+                    && r.local_records(PERSONAL, "automation")?.len() >= MAX_AUTOMATIONS
+                {
+                    return Err(invalid(
+                        "You can keep up to 50 automations. Delete one first.",
+                    ));
+                }
+                // Turning Today delivery on (or creating with it) puts the Automation results
+                // card on Today, unless it is there or the layout is full. A card the user
+                // removed stays removed while delivery stays on.
+                // Only an automation that is on: a copy that stays off (Duplicate) never brings
+                // back a card the user removed.
+                let was_on = previous.as_ref().is_some_and(|p| {
+                    p.data["deliver"]["today"] == true && p.data["enabled"] != false
+                });
+                let mut card = None;
+                if a.enabled && a.deliver.today && !was_on {
+                    let mut w = r.workspace(PERSONAL)?;
+                    if !w.layout.iter().any(|id| id == "automations")
+                        && w.layout.len() < MAX_WIDGETS
+                    {
+                        w.layout.push("automations".into());
+                        if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
+                            h.retain(|id| id != "automations");
+                        }
+                        w.revision += 1;
+                        card = Some(w);
+                    }
+                }
+                // A reply or post under way stops before it goes out when the automation may now
+                // send differently: its gate rebuilds the rule from what is stored
+                // (`current_workflow_rule`).
+                let sends_changed = previous.as_ref().is_some_and(|p| {
+                    serde_json::from_value::<Automation>(p.data.clone()).map_or(true, |old| {
+                        old.enabled != a.enabled
+                            || old.deliver.write_reply_mode != a.deliver.write_reply_mode
+                            || old.deliver.post_target != a.deliver.post_target
+                    })
+                });
+                let record = automation_record(&a)?;
+                r.save_automation(&record, card.as_ref())?;
+                if sends_changed {
+                    bump_send_revision(&mut r, PERSONAL)?;
+                }
+                Ok(json!({"record": record, "todayCard": card.is_some()}))
+            }
+            Operation::AutomationDelete => {
+                let aid = required(&req.data, "id", 200)?;
+                let existed = r.record("automation", aid, None, Some(PERSONAL)).is_ok();
+                r.delete_local("automation", aid, PERSONAL)?;
+                if existed {
+                    bump_send_revision(&mut r, PERSONAL)?;
+                }
+                r.delete_automation_runs(aid)?;
+                // A queued run never starts; a running one is stopped, and as its claim is gone
+                // its result is discarded.
+                for mut job in r.jobs()? {
+                    if job.kind == "automation_run"
+                        && matches!(job.state.as_str(), "queued" | "running")
+                        && job.payload["automationId"] == aid
+                    {
+                        job.state = "cancelled".into();
+                        job.lease_until = None;
+                        job.result = Some("Automation deleted".into());
+                        r.save_job(&job)?;
+                        self.cancel_ai_job(&job.id);
+                    }
+                }
+                let jobs = r.jobs()?;
+                let mut state = load_state(&r, &jobs);
+                state.forget(aid);
+                save_state(&mut r, &state)?;
+                Ok(json!({"deleted": true}))
+            }
+            Operation::AutomationToggle => {
+                let aid = required(&req.data, "id", 200)?;
+                let Some(enabled) = req.data["enabled"].as_bool() else {
+                    return Err(invalid("Choose whether the automation is on or off."));
+                };
+                let mut a = stored(&r, aid)?;
+                let switched = a.enabled != enabled;
+                a.enabled = enabled;
+                let record = automation_record(&a)?;
+                r.put_record(&record)?;
+                if switched {
+                    bump_send_revision(&mut r, PERSONAL)?;
+                }
+                Ok(json!({"record": record}))
+            }
+            Operation::AutomationRunNow => {
+                let aid = required(&req.data, "id", 200)?;
+                let a = stored(&r, aid)?;
+                let running = r.jobs()?.into_iter().any(|j| {
+                    j.kind == "automation_run"
+                        && matches!(j.state.as_str(), "queued" | "running")
+                        && j.payload["automationId"] == aid
+                });
+                if running {
+                    return Err(WorkspaceError::new(
+                        "conflict",
+                        "This automation is already running.",
+                    ));
+                }
+                // A manual run counts toward the hourly cap but not the cooldown.
+                let jobs = r.jobs()?;
+                let mut state = load_state(&r, &jobs);
+                if let Some(reason) = state.refusal(aid, false, now()) {
+                    return Err(WorkspaceError::new("conflict", reason));
+                }
+                state.runs.push(now());
+                save_state(&mut r, &state)?;
+                let key = format!(
+                    "automation:{aid}:manual:{}",
+                    req.operation_id.as_deref().unwrap_or("")
+                );
+                let job = enqueue_run(&mut r, &a, key, json!({"kind": "manual"}))?;
+                Ok(json!({"queued": true, "jobId": job}))
+            }
+            _ => Err(WorkspaceError::new("validation", "Unsupported operation.")),
+        }
+    }
+}
+
+/// Runs per Run log page unless asked otherwise, and the most one page holds.
+const RUNS_PAGE: u64 = 20;
+const RUNS_PAGE_MAX: u64 = 50;
+
+/// The cursor after `run`: when it started and its id.
+fn cursor(run: &Record) -> String {
+    format!("{}:{}", run.data["startedAt"].as_i64().unwrap_or(0), run.id)
+}
+fn parse_cursor(text: &str) -> Option<(i64, String)> {
+    let (at, id) = text.split_once(':')?;
+    let at = at.parse().ok()?;
+    (!id.is_empty() && id.chars().count() <= 200).then(|| (at, id.to_string()))
+}
+
+impl Core {
+    /// `automation_runs {automationId?, limit?, before?}`: one page of the Run log, newest first,
+    /// with `next`, the cursor of the page after it (null at the end). Read-only like `ai_status`:
+    /// no operation id and no revision bump. Shows what the snapshot would show of each run.
+    pub(in crate::workspace) fn automation_runs(&self, req: &Request) -> Result<Value> {
+        let automation = match req.data.get("automationId") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(required(&req.data, "automationId", 200)?),
+        };
+        let limit = match req.data.get("limit") {
+            None | Some(Value::Null) => RUNS_PAGE,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (1..=RUNS_PAGE_MAX).contains(n))
+                .ok_or_else(|| invalid("Ask for 1 to 50 runs."))?,
+        } as usize;
+        let before = match req.data.get("before") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().and_then(parse_cursor).ok_or_else(|| {
+                invalid("This page of the run log is no longer available. Reload it.")
+            })?),
+        };
+        let r = self.repo()?;
+        let account = r.visible_account(&r.workspace(PERSONAL)?)?;
+        let (runs, more) = r.automation_runs(
+            PERSONAL,
+            account.as_deref(),
+            automation,
+            limit,
+            before.as_ref().map(|(at, id)| (*at, id.as_str())),
+        )?;
+        let next = more.then(|| runs.last().map(cursor)).flatten();
+        Ok(json!({"runs": runs, "next": next}))
+    }
+
+    /// The address of the `n`-th link (in reading order) of a stored run's summary blocks, for
+    /// Open: the renderer names a link, never an address (DESIGN 6.6, ruling R26). Only a run
+    /// the snapshot would show, and only secure links.
+    pub(in crate::workspace) fn automation_run_link(&self, run_id: &str, n: i64) -> Result<String> {
+        let missing = || WorkspaceError::new("not_found", "This link is no longer available.");
+        let r = self.repo()?;
+        let run = match r.record("automation_run", run_id, None, Some(PERSONAL)) {
+            Err(e) if e.code == "not_found" => return Err(missing()),
+            other => other?,
+        };
+        if let Some(owner) = run.data["connectionId"].as_str() {
+            if r.visible_account(&r.workspace(PERSONAL)?)?.as_deref() != Some(owner) {
+                return Err(missing());
+            }
+        }
+        let n = usize::try_from(n).map_err(|_| missing())?;
+        let href = run.data["output"]["summaryBlocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|b| b["inlines"].as_array().into_iter().flatten())
+            .filter_map(|i| i["href"].as_str())
+            .nth(n)
+            .ok_or_else(missing)?;
+        if !href.starts_with("https://") {
+            return Err(invalid("Connect opens only secure (https) links."));
+        }
+        Ok(href.into())
+    }
+}
+
+/// The saved automation `id`.
+pub(super) fn stored(r: &Repository, id: &str) -> Result<Automation> {
+    let rec = r.record("automation", id, None, Some(PERSONAL))?;
+    let mut a: Automation = serde_json::from_value(rec.data).map_err(|_| invalid_form())?;
+    a.id = rec.id;
+    Ok(a)
+}
+
+/// "Draft only" on a workflow's held reply: the automation stops sending on its own. A post to
+/// a chat or channel holds for approval from now on; a reply in the thread becomes a reply
+/// draft. A send of it already under way stops before it goes out. `false` when the automation
+/// is gone.
+pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) -> Result<bool> {
+    let Ok(mut a) = stored(r, id) else {
+        return Ok(false);
+    };
+    if a.deliver
+        .post_target
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        a.deliver.write_reply_mode = Some("ask_approval".into());
+    } else {
+        a.deliver.write_reply_mode = None;
+        a.deliver.draft_reply = true;
+    }
+    r.save_automation(&automation_record(&a)?, None)?;
+    bump_send_revision(r, PERSONAL)?;
+    Ok(true)
+}
+
+fn automation_record(a: &Automation) -> Result<Record> {
+    Ok(Record {
+        id: a.id.clone(),
+        kind: "automation".into(),
+        connection_id: None,
+        workspace_id: Some(PERSONAL.into()),
+        source: "local".into(),
+        revision: id(),
+        updated_at: now(),
+        data: serde_json::to_value(a).map_err(|_| invalid_form())?,
+    })
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+    use crate::ai::fake::FakeRunner;
+    use crate::workspace::ai::tests::{mutation, ready};
+    use crate::workspace::test_core;
+    use std::sync::Arc;
+
+    fn core(dir: &std::path::Path) -> Arc<Core> {
+        test_core(dir, Arc::new(FakeRunner::new(vec![])), ready())
+    }
+    fn ts(v: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(v).unwrap().timestamp()
+    }
+    fn schedule_json() -> Value {
+        json!({"id":"auto-schedule","name":"Morning brief","enabled":true,
+            "trigger":{"kind":"schedule","days":[1,2,3,4,5],"time":"08:45"},
+            "read":{"calendarToday":true,"needsReply":true,"commitmentsNotes":true},
+            "prompt":"Summarize my day and what needs a reply.",
+            "ai":{"profile":"claude","model":"claude-haiku-4-5"},"capUsd":0.5,
+            "deliver":{"today":true,"notify":true},"catchUp":true})
+    }
+    fn event_json() -> Value {
+        json!({"id":"auto-event","name":"Draft replies to Ann","enabled":true,
+            "trigger":{"kind":"event","event":"mail_from","senders":["@epam.com","ann@example.org"],"keywords":["budget"]},
+            "read":{"triggerConversation":true,"mailFromSenderDays":7},
+            "prompt":"Draft a short reply to the message that started this run.",
+            "ai":{},"deliver":{"today":true,"draftReply":true},"catchUp":false})
+    }
+    fn jobs_of(core: &Core) -> Vec<Job> {
+        core.repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.kind == "automation_run")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_change_to_how_a_workflow_sends_stops_its_sends_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let revision = || {
+            load_autopilot_settings(&core.repo().unwrap(), PERSONAL)
+                .unwrap()
+                .send_revision
+        };
+        let post = |mode: &str, target: &str| {
+            json!({"id": "auto-post", "name": "Team digest", "enabled": true,
+                "trigger": {"kind": "manual"}, "read": {"calendarToday": true},
+                "prompt": "Post the digest.",
+                "deliver": {"postTarget": target, "writeReplyMode": mode}})
+        };
+        let op = |op: Operation, data: Value| core.automation_op(&mutation(&core, op, data));
+        op(
+            Operation::AutomationSave,
+            post("auto_confident", "chat:19:team"),
+        )
+        .unwrap();
+        let mut last = revision();
+        // A change that does not touch sending (a new name) leaves a send under way alone.
+        let mut renamed = post("auto_confident", "chat:19:team");
+        renamed["name"] = "Weekly digest".into();
+        op(Operation::AutomationSave, renamed).unwrap();
+        assert_eq!(revision(), last);
+
+        for (what, data) in [
+            ("ask for approval", post("ask_approval", "chat:19:team")),
+            ("another target", post("ask_approval", "chat:19:other")),
+        ] {
+            op(Operation::AutomationSave, data).unwrap();
+            assert!(revision() > last, "{what}");
+            last = revision();
+        }
+        let off = json!({"id": "auto-post", "enabled": false});
+        op(Operation::AutomationToggle, off.clone()).unwrap();
+        assert!(revision() > last, "switched off");
+        last = revision();
+        op(Operation::AutomationToggle, off).unwrap();
+        assert_eq!(revision(), last, "already off");
+        assert!(hold_automation_sends(&mut core.repo().unwrap(), "auto-post").unwrap());
+        assert!(revision() > last, "Draft only");
+        last = revision();
+        op(Operation::AutomationDelete, json!({"id": "auto-post"})).unwrap();
+        assert!(revision() > last, "deleted");
+    }
+
+    #[tokio::test]
+    async fn operations_save_toggle_run_now_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        assert_eq!(saved["record"]["kind"], "automation");
+        assert_eq!(saved["record"]["data"]["trigger"]["kind"], "schedule");
+        // A mistake comes back as a sentence for the editor and saves nothing.
+        let mut bad = event_json();
+        bad["trigger"]["senders"] = json!([]);
+        let err = core
+            .request(mutation(&core, Operation::AutomationSave, bad))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation");
+        assert_eq!(
+            err.message,
+            "Add at least one sender or domain for this trigger."
+        );
+        assert_eq!(
+            core.repo()
+                .unwrap()
+                .local_records("personal", "automation")
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let off = core
+            .request(mutation(
+                &core,
+                Operation::AutomationToggle,
+                json!({"id":"auto-schedule","enabled":false}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(off["record"]["data"]["enabled"], false);
+
+        let run = core
+            .request(mutation(
+                &core,
+                Operation::AutomationRunNow,
+                json!({"id":"auto-schedule"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(run["queued"], true);
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].payload["trigger"]["kind"], "manual");
+        // A second run while one is queued is refused, not queued behind it.
+        let again = core
+            .request(mutation(
+                &core,
+                Operation::AutomationRunNow,
+                json!({"id":"auto-schedule"}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(again.message, "This automation is already running.");
+
+        core.request(mutation(
+            &core,
+            Operation::AutomationDelete,
+            json!({"id":"auto-schedule"}),
+        ))
+        .await
+        .unwrap();
+        assert!(core
+            .repo()
+            .unwrap()
+            .local_records("personal", "automation")
+            .unwrap()
+            .is_empty());
+        assert_eq!(jobs_of(&core)[0].state, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_missed_schedule_is_caught_up_once_and_the_key_blocks_a_double_enqueue() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        // Saved a day ago; Connect opened at 09:30 and the 08:45 run was missed.
+        let mut record = core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-schedule", None, Some("personal"))
+            .unwrap();
+        record.updated_at = ts("2026-03-23T00:00:00Z");
+        core.repo().unwrap().put_record(&record).unwrap();
+        let (now, started) = (ts("2026-03-24T10:00:00Z"), ts("2026-03-24T09:30:00Z"));
+        core.automations_round_at(now, started).unwrap();
+        core.automations_round_at(now + 15, started).unwrap();
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].key,
+            format!("automation:auto-schedule:{}", ts("2026-03-24T08:45:00Z"))
+        );
+        assert_eq!(jobs[0].payload["trigger"]["kind"], "catch_up");
+        // The same key can never be queued twice, even if the state were lost.
+        let a = stored(&core.repo().unwrap(), "auto-schedule").unwrap();
+        let key = jobs[0].key.clone();
+        enqueue_run(&mut core.repo().unwrap(), &a, key, json!({})).unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+    }
+
+    fn seed(core: &Core) {
+        let mut r = core.repo().unwrap();
+        let c = Connection {
+            id: "acct".into(),
+            account_key: "acct".into(),
+            display_name: "Taylor Reed".into(),
+            email: "taylor@example.test".into(),
+            user_id: "me-1".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec![
+                "Calendars.Read".into(),
+                "Mail.Read".into(),
+                "Chat.Read".into(),
+            ],
+            enabled: vec!["calendar".into(), "mail".into(), "chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        r.save_connection(&c).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some("acct".into());
+        r.settings_update(&s).unwrap();
+        let mut w = r.workspace("personal").unwrap();
+        w.connection_id = Some("acct".into());
+        w.sources = json!({"all": true});
+        r.save_workspace(&w).unwrap();
+    }
+    fn mail(id: &str, from: &str, mine: bool) -> Record {
+        Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail:inbox".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: json!({"channel":"mail","conversationId":format!("c-{id}"),"title":"Q3 budget",
+                "from":"Ann","fromAddress":from,"to":[],"isMine":mine,"at":1,"text":"Budget numbers attached"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_messages_first_seen_after_the_baseline_start_event_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("old", "ann@epam.com", false))
+            .unwrap();
+        // The first round is only the baseline: the old message starts nothing.
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty());
+        core.repo()
+            .unwrap()
+            .put_record(&mail("mine", "taylor@epam.com", true))
+            .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("stranger", "x@other.com", false))
+            .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("new", "pat@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].key, "automation:auto-event:event:new");
+        assert_eq!(jobs[0].payload["trigger"]["sourceId"], "new");
+        // An edit of a known message is not new.
+        core.repo()
+            .unwrap()
+            .put_record(&mail("old", "ann@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+        // The state is stored without bumping the revision a view fences on.
+        let before = core.repo().unwrap().revision().unwrap();
+        core.automations_after_sync().unwrap();
+        assert_eq!(core.repo().unwrap().revision().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_new_account_is_a_baseline_not_a_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("old", "ann@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        // Signing in to another account: its first sync fills the cache with mail Connect has
+        // never seen, which must not start a run per matching message.
+        {
+            let mut r = core.repo().unwrap();
+            let mut other = r.connection("acct").unwrap();
+            other.id = "acct-2".into();
+            other.account_key = "acct-2".into();
+            r.save_connection(&other).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some("acct-2".into());
+            r.settings_update(&s).unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.connection_id = Some("acct-2".into());
+            r.save_workspace(&w).unwrap();
+            for id in ["b1", "b2", "b3"] {
+                let mut m = mail(id, "pat@epam.com", false);
+                m.connection_id = Some("acct-2".into());
+                r.put_record(&m).unwrap();
+            }
+        }
+        core.automations_after_sync().unwrap();
+        assert!(
+            jobs_of(&core).is_empty(),
+            "the new account's backlog must not fire"
+        );
+        // Mail that arrives after that baseline does.
+        let mut fresh = mail("b4", "pat@epam.com", false);
+        fresh.connection_id = Some("acct-2".into());
+        core.repo().unwrap().put_record(&fresh).unwrap();
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, vec!["automation:auto-event:event:b4"]);
+    }
+
+    #[tokio::test]
+    async fn validation_sentences_name_their_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let mut cases = Vec::new();
+        let mut no_senders = event_json();
+        no_senders["trigger"]["senders"] = json!([]);
+        cases.push((no_senders, "senders"));
+        let mut no_days = schedule_json();
+        no_days["trigger"]["days"] = json!([]);
+        cases.push((no_days, "days"));
+        let mut bad_time = schedule_json();
+        bad_time["trigger"]["time"] = "8:45".into();
+        cases.push((bad_time, "time"));
+        let mut no_name = schedule_json();
+        no_name["name"] = " ".into();
+        cases.push((no_name, "name"));
+        let mut cap = schedule_json();
+        cap["capUsd"] = json!(500);
+        cases.push((cap, "capUsd"));
+        let mut draft = schedule_json();
+        draft["deliver"]["draftReply"] = true.into();
+        cases.push((draft, "deliver"));
+        for (data, field) in cases {
+            let err = core
+                .request(mutation(&core, Operation::AutomationSave, data))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "validation");
+            assert_eq!(err.field.as_deref(), Some(field), "{}", err.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn turning_today_delivery_on_brings_back_a_hidden_automations_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace(PERSONAL).unwrap();
+            w.layout = vec!["brief".into()];
+            w.today = json!({"hidden": ["automations"]});
+            r.save_workspace(&w).unwrap();
+        }
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        let w = core.repo().unwrap().workspace(PERSONAL).unwrap();
+        assert_eq!(w.layout, vec!["brief", "automations"]);
+        assert_eq!(w.today["hidden"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn adding_the_automations_card_leaves_an_empty_today_object_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace(PERSONAL).unwrap();
+            w.layout = vec!["brief".into()];
+            w.today = json!({});
+            r.save_workspace(&w).unwrap();
+        }
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        let w = core.repo().unwrap().workspace(PERSONAL).unwrap();
+        assert_eq!(w.layout, vec!["brief", "automations"]);
+        assert_eq!(w.today, json!({}));
+    }
+
+    #[tokio::test]
+    async fn saving_an_automation_that_delivers_to_today_adds_the_card_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let layout = |core: &Core| core.repo().unwrap().workspace(PERSONAL).unwrap().layout;
+        let set_layout = |core: &Core, ids: Vec<String>| {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace(PERSONAL).unwrap();
+            w.layout = ids;
+            r.save_workspace(&w).unwrap();
+        };
+        set_layout(&core, vec!["brief".into(), "inbox".into()]);
+        // A new automation that delivers to Today brings the card, in the same save.
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], true);
+        assert_eq!(layout(&core), vec!["brief", "inbox", "automations"]);
+        // Removed by the user, it stays removed while Today delivery stays on.
+        set_layout(&core, vec!["brief".into()]);
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        assert_eq!(layout(&core), vec!["brief"]);
+        // A copy that is off (Duplicate) never brings it back.
+        let mut copy = schedule_json();
+        copy["id"] = "auto-copy".into();
+        copy["enabled"] = false.into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, copy))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
+        assert_eq!(layout(&core), vec!["brief"]);
+        // Turning Today delivery on again brings it back.
+        let mut off = schedule_json();
+        off["deliver"]["today"] = false.into();
+        core.request(mutation(&core, Operation::AutomationSave, off))
+            .await
+            .unwrap();
+        assert_eq!(layout(&core), vec!["brief"]);
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        assert_eq!(layout(&core), vec!["brief", "automations"]);
+        // A full layout (16 cards) is left alone and the automation is still saved.
+        let full: Vec<String> = (0..16).map(|n| format!("plugin:plugin-{n}:w")).collect();
+        set_layout(&core, full.clone());
+        let mut other = event_json();
+        other["id"] = "auto-new".into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, other))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
+        assert_eq!(layout(&core), full);
+        assert!(core
+            .repo()
+            .unwrap()
+            .record("automation", "auto-new", None, Some(PERSONAL))
+            .is_ok());
+    }
+
+    /// A stored run of `automation` that started at `started`; `today` delivers it to Today.
+    fn stored_run(id: &str, automation: &str, started: i64, today: bool, account: Value) -> Record {
+        Record {
+            id: id.into(),
+            kind: "automation_run".into(),
+            connection_id: None,
+            workspace_id: Some(PERSONAL.into()),
+            source: "automation".into(),
+            revision: "v1".into(),
+            updated_at: started + 5,
+            data: json!({"automationId": automation, "status": if today { "ok" } else { "failed" },
+                "startedAt": started, "delivered": if today { json!(["today"]) } else { json!([]) },
+                "connectionId": account}),
+        }
+    }
+    fn read(op: Operation, data: Value) -> Request {
+        Request {
+            op,
+            workspace_id: Some(PERSONAL.into()),
+            expected_revision: None,
+            operation_id: None,
+            data,
+        }
+    }
+    fn ids(runs: &Value) -> Vec<String> {
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn automation_runs_page_newest_first_and_the_snapshot_keeps_the_latest() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        for data in [schedule_json(), event_json()] {
+            core.request(mutation(&core, Operation::AutomationSave, data))
+                .await
+                .unwrap();
+        }
+        {
+            let mut r = core.repo().unwrap();
+            for run in [
+                stored_run("s-today", "auto-schedule", 100, true, json!("acct")),
+                stored_run("s-failed", "auto-schedule", 200, false, json!("acct")),
+                stored_run("s-quiet", "auto-schedule", 150, false, Value::Null),
+                // A run that read another account's mail never shows while this one is signed in.
+                stored_run("e-other", "auto-event", 120, true, json!("acct-2")),
+                stored_run("e-today", "auto-event", 110, true, json!("acct")),
+            ] {
+                r.put_automation_run(&run, None).unwrap();
+            }
+        }
+        // The snapshot carries each automation's latest run and its latest run on Today.
+        let snapshot = core.repo().unwrap().snapshot().unwrap();
+        let mut in_snapshot: Vec<&str> = snapshot
+            .records
+            .iter()
+            .filter(|r| r.kind == "automation_run")
+            .map(|r| r.id.as_str())
+            .collect();
+        in_snapshot.sort();
+        assert_eq!(in_snapshot, vec!["e-today", "s-failed", "s-today"]);
+
+        // The Run log reads pages, newest first, without an operation id or a revision bump.
+        let before = core.repo().unwrap().revision().unwrap();
+        let first = core
+            .request(read(Operation::AutomationRuns, json!({"limit": 2})))
+            .await
+            .unwrap();
+        assert_eq!(ids(&first["runs"]), vec!["s-failed", "s-quiet"]);
+        let next = first["next"].as_str().unwrap().to_string();
+        let second = core
+            .request(read(
+                Operation::AutomationRuns,
+                json!({"limit": 2, "before": next}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ids(&second["runs"]), vec!["e-today", "s-today"]);
+        assert!(second["next"].is_null());
+        let one = core
+            .request(read(
+                Operation::AutomationRuns,
+                json!({"automationId": "auto-event"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ids(&one["runs"]), vec!["e-today"]);
+        assert_eq!(core.repo().unwrap().revision().unwrap(), before);
+
+        for (bad, message) in [
+            (json!({"limit": 51}), "Ask for 1 to 50 runs."),
+            (json!({"limit": 0}), "Ask for 1 to 50 runs."),
+            (
+                json!({"before": "yesterday"}),
+                "This page of the run log is no longer available. Reload it.",
+            ),
+        ] {
+            let err = core
+                .request(read(Operation::AutomationRuns, bad))
+                .await
+                .unwrap_err();
+            assert_eq!(err.message, message);
+        }
+    }
+
+    #[tokio::test]
+    async fn run_links_resolve_only_from_the_stored_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut run = stored_run("run-1", "auto-schedule", 100, true, json!("acct"));
+        run.data["output"] = json!({"summaryBlocks": [
+            {"type": "paragraph", "inlines": [{"text": "See "}, {"text": "the plan", "href": "https://example.test/plan"}]},
+            {"type": "item", "inlines": [{"text": "plain"}, {"text": "old", "href": "http://example.test/old"}]},
+        ]});
+        let mut hidden = run.clone();
+        hidden.id = "run-2".into();
+        hidden.data["connectionId"] = "acct-2".into();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_automation_run(&run, None).unwrap();
+            r.put_automation_run(&hidden, None).unwrap();
+        }
+        let link = |id: &str, n: i64| core.automation_run_link(id, n);
+        assert_eq!(link("run-1", 0).unwrap(), "https://example.test/plan");
+        assert_eq!(
+            link("run-1", 1).unwrap_err().message,
+            "Connect opens only secure (https) links."
+        );
+        assert_eq!(link("run-1", 2).unwrap_err().code, "not_found");
+        assert_eq!(link("run-1", -1).unwrap_err().code, "not_found");
+        assert_eq!(link("run-2", 0).unwrap_err().code, "not_found");
+        assert_eq!(link("missing", 0).unwrap_err().code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn contract_fixtures() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let mut files = Vec::new();
+        for (file, data) in [
+            ("automation-schedule.json", schedule_json()),
+            ("automation-event.json", event_json()),
+        ] {
+            let saved = core
+                .request(mutation(&core, Operation::AutomationSave, data))
+                .await
+                .unwrap();
+            let mut record = saved["record"].clone();
+            record["revision"] = "rev-1".into();
+            record["updatedAt"] = 1_795_000_500.into();
+            files.push((file, record));
+        }
+        // One file holds both, as the brief asks: a saved schedule and a saved event automation.
+        let value = json!({"schedule": files[0].1, "event": files[1].1});
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/test/fixtures/contract");
+        let path = dir.join("automation.json");
+        let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
+        if std::env::var("UPDATE_CONTRACT_FIXTURES").is_ok_and(|v| v == "1") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, &text).unwrap();
+        } else {
+            let saved = std::fs::read_to_string(&path).unwrap_or_default();
+            assert_eq!(
+                saved, text,
+                "automation.json is stale: run UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures"
+            );
+        }
+    }
+
+    fn meeting(id: &str, end: i64) -> Record {
+        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap().to_rfc3339();
+        Record {
+            id: id.into(),
+            kind: "event".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "calendar:cal1".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: json!({"title":"Planning","start":at(end - 1800),"end":at(end),"allDay":false,"cancelled":false,"response":"accepted"}),
+        }
+    }
+    fn meeting_automation(id: &str) -> Value {
+        json!({"id":id,"name":format!("After {id}"),"enabled":true,
+            "trigger":{"kind":"event","event":"meeting_ended"},
+            "prompt":"Write the follow-ups.","deliver":{"today":true}})
+    }
+
+    #[tokio::test]
+    async fn meetings_that_ended_during_a_sleep_each_run_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        for id in ["m-a", "m-b"] {
+            core.request(mutation(
+                &core,
+                Operation::AutomationSave,
+                meeting_automation(id),
+            ))
+            .await
+            .unwrap();
+        }
+        let t0 = ts("2026-03-24T09:00:00Z");
+        let started = t0 - 600;
+        core.automations_round_at(t0, started).unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            // One ended 1 h and one 2.5 h before waking; an all-day one and a declined one never count.
+            r.put_record(&meeting("ev-1", t0 + 2 * 1800)).unwrap();
+            r.put_record(&meeting("ev-2", t0 + 3 * 3600 - 1800))
+                .unwrap();
+            let mut all_day = meeting("ev-3", t0 + 3600);
+            all_day.data["allDay"] = true.into();
+            r.put_record(&all_day).unwrap();
+            let mut declined = meeting("ev-4", t0 + 3600);
+            declined.data["response"] = "declined".into();
+            r.put_record(&declined).unwrap();
+        }
+        assert!(jobs_of(&core).is_empty());
+        let woke = t0 + 3 * 3600;
+        core.automations_round_at(woke, started).unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        // Each automation ran for the first meeting; the second waited out its cooldown.
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!(keys
+            .iter()
+            .all(|k| k.ends_with(":event:ev-1") || k.ends_with(":event:ev-2")));
+        core.automations_round_at(woke + 15, started).unwrap();
+        core.automations_round_at(woke + 7200, started).unwrap();
+        assert_eq!(jobs_of(&core).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn messages_that_leave_and_return_to_the_view_are_not_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("old", "ann@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let set_sources = |sources: Value| {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace("personal").unwrap();
+            w.sources = sources;
+            r.save_workspace(&w).unwrap();
+        };
+        // The user unticks mail, a sync runs, then mail is ticked again.
+        set_sources(json!({"chats": []}));
+        core.automations_after_sync().unwrap();
+        set_sources(json!({"all": true}));
+        core.automations_after_sync().unwrap();
+        assert!(jobs_of(&core).is_empty(), "the backlog must not fire");
+    }
+
+    #[tokio::test]
+    async fn a_critical_message_starts_a_critical_automation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let critical = json!({"id":"auto-crit","name":"Critical triage","enabled":true,
+            "trigger":{"kind":"event","event":"critical"},"prompt":"Triage this.","deliver":{"notify":true}});
+        core.request(mutation(&core, Operation::AutomationSave, critical))
+            .await
+            .unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&Record {
+                id: "rule-1".into(),
+                kind: "rule".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"enabled":true,"lane":"critical","keyword":"outage"}),
+            })
+            .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        let mut outage = mail("outage-1", "ops@epam.com", false);
+        outage.data["text"] = "Production outage in progress".into();
+        let mut calm = mail("calm-1", "ops@epam.com", false);
+        calm.data["text"] = "Nothing to do".into();
+        core.repo().unwrap().put_record(&outage).unwrap();
+        core.repo().unwrap().put_record(&calm).unwrap();
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, vec!["automation:auto-crit:event:outage-1"]);
+    }
+
+    #[tokio::test]
+    async fn manual_runs_count_toward_the_hourly_cap_and_delete_forgets_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            let mut state = load_state(&r, &[]);
+            state.runs = vec![now(); HOURLY_CAP];
+            state.last_slot.insert("auto-schedule".into(), 5);
+            save_state(&mut r, &state).unwrap();
+        }
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::AutomationRunNow,
+                json!({"id":"auto-schedule"}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.message,
+            "Connect already started 30 automation runs this hour."
+        );
+        core.request(mutation(
+            &core,
+            Operation::AutomationDelete,
+            json!({"id":"auto-schedule"}),
+        ))
+        .await
+        .unwrap();
+        let r = core.repo().unwrap();
+        assert!(!load_state(&r, &[]).last_slot.contains_key("auto-schedule"));
+    }
+
+    #[tokio::test]
+    async fn interval_schedule_engine_coalesces_sleep_and_evaluates_v2_events_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection("acct").unwrap();
+            c.scopes.push("ChannelMessage.Read.All".into());
+            c.enabled.push("channels".into());
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.time_zone = "Europe/Kyiv".into();
+            r.settings_update(&s).unwrap();
+        }
+        // Save intra-day interval schedule + 5-family event automations.
+        for auto_val in [
+            json!({
+                "id": "auto-interval",
+                "name": "2h Intra-day pulse",
+                "enabled": true,
+                "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "09:00", "everyHours": 2, "windowEnd": "19:00"},
+                "prompt": "Pulse check.",
+                "deliver": {"today": true},
+                "catchUp": true
+            }),
+            json!({
+                "id": "auto-chan",
+                "name": "Channel watch",
+                "enabled": true,
+                "trigger": {"kind": "event", "event": "channel_message", "channels": ["team-eng:chan-rel"], "keywords": ["rollout"]},
+                "prompt": "Summarize channel update.",
+                "deliver": {"notify": true}
+            }),
+            json!({
+                "id": "auto-soon",
+                "name": "15m Meeting prep",
+                "enabled": true,
+                "trigger": {"kind": "event", "event": "meeting_soon"},
+                "prompt": "Prep me.",
+                "deliver": {"today": true}
+            }),
+            json!({
+                "id": "auto-transcript",
+                "name": "Transcript digest",
+                "enabled": true,
+                "trigger": {"kind": "event", "event": "meeting_transcript_ready"},
+                "prompt": "Summarize transcript.",
+                "deliver": {"today": true}
+            }),
+            json!({
+                "id": "auto-flagged",
+                "name": "Flagged mail",
+                "enabled": true,
+                "trigger": {"kind": "event", "event": "message_flagged"},
+                "prompt": "Draft follow-up.",
+                "deliver": {"today": true}
+            }),
+            json!({
+                "id": "auto-overdue",
+                "name": "Overdue tasks",
+                "enabled": true,
+                "trigger": {"kind": "event", "event": "task_overdue", "scope": "mine"},
+                "prompt": "Remind me.",
+                "deliver": {"notify": true}
+            }),
+        ] {
+            core.request(mutation(&core, Operation::AutomationSave, auto_val))
+                .await
+                .unwrap();
+        }
+        let prev_day = ts("2026-12-02T17:00:00+02:00");
+        {
+            let mut r = core.repo().unwrap();
+            let mut rec = r
+                .record("automation", "auto-interval", None, Some("personal"))
+                .unwrap();
+            rec.updated_at = prev_day;
+            r.put_record(&rec).unwrap();
+            let mut t_rec = r
+                .record("automation", "auto-transcript", None, Some("personal"))
+                .unwrap();
+            t_rec.updated_at = prev_day;
+            r.put_record(&t_rec).unwrap();
+        }
+
+        // Baseline sync round with an unflagged mail.
+        core.repo()
+            .unwrap()
+            .put_record(&mail("m-flag", "sam@example.test", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+
+        // Flag existing mail + receive a channel message -> both fire once!
+        {
+            let mut r = core.repo().unwrap();
+            let mut flagged = mail("m-flag", "sam@example.test", false);
+            flagged.data["flagged"] = true.into();
+            r.put_record(&flagged).unwrap();
+            r.put_record(&Record {
+                id: "cm-1".into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "channel:team-eng:chan-rel".into(),
+                revision: "v1".into(),
+                updated_at: prev_day + 100,
+                data: json!({
+                    "channel": "chat",
+                    "chatKind": "team_channel",
+                    "teamId": "team-eng",
+                    "channelId": "chan-rel",
+                    "title": "Release",
+                    "from": "Jordan Lee",
+                    "isMine": false,
+                    "at": prev_day + 100,
+                    "text": "Starting EU rollout now"
+                }),
+            })
+            .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        let sync_keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert!(sync_keys.contains(&"automation:auto-chan:event:cm-1".to_string()));
+        assert!(sync_keys.contains(&"automation:auto-flagged:event:m-flag".to_string()));
+
+        // Woke at 2026-12-03 15:10+02:00: missed 09:00, 11:00, 13:00, and 15:00 just elapsed!
+        let woke = ts("2026-12-03T15:10:00+02:00");
+        {
+            let mut r = core.repo().unwrap();
+            // Meeting starting in 10 minutes (within default 15m).
+            r.put_record(&Record {
+                id: "ev-soon-1".into(),
+                kind: "event".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "calendar:cal1".into(),
+                revision: "v1".into(),
+                updated_at: woke - 60,
+                data: json!({
+                    "title": "Design review",
+                    "start": chrono::DateTime::from_timestamp(woke + 600, 0).unwrap().to_rfc3339(),
+                    "end": chrono::DateTime::from_timestamp(woke + 2400, 0).unwrap().to_rfc3339(),
+                    "allDay": false,
+                    "cancelled": false,
+                    "response": "accepted"
+                }),
+            })
+            .unwrap();
+            // Meeting with newly downloaded transcript.
+            r.put_record(&Record {
+                id: "mtg-ready-1".into(),
+                kind: "meeting".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "calendar:cal1".into(),
+                revision: "v1".into(),
+                updated_at: woke - 30,
+                data: json!({"title": "Architecture sync", "state": "downloaded"}),
+            })
+            .unwrap();
+            // Overdue task owned by "You".
+            crate::workspace::tasks::task_save(
+                &mut r,
+                "personal",
+                &json!({"id": "t-overdue-1", "text": "Submit Q4 numbers", "status": "todo", "owner": "You", "due": "2026-12-01"}),
+                woke - 3600,
+            )
+            .unwrap();
+        }
+
+        core.automations_round_at(woke, woke - 60).unwrap();
+        // Second round 15s later must enqueue ZERO duplicates!
+        core.automations_round_at(woke + 15, woke - 60).unwrap();
+
+        let all_keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        let interval_jobs: Vec<&String> = all_keys
+            .iter()
+            .filter(|k| k.starts_with("automation:auto-interval:"))
+            .collect();
+        assert_eq!(
+            interval_jobs,
+            vec![&format!(
+                "automation:auto-interval:{}",
+                ts("2026-12-03T15:00:00+02:00")
+            )],
+            "coalesced into single 15:00 slot without firing 09:00/11:00/13:00"
+        );
+        assert!(all_keys.contains(&"automation:auto-soon:event:ev-soon-1".to_string()));
+        assert!(all_keys.contains(&"automation:auto-transcript:event:mtg-ready-1".to_string()));
+        assert!(all_keys.contains(&"automation:auto-overdue:event:t-overdue-1".to_string()));
+        assert_eq!(all_keys.len(), 6);
+    }
+
+    fn keys_of(core: &Core, prefix: &str) -> Vec<String> {
+        jobs_of(core)
+            .into_iter()
+            .map(|j| j.key)
+            .filter(|k| k.starts_with(prefix))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_wait_fires_once_after_its_minutes_and_never_for_an_answered_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id": "auto-wait", "name": "Unanswered Ann", "enabled": true,
+                "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.org"],
+                    "unansweredMins": 30},
+                "prompt": "Remind me.", "deliver": {"today": true}}),
+        ))
+        .await
+        .unwrap();
+        let t0 = ts("2026-12-03T09:00:00Z");
+        let at = |mut m: Record, at: i64, conv: &str| {
+            m.data["at"] = at.into();
+            m.data["conversationId"] = conv.into();
+            m.updated_at = at;
+            m
+        };
+        {
+            let mut r = core.repo().unwrap();
+            // Two mails from Ann at 09:00; the user answers one of them at 09:10.
+            r.put_record(&at(mail("open", "ann@example.org", false), t0, "c-open"))
+                .unwrap();
+            r.put_record(&at(
+                mail("answered", "ann@example.org", false),
+                t0,
+                "c-answered",
+            ))
+            .unwrap();
+            r.put_record(&at(
+                mail("reply", "taylor@example.test", true),
+                t0 + 600,
+                "c-answered",
+            ))
+            .unwrap();
+        }
+        core.automations_round_at(t0 + 29 * 60, t0 - 60).unwrap();
+        assert!(
+            keys_of(&core, "automation:auto-wait:").is_empty(),
+            "not yet"
+        );
+        core.automations_round_at(t0 + 30 * 60, t0 - 60).unwrap();
+        core.automations_round_at(t0 + 45 * 60, t0 - 60).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-wait:"),
+            vec!["automation:auto-wait:event:open".to_string()],
+            "once, and never for the answered thread"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcripts_ready_together_each_start_a_run_once_the_cooldown_lets_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id": "auto-transcript", "name": "Transcript digest", "enabled": true,
+                "trigger": {"kind": "event", "event": "meeting_transcript_ready"},
+                "prompt": "Summarize transcript.", "deliver": {"today": true}}),
+        ))
+        .await
+        .unwrap();
+        let t0 = ts("2026-12-03T15:00:00Z");
+        // The first round takes what is ready as the baseline.
+        core.automations_round_at(t0 - 60, t0 - 120).unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            for id in ["mtg-a", "mtg-b"] {
+                r.put_record(&Record {
+                    id: id.into(),
+                    kind: "meeting".into(),
+                    connection_id: Some("acct".into()),
+                    workspace_id: None,
+                    source: "calendar:cal1".into(),
+                    revision: "v1".into(),
+                    updated_at: t0 - 30,
+                    data: json!({"title": "Architecture sync", "state": "downloaded"}),
+                })
+                .unwrap();
+            }
+        }
+        let prefix = "automation:auto-transcript:event:";
+        core.automations_round_at(t0, t0 - 120).unwrap();
+        assert_eq!(keys_of(&core, prefix).len(), 1, "one now, one held back");
+        // The run ends; the cooldown still holds the second back.
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        core.automations_round_at(t0 + 15, t0 - 120).unwrap();
+        assert_eq!(keys_of(&core, prefix).len(), 1);
+        core.automations_round_at(t0 + COOLDOWN_SECS, t0 - 120)
+            .unwrap();
+        let mut keys = keys_of(&core, prefix);
+        keys.sort();
+        assert_eq!(
+            keys,
+            [format!("{prefix}mtg-a"), format!("{prefix}mtg-b")],
+            "each, once"
+        );
+        core.automations_round_at(t0 + 3 * COOLDOWN_SECS, t0 - 120)
+            .unwrap();
+        assert_eq!(keys_of(&core, prefix).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_wait_at_the_12_hour_maximum_fires_once_even_after_a_short_sleep() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        for (id, sender) in [
+            ("auto-max", "ann@example.org"),
+            ("auto-slept", "lee@example.org"),
+        ] {
+            core.request(mutation(
+                &core,
+                Operation::AutomationSave,
+                json!({"id": id, "name": id, "enabled": true,
+                    "trigger": {"kind": "event", "event": "mail_from", "senders": [sender],
+                        "unansweredMins": 720},
+                    "prompt": "Remind me.", "deliver": {"today": true}}),
+            ))
+            .await
+            .unwrap();
+        }
+        let t0 = ts("2026-12-03T09:00:00Z");
+        let wait = 720 * 60;
+        let at = |mut m: Record, at: i64, conv: &str| {
+            m.data["at"] = at.into();
+            m.data["conversationId"] = conv.into();
+            m.updated_at = at;
+            m
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&at(mail("open", "ann@example.org", false), t0, "c-open"))
+                .unwrap();
+            r.put_record(&at(
+                mail("answered", "ann@example.org", false),
+                t0,
+                "c-answered",
+            ))
+            .unwrap();
+            r.put_record(&at(
+                mail("reply", "taylor@example.test", true),
+                t0 + 600,
+                "c-answered",
+            ))
+            .unwrap();
+            // Two hours older than the others: past the wait and its grace hour at every round.
+            r.put_record(&at(
+                mail("stale", "ann@example.org", false),
+                t0 - 7_200,
+                "c-stale",
+            ))
+            .unwrap();
+            r.put_record(&at(
+                mail("late", "lee@example.org", false),
+                t0 + 600,
+                "c-late",
+            ))
+            .unwrap();
+        }
+        let opened = t0 - 60;
+        core.automations_round_at(t0 + wait - 15, opened).unwrap();
+        assert!(keys_of(&core, "automation:auto-").is_empty(), "not yet");
+        // Rounds come every 15 s and need not land on the 12-hour second itself.
+        core.automations_round_at(t0 + wait + 7, opened).unwrap();
+        core.automations_round_at(t0 + wait + 22, opened).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-max:"),
+            vec!["automation:auto-max:event:open".to_string()],
+            "once at the maximum, never for the answered thread or the stale mail"
+        );
+        // Lee's mail is due at t0 + 600 + 12 h; the computer slept through that and woke
+        // 20 minutes later.
+        let woke = t0 + 600 + wait + 20 * 60;
+        core.automations_round_at(woke, opened).unwrap();
+        core.automations_round_at(woke + 15, opened).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-slept:"),
+            vec!["automation:auto-slept:event:late".to_string()],
+            "once after a short sleep that skipped the exact minute"
+        );
+        assert_eq!(keys_of(&core, "automation:auto-max:").len(), 1);
+    }
+
+    /// Saves a 09:00–19:00 every-2-hours weekday schedule in Kyiv, last handled the evening before.
+    async fn save_pulse(core: &Arc<Core>, catch_up: bool) {
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.time_zone = "Europe/Kyiv".into();
+            r.settings_update(&s).unwrap();
+        }
+        core.request(mutation(
+            core,
+            Operation::AutomationSave,
+            json!({"id": "auto-pulse", "name": "Pulse", "enabled": true,
+                "trigger": {"kind": "schedule", "days": [1, 2, 3, 4, 5], "time": "09:00",
+                    "everyMins": 120, "windowEnd": "19:00"},
+                "prompt": "Pulse check.", "deliver": {"today": true}, "catchUp": catch_up}),
+        ))
+        .await
+        .unwrap();
+        let mut r = core.repo().unwrap();
+        let mut rec = r
+            .record("automation", "auto-pulse", None, Some("personal"))
+            .unwrap();
+        rec.updated_at = ts("2026-12-02T19:30:00+02:00");
+        r.put_record(&rec).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_interval_slept_through_runs_once_for_its_latest_slot() {
+        // Review Focus #4: Connect open since 08:00, the computer asleep 08:50 -> 15:10.
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_pulse(&core, false).await;
+        let opened = ts("2026-12-03T08:00:00+02:00");
+        let woke = ts("2026-12-03T15:10:00+02:00");
+        core.automations_round_at(woke, opened).unwrap();
+        core.automations_round_at(woke + 15, opened).unwrap();
+        let jobs: Vec<Job> = jobs_of(&core);
+        assert_eq!(
+            keys_of(&core, "automation:auto-pulse:"),
+            vec![format!(
+                "automation:auto-pulse:{}",
+                ts("2026-12-03T15:00:00+02:00")
+            )]
+        );
+        assert_eq!(jobs[0].payload["trigger"]["kind"], "schedule");
+    }
+
+    #[tokio::test]
+    async fn an_interval_without_catch_up_skips_a_slot_that_came_while_connect_was_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_pulse(&core, false).await;
+        // Connect was closed overnight and opened at 15:10, after the 15:00 slot.
+        let opened = ts("2026-12-03T15:10:00+02:00");
+        core.automations_round_at(opened, opened).unwrap();
+        core.automations_round_at(opened + 60, opened).unwrap();
+        assert!(
+            keys_of(&core, "automation:auto-pulse:").is_empty(),
+            "no catch-up: the 15:00 slot came while Connect was closed"
+        );
+        // The next slot, with Connect open, runs on time.
+        core.automations_round_at(ts("2026-12-03T17:00:30+02:00"), opened)
+            .unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-pulse:"),
+            vec![format!(
+                "automation:auto-pulse:{}",
+                ts("2026-12-03T17:00:00+02:00")
+            )]
+        );
+        assert_eq!(jobs_of(&core)[0].payload["trigger"]["kind"], "schedule");
+    }
+
+    #[tokio::test]
+    async fn an_interval_with_catch_up_runs_the_latest_missed_slot_once_as_a_catch_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        save_pulse(&core, true).await;
+        let opened = ts("2026-12-03T15:10:00+02:00");
+        core.automations_round_at(opened, opened).unwrap();
+        core.automations_round_at(opened + 60, opened).unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-pulse:"),
+            vec![format!(
+                "automation:auto-pulse:{}",
+                ts("2026-12-03T15:00:00+02:00")
+            )]
+        );
+        assert_eq!(jobs_of(&core)[0].payload["trigger"]["kind"], "catch_up");
+    }
+
+    #[tokio::test]
+    async fn a_mention_or_name_trigger_matches_autopilot_name_aliases_after_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        core.request(mutation(
+            &core,
+            Operation::AutopilotSet,
+            json!({"nameAliases": ["Tay"]}),
+        ))
+        .await
+        .unwrap();
+        core.request(mutation(
+            &core,
+            Operation::AutomationSave,
+            json!({"id": "auto-mention", "name": "When Sam names me", "enabled": true,
+                "trigger": {"kind": "event", "event": "chat_from", "senders": ["Sam Okafor"],
+                    "scope": "group", "mentionOrName": true},
+                "prompt": "Draft a reply.", "deliver": {"today": true}}),
+        ))
+        .await
+        .unwrap();
+        core.automations_after_sync().unwrap();
+        let chat = |id: &str, text: &str| Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "chat:19:crew".into(),
+            revision: "v1".into(),
+            updated_at: 5,
+            data: json!({"channel": "chat", "chatType": "group", "chatId": "19:crew",
+                "conversationId": "chat:19:crew", "title": "Launch crew", "from": "Sam Okafor",
+                "isMine": false, "at": 5, "text": text}),
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&chat("plain", "Lunch is here")).unwrap();
+            r.put_record(&chat("named", "Tay, can you check the rollout?"))
+                .unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        assert_eq!(
+            keys_of(&core, "automation:auto-mention:"),
+            vec!["automation:auto-mention:event:named".to_string()]
+        );
+    }
+}

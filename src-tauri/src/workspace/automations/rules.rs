@@ -1,0 +1,2473 @@
+//! Automations (DESIGN 6.6): the model, its validation, when a run is due and which new
+//! messages or ended meetings start one. A due run is queued as an `automation_run` job.
+use crate::workspace::models::*;
+use crate::workspace::twin::triage::{matches_name_alias, relevance_text_for_message};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+pub const NAME_MAX: usize = 80;
+pub const PROMPT_MAX: usize = 4000;
+pub const COOLDOWN_SECS: i64 = 600;
+pub const HOURLY_CAP: usize = 30;
+pub const CATCH_UP_SECS: i64 = 12 * 3600;
+/// How long a transcript that became ready still starts the automations held back from it:
+/// time for a dozen of them, one per cooldown.
+pub const TRANSCRIPT_OFFER_SECS: i64 = 2 * 3600;
+/// How long `fired_source_at` and `seen_transcript_at` retain inactive entries before age pruning.
+pub const TRACKING_RETENTION_SECS: i64 = 14 * 86_400;
+/// After an unanswered wait ends, the message may still start the run for this long, so a
+/// 15-second round or a short sleep that skips the exact minute does not miss it.
+pub const UNANSWERED_GRACE_SECS: i64 = 3600;
+
+/// How old an unanswered message may be and still start a run with a `mins`-minute wait:
+/// 12 hours (CATCH_UP_SECS), or the wait plus the grace hour when that is longer.
+pub fn unanswered_look_back(mins: u16) -> i64 {
+    (i64::from(mins) * 60 + UNANSWERED_GRACE_SECS).max(CATCH_UP_SECS)
+}
+/// A scheduled time this recent, while Connect was open, is an ordinary run; later is missed.
+pub use crate::workspace::schedules::ON_TIME_SECS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Automation {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: Trigger,
+    pub read: ReadSet,
+    pub prompt: String,
+    pub ai: Route,
+    pub cap_usd: Option<f64>,
+    pub deliver: Deliver,
+    pub catch_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Trigger {
+    /// ISO weekdays (1 = Monday ... 7 = Sunday) and a local `HH:MM` in the settings time zone,
+    /// with optional intra-day interval (`every_mins`) through `window_end`.
+    #[serde(rename_all = "camelCase")]
+    Schedule {
+        days: Vec<u8>,
+        time: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_mins: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_end: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Event {
+        event: EventKind,
+        #[serde(default)]
+        senders: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        channels: Vec<String>,
+        #[serde(default)]
+        keywords: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unanswered_mins: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_mins: Option<u16>,
+        /// A message trigger's surface (`dm`, `group`, `channel` or `mail`, as the spec's
+        /// 1:1 DM, Group Chat, Team Channel and Outlook), or `task_overdue`'s owner (`mine`,
+        /// `theirs` or `delegated`). `None` is any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        /// A message trigger fires only for a message that @mentions the user or names them
+        /// (the Twin's `mentionsMe` and its name aliases).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mention_or_name: bool,
+    },
+    Manual,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum RawTrigger {
+    #[serde(rename_all = "camelCase")]
+    Schedule {
+        #[serde(default)]
+        days: Vec<u8>,
+        #[serde(default)]
+        time: String,
+        #[serde(default, alias = "every_mins")]
+        every_mins: Option<u16>,
+        #[serde(default, alias = "every_hours")]
+        every_hours: Option<u16>,
+        #[serde(default, alias = "window_end")]
+        window_end: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Event {
+        event: EventKind,
+        #[serde(default)]
+        senders: Vec<String>,
+        #[serde(default)]
+        channels: Vec<String>,
+        #[serde(default)]
+        keywords: Vec<String>,
+        #[serde(default, alias = "unanswered_mins")]
+        unanswered_mins: Option<u16>,
+        #[serde(default, alias = "before_mins")]
+        before_mins: Option<u16>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default, alias = "mention_or_name")]
+        mention_or_name: bool,
+    },
+    Manual,
+}
+
+impl<'de> Deserialize<'de> for Trigger {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match RawTrigger::deserialize(deserializer)? {
+            RawTrigger::Schedule {
+                days,
+                time,
+                every_mins,
+                every_hours,
+                window_end,
+            } => Ok(Trigger::Schedule {
+                days,
+                time,
+                every_mins: every_mins.or_else(|| every_hours.map(|h| h.saturating_mul(60))),
+                window_end: window_end.filter(|s| !s.trim().is_empty()),
+            }),
+            RawTrigger::Event {
+                event,
+                senders,
+                channels,
+                keywords,
+                unanswered_mins,
+                before_mins,
+                scope,
+                mention_or_name,
+            } => Ok(Trigger::Event {
+                event,
+                senders,
+                channels,
+                keywords,
+                unanswered_mins,
+                before_mins,
+                scope: scope.filter(|s| !s.trim().is_empty()),
+                mention_or_name,
+            }),
+            RawTrigger::Manual => Ok(Trigger::Manual),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    MailFrom,
+    ChatFrom,
+    ChannelMessage,
+    Critical,
+    MeetingSoon,
+    MeetingEnded,
+    MeetingTranscriptReady,
+    MessageFlagged,
+    TaskOverdue,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReadSet {
+    pub calendar_today: bool,
+    pub calendar_week: bool,
+    pub calendar_prep: bool,
+    pub needs_reply: bool,
+    pub waiting: bool,
+    pub overnight_messages: bool,
+    pub trigger_conversation: bool,
+    pub mail_from_sender_days: u8,
+    pub commitments_notes: bool,
+    pub tasks_due: bool,
+    pub tasks_completed_days: u8,
+    pub twin_activity: bool,
+    pub knowledge_vault: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ref_dirs: Vec<String>,
+    /// Teams chats (chat ids) read in full for the period, from Microsoft as the run starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<String>,
+    /// How many days of `chats` the run reads, 1 to 7 (0 reads one).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chats_days: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// At most this many chosen chats, read for at most this many days.
+pub const MAX_CHATS: usize = 20;
+pub const MAX_CHAT_DAYS: u8 = 7;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Deliver {
+    pub report: bool,
+    pub today: bool,
+    pub notify: bool,
+    pub draft_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_reply_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_target: Option<String>,
+    pub create_tasks: bool,
+    pub stage_vault_note: bool,
+}
+
+impl Default for Trigger {
+    fn default() -> Self {
+        Trigger::Schedule {
+            days: Vec::new(),
+            time: String::new(),
+            every_mins: None,
+            window_end: None,
+        }
+    }
+}
+impl Default for Automation {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            trigger: Trigger::default(),
+            read: ReadSet::default(),
+            prompt: String::new(),
+            ai: Route::default(),
+            cap_usd: None,
+            deliver: Deliver::default(),
+            catch_up: false,
+            template_id: None,
+            category: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skip {
+    pub automation_id: String,
+    pub source_id: String,
+    pub reason: String,
+    pub at: i64,
+}
+
+/// Persisted as the `automation_state` record.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct State {
+    /// False until the first sync round has been taken as the baseline.
+    pub initialized: bool,
+    /// The account whose cache `seen_messages` describes; another account starts a new baseline.
+    pub connection_id: Option<String>,
+    pub seen_messages: Vec<String>,
+    #[serde(default)]
+    pub seen_flagged: Vec<String>,
+    #[serde(default)]
+    pub transcripts_initialized: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_transcripts: Vec<String>,
+    /// Seen meeting transcripts mapped to when Connect first observed them ready (pruned by age).
+    #[serde(default)]
+    pub seen_transcript_at: BTreeMap<String, i64>,
+    /// Transcripts that became ready in the last [`TRANSCRIPT_OFFER_SECS`], by meeting id, with
+    /// when Connect saw them ready: each round offers them again, so an automation held back
+    /// from one starts for it later.
+    #[serde(default)]
+    pub transcripts_ready_at: BTreeMap<String, i64>,
+    pub last_meeting_check: Option<i64>,
+    /// The latest scheduled time each schedule automation has been handled for.
+    pub last_slot: BTreeMap<String, i64>,
+    pub fired: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fired_sources: Vec<String>,
+    /// `(automation_id:source_id)` pairs mapped to last active/fired timestamp (pruned by age).
+    #[serde(default)]
+    pub fired_source_at: BTreeMap<String, i64>,
+    pub runs: Vec<i64>,
+    pub skipped: Vec<Skip>,
+    /// Automations with a queued or running run; filled from the job queue, never stored.
+    #[serde(skip)]
+    pub in_progress: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MessageIn {
+    pub id: String,
+    pub channel: String,
+    pub is_channel: bool,
+    pub channel_ref: String,
+    pub channel_name: String,
+    pub from_address: String,
+    pub from_name: String,
+    pub title: String,
+    pub text: String,
+    pub is_mine: bool,
+    pub flagged: bool,
+    pub at: i64,
+    /// Where it arrived, as a trigger's `scope` names it: `dm`, `group`, `channel`, `mail`,
+    /// or empty when the record does not say.
+    pub surface: String,
+    /// Teams says the message @mentions the user.
+    pub mentions_me: bool,
+    /// What a name match reads (the Twin's relevance text: subject and text).
+    pub mention_text: String,
+}
+#[derive(Debug, Clone)]
+pub struct MeetingIn {
+    pub id: String,
+    pub title: String,
+}
+#[derive(Debug, Clone)]
+pub struct UpcomingMeetingIn {
+    pub id: String,
+    pub title: String,
+    pub start: i64,
+}
+#[derive(Debug, Clone)]
+pub struct TaskIn {
+    pub id: String,
+    pub text: String,
+    pub is_mine: bool,
+}
+
+#[derive(Default)]
+pub struct EventBatch<'a> {
+    pub new_messages: &'a [MessageIn],
+    pub unanswered_messages: &'a [MessageIn],
+    pub newly_flagged: &'a [MessageIn],
+    pub critical_ids: Option<&'a HashSet<String>>,
+    pub upcoming_events: &'a [UpcomingMeetingIn],
+    pub ended_meetings: &'a [MeetingIn],
+    pub ready_transcripts: &'a [MeetingIn],
+    pub overdue_tasks: &'a [TaskIn],
+    /// The user's names for `mentionOrName` (Autopilot's aliases, first and display name).
+    pub me_aliases: &'a [String],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Due {
+    Now,
+    CatchUp,
+    No,
+}
+
+pub(super) fn invalid(message: impl Into<String>) -> WorkspaceError {
+    WorkspaceError::new("validation", message)
+}
+/// A validation sentence about one field of the editor (`name`, `days`, `senders`, ...).
+pub(super) fn invalid_at(field: &str, message: impl Into<String>) -> WorkspaceError {
+    let mut e = invalid(message);
+    e.field = Some(field.into());
+    e
+}
+
+impl Automation {
+    /// Trims and de-duplicates what the editor sends so matching and validation see clean values.
+    pub fn normalize(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.prompt = self.prompt.trim().to_string();
+        self.template_id = self
+            .template_id
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.category = self
+            .category
+            .take()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        self.deliver.write_reply_mode = self
+            .deliver
+            .write_reply_mode
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.deliver.post_target = self
+            .deliver
+            .post_target
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.read.extra_ref_dirs = self
+            .read
+            .extra_ref_dirs
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut seen = HashSet::new();
+        self.read.chats = std::mem::take(&mut self.read.chats)
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+            .collect();
+        if self.read.chats.is_empty() {
+            self.read.chats_days = 0;
+        } else if self.read.chats_days == 0 {
+            self.read.chats_days = 1;
+        }
+        match &mut self.trigger {
+            Trigger::Schedule { window_end, .. } => {
+                *window_end = window_end
+                    .take()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            }
+            Trigger::Event {
+                senders,
+                channels,
+                keywords,
+                scope,
+                ..
+            } => {
+                for list in [senders, channels, keywords] {
+                    let mut seen = HashSet::new();
+                    *list = list
+                        .iter()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty() && seen.insert(v.to_lowercase()))
+                        .collect();
+                }
+                *scope = scope
+                    .take()
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty());
+            }
+            Trigger::Manual => {}
+        }
+    }
+    /// Reply drafts and reply actions apply when a message started the run.
+    pub fn replies_to_message(&self) -> bool {
+        matches!(self.trigger, Trigger::Event { event, .. } if is_message_event(event))
+    }
+}
+
+/// The events a message starts.
+fn is_message_event(event: EventKind) -> bool {
+    matches!(
+        event,
+        EventKind::MailFrom
+            | EventKind::ChatFrom
+            | EventKind::ChannelMessage
+            | EventKind::Critical
+            | EventKind::MessageFlagged
+    )
+}
+
+/// The `scope` values a trigger takes: where a message arrives (§5.4.1: `dm` is a 1:1 chat,
+/// `group` a group or meeting chat, `channel` a team channel, `mail` Outlook), as far as its
+/// event can see it, or whose overdue task it is.
+fn scopes_for(event: EventKind) -> &'static [&'static str] {
+    match event {
+        EventKind::MailFrom => &["mail"],
+        EventKind::ChatFrom => &["dm", "group"],
+        EventKind::ChannelMessage => &["channel"],
+        EventKind::Critical | EventKind::MessageFlagged => &["dm", "group", "channel", "mail"],
+        EventKind::TaskOverdue => &["mine", "theirs", "delegated"],
+        EventKind::MeetingSoon | EventKind::MeetingEnded | EventKind::MeetingTranscriptReady => &[],
+    }
+}
+
+fn valid_time(time: &str) -> bool {
+    let b = time.as_bytes();
+    b.len() == 5 && b[2] == b':' && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok()
+}
+
+fn valid_domain(domain: &str) -> bool {
+    domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+fn valid_sender(entry: &str, allow_name: bool) -> bool {
+    if let Some(domain) = entry.strip_prefix('@') {
+        return valid_domain(domain);
+    }
+    if let Some((local, domain)) = entry.split_once('@') {
+        return !local.is_empty() && !local.contains(char::is_whitespace) && valid_domain(domain);
+    }
+    if valid_domain(entry) {
+        return true;
+    }
+    // A Teams chat message carries a display name rather than an address.
+    allow_name && entry.chars().count() <= 100
+}
+
+pub fn validate(a: &Automation) -> Result<()> {
+    let name = a.name.trim();
+    if name.is_empty() || name.chars().count() > NAME_MAX || name.contains('\0') {
+        return Err(invalid_at(
+            "name",
+            format!("Give the automation a name (up to {NAME_MAX} characters)."),
+        ));
+    }
+    let prompt = a.prompt.trim();
+    if prompt.is_empty() {
+        return Err(invalid_at(
+            "prompt",
+            "Write the instructions for the automation.",
+        ));
+    }
+    if prompt.chars().count() > PROMPT_MAX || prompt.contains('\0') {
+        return Err(invalid_at(
+            "prompt",
+            "Instructions can be up to 4,000 characters.",
+        ));
+    }
+    if let Some(cat) = &a.category {
+        if !matches!(cat.as_str(), "daily" | "weekly" | "meeting" | "custom") {
+            return Err(invalid_at(
+                "category",
+                "Choose daily, weekly, meeting, or custom for the category.",
+            ));
+        }
+    }
+    match &a.trigger {
+        Trigger::Schedule {
+            days,
+            time,
+            every_mins,
+            window_end,
+        } => {
+            if days.is_empty() {
+                return Err(invalid_at(
+                    "days",
+                    "Choose at least one day for the schedule.",
+                ));
+            }
+            if days.iter().any(|d| !(1..=7).contains(d)) {
+                return Err(invalid_at(
+                    "days",
+                    "Days run from Monday (1) to Sunday (7).",
+                ));
+            }
+            if !valid_time(time) {
+                return Err(invalid_at(
+                    "time",
+                    "Enter the time as HH:MM, for example 08:45.",
+                ));
+            }
+            if let Some(mins) = every_mins {
+                if !(15..=720).contains(mins) {
+                    return Err(invalid_at(
+                        "everyMins",
+                        "Choose an interval between 15 and 720 minutes.",
+                    ));
+                }
+            }
+            if let Some(end) = window_end {
+                if !valid_time(end) {
+                    return Err(invalid_at(
+                        "windowEnd",
+                        "Enter the end time as HH:MM, for example 19:00.",
+                    ));
+                }
+                let Ok(start_t) = chrono::NaiveTime::parse_from_str(time, "%H:%M") else {
+                    return Err(invalid_at(
+                        "time",
+                        "Enter the time as HH:MM, for example 08:45.",
+                    ));
+                };
+                let Ok(end_t) = chrono::NaiveTime::parse_from_str(end, "%H:%M") else {
+                    return Err(invalid_at(
+                        "windowEnd",
+                        "Enter the end time as HH:MM, for example 19:00.",
+                    ));
+                };
+                if end_t < start_t {
+                    return Err(invalid_at(
+                        "windowEnd",
+                        "End time must be at or after the start time.",
+                    ));
+                }
+            }
+        }
+        Trigger::Event {
+            event,
+            senders,
+            channels,
+            keywords,
+            unanswered_mins,
+            before_mins,
+            scope,
+            mention_or_name,
+        } => {
+            let from_people = matches!(event, EventKind::MailFrom | EventKind::ChatFrom);
+            if from_people && senders.is_empty() {
+                return Err(invalid_at(
+                    "senders",
+                    "Add at least one sender or domain for this trigger.",
+                ));
+            }
+            if senders.len() > 50 {
+                return Err(invalid_at("senders", "Use up to 50 senders."));
+            }
+            for s in senders {
+                match event {
+                    // Teams records carry the sender's display name and no address, so only a
+                    // name can ever match a Teams message.
+                    EventKind::ChatFrom if s.contains('@') || valid_domain(s) => {
+                        return Err(invalid_at(
+                            "senders",
+                            "Teams messages carry names, not addresses. Enter the name as Teams shows it, for example Ann Lee.",
+                        ));
+                    }
+                    EventKind::ChatFrom if s.chars().count() > 100 => {
+                        return Err(invalid_at(
+                            "senders",
+                            format!("\"{s}\" is longer than a name as Teams shows it."),
+                        ));
+                    }
+                    EventKind::MailFrom if !valid_sender(s, false) => {
+                        return Err(invalid_at(
+                            "senders",
+                            format!(
+                                "\"{s}\" is not an email address or a domain such as epam.com."
+                            ),
+                        ));
+                    }
+                    EventKind::Critical | EventKind::ChannelMessage | EventKind::MessageFlagged
+                        if !valid_sender(s, true) =>
+                    {
+                        return Err(invalid_at(
+                            "senders",
+                            format!(
+                                "\"{s}\" is not an email address, a domain such as epam.com or a name as Teams shows it."
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if channels.len() > 50 || channels.iter().any(|c| c.chars().count() > 200) {
+                return Err(invalid_at(
+                    "channels",
+                    "Use up to 50 channels of at most 200 characters.",
+                ));
+            }
+            if keywords.len() > 20 || keywords.iter().any(|k| k.chars().count() > 60) {
+                return Err(invalid_at(
+                    "keywords",
+                    "Use up to 20 keywords of at most 60 characters.",
+                ));
+            }
+            // Waits stay within 12 hours; each one still has its grace hour after it ends
+            // (`unanswered_look_back`).
+            if let Some(mins) = unanswered_mins {
+                if !(5..=720).contains(mins) {
+                    return Err(invalid_at(
+                        "unansweredMins",
+                        "Choose an unanswered wait time between 5 and 720 minutes (12 hours).",
+                    ));
+                }
+            }
+            if let Some(mins) = before_mins {
+                if !(1..=240).contains(mins) {
+                    return Err(invalid_at(
+                        "beforeMins",
+                        "Choose a meeting lead time between 1 and 240 minutes.",
+                    ));
+                }
+            }
+            if let Some(sc) = scope {
+                let allowed = scopes_for(*event);
+                if !allowed.contains(&sc.as_str()) {
+                    return Err(invalid_at(
+                        "scope",
+                        if allowed.is_empty() {
+                            "This trigger has no scope to choose.".to_string()
+                        } else {
+                            format!("Choose the trigger's scope: {}.", allowed.join(", "))
+                        },
+                    ));
+                }
+            }
+            if *mention_or_name && !is_message_event(*event) {
+                return Err(invalid_at(
+                    "mentionOrName",
+                    "Only a message trigger can wait for an @mention or your name.",
+                ));
+            }
+        }
+        Trigger::Manual => {}
+    }
+    if a.deliver.draft_reply && !a.replies_to_message() {
+        return Err(invalid_at(
+            "deliver",
+            "Reply drafts are only available when the trigger is an email or a chat message.",
+        ));
+    }
+    if let Some(mode) = &a.deliver.write_reply_mode {
+        if !matches!(
+            mode.as_str(),
+            "auto_confident" | "ask_approval" | "draft_only"
+        ) {
+            return Err(invalid_at(
+                "deliver",
+                "Choose auto_confident, ask_approval, or draft_only for reply actions.",
+            ));
+        }
+        if !a.replies_to_message() && a.deliver.post_target.is_none() {
+            return Err(invalid_at(
+                "deliver",
+                "Reply actions are only available when the trigger is a message.",
+            ));
+        }
+    }
+    if a.deliver.create_tasks && !a.deliver.report {
+        return Err(invalid_at(
+            "deliver",
+            "Tasks are made from a report's suggested tasks. Turn on the report to create tasks.",
+        ));
+    }
+    if let Some(target) = &a.deliver.post_target {
+        if target.chars().count() > 500 || target.contains('\0') {
+            return Err(invalid_at(
+                "postTarget",
+                "Choose a valid chat or channel target.",
+            ));
+        }
+        // The run posts where the target says; one it could not read fails here, not at run time.
+        if let Err(e) = super::run::parse_post_target_surface(target, 0) {
+            return Err(invalid_at("postTarget", e.message));
+        }
+    }
+    if a.read.mail_from_sender_days > 30 {
+        return Err(invalid_at(
+            "read",
+            "Read the sender's mail from the last 1 to 30 days.",
+        ));
+    }
+    if a.read.tasks_completed_days > 90 {
+        return Err(invalid_at(
+            "read",
+            "Read completed tasks from the last 1 to 90 days.",
+        ));
+    }
+    if a.read.extra_ref_dirs.len() > 20 {
+        return Err(invalid_at("read", "Attach at most 20 reference folders."));
+    }
+    if a.read.chats.len() > MAX_CHATS {
+        return Err(invalid_at("read", "Choose at most 20 Teams chats to read."));
+    }
+    // A chat id is one path segment of Microsoft's chat URL.
+    if a.read.chats.iter().any(|id| {
+        id.chars().count() > 300 || id.contains(['/', '\\', '?', '#', '\0']) || id.contains("..")
+    }) {
+        return Err(invalid_at("read", "Choose the Teams chats from the list."));
+    }
+    if a.read.chats_days > MAX_CHAT_DAYS {
+        return Err(invalid_at(
+            "read",
+            "Read the chosen chats from the last 1 to 7 days.",
+        ));
+    }
+    if let Some(cap) = a.cap_usd {
+        if !(0.01..=100.0).contains(&cap) {
+            return Err(invalid_at(
+                "capUsd",
+                "The cost cap must be between 0.01 and 100 US dollars.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The next scheduled time after `after` (unix seconds) in the zone; `None` for event/manual
+/// automations or an unusable zone or time.
+pub fn next_run(a: &Automation, after: i64, zone: &str) -> Option<i64> {
+    let Trigger::Schedule {
+        days,
+        time,
+        every_mins,
+        window_end,
+    } = &a.trigger
+    else {
+        return None;
+    };
+    if let Some(mins) = every_mins {
+        let end = window_end.as_deref().unwrap_or("23:59");
+        crate::workspace::schedules::next_interval_occurrence(zone, time, end, *mins, days, after)
+            .ok()
+    } else {
+        crate::workspace::schedules::next_occurrence_on(zone, time, days, after).ok()
+    }
+}
+
+/// The latest scheduled time in `(last_run, now]`; several missed times collapse into it.
+/// Looks back at most three days.
+pub fn latest_slot(a: &Automation, last_run: i64, now: i64, zone: &str) -> Option<i64> {
+    if let Trigger::Schedule {
+        days,
+        time,
+        every_mins: Some(mins),
+        window_end,
+    } = &a.trigger
+    {
+        let end = window_end.as_deref().unwrap_or("23:59");
+        return crate::workspace::schedules::due_interval_slot(
+            zone,
+            days,
+            time,
+            end,
+            *mins,
+            Some(last_run),
+            now,
+        )
+        .ok()
+        .flatten()
+        .map(|(slot, _)| slot);
+    }
+    let mut cursor = last_run.max(now - 3 * 86400);
+    let mut latest = None;
+    for _ in 0..16 {
+        match next_run(a, cursor, zone) {
+            Some(t) if t <= now => {
+                latest = Some(t);
+                cursor = t;
+            }
+            _ => break,
+        }
+    }
+    latest
+}
+
+/// `last_run` is the latest scheduled time already handled (or when the automation was
+/// enabled). A time that came while Connect was open is `Now`; one that came while it was
+/// closed (or the computer slept through it) is `CatchUp` when allowed and at most 12 hours
+/// old. The caller records the slot it acted on, so a second call can never ask for another
+/// catch-up. Fixed times and intervals follow this one rule; [`latest_slot`] coalesces the
+/// interval slots missed in a sleep into the latest one.
+pub fn due(a: &Automation, last_run: i64, now: i64, zone: &str, app_started_at: i64) -> Due {
+    let Some(slot) = latest_slot(a, last_run, now, zone) else {
+        return Due::No;
+    };
+    if slot >= app_started_at && now - slot <= ON_TIME_SECS {
+        Due::Now
+    } else if a.catch_up && now - slot <= CATCH_UP_SECS {
+        Due::CatchUp
+    } else {
+        Due::No
+    }
+}
+
+impl State {
+    /// Takes `connection_id` as the account the cache belongs to. A different account's cache
+    /// is all new to Connect, so it becomes the baseline again instead of a backlog of runs.
+    pub fn follow_account(&mut self, connection_id: &str) {
+        if self.connection_id.as_deref() != Some(connection_id) {
+            self.initialized = false;
+            self.seen_messages.clear();
+            self.seen_flagged.clear();
+            self.transcripts_initialized = false;
+            self.seen_transcripts.clear();
+            self.seen_transcript_at.clear();
+            self.transcripts_ready_at.clear();
+            self.connection_id = Some(connection_id.into());
+        }
+    }
+    /// Why a run must not start now, if it must not.
+    pub fn refusal(&self, id: &str, event: bool, now: i64) -> Option<&'static str> {
+        if self.in_progress.contains(id) {
+            Some("An earlier run of this automation is still in progress.")
+        } else if event && self.fired.get(id).is_some_and(|t| now - t < COOLDOWN_SECS) {
+            Some("This automation already ran in the last 10 minutes.")
+        } else if self.runs.iter().filter(|t| now - **t < 3600).count() >= HOURLY_CAP {
+            Some("Connect already started 30 automation runs this hour.")
+        } else {
+            None
+        }
+    }
+    pub fn started(&mut self, id: &str, now: i64) {
+        self.runs.retain(|t| now - *t < 3600);
+        self.runs.push(now);
+        self.fired.insert(id.into(), now);
+        self.in_progress.insert(id.into());
+    }
+    /// Drops everything remembered about a deleted automation.
+    pub fn forget(&mut self, id: &str) {
+        self.last_slot.remove(id);
+        self.fired.remove(id);
+        self.in_progress.remove(id);
+        let prefix = format!("{id}:");
+        self.fired_sources.retain(|k| !k.starts_with(&prefix));
+        self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
+        self.skipped.retain(|s| s.automation_id != id);
+    }
+    pub fn skip(&mut self, id: &str, source: &str, reason: &str, now: i64) {
+        self.skipped.push(Skip {
+            automation_id: id.into(),
+            source_id: source.into(),
+            reason: reason.into(),
+            at: now,
+        });
+        if self.skipped.len() > 100 {
+            self.skipped.remove(0);
+        }
+    }
+    fn has_fired_source(&self, key: &str) -> bool {
+        self.fired_source_at.contains_key(key) || self.fired_sources.iter().any(|k| k == key)
+    }
+    fn remember_source(&mut self, key: String, now: i64) {
+        self.fired_source_at.insert(key, now);
+    }
+    /// Migrates legacy `fired_sources`, refreshes timestamps for still-active state-derived
+    /// sources (such as open overdue tasks so they never re-fire), and prunes expired entries.
+    pub fn prune_fired_sources(&mut self, active_sources: &HashSet<&str>, now: i64) {
+        for legacy in self.fired_sources.drain(..) {
+            self.fired_source_at.entry(legacy).or_insert(now);
+        }
+        for (key, at) in &mut self.fired_source_at {
+            if let Some((_, src)) = key.split_once(':') {
+                if active_sources.contains(src) && now > *at {
+                    *at = now;
+                }
+            }
+        }
+        self.fired_source_at
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+    }
+    /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
+    pub fn prune_seen_transcripts(&mut self, now: i64) {
+        for legacy in self.seen_transcripts.drain(..) {
+            self.seen_transcript_at.entry(legacy).or_insert(now);
+        }
+        self.seen_transcript_at
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+    }
+}
+
+fn words(text: &str) -> String {
+    let mut out = String::from(" ");
+    for w in text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        out.push_str(w);
+        out.push(' ');
+    }
+    out
+}
+
+/// Case-insensitive whole-word match of any keyword; no keywords matches everything.
+fn keywords_match(keywords: &[String], text: &str) -> bool {
+    if keywords.is_empty() {
+        return true;
+    }
+    let hay = words(text);
+    keywords.iter().any(|k| {
+        let k = words(k);
+        !k.trim().is_empty() && hay.contains(&k)
+    })
+}
+
+fn sender_matches(senders: &[String], m: &MessageIn, chat: bool) -> bool {
+    let address = m.from_address.trim().to_lowercase();
+    let domain = address.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
+    senders.iter().any(|entry| {
+        let entry = entry.trim().to_lowercase();
+        if let Some(d) = entry.strip_prefix('@') {
+            domain == d || domain.ends_with(&format!(".{d}"))
+        } else if entry.contains('@') {
+            address == entry
+        } else if entry.contains('.') && !entry.contains(' ') {
+            domain == entry || domain.ends_with(&format!(".{entry}"))
+        } else {
+            chat && !m.from_name.is_empty() && m.from_name.trim().to_lowercase() == entry
+        }
+    })
+}
+
+fn channel_matches(channels: &[String], m: &MessageIn) -> bool {
+    if channels.is_empty() {
+        return true;
+    }
+    let cref = m.channel_ref.trim().to_lowercase();
+    let cname = m.channel_name.trim().to_lowercase();
+    let title = m.title.trim().to_lowercase();
+    channels.iter().any(|entry| {
+        let target = entry
+            .trim()
+            .strip_prefix("channel:")
+            .unwrap_or(entry.trim())
+            .to_lowercase();
+        !target.is_empty()
+            && (cref == target
+                || cref.starts_with(&format!("{target}:"))
+                || cname == target
+                || title == target)
+    })
+}
+
+fn message_matches(
+    event: EventKind,
+    senders: &[String],
+    channels: &[String],
+    keywords: &[String],
+    m: &MessageIn,
+    critical: &HashSet<String>,
+) -> bool {
+    if m.is_mine {
+        return false;
+    }
+    let kind_ok = match event {
+        EventKind::MailFrom => {
+            !m.is_channel && m.channel == "mail" && sender_matches(senders, m, false)
+        }
+        EventKind::ChatFrom => {
+            !m.is_channel && m.channel == "chat" && sender_matches(senders, m, true)
+        }
+        EventKind::ChannelMessage => {
+            m.is_channel
+                && channel_matches(channels, m)
+                && (senders.is_empty() || sender_matches(senders, m, true))
+        }
+        // A name in "Only from" matches Teams items by display name; mail is matched by address.
+        EventKind::Critical => {
+            critical.contains(&m.id)
+                && (senders.is_empty() || sender_matches(senders, m, m.channel == "chat"))
+        }
+        EventKind::MessageFlagged => {
+            m.flagged && (senders.is_empty() || sender_matches(senders, m, m.channel == "chat"))
+        }
+        EventKind::MeetingSoon
+        | EventKind::MeetingEnded
+        | EventKind::MeetingTranscriptReady
+        | EventKind::TaskOverdue => false,
+    };
+    kind_ok && keywords_match(keywords, &format!("{} {}", m.title, m.text))
+}
+
+/// Evaluates all 5-family event triggers against an [`EventBatch`] with duplicate prevention,
+/// cooldown, overlap guard, and hourly cap.
+pub fn match_event_batch(
+    automations: &[Automation],
+    batch: &EventBatch<'_>,
+    state: &mut State,
+    now: i64,
+) -> Vec<(String, String)> {
+    let mut active_state_sources: HashSet<&str> = HashSet::new();
+    for t in batch.overdue_tasks {
+        active_state_sources.insert(t.id.as_str());
+    }
+    for ev in batch.upcoming_events {
+        active_state_sources.insert(ev.id.as_str());
+    }
+    for m in batch.ready_transcripts {
+        active_state_sources.insert(m.id.as_str());
+    }
+    for m in batch.unanswered_messages {
+        active_state_sources.insert(m.id.as_str());
+    }
+    state.prune_fired_sources(&active_state_sources, now);
+
+    let empty_critical = HashSet::new();
+    let critical_set = batch.critical_ids.unwrap_or(&empty_critical);
+    let mut out = Vec::new();
+    for a in automations.iter().filter(|a| a.enabled) {
+        let Trigger::Event {
+            event,
+            senders,
+            channels,
+            keywords,
+            unanswered_mins,
+            before_mins,
+            scope,
+            mention_or_name,
+        } = &a.trigger
+        else {
+            continue;
+        };
+        // A message trigger: its event, senders and keywords, where the message arrived, and
+        // (when asked) an @mention or the user's name.
+        let message_fires = |m: &MessageIn| {
+            message_matches(*event, senders, channels, keywords, m, critical_set)
+                && scope.as_deref().is_none_or(|s| s == m.surface)
+                && (!*mention_or_name
+                    || m.mentions_me
+                    || matches_name_alias(&m.mention_text, batch.me_aliases))
+        };
+        // An unanswered wait has ended, and not so long ago that the message is past its look-back.
+        let waited = |m: &MessageIn, mins: u16| {
+            let age = now - m.at;
+            age >= i64::from(mins) * 60 && age <= unanswered_look_back(mins)
+        };
+        let sources: Vec<&str> = match event {
+            EventKind::MeetingEnded => batch
+                .ended_meetings
+                .iter()
+                .filter(|m| keywords_match(keywords, &m.title))
+                .map(|m| m.id.as_str())
+                .collect(),
+            EventKind::MeetingSoon => {
+                let lead_secs = i64::from(before_mins.unwrap_or(15)) * 60;
+                batch
+                    .upcoming_events
+                    .iter()
+                    .filter(|ev| {
+                        ev.start > now
+                            && ev.start <= now + lead_secs
+                            && keywords_match(keywords, &ev.title)
+                    })
+                    .map(|ev| ev.id.as_str())
+                    .collect()
+            }
+            EventKind::MeetingTranscriptReady => batch
+                .ready_transcripts
+                .iter()
+                .filter(|m| keywords_match(keywords, &m.title))
+                .map(|m| m.id.as_str())
+                .collect(),
+            EventKind::TaskOverdue => batch
+                .overdue_tasks
+                .iter()
+                .filter(|t| {
+                    let scope_ok = match scope.as_deref() {
+                        Some("mine") => t.is_mine,
+                        Some("theirs" | "delegated") => !t.is_mine,
+                        _ => true,
+                    };
+                    scope_ok && keywords_match(keywords, &t.text)
+                })
+                .map(|t| t.id.as_str())
+                .collect(),
+            EventKind::MessageFlagged => {
+                if let Some(wait_mins) = unanswered_mins {
+                    batch
+                        .unanswered_messages
+                        .iter()
+                        .filter(|m| waited(m, *wait_mins) && message_fires(m))
+                        .map(|m| m.id.as_str())
+                        .collect()
+                } else {
+                    let mut seen = HashSet::new();
+                    batch
+                        .newly_flagged
+                        .iter()
+                        .chain(batch.new_messages.iter().filter(|m| m.flagged))
+                        .filter(|m| seen.insert(m.id.as_str()) && message_fires(m))
+                        .map(|m| m.id.as_str())
+                        .collect()
+                }
+            }
+            EventKind::MailFrom
+            | EventKind::ChatFrom
+            | EventKind::ChannelMessage
+            | EventKind::Critical => {
+                if let Some(wait_mins) = unanswered_mins {
+                    batch
+                        .unanswered_messages
+                        .iter()
+                        .filter(|m| waited(m, *wait_mins) && message_fires(m))
+                        .map(|m| m.id.as_str())
+                        .collect()
+                } else {
+                    batch
+                        .new_messages
+                        .iter()
+                        .filter(|m| message_fires(m))
+                        .map(|m| m.id.as_str())
+                        .collect()
+                }
+            }
+        };
+        // A trigger read from how things are (an overdue task, a meeting about to start, a
+        // ready transcript, a message still unanswered) offers its source every round while it
+        // qualifies: one held back (by the cooldown, a run in progress or the hourly cap) starts
+        // in a later round. A new or newly flagged message is offered once, and is dropped when
+        // held back.
+        let from_state = unanswered_mins.is_some()
+            || matches!(
+                event,
+                EventKind::TaskOverdue | EventKind::MeetingSoon | EventKind::MeetingTranscriptReady
+            );
+        for source in sources {
+            let key = format!("{}:{source}", a.id);
+            if state.has_fired_source(&key) {
+                continue;
+            }
+            if !from_state {
+                state.remember_source(key.clone(), now);
+            }
+            if let Some(reason) = state.refusal(&a.id, true, now) {
+                let noted = from_state
+                    && state
+                        .skipped
+                        .iter()
+                        .any(|s| s.automation_id == a.id && s.source_id == source);
+                if !noted {
+                    state.skip(&a.id, source, reason, now);
+                }
+                continue;
+            }
+            if from_state {
+                state.remember_source(key, now);
+            }
+            state.started(&a.id, now);
+            out.push((a.id.clone(), source.to_string()));
+        }
+    }
+    out
+}
+
+/// The (automation id, source id) pairs that start a run for the new messages and ended
+/// meetings. Each pair fires once; an automation is held back while a run is in progress, for
+/// ten minutes after its last event run, and when 30 runs started within the hour. A held-back
+/// match is recorded in `state.skipped` and not queued.
+#[cfg(test)]
+pub fn match_events(
+    automations: &[Automation],
+    new_messages: &[MessageIn],
+    ended_meetings: &[MeetingIn],
+    critical_ids: &HashSet<String>,
+    state: &mut State,
+    now: i64,
+) -> Vec<(String, String)> {
+    match_event_batch(
+        automations,
+        &EventBatch {
+            new_messages,
+            ended_meetings,
+            critical_ids: Some(critical_ids),
+            ..EventBatch::default()
+        },
+        state,
+        now,
+    )
+}
+
+impl MessageIn {
+    pub fn from_record(r: &Record) -> Self {
+        let text = |k: &str| r.data[k].as_str().unwrap_or("").to_string();
+        let is_channel = crate::workspace::twin::engine::is_channel_message(r);
+        let channel_ref = if let Some(stripped) = r.source.trim().strip_prefix("channel:") {
+            stripped.to_string()
+        } else {
+            let team = r.data["teamId"].as_str().unwrap_or("").trim();
+            let chan = r.data["channelId"].as_str().unwrap_or("").trim();
+            if !team.is_empty() && !chan.is_empty() {
+                format!("{team}:{chan}")
+            } else {
+                String::new()
+            }
+        };
+        let channel_name = r.data["channelName"]
+            .as_str()
+            .or_else(|| r.data["title"].as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let channel = text("channel");
+        let surface = if is_channel {
+            "channel"
+        } else if channel == "mail" {
+            "mail"
+        } else {
+            match r.data["chatType"].as_str() {
+                Some("oneOnOne") => "dm",
+                Some("group" | "meeting") => "group",
+                _ => "",
+            }
+        };
+        Self {
+            id: r.id.clone(),
+            channel,
+            is_channel,
+            channel_ref,
+            channel_name,
+            from_address: text("fromAddress"),
+            from_name: text("from"),
+            title: text("title"),
+            text: text("text"),
+            is_mine: r.data["isMine"] == true,
+            flagged: r.data["flagged"] == true,
+            at: r.data["at"].as_i64().unwrap_or(0),
+            surface: surface.into(),
+            mentions_me: r.data["mentionsMe"] == true,
+            mention_text: relevance_text_for_message(r),
+        }
+    }
+}
+
+fn active_calendar_event(e: &Record) -> bool {
+    let d = &e.data;
+    let declined = d["response"]
+        .as_str()
+        .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
+    d["allDay"] != true && d["cancelled"] != true && !declined
+}
+
+/// Calendar events whose start falls in `(now, now + max_lead_secs]`: not all-day, cancelled or declined.
+pub fn upcoming_meetings(
+    events: &[Record],
+    now: i64,
+    max_lead_secs: i64,
+) -> Vec<UpcomingMeetingIn> {
+    events
+        .iter()
+        .filter(|e| active_calendar_event(e))
+        .filter_map(|e| {
+            let d = &e.data;
+            let start = crate::workspace::graph::timestamp(d["start"].as_str().unwrap_or(""));
+            (start > now && start <= now + max_lead_secs).then(|| UpcomingMeetingIn {
+                id: e.id.clone(),
+                title: d["title"].as_str().unwrap_or("").to_string(),
+                start,
+            })
+        })
+        .collect()
+}
+
+/// Calendar events whose end passed in `(last_check, now]`: not all-day, not cancelled and not
+/// declined.
+pub fn ended_meetings(events: &[Record], last_check: i64, now: i64) -> Vec<MeetingIn> {
+    events
+        .iter()
+        .filter(|e| active_calendar_event(e))
+        .filter_map(|e| {
+            let d = &e.data;
+            let end = crate::workspace::graph::timestamp(d["end"].as_str().unwrap_or(""));
+            (end > last_check && end <= now).then(|| MeetingIn {
+                id: e.id.clone(),
+                title: d["title"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::DateTime;
+
+    fn ts(v: &str) -> i64 {
+        DateTime::parse_from_rfc3339(v).unwrap().timestamp()
+    }
+    fn schedule(days: &[u8], time: &str) -> Automation {
+        Automation {
+            id: "a1".into(),
+            name: "Morning brief".into(),
+            prompt: "Summarise my day.".into(),
+            trigger: Trigger::Schedule {
+                days: days.to_vec(),
+                time: time.into(),
+                every_mins: None,
+                window_end: None,
+            },
+            deliver: Deliver {
+                today: true,
+                ..Deliver::default()
+            },
+            catch_up: true,
+            ..Automation::default()
+        }
+    }
+    fn event(id: &str, kind: EventKind, senders: &[&str], keywords: &[&str]) -> Automation {
+        Automation {
+            id: id.into(),
+            name: format!("Event {id}"),
+            prompt: "Prepare a reply.".into(),
+            trigger: Trigger::Event {
+                event: kind,
+                senders: senders.iter().map(|s| s.to_string()).collect(),
+                channels: Vec::new(),
+                keywords: keywords.iter().map(|s| s.to_string()).collect(),
+                unanswered_mins: None,
+                before_mins: None,
+                scope: None,
+                mention_or_name: false,
+            },
+            ..Automation::default()
+        }
+    }
+    fn mail(id: &str, from: &str, title: &str, text: &str) -> MessageIn {
+        MessageIn {
+            id: id.into(),
+            channel: "mail".into(),
+            from_address: from.into(),
+            title: title.into(),
+            text: text.into(),
+            ..MessageIn::default()
+        }
+    }
+    fn message(error: Result<()>) -> String {
+        error.unwrap_err().message
+    }
+
+    #[test]
+    fn validate_rejects_bad_time_empty_days_long_prompt_and_draft_on_schedule() {
+        assert!(validate(&schedule(&[1, 2, 3], "08:45")).is_ok());
+        assert_eq!(
+            message(validate(&schedule(&[1], "25:00"))),
+            "Enter the time as HH:MM, for example 08:45."
+        );
+        assert_eq!(
+            message(validate(&schedule(&[1], "8:45"))),
+            "Enter the time as HH:MM, for example 08:45."
+        );
+        assert_eq!(
+            message(validate(&schedule(&[], "08:45"))),
+            "Choose at least one day for the schedule."
+        );
+        assert_eq!(
+            message(validate(&schedule(&[0, 8], "08:45"))),
+            "Days run from Monday (1) to Sunday (7)."
+        );
+        let mut long = schedule(&[1], "08:45");
+        long.prompt = "x".repeat(4001);
+        assert_eq!(
+            message(validate(&long)),
+            "Instructions can be up to 4,000 characters."
+        );
+        long.prompt = "x".repeat(4000);
+        assert!(validate(&long).is_ok());
+        let mut draft = schedule(&[1], "08:45");
+        draft.deliver.draft_reply = true;
+        assert_eq!(
+            message(validate(&draft)),
+            "Reply drafts are only available when the trigger is an email or a chat message."
+        );
+        let mut unnamed = schedule(&[1], "08:45");
+        unnamed.name = " ".into();
+        assert_eq!(
+            message(validate(&unnamed)),
+            "Give the automation a name (up to 80 characters)."
+        );
+        // Event rules.
+        assert_eq!(
+            message(validate(&event("e", EventKind::MailFrom, &[], &[]))),
+            "Add at least one sender or domain for this trigger."
+        );
+        assert_eq!(
+            message(validate(&event(
+                "e",
+                EventKind::MailFrom,
+                &["not an address"],
+                &[]
+            ))),
+            "\"not an address\" is not an email address or a domain such as epam.com."
+        );
+        assert!(validate(&event(
+            "e",
+            EventKind::MailFrom,
+            &["@epam.com", "ann@x.org"],
+            &[]
+        ))
+        .is_ok());
+        let mut reply = event("e", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        reply.deliver.draft_reply = true;
+        assert!(validate(&reply).is_ok());
+        let mut capped = event("e", EventKind::Critical, &[], &[]);
+        capped.cap_usd = Some(0.0);
+        assert_eq!(
+            message(validate(&capped)),
+            "The cost cap must be between 0.01 and 100 US dollars."
+        );
+    }
+
+    #[test]
+    fn validate_caps_the_unanswered_wait_at_12_hours() {
+        let waiting = |mins: u16| {
+            let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+            if let Trigger::Event {
+                unanswered_mins, ..
+            } = &mut a.trigger
+            {
+                *unanswered_mins = Some(mins);
+            }
+            validate(&a)
+        };
+        assert!(waiting(5).is_ok());
+        assert!(waiting(720).is_ok());
+        for mins in [4, 721, 10_080] {
+            let err = waiting(mins).unwrap_err();
+            assert_eq!(err.field.as_deref(), Some("unansweredMins"), "{mins}");
+            assert_eq!(
+                err.message,
+                "Choose an unanswered wait time between 5 and 720 minutes (12 hours)."
+            );
+        }
+    }
+
+    #[test]
+    fn validate_reads_the_post_target_when_the_automation_is_saved() {
+        let mut a = schedule(&[1], "08:45");
+        for good in [
+            "channel:8a7c9d2e-1f3b-4c5d-9e6f-0a1b2c3d4e5f:19:abc123@thread.tacv2:1700000000000",
+            "chat:19:abc123@thread.v2",
+        ] {
+            a.deliver.post_target = Some(good.into());
+            assert!(validate(&a).is_ok(), "{good}");
+        }
+        for bad in [
+            "channel:8a7c9d2e-1f3b-4c5d-9e6f-0a1b2c3d4e5f:19:abc123@thread.tacv2",
+            "channel:team-only",
+            "chat:",
+        ] {
+            a.deliver.post_target = Some(bad.into());
+            let err = validate(&a).unwrap_err();
+            assert_eq!(err.field.as_deref(), Some("postTarget"), "{bad}");
+        }
+        a.deliver.post_target = Some("channel:team-only".into());
+        assert_eq!(
+            validate(&a).unwrap_err().message,
+            "Name a channel thread as channel:<team>:<channel>:<message>. A workflow replies in a \
+             thread; it can't start a new channel post."
+        );
+    }
+
+    #[test]
+    fn validate_rejects_create_tasks_without_a_report() {
+        let mut tasks_only = schedule(&[1], "08:45");
+        tasks_only.deliver.create_tasks = true;
+        let err = validate(&tasks_only).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("deliver"));
+        assert_eq!(
+            err.message,
+            "Tasks are made from a report's suggested tasks. Turn on the report to create tasks."
+        );
+        tasks_only.deliver.report = true;
+        assert!(validate(&tasks_only).is_ok());
+    }
+
+    #[test]
+    fn next_run_respects_zone_and_dst() {
+        let weekdays = schedule(&[1, 2, 3, 4, 5], "08:45");
+        // Friday evening in Berlin (CET): the next run is Monday 08:45 CEST, after the clocks change.
+        let friday = ts("2026-03-27T20:00:00Z");
+        assert_eq!(
+            next_run(&weekdays, friday, "Europe/Berlin"),
+            Some(ts("2026-03-30T06:45:00Z"))
+        );
+        // The same wall time in Kyiv and in UTC is a different instant.
+        assert_eq!(
+            next_run(&weekdays, friday, "Europe/Kyiv"),
+            Some(ts("2026-03-30T05:45:00Z"))
+        );
+        assert_eq!(
+            next_run(&weekdays, friday, "UTC"),
+            Some(ts("2026-03-30T08:45:00Z"))
+        );
+        // Before the clocks change the offset is +1.
+        assert_eq!(
+            next_run(&weekdays, ts("2026-03-26T12:00:00Z"), "Europe/Berlin"),
+            Some(ts("2026-03-27T07:45:00Z"))
+        );
+        // A single chosen day.
+        let sunday = schedule(&[7], "16:00");
+        assert_eq!(
+            next_run(&sunday, ts("2026-03-26T12:00:00Z"), "UTC"),
+            Some(ts("2026-03-29T16:00:00Z"))
+        );
+        // An event automation never has a next run; a bad zone has none either.
+        assert_eq!(
+            next_run(&event("e", EventKind::Critical, &[], &[]), 0, "UTC"),
+            None
+        );
+        assert_eq!(next_run(&weekdays, friday, "Nowhere/Land"), None);
+    }
+
+    #[test]
+    fn catch_up_runs_once_within_12h_and_never_twice() {
+        let a = schedule(&[1, 2, 3, 4, 5], "08:45");
+        let slot = ts("2026-03-24T08:45:00Z"); // Tuesday
+        let yesterday = ts("2026-03-23T08:45:00Z");
+        // Connect was closed at 08:45 and opened at 10:00: one catch-up.
+        let started = ts("2026-03-24T10:00:00Z");
+        let now = ts("2026-03-24T10:01:00Z");
+        assert_eq!(due(&a, yesterday, now, "UTC", started), Due::CatchUp);
+        assert_eq!(latest_slot(&a, yesterday, now, "UTC"), Some(slot));
+        // The slot was handled: no second catch-up, now or later in the same launch.
+        assert_eq!(due(&a, slot, now, "UTC", started), Due::No);
+        assert_eq!(
+            due(&a, slot, ts("2026-03-24T20:00:00Z"), "UTC", started),
+            Due::No
+        );
+        // Several missed days collapse to the latest slot, once.
+        let long_closed = ts("2026-03-20T08:45:00Z");
+        assert_eq!(due(&a, long_closed, now, "UTC", started), Due::CatchUp);
+        assert_eq!(latest_slot(&a, long_closed, now, "UTC"), Some(slot));
+        // More than 12 hours late: skipped.
+        let evening = ts("2026-03-24T22:00:00Z");
+        assert_eq!(due(&a, yesterday, evening, "UTC", evening), Due::No);
+        // Catch up switched off: skipped.
+        let mut off = a.clone();
+        off.catch_up = false;
+        assert_eq!(due(&off, yesterday, now, "UTC", started), Due::No);
+        // Connect was open when the time came: a normal run, even with catch up off.
+        let open = ts("2026-03-24T07:00:00Z");
+        assert_eq!(
+            due(&off, yesterday, ts("2026-03-24T08:45:30Z"), "UTC", open),
+            Due::Now
+        );
+        // Not due yet.
+        assert_eq!(
+            due(&a, yesterday, ts("2026-03-24T08:00:00Z"), "UTC", open),
+            Due::No
+        );
+    }
+
+    #[test]
+    fn event_match_by_sender_domain_and_keyword() {
+        let automations = vec![
+            event("by-domain", EventKind::MailFrom, &["epam.com"], &[]),
+            event(
+                "by-at-domain",
+                EventKind::MailFrom,
+                &["@EPAM.com"],
+                &["invoice"],
+            ),
+            event("by-address", EventKind::MailFrom, &["Ann@Example.org"], &[]),
+            event(
+                "chat",
+                EventKind::ChatFrom,
+                &["ann.lee@epam.com", "Bob Stone"],
+                &[],
+            ),
+        ];
+        let mut state = State::default();
+        let mut mine = mail("m-own", "me@epam.com", "Invoice", "");
+        mine.is_mine = true;
+        let mut chat = mail("c1", "", "", "hello");
+        chat.channel = "chat".into();
+        chat.from_name = "bob stone".into();
+        let messages = vec![
+            mail(
+                "m1",
+                "Pat@Mail.EPAM.com",
+                "Hello",
+                "Please see the attached invoice-2026 today.",
+            ),
+            mail("m2", "ann@example.org", "Hi", "no keyword"),
+            mail(
+                "m3",
+                "carol@epam.com",
+                "Invoices",
+                "plural is not the whole word",
+            ),
+            mail("m4", "dan@other.com", "Invoice", "from nobody we know"),
+            mine,
+            chat,
+        ];
+        let got = match_events(
+            &automations,
+            &messages,
+            &[],
+            &HashSet::new(),
+            &mut state,
+            1_000,
+        );
+        // by-domain also matches carol's and pat's mail, but its 10 minute cooldown keeps the second.
+        assert!(got.contains(&("by-domain".into(), "m1".into())));
+        assert!(got.contains(&("by-at-domain".into(), "m1".into())));
+        assert!(got.contains(&("by-address".into(), "m2".into())));
+        assert!(got.contains(&("chat".into(), "c1".into())));
+        assert!(!got.iter().any(|(a, s)| a == "by-at-domain" && s != "m1"));
+        assert!(!got.iter().any(|(_, s)| s == "m-own" || s == "m4"));
+        // A chat automation never fires on mail, a mail automation never on chat.
+        assert!(!got.iter().any(|(a, s)| a == "chat" && s != "c1"));
+        assert!(!got.iter().any(|(a, s)| a != "chat" && s == "c1"));
+    }
+
+    #[test]
+    fn teams_sender_rules_take_names_because_teams_messages_carry_no_address() {
+        let teams_only =
+            "Teams messages carry names, not addresses. Enter the name as Teams shows it, for example Ann Lee.";
+        for entry in ["ann@epam.com", "@epam.com", "epam.com"] {
+            assert_eq!(
+                message(validate(&event("e", EventKind::ChatFrom, &[entry], &[]))),
+                teams_only,
+                "{entry}"
+            );
+        }
+        assert!(validate(&event("e", EventKind::ChatFrom, &["Ann Lee"], &[])).is_ok());
+        // "Only from" on the critical trigger takes addresses, domains and Teams names.
+        assert!(validate(&event(
+            "e",
+            EventKind::Critical,
+            &["Ann Lee", "ann@epam.com", "@epam.com"],
+            &[]
+        ))
+        .is_ok());
+        assert_eq!(
+            message(validate(&event(
+                "e",
+                EventKind::Critical,
+                &[&"x".repeat(101)],
+                &[]
+            ))),
+            format!(
+                "\"{}\" is not an email address, a domain such as epam.com or a name as Teams shows it.",
+                "x".repeat(101)
+            )
+        );
+
+        // A Teams record has a display name and no address (graph.rs stores `from` and `fromId`).
+        let teams = MessageIn::from_record(&Record {
+            id: "c1".into(),
+            kind: "message".into(),
+            connection_id: None,
+            workspace_id: None,
+            source: "graph".into(),
+            revision: "1".into(),
+            updated_at: 0,
+            data: serde_json::json!({ "channel": "chat", "from": "Ann Lee", "fromId": "u-1", "text": "prod is down" }),
+        });
+        assert_eq!(teams.from_address, "");
+        // Anyone can put "Ann Lee" on an email, so a name never matches mail.
+        let mut boss_mail = mail("m1", "boss@epam.com", "Outage", "prod is down");
+        boss_mail.from_name = "Ann Lee".into();
+        let automations = vec![
+            event("chat", EventKind::ChatFrom, &["ann lee"], &[]),
+            event("crit-name", EventKind::Critical, &["Ann Lee"], &[]),
+            event("crit-address", EventKind::Critical, &["boss@epam.com"], &[]),
+        ];
+        let critical: HashSet<String> = ["c1".to_string(), "m1".to_string()].into();
+        let mut state = State::default();
+        let got = match_events(
+            &automations,
+            &[teams, boss_mail],
+            &[],
+            &critical,
+            &mut state,
+            1_000,
+        );
+        assert!(got.contains(&("chat".into(), "c1".into())));
+        assert!(got.contains(&("crit-name".into(), "c1".into())));
+        assert!(got.contains(&("crit-address".into(), "m1".into())));
+        // A name matches Teams items only; an address never matches a Teams item.
+        assert!(!got.contains(&("crit-name".into(), "m1".into())));
+        assert!(!got.contains(&("crit-address".into(), "c1".into())));
+    }
+
+    #[test]
+    fn critical_and_meeting_ended_triggers_fire_once() {
+        let automations = vec![
+            event("crit", EventKind::Critical, &[], &[]),
+            event("meet", EventKind::MeetingEnded, &[], &[]),
+        ];
+        let mut state = State::default();
+        let messages = vec![
+            mail("m1", "boss@epam.com", "Outage", "prod is down"),
+            mail("m2", "x@epam.com", "FYI", "nothing urgent"),
+        ];
+        let critical: HashSet<String> = ["m1".to_string()].into();
+        let meetings = vec![MeetingIn {
+            id: "ev1".into(),
+            title: "Standup".into(),
+        }];
+        let first = match_events(
+            &automations,
+            &messages,
+            &meetings,
+            &critical,
+            &mut state,
+            1_000,
+        );
+        assert_eq!(
+            first,
+            vec![
+                ("crit".to_string(), "m1".to_string()),
+                ("meet".to_string(), "ev1".to_string())
+            ]
+        );
+        // The same inputs again, well after the cooldown, start nothing.
+        let again = match_events(
+            &automations,
+            &messages,
+            &meetings,
+            &critical,
+            &mut state,
+            5_000,
+        );
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn cooldown_and_hourly_cap_are_enforced() {
+        let a = vec![event("e", EventKind::MailFrom, &["epam.com"], &[])];
+        let mut state = State::default();
+        let first = match_events(
+            &a,
+            &[mail("m1", "a@epam.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            1_000,
+        );
+        assert_eq!(first.len(), 1);
+        state.in_progress.clear();
+        // Within 10 minutes: skipped with a recorded reason.
+        let second = match_events(
+            &a,
+            &[mail("m2", "a@epam.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            1_000 + 599,
+        );
+        assert!(second.is_empty());
+        assert_eq!(
+            state.skipped.last().unwrap().reason,
+            "This automation already ran in the last 10 minutes."
+        );
+        assert_eq!(state.skipped.last().unwrap().source_id, "m2");
+        // After the cooldown it runs again.
+        let third = match_events(
+            &a,
+            &[mail("m3", "a@epam.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            1_000 + 600,
+        );
+        assert_eq!(third, vec![("e".to_string(), "m3".to_string())]);
+
+        // 30 runs an hour over many automations; the 31st waits for the hour to pass.
+        let many: Vec<Automation> = (0..40)
+            .map(|i| event(&format!("x{i}"), EventKind::MailFrom, &["cap.com"], &[]))
+            .collect();
+        let mut state = State::default();
+        let msg = [mail("c1", "a@cap.com", "", "")];
+        let got = match_events(&many, &msg, &[], &HashSet::new(), &mut state, 10_000);
+        assert_eq!(got.len(), HOURLY_CAP);
+        assert!(state
+            .skipped
+            .iter()
+            .any(|s| s.reason == "Connect already started 30 automation runs this hour."));
+        state.in_progress.clear();
+        let later = match_events(
+            &many,
+            &[mail("c2", "a@cap.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            10_000 + 3_601,
+        );
+        assert_eq!(later.len(), HOURLY_CAP);
+    }
+
+    #[test]
+    fn no_overlap_while_run_in_progress() {
+        let a = vec![event("e", EventKind::MailFrom, &["epam.com"], &[])];
+        let mut state = State::default();
+        state.in_progress.insert("e".into());
+        let got = match_events(
+            &a,
+            &[mail("m1", "a@epam.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            1_000,
+        );
+        assert!(got.is_empty());
+        assert_eq!(
+            state.skipped.last().unwrap().reason,
+            "An earlier run of this automation is still in progress."
+        );
+        // Once it finishes the next message runs; the skipped one is not queued behind it.
+        state.in_progress.clear();
+        let next = match_events(
+            &a,
+            &[mail("m2", "a@epam.com", "", "")],
+            &[],
+            &HashSet::new(),
+            &mut state,
+            5_000,
+        );
+        assert_eq!(next, vec![("e".to_string(), "m2".to_string())]);
+    }
+
+    #[test]
+    fn a_long_sleep_with_the_app_open_is_a_missed_slot_not_an_on_time_run() {
+        let mut a = schedule(&[1, 2, 3, 4, 5], "08:45");
+        let slot = ts("2026-03-24T08:45:00Z");
+        let yesterday = ts("2026-03-23T08:45:00Z");
+        let started = ts("2026-03-24T07:00:00Z"); // open before the slot
+        let woke = ts("2026-03-24T19:45:00Z"); // the computer slept for 11 h
+        a.catch_up = false;
+        assert_eq!(due(&a, yesterday, woke, "UTC", started), Due::No);
+        a.catch_up = true;
+        assert_eq!(due(&a, yesterday, woke, "UTC", started), Due::CatchUp);
+        assert_eq!(due(&a, slot, woke, "UTC", started), Due::No);
+        // Over 12 h late is skipped even with catch up on.
+        assert_eq!(
+            due(&a, yesterday, ts("2026-03-24T21:00:00Z"), "UTC", started),
+            Due::No
+        );
+        // Within 15 minutes it is still on time.
+        assert_eq!(
+            due(&a, yesterday, ts("2026-03-24T08:59:00Z"), "UTC", started),
+            Due::Now
+        );
+    }
+
+    #[test]
+    fn dst_gap_runs_after_the_gap_and_a_fold_runs_once() {
+        let daily = schedule(&[1, 2, 3, 4, 5, 6, 7], "02:30");
+        // 2026-03-29 02:30 does not exist in Berlin: the run moves to 03:00 CEST.
+        let gap = next_run(&daily, ts("2026-03-28T12:00:00Z"), "Europe/Berlin").unwrap();
+        assert_eq!(gap, ts("2026-03-29T01:00:00Z"));
+        // 2026-10-25 02:30 happens twice: the first one counts, and the next run is a day later.
+        let fold = next_run(&daily, ts("2026-10-24T12:00:00Z"), "Europe/Berlin").unwrap();
+        assert_eq!(fold, ts("2026-10-25T00:30:00Z"));
+        assert_eq!(
+            next_run(&daily, fold, "Europe/Berlin"),
+            Some(ts("2026-10-26T01:30:00Z"))
+        );
+    }
+
+    #[test]
+    fn v1_saved_automation_json_deserializes_with_intact_defaults() {
+        let old = serde_json::json!({
+            "id": "a1", "name": "Morning brief", "enabled": true,
+            "trigger": {"kind": "schedule", "days": [1,2,3,4,5], "time": "08:45"},
+            "read": {"calendarToday": true, "needsReply": true},
+            "prompt": "Brief me.", "deliver": {"today": true}
+        });
+        let parsed: Automation = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.name, "Morning brief");
+        assert!(parsed.deliver.today);
+
+        // Also verify v2 schedule everyHours normalization & 5-family triggers deserialize:
+        let v2 = serde_json::json!({
+            "id": "a2", "name": "Intra-day check", "enabled": true,
+            "trigger": {"kind": "schedule", "days": [1,2,3,4,5], "time": "09:00", "everyHours": 2, "windowEnd": "19:00"},
+            "read": {"overnightMessages": true, "twinActivity": true, "tasksCompletedDays": 7, "knowledgeVault": true},
+            "prompt": "Check updates.",
+            "deliver": {"report": true, "createTasks": true, "stageVaultNote": true}
+        });
+        let parsed_v2: Automation = serde_json::from_value(v2).unwrap();
+        let Trigger::Schedule { ref days, .. } = parsed_v2.trigger else {
+            panic!("expected schedule");
+        };
+        assert_eq!(days, &[1, 2, 3, 4, 5]);
+        let reserialized = serde_json::to_value(&parsed_v2).unwrap();
+        assert_eq!(reserialized["trigger"]["everyMins"], 120);
+        assert_eq!(reserialized["trigger"]["windowEnd"], "19:00");
+        assert_eq!(reserialized["deliver"]["report"], true);
+        assert_eq!(reserialized["read"]["knowledgeVault"], true);
+
+        for ev in [
+            "channel_message",
+            "meeting_soon",
+            "meeting_transcript_ready",
+            "message_flagged",
+            "task_overdue",
+        ] {
+            let parsed_ev: EventKind = serde_json::from_value(serde_json::json!(ev)).unwrap();
+            assert_eq!(serde_json::to_value(parsed_ev).unwrap(), ev);
+        }
+        let manual: Trigger =
+            serde_json::from_value(serde_json::json!({"kind": "manual"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(manual).unwrap(),
+            serde_json::json!({"kind": "manual"})
+        );
+    }
+
+    #[test]
+    fn five_family_event_triggers_match_without_duplicates() {
+        let automations = vec![
+            Automation {
+                id: "chan".into(),
+                name: "Channel release".into(),
+                prompt: "Check release thread.".into(),
+                trigger: Trigger::Event {
+                    event: EventKind::ChannelMessage,
+                    senders: Vec::new(),
+                    channels: vec!["team-eng:chan-rel".into()],
+                    keywords: vec!["deploy".into()],
+                    unanswered_mins: None,
+                    before_mins: None,
+                    scope: None,
+                    mention_or_name: false,
+                },
+                ..Automation::default()
+            },
+            Automation {
+                id: "soon".into(),
+                name: "Prep 15m before".into(),
+                prompt: "Prep me.".into(),
+                trigger: Trigger::Event {
+                    event: EventKind::MeetingSoon,
+                    senders: Vec::new(),
+                    channels: Vec::new(),
+                    keywords: vec!["architecture".into()],
+                    unanswered_mins: None,
+                    before_mins: None, // default 15 mins
+                    scope: None,
+                    mention_or_name: false,
+                },
+                ..Automation::default()
+            },
+            Automation {
+                id: "transcript".into(),
+                name: "Transcript ready".into(),
+                prompt: "Extract action items.".into(),
+                trigger: Trigger::Event {
+                    event: EventKind::MeetingTranscriptReady,
+                    senders: Vec::new(),
+                    channels: Vec::new(),
+                    keywords: Vec::new(),
+                    unanswered_mins: None,
+                    before_mins: None,
+                    scope: None,
+                    mention_or_name: false,
+                },
+                ..Automation::default()
+            },
+            Automation {
+                id: "flagged".into(),
+                name: "Flagged follow-up".into(),
+                prompt: "Follow up.".into(),
+                trigger: Trigger::Event {
+                    event: EventKind::MessageFlagged,
+                    senders: Vec::new(),
+                    channels: Vec::new(),
+                    keywords: Vec::new(),
+                    unanswered_mins: None,
+                    before_mins: None,
+                    scope: None,
+                    mention_or_name: false,
+                },
+                ..Automation::default()
+            },
+            Automation {
+                id: "overdue".into(),
+                name: "Overdue mine".into(),
+                prompt: "Nudge overdue task.".into(),
+                trigger: Trigger::Event {
+                    event: EventKind::TaskOverdue,
+                    senders: Vec::new(),
+                    channels: Vec::new(),
+                    keywords: Vec::new(),
+                    unanswered_mins: None,
+                    before_mins: None,
+                    scope: Some("mine".into()),
+                    mention_or_name: false,
+                },
+                ..Automation::default()
+            },
+        ];
+        let now = 10_000;
+        let chan_msg = MessageIn {
+            id: "cm-1".into(),
+            channel: "chat".into(),
+            is_channel: true,
+            channel_ref: "team-eng:chan-rel".into(),
+            channel_name: "Release".into(),
+            from_name: "Jordan Lee".into(),
+            title: "Release".into(),
+            text: "Ready to deploy v2.4?".into(),
+            at: now - 10,
+            ..MessageIn::default()
+        };
+        let flagged_msg = MessageIn {
+            id: "fm-1".into(),
+            channel: "mail".into(),
+            from_address: "priya@example.test".into(),
+            title: "Roadmap".into(),
+            text: "Please check section 3".into(),
+            flagged: true,
+            at: now - 60,
+            ..MessageIn::default()
+        };
+        let batch = EventBatch {
+            new_messages: &[chan_msg],
+            newly_flagged: &[flagged_msg],
+            upcoming_events: &[
+                UpcomingMeetingIn {
+                    id: "ev-soon".into(),
+                    title: "Architecture review".into(),
+                    start: now + 12 * 60, // within default 15m
+                },
+                UpcomingMeetingIn {
+                    id: "ev-far".into(),
+                    title: "Architecture deep dive".into(),
+                    start: now + 40 * 60, // outside 15m
+                },
+            ],
+            ready_transcripts: &[MeetingIn {
+                id: "mtg-ready".into(),
+                title: "Sprint sync".into(),
+            }],
+            overdue_tasks: &[
+                TaskIn {
+                    id: "t-mine".into(),
+                    text: "Send Q4 roadmap".into(),
+                    is_mine: true,
+                },
+                TaskIn {
+                    id: "t-other".into(),
+                    text: "Someone else's task".into(),
+                    is_mine: false,
+                },
+            ],
+            ..EventBatch::default()
+        };
+        let mut state = State::default();
+        let fired = match_event_batch(&automations, &batch, &mut state, now);
+        assert_eq!(
+            fired,
+            vec![
+                ("chan".to_string(), "cm-1".to_string()),
+                ("soon".to_string(), "ev-soon".to_string()),
+                ("transcript".to_string(), "mtg-ready".to_string()),
+                ("flagged".to_string(), "fm-1".to_string()),
+                ("overdue".to_string(), "t-mine".to_string()),
+            ]
+        );
+        // Second evaluation with identical events fires nothing (duplicate guard).
+        state.in_progress.clear();
+        assert!(match_event_batch(&automations, &batch, &mut state, now + 1200).is_empty());
+    }
+
+    #[test]
+    fn tasks_overdue_together_each_start_a_run_once_the_cooldown_lets_them() {
+        let overdue = [event("overdue", EventKind::TaskOverdue, &[], &[])];
+        let task = |id: &str| TaskIn {
+            id: id.into(),
+            text: "Send the plan".into(),
+            is_mine: true,
+        };
+        let tasks = [task("t-1"), task("t-2")];
+        let batch = EventBatch {
+            overdue_tasks: &tasks,
+            ..EventBatch::default()
+        };
+        let pair = |source: &str| vec![("overdue".to_string(), source.to_string())];
+        let mut state = State::default();
+        // Midnight: both become overdue in the same round. One starts; the other waits.
+        let now = 100_000;
+        assert_eq!(
+            match_event_batch(&overdue, &batch, &mut state, now),
+            pair("t-1")
+        );
+        // The run ends; the cooldown still holds the second back, noted once.
+        state.in_progress.clear();
+        assert!(match_event_batch(&overdue, &batch, &mut state, now + 15).is_empty());
+        assert!(match_event_batch(&overdue, &batch, &mut state, now + 30).is_empty());
+        let held: Vec<&str> = state.skipped.iter().map(|s| s.source_id.as_str()).collect();
+        assert_eq!(held, ["t-2"]);
+        // After the cooldown it starts, and neither starts again.
+        assert_eq!(
+            match_event_batch(&overdue, &batch, &mut state, now + COOLDOWN_SECS),
+            pair("t-2")
+        );
+        state.in_progress.clear();
+        let later = now + 3 * COOLDOWN_SECS;
+        assert!(match_event_batch(&overdue, &batch, &mut state, later).is_empty());
+
+        // A new message held back by the cooldown is not offered again: it is dropped.
+        let from = [event("from", EventKind::MailFrom, &["@example.test"], &[])];
+        let burst = [
+            mail("m-1", "ann@example.test", "Plan", "one"),
+            mail("m-2", "ann@example.test", "Plan", "two"),
+        ];
+        let mut state = State::default();
+        assert_eq!(
+            match_events(&from, &burst, &[], &HashSet::new(), &mut state, now),
+            vec![("from".to_string(), "m-1".to_string())]
+        );
+        state.in_progress.clear();
+        assert!(match_events(&from, &burst, &[], &HashSet::new(), &mut state, later).is_empty());
+    }
+
+    /// One message of each §5.4.1 surface, all critical: a 1:1 chat, a group chat, a team
+    /// channel post and an Outlook mail.
+    fn surfaces() -> Vec<MessageIn> {
+        let rec = |id: &str, source: &str, data: serde_json::Value| Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: source.into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data,
+        };
+        [
+            rec(
+                "dm",
+                "chat:19:dm",
+                serde_json::json!({"channel": "chat", "chatType": "oneOnOne", "chatId": "19:dm",
+                    "from": "Sam Okafor", "title": "Sam Okafor", "text": "Can you check the rollout?", "at": 10}),
+            ),
+            rec(
+                "group",
+                "chat:19:group",
+                serde_json::json!({"channel": "chat", "chatType": "group", "chatId": "19:group",
+                    "from": "Sam Okafor", "title": "Launch crew", "text": "Can you check the rollout?", "at": 10}),
+            ),
+            rec(
+                "channel",
+                "channel:team-eng:chan-rel",
+                serde_json::json!({"channel": "chat", "chatKind": "team_channel", "chatType": "channel",
+                    "teamId": "team-eng", "channelId": "chan-rel", "from": "Sam Okafor",
+                    "title": "Release", "text": "Can you check the rollout?", "at": 10}),
+            ),
+            rec(
+                "mail",
+                "mail:inbox",
+                serde_json::json!({"channel": "mail", "from": "Sam Okafor", "fromAddress": "sam@example.org",
+                    "title": "Rollout", "text": "Can you check the rollout?", "at": 10}),
+            ),
+        ]
+        .iter()
+        .map(MessageIn::from_record)
+        .collect()
+    }
+
+    fn scoped(kind: EventKind, senders: &[&str], scope: Option<&str>) -> Automation {
+        let mut a = event("e", kind, senders, &[]);
+        if let Trigger::Event { scope: s, .. } = &mut a.trigger {
+            *s = scope.map(String::from);
+        }
+        a
+    }
+
+    /// The messages that start `a`, each on its own (so the cooldown after one run holds back
+    /// none of the others).
+    fn fired(a: &Automation, messages: &[MessageIn]) -> Vec<String> {
+        let critical: HashSet<String> = messages.iter().map(|m| m.id.clone()).collect();
+        messages
+            .iter()
+            .flat_map(|m| {
+                match_events(
+                    std::slice::from_ref(a),
+                    std::slice::from_ref(m),
+                    &[],
+                    &critical,
+                    &mut State::default(),
+                    1_000,
+                )
+            })
+            .map(|(_, source)| source)
+            .collect()
+    }
+
+    #[test]
+    fn message_triggers_match_only_their_scope() {
+        let all = surfaces();
+        for (scope, want) in [
+            (None, vec!["dm", "group", "channel", "mail"]),
+            (Some("dm"), vec!["dm"]),
+            (Some("group"), vec!["group"]),
+            (Some("channel"), vec!["channel"]),
+            (Some("mail"), vec!["mail"]),
+        ] {
+            let a = scoped(EventKind::Critical, &[], scope);
+            assert!(validate(&a).is_ok(), "{scope:?}");
+            assert_eq!(fired(&a, &all), want, "critical scoped to {scope:?}");
+        }
+        let group_only = scoped(EventKind::ChatFrom, &["Sam Okafor"], Some("group"));
+        assert_eq!(fired(&group_only, &all), vec!["group"]);
+        let dm_only = scoped(EventKind::ChatFrom, &["Sam Okafor"], Some("dm"));
+        assert_eq!(fired(&dm_only, &all), vec!["dm"]);
+
+        // A scope must fit its trigger; task_overdue keeps its own values.
+        for (kind, senders, scope) in [
+            (EventKind::MailFrom, &["@example.org"][..], "mail"),
+            (EventKind::ChatFrom, &["Sam Okafor"][..], "dm"),
+            (EventKind::ChatFrom, &["Sam Okafor"][..], "group"),
+            (EventKind::ChannelMessage, &[][..], "channel"),
+            (EventKind::MessageFlagged, &[][..], "mail"),
+            (EventKind::TaskOverdue, &[][..], "mine"),
+            (EventKind::TaskOverdue, &[][..], "delegated"),
+        ] {
+            assert!(
+                validate(&scoped(kind, senders, Some(scope))).is_ok(),
+                "{kind:?} {scope}"
+            );
+        }
+        for (kind, senders, scope) in [
+            (EventKind::MailFrom, &["@example.org"][..], "dm"),
+            (EventKind::ChatFrom, &["Sam Okafor"][..], "channel"),
+            (EventKind::ChatFrom, &["Sam Okafor"][..], "mail"),
+            (EventKind::ChannelMessage, &[][..], "group"),
+            (EventKind::Critical, &[][..], "everywhere"),
+            (EventKind::TaskOverdue, &[][..], "dm"),
+            (EventKind::MeetingEnded, &[][..], "dm"),
+        ] {
+            let err = validate(&scoped(kind, senders, Some(scope))).unwrap_err();
+            assert_eq!(err.field.as_deref(), Some("scope"), "{kind:?} {scope}");
+        }
+    }
+
+    #[test]
+    fn a_mention_or_name_filter_needs_an_at_mention_or_the_users_name() {
+        let parse = |trigger: serde_json::Value| -> Automation {
+            serde_json::from_value(serde_json::json!({"id": "m", "name": "Mentions",
+                "enabled": true, "prompt": "Prepare a reply.", "trigger": trigger}))
+            .unwrap()
+        };
+        let a = parse(serde_json::json!({"kind": "event", "event": "chat_from",
+            "senders": ["Sam Okafor"], "scope": "group", "mentionOrName": true}));
+        assert!(validate(&a).is_ok());
+        assert_eq!(
+            serde_json::to_value(&a).unwrap()["trigger"]["mentionOrName"],
+            true
+        );
+        let unfiltered = parse(serde_json::json!({"kind": "event", "event": "chat_from",
+            "senders": ["Sam Okafor"], "scope": "group"}));
+        assert!(
+            serde_json::to_value(&unfiltered).unwrap()["trigger"]
+                .get("mentionOrName")
+                .is_none(),
+            "left out when off"
+        );
+
+        let group = |id: &str, text: &str, mentions_me: bool| {
+            MessageIn::from_record(&Record {
+                id: id.into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "chat:19:group".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: serde_json::json!({"channel": "chat", "chatType": "group",
+                    "chatId": "19:group", "from": "Sam Okafor", "title": "Launch crew",
+                    "text": text, "mentionsMe": mentions_me, "at": 10}),
+            })
+        };
+        let messages = [
+            group("plain", "Lunch is here", false),
+            group("at", "Can you check the rollout?", true),
+            group("name", "Taylor, can you check the rollout?", false),
+            group("link", "Notes: https://example.org/taylor/notes", false),
+        ];
+        let aliases = vec!["Taylor".to_string()];
+        let fired_with = |a: &Automation| -> Vec<String> {
+            messages
+                .iter()
+                .flat_map(|m| {
+                    match_event_batch(
+                        std::slice::from_ref(a),
+                        &EventBatch {
+                            new_messages: std::slice::from_ref(m),
+                            me_aliases: &aliases,
+                            ..EventBatch::default()
+                        },
+                        &mut State::default(),
+                        1_000,
+                    )
+                })
+                .map(|(_, source)| source)
+                .collect()
+        };
+        assert_eq!(fired_with(&a), vec!["at", "name"]);
+        assert_eq!(fired_with(&unfiltered), vec!["plain", "at", "name", "link"]);
+
+        // Only message triggers take the filter.
+        let meeting = parse(
+            serde_json::json!({"kind": "event", "event": "meeting_ended",
+            "mentionOrName": true}),
+        );
+        let err = validate(&meeting).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("mentionOrName"));
+    }
+
+    #[test]
+    fn tracking_lists_prune_stale_entries_by_age_without_refiring_still_open_overdue_tasks() {
+        let mut state = State {
+            fired_sources: vec!["auto-1:legacy-msg".into(), "auto-1:task-open".into()],
+            seen_transcripts: vec!["mtg-old".into(), "mtg-recent".into()],
+            ..State::default()
+        };
+        let t0 = 1_700_000_000;
+        let overdue = [TaskIn {
+            id: "task-open".into(),
+            text: "Ship release".into(),
+            is_mine: true,
+        }];
+        let a = Automation {
+            id: "auto-1".into(),
+            name: "Overdue".into(),
+            enabled: true,
+            trigger: Trigger::Event {
+                event: EventKind::TaskOverdue,
+                senders: vec![],
+                channels: vec![],
+                keywords: vec![],
+                unanswered_mins: None,
+                before_mins: None,
+                scope: None,
+                mention_or_name: false,
+            },
+            prompt: "Check".into(),
+            ..Automation::default()
+        };
+
+        // Migrates legacy lists into timestamped maps at t0.
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t0,
+        )
+        .is_empty());
+        state.prune_seen_transcripts(t0);
+        assert!(state.fired_sources.is_empty());
+        assert!(state.seen_transcripts.is_empty());
+        // Age `mtg-old` back before t0 so after retention only `mtg-recent` updated later stays.
+        state.seen_transcript_at.insert("mtg-old".into(), t0);
+
+        // Advance 10 days: `task-open` is still overdue so its timestamp refreshes; `mtg-recent` seen now.
+        let t1 = t0 + 10 * 86_400;
+        state.seen_transcript_at.insert("mtg-recent".into(), t1);
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t1,
+        )
+        .is_empty());
+
+        // Advance past 14d from t0 (16d after t0, 6d after t1):
+        // - `auto-1:legacy-msg` and `mtg-old` are pruned by age.
+        // - `auto-1:task-open` stays and NEVER re-fires while `task-open` remains open!
+        let t2 = t0 + 16 * 86_400;
+        assert!(match_event_batch(
+            std::slice::from_ref(&a),
+            &EventBatch {
+                overdue_tasks: &overdue,
+                ..EventBatch::default()
+            },
+            &mut state,
+            t2,
+        )
+        .is_empty());
+        state.prune_seen_transcripts(t2);
+        assert!(!state.fired_source_at.contains_key("auto-1:legacy-msg"));
+        assert!(state.fired_source_at.contains_key("auto-1:task-open"));
+        assert!(!state.seen_transcript_at.contains_key("mtg-old"));
+        assert!(state.seen_transcript_at.contains_key("mtg-recent"));
+    }
+}

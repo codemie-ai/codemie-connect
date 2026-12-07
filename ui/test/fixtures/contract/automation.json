@@ -1,0 +1,112 @@
+{
+  "event": {
+    "connectionId": null,
+    "data": {
+      "ai": {
+        "model": null,
+        "profile": null
+      },
+      "capUsd": null,
+      "catchUp": false,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": true,
+        "notify": false,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-event",
+      "name": "Draft replies to Ann",
+      "prompt": "Draft a short reply to the message that started this run.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": false,
+        "calendarWeek": false,
+        "commitmentsNotes": false,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 7,
+        "needsReply": false,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": true,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "event": "mail_from",
+        "keywords": [
+          "budget"
+        ],
+        "kind": "event",
+        "senders": [
+          "@epam.com",
+          "ann@example.org"
+        ]
+      }
+    },
+    "id": "auto-event",
+    "kind": "automation",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  "schedule": {
+    "connectionId": null,
+    "data": {
+      "ai": {
+        "model": "claude-haiku-4-5",
+        "profile": "claude"
+      },
+      "capUsd": 0.5,
+      "catchUp": true,
+      "deliver": {
+        "createTasks": false,
+        "draftReply": false,
+        "notify": true,
+        "report": false,
+        "stageVaultNote": false,
+        "today": true
+      },
+      "enabled": true,
+      "id": "auto-schedule",
+      "name": "Morning brief",
+      "prompt": "Summarize my day and what needs a reply.",
+      "read": {
+        "calendarPrep": false,
+        "calendarToday": true,
+        "calendarWeek": false,
+        "commitmentsNotes": true,
+        "knowledgeVault": false,
+        "mailFromSenderDays": 0,
+        "needsReply": true,
+        "overnightMessages": false,
+        "tasksCompletedDays": 0,
+        "tasksDue": false,
+        "triggerConversation": false,
+        "twinActivity": false,
+        "waiting": false
+      },
+      "trigger": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "kind": "schedule",
+        "time": "08:45"
+      }
+    },
+    "id": "auto-schedule",
+    "kind": "automation",
+    "revision": "rev-1",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  }
+}

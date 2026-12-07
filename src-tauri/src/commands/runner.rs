@@ -2,6 +2,8 @@
 // macOS: commands run via `/bin/zsh -lc` (login shell, profile PATH loaded).
 // Windows: commands run via `cmd.exe /c`.
 use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -16,6 +18,42 @@ pub struct CaptureResult {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// How long a captured CLI call may run before Connect gives up on it.
+pub const CAPTURE_LIMIT: Duration = Duration::from_secs(120);
+/// How long a streamed CLI call (install, update, sign-in) may run.
+pub const STREAM_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// The CLI checks npm for a newer copy of itself before many commands; Connect owns updates, so
+/// every CLI process Connect starts on its own gets this (name, value).
+pub const NO_UPDATE_CHECK: (&str, &str) = ("CODEMIE_UPDATE_CHECK_INTERVAL", "999999999999");
+/// After a kill, how long the output readers get to finish before they are cut off.
+const DRAIN_LIMIT: Duration = Duration::from_secs(3);
+/// Exit code of a call that hit its limit (as `timeout(1)`).
+const TIMED_OUT: i32 = 124;
+
+fn timeout_message(limit: Duration) -> String {
+    let minutes = ((limit.as_secs() + 30) / 60).max(1);
+    format!("CodeMie didn't answer within {minutes} minutes.")
+}
+
+/// Kill a timed-out call and everything it started. Unix: the shell leads its own
+/// process group (see `shell_cmd_for`), so the whole group gets SIGKILL.
+async fn kill_tree(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .await;
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -55,6 +93,12 @@ fn shell_cmd_for(cmd_str: &str, home: &str, base_path: &str, windows: bool) -> C
         c.env("npm_config_prefix", &env.prefix);
     }
     c.env("PATH", &path);
+    // The CLI checks npm for a newer copy of itself before many commands; Connect owns updates.
+    c.env(NO_UPDATE_CHECK.0, NO_UPDATE_CHECK.1);
+    // A timed-out call is killed with everything it started.
+    #[cfg(unix)]
+    c.process_group(0);
+    c.kill_on_drop(true);
     c
 }
 
@@ -77,22 +121,101 @@ pub async fn capture(cmd: &str, path_override: Option<String>) -> CaptureResult 
     if let Some(p) = path_override {
         command.env("PATH", p);
     }
-    capture_command(command).await
+    capture_command_within(command, CAPTURE_LIMIT).await
 }
 
-async fn capture_command(mut command: Command) -> CaptureResult {
-    match command.output().await {
-        Ok(out) => CaptureResult {
-            code: out.status.code().unwrap_or(1),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-        },
-        Err(e) => CaptureResult {
-            code: 127,
-            stdout: String::new(),
-            stderr: e.to_string(),
-        },
+async fn capture_command_within(mut command: Command, limit: Duration) -> CaptureResult {
+    let mut child = match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return CaptureResult {
+                code: 127,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            }
+        }
+    };
+    let pid = child.id();
+    let started = tokio::time::Instant::now();
+    let (out, out_task) = read_all(child.stdout.take());
+    let (err, err_task) = read_all(child.stderr.take());
+    // The child stays alive here until after `kill_tree`: on Windows `taskkill /T` finds the
+    // descendants through their parent, which must still exist.
+    let result = match tokio::time::timeout(limit, child.wait()).await {
+        Ok(Ok(status)) => {
+            // The shell is done. A descendant that kept a pipe open (a daemon the CLI
+            // started) must not hold the call: the readers get a short, bounded time,
+            // never past the overall limit.
+            let drain = DRAIN_LIMIT.min(limit.saturating_sub(started.elapsed()));
+            drain_or_abort_all(vec![out_task, err_task], drain).await;
+            CaptureResult {
+                code: status.code().unwrap_or(1),
+                stdout: take_text(&out),
+                stderr: take_text(&err),
+            }
+        }
+        Ok(Err(e)) => {
+            out_task.abort();
+            err_task.abort();
+            CaptureResult {
+                code: 127,
+                stdout: String::new(),
+                stderr: e.to_string(),
+            }
+        }
+        Err(_) => {
+            kill_tree(pid).await;
+            let _ = child.wait().await;
+            out_task.abort();
+            err_task.abort();
+            CaptureResult {
+                code: TIMED_OUT,
+                stdout: String::new(),
+                stderr: timeout_message(limit),
+            }
+        }
+    };
+    result
+}
+
+async fn drain_or_abort_all(tasks: Vec<tokio::task::JoinHandle<()>>, limit: Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
+    for mut t in tasks {
+        if tokio::time::timeout_at(deadline, &mut t).await.is_err() {
+            t.abort();
+        }
     }
+}
+
+type Buffer = Arc<std::sync::Mutex<Vec<u8>>>;
+
+fn take_text(buf: &Buffer) -> String {
+    String::from_utf8_lossy(&buf.lock().unwrap()).to_string()
+}
+
+/// Reads a pipe into a shared buffer, so what arrived is kept even if the task is aborted.
+fn read_all<R>(reader: Option<R>) -> (Buffer, tokio::task::JoinHandle<()>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let buf: Buffer = Arc::default();
+    let sink = buf.clone();
+    let task = tokio::spawn(async move {
+        let Some(mut r) = reader else { return };
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = tokio::io::AsyncReadExt::read(&mut r, &mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    (buf, task)
 }
 
 #[tauri::command]
@@ -109,26 +232,36 @@ pub async fn run_fresh_env(state: State<'_, AppState>, cmd: String) -> CmdResult
     Ok(capture(&cmd, Some(path)).await)
 }
 
+/// Receives one output line and its tag ("stdout" or "stderr").
+type Emit = Arc<dyn Fn(String, &'static str) + Send + Sync>;
+
 /// Run a command, streaming each output line to the frontend via the
 /// `engine:cmd-line` event (keyed by `stream_id`). Returns the exit code.
 /// The JS bridge emits the `> cmd` prompt line itself, matching runner.runStream.
 #[tauri::command]
 pub async fn run_stream(app: AppHandle, cmd: String, stream_id: String) -> i32 {
-    let mut child = match shell_cmd(&cmd)
+    let emit: Emit = Arc::new(move |text, tag| {
+        let _ = app.emit(
+            "engine:cmd-line",
+            CmdLine {
+                id: stream_id.clone(),
+                text,
+                tag: tag.to_string(),
+            },
+        );
+    });
+    stream_command_within(shell_cmd(&cmd), STREAM_LIMIT, emit).await
+}
+
+async fn stream_command_within(mut command: Command, limit: Duration, emit: Emit) -> i32 {
+    let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
         Err(e) => {
-            let _ = app.emit(
-                "engine:cmd-line",
-                CmdLine {
-                    id: stream_id,
-                    text: e.to_string(),
-                    tag: "stderr".into(),
-                },
-            );
+            emit(e.to_string(), "stderr");
             return 127;
         }
     };
@@ -138,34 +271,40 @@ pub async fn run_stream(app: AppHandle, cmd: String, stream_id: String) -> i32 {
 
     let mut handles = Vec::new();
     if let Some(out) = stdout {
-        handles.push(pump(app.clone(), stream_id.clone(), out, "stdout"));
+        handles.push(pump(emit.clone(), out, "stdout"));
     }
     if let Some(err) = stderr {
-        handles.push(pump(app.clone(), stream_id.clone(), err, "stderr"));
+        handles.push(pump(emit.clone(), err, "stderr"));
     }
 
-    let status = child.wait().await;
-    for h in handles {
-        let _ = h.await;
+    let pid = child.id();
+    match tokio::time::timeout(limit, child.wait()).await {
+        Ok(status) => {
+            // Same bound as a capture: a descendant holding a pipe must not hold the call.
+            drain_or_abort_all(handles, DRAIN_LIMIT).await;
+            status.ok().and_then(|s| s.code()).unwrap_or(1)
+        }
+        Err(_) => {
+            kill_tree(pid).await;
+            let _ = child.wait().await;
+            // Let the lines already in the pipes through, but never wait on a descendant that
+            // left the group and still holds a pipe. The sentence goes last: it is what the
+            // person reads.
+            drain_or_abort_all(handles, DRAIN_LIMIT).await;
+            emit(timeout_message(limit), "stderr");
+            TIMED_OUT
+        }
     }
-    status.ok().and_then(|s| s.code()).unwrap_or(1)
 }
 
-fn pump<R>(app: AppHandle, id: String, reader: R, tag: &'static str) -> tokio::task::JoinHandle<()>
+fn pump<R>(emit: Emit, reader: R, tag: &'static str) -> tokio::task::JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let _ = app.emit(
-                "engine:cmd-line",
-                CmdLine {
-                    id: id.clone(),
-                    text: line,
-                    tag: tag.to_string(),
-                },
-            );
+            emit(line, tag);
         }
     })
 }
@@ -218,6 +357,178 @@ mod tests {
         let r = capture("exit 3", None).await;
         assert_eq!(r.code, 3);
     }
+
+    #[tokio::test]
+    async fn shell_cmd_sets_update_check_interval() {
+        let out = shell_cmd_for(
+            "echo $CODEMIE_UPDATE_CHECK_INTERVAL",
+            "/Users/test",
+            "",
+            false,
+        )
+        .output()
+        .await
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "999999999999");
+    }
+
+    #[tokio::test]
+    async fn capture_kills_the_process_group_at_the_limit() {
+        let dir = std::env::temp_dir().join(format!("runner-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let cmd = format!("sleep 300 & echo $! > {}; sleep 300", pid_file.display());
+        let started = std::time::Instant::now();
+        let r = capture_command_within(
+            shell_cmd_for(&cmd, "/Users/test", "", false),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(r.code, 124);
+        assert!(started.elapsed() < Duration::from_secs(3), "returned late");
+        assert!(
+            r.stderr
+                .ends_with("CodeMie didn't answer within 1 minutes."),
+            "{}",
+            r.stderr
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(
+            gone(&pid).await,
+            "background child {pid} survived the limit"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// True once `kill -0 pid` fails; polls up to ~1 s for a process that is still dying.
+    async fn gone(pid: &str) -> bool {
+        for _ in 0..20 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if !alive {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn stream_timeout_kills_the_group_and_sends_the_sentence_last() {
+        let dir = std::env::temp_dir().join(format!("runner-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let cmd = format!(
+            "echo before; sleep 300 & echo $! > {}; sleep 300",
+            pid_file.display()
+        );
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<(String, &'static str)>::new()));
+        let sink = lines.clone();
+        let emit: Emit = Arc::new(move |t, tag| sink.lock().unwrap().push((t, tag)));
+        let started = std::time::Instant::now();
+        let code = stream_command_within(
+            shell_cmd_for(&cmd, "/Users/test", "", false),
+            Duration::from_secs(1),
+            emit,
+        )
+        .await;
+        assert_eq!(code, 124);
+        assert!(started.elapsed() < Duration::from_secs(5), "returned late");
+        let got = lines.lock().unwrap().clone();
+        assert!(got.iter().any(|(t, _)| t == "before"), "{got:?}");
+        let (last, tag) = got.last().unwrap();
+        assert_eq!(*tag, "stderr");
+        assert!(
+            last.ends_with("CodeMie didn't answer within 1 minutes."),
+            "{last}"
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(
+            gone(&pid).await,
+            "background child {pid} survived the limit"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `sleep 300 &` inherits the pipes and outlives the shell; the call must not wait for it.
+    const HOLDER: &str = "sleep 300 & echo $! > PIDFILE; echo hi";
+
+    #[tokio::test]
+    async fn capture_does_not_wait_for_a_descendant_holding_the_pipe() {
+        let dir = std::env::temp_dir().join(format!("runner-holder-c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let cmd = HOLDER.replace("PIDFILE", &pid_file.display().to_string());
+        let started = std::time::Instant::now();
+        let r = capture_command_within(
+            shell_cmd_for(&cmd, "/Users/test", "", false),
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "waited for the descendant"
+        );
+        assert_eq!(r.code, 0);
+        assert_eq!(r.stdout, "hi\n");
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_wait_for_a_descendant_holding_the_pipe() {
+        let dir = std::env::temp_dir().join(format!("runner-holder-s-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let cmd = HOLDER.replace("PIDFILE", &pid_file.display().to_string());
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let emit: Emit = Arc::new(move |t, _| sink.lock().unwrap().push(t));
+        let started = std::time::Instant::now();
+        let code = stream_command_within(
+            shell_cmd_for(&cmd, "/Users/test", "", false),
+            Duration::from_secs(60),
+            emit,
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "waited for the descendant"
+        );
+        assert_eq!(code, 0);
+        assert!(lines.lock().unwrap().iter().any(|l| l == "hi"));
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn capture_within_the_limit_is_unchanged() {
+        let r = capture_command_within(
+            shell_cmd_for("echo hi", "/Users/test", "", false),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(r.code, 0);
+        assert_eq!(r.stdout, "hi\n");
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -229,6 +540,42 @@ mod tests_windows {
         let r = capture("echo hello_from_cmd", None).await;
         assert_eq!(r.code, 0);
         assert!(r.stdout.trim().contains("hello_from_cmd"));
+    }
+
+    // Cannot run on the macOS dev machine; it guards the `taskkill /T` ordering in
+    // `capture_command_within` (the child must still exist when taskkill runs).
+    #[tokio::test]
+    async fn capture_kills_the_process_tree_at_the_limit() {
+        let dir = std::env::temp_dir().join(format!("runner-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("alive.txt");
+        // The detached script keeps appending; once the tree is killed the file stops growing.
+        // It is a file because `cmd.exe /c` gets the command as one quoted argument, so a
+        // command with quotes of its own doesn't reach cmd as written (Connect's never have any).
+        let script = dir.join("loop.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                "@for /L %%i in (1,1,600) do @(echo x>>\"{}\" & ping -n 2 127.0.0.1 >NUL)\r\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let cmd = format!("start /B {} & ping -n 300 127.0.0.1 >NUL", script.display());
+        // The real PATH: `ping` lives in System32.
+        let path = std::env::var("PATH").unwrap_or_default();
+        let r = capture_command_within(
+            shell_cmd_for(&cmd, "C:\\Users\\test", &path, true),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(r.code, 124);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let size = std::fs::metadata(&marker).map(|m| m.len()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let after = std::fs::metadata(&marker).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(size, after, "a descendant kept running after the limit");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

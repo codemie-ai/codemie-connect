@@ -1,0 +1,740 @@
+{
+  "messages": [
+    {
+      "expected": "chan-eng",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "channelId": "19:arch@thread.tacv2",
+          "chatKind": "team_channel",
+          "from": "Robin Hale",
+          "teamId": "team-core"
+        },
+        "id": "chan-arch",
+        "kind": "message",
+        "revision": "1",
+        "source": "channel:team-core:19:arch@thread.tacv2",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": null,
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "channelId": "19:other@thread.tacv2",
+          "chatKind": "team_channel",
+          "from": "Robin Hale",
+          "teamId": "team-core"
+        },
+        "id": "chan-other",
+        "kind": "message",
+        "revision": "1",
+        "source": "channel:team-core:19:other@thread.tacv2",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "dm-thread",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatId": "19:vip-thread",
+          "chatType": "oneOnOne",
+          "from": "Robin Hale"
+        },
+        "id": "dm-vip",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:vip-thread",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "group-thread",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatId": "19:squad-group",
+          "chatType": "group",
+          "from": "Robin Hale"
+        },
+        "id": "group-squad",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:squad-group",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "fallback-dm",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "oneOnOne",
+          "from": "robin HALE",
+          "fromId": "aad-user-impersonator"
+        },
+        "id": "dm-robin-name-only",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:other",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "dm-sender-id",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "oneOnOne",
+          "from": "Robin (Renamed)",
+          "fromId": "AAD-USER-ROBIN"
+        },
+        "id": "dm-robin-id",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:other",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": null,
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "group",
+          "from": "Robin Hale"
+        },
+        "id": "group-crowd",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:crowd",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "mail-sender",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "mail",
+          "from": "Chief",
+          "fromAddress": "CTO@partner.example"
+        },
+        "id": "mail-cto",
+        "kind": "message",
+        "revision": "1",
+        "source": "mail:inbox",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "mail-domain",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "mail",
+          "from": "\"Dana Sterling\" <dana@partner.example>"
+        },
+        "id": "mail-dana",
+        "kind": "message",
+        "revision": "1",
+        "source": "mail:inbox",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": null,
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "mail",
+          "from": "Priya Shah",
+          "fromAddress": "priya@outsider.example"
+        },
+        "id": "mail-fake-priya",
+        "kind": "message",
+        "revision": "1",
+        "source": "mail:inbox",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": null,
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "mail",
+          "from": "Ann",
+          "fromAddress": "ann@elsewhere.example"
+        },
+        "id": "mail-ann",
+        "kind": "message",
+        "revision": "1",
+        "source": "mail:inbox",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "fallback-dm",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "oneOnOne",
+          "from": "Quinn Ashby"
+        },
+        "id": "dm-quinn",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:someone",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": null,
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatType": "unknownFutureValue",
+          "from": "Quinn Ashby"
+        },
+        "id": "dm-unknown-type",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:someone",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "fallback-dm",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatKind": "oneOnOne",
+          "from": "Peer",
+          "senderEmail": "vip@acme.example"
+        },
+        "id": "dm-disabled-vip",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:x",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "expected": "muted-peer",
+      "message": {
+        "connectionId": "conn-1",
+        "data": {
+          "channel": "chat",
+          "chatKind": "oneOnOne",
+          "from": "Peer",
+          "senderEmail": "muted@acme.example"
+        },
+        "id": "dm-muted",
+        "kind": "message",
+        "revision": "1",
+        "source": "chat:19:y",
+        "updatedAt": 1765000000,
+        "workspaceId": "personal"
+      }
+    }
+  ],
+  "records": [
+    {
+      "readable": true,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "ok-minimal",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "ok-minimal",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "mode-null",
+          "mode": null,
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "mode-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "enabled": null,
+          "id": "enabled-null",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "enabled-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "relevance-unknown",
+          "relevance": "loud",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "relevance-unknown",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "deliveryShape": "triple",
+          "id": "shape-unknown",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "shape-unknown",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "settle-float",
+          "settleSecs": 60.5,
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "settle-float",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "settle-string",
+          "settleSecs": "60",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "settle-string",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": true,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "settle-null",
+          "settleSecs": null,
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "settle-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": true,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "confidenceThreshold": null,
+          "id": "threshold-null",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "threshold-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": true,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "confidenceThreshold": 1,
+          "id": "threshold-int",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "threshold-int",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "confidenceThreshold": "0.9",
+          "id": "threshold-string",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "threshold-string",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "topics-null",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a",
+          "topics": null
+        },
+        "id": "topics-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "topics-numbers",
+          "targetKind": "dm",
+          "targetRef": "chat:19:a",
+          "topics": [
+            1
+          ]
+        },
+        "id": "topics-numbers",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "label-null",
+          "label": null,
+          "targetKind": "dm",
+          "targetRef": "chat:19:a"
+        },
+        "id": "label-null",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "kind-unknown",
+          "targetKind": "fax",
+          "targetRef": "x"
+        },
+        "id": "kind-unknown",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    },
+    {
+      "readable": false,
+      "record": {
+        "connectionId": "conn-1",
+        "data": {
+          "id": "kind-missing",
+          "targetRef": "x"
+        },
+        "id": "kind-missing",
+        "kind": "comm_rule",
+        "revision": "1",
+        "source": "local",
+        "updatedAt": 200,
+        "workspaceId": "personal"
+      }
+    }
+  ],
+  "rules": [
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "fallback-dm",
+        "mode": "draft",
+        "targetKind": "fallback_dm",
+        "targetRef": "*"
+      },
+      "id": "fallback-dm",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 100,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "mail-domain",
+        "mode": "digest",
+        "targetKind": "mail",
+        "targetRef": "*@partner.example"
+      },
+      "id": "mail-domain",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 110,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "mail-sender",
+        "mode": "auto",
+        "targetKind": "mail",
+        "targetRef": "cto@partner.example"
+      },
+      "id": "mail-sender",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 120,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "mail-by-name",
+        "mode": "auto",
+        "targetKind": "mail",
+        "targetRef": "Priya Shah"
+      },
+      "id": "mail-by-name",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 125,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "dm-sender-name",
+        "label": "Robin Hale",
+        "mode": "draft",
+        "targetKind": "dm",
+        "targetRef": "Robin Hale"
+      },
+      "id": "dm-sender-name",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 130,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "dm-sender-id",
+        "label": "Robin Hale",
+        "mode": "draft",
+        "targetKind": "dm",
+        "targetRef": "aad-user-robin"
+      },
+      "id": "dm-sender-id",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 135,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "dm-thread",
+        "mode": "auto",
+        "targetKind": "dm",
+        "targetRef": "19:vip-thread"
+      },
+      "id": "dm-thread",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 140,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "group-thread",
+        "mode": "auto",
+        "targetKind": "group",
+        "targetRef": "chat:19:squad-group"
+      },
+      "id": "group-thread",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 150,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "chan-eng",
+        "mode": "auto",
+        "targetKind": "channel",
+        "targetRef": "channel:team-core:19:arch@thread.tacv2"
+      },
+      "id": "chan-eng",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 160,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "enabled": false,
+        "id": "disabled-vip",
+        "targetKind": "dm",
+        "targetRef": "vip@acme.example"
+      },
+      "id": "disabled-vip",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 170,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "muted-peer",
+        "mode": "off",
+        "targetKind": "dm",
+        "targetRef": "muted@acme.example"
+      },
+      "id": "muted-peer",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 180,
+      "workspaceId": "personal"
+    },
+    {
+      "connectionId": "conn-1",
+      "data": {
+        "id": "unreadable-mode",
+        "mode": null,
+        "targetKind": "dm",
+        "targetRef": "muted@acme.example"
+      },
+      "id": "unreadable-mode",
+      "kind": "comm_rule",
+      "revision": "1",
+      "source": "local",
+      "updatedAt": 190,
+      "workspaceId": "personal"
+    }
+  ]
+}

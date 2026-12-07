@@ -80,6 +80,51 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  test-windows:
+    name: Lint & Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # bundle.resources lists bin/runtime-key; cargo can't build without it (build-installer.ps1 step 1).
+      - name: Write runtime key
+        shell: pwsh
+        run: |
+          $Cfg = Get-Content runtime.json -Raw | ConvertFrom-Json
+          $Key = "$($Cfg.cliVersion)-node$($Cfg.nodeVersion)"
+          [System.IO.File]::WriteAllText("$PWD\assets\windows\bin\runtime-key", $Key, (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Lint Rust (clippy)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      - name: Run backend unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build and verify the NSIS installer
+        shell: pwsh
+        env:
+          CI: true
+        run: .\build-installer.ps1
+
+      - name: Upload Windows CI artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nsis
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 3
+
   secrets-detection:
     name: Security
     permissions:

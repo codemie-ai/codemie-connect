@@ -18,7 +18,8 @@ use crate::state::AppState;
 /// means the user ran `npm install -g @codemieai/code` which wrote both files.
 /// Without the npm-prefix companion the bin-dir entry is our own app shim left
 /// over from an earlier launch — treat it as absent and keep the bundled bin
-/// ahead of it (EPMCDME-15395).
+/// ahead of it (EPMCDME-15395). An npm `.cmd` shim counts only while the script
+/// it runs is there ([`npm_shim_script_exists`]).
 ///
 /// On macOS: file existence is sufficient.
 pub fn find_working_global_codemie(path_env: &str) -> Option<String> {
@@ -51,6 +52,12 @@ pub(crate) fn cli_exists_in(
     if !path.exists() {
         return false;
     }
+    let is_cmd = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+    if is_cmd && !npm_shim_script_exists(path) {
+        return false;
+    }
     let Some(dir) = path.parent() else {
         return true;
     };
@@ -70,6 +77,33 @@ pub(crate) fn cli_exists_in(
             .exists()
     } else {
         true
+    }
+}
+
+/// Whether the script an npm `.cmd` shim runs is there. npm's shim runs a file next to itself
+/// (`"%dp0%\node_modules\@codemieai\code\bin\codemie.js" %*`). When that file is gone, as after a
+/// half-removed install or an `npm link` to a checkout that moved, the shim only crashes with
+/// "Cannot find module", and taking it for the user's CLI leaves Connect with no working
+/// `codemie` at all. A shim that names no script (not npm's) is trusted as before.
+#[cfg(windows)]
+pub(crate) fn npm_shim_script_exists(shim: &std::path::Path) -> bool {
+    let Some(dir) = shim.parent() else {
+        return true;
+    };
+    let text = match std::fs::metadata(shim) {
+        Ok(m) if m.len() <= 64 * 1024 => std::fs::read_to_string(shim).unwrap_or_default(),
+        _ => return true,
+    };
+    // Older npm writes `%~dp0\`, newer `%dp0%\`.
+    let text = text.replace("%~dp0\\", "%dp0%\\");
+    let script = text
+        .split("%dp0%\\")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .find(|rel| rel.to_ascii_lowercase().ends_with(".js"));
+    match script {
+        Some(rel) => dir.join(rel).is_file(),
+        None => true,
     }
 }
 
@@ -296,6 +330,48 @@ mod tests_cli_exists_in {
         let shim = make_shim(&bin_dir);
         // No npm-prefix\codemie.cmd → our own stale shim, not the user's CLI.
         assert!(!cli_exists_in(&shim, Some(t.path())));
+    }
+
+    /// npm's shim, as `npm install -g @codemieai/code` writes it.
+    fn npm_shim(dir: &std::path::Path, dp0: &str) -> std::path::PathBuf {
+        let p = dir.join("codemie.cmd");
+        let text = format!(
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"{dp0}\\node.exe\" (\r\n  SET \"_prog={dp0}\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"{dp0}\\node_modules\\@codemieai\\code\\bin\\codemie.js\" %*\r\n"
+        );
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    #[test]
+    fn an_npm_shim_whose_script_is_gone_is_no_cli() {
+        // A half-removed install, or `npm link` to a checkout that moved: the shim is left
+        // behind and every call crashes with "Cannot find module".
+        let t = TempDir::new().unwrap();
+        let shim = npm_shim(t.path(), "%dp0%");
+        assert!(!npm_shim_script_exists(&shim));
+        assert!(!cli_exists_in(&shim, None));
+        let path = t.path().to_string_lossy().into_owned();
+        assert!(!probe_global_codemie(&path, &|p| cli_exists_in(p, None)));
+    }
+
+    #[test]
+    fn an_npm_shim_whose_script_is_there_is_the_users_cli() {
+        let t = TempDir::new().unwrap();
+        let bin = t.path().join("node_modules/@codemieai/code/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("codemie.js"), b"").unwrap();
+        for dp0 in ["%dp0%", "%~dp0"] {
+            let shim = npm_shim(t.path(), dp0);
+            assert!(npm_shim_script_exists(&shim), "{dp0}");
+            assert!(cli_exists_in(&shim, None), "{dp0}");
+        }
+    }
+
+    #[test]
+    fn an_older_npm_shim_whose_script_is_gone_is_no_cli() {
+        let t = TempDir::new().unwrap();
+        let shim = npm_shim(t.path(), "%~dp0");
+        assert!(!cli_exists_in(&shim, None));
     }
 
     #[test]

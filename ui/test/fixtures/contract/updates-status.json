@@ -1,0 +1,32 @@
+{
+  "app": {
+    "checkedAt": 1800000000,
+    "current": "3.0.0",
+    "error": null,
+    "latest": "3.1.0",
+    "notes": null,
+    "url": "https://github.com/codemie-ai/codemie-connect/releases/download/v3.1.0/CodeMie-Connect-3.1.0-aarch64.dmg"
+  },
+  "attemptedAt": 1800000000,
+  "checkedAt": 1800000000,
+  "checking": false,
+  "cli": {
+    "checkedAt": 1800000000,
+    "current": "0.17.6",
+    "error": null,
+    "latest": "0.17.6",
+    "own": false,
+    "updatedAt": 1800000040,
+    "updatedFrom": "0.17.5",
+    "waiting": null
+  },
+  "deferred": {
+    "update:app": {
+      "until": 1800086400
+    }
+  },
+  "failures": 0,
+  "installable": true,
+  "lastError": null,
+  "nextCheckAt": 1800021600
+}

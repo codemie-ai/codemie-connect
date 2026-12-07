@@ -1,0 +1,758 @@
+// The Automations controller (DESIGN 6.6) with its store, dialogs and navigation faked: Run log
+// paging and reloads, Run now, duplicate, delete, save error routing and notification clicks.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createAutomationsController, notificationTarget, runSignature, RUNS_PAGE, HUB_ACTIONS, newAutomationsState } from '../workspace/automations-controller.js';
+import { newAutomationDraft, draftFromAutomation } from '../workspace/view-automations.js';
+import { buildSnapshot, aiStatus, withAutomations, automationContract, withTwin, twinContract } from './fixtures/workspace-fixture.mjs';
+import { REBASE_SAFE } from '../workspace/store.js';
+
+const NOW = Date.now();
+const snapshotOf = () => withAutomations(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+const { runsPage } = automationContract();
+const [run3, run2] = runsPage.first.runs;
+const [run1] = runsPage.next.runs;
+
+/** A controller over fakes. `pages` answer `store.query` in order (an Error is thrown).
+ *  `shown.tabs` are the page's section tabs in view (the Run log at first). */
+function harness({ snapshot = snapshotOf(), ai = { status: 'ready', ...aiStatus('both') }, pages = [], ensure = async () => 'claude', onMutate } = {}) {
+  const calls = { mutate: [], query: [], render: 0, route: [], toasts: [], confirms: [], copied: [], later: [] };
+  const shown = { tabs: ['auto-runs'] };
+  const state = { route: 'automations', ai, automations: { tab: 'runs', highlight: null, runs: { items: null, next: null, error: '', filter: '', expanded: [], loadingMore: false } } };
+  const store = {
+    query: async (op, data) => {
+      calls.query.push([op, data]);
+      const next = pages.shift();
+      if (next instanceof Error) throw next;
+      return typeof next === 'function' ? next(data) : next;
+    },
+  };
+  const ctl = createAutomationsController({
+    state, store, snap: () => snapshot,
+    mutate: async (op, data) => {
+      calls.mutate.push([op, data]);
+      return onMutate ? onMutate(op, data) : { record: { id: data.id || 'auto-new' }, todayCard: false };
+    },
+    route: async (name, tab) => {
+      calls.route.push([name, tab]);
+      state.route = name;
+      if (tab) state.automations.tab = tab;
+    },
+    render: async () => { calls.render++; },
+    openModal: () => { throw new Error('no dialogs here'); },
+    confirmModal: options => { calls.confirms.push(options); },
+    toast: (message, tone) => calls.toasts.push([message, tone]),
+    ensureClaudeChoice: ensure,
+    writeText: async text => { calls.copied.push(text); },
+    later: (fn, ms) => calls.later.push([fn, ms]),
+    dock: { visible: () => shown.tabs },
+  });
+  return { ctl, state, calls, snapshot, shown };
+}
+const control = (dataset = {}, extra = {}) => ({ dataset, closest: () => null, ...extra });
+
+test('the Run log reads pages, the next page, a filter and says when it cannot', async () => {
+  const { ctl, state, calls } = harness({ pages: [
+    { runs: [run3, run2], next: '1795000400:run-2' },
+    { runs: [run1], next: null },
+    { runs: [run2, run1], next: null },
+    new Error('Workspace storage could not complete the operation.'),
+  ] });
+  await ctl.loadRuns();
+  assert.deepEqual(calls.query[0], ['automation_runs', { automationId: null, limit: RUNS_PAGE }]);
+  assert.deepEqual(state.automations.runs.items.map(r => r.id), ['run-3', 'run-2']);
+  assert.equal(state.automations.runs.next, '1795000400:run-2');
+  // Load older runs: the page after the last one shown, appended.
+  await ctl.handle('automation-runs-more', control());
+  assert.deepEqual(calls.query[1], ['automation_runs', { automationId: null, limit: RUNS_PAGE, before: '1795000400:run-2' }]);
+  assert.deepEqual(state.automations.runs.items.map(r => r.id), ['run-3', 'run-2', 'run-1']);
+  assert.equal(state.automations.runs.next, null);
+  await ctl.handle('automation-runs-more', control());
+  assert.equal(calls.query.length, 2, 'no older page to read');
+  // A filter starts again with that automation's runs.
+  await ctl.handle('automation-runs-filter', control({}, { value: 'auto-brief' }));
+  assert.deepEqual(calls.query[2], ['automation_runs', { automationId: 'auto-brief', limit: RUNS_PAGE }]);
+  assert.deepEqual(state.automations.runs.items.map(r => r.id), ['run-2', 'run-1']);
+  // A failure is a sentence in the tab, not a thrown error.
+  await ctl.handle('automation-runs-refresh', control());
+  assert.equal(state.automations.runs.error, 'Workspace storage could not complete the operation.');
+  assert.ok(calls.render > 0);
+});
+
+test('a later Run log load wins over an earlier one still on its way', async () => {
+  const answers = [];
+  const { ctl, state } = harness({ pages: [() => new Promise(resolve => answers.push(resolve)), () => new Promise(resolve => answers.push(resolve))] });
+  const first = ctl.loadRuns();
+  const second = ctl.loadRuns();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  answers[1]({ runs: [run1], next: null });
+  answers[0]({ runs: [run3, run2], next: 'x' });
+  await Promise.all([first, second]);
+  assert.deepEqual(state.automations.runs.items.map(r => r.id), ['run-1']);
+});
+
+test('a new snapshot reloads the Run log only when its runs changed', async () => {
+  const { ctl, calls, snapshot, shown } = harness({ pages: [{ runs: [run3], next: null }, { runs: [run3, run2], next: null }] });
+  await ctl.loadRuns();
+  assert.equal(ctl.snapshotChanged(snapshot), undefined, 'same runs, no reload');
+  const changed = { ...snapshot, jobs: [...snapshot.jobs, { id: 'job-1', kind: 'automation_run', state: 'running', payload: { automationId: 'auto-brief' } }] };
+  assert.notEqual(runSignature(changed), runSignature(snapshot));
+  await ctl.snapshotChanged(changed);
+  assert.equal(calls.query.length, 2);
+  assert.equal(ctl.snapshotChanged(changed), undefined, 'the reload took the new signature');
+  shown.tabs = ['auto-list'];
+  assert.equal(ctl.snapshotChanged({ ...changed, jobs: [] }), undefined, 'the Run log is out of view');
+});
+
+test('Run now asks which Claude first when nothing would choose one', async () => {
+  const unchosen = { status: 'ready', ...aiStatus('both', { defaultProfile: null }) };
+  unchosen.settings.routes = {};
+  // Ann's automation has no profile of its own.
+  const cancelled = harness({ ai: unchosen, ensure: async () => null });
+  assert.equal(await cancelled.ctl.handle('automation-run', control({ id: 'auto-reply' })), false);
+  assert.equal(cancelled.calls.mutate.length, 0, 'closing the chooser runs nothing');
+  const chosen = harness({ ai: unchosen, ensure: async () => 'claude' });
+  await chosen.ctl.handle('automation-run', control({ id: 'auto-reply' }));
+  assert.deepEqual(chosen.calls.mutate, [['automation_run_now', { id: 'auto-reply' }]]);
+  assert.match(chosen.calls.toasts[0][0], /“Draft replies to Ann” is running\. Its result appears in the Audit Log and on Today\./);
+  // With a default Claude nothing is asked.
+  let asked = false;
+  const ready = harness({ ensure: async () => { asked = true; return null; } });
+  await ready.ctl.handle('automation-run', control({ id: 'auto-reply' }));
+  assert.equal(asked, false);
+  assert.equal(ready.calls.mutate.length, 1);
+  // A failed run's "Choose Claude" asks, then runs again.
+  const choose = harness({ ai: unchosen, ensure: async () => 'claude' });
+  await choose.ctl.handle('automation-choose', control({ id: 'auto-reply' }));
+  assert.deepEqual(choose.calls.mutate, [['automation_run_now', { id: 'auto-reply' }]]);
+});
+
+test('Duplicate saves a copy that stays off', async () => {
+  const { ctl, calls } = harness();
+  await ctl.handle('automation-duplicate', control({ id: 'auto-brief' }));
+  const [[op, copy]] = calls.mutate;
+  assert.equal(op, 'automation_save');
+  assert.equal(copy.id, '');
+  assert.equal(copy.name, 'Copy of Morning brief');
+  assert.equal(copy.enabled, false);
+  assert.deepEqual(copy.trigger, { kind: 'schedule', days: [1, 2, 3, 4, 5], time: '08:45' });
+  assert.match(calls.toasts[0][0], /stays off until you turn it on/);
+});
+
+test('Delete asks first, then deletes the automation and its runs from the log', async () => {
+  const { ctl, state, calls } = harness();
+  state.automations.runs.items = [run3, run2, run1];
+  await ctl.handle('automation-delete', control({ id: 'auto-brief' }));
+  assert.equal(calls.mutate.length, 0, 'nothing is deleted before the answer');
+  const [ask] = calls.confirms;
+  assert.equal(ask.title, 'Delete “Morning brief”?');
+  assert.equal(ask.variant, 'danger');
+  assert.equal(ask.initialFocus, 'cancel');
+  assert.equal(ask.guard, true);
+  await ask.onConfirm();
+  assert.deepEqual(calls.mutate, [['automation_delete', { id: 'auto-brief' }]]);
+  assert.deepEqual(state.automations.runs.items.map(r => r.id), ['run-3']);
+});
+
+test('saving routes a sentence to the field it is about, when that field is shown', async () => {
+  const sentence = { code: 'validation', field: 'senders', message: 'Add at least one sender or domain for this trigger.' };
+  const fails = err => harness({ onMutate: () => { throw err; } });
+  const event = draftFromAutomation(automationContract().automation.event.data);
+  assert.deepEqual(await fails(sentence).ctl.save({ ...event, senders: '' }), { error: { field: 'auto-senders', message: sentence.message } });
+  // The same sentence about a field the schedule doesn't show goes to the dialog's error line.
+  await assert.rejects(fails(sentence).ctl.save(newAutomationDraft()), err => err === sentence);
+  const stale = { code: 'stale_view', message: 'Your inbox or calendar updated while this was open.' };
+  await assert.rejects(fails(stale).ctl.save(event), err => err === stale);
+  // A cap that isn't a number never reaches native.
+  const capped = harness();
+  assert.deepEqual(await capped.ctl.save({ ...event, profile: 'codemie:prod', cap: 'a lot' }), { error: { field: 'auto-cap', message: 'Enter the cost cap in US dollars, for example 0.50.' } });
+  assert.equal(capped.calls.mutate.length, 0);
+  // Saved: the record and whether native put the card on Today.
+  const saved = harness({ onMutate: (_op, data) => ({ record: { id: 'auto-7', data }, todayCard: true }) });
+  const result = await saved.ctl.save(newAutomationDraft());
+  assert.equal(result.record.id, 'auto-7');
+  assert.equal(result.todayCard, true);
+});
+
+test('a notification about a run opens that run in the Run log', async () => {
+  assert.deepEqual(notificationTarget({ runId: 'run-2', automationId: 'auto-brief', workspaceId: 'personal' }), { tab: 'runs', filter: 'auto-brief', expanded: ['run-2'] });
+  assert.equal(notificationTarget({ itemId: 'm-1' }), null);
+  assert.equal(notificationTarget(null), null);
+  const { ctl, state, calls } = harness();
+  state.route = 'today';
+  await ctl.openRun('run-2', 'auto-brief');
+  assert.deepEqual(calls.route, [['automations', 'runs']]);
+  assert.equal(state.automations.runs.filter, 'auto-brief');
+  assert.deepEqual(state.automations.runs.expanded, ['run-2']);
+  assert.equal(state.automations.runs.items, null, 'read again for that automation');
+});
+
+test('a notification about a held reply opens that approval in Approvals & Catch-up', async () => {
+  assert.deepEqual(notificationTarget({ approvalId: 'ap-1', workspaceId: 'personal', runId: null }), { tab: 'catchup', approvalId: 'ap-1' });
+  const { ctl, state, calls } = hubHarness();
+  state.route = 'today';
+  await ctl.openApproval('ap-1');
+  assert.deepEqual(calls.route, [['automations', 'catchup']]);
+  assert.deepEqual(calls.focus.at(-1), ['[data-keep="approval:ap-1:0"]', '[data-approval="ap-1"] [data-action="approve-send"]']);
+});
+
+test('run links open through native by index, and Copy takes the output as text', async () => {
+  const { ctl, state, calls } = harness({ pages: [{ opened: true }] });
+  state.automations.runs.items = [run1];
+  await ctl.handle('run-link', control({ id: 'run-1', link: '0' }));
+  assert.deepEqual(calls.query, [['open_source', { kind: 'automation_run', id: 'run-1', link: 0 }]]);
+  await ctl.handle('run-copy', control({ id: 'run-1' }));
+  assert.match(calls.copied[0], /^2 replies owed\n\n### Replies/);
+  await ctl.handle('run-toggle', control({ id: 'run-1' }));
+  assert.deepEqual(state.automations.runs.expanded, ['run-1']);
+  await ctl.handle('run-toggle', control({ id: 'run-1' }));
+  assert.deepEqual(state.automations.runs.expanded, []);
+});
+
+// ---------------------------------------------------------------- the hub (spec 5.6)
+
+const twinSnap = () => withTwin(snapshotOf(), NOW);
+const STALE = 'New messages arrived in this conversation since the draft was held. Inspect the thread before sending.';
+const failure = (code, message, field) => Object.assign(new Error(message), { code, ...(field ? { field } : {}) });
+
+/** A controller over fakes for the hub: `answers[op]` answers `store.query` (a function gets the
+ *  data; an Error is thrown) and `onMutate(op, data)` answers writes. */
+function hubHarness({ snapshot = twinSnap(), answers = {}, onMutate, onRender, visible = ['auto-catchup'], modal = null } = {}) {
+  const calls = { mutate: [], query: [], render: 0, route: [], toasts: [], confirms: [], modals: [], focus: [], connect: [], picked: 0, later: [] };
+  const state = { route: 'automations', ai: { status: 'ready', ...aiStatus('both') }, automations: newAutomationsState({ tab: 'catchup' }) };
+  const answer = (op, data) => {
+    const a = answers[op];
+    if (a instanceof Error) throw a;
+    return typeof a === 'function' ? a(data) : a;
+  };
+  const ctl = createAutomationsController({
+    state, snap: () => snapshot,
+    store: { query: async (op, data) => { calls.query.push([op, data]); return answer(op, data); } },
+    mutate: async (op, data) => { calls.mutate.push([op, data]); return onMutate ? onMutate(op, data) : {}; },
+    route: async (name, tab) => { calls.route.push([name, tab]); state.route = name; if (tab) state.automations.tab = tab; },
+    render: async () => { calls.render++; return onRender?.(); },
+    openModal: options => { calls.modals.push(options); return modal || { close: () => {}, querySelector: () => null, classList: { add: () => {} } }; },
+    confirmModal: options => { calls.confirms.push(options); },
+    toast: (message, tone) => calls.toasts.push([message, tone]),
+    ensureClaudeChoice: async () => 'claude', writeText: async () => {},
+    later: (fn, ms) => calls.later.push([fn, ms]), dock: { visible: () => visible },
+    focus: selectors => calls.focus.push(selectors),
+    connect: async caps => { calls.connect.push(caps); },
+    pickFolder: async () => { calls.picked++; return '/work/reference'; },
+  });
+  return { ctl, state, calls, snapshot };
+}
+
+// The 7b hub shows no template that opens on mail or Teams senders with none named (only v1's
+// `draft-replies`, kept for old links, does), so no browser check reaches this: the editor puts
+// the cursor in From when the trigger needs senders and has none.
+test('an editor that opens on mail or Teams senders with none named puts the cursor in From', async () => {
+  const focused = [];
+  const field = { focus: options => focused.push(options) };
+  const modal = { close: () => {}, classList: { add: () => {} }, querySelector: selector => (selector === '#auto-senders' ? field : null) };
+  const { ctl, calls } = hubHarness({ modal });
+  await ctl.handle('automation-template', control({ id: 'draft-replies' }));
+  assert.equal(calls.modals.length, 1);
+  assert.match(calls.modals[0].body, /id="auto-senders"/);
+  assert.deepEqual(focused, [{ preventScroll: true }], 'From has the cursor');
+  // A Workflows template whose trigger is complete, and a new workflow: the cursor is left alone.
+  for (const id of ['daily-9am', 'sla-watchdog', 'pre-meeting-dossier']) await ctl.handle('automation-template', control({ id }));
+  await ctl.handle('automation-new', control());
+  assert.equal(calls.modals.length, 5);
+  assert.equal(focused.length, 1);
+});
+
+test('the hub’s actions all route to this controller', () => {
+  for (const action of ['inspect-event', 'close-inspector', 'send-inspector-followup', 'approve-send', 'dismiss-approval', 'downgrade-rule', 'select-report', 'open-report', 'promote-report-tasks', 'rule-field', 'open-new-rule', 'open-learn-style', 'save-playbook', 'save-standalone']) {
+    assert.ok(HUB_ACTIONS.has(action), action);
+  }
+  // Old hash names: the list and the templates are Workflows now.
+  assert.equal(newAutomationsState().tab, 'catchup');
+});
+
+test('Approve & send sends the edited lines; a stale thread opens the inspector and Send anyway forces it', async () => {
+  const { inspect } = twinContract();
+  let refuse = true;
+  const { ctl, state, calls } = hubHarness({
+    answers: { twin_event_inspect: inspect },
+    onMutate: (op, data) => {
+      if (op === 'twin_approval_resolve' && !data.forceAfterReview && refuse) throw failure('conflict', STALE);
+      return { resolved: true, outcome: 'approved_sent', approvalId: data.approvalId, sentLines: 1 };
+    },
+  });
+  const ui = state.automations;
+  // Claude's bracketed choice still in the line: nothing is sent.
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan' }));
+  assert.equal(calls.mutate.length, 0);
+  assert.match(ui.errors['approval:ap-release-chan'].message, /\[Thursday 18:00 UTC \/ Friday 09:00 UTC\]/);
+  // Typed over: sent as edited. The channel reply has no Reply all.
+  ctl.input({ dataset: { keep: 'approval:ap-release-chan:0' }, value: 'We can lock Thursday 18:00 UTC once SRE confirms.' });
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-release-chan', action: 'approve_send', editedMessages: ['We can lock Thursday 18:00 UTC once SRE confirms.'] }]);
+  // Refused because the thread moved: the card says so and the inspector shows the thread.
+  assert.equal(ui.errors['approval:ap-release-chan'].force, true);
+  assert.deepEqual(calls.query.at(-1), ['twin_event_inspect', { eventId: 'ap-release-chan' }]);
+  assert.equal(ui.inspector.answer, inspect);
+  assert.deepEqual(ui.inspector.notice.force, { action: 'approve-send', id: 'ap-release-chan' });
+  // Send anyway: the same lines, forced after review; the drawer closes.
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan', force: 'true' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-release-chan', action: 'approve_send', editedMessages: ['We can lock Thursday 18:00 UTC once SRE confirms.'], forceAfterReview: true }]);
+  assert.equal(ui.inspector, null);
+  assert.equal(ui.errors['approval:ap-release-chan'], undefined);
+  assert.equal(ui.text['approval:ap-release-chan:0'], undefined, 'the edit is done with');
+  assert.match(calls.toasts.at(-1)[0], /Sent to Engineering · Release/);
+  // Mail: the reply-all choice goes with it.
+  refuse = false;
+  ctl.input({ dataset: { keep: 'approval:ap-roadmap-budget:0' }, value: 'Hi Priya,\n\nLet’s review the Q4 cap first.\n\nBest,\nTaylor' });
+  await ctl.handle('automation-reply-all', control({ id: 'ap-roadmap-budget' }, { value: 'all' }));
+  await ctl.handle('approve-send', control({ id: 'ap-roadmap-budget' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-roadmap-budget', action: 'approve_send', editedMessages: ['Hi Priya,\n\nLet’s review the Q4 cap first.\n\nBest,\nTaylor'], replyAll: true }]);
+});
+
+test('Approve & send claimed as dispatching returns at once and settles when snapshotChanged lands', async () => {
+  const { inspect, digest } = twinContract();
+  const { ctl, state, calls, snapshot } = hubHarness({
+    answers: { twin_event_inspect: inspect, twin_digest: digest },
+    onMutate: (_op, data) => ({ resolved: false, state: 'dispatching', status: 'dispatching', approvalId: data.approvalId }),
+  });
+  const ui = state.automations;
+  ctl.input({ dataset: { keep: 'approval:ap-release-chan:0' }, value: 'We can lock Thursday 18:00 UTC once SRE confirms.' });
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan' }));
+  assert.match(calls.toasts.at(-1)[0], /^Sending to Engineering · Release/);
+  assert.equal(ui.text['approval:ap-release-chan:0'], 'We can lock Thursday 18:00 UTC once SRE confirms.', 'edit stays until background send finishes');
+
+  // While still `dispatching` in the snapshot, nothing settles yet.
+  const dispatchingSnap = {
+    ...snapshot,
+    records: snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 1, data: { ...r.data, status: 'dispatching', dispatchedAt: Math.floor(Date.now() / 1000) } } : r)),
+  };
+  ctl.snapshotChanged(dispatchingSnap);
+  assert.equal(calls.toasts.filter(([, tone]) => tone === 'success').length, 0);
+
+  // Background live check catches a newer message and restores `pending` with `lastError`: opens the inspector with Send anyway.
+  const movedSnap = {
+    ...snapshot,
+    records: snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 2, data: { ...r.data, status: 'pending', lastError: { code: 'conflict', message: STALE } } } : r)),
+  };
+  ctl.snapshotChanged(movedSnap);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.errors['approval:ap-release-chan']?.force, true);
+  assert.equal(ui.inspector?.answer, inspect);
+
+  // Send anyway claims `dispatching` again, then settles as `sent` -> toast + edit cleared.
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan', force: 'true' }));
+  const sentSnap = {
+    ...snapshot,
+    records: [
+      ...snapshot.records.map(r => (r.id === 'ap-release-chan' ? { ...r, updatedAt: r.updatedAt + 3, data: { ...r.data, status: 'sent' } } : r)),
+      { id: 'act-sent-1', kind: 'twin_activity', updatedAt: Math.floor(Date.now() / 1000), data: { approvalId: 'ap-release-chan', outcome: 'approved_sent' } },
+    ],
+  };
+  ctl.snapshotChanged(sentSnap);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(calls.toasts.at(-1)[0], /^Sent to Engineering · Release\./);
+  assert.equal(ui.text['approval:ap-release-chan:0'], undefined);
+});
+
+test('an approval Microsoft won’t send yet asks for consent; dismiss and draft-only resolve it', async () => {
+  const { ctl, state, calls } = hubHarness({
+    onMutate: (op, data) => {
+      if (data.action === 'approve_send') throw failure('permission_required', 'Authorize Mail.Send in Microsoft settings before sending.');
+      return { resolved: true, outcome: data.action === 'dismiss' ? 'dismissed' : 'downgraded_to_draft', downgradedRuleId: 'rule-mail-stakeholders' };
+    },
+  });
+  ctl.input({ dataset: { keep: 'approval:ap-roadmap-budget:0' }, value: 'Hi Priya, let’s review the cap first.' });
+  await ctl.handle('approve-send', control({ id: 'ap-roadmap-budget' }));
+  assert.deepEqual(state.automations.errors['approval:ap-roadmap-budget'], { message: 'Authorize Mail.Send in Microsoft settings before sending.', consent: 'mail_send' });
+  await ctl.handle('automation-consent', control({ cap: 'mail_send' }));
+  assert.deepEqual(calls.connect, [['mail_send']]);
+  await ctl.handle('dismiss-approval', control({ id: 'ap-release-chan' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-release-chan', action: 'dismiss' }]);
+  await ctl.handle('downgrade-rule', control({ id: 'ap-roadmap-budget' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_approval_resolve', { approvalId: 'ap-roadmap-budget', action: 'draft_only' }]);
+  assert.match(calls.toasts.at(-1)[0], /draft/i);
+});
+
+test('the inspector reads the event, takes focus, closes on Escape and gives focus back', async () => {
+  const { inspect } = twinContract();
+  const { ctl, state, calls } = hubHarness({ answers: { twin_event_inspect: data => (data.eventId === 'gone' ? Promise.reject(failure('not_found', 'This event is no longer available.')) : inspect) } });
+  const ui = state.automations;
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  assert.deepEqual(calls.query, [['twin_event_inspect', { eventId: 'act-jordan-1' }]]);
+  assert.equal(ui.inspector.answer, inspect);
+  assert.equal(ui.inspector.loading, false);
+  assert.deepEqual(calls.focus.at(-1), ['.ws-drawer [data-action="close-inspector"]']);
+  // Keys other than Escape, and Escape while composing, do nothing.
+  assert.equal(await ctl.key({ key: 'Enter', preventDefault() {} }), false);
+  assert.equal(await ctl.key({ key: 'Escape', isComposing: true, preventDefault() {} }), false);
+  let prevented = false;
+  assert.equal(await ctl.key({ key: 'Escape', preventDefault() { prevented = true; } }), true);
+  assert.ok(prevented);
+  assert.equal(ui.inspector, null);
+  assert.deepEqual(calls.focus.at(-1), ['[data-action="inspect-event"][data-id="act-jordan-1"]']);
+  assert.equal(await ctl.key({ key: 'Escape', preventDefault() {} }), false, 'nothing open');
+  // A failure is a sentence in the drawer.
+  await ctl.handle('inspect-event', control({ id: 'gone' }));
+  assert.equal(ui.inspector.error, 'This event is no longer available.');
+  await ctl.handle('close-inspector', control());
+  assert.equal(ui.inspector, null);
+});
+
+test('a follow-up goes into the thread checked against what was read; a newer message stops it', async () => {
+  const { inspect } = twinContract();
+  let stale = true;
+  const { ctl, state, calls } = hubHarness({
+    answers: { twin_event_inspect: inspect },
+    onMutate: (op, data) => {
+      if (stale && !data.forceAfterReview) throw failure('conflict', 'New messages arrived in this conversation. Inspect the thread before sending.');
+      return { sent: true };
+    },
+  });
+  const ui = state.automations;
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  // Nothing typed: nothing sent.
+  await ctl.handle('send-inspector-followup', control({ id: 'act-jordan-1', inspectedAt: '1794998300' }));
+  assert.equal(calls.mutate.length, 0);
+  assert.match(ui.inspector.notice.message, /Write the follow-up first/);
+  ctl.input({ id: 'inspector-followup', dataset: {}, value: 'Checklist is in the channel now.' });
+  await ctl.handle('send-inspector-followup', control({ id: 'act-jordan-1', inspectedAt: '1794998300' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_followup_send', { eventId: 'act-jordan-1', body: 'Checklist is in the channel now.', inspectedAt: 1794998300 }]);
+  assert.deepEqual(ui.inspector.notice.force, { action: 'send-inspector-followup', id: 'act-jordan-1' });
+  assert.equal(calls.query.filter(([op]) => op === 'twin_event_inspect').length, 2, 'the thread is read again');
+  await ctl.handle('send-inspector-followup', control({ id: 'act-jordan-1', force: 'true', inspectedAt: '1794998300' }));
+  assert.deepEqual(calls.mutate.at(-1), ['twin_followup_send', { eventId: 'act-jordan-1', body: 'Checklist is in the channel now.', inspectedAt: 1794998300, forceAfterReview: true }]);
+  assert.equal(ui.text.followup, undefined);
+  assert.equal(ui.inspector.notice, null);
+  stale = false;
+});
+
+test('a follow-up belongs to its thread: another event’s drawer opens empty and sends nothing', async () => {
+  const { inspect } = twinContract();
+  const { ctl, state, calls } = hubHarness({ answers: { twin_event_inspect: inspect }, onMutate: () => ({ sent: true }) });
+  const ui = state.automations;
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  ctl.input({ id: 'inspector-followup', dataset: {}, value: 'For Jordan only.' });
+  assert.deepEqual(ui.text.followup, { eventId: 'act-jordan-1', text: 'For Jordan only.' });
+  // Closed and opened again on the same thread: still there.
+  await ctl.key({ key: 'Escape', preventDefault() {} });
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  assert.deepEqual(ui.text.followup, { eventId: 'act-jordan-1', text: 'For Jordan only.' });
+  // Another thread: the text is gone, and Send there posts nothing.
+  await ctl.handle('inspect-event', control({ id: 'act-other' }));
+  assert.equal(ui.text.followup, undefined);
+  await ctl.handle('send-inspector-followup', control({ id: 'act-other' }));
+  assert.equal(calls.mutate.length, 0);
+  assert.match(ui.inspector.notice.message, /Write the follow-up first/);
+});
+
+test('a send on its way can’t go twice: a second click sends nothing until it is done', async () => {
+  const { inspect } = twinContract();
+  const pending = [];
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const { ctl, state, calls } = hubHarness({
+    answers: { twin_event_inspect: inspect },
+    onMutate: () => new Promise(resolve => pending.push(resolve)),
+  });
+  const ui = state.automations;
+  // A forced follow-up (no native claim guards it): the second click is a no-op while the first is out.
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  ctl.input({ id: 'inspector-followup', dataset: {}, value: 'Checklist is in the channel now.' });
+  const first = ctl.handle('send-inspector-followup', control({ id: 'act-jordan-1', force: 'true' }));
+  await settle();
+  assert.equal(ui.sending['followup:act-jordan-1'], true);
+  assert.equal(pending.length, 1, 'the first send is out');
+  const rendersBefore = calls.render;
+  await ctl.handle('send-inspector-followup', control({ id: 'act-jordan-1', force: 'true' }));
+  assert.equal(calls.mutate.filter(([op]) => op === 'twin_followup_send').length, 1);
+  assert.equal(calls.render, rendersBefore, 'the second click does nothing at all');
+  pending.shift()({ sent: true });
+  await first;
+  assert.equal(ui.sending['followup:act-jordan-1'], undefined);
+  // Approvals too, keyed by the approval: Approve & send, Send anyway or Dismiss while one is out.
+  ctl.input({ dataset: { keep: 'approval:ap-release-chan:0' }, value: 'We can lock Thursday 18:00 UTC once SRE confirms.' });
+  const approving = ctl.handle('approve-send', control({ id: 'ap-release-chan' }));
+  await settle();
+  assert.equal(ui.sending['approval:ap-release-chan'], true);
+  assert.equal(pending.length, 1, 'the approval is out');
+  await ctl.handle('approve-send', control({ id: 'ap-release-chan', force: 'true' }));
+  await ctl.handle('dismiss-approval', control({ id: 'ap-release-chan' }));
+  assert.equal(calls.mutate.filter(([op]) => op === 'twin_approval_resolve').length, 1);
+  pending.shift()({ resolved: true, outcome: 'approved_sent' });
+  await approving;
+  assert.equal(ui.sending['approval:ap-release-chan'], undefined);
+  // A report's tasks: a second Add to Tasks while they are on their way adds none.
+  const adding = ctl.handle('promote-report-tasks', control({ id: 'run-report-daily' }));
+  await settle();
+  assert.equal(ui.sending['report-tasks:run-report-daily'], true);
+  await ctl.handle('promote-report-tasks', control({ id: 'run-report-daily' }));
+  assert.equal(calls.mutate.filter(([op]) => op === 'task_save').length, 1, 'only the first task of the first click is out');
+  while (pending.length) {
+    pending.shift()({ id: 'task-1' });
+    await settle();
+  }
+  await adding;
+  assert.equal(calls.mutate.filter(([op]) => op === 'task_save').length, 2);
+  assert.equal(ui.sending['report-tasks:run-report-daily'], undefined);
+});
+
+test('a redraw that fails as a send starts never leaves the send stuck on its way', async () => {
+  let failNext = true;
+  const { ctl, state, calls } = hubHarness({ onRender: () => { if (failNext) { failNext = false; throw new Error('draw failed'); } } });
+  await assert.rejects(ctl.handle('promote-report-tasks', control({ id: 'run-report-daily' })), /draw failed/);
+  assert.equal(state.automations.sending['report-tasks:run-report-daily'], undefined, 'the key is cleared');
+  // So the next click goes out.
+  await ctl.handle('promote-report-tasks', control({ id: 'run-report-daily' }));
+  assert.equal(calls.mutate.filter(([op]) => op === 'task_save').length, 2);
+});
+
+test('Tune rule closes the drawer and opens the rule in Communication Rules', async () => {
+  const { inspect } = twinContract();
+  const { ctl, state, calls } = hubHarness({ answers: { twin_event_inspect: inspect } });
+  await ctl.handle('inspect-event', control({ id: 'act-jordan-1' }));
+  await ctl.handle('automations-tab', control({ tab: 'rules', rule: 'rule-dm-jordan' }));
+  assert.deepEqual(calls.route.at(-1), ['automations', 'rules']);
+  assert.equal(state.automations.inspector, null);
+  assert.equal(state.automations.rule, 'rule-dm-jordan');
+  assert.deepEqual(calls.focus.at(-1), ['[data-action="automation-rule-toggle"][data-id="rule-dm-jordan"]']);
+  // Old hash names open Workflows.
+  await ctl.handle('automations-tab', control({ tab: 'templates' }));
+  assert.deepEqual(calls.route.at(-1), ['automations', 'workflows']);
+});
+
+test('a rule field saves the whole rule with that one change', async () => {
+  const { ctl, state, calls, snapshot } = hubHarness({ onMutate: (op, data) => {
+    if (data.playbook === 'Bad Slug') throw failure('validation', 'Choose "auto" or a valid playbook slug.', 'playbook');
+    return { id: data.id };
+  } });
+  const base = { id: 'rule-dm-jordan', enabled: true, targetKind: 'dm', targetRef: 'chat:chat-jordan', label: 'Jordan Lee', relevance: 'direct', topics: [], playbook: 'close-teammates', mode: 'auto', settleSecs: 45, deliveryShape: 'burst', confidenceThreshold: 0.85 };
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'mode' }, { value: 'draft' }));
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_save', { ...base, mode: 'draft' }]);
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'settleSecs' }, { value: '90' }));
+  assert.deepEqual(calls.mutate.at(-1)[1].settleSecs, 90);
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'confidenceThreshold' }, { value: '0.9' }));
+  assert.equal(calls.mutate.at(-1)[1].confidenceThreshold, 0.9);
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'topics' }, { value: 'release, rollout ,' }));
+  assert.deepEqual(calls.mutate.at(-1)[1].topics, ['release', 'rollout']);
+  await ctl.handle('automation-rule-toggle', control({ id: 'rule-dm-jordan' }, { checked: false }));
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_save', { ...base, enabled: false }]);
+  // Back to Auto-reply asks first; the select shows the old mode until the answer.
+  const saves = calls.mutate.length;
+  const select = control({ id: 'rule-dm-jordan', field: 'mode' }, { value: 'auto' });
+  snapshot.records.find(r => r.kind === 'comm_rule' && r.id === 'rule-dm-jordan').data.mode = 'draft';
+  await ctl.handle('rule-field', select);
+  assert.equal(calls.mutate.length, saves, 'nothing saved before the answer');
+  assert.equal(select.value, 'draft');
+  const sure = calls.confirms.at(-1);
+  assert.equal(sure.title, 'Let your Twin reply on its own in “Jordan Lee”?');
+  assert.equal(sure.confirm, 'Turn on auto-reply');
+  await sure.onConfirm();
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_save', { ...base, mode: 'auto' }]);
+  // The backend's sentence stays at the rule.
+  await ctl.handle('rule-field', control({ id: 'rule-dm-jordan', field: 'playbook' }, { value: 'Bad Slug' }));
+  assert.equal(state.automations.errors['rule:rule-dm-jordan'].message, 'Choose "auto" or a valid playbook slug.');
+  // Delete asks first.
+  await ctl.handle('automation-rule-delete', control({ id: 'rule-dm-jordan' }));
+  const ask = calls.confirms.at(-1);
+  assert.match(ask.title, /Jordan Lee/);
+  await ask.onConfirm();
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_delete', { id: 'rule-dm-jordan' }]);
+});
+
+test('the Inbox pill sets a conversation’s mode through comm_rule_save and says what happens next', async () => {
+  assert.ok(HUB_ACTIONS.has('twin-rule-mode'), 'app.js routes the pill’s menu here');
+  const { ctl, calls, snapshot } = hubHarness({ onMutate: (op, data) => ({ id: data.id || 'rule-new' }) });
+  const pick = (id, mode) => ctl.handle('twin-rule-mode', control({ id, mode }));
+  // Jordan's chat: its own rule, whole, in draft mode.
+  await pick('c-reply-1', 'draft');
+  const [op, saved] = calls.mutate.at(-1);
+  assert.equal(op, 'comm_rule_save');
+  assert.deepEqual({ id: saved.id, mode: saved.mode, enabled: saved.enabled, playbook: saved.playbook }, { id: 'rule-dm-jordan', mode: 'draft', enabled: true, playbook: 'close-teammates' });
+  assert.match(calls.toasts.at(-1)[0], /^Auto-draft on for “Jordan Lee”/);
+  // Priya's mail: Auto-reply sends as the person, so it asks first and writes nothing before.
+  let writes = calls.mutate.length;
+  await pick('m-reply-1', 'auto');
+  assert.equal(calls.mutate.length, writes, 'nothing saved before the answer');
+  const ask = calls.confirms.at(-1);
+  assert.equal(ask.title, 'Let your Twin reply on its own in “mail from Priya Natarajan”?');
+  assert.match(ask.text, /at least 92% sure/, "the threshold of the rule it is made like");
+  assert.doesNotMatch(ask.text, /paused/, 'auto-replies are on: nothing else changes');
+  await ask.onConfirm();
+  assert.deepEqual(calls.mutate.at(-1)[1].targetRef, 'priya.n@example.test');
+  assert.equal(calls.mutate.at(-1)[1].mode, 'auto');
+  assert.equal(calls.mutate.at(-1)[1].id, undefined, 'a new rule gets its id from native');
+  assert.equal(calls.mutate.filter(([op]) => op === 'autopilot_set').length, 0);
+  assert.match(calls.toasts.at(-1)[0], /^Auto-reply on for “mail from Priya Natarajan”/);
+  // Auto-replies paused: the question says this turns them on, naming the other Auto-reply rules.
+  snapshot.records.find(r => r.kind === 'twin_settings').data.armed = false;
+  await pick('c-reply-2', 'auto');
+  const paused = calls.confirms.at(-1);
+  assert.match(paused.text, /Auto-replies are paused for every rule now, so this turns them on: 2 other rules set to Auto-reply will start sending too\./);
+  await paused.onConfirm();
+  assert.deepEqual(calls.mutate.at(-1), ['autopilot_set', { armed: true }]);
+  assert.equal(calls.mutate.at(-2)[1].mode, 'auto');
+  // Off.
+  await pick('c-reply-1', 'off');
+  assert.equal(calls.mutate.at(-1)[1].mode, 'off');
+  assert.match(calls.toasts.at(-1)[0], /^Reply Twin off for “Jordan Lee”/);
+  // The mode it already has, a message that is gone or your own mail: nothing is written.
+  writes = calls.mutate.length;
+  await pick('c-reply-1', 'auto');
+  await assert.rejects(pick('no-such-message', 'auto'), /no longer in Connect/);
+  await assert.rejects(pick('m-thread-mine', 'auto'), /cannot answer/);
+  assert.equal(calls.mutate.length, writes);
+  // A refusal reaches app.js, which shows it.
+  const refusing = hubHarness({ onMutate: () => { throw failure('validation', 'You can keep up to 200 communication rules. Delete one first.'); } });
+  await assert.rejects(refusing.ctl.handle('twin-rule-mode', control({ id: 'c-reply-2', mode: 'draft' })), /up to 200/);
+});
+
+test('Autopilot asks before it arms, and pauses at once', async () => {
+  const { ctl, calls } = hubHarness();
+  const box = control({}, { checked: true });
+  await ctl.handle('automation-autopilot', box);
+  assert.equal(calls.mutate.length, 0, 'nothing armed before the answer');
+  assert.equal(box.checked, false, 'the switch waits for the answer');
+  // Only the rules set to Auto-reply send: the question names them.
+  assert.equal(calls.confirms[0].title, 'Turn auto-replies on?');
+  assert.match(calls.confirms[0].text, /Only rules whose Mode is Auto-reply send on their own: “Engineering · Release”, “Jordan Lee”\./);
+  await calls.confirms[0].onConfirm();
+  assert.deepEqual(calls.mutate.at(-1), ['autopilot_set', { armed: true }]);
+  await ctl.handle('automation-autopilot', control({}, { checked: false }));
+  assert.deepEqual(calls.mutate.at(-1), ['autopilot_set', { armed: false }]);
+});
+
+test('reports: pick one, open one from Workflows, and turn its suggested tasks into tasks', async () => {
+  const { ctl, state, calls } = hubHarness();
+  await ctl.handle('select-report', control({ id: 'run-report-weekly' }));
+  assert.equal(state.automations.report, 'run-report-weekly');
+  await ctl.handle('open-report', control({ id: 'run-report-daily' }));
+  assert.equal(state.automations.report, 'run-report-daily');
+  assert.deepEqual(calls.route.at(-1), ['automations', 'reports']);
+  await ctl.handle('promote-report-tasks', control({ id: 'run-report-daily' }));
+  assert.deepEqual(calls.mutate.filter(([op]) => op === 'task_save'), [
+    ['task_save', { text: 'Send Q4 roadmap section 3 comments to Priya', status: 'todo', owner: 'You', log: 'Created by workflow "09:00 Daily plan & prep"', due: '2026-11-20' }],
+    ['task_save', { text: 'Verify EU tenant rollout checklist', status: 'todo', owner: 'You', log: 'Created by workflow "09:00 Daily plan & prep"', due: '2026-11-19' }],
+  ]);
+  assert.match(calls.toasts.at(-1)[0], /2 tasks added/);
+});
+
+test('the new rule dialog saves each kind; the channel list loads and asks for access when refused', async () => {
+  let refused = true;
+  const { ctl, calls, snapshot } = hubHarness({ onMutate: (op, data) => {
+    if (op === 'sources_more' && refused) throw failure('permission_required', 'Enable Teams channel read access first.');
+    // Like native: the saved rule, with its id and defaults.
+    return { id: data.id || 'rule-new', rule: { settleSecs: 60, deliveryShape: 'playbook_default', confidenceThreshold: 0.85, ...data, id: data.id || 'rule-new' } };
+  } });
+  await ctl.handle('open-new-rule', control());
+  const [modal] = calls.modals;
+  assert.match(modal.title, /communication rule/i);
+  const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
+  const jordan = { 'rule-kind': 'dm', 'rule-target-chat': 'chat:chat-jordan', 'rule-mode': 'draft', 'rule-relevance': 'direct', 'rule-playbook': 'auto', 'rule-label': '' };
+  // Jordan's chat has a rule already: a second one would only compete with it, so nothing is saved.
+  const saves = calls.mutate.length;
+  await assert.rejects(modal.onSubmit(f(jordan)), /has a rule already\. Change it in the rules list\./);
+  assert.equal(calls.mutate.length, saves);
+  snapshot.records = snapshot.records.filter(r => !(r.kind === 'comm_rule' && r.id === 'rule-dm-jordan'));
+  await modal.onSubmit(f(jordan));
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_save', { targetKind: 'dm', targetRef: 'chat:chat-jordan', label: 'Jordan Lee', mode: 'draft', relevance: 'direct', playbook: 'auto', topics: [], enabled: true }]);
+  assert.match(calls.toasts.at(-1)[0], /Rule added/);
+  // Auto-reply in the dialog: the rule is saved drafting, then asks before it sends.
+  snapshot.records = snapshot.records.filter(r => !(r.kind === 'comm_rule' && r.id === 'rule-dm-jordan'));
+  const autoJordan = { ...jordan, 'rule-mode': 'auto' };
+  await modal.onSubmit(f(autoJordan));
+  assert.equal(calls.mutate.at(-1)[1].mode, 'draft', 'saved as Auto-draft first');
+  assert.equal(calls.confirms.length, 0, 'asks only after the dialog is closed');
+  await calls.later.at(-1)[0]();
+  const askAuto = calls.confirms.at(-1);
+  assert.equal(askAuto.title, 'Let your Twin reply on its own in “Jordan Lee”?');
+  await askAuto.onConfirm();
+  assert.deepEqual(calls.mutate.at(-1), ['comm_rule_save', { id: 'rule-new', enabled: true, targetKind: 'dm', targetRef: 'chat:chat-jordan', label: 'Jordan Lee', relevance: 'direct', topics: [], playbook: 'auto', mode: 'auto', settleSecs: 60, deliveryShape: 'playbook_default', confidenceThreshold: 0.85 }]);
+  // Channels: loaded with sources_more; a refusal offers access.
+  snapshot.records = snapshot.records.filter(r => r.id !== 'channels');
+  const form = { querySelector: () => null };
+  await ctl.handle('automation-load-channels', control({}, { closest: () => form }));
+  assert.deepEqual(calls.mutate.at(-1), ['sources_more', { kind: 'channels' }]);
+  assert.deepEqual(ctl.ruleFormState().channelError, { message: 'Enable Teams channel read access first.', consent: 'channels' });
+  await ctl.handle('automation-consent', control({ cap: 'channels' }));
+  assert.deepEqual(calls.connect.at(-1), ['channels']);
+  refused = false;
+});
+
+test('Learn my voice reads sent messages, then the draft playbook is reviewed and saved', async () => {
+  const { pack } = twinContract();
+  const { ctl, state, calls } = hubHarness({
+    answers: { skill_learn_voice: { slug: 'close-teammates', draftMarkdown: '---\nname: Close Teammates\n---\nShort and direct.', sampleCount: 14 }, skill_pack_status: pack },
+    onMutate: () => ({ saved: true, pack }),
+  });
+  await ctl.handle('open-learn-style', control());
+  const [learn] = calls.modals;
+  const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
+  await learn.onSubmit(f({ 'learn-slug': 'close-teammates', 'learn-scope': 'dm', 'learn-target': '' }));
+  assert.deepEqual(calls.query.at(-1), ['skill_learn_voice', { slug: 'close-teammates', scopeKind: 'dm', targetRef: '*' }]);
+  const review = calls.modals[1];
+  assert.match(review.body, /Short and direct\./);
+  assert.match(review.body, /14 sent messages/);
+  await review.onSubmit(f({ 'learn-markdown': '---\nname: Close Teammates\n---\nShort, direct, friendly.' }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_playbook_save', { slug: 'close-teammates', markdown: '---\nname: Close Teammates\n---\nShort, direct, friendly.' }]);
+  assert.equal(state.automations.pack.data, pack);
+  assert.equal(state.automations.playbook, 'close-teammates');
+  // A slug that isn't one stays in the dialog.
+  await assert.rejects(learn.onSubmit(f({ 'learn-slug': 'Close Teammates!', 'learn-scope': 'auto', 'learn-target': '' })), /lowercase letters, digits, or hyphens/);
+});
+
+test('playbooks and context cards save their edited Markdown; folders and sync change the pack', async () => {
+  const { pack } = twinContract();
+  const { ctl, state, calls } = hubHarness({ answers: { skill_pack_status: pack }, onMutate: (op, data) => {
+    if (op === 'skill_playbook_save' && !data.markdown.trim()) throw failure('validation', 'Playbook Markdown cannot be empty.', 'markdown');
+    return { saved: true, pack };
+  } });
+  ctl.input({ dataset: { keep: 'playbook:project-channels' }, value: '# Project channels\nKeep it short.' });
+  await ctl.handle('save-playbook', control({ slug: 'project-channels' }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_playbook_save', { slug: 'project-channels', markdown: '# Project channels\nKeep it short.' }]);
+  assert.equal(state.automations.text['playbook:project-channels'], undefined);
+  ctl.input({ dataset: { keep: 'playbook:project-channels' }, value: '   ' });
+  await ctl.handle('save-playbook', control({ slug: 'project-channels' }));
+  assert.equal(state.automations.errors['playbook:project-channels'].message, 'Playbook Markdown cannot be empty.');
+  ctl.input({ dataset: { keep: 'context:about-me' }, value: '# About me\nI lead the platform team.' });
+  await ctl.handle('save-standalone', control({ key: 'about-me' }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_context_save', { key: 'about-me', markdown: '# About me\nI lead the platform team.' }]);
+  // Reference folders, the sync to Claude's skills, a new pack and a vault.
+  await ctl.handle('automation-ref-add', control());
+  assert.deepEqual(calls.mutate.at(-1), ['skill_ref_folder_add', { path: '/work/reference' }]);
+  await ctl.handle('automation-ref-remove', control({ path: '/work/reference' }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_ref_folder_add', { path: '/work/reference', remove: true }]);
+  await ctl.handle('automation-pack-sync', control({}, { checked: true }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_ref_folder_add', { syncClaudeHome: true }]);
+  await ctl.handle('automation-pack-create', control());
+  assert.deepEqual(calls.mutate.at(-1), ['skill_ref_folder_add', { mode: 'standalone', scaffoldStandalone: true }]);
+  await ctl.handle('automation-pack-vault', control({ path: '/vaults/second-brain' }));
+  assert.deepEqual(calls.mutate.at(-1), ['skill_ref_folder_add', { mode: 'knowledge_vault', vaultRoot: '/vaults/second-brain' }]);
+  assert.ok(calls.query.filter(([op]) => op === 'skill_pack_status').length >= 4, 'the pack is read again after each change');
+});
+
+test('the catch-up and the skill pack load when their tabs come into view', async () => {
+  const { digest, pack } = twinContract();
+  const { ctl, state, calls } = hubHarness({
+    answers: { twin_digest: digest, skill_pack_status: pack },
+    onMutate: (op, data) => ({ ...digest, period: data.period, summary: 'Fresh summary.' }),
+    visible: ['auto-catchup', 'auto-studio'],
+  });
+  await ctl.follow();
+  assert.deepEqual(calls.query.map(([op, data]) => [op, data]).sort(), [['skill_pack_status', {}], ['twin_digest', { period: '24h' }]]);
+  assert.equal(state.automations.digest.data, digest);
+  assert.equal(state.automations.pack.data, pack);
+  await ctl.follow();
+  assert.equal(calls.query.length, 2, 'read once');
+  await ctl.handle('automation-digest-period', control({}, { value: '7d' }));
+  assert.deepEqual(calls.query.at(-1), ['twin_digest', { period: '7d' }]);
+  // Refresh asks Claude to summarize again: a write.
+  await ctl.handle('automation-digest-refresh', control());
+  assert.deepEqual(calls.mutate.at(-1), ['twin_digest', { period: '7d', refresh: true }]);
+  assert.equal(state.automations.digest.data.summary, 'Fresh summary.');
+});
+
+test('the hub’s writes go through over a background sync (rebase-safe)', () => {
+  // Each changes only what the person picked, or checks the thread itself before it sends.
+  for (const op of ['comm_rule_save', 'comm_rule_delete', 'autopilot_set', 'twin_approval_resolve', 'twin_followup_send', 'twin_digest', 'skill_playbook_save', 'skill_context_save', 'skill_ref_folder_add', 'sources_more']) {
+    assert.ok(REBASE_SAFE.has(op), op);
+  }
+});

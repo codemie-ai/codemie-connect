@@ -78,15 +78,25 @@ fn bundle_resources_ship_no_pkg_exe() {
 }
 
 /// Node and the CLI tree are downloaded on first launch (commands/runtime.rs);
-/// bundling them again would put ~200 MB back in the installer.
+/// bundling them again would put ~200 MB back in the installer. What ships is a
+/// `.cmd` shim for each command the pinned CLI declares (as npm would put on
+/// PATH, `proxy-daemon` included) and the runtime key.
 #[cfg(windows)]
 #[test]
 fn windows_bundle_ships_only_the_shims_and_the_runtime_key() {
-    for (src, target) in &resources_map() {
-        assert!(
-            (target.starts_with("bin/codemie") && target.ends_with(".cmd"))
-                || target == "bin/runtime-key",
-            "unexpected bundled resource {src} -> {target}: Node and the CLI are downloaded"
-        );
-    }
+    let lock: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string("../assets/codemie-cli/package-lock.json")
+            .expect("read the CLI lock file"),
+    )
+    .expect("parse the CLI lock file");
+    let bins = lock["packages"]["node_modules/@codemieai/code"]["bin"]
+        .as_object()
+        .expect("the CLI declares its commands");
+    let mut want: HashSet<String> = bins.keys().map(|b| format!("bin/{b}.cmd")).collect();
+    want.insert("bin/runtime-key".into());
+    let shipped: HashSet<String> = resources_map().into_values().collect();
+    assert_eq!(
+        shipped, want,
+        "the Windows bundle ships a shim per CLI command and the runtime key; Node and the CLI are downloaded"
+    );
 }

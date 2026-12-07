@@ -183,7 +183,11 @@ test('tauri.macos.conf.json ships the shim under every CLI command name, nothing
   const want = Object.fromEntries(Object.keys(cliBins).map((n) => [`../assets/macos/bin/${n}`, `bin/${n}`]));
   assert.deepEqual(conf.bundle.resources, want);
   for (const n of Object.keys(cliBins)) {
-    assert.equal(readFileSync(`assets/macos/bin/${n}`, 'utf8'), macShim, `assets/macos/bin/${n} must be the shim`);
+    const text = readFileSync(`assets/macos/bin/${n}`, 'utf8');
+    // Every other name is a link to `codemie`. Without symlink support (Windows,
+    // core.symlinks=false) git checks a link out as a file that holds its target.
+    const linkAsText = onWindows && n !== 'codemie' && text === 'codemie';
+    assert.ok(text === macShim || linkAsText, `assets/macos/bin/${n} must be the shim or a link to it`);
   }
 });
 
@@ -209,12 +213,22 @@ test('runtime.json pins a CLI that skips its own update prompt inside the app (0
   assert.ok(maj > 0 || min > 15 || (min === 15 && patch >= 7), `cliVersion ${rt.cliVersion} is below 0.15.7`);
 });
 
+// The CodeMie server answers 426 to a CLI older than 0.17.2: sign-in, agents and apps all fail.
+test('runtime.json pins a CLI the CodeMie server accepts (0.17.2 or later)', () => {
+  const rt = JSON.parse(readFileSync('runtime.json', 'utf8'));
+  const [maj, min, patch] = rt.cliVersion.split('.').map(Number);
+  assert.ok(maj > 0 || min > 17 || (min === 17 && patch >= 2), `cliVersion ${rt.cliVersion} is below 0.17.2`);
+});
+
 test('the shared tauri.conf.json declares no resources; each platform has its overlay', () => {
   const conf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
   assert.equal(conf.bundle.resources, undefined, 'a shared resource forces the other platform to stage it before cargo builds');
 });
 
 // ---- macOS shim, executed ------------------------------------------------------
+
+// These run the POSIX shim with /bin/sh against symlinked runtime dirs.
+const POSIX_ONLY = onWindows && 'runs the macOS shim with /bin/sh';
 
 function shimIn(dir, name = 'codemie') {
   const bin = join(dir, 'bin');
@@ -246,14 +260,14 @@ function runtime(home, { cliComplete = true, entries = ['codemie.js'] } = {}) {
   symlinkSync('cli-1', join(rt, 'cli'));
 }
 
-test('macOS shim with no runtime in HOME says to open CodeMie Connect once and exits 1', () => {
+test('macOS shim with no runtime in HOME says to open CodeMie Connect once and exits 1', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const r = execShim(shimIn(dir), join(dir, 'home'));
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Open CodeMie Connect once/);
 });
 
-test('macOS shim runs the linked runtime and passes arguments and exit code through', () => {
+test('macOS shim runs the linked runtime and passes arguments and exit code through', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home);
@@ -262,7 +276,7 @@ test('macOS shim runs the linked runtime and passes arguments and exit code thro
   assert.equal(r.status, 7);
 });
 
-test('macOS shim run as another command name runs that command', () => {
+test('macOS shim run as another command name runs that command', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home, { entries: ['codemie.js', 'codemie-claude.js', 'agent-executor.js'] });
@@ -270,7 +284,7 @@ test('macOS shim run as another command name runs that command', () => {
   assert.equal(execShim(shimIn(dir, 'codemie-code'), home).stdout.trim(), 'fake-node agent-executor.js');
 });
 
-test('macOS shim run as a command this CLI does not have says so and exits 127', () => {
+test('macOS shim run as a command this CLI does not have says so and exits 127', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home);
@@ -280,7 +294,7 @@ test('macOS shim run as a command this CLI does not have says so and exits 127',
   assert.equal(r.stdout, '');
 });
 
-test('macOS shim does not use a CLI dir without the .complete marker', () => {
+test('macOS shim does not use a CLI dir without the .complete marker', { skip: POSIX_ONLY }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const home = join(dir, 'home');
   runtime(home, { cliComplete: false });
@@ -316,7 +330,7 @@ test('the runtime overlay says Preparing CodeMie, shows progress and offers Try 
 test('the runtime bar keeps moving through the CLI step and fills when it is done', () => {
   const fn = renderer.slice(renderer.indexOf('async function ensureRuntime()'), renderer.indexOf('async function boot()'));
   assert.match(fn, /phase === 'cli'[\s\S]*setInterval\(/, 'npm gives no progress, so the bar has to move on its own');
-  assert.match(fn, /invoke\('ensure_runtime'\);\s*installing = false;\s*stopCreep\(\);\s*bar\.style\.width = '100%'/, 'it reaches 100% before the overlay closes');
+  assert.match(fn, /invoke\('ensure_runtime'\);\s*installing = false;\s*stopCreep\(\);\s*(?:if \(cancelled\) throw deferred\(\);\s*)?bar\.style\.width = '100%'/, 'it reaches 100% before the overlay closes');
   assert.match(fn, /catch \(err\) \{\s*installing = false;\s*stopCreep\(\);/, 'a failure stops it, so Try again starts from a still bar');
   assert.match(fn, /if \(installing && !creep\)/, 'a progress event arriving after the result never restarts it on the error screen');
 });
