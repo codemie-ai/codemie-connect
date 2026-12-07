@@ -164,6 +164,24 @@ fn opt_field(v: &serde_json::Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Where an SSO profile with no `codeMieUrl` signs in: its `baseUrl`'s origin, as the CLI does
+/// (`getPlatformUrl` takes `baseUrl` first for `ai-run-sso`, and keys the stored sign-in by
+/// origin). Profiles an older CLI wrote have only `baseUrl` (`…/code-assistant-api`); without
+/// this, Connect offered them no browser sign-in. Never a loopback address (a local proxy).
+fn sso_origin(p: &serde_json::Value) -> Option<String> {
+    if str_field(p, "provider") != "ai-run-sso" {
+        return None;
+    }
+    let url = url::Url::parse(&opt_field(p, "baseUrl")?).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    (matches!(url.scheme(), "http" | "https") && !loopback)
+        .then(|| url.origin().ascii_serialization())
+}
+
 /// Build the profile list from the parsed config. The active profile comes
 /// first, then the rest by name. A file with neither profiles nor an active
 /// profile is `no-configuration`; one whose active profile resolves to nothing
@@ -196,7 +214,7 @@ pub fn profiles_from_value(v: &serde_json::Value) -> CodemieProfiles {
             name: key.clone(),
             provider: str_field(p, "provider"),
             model: opt_field(p, "model"),
-            codemie_url: opt_field(p, "codeMieUrl"),
+            codemie_url: opt_field(p, "codeMieUrl").or_else(|| sso_origin(p)),
             codemie_project: workspace_project
                 .clone()
                 .or_else(|| opt_field(p, "codeMieProject")),
@@ -340,6 +358,27 @@ mod tests {
                 && !json.contains("apiKey")
         );
         assert!(json.contains("\"codemieProject\":\"EPM-CDME\""));
+    }
+
+    #[test]
+    fn an_sso_profile_with_only_a_base_url_signs_in_at_its_origin() {
+        let v = serde_json::json!({ "activeProfile": "old", "profiles": {
+            "old": { "provider": "ai-run-sso", "baseUrl": "https://codemie.lab.epam.com/code-assistant-api", "apiKey": "sso-provided" },
+            "new": { "provider": "ai-run-sso", "baseUrl": "https://codemie.lab.epam.com/code-assistant-api", "codeMieUrl": "https://codemie.example.test" },
+            "proxied": { "provider": "ai-run-sso", "baseUrl": "http://127.0.0.1:4001/api" },
+            "key": { "provider": "litellm", "baseUrl": "https://llm.example.test/v1" } } });
+        let url = |name: &str| {
+            profiles_from_value(&v)
+                .profiles
+                .into_iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .codemie_url
+        };
+        assert_eq!(url("old").as_deref(), Some("https://codemie.lab.epam.com"));
+        assert_eq!(url("new").as_deref(), Some("https://codemie.example.test"));
+        assert_eq!(url("proxied"), None);
+        assert_eq!(url("key"), None);
     }
 
     #[test]
