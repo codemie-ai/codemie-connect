@@ -5,6 +5,16 @@ use std::sync::Arc;
 fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
+
+/// Extracts the calendar ID from a URL like "/me/calendars/{calendarId}/events"
+fn extract_calendar_id_from_url(url: &str) -> Option<&str> {
+    let parts: Vec<&str> = url.split('/').collect();
+    // Expected format: .../me/calendars/{id}/events
+    if parts.len() >= 5 && parts[parts.len() - 3] == "calendars" && parts[parts.len() - 1] == "events" {
+        return Some(parts[parts.len() - 2]);
+    }
+    None
+}
 fn address(s: &str) -> Result<&str> {
     if s.len() > 254
         || s.contains(['\r', '\n', '<', '>', ' '])
@@ -593,6 +603,23 @@ impl Core {
         if r.put_record(&action).is_ok() {
             drop(r);
             self.emit("workspace:changed");
+
+            // For successfully created events, trigger a calendar sync to show the event immediately
+            if action.data["kind"] == "event" && action.data["state"] == "succeeded" {
+                if let Some(url) = action.data["url"].as_str() {
+                    // Extract calendar ID from URL like "/me/calendars/{calendarId}/events"
+                    if let Some(cal_id) = extract_calendar_id_from_url(url) {
+                        let core = self.clone();
+                        let c = c.clone();
+                        let cal_id = cal_id.to_string();
+                        tokio::spawn(async move {
+                            if let Err(e) = core.graph_reads.sync_calendar(&c, &cal_id, None).await {
+                                log::warn!("Event {}: calendar sync after creation failed: {}", action.id, e.message);
+                            }
+                        });
+                    }
+                }
+            }
         }
     }
 
