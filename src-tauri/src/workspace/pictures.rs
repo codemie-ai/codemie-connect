@@ -144,7 +144,7 @@ pub fn mail_attachment_value_url(provider_id: &str, attachment_id: &str) -> Opti
 /// whitespace); `None` when empty or containing control/bracket characters.
 pub fn normalize_cid(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let rest = if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("cid:") {
+    let rest = if has_cid_prefix(trimmed) {
         &trimmed[4..]
     } else {
         trimmed
@@ -168,6 +168,13 @@ pub fn normalize_cid(raw: &str) -> Option<String> {
         return None;
     }
     Some(clean.to_string())
+}
+
+/// `text` starts with `cid:` in any case. `get` rather than slicing: mail text may hold a letter
+/// beyond ASCII there, and a slice inside one panics.
+fn has_cid_prefix(text: &str) -> bool {
+    text.get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("cid:"))
 }
 
 /// Finds the closing `>` of an HTML tag, ignoring `>` inside single- or double-quoted attributes.
@@ -234,8 +241,9 @@ pub fn mark_cid_html(html: &str) -> String {
         let tag = &after[..close];
         rest = &after[close + 1..];
         let trimmed = tag.trim_start();
-        let is_img = trimmed.len() >= 3
-            && trimmed[..3].eq_ignore_ascii_case("img")
+        let is_img = trimmed
+            .get(..3)
+            .is_some_and(|s| s.eq_ignore_ascii_case("img"))
             && trimmed[3..]
                 .chars()
                 .next()
@@ -243,8 +251,7 @@ pub fn mark_cid_html(html: &str) -> String {
         let is_emoji = html_tag_attr(tag, "itemtype").is_some_and(|t| t.contains("Emoji"));
         if is_img && !is_emoji {
             if let Some(src) = html_tag_attr(tag, "src") {
-                if src.trim_start().len() >= 4 && src.trim_start()[..4].eq_ignore_ascii_case("cid:")
-                {
+                if has_cid_prefix(src.trim_start()) {
                     if let Some(cid) = normalize_cid(&src) {
                         if !out.is_empty() && !out.ends_with(char::is_whitespace) {
                             out.push(' ');
@@ -276,10 +283,7 @@ fn cid_spans(text: &str) -> Vec<(usize, usize, String)> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i + 5 < bytes.len() {
-        if bytes[i] == b'['
-            && text[i + 1..].len() >= 4
-            && text[i + 1..i + 5].eq_ignore_ascii_case("cid:")
-        {
+        if bytes[i] == b'[' && has_cid_prefix(&text[i + 1..]) {
             if let Some(rel_end) = text[i + 5..].find(']') {
                 let end = i + 5 + rel_end + 1;
                 let raw = &text[i + 1..end - 1];
@@ -854,5 +858,38 @@ mod tests {
             Some("image001.png@01DB3C9A.111")
         );
         assert_eq!(candidates[1].1.as_deref(), Some("chart@ex"));
+    }
+
+    /// Release builds abort on a panic, so slicing mail text inside a letter would quit Connect
+    /// whenever a draft, Reply Twin or an automation read such a thread.
+    #[test]
+    fn letters_beyond_ascii_next_to_brackets_and_tags_are_read_without_a_panic() {
+        for text in [
+            "Notes [café] here",
+            "See [PR Огляд] for details",
+            "[日本語] text",
+            "[x👍",
+        ] {
+            assert!(!contains_cid_mark(text), "{text}");
+            assert_eq!(replace_remaining_cids_with_image(text), text);
+        }
+        let text = "Привіт [cid:image001.png@01] café [cid:日本@ex]";
+        assert_eq!(
+            replace_remaining_cids_with_image(text),
+            "Привіт [image] café [image]"
+        );
+
+        assert_eq!(
+            mark_cid_html(r#"<p>Привіт <img src="日本.png"> café</p>"#),
+            r#"<p>Привіт <img src="日本.png"> café</p>"#
+        );
+        assert_eq!(mark_cid_html("<p é>x"), "<p é>x");
+        assert_eq!(
+            mark_cid_html(r#"<p>a<img src="cid:日本@ex">b</p>"#),
+            "<p>a [cid:日本@ex] b</p>"
+        );
+
+        assert_eq!(normalize_cid("日本").as_deref(), Some("日本"));
+        assert_eq!(normalize_cid("cid:<日本@ex>").as_deref(), Some("日本@ex"));
     }
 }
