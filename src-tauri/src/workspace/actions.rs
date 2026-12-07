@@ -255,7 +255,13 @@ impl Core {
                         "Event description is too long.",
                     ));
                 }
-                let body = json!({"subject":title,"start":{"dateTime":start.trim_end_matches("+00:00"),"timeZone":"UTC"},"end":{"dateTime":end.trim_end_matches("+00:00"),"timeZone":"UTC"},"body":{"contentType":"text","content":text},"attendees":attendees,"transactionId":action_id});
+                let is_online_meeting = req.data["isOnlineMeeting"].as_bool().unwrap_or(false);
+                let mut body = json!({"subject":title,"start":{"dateTime":start.trim_end_matches("+00:00"),"timeZone":"UTC"},"end":{"dateTime":end.trim_end_matches("+00:00"),"timeZone":"UTC"},"body":{"contentType":"text","content":text},"attendees":attendees,"transactionId":action_id});
+                if is_online_meeting {
+                    body["isOnlineMeeting"] = json!(true);
+                    body["onlineMeetingProvider"] = json!("teamsForBusiness");
+                }
+                let body = body;
                 (
                     "calendar_write",
                     graph::endpoint(&format!("/me/calendars/{}/events", segment(cal))),

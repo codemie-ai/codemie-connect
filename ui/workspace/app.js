@@ -1864,12 +1864,14 @@ function newEventDialog() {
     body: `${field('Title', textInput({ name: 'title', required: true, maxlength: 250, placeholder: 'Add a title' }))}
       <div class="ws-form-row">${field('Starts', textInput({ name: 'start', type: 'datetime-local', value: local(start), required: true }))}${field('Ends', textInput({ name: 'end', type: 'datetime-local', value: local(end), required: true }))}</div>
       <div class="ws-form-row">${field('Calendar', select(calendars.map(c => [c.id, c.name]), calendars.find(c => c.isDefaultCalendar)?.id, { name: 'calendarId' }))}${field('Time zone', textInput({ name: 'timeZone', value: s.settings.timeZone, required: true }))}</div>
+      ${checkbox({ name: 'isOnlineMeeting', label: 'Microsoft Teams meeting', checked: true })}
       ${field('Attendees', textInput({ name: 'attendees', placeholder: 'name@epam.com, …' }), 'Invitations are sent to everyone listed.')}
       ${field('Description', textArea('', { name: 'body', rows: 3 }))}`,
     submit: 'Review event',
     onSubmit: async (f, dialog) => {
       const data = Object.fromEntries(f);
       data.attendees = String(data.attendees || '').split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
+      data.isOnlineMeeting = f.has('isOnlineMeeting');
       data.kind = 'event';
       data.startOffset = null;
       data.endOffset = null;
@@ -1884,7 +1886,7 @@ function newEventDialog() {
 /** Watches a send that went on its way in the background (`action_confirm` answered `dispatching`). */
 function watchSend(actionId, { sourceId = null, onSent, event = false } = {}) {
   const note = toast(event ? 'Creating the event in Outlook…' : 'Sending…', 'info');
-  sending.set(actionId, { sourceId, onSent, note });
+  sending.set(actionId, { sourceId, onSent, note, event });
   settleSends(snap());
 }
 
@@ -1908,6 +1910,10 @@ function settleSends(snapshot) {
     if (st === 'succeeded' || st === 'accepted') {
       w.onSent?.();
       toast(a.data.message || 'Sent.', 'success');
+      // Refresh calendar after successful event creation so it appears immediately
+      if (w.event) {
+        ensureCalendarWindow(true).catch(() => {});
+      }
     } else if (!a || stuck) toast('Connect could not tell whether it went out. Check Teams or Outlook before sending again.', 'error');
     else toast(a.data.message || 'It was not sent. Review it again.', 'error');
   }
