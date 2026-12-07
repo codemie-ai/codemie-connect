@@ -349,7 +349,9 @@ impl Updates {
                 (Ok(latest), Some(current)) if !f.cli.own && is_newer_cli(current, latest) => {
                     Some(latest.clone())
                 }
-                _ => None,
+                // A switch that waits needs no check: its CLI is installed and checked already,
+                // so a check that couldn't read the versions (offline, npm blocked) keeps it.
+                _ => s.waiting.clone(),
             };
             let news = news(f, answers.app.is_ok(), answers.cli.is_ok());
             s.install = install;
@@ -1038,6 +1040,30 @@ mod tests {
         let next = open(dir.path(), deps(OFFLINE, false, &Arc::default()));
         assert_eq!(next.view().cli.waiting, None);
         updates.tick(now() + 1);
+        updates.settled().await;
+        assert_eq!(fake.installs(), ["0.17.6"]);
+        let cli = updates.view().cli;
+        assert_eq!(
+            (cli.current.as_deref(), cli.waiting),
+            (Some("0.17.6"), None)
+        );
+    }
+
+    /// A check that can't read the versions (offline) leaves a waiting switch in place: its CLI
+    /// is installed and checked, so the switch goes on with no network.
+    #[tokio::test]
+    async fn a_failed_check_keeps_a_switch_that_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.busy.store(true, SeqCst);
+        let updates = open(dir.path(), deps(OFFLINE, false, &fake));
+        updates.switch_waits("0.17.6".into(), "in use".into());
+        let view = updates.check(true).await;
+        assert_eq!(view.failures, 1);
+        assert!(fake.installs().is_empty(), "busy");
+        // Not due for another check, yet the next free tick still switches.
+        fake.busy.store(false, SeqCst);
+        updates.tick(now() + 60);
         updates.settled().await;
         assert_eq!(fake.installs(), ["0.17.6"]);
         let cli = updates.view().cli;
