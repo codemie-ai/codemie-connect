@@ -10,7 +10,10 @@ fn segment(s: &str) -> String {
 fn extract_calendar_id_from_url(url: &str) -> Option<&str> {
     let parts: Vec<&str> = url.split('/').collect();
     // Expected format: .../me/calendars/{id}/events
-    if parts.len() >= 5 && parts[parts.len() - 3] == "calendars" && parts[parts.len() - 1] == "events" {
+    if parts.len() >= 5
+        && parts[parts.len() - 3] == "calendars"
+        && parts[parts.len() - 1] == "events"
+    {
         return Some(parts[parts.len() - 2]);
     }
     None
@@ -615,7 +618,11 @@ impl Core {
                         let action_id = action.id.clone();
                         tokio::spawn(async move {
                             if let Err(e) = core.sync_calendar(&c, &cal_id, None).await {
-                                log::warn!("Event {}: calendar sync after creation failed: {}", action_id, e.message);
+                                log::warn!(
+                                    "Event {}: calendar sync after creation failed: {}",
+                                    action_id,
+                                    e.message
+                                );
                             }
                         });
                     }
