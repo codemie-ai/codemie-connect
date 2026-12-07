@@ -5060,6 +5060,8 @@ mod tests {
             .contains("Check the thread before sending again"));
     }
 
+    /// Unix: built on a symlinked `~/.ssh`, which Windows needs a privilege to make.
+    #[cfg(unix)]
     #[tokio::test]
     async fn home_isolation_with_separate_private_root_and_unconditional_post_delivery_commit() {
         // Part 1: Separate `data` and `private` roots so `home` (`<data>/home`) and its ancestor
@@ -5749,30 +5751,26 @@ mod tests {
             dunce::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
         let canon_ref =
             dunce::canonicalize(ref_tmp.path()).unwrap_or_else(|_| ref_tmp.path().to_path_buf());
-        let scrub_paths = |val: Value| -> Value {
-            let mut text = serde_json::to_string(&val).unwrap();
-            for (real, shown) in [
-                (
-                    canon_data.to_string_lossy().to_string(),
-                    "/Users/taylor/Library/Application Support/com.epam.codemie.installer/workspace",
-                ),
-                (
-                    dir.path().to_string_lossy().to_string(),
-                    "/Users/taylor/Library/Application Support/com.epam.codemie.installer/workspace",
-                ),
-                (canon_ref.to_string_lossy().to_string(), "/Users/taylor/work"),
-                (
-                    ref_tmp.path().to_string_lossy().to_string(),
-                    "/Users/taylor/work",
-                ),
-            ] {
-                text = text.replace(&real, shown);
-            }
+        // Each path string becomes its macOS-shaped stand-in, so a fixture written on Windows
+        // (backslashes, `C:\…\Temp`) is the same file.
+        let scrub_paths = |mut val: Value| -> Value {
+            let data_shown =
+                "/Users/taylor/Library/Application Support/com.epam.codemie.installer/workspace";
+            crate::plugins::testkit::pin_paths(
+                &mut val,
+                &[
+                    (canon_data.as_path(), data_shown),
+                    (dir.path(), data_shown),
+                    (canon_ref.as_path(), "/Users/taylor/work"),
+                    (ref_tmp.path(), "/Users/taylor/work"),
+                ],
+            );
+            let text = serde_json::to_string(&val).unwrap();
             assert!(
-                !text.contains("/var/") && !text.contains("/tmp"),
+                !text.contains("/var/") && !text.contains("/tmp") && !text.contains(".tmp"),
                 "fixture leaked a temp path: {text}"
             );
-            serde_json::from_str(&text).unwrap()
+            val
         };
 
         let mut approvals_pinned = approval_records;

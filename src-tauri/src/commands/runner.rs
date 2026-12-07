@@ -549,13 +549,26 @@ mod tests_windows {
         let dir = std::env::temp_dir().join(format!("runner-limit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("alive.txt");
-        // The detached cmd keeps appending; once the tree is killed the file stops growing.
+        // The detached script keeps appending; once the tree is killed the file stops growing.
+        // It is a file because `cmd.exe /c` gets the command as one quoted argument, so a
+        // command with quotes of its own doesn't reach cmd as written (Connect's never have any).
+        let script = dir.join("loop.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                "@for /L %%i in (1,1,600) do @(echo x>>\"{}\" & ping -n 2 127.0.0.1 >NUL)\r\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
         let cmd = format!(
-            "start /B cmd /c \"for /L %i in (1,1,600) do (echo x>>{} & ping -n 2 127.0.0.1 >NUL)\" & ping -n 300 127.0.0.1 >NUL",
-            marker.display()
+            "start /B {} & ping -n 300 127.0.0.1 >NUL",
+            script.display()
         );
+        // The real PATH: `ping` lives in System32.
+        let path = std::env::var("PATH").unwrap_or_default();
         let r = capture_command_within(
-            shell_cmd_for(&cmd, "C:\\Users\\test", "", true),
+            shell_cmd_for(&cmd, "C:\\Users\\test", &path, true),
             Duration::from_secs(2),
         )
         .await;

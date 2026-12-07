@@ -1369,7 +1369,7 @@ mod tests {
         std::fs::create_dir_all(&p_data).unwrap();
         std::fs::write(
             p_data.join("folders.json"),
-            serde_json::to_string(&vec![vault.canonicalize().unwrap()]).unwrap(),
+            serde_json::to_string(&vec![dunce::canonicalize(&vault).unwrap()]).unwrap(),
         )
         .unwrap();
         // Write minimal enabled registry entry for "obsidian"
@@ -1377,17 +1377,21 @@ mod tests {
 
         let status = resolve_pack(&data, &priv_root, None).unwrap();
         assert_eq!(status.mode, SkillMode::KnowledgeVault);
-        assert_eq!(status.root, vault.canonicalize().unwrap());
+        assert_eq!(status.root, dunce::canonicalize(&vault).unwrap());
         assert!(status.primary_available);
 
         // Review Focus #3: symlink inside playbooks pointing outside root must fail
-        let pb_dir = vault.join("skills/twin-communicator/playbooks");
-        std::fs::create_dir_all(&pb_dir).unwrap();
-        let secret = tmp.path().join("outside-secret.md");
-        std::fs::write(&secret, "SECRET").unwrap();
-        std::os::unix::fs::symlink(&secret, pb_dir.join("leak.md")).unwrap();
-        let err = read_playbook(&status, "leak").unwrap_err();
-        assert_eq!(err.code, "permission_required");
+        // (Unix: making a symlink on Windows needs a privilege tests don't have).
+        #[cfg(unix)]
+        {
+            let pb_dir = vault.join("skills/twin-communicator/playbooks");
+            std::fs::create_dir_all(&pb_dir).unwrap();
+            let secret = tmp.path().join("outside-secret.md");
+            std::fs::write(&secret, "SECRET").unwrap();
+            std::os::unix::fs::symlink(&secret, pb_dir.join("leak.md")).unwrap();
+            let err = read_playbook(&status, "leak").unwrap_err();
+            assert_eq!(err.code, "permission_required");
+        }
     }
 
     #[test]
@@ -1422,7 +1426,7 @@ mod tests {
         assert_eq!(resolved.extra_dirs.len(), 4);
         assert_eq!(
             resolved.active_extra_dirs,
-            vec![existing_ref.canonicalize().unwrap()]
+            vec![dunce::canonicalize(&existing_ref).unwrap()]
         );
         assert_eq!(resolved.warnings.len(), 3);
         assert!(resolved
@@ -1518,9 +1522,12 @@ mod tests {
         let (path, markdown) = read_skill_md(&standalone).unwrap();
         assert_eq!(path, "SKILL.md");
         assert!(markdown.starts_with("---\nname: reply-twin"));
-        std::fs::remove_file(standalone.root.join("SKILL.md")).unwrap();
-        std::os::unix::fs::symlink(&outside, standalone.root.join("SKILL.md")).unwrap();
-        assert_eq!(read_skill_md(&standalone), None);
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(standalone.root.join("SKILL.md")).unwrap();
+            std::os::unix::fs::symlink(&outside, standalone.root.join("SKILL.md")).unwrap();
+            assert_eq!(read_skill_md(&standalone), None);
+        }
 
         // Vault: skills/twin-communicator/SKILL.md; missing or empty is None.
         let vault = tmp.path().join("vault");
@@ -1577,13 +1584,13 @@ mod tests {
         std::fs::create_dir_all(&p_data).unwrap();
         std::fs::write(
             p_data.join("folders.json"),
-            serde_json::to_string(&vec![vault.canonicalize().unwrap()]).unwrap(),
+            serde_json::to_string(&vec![dunce::canonicalize(&vault).unwrap()]).unwrap(),
         )
         .unwrap();
 
         let status = resolve_pack(&data, &priv_root, None).unwrap();
         assert_eq!(status.mode, SkillMode::KnowledgeVault);
-        assert_eq!(status.root, vault.canonicalize().unwrap());
+        assert_eq!(status.root, dunce::canonicalize(&vault).unwrap());
         assert!(status.has_kb_script);
     }
 
@@ -1624,7 +1631,7 @@ mod tests {
         std::fs::create_dir_all(&p_data).unwrap();
         std::fs::write(
             p_data.join("folders.json"),
-            serde_json::to_string(&vec![vault.canonicalize().unwrap()]).unwrap(),
+            serde_json::to_string(&vec![dunce::canonicalize(&vault).unwrap()]).unwrap(),
         )
         .unwrap();
         write_enabled_knowledge_registry(&data, "obsidian");
@@ -1675,50 +1682,56 @@ Answer concisely.\n";
             Some("Short bursts, direct answers.")
         );
 
-        // Frontmatter source_ref symlink escaping pack.root must fail with permission_required.
-        let secret = tmp.path().join("secret-outside.md");
-        std::fs::write(&secret, "TOP SECRET").unwrap();
-        std::os::unix::fs::symlink(&secret, vault.join("knowledge/profile/escaped.md")).unwrap();
-        let escaping_md = "---\n\
+        // The symlink escapes below need Unix: making a symlink on Windows needs a privilege.
+        #[cfg(unix)]
+        {
+            // Frontmatter source_ref symlink escaping pack.root must fail with permission_required.
+            let secret = tmp.path().join("secret-outside.md");
+            std::fs::write(&secret, "TOP SECRET").unwrap();
+            std::os::unix::fs::symlink(&secret, vault.join("knowledge/profile/escaped.md"))
+                .unwrap();
+            let escaping_md = "---\n\
 name: Escaped\n\
 source_ref: knowledge/profile/escaped.md\n\
 ---\n\
 # Escaped\n";
-        assert_eq!(
-            save_playbook(&status, "escaped-ref", escaping_md)
-                .unwrap_err()
-                .code,
-            "permission_required"
-        );
-        // Even if written directly on disk, read_playbook blocks source_ref escape.
-        std::fs::write(
-            vault.join("skills/twin-communicator/playbooks/escaped-ref.md"),
-            escaping_md,
-        )
-        .unwrap();
-        assert_eq!(
-            read_playbook(&status, "escaped-ref").unwrap_err().code,
-            "permission_required"
-        );
+            assert_eq!(
+                save_playbook(&status, "escaped-ref", escaping_md)
+                    .unwrap_err()
+                    .code,
+                "permission_required"
+            );
+            // Even if written directly on disk, read_playbook blocks source_ref escape.
+            std::fs::write(
+                vault.join("skills/twin-communicator/playbooks/escaped-ref.md"),
+                escaping_md,
+            )
+            .unwrap();
+            assert_eq!(
+                read_playbook(&status, "escaped-ref").unwrap_err().code,
+                "permission_required"
+            );
 
-        // Symlink inside playbooks pointing to another file inside vault (outside twin-communicator)
-        // must also be blocked on save_playbook so nothing outside skills/twin-communicator is written.
-        let profile_doc = vault.join("knowledge/profile/peer_style.md");
-        std::os::unix::fs::symlink(
-            &profile_doc,
-            vault.join("skills/twin-communicator/playbooks/hijack-inner.md"),
-        )
-        .unwrap();
-        assert_eq!(
-            save_playbook(&status, "hijack-inner", "# Overwrite attempt")
-                .unwrap_err()
-                .code,
-            "permission_required"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&profile_doc).unwrap(),
-            "Short bursts, direct answers."
-        );
+            // Symlink inside playbooks pointing to another file inside vault (outside
+            // twin-communicator) must also be blocked on save_playbook so nothing outside
+            // skills/twin-communicator is written.
+            let profile_doc = vault.join("knowledge/profile/peer_style.md");
+            std::os::unix::fs::symlink(
+                &profile_doc,
+                vault.join("skills/twin-communicator/playbooks/hijack-inner.md"),
+            )
+            .unwrap();
+            assert_eq!(
+                save_playbook(&status, "hijack-inner", "# Overwrite attempt")
+                    .unwrap_err()
+                    .code,
+                "permission_required"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&profile_doc).unwrap(),
+                "Short bursts, direct answers."
+            );
+        }
     }
 
     #[test]
@@ -1749,21 +1762,27 @@ source_ref: knowledge/profile/escaped.md\n\
             .unwrap();
         assert!(about.markdown.contains("About Taylor"));
 
-        // Symlink on context target pointing outside must fail with permission_required.
-        let outside = tmp.path().join("outside.md");
-        std::fs::write(&outside, "KEEP").unwrap();
-        let target = data.join("skills/reply-twin/context/projects-and-faqs.md");
-        std::fs::remove_file(&target).unwrap();
-        std::os::unix::fs::symlink(&outside, &target).unwrap();
-        assert_eq!(
-            save_standalone_context(&data, "projects-and-faqs", "OVERWRITE")
-                .unwrap_err()
-                .code,
-            "permission_required"
-        );
-        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "KEEP");
+        // Symlink on context target pointing outside must fail with permission_required
+        // (Unix: making a symlink on Windows needs a privilege tests don't have).
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside.md");
+            std::fs::write(&outside, "KEEP").unwrap();
+            let target = data.join("skills/reply-twin/context/projects-and-faqs.md");
+            std::fs::remove_file(&target).unwrap();
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            assert_eq!(
+                save_standalone_context(&data, "projects-and-faqs", "OVERWRITE")
+                    .unwrap_err()
+                    .code,
+                "permission_required"
+            );
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "KEEP");
+        }
     }
 
+    /// Unix: built on a symlinked `~/.ssh`, which Windows needs a privilege to make.
+    #[cfg(unix)]
     #[test]
     fn resolve_pack_with_home_rejects_home_root_ancestors_and_symlinked_ssh_target() {
         let data_tmp = tempfile::tempdir().unwrap();
@@ -1811,7 +1830,7 @@ source_ref: knowledge/profile/escaped.md\n\
                 .unwrap();
         assert_eq!(
             standalone.active_extra_dirs,
-            vec![safe_ref.canonicalize().unwrap()]
+            vec![dunce::canonicalize(&safe_ref).unwrap()]
         );
         assert_eq!(standalone.warnings.len(), 5);
 
@@ -1847,9 +1866,9 @@ source_ref: knowledge/profile/escaped.md\n\
         std::fs::write(
             p_data.join("folders.json"),
             serde_json::to_string(&vec![
-                home_dir.canonicalize().unwrap(),
-                external_ssh_target.canonicalize().unwrap(),
-                safe_vault.canonicalize().unwrap(),
+                dunce::canonicalize(&home_dir).unwrap(),
+                dunce::canonicalize(&external_ssh_target).unwrap(),
+                dunce::canonicalize(&safe_vault).unwrap(),
             ])
             .unwrap(),
         )
@@ -1858,7 +1877,7 @@ source_ref: knowledge/profile/escaped.md\n\
             resolve_pack_with_home(&data_root, &priv_root, Some(&home_dir), None).unwrap();
         assert_eq!(auto_resolved.mode, SkillMode::KnowledgeVault);
         assert!(auto_resolved.primary_available);
-        assert_eq!(auto_resolved.root, safe_vault.canonicalize().unwrap());
+        assert_eq!(auto_resolved.root, dunce::canonicalize(&safe_vault).unwrap());
     }
 
     #[test]
@@ -1909,8 +1928,8 @@ source_ref: knowledge/profile/escaped.md\n\
         assert_eq!(
             status.active_extra_dirs,
             vec![
-                cloud.canonicalize().unwrap(),
-                icloud.canonicalize().unwrap()
+                dunce::canonicalize(&cloud).unwrap(),
+                dunce::canonicalize(&icloud).unwrap()
             ]
         );
         assert_eq!(

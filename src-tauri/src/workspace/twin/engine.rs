@@ -5518,6 +5518,9 @@ mod tests {
         assert_eq!(twin["contextFiles"][0]["path"], "context/about-me.md");
     }
 
+    /// Unix: one step links SKILL.md out of the vault, and the later steps count on its run;
+    /// making a symlink on Windows needs a privilege tests don't have.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_reply_run_carries_the_vault_skill_md_only_from_inside_the_vault() {
         let _clock = pin_now(TWIN_TEST_NOW);

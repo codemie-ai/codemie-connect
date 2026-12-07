@@ -35,7 +35,7 @@
     },
     {
       "audience": "Cross-team leadership, stakeholders, and email threads",
-      "confidenceThreshold": 0.9200000166893004,
+      "confidenceThreshold": 0.9200000166893005,
       "delivery": "email_plain",
       "language": "en",
       "markdown": "---\nname: Formal Stakeholders\naudience: Cross-team leadership, stakeholders, and email threads\nlanguage: en\ndelivery: email_plain\nconfidence_threshold: 0.92\n---\n# Formal Stakeholders\n\n- Use clear, structured prose with explicit context and next steps.\n- Cite verified metrics or documents only; hold for review if any detail is uncertain.\n",
