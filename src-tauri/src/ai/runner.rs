@@ -25,9 +25,9 @@ pub trait ClaudeRunner: Send + Sync {
 type Resolver = Arc<dyn Fn(&ProfileKind) -> Option<PathBuf> + Send + Sync>;
 
 pub struct CliRunner {
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     permits: Arc<Semaphore>,
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     resolve: Resolver,
 }
 
@@ -68,15 +68,277 @@ impl ClaudeRunner for CliRunner {
         {
             Box::pin(unix_run::run_one(self, spec, profile, cancel, on_event))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Box::pin(windows_run::run_one(self, spec, profile, cancel, on_event))
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (spec, profile, cancel, on_event);
             Box::pin(async {
                 Err(AiError {
-                    message: "Claude runs are not supported on Windows yet.".to_string(),
+                    message: "Claude runs are not supported on this system.".to_string(),
                     ..AiError::new(ErrorClass::Failed)
                 })
             })
+        }
+    }
+}
+
+/// The same run on Windows: no process groups or signals there, so the run's whole tree
+/// (a `.cmd` launcher's `cmd.exe`, `node`, `claude.exe`) is ended with `taskkill /T /F` while
+/// its root still runs, and the arguments go through `command::for_windows` for `cmd.exe`.
+#[cfg(windows)]
+mod windows_run {
+    use super::*;
+    use crate::ai::command::{build_command, for_windows};
+    use crate::ai::stream::StreamParser;
+    use std::path::Path;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const STDOUT_CAP: usize = 1024 * 1024;
+    const STDERR_CAP: usize = 16 * 1024;
+    const KILL_GRACE: Duration = Duration::from_secs(3);
+    const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+    /// A console program started by this GUI app would otherwise open a console window.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// The system prompt's file in the run's staging folder (never in a folder run's folder).
+    const SYSTEM_PROMPT_FILE: &str = "system-prompt.md";
+
+    /// Removes the staging directory when dropped, on every path.
+    struct Staging(PathBuf);
+
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("ai: cannot remove staging dir: {e}");
+                }
+            }
+        }
+    }
+
+    /// Creates only the staging folder itself, never its parents: the data folder it lives in
+    /// may be a drive that went away, and must not be recreated empty (DESIGN 8).
+    fn create_staging(root: &Path) -> std::io::Result<Staging> {
+        match std::fs::create_dir(root) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        let dir = root.join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        Ok(Staging(dir))
+    }
+
+    /// Aborts its task when dropped, so a helper task never outlives the run.
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    fn taskkill(pid: u32) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+
+    /// Owns the child's process tree. Dropping an armed guard (a dropped run future) ends the
+    /// tree from a thread of its own.
+    struct TreeGuard {
+        pid: u32,
+        armed: bool,
+    }
+
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let pid = self.pid;
+                std::thread::spawn(move || {
+                    let _ = taskkill(pid).status();
+                });
+            }
+        }
+    }
+
+    /// Ends the tree while its root still runs (`taskkill /T` finds the descendants through
+    /// it), then makes sure the root itself is gone.
+    async fn terminate(child: &mut tokio::process::Child, guard: &mut TreeGuard) {
+        let _ = tokio::process::Command::from(taskkill(guard.pid))
+            .status()
+            .await;
+        if tokio::time::timeout(KILL_GRACE, child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        guard.armed = false;
+    }
+
+    fn lines_from(buf: &mut Vec<u8>, parser: &mut StreamParser, on_event: &dyn Fn(RunEvent)) {
+        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            if let Some(ev) = parser.feed(&String::from_utf8_lossy(&line)) {
+                on_event(ev);
+            }
+        }
+    }
+
+    pub(super) async fn run_one(
+        runner: &CliRunner,
+        spec: RunSpec,
+        profile: &AiProfile,
+        cancel: CancellationToken,
+        on_event: Box<dyn Fn(RunEvent) + Send>,
+    ) -> Result<RunOutcome, AiError> {
+        let err = |c| Err(AiError::new(c));
+        let Some(bin) = (runner.resolve)(&profile.kind) else {
+            return err(ErrorClass::NotInstalled);
+        };
+        let _permit = tokio::select! {
+            p = runner.permits.clone().acquire_owned() => p.map_err(|_| AiError::new(ErrorClass::Failed))?,
+            _ = cancel.cancelled() => return err(ErrorClass::Cancelled),
+        };
+        let started = tokio::time::Instant::now();
+        let sleep = tokio::time::sleep_until(started + spec.timeout);
+        tokio::pin!(sleep);
+
+        let staging = create_staging(&spec.staging_root).map_err(|e| {
+            log::warn!("ai: cannot create staging dir: {e}");
+            AiError::new(ErrorClass::Failed)
+        })?;
+        let prompt_file = staging.0.join(SYSTEM_PROMPT_FILE);
+        std::fs::write(&prompt_file, &spec.system).map_err(|e| {
+            log::warn!("ai: cannot write the system prompt file: {e}");
+            AiError::new(ErrorClass::Failed)
+        })?;
+        let plan = for_windows(
+            build_command(&spec, profile, &bin, &staging.0),
+            &prompt_file,
+        );
+        let mut cmd = tokio::process::Command::new(&plan.program);
+        cmd.args(&plan.args).current_dir(&plan.cwd);
+        for k in &plan.env_remove {
+            cmd.env_remove(k);
+        }
+        cmd.envs(plan.env_set.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().map_err(|e| {
+            log::warn!("ai: cannot start {}: {e}", plan.program.display());
+            AiError::new(ErrorClass::Failed)
+        })?;
+        let Some(pid) = child.id() else {
+            let _ = child.start_kill();
+            return err(ErrorClass::Failed);
+        };
+        let mut guard = TreeGuard { pid, armed: true };
+
+        // Input is written by its own task, so a child that does not read stdin can
+        // never stall cancel or timeout. Stdin closes when the task ends.
+        let mut stdin = child.stdin.take().expect("piped");
+        let input = crate::ai::command::stdin_payload(&spec);
+        let _stdin_task = AbortOnDrop(tokio::spawn(async move {
+            if let Err(e) = stdin.write_all(input.as_bytes()).await {
+                log::warn!("ai: cannot write run input: {e}");
+            } else if let Err(e) = stdin.shutdown().await {
+                log::warn!("ai: cannot close run input: {e}");
+            }
+        }));
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut stderr = child.stderr.take().expect("piped");
+        let mut stderr_task = AbortOnDrop(tokio::spawn(async move {
+            let mut kept = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                // Keep draining past the cap so the child never blocks on a full pipe.
+                if kept.len() < STDERR_CAP {
+                    kept.extend_from_slice(&chunk[..n.min(STDERR_CAP - kept.len())]);
+                }
+            }
+            String::from_utf8_lossy(&kept).into_owned()
+        }));
+
+        let mut parser = StreamParser::new();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut total = 0usize;
+        let mut chunk = vec![0u8; 8192];
+        let mut tick = tokio::time::interval(PROGRESS_EVERY);
+        tick.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    terminate(&mut child, &mut guard).await;
+                    return err(ErrorClass::Cancelled);
+                }
+                _ = &mut sleep => {
+                    terminate(&mut child, &mut guard).await;
+                    return err(ErrorClass::Timeout);
+                }
+                _ = tick.tick() => {
+                    on_event(RunEvent::Progress { elapsed_ms: started.elapsed().as_millis() as u64 });
+                }
+                n = stdout.read(&mut chunk) => match n {
+                    Ok(0) => break,
+                    Err(e) => {
+                        log::warn!("ai: cannot read run output: {e}");
+                        break;
+                    }
+                    Ok(n) => {
+                        total += n;
+                        if total > STDOUT_CAP {
+                            terminate(&mut child, &mut guard).await;
+                            return err(ErrorClass::InvalidOutput);
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        lines_from(&mut buf, &mut parser, &*on_event);
+                    }
+                },
+            }
+        }
+        if !buf.is_empty() {
+            buf.push(b'\n');
+            lines_from(&mut buf, &mut parser, &*on_event);
+        }
+        tokio::select! {
+            _ = child.wait() => {}
+            _ = cancel.cancelled() => {
+                terminate(&mut child, &mut guard).await;
+                return err(ErrorClass::Cancelled);
+            }
+            _ = &mut sleep => {
+                terminate(&mut child, &mut guard).await;
+                return err(ErrorClass::Timeout);
+            }
+        }
+        guard.armed = false;
+        let stderr_text = tokio::time::timeout(Duration::from_secs(1), &mut stderr_task.0)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+        let outcome = parser.finish(&stderr_text)?;
+        if spec.schema.is_some() {
+            outcome.require_structured_object()
+        } else {
+            Ok(outcome)
         }
     }
 }
@@ -339,6 +601,267 @@ mod unix_run {
         } else {
             Ok(outcome)
         }
+    }
+}
+
+/// The Windows run against a stand-in `claude`: a `.cmd` launcher that runs a Node script, as
+/// `codemie-claude.cmd` does, in a folder whose name has a space. Skipped without Node.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::ai::command::stdin_payload;
+    use crate::ai::profiles::ProfileState;
+    use serde_json::{json, Value};
+    use std::path::Path;
+    use std::time::Duration;
+
+    const SLOW_MACHINE: Duration = Duration::from_secs(30);
+
+    static ONE_PROCESS_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn codemie() -> AiProfile {
+        AiProfile {
+            id: "codemie:prod".into(),
+            kind: ProfileKind::CodeMie {
+                name: "prod".into(),
+            },
+            label: "x".into(),
+            state: ProfileState::Ready,
+            version: None,
+            account: None,
+            models: vec![],
+            default_model: None,
+            message: None,
+        }
+    }
+
+    fn node_missing() -> bool {
+        let missing = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .map_or(true, |o| !o.status.success());
+        if missing {
+            eprintln!("skipped: Node.js is not on PATH");
+        }
+        missing
+    }
+
+    /// `fake claude.cmd` running `script` (JavaScript) with Node, in `dir\with space`.
+    fn cmd_runner(dir: &Path, script: &str) -> CliRunner {
+        let bin = dir.join("with space");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("fake.js"), script).unwrap();
+        let cmd = bin.join("fake claude.cmd");
+        std::fs::write(&cmd, "@node \"%~dp0fake.js\" %*\r\n").unwrap();
+        CliRunner::with_resolver(Arc::new(move |_| Some(cmd.clone())))
+    }
+
+    fn js(s: &Path) -> String {
+        serde_json::to_string(&s.display().to_string()).unwrap()
+    }
+
+    fn alive(pid: u32) -> bool {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_cmd_launcher_gets_every_argument_and_the_prompt_in_a_file() {
+        let _serial = ONE_PROCESS_TEST.lock().await;
+        if node_missing() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("record.json");
+        let r = cmd_runner(
+            dir.path(),
+            &format!(
+                r#"const fs = require('fs');
+const args = process.argv.slice(2);
+let input = '';
+process.stdin.on('data', (d) => (input += d));
+process.stdin.on('end', () => {{
+  const at = args.indexOf('--system-prompt-file');
+  const prompt = at >= 0 ? fs.readFileSync(args[at + 1], 'utf8') : null;
+  fs.writeFileSync({record}, JSON.stringify({{ args, input, prompt }}));
+  console.log(JSON.stringify({{ type: 'system', subtype: 'init', model: 'm', claude_code_version: '1' }}));
+  console.log(JSON.stringify({{ type: 'result', subtype: 'success', is_error: false, result: 'hi', structured_output: {{ draft: 'd' }} }}));
+}});
+"#,
+                record = js(&record)
+            ),
+        );
+        let stage = dir.path().join("stage");
+        let schema = json!({"type": "object", "properties": {"draft": {
+            "type": "string", "description": "Say \"hi\" & <sign> | 100% ^ (all) !"
+        }}});
+        let spec = RunSpec {
+            purpose: "t".into(),
+            profile_id: "codemie:prod".into(),
+            model: Some("m1".into()),
+            system: "First line.\nSecond \"quoted\" line & 50% of %PATH% | <tag> ^ !".into(),
+            input: json!({"q": "multi\nline & \"input\""}),
+            schema: Some(schema.clone()),
+            timeout: SLOW_MACHINE,
+            cap_usd: Some(0.5),
+            staging_root: stage.clone(),
+            folder: None,
+            images: Vec::new(),
+        };
+        let out = r
+            .run(
+                spec.clone(),
+                &codemie(),
+                CancellationToken::new(),
+                Box::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.structured, Some(json!({"draft": "d"})));
+        let got: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        let args: Vec<&str> = got["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+        assert_eq!(
+            &args[..6],
+            [
+                "--profile",
+                "prod",
+                "--model",
+                "m1",
+                "--safe-mode",
+                "--print"
+            ]
+        );
+        assert!(
+            args.contains(&"--tools=") && args.contains(&"--setting-sources="),
+            "{args:?}"
+        );
+        assert_eq!(after("--mcp-config"), r#"{"mcpServers":{}}"#);
+        assert_eq!(
+            after("--settings"),
+            r#"{"disableAllHooks":true,"claudeMdExcludes":["**"]}"#
+        );
+        assert_eq!(after("--max-budget-usd"), "0.5");
+        assert_eq!(
+            serde_json::from_str::<Value>(after("--json-schema")).unwrap(),
+            schema
+        );
+        assert!(!args.contains(&"--system-prompt"));
+        assert!(after("--system-prompt-file").ends_with("system-prompt.md"));
+        assert_eq!(
+            got["prompt"],
+            json!(spec.system),
+            "the prompt file holds it exactly"
+        );
+        assert_eq!(got["input"], json!(stdin_payload(&spec)));
+        assert_eq!(
+            std::fs::read_dir(&stage).unwrap().count(),
+            0,
+            "staging removed"
+        );
+    }
+
+    /// A run that hangs, with a child of its own, ended by its `timeout` or, with `cancel`, by a
+    /// cancel once it has started its child: the whole tree goes.
+    async fn hanging_run(timeout: Duration, cancel_it: bool) -> ErrorClass {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let r = cmd_runner(
+            dir.path(),
+            &format!(
+                r#"const fs = require('fs');
+const {{ spawn }} = require('child_process');
+const c = spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 300000)'], {{ stdio: 'ignore' }});
+fs.writeFileSync({pids}, process.pid + ' ' + c.pid);
+setTimeout(() => {{}}, 300000);
+"#,
+                pids = js(&pids)
+            ),
+        );
+        let stage = dir.path().join("stage");
+        let cancel = CancellationToken::new();
+        if cancel_it {
+            let (cancel, pids) = (cancel.clone(), pids.clone());
+            tokio::spawn(async move {
+                while !std::fs::read_to_string(&pids).is_ok_and(|t| t.contains(' ')) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                cancel.cancel();
+            });
+        }
+        let spec = RunSpec {
+            purpose: "t".into(),
+            profile_id: "codemie:prod".into(),
+            model: None,
+            system: "s".into(),
+            input: json!({}),
+            schema: None,
+            timeout,
+            cap_usd: None,
+            staging_root: stage.clone(),
+            folder: None,
+            images: Vec::new(),
+        };
+        let started = std::time::Instant::now();
+        let e = r
+            .run(spec, &codemie(), cancel, Box::new(|_| {}))
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{:?}",
+            started.elapsed()
+        );
+        let ids: Vec<u32> = std::fs::read_to_string(&pids)
+            .expect("the stand-in started its child before the run ended")
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Some(id) = ids.iter().find(|id| alive(**id)) {
+            if std::time::Instant::now() > deadline {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &id.to_string()])
+                    .status();
+                panic!("pid {id} outlived the run");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            std::fs::read_dir(&stage).unwrap().count(),
+            0,
+            "staging removed"
+        );
+        e.class
+    }
+
+    #[tokio::test]
+    async fn cancel_ends_the_whole_process_tree() {
+        let _serial = ONE_PROCESS_TEST.lock().await;
+        if node_missing() {
+            return;
+        }
+        let class = hanging_run(Duration::from_secs(120), true).await;
+        assert_eq!(class, ErrorClass::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_ends_the_whole_process_tree() {
+        let _serial = ONE_PROCESS_TEST.lock().await;
+        if node_missing() {
+            return;
+        }
+        let class = hanging_run(Duration::from_secs(12), false).await;
+        assert_eq!(class, ErrorClass::Timeout);
     }
 }
 

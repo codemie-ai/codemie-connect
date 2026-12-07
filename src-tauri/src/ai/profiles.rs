@@ -246,6 +246,9 @@ impl CommandProbe for SystemProbe {
                 child.env_remove(k);
             }
             child.env(NO_UPDATE_CHECK.0, NO_UPDATE_CHECK.1);
+            // A console program started by this GUI app would otherwise open a console window.
+            #[cfg(windows)]
+            child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             let child = child.output();
             match tokio::time::timeout(PROBE_TIMEOUT, child).await {
                 Err(_) => Err("timed out".to_string()),

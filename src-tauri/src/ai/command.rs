@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Variables removed for every run, so the run does not think it is inside Claude Code.
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 pub const SESSION_ENV_REMOVE: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -25,20 +24,14 @@ pub const NATIVE_ENV_REMOVE: &[&str] = &[
     "ANTHROPIC_BASE_URL",
 ];
 
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const SETTINGS_JSON: &str = r#"{"disableAllHooks":true,"claudeMdExcludes":["**"]}"#;
 /// A folder run reads the folder's own CLAUDE.md files, never its hooks.
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_SETTINGS_JSON: &str = r#"{"disableAllHooks":true}"#;
 /// What Claude may do in a folder run: read and search it and use its skills; edit a copy of it.
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_READ_TOOLS: &str = "Read,Grep,Glob,Skill";
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const FOLDER_EDIT_TOOLS: &str = "Read,Grep,Glob,Skill,Edit,Write";
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 const MCP_JSON: &str = r#"{"mcpServers":{}}"#;
 
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 #[derive(Debug, Clone)]
 pub struct RunSpec {
     pub purpose: String,
@@ -118,7 +111,6 @@ pub struct FolderRun {
     pub extra_dirs: Vec<PathBuf>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandPlan {
     pub program: PathBuf,
@@ -130,7 +122,6 @@ pub struct CommandPlan {
 
 /// The command for one run. For a CodeMie profile the wrapper options come first and
 /// the wrapper supplies `ANTHROPIC_*` itself, so those are left alone.
-#[cfg_attr(not(unix), allow(dead_code))] // only the Unix runner builds commands until Windows runs Claude
 pub fn build_command(spec: &RunSpec, profile: &AiProfile, bin: &Path, cwd: &Path) -> CommandPlan {
     let mut args: Vec<String> = Vec::new();
     let model = spec.model.as_ref().filter(|m| !m.is_empty());
@@ -226,6 +217,66 @@ pub fn build_command(spec: &RunSpec, profile: &AiProfile, bin: &Path, cwd: &Path
             .as_ref()
             .map_or_else(|| cwd.to_path_buf(), |f| f.dir.clone()),
     }
+}
+
+/// The plan's arguments made to survive Windows' `cmd.exe`, which runs every `.cmd` launcher
+/// (`codemie-claude.cmd`, npm's `claude.cmd`), and which `codemie-claude` itself goes through
+/// again to start Claude (it joins the arguments into one `shell: true` line). There a command
+/// line ends at a newline and at 8191 characters, an empty argument disappears, and `& | < > ^ %`
+/// outside quotes are commands. So the system prompt goes in a file (`--system-prompt-file`),
+/// an empty value is written `--flag=`, and the JSON schema's strings carry those characters
+/// (and quotes and backslashes) as `\uXXXX` escapes, which leaves the same JSON.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn for_windows(mut plan: CommandPlan, system_prompt_file: &Path) -> CommandPlan {
+    let mut args = Vec::with_capacity(plan.args.len());
+    let mut it = std::mem::take(&mut plan.args).into_iter();
+    while let Some(arg) = it.next() {
+        if !arg.starts_with("--") {
+            args.push(arg);
+            continue;
+        }
+        match arg.as_str() {
+            "--system-prompt" => {
+                it.next();
+                args.push("--system-prompt-file".to_string());
+                args.push(system_prompt_file.display().to_string());
+            }
+            "--json-schema" => {
+                args.push(arg);
+                if let Some(schema) = it.next() {
+                    args.push(cmd_safe_json(&schema));
+                }
+            }
+            // `--tools ""` and `--setting-sources ""`: the only empty values a plan has.
+            _ if matches!(it.as_slice().first(), Some(v) if v.is_empty()) => {
+                it.next();
+                args.push(format!("{arg}="));
+            }
+            _ => args.push(arg),
+        }
+    }
+    plan.args = args;
+    plan
+}
+
+/// Compact JSON (as `serde_json` writes it) whose strings hold no `cmd.exe` metacharacter,
+/// quote or backslash: each becomes its `\uXXXX` escape. Outside strings JSON has none of them.
+fn cmd_safe_json(json: &str) -> String {
+    let mut out = json.replace("\\\\", "\\u005c").replace("\\\"", "\\u0022");
+    for (c, escaped) in [
+        ('&', "\\u0026"),
+        ('|', "\\u007c"),
+        ('<', "\\u003c"),
+        ('>', "\\u003e"),
+        ('^', "\\u005e"),
+        ('%', "\\u0025"),
+        ('!', "\\u0021"),
+        ('(', "\\u0028"),
+        (')', "\\u0029"),
+    ] {
+        out = out.replace(c, escaped);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -405,6 +456,91 @@ mod tests {
             plan.args
         );
         assert!(!plan.args.iter().any(|a| a == "/tmp/codemie-wiki"));
+    }
+
+    #[test]
+    fn for_windows_moves_the_prompt_to_a_file_and_writes_empty_values_with_equals() {
+        let p = profile(ProfileKind::CodeMie {
+            name: "prod".into(),
+        });
+        let mut s = spec(Some("m1"), Some(json!({"type": "object"})));
+        s.system = "Line one.\nLine \"two\" & 100%.".into();
+        let plan = build_command(&s, &p, Path::new("/b/codemie-claude.cmd"), Path::new("/s"));
+        let file = Path::new("/s/system-prompt.md");
+        let win = for_windows(plan.clone(), file);
+        let mut want = v(&[
+            "--profile",
+            "prod",
+            "--model",
+            "m1",
+            "--safe-mode",
+            "--print",
+            "--tools=",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            "--no-session-persistence",
+            "--setting-sources=",
+            "--settings",
+            r#"{"disableAllHooks":true,"claudeMdExcludes":["**"]}"#,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--json-schema",
+            r#"{"type":"object"}"#,
+        ]);
+        want.extend([
+            "--system-prompt-file".to_string(),
+            file.display().to_string(),
+        ]);
+        assert_eq!(win.args, want);
+        // No argument is empty or spans lines, and everything but the arguments is kept.
+        assert!(win.args.iter().all(|a| !a.is_empty() && !a.contains('\n')));
+        assert_eq!(
+            (win.program, win.cwd, win.env_set, win.env_remove),
+            (plan.program, plan.cwd, plan.env_set, plan.env_remove)
+        );
+        // A folder run's values are not empty, so they stay as they were.
+        let mut folder = spec(None, None);
+        folder.folder = Some(FolderRun {
+            dir: PathBuf::from("C:\\Vault"),
+            edit: false,
+            extra_dirs: vec![PathBuf::from("C:\\My Wiki")],
+        });
+        let plan = build_command(&folder, &p, Path::new("/b"), Path::new("/s"));
+        let win = for_windows(plan.clone(), file);
+        let keep = plan.args.len() - 2; // all but `--system-prompt SYS`
+        assert_eq!(win.args[..keep], plan.args[..keep]);
+    }
+
+    #[test]
+    fn for_windows_escapes_cmd_characters_in_the_schema_and_keeps_the_same_json() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"reply": {
+                "type": "string",
+                "description": "Say \"hi\" & sign <name> | 50% ^ (a) ! C:\\path\\",
+            }},
+        });
+        let plan = build_command(
+            &spec(None, Some(schema.clone())),
+            &profile(ProfileKind::Native),
+            Path::new("/b"),
+            Path::new("/s"),
+        );
+        let win = for_windows(plan, Path::new("/s/p.md"));
+        let at = win.args.iter().position(|a| a == "--json-schema").unwrap();
+        let text = &win.args[at + 1];
+        for c in ['&', '|', '<', '>', '^', '%', '!', '(', ')', '\\', '\n'] {
+            assert!(
+                !text.contains(c) || (c == '\\' && !text.contains("\\\\")),
+                "{c} in {text}"
+            );
+        }
+        // Quotes left are JSON's own; a quote or backslash inside a string is escaped.
+        assert!(!text.contains("\\\""), "{text}");
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), schema);
     }
 
     #[test]
