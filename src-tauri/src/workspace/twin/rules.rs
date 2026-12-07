@@ -11,6 +11,9 @@ pub const MIN_SETTLE_SECS: u16 = 15;
 pub const MAX_SETTLE_SECS: u16 = 300;
 pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 = 0.85;
 pub const DEFAULT_PLAYBOOK: &str = "auto";
+pub const DEFAULT_MAX_AUTO_SENDS_PER_HOUR: u16 = 10;
+pub const DEFAULT_MAX_AUTO_SENDS_PER_DAY: u16 = 30;
+pub const MAX_AUTO_SENDS_CAP_LIMIT: u16 = 500;
 
 fn default_enabled() -> bool {
     true
@@ -198,6 +201,12 @@ pub struct AutopilotSettings {
     /// next line (`Core::gate_and_dispatch`).
     #[serde(skip_serializing_if = "is_zero")]
     pub send_revision: u64,
+    /// Optional override for total auto-replies per hour across all rules (default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_auto_sends_per_hour: Option<u16>,
+    /// Optional override for total auto-replies per 24 hours across all rules (default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_auto_sends_per_day: Option<u16>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -205,6 +214,22 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl AutopilotSettings {
+    pub fn hourly_auto_send_cap(&self) -> usize {
+        usize::from(
+            self.max_auto_sends_per_hour
+                .unwrap_or(DEFAULT_MAX_AUTO_SENDS_PER_HOUR)
+                .clamp(1, MAX_AUTO_SENDS_CAP_LIMIT),
+        )
+    }
+
+    pub fn daily_auto_send_cap(&self) -> usize {
+        usize::from(
+            self.max_auto_sends_per_day
+                .unwrap_or(DEFAULT_MAX_AUTO_SENDS_PER_DAY)
+                .clamp(1, MAX_AUTO_SENDS_CAP_LIMIT),
+        )
+    }
+
     pub fn from_record(r: &Record) -> Option<Self> {
         if !r.kind.is_empty() && r.kind != super::KIND_TWIN_SETTINGS {
             return None;
@@ -225,6 +250,12 @@ impl AutopilotSettings {
                 Some((s, e))
             }
         });
+        settings.max_auto_sends_per_hour = settings
+            .max_auto_sends_per_hour
+            .map(|n| n.clamp(1, MAX_AUTO_SENDS_CAP_LIMIT));
+        settings.max_auto_sends_per_day = settings
+            .max_auto_sends_per_day
+            .map(|n| n.clamp(1, MAX_AUTO_SENDS_CAP_LIMIT));
         Some(settings)
     }
 
@@ -244,7 +275,7 @@ struct MessageSurface {
     raw_source_lower: String,
     chat_ids: Vec<String>,
     sender_emails: Vec<String>,
-    sender_names: Vec<String>,
+    sender_ids: Vec<String>,
 }
 
 fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -446,7 +477,8 @@ fn inspect_message(message: &Record) -> MessageSurface {
         }
     }
 
-    let (sender_emails, sender_names) = extract_sender_emails_and_names(data);
+    let (sender_emails, _sender_names) = extract_sender_emails_and_names(data);
+    let sender_ids = extract_sender_ids(data);
 
     MessageSurface {
         is_channel,
@@ -458,8 +490,30 @@ fn inspect_message(message: &Record) -> MessageSurface {
         raw_source_lower,
         chat_ids,
         sender_emails,
-        sender_names,
+        sender_ids,
     }
+}
+
+fn extract_sender_ids(data: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut push_id = |s: &str| {
+        let trimmed = s.trim();
+        let norm = strip_ascii_prefix(trimmed, "user:")
+            .map_or(trimmed, str::trim)
+            .to_lowercase();
+        if !norm.is_empty() && !ids.contains(&norm) {
+            ids.push(norm);
+        }
+    };
+    for key in ["fromId", "senderId"] {
+        if let Some(s) = data[key].as_str() {
+            push_id(s);
+        }
+    }
+    if let Some(s) = data["from"]["user"]["id"].as_str() {
+        push_id(s);
+    }
+    ids
 }
 
 fn parse_domain_pattern(target_ref: &str) -> Option<String> {
@@ -476,8 +530,8 @@ fn parse_domain_pattern(target_ref: &str) -> Option<String> {
 /// Resolves the highest-priority enabled [`CommRule`] matching `message`:
 /// 1. Exact channel (`TargetKind::Channel` matching `teamId:channelId` or `channel:<team>:<chan>`).
 /// 2. Exact chat / group / DM thread ID (`TargetKind::Dm` or `TargetKind::Group`).
-/// 3. Exact sender email (`TargetKind::Mail`), or the sender's email or case-insensitive display
-///    name (`TargetKind::Dm`; Teams ids back the name, mail's is whatever the sender typed).
+/// 3. Exact sender email (`TargetKind::Mail` or `TargetKind::Dm`) or Microsoft user ID
+///    (`TargetKind::Dm`); display names are kept only for display and never match.
 /// 4. Email domain pattern (`TargetKind::Mail` with `@domain` or `*@domain`).
 /// 5. `TargetKind::FallbackDm` for unlisted `1:1` DMs.
 ///
@@ -530,7 +584,7 @@ pub fn match_rule<'a>(rules: &'a [CommRule], message: &Record) -> Option<&'a Com
         }
     }
 
-    // 3. Exact sender email, or a Teams sender's display name
+    // 3. Exact sender email (`Mail` or `Dm`) or Microsoft user ID (`Dm`), never display name
     for rule in rules.iter().filter(|r| r.enabled) {
         let kind_ok = match rule.target_kind {
             TargetKind::Mail => surface.is_mail,
@@ -541,13 +595,21 @@ pub fn match_rule<'a>(rules: &'a [CommRule], message: &Record) -> Option<&'a Com
             continue;
         }
         let target = rule.target_ref.trim().to_lowercase();
-        if target.is_empty() || target == "*" || target.starts_with('@') || target.starts_with("*@")
+        if target.is_empty()
+            || target == "*"
+            || target.starts_with('@')
+            || target.starts_with("*@")
+            || target.starts_with("chat:")
+            || target.starts_with("group:")
+            || target.starts_with("channel:")
         {
             continue;
         }
-        let by_name =
-            rule.target_kind != TargetKind::Mail && surface.sender_names.contains(&target);
-        if surface.sender_emails.contains(&target) || by_name {
+        let uid = strip_ascii_prefix(&target, "user:").map_or(target.as_str(), str::trim);
+        let by_id = rule.target_kind == TargetKind::Dm
+            && !uid.is_empty()
+            && surface.sender_ids.iter().any(|id| id == uid);
+        if surface.sender_emails.contains(&target) || by_id {
             return Some(rule);
         }
     }
@@ -757,7 +819,12 @@ mod tests {
             rule(
                 "dm-sender-name",
                 130,
-                json!({"targetKind": "dm", "targetRef": "Robin Hale", "mode": "draft"}),
+                json!({"targetKind": "dm", "targetRef": "Robin Hale", "label": "Robin Hale", "mode": "draft"}),
+            ),
+            rule(
+                "dm-sender-id",
+                135,
+                json!({"targetKind": "dm", "targetRef": "aad-user-robin", "label": "Robin Hale", "mode": "draft"}),
             ),
             rule(
                 "dm-thread",
@@ -821,9 +888,14 @@ mod tests {
                 json!({"channel": "chat", "chatType": "group", "chatId": "19:squad-group", "from": "Robin Hale"}),
             ),
             msg(
-                "dm-robin",
+                "dm-robin-name-only",
                 "chat:19:other",
-                json!({"channel": "chat", "chatType": "oneOnOne", "from": "robin HALE"}),
+                json!({"channel": "chat", "chatType": "oneOnOne", "from": "robin HALE", "fromId": "aad-user-impersonator"}),
+            ),
+            msg(
+                "dm-robin-id",
+                "chat:19:other",
+                json!({"channel": "chat", "chatType": "oneOnOne", "from": "Robin (Renamed)", "fromId": "AAD-USER-ROBIN"}),
             ),
             msg(
                 "group-crowd",
@@ -931,6 +1003,8 @@ mod tests {
         };
         assert_eq!(expected("chan-arch"), "chan-eng");
         assert_eq!(expected("mail-fake-priya"), Value::Null);
+        assert_eq!(expected("dm-robin-name-only"), "fallback-dm");
+        assert_eq!(expected("dm-robin-id"), "dm-sender-id");
         assert_eq!(expected("dm-muted"), "muted-peer");
         let readable = |id: &str| {
             record_cases
@@ -1013,10 +1087,17 @@ mod tests {
                 ActionMode::Auto,
             ),
             make_rule(
-                "dm-sender-name",
+                "dm-sender-name-ignored",
                 true,
                 TargetKind::Dm,
                 "Олексій Коваленко",
+                ActionMode::Auto,
+            ),
+            make_rule(
+                "dm-sender-id",
+                true,
+                TargetKind::Dm,
+                "aad-oleksii-1",
                 ActionMode::Draft,
             ),
             make_rule(
@@ -1112,7 +1193,8 @@ mod tests {
         );
         assert_eq!(match_rule(&rules, &unlisted_group), None);
 
-        // 3. Exact sender name (Unicode case-insensitive) beats FallbackDm on unlisted 1:1 DM
+        // 3. Microsoft user ID (case-insensitive) beats FallbackDm on unlisted 1:1 DM,
+        // while a peer sharing only the display name never matches another person's rule.
         let dm_sender = sample_record(
             "m-dm-sender",
             "message",
@@ -1121,13 +1203,32 @@ mod tests {
                 "channel": "chat",
                 "chatType": "oneOnOne",
                 "chatId": "19:other-dm",
-                "from": "олексій коваленко",
+                "from": "Олексій (інше ім'я)",
+                "fromId": "AAD-OLEKSII-1",
                 "text": "Привіт"
             }),
         );
         assert_eq!(
             match_rule(&rules, &dm_sender).map(|r| r.id.as_str()),
-            Some("dm-sender-name")
+            Some("dm-sender-id")
+        );
+
+        let dm_same_name_stranger = sample_record(
+            "m-dm-same-name",
+            "message",
+            "chat:19:stranger-dm",
+            json!({
+                "channel": "chat",
+                "chatType": "oneOnOne",
+                "chatId": "19:stranger-dm",
+                "from": "Олексій Коваленко",
+                "fromId": "aad-stranger-99",
+                "text": "Привіт"
+            }),
+        );
+        assert_eq!(
+            match_rule(&rules, &dm_same_name_stranger).map(|r| r.id.as_str()),
+            Some("fallback-dm")
         );
 
         // 3b & 4. Mail exact sender beats @domain rule; other sender at domain hits @domain rule
@@ -1338,7 +1439,7 @@ mod tests {
                 "dm-sender",
                 true,
                 TargetKind::Dm,
-                "Taylor Reed",
+                "aad-taylor-1",
                 ActionMode::Auto,
             ),
             make_rule(
@@ -1413,6 +1514,7 @@ mod tests {
                 "chatType": "unknownFutureValue",
                 "chatId": "19:future-chat",
                 "from": "Taylor Reed",
+                "fromId": "aad-taylor-1",
                 "text": "Hello from unknown chatType"
             }),
         );

@@ -118,6 +118,18 @@ pub fn scope_for(cap: &str) -> Option<&'static str> {
         .find(|(c, _)| *c == cap)
         .map(|(_, s)| *s)
 }
+
+/// Human-facing list of Microsoft Graph scopes required for `cap`, naming the paired channel
+/// scopes (`Team.ReadBasic.All` / `Channel.ReadBasic.All`) requested by [`consent_scopes`].
+pub fn scope_label(cap: &str) -> Option<&'static str> {
+    match cap {
+        "channels" => {
+            Some("Team.ReadBasic.All, Channel.ReadBasic.All, and ChannelMessage.Read.All")
+        }
+        "channel_send" => Some("Channel.ReadBasic.All and ChannelMessage.Send"),
+        _ => scope_for(cap),
+    }
+}
 pub fn permitted(c: &Connection, cap: &str) -> bool {
     c.enabled.iter().any(|s| s == cap)
         && scope_for(cap).is_some_and(|scope| {
@@ -779,10 +791,14 @@ impl Core {
                     break;
                 }
                 let preview = chat["lastMessagePreview"]["id"].as_str().unwrap_or("");
-                let cursor = self
-                    .repo()?
-                    .cursor(&c.id, &format!("chat:{chat_id}"))?
-                    .and_then(|v| parse_chat_cursor(&v));
+                // Versioned key: older cached chat messages omitted `[image]` / `pictures` / emoji normalization.
+                let cursor_key = format!("chat-v2:{chat_id}");
+                let raw_cursor = self.repo()?.cursor(&c.id, &cursor_key)?;
+                if raw_cursor.is_none() {
+                    self.repo()?
+                        .clear_cursor(&c.id, &format!("chat:{chat_id}"))?;
+                }
+                let cursor = raw_cursor.and_then(|v| parse_chat_cursor(&v));
                 if !preview.is_empty() && cursor.as_ref().is_some_and(|(seen, _)| seen == preview) {
                     continue;
                 }
@@ -1099,6 +1115,7 @@ impl Core {
         window_start: i64,
     ) -> Result<()> {
         let source = format!("chat:{chat_id}");
+        let cursor_key = format!("chat-v2:{chat_id}");
         let since_at = max_seen.map_or(window_start, |max| (max - 60).max(window_start));
         let since = rfc3339(since_at)?;
         let url=format!("{GRAPH}/chats/{}/messages?$top={CHAT_KEEP_MESSAGES}&$orderby=lastModifiedDateTime%20desc&$filter=lastModifiedDateTime%20gt%20{}",segment(chat_id),segment(&since));
@@ -1118,7 +1135,15 @@ impl Core {
             newest.max(max_seen),
         );
         let mut repo = self.repo()?;
-        repo.commit_sync(c, &source, &records, &removed, Some(&cursor), true)?;
+        repo.commit_keyed_sync(
+            c,
+            &source,
+            &records,
+            &removed,
+            Some(&cursor),
+            true,
+            &cursor_key,
+        )?;
         repo.prune_chat_messages(Some(&source), CHAT_KEEP_MESSAGES)?;
         Ok(())
     }
@@ -1778,7 +1803,11 @@ fn with_attachments(text: String, m: &Value) -> String {
         // Only a picture Teams does not store with the message (a GIF, a sticker): say so. One it
         // stores is shown as a picture (`pictures::stored_pictures`).
         let html = m["body"]["content"].as_str().unwrap_or("");
-        if text.trim().is_empty() && html.contains("<img") && !html.contains("/hostedContents/") {
+        let lower_html = html.to_ascii_lowercase();
+        if text.trim().is_empty()
+            && lower_html.contains("<img")
+            && !html.contains("/hostedContents/")
+        {
             return "[image]".into();
         }
         return text;

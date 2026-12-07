@@ -5,6 +5,19 @@ use std::sync::Arc;
 fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
+
+/// Extracts the calendar ID from a URL like "/me/calendars/{calendarId}/events"
+fn extract_calendar_id_from_url(url: &str) -> Option<&str> {
+    let parts: Vec<&str> = url.split('/').collect();
+    // Expected format: .../me/calendars/{id}/events
+    if parts.len() >= 5
+        && parts[parts.len() - 3] == "calendars"
+        && parts[parts.len() - 1] == "events"
+    {
+        return Some(parts[parts.len() - 2]);
+    }
+    None
+}
 fn address(s: &str) -> Result<&str> {
     if s.len() > 254
         || s.contains(['\r', '\n', '<', '>', ' '])
@@ -255,7 +268,13 @@ impl Core {
                         "Event description is too long.",
                     ));
                 }
-                let body = json!({"subject":title,"start":{"dateTime":start.trim_end_matches("+00:00"),"timeZone":"UTC"},"end":{"dateTime":end.trim_end_matches("+00:00"),"timeZone":"UTC"},"body":{"contentType":"text","content":text},"attendees":attendees,"transactionId":action_id});
+                let is_online_meeting = req.data["isOnlineMeeting"].as_bool().unwrap_or(false);
+                let mut body = json!({"subject":title,"start":{"dateTime":start.trim_end_matches("+00:00"),"timeZone":"UTC"},"end":{"dateTime":end.trim_end_matches("+00:00"),"timeZone":"UTC"},"body":{"contentType":"text","content":text},"attendees":attendees,"transactionId":action_id});
+                if is_online_meeting {
+                    body["isOnlineMeeting"] = json!(true);
+                    body["onlineMeetingProvider"] = json!("teamsForBusiness");
+                }
+                let body = body;
                 (
                     "calendar_write",
                     graph::endpoint(&format!("/me/calendars/{}/events", segment(cal))),
@@ -410,7 +429,7 @@ impl Core {
                 "permission_required",
                 format!(
                     "Authorize {} in Microsoft settings, then review again.",
-                    graph::scope_for(cap).unwrap_or(cap)
+                    graph::scope_label(cap).unwrap_or(cap)
                 ),
             ));
         }
@@ -587,6 +606,28 @@ impl Core {
         if r.put_record(&action).is_ok() {
             drop(r);
             self.emit("workspace:changed");
+
+            // For successfully created events, trigger a calendar sync to show the event immediately
+            if action.data["kind"] == "event" && action.data["state"] == "succeeded" {
+                if let Some(url) = action.data["url"].as_str() {
+                    // Extract calendar ID from URL like "/me/calendars/{calendarId}/events"
+                    if let Some(cal_id) = extract_calendar_id_from_url(url) {
+                        let core = self.clone();
+                        let c = c.clone();
+                        let cal_id = cal_id.to_string();
+                        let action_id = action.id.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = core.sync_calendar(&c, &cal_id, None).await {
+                                log::warn!(
+                                    "Event {}: calendar sync after creation failed: {}",
+                                    action_id,
+                                    e.message
+                                );
+                            }
+                        });
+                    }
+                }
+            }
         }
     }
 

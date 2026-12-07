@@ -106,6 +106,9 @@ export function createAutomationsController({
   let lastSignature = '';
   /** The new rule dialog's state (its kind, the channel list's loading and error), while open. */
   let ruleDialog = null;
+  /** Approvals claimed as `dispatching` whose live check and send finish in the background. */
+  const watchingApprovals = new Map();
+  const APPROVAL_STUCK_SECS = 120;
 
   /**
    * Reads the Run log: the newest page (keeping as many runs as were shown, up to 50), or with
@@ -189,8 +192,9 @@ export function createAutomationsController({
     return loads.length ? Promise.all(loads) : undefined;
   }
 
-  /** A new snapshot: the Run log reloads when a run started, ended or was stored. */
+  /** A new snapshot: settles background approval sends, and reloads the Run log when a run changed. */
   function snapshotChanged(snapshot) {
+    settleApprovals(snapshot);
     if (!runLogOpen() || !ui().runs.items || runSignature(snapshot) === lastSignature) return undefined;
     return loadRuns({ snapshot });
   }
@@ -456,12 +460,53 @@ export function createAutomationsController({
     return show();
   }
 
+  /** Settles background `approve_send` claims once native updates or resolves `twin_approval`. */
+  function settleApprovals(snapshot) {
+    for (const [id, w] of watchingApprovals) {
+      const rec = snapshot?.records?.find(r => r.kind === 'twin_approval' && r.id === id);
+      const st = rec?.data?.status;
+      const since = rec?.data?.dispatchedAt ?? rec?.data?.dispatchStartedAt;
+      const stuck = st === 'dispatching' && since != null && Date.now() / 1000 - since > APPROVAL_STUCK_SECS;
+      if (rec && st === 'dispatching' && !stuck) continue;
+      if (rec && st === 'pending' && rec.updatedAt === w.beforeUpdatedAt && rec.data?.lastError === w.beforeLastError) continue;
+      watchingApprovals.delete(id);
+      w.note?.remove?.();
+      if (rec && st === 'pending') {
+        const raw = rec.data?.lastError;
+        const err = typeof raw === 'string'
+          ? { code: 'provider', message: raw }
+          : (raw || { code: 'conflict', message: 'It was not sent. Review it again.' });
+        toast(messageOf(err), 'error');
+        approvalFailed(id, rec.data || w.d, err, 'approve-send').catch(unhandled => {
+          ui().errors[`approval:${id}`] = { message: messageOf(unhandled) };
+          show();
+        });
+        continue;
+      }
+      forgetApproval(id);
+      if ((rec && st === 'unknown_outcome') || stuck) {
+        toast(rec?.data?.outcomeNote || 'Connect could not tell whether it went out. Check Teams or Outlook before sending again.', 'error');
+        continue;
+      }
+      const act = records(snapshot, 'twin_activity')
+        .filter(r => r.data?.approvalId === id && r.data?.outcome !== 'held_for_approval')
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+      if (!act || act.data?.outcome === 'approved_sent') {
+        toast(`Sent to ${w.target}.`, 'success');
+        if (hubOpen() && dock.visible().includes('auto-catchup')) loadDigest().catch(() => {});
+      } else {
+        toast(act.data?.holdReason || 'It was not sent. Check the Audit Log before sending again.', 'error');
+      }
+    }
+  }
+
   /** Approve & send: the lines as edited (none of Claude's bracketed choices left), the reply-all
    *  choice for mail; `force` after the person reviewed a thread that moved. */
   async function approveSend(id, force) {
     const rec = approvalRecord(id);
     if (!rec) throw new Error('This approval has already been resolved.');
     const d = rec.data || {};
+    if (d.status === 'dispatching') return undefined;
     const key = `approval:${id}`;
     const original = approvalLines(d);
     const lines = original.map((line, i) => ui().text[`${key}:${i}`] ?? line);
@@ -474,11 +519,21 @@ export function createAutomationsController({
     if (approvalIsMail(d) && ui().replyAll[id] !== undefined) data.replyAll = ui().replyAll[id];
     if (force) data.forceAfterReview = true;
     delete ui().errors[key];
-    const failed = await sendOnce(key, () => mutate('twin_approval_resolve', data));
+    let result;
+    const failed = await sendOnce(key, async () => {
+      result = await mutate('twin_approval_resolve', data);
+    });
     if (failed === BUSY) return undefined;
     if (failed) return approvalFailed(id, d, failed, 'approve-send');
-    forgetApproval(id);
     if (ui().inspector?.eventId === id) await closeInspector({ restore: false });
+    if (result?.state === 'dispatching') {
+      const target = d.targetLabel || 'the conversation';
+      const note = toast(`Sending to ${target}…`, 'info');
+      watchingApprovals.set(id, { target, d, note, beforeUpdatedAt: rec.updatedAt, beforeLastError: d.lastError });
+      settleApprovals(snap());
+      return show();
+    }
+    forgetApproval(id);
     toast(`Sent to ${d.targetLabel || 'the conversation'}.`, 'success');
     return show();
   }
@@ -487,6 +542,7 @@ export function createAutomationsController({
   async function resolveApproval(id, action) {
     const rec = approvalRecord(id);
     if (!rec) throw new Error('This approval has already been resolved.');
+    if (rec.data?.status === 'dispatching') return undefined;
     const failed = await sendOnce(`approval:${id}`, () => mutate('twin_approval_resolve', { approvalId: id, action }));
     if (failed === BUSY) return undefined;
     if (failed) return approvalFailed(id, rec.data || {}, failed, null);

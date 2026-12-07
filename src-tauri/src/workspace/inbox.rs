@@ -1,10 +1,46 @@
 //! Deterministic Inbox projection; human decisions are separate from provider revisions.
 use super::{
     models::*,
-    repository::{record_selected, Repository},
+    repository::{record_selected, Repository, CHAT_LANES},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+/// Preloaded side-tables for [`project_in_memory`] so callers can project outside the repository lock.
+pub struct InboxInputs {
+    pub rules: Vec<Record>,
+    pub incidents: Vec<Record>,
+    pub acted: Vec<Record>,
+}
+
+pub fn has_channel_messages_in(records: &[Record]) -> bool {
+    records.iter().any(|r| {
+        r.kind == "message"
+            && (r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel")
+    })
+}
+
+pub fn load_inputs(
+    repo: &Repository,
+    w: &Workspace,
+    c: &Connection,
+    include_channel_acted: bool,
+) -> Result<InboxInputs> {
+    let rules = repo.local_records(&w.id, "rule")?;
+    let incidents = repo.provider_records(&c.id, "incident")?;
+    let mut acted = Vec::new();
+    if include_channel_acted {
+        for kind in ["draft", "twin_approval", "twin_activity"] {
+            acted.extend(repo.local_records(&w.id, kind)?);
+        }
+    }
+    Ok(InboxInputs {
+        rules,
+        incidents,
+        acted,
+    })
+}
+
 pub fn project(
     repo: &Repository,
     w: &Workspace,
@@ -16,6 +52,20 @@ pub fn project(
     project_with(repo, w, c, records, &messages)
 }
 
+/// [`project`] when `records` already contains every selected message of the workspace (such as a
+/// full snapshot), avoiding a second full-table message read.
+pub fn project_all(
+    repo: &Repository,
+    w: &Workspace,
+    c: Option<&Connection>,
+    records: &mut [Record],
+) -> Result<()> {
+    let Some(c) = c else { return Ok(()) };
+    let inputs = load_inputs(repo, w, c, has_channel_messages_in(records))?;
+    project_in_memory(w, c, records, None, &inputs);
+    Ok(())
+}
+
 /// [`project`] reading the conversations from `messages`: every message of each conversation
 /// `records` holds messages of (a delta passes just those conversations' messages).
 pub fn project_with(
@@ -25,6 +75,20 @@ pub fn project_with(
     records: &mut [Record],
     messages: &[Record],
 ) -> Result<()> {
+    let inputs = load_inputs(repo, w, c, has_channel_messages_in(records))?;
+    project_in_memory(w, c, records, Some(messages), &inputs);
+    Ok(())
+}
+
+/// Pure in-memory Inbox projection; performs no database reads so callers can release the
+/// repository mutex before projecting large message slices.
+pub fn project_in_memory(
+    w: &Workspace,
+    c: &Connection,
+    records: &mut [Record],
+    messages: Option<&[Record]>,
+    inputs: &InboxInputs,
+) {
     let decisions: HashMap<_, _> = records
         .iter()
         .filter(|r| r.kind == "decision")
@@ -37,10 +101,10 @@ pub fn project_with(
     let mut latest_mine: HashMap<String, i64> = HashMap::new();
     let mut latest_inbound: HashMap<String, (i64, String)> = HashMap::new();
     let mut waiting: HashMap<String, i64> = HashMap::new();
-    for m in messages
-        .iter()
-        .filter(|m| record_selected(m, w) && super::repository::source_permitted(m, c))
-    {
+    let scan_source: &[Record] = messages.unwrap_or(records);
+    for m in scan_source.iter().filter(|m| {
+        m.kind == "message" && record_selected(m, w) && super::repository::source_permitted(m, c)
+    }) {
         let key = m.data["conversationId"].as_str().unwrap_or("").to_string();
         let at = m.data["at"].as_i64().unwrap_or(0);
         if let Some(decision) = decisions.get(&m.id).filter(|d| d["lane"] == "waiting") {
@@ -71,15 +135,33 @@ pub fn project_with(
                 .or_insert(at);
         }
     }
-    let chat_catalog = records
+    let mut one_to_one_ids: HashSet<String> = HashSet::new();
+    if let Some(chat_catalog) = records
         .iter()
         .find(|r| r.kind == "catalog" && r.id == "chats")
-        .map(|r| r.data.clone())
-        .unwrap_or(Value::Null);
-    let has_channel_messages = records.iter().any(|r| {
-        r.kind == "message"
-            && (r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel")
-    });
+    {
+        if let Some(arr) = chat_catalog.data["values"].as_array() {
+            for chat in arr {
+                if chat["chatType"] == "oneOnOne" {
+                    if let Some(cid) = chat["id"].as_str() {
+                        one_to_one_ids.insert(cid.to_string());
+                    }
+                }
+            }
+        }
+    } else if let Some(lanes_rec) = records
+        .iter()
+        .find(|r| r.kind == "catalog" && r.id == CHAT_LANES)
+    {
+        if let Some(arr) = lanes_rec.data.as_array() {
+            for v in arr {
+                if let Some(cid) = v.as_str() {
+                    one_to_one_ids.insert(cid.to_string());
+                }
+            }
+        }
+    }
+    let has_channel_messages = has_channel_messages_in(records);
     let mut twin_sources: HashSet<String> = HashSet::new();
     let mut twin_convs: HashSet<String> = HashSet::new();
     let mut relevant_channel_convs: HashSet<String> = HashSet::new();
@@ -120,12 +202,10 @@ pub fn project_with(
         for item in records.iter() {
             collect_acted(item);
         }
-        for kind in ["draft", "twin_approval", "twin_activity"] {
-            for item in repo.local_records(&w.id, kind)? {
-                collect_acted(&item);
-            }
+        for item in &inputs.acted {
+            collect_acted(item);
         }
-        for m in messages {
+        for m in scan_source.iter().filter(|m| m.kind == "message") {
             if m.data["mentionsMe"] == true || m.data["participatedInThread"] == true {
                 if let Some(cid) = m.data["conversationId"].as_str().filter(|s| !s.is_empty()) {
                     relevant_channel_convs.insert(cid.to_string());
@@ -145,7 +225,41 @@ pub fn project_with(
             }
         }
     }
-    let rules = repo.local_records(&w.id, "rule")?;
+    let compiled_rules: Vec<(&str, String, Option<String>)> = inputs
+        .rules
+        .iter()
+        .filter(|rule| rule.data["enabled"] != false && rule.data["lane"] == "critical")
+        .filter_map(|rule| {
+            let kw = rule.data["keyword"]
+                .as_str()
+                .filter(|k| !k.is_empty())?
+                .to_lowercase();
+            let sender = rule.data["sender"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase);
+            Some((rule.id.as_str(), kw, sender))
+        })
+        .collect();
+    let mut incidents_by_id: HashMap<String, (Value, Option<i64>)> = HashMap::new();
+    for inc in &inputs.incidents {
+        incidents_by_id.insert(
+            inc.id.clone(),
+            (
+                inc.data["acknowledgedAt"].clone(),
+                inc.data["snoozedUntil"].as_i64(),
+            ),
+        );
+    }
+    for rec in records.iter().filter(|r| r.kind == "incident") {
+        incidents_by_id.entry(rec.id.clone()).or_insert_with(|| {
+            (
+                rec.data["acknowledgedAt"].clone(),
+                rec.data["snoozedUntil"].as_i64(),
+            )
+        });
+    }
+    let now_ts = now();
     for r in records.iter_mut().filter(|r| r.kind == "message") {
         let is_channel = r.source.starts_with("channel:") || r.data["chatKind"] == "team_channel";
         if !record_selected(r, w) {
@@ -162,26 +276,19 @@ pub fn project_with(
         let automated = super::twin::triage::automated_address(&sender);
         let text = r.data["text"].as_str().unwrap_or("");
         let combined = format!("{} {text}", r.data["title"].as_str().unwrap_or("")).to_lowercase();
-        let matched_rule = rules.iter().find(|rule| {
-            rule.data["enabled"] != false
-                && rule.data["lane"] == "critical"
-                && rule.data["keyword"]
-                    .as_str()
-                    .is_some_and(|k| !k.is_empty() && combined.contains(&k.to_lowercase()))
-                && rule.data["sender"]
-                    .as_str()
-                    .is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case(&sender))
-        });
+        let matched_rule_id = compiled_rules
+            .iter()
+            .find(|(_, kw, rule_sender)| {
+                combined.contains(kw.as_str()) && rule_sender.as_ref().is_none_or(|s| s == &sender)
+            })
+            .map(|(rid, _, _)| *rid);
         let conv_id = r.data["conversationId"].as_str().unwrap_or("").to_string();
         let conv_id = conv_id.as_str();
         let replied = latest_mine
             .get(conv_id)
             .is_some_and(|at| *at > r.data["at"].as_i64().unwrap_or(0));
         let chat_id = r.source.strip_prefix("chat:").unwrap_or("");
-        let one_to_one = chat_catalog["values"].as_array().is_some_and(|a| {
-            a.iter()
-                .any(|chat| chat["id"].as_str() == Some(chat_id) && chat["chatType"] == "oneOnOne")
-        });
+        let one_to_one = !chat_id.is_empty() && one_to_one_ids.contains(chat_id);
         let mentions_me = r.data["mentionsMe"] == true;
         let direct = mentions_me
             || one_to_one
@@ -230,7 +337,7 @@ pub fn project_with(
             || twin_acted
             || (!conv_id.is_empty() && relevant_channel_convs.contains(conv_id))
             || decision.is_some()
-            || matched_rule.is_some()
+            || matched_rule_id.is_some()
             || (!conv_id.is_empty() && waiting.contains_key(conv_id));
 
         let (lane, reason) = if automated {
@@ -248,7 +355,7 @@ pub fn project_with(
             )
         } else if let Some(lane) = decision.and_then(|d| d["lane"].as_str()) {
             (lane, "Your manual lane override")
-        } else if matched_rule.is_some() {
+        } else if matched_rule_id.is_some() {
             ("critical", "Your critical keyword and sender rule")
         } else if r.data["isMine"] != true
             && !replied
@@ -301,7 +408,7 @@ pub fn project_with(
         let rule_id = if decision.and_then(|d| d["lane"].as_str()) == Some("critical") {
             "manual"
         } else {
-            matched_rule.map(|r| r.id.as_str()).unwrap_or("manual")
+            matched_rule_id.unwrap_or("manual")
         };
         let incident = super::graph::canonical_id(
             &format!("incident:{}:{rule_id}", c.id),
@@ -330,26 +437,18 @@ pub fn project_with(
         r.data["snoozedUntil"] = decision
             .map(|d| d["snoozedUntil"].clone())
             .unwrap_or(Value::Null);
-        r.data["acknowledgedAt"] = records_incident(repo, &c.id, &incident)?;
+        let stored_inc = incidents_by_id.get(incident.as_str());
+        r.data["acknowledgedAt"] = stored_inc
+            .map(|(ack, _)| ack.clone())
+            .unwrap_or(Value::Null);
         if lane == "critical" {
-            if let Ok(incident) = repo.record("incident", &incident, Some(&c.id), None) {
-                if incident.data["snoozedUntil"]
-                    .as_i64()
-                    .is_some_and(|t| t > now())
-                {
-                    r.data["snoozedUntil"] = incident.data["snoozedUntil"].clone();
+            if let Some((_, Some(snoozed))) = stored_inc {
+                if *snoozed > now_ts {
+                    r.data["snoozedUntil"] = (*snoozed).into();
                 }
             }
         }
     }
-    Ok(())
-}
-fn records_incident(repo: &Repository, cid: &str, id: &str) -> Result<Value> {
-    Ok(repo
-        .record("incident", id, Some(cid), None)
-        .ok()
-        .map(|r| r.data["acknowledgedAt"].clone())
-        .unwrap_or(Value::Null))
 }
 
 #[cfg(test)]

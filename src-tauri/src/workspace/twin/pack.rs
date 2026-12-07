@@ -9,9 +9,11 @@ use crate::plugins::registry::{PluginPaths, Registry};
 use crate::plugins::services::claude::refuse_redirecting;
 use crate::plugins::services::fs::granted_roots;
 use crate::storage::location::write_atomic;
-use crate::workspace::models::{Result, WorkspaceError};
+use crate::workspace::models::{now, Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -21,6 +23,7 @@ const SOURCE_EXCERPT_MAX_BYTES: u64 = 16 * 1024;
 const SOURCE_EXCERPT_MAX_CHARS: usize = 4_000;
 const STANDALONE_SKILL_SUBDIRS: &[&str] = &["skills", "reply-twin"];
 const CLAUDE_HOME_SKILL_SUBDIRS: &[&str] = &[".claude", "skills", "reply-twin"];
+const LEDGER_FILE: &str = ".connect-ledger.json";
 
 const DEFAULT_SKILL_MD: &str = "---\n\
 name: reply-twin\n\
@@ -184,6 +187,31 @@ pub struct ContextDoc {
     pub markdown: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOrigin {
+    /// Written by Connect and unchanged on disk since Connect's last write.
+    ConnectUnmodified,
+    /// Written by Connect earlier, then modified (or deleted) outside Connect.
+    UserModified,
+    /// Never written by Connect.
+    UserCreated,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackWriteRecord {
+    pub sha256: String,
+    pub written_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PackWriteLedger {
+    pub version: u32,
+    pub files: BTreeMap<String, PackWriteRecord>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillPackStatus {
@@ -197,6 +225,10 @@ pub struct SkillPackStatus {
     pub playbooks: Vec<PlaybookDoc>,
     pub context_files: Vec<ContextDoc>,
     pub has_kb_script: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified_files: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -486,6 +518,8 @@ pub fn resolve_pack_with_home(
                     playbooks: Vec::new(),
                     context_files: Vec::new(),
                     has_kb_script: false,
+                    managed_files: Vec::new(),
+                    modified_files: Vec::new(),
                 })
             }
         }
@@ -578,6 +612,8 @@ fn load_vault_status(
             playbooks: Vec::new(),
             context_files: Vec::new(),
             has_kb_script: false,
+            managed_files: Vec::new(),
+            modified_files: Vec::new(),
         };
     };
     if is_forbidden_skill_dir(&canon_root, canon_private, canon_home) {
@@ -599,6 +635,8 @@ fn load_vault_status(
             playbooks: Vec::new(),
             context_files: Vec::new(),
             has_kb_script: false,
+            managed_files: Vec::new(),
+            modified_files: Vec::new(),
         };
     }
 
@@ -608,6 +646,7 @@ fn load_vault_status(
         ensure_existing_inside(&canon_root, Path::new("scripts/kb.py")),
         Ok(Some(p)) if p.is_file()
     );
+    let (managed_files, modified_files) = inspect_ledger_status(&skill_dir);
 
     SkillPackStatus {
         mode: SkillMode::KnowledgeVault,
@@ -620,6 +659,8 @@ fn load_vault_status(
         playbooks,
         context_files: Vec::new(),
         has_kb_script,
+        managed_files,
+        modified_files,
     }
 }
 
@@ -646,6 +687,8 @@ fn load_standalone_status(
             playbooks: Vec::new(),
             context_files: Vec::new(),
             has_kb_script: false,
+            managed_files: Vec::new(),
+            modified_files: Vec::new(),
         };
     };
 
@@ -655,6 +698,7 @@ fn load_standalone_status(
     );
     let playbooks = load_playbooks_for_status(&canon_root, &canon_root, &mut warnings);
     let context_files = load_standalone_contexts(&canon_root, &mut warnings);
+    let (managed_files, modified_files) = inspect_ledger_status(&canon_root);
 
     SkillPackStatus {
         mode: SkillMode::Standalone,
@@ -667,6 +711,8 @@ fn load_standalone_status(
         playbooks,
         context_files,
         has_kb_script: false,
+        managed_files,
+        modified_files,
     }
 }
 
@@ -676,26 +722,34 @@ pub fn scaffold_standalone_pack(
     sync_claude_home: bool,
 ) -> Result<SkillPackStatus> {
     let canon_data = ensure_base_dir(data_root)?;
-    write_if_missing(
+    write_if_missing_recorded(
         &canon_data,
         STANDALONE_SKILL_SUBDIRS,
+        STANDALONE_SKILL_SUBDIRS,
+        "SKILL.md",
         "SKILL.md",
         DEFAULT_SKILL_MD.as_bytes(),
     )?;
     for (_, _, file_name, default_md) in STANDALONE_CONTEXT_SPECS {
-        write_if_missing(
+        let rel = format!("context/{file_name}");
+        write_if_missing_recorded(
             &canon_data,
+            STANDALONE_SKILL_SUBDIRS,
             &["skills", "reply-twin", "context"],
             file_name,
+            &rel,
             default_md.as_bytes(),
         )?;
     }
     for (slug, default_md) in DEFAULT_PLAYBOOKS {
         let file_name = format!("{slug}.md");
-        write_if_missing(
+        let rel = format!("playbooks/{file_name}");
+        write_if_missing_recorded(
             &canon_data,
+            STANDALONE_SKILL_SUBDIRS,
             &["skills", "reply-twin", "playbooks"],
             &file_name,
+            &rel,
             default_md.as_bytes(),
         )?;
     }
@@ -703,7 +757,10 @@ pub fn scaffold_standalone_pack(
     let mut status = load_standalone_status(&canon_data, Vec::new(), Vec::new(), Vec::new());
     if sync_claude_home {
         match home {
-            Some(home_dir) => sync_standalone_to_claude_home(&status.root, home_dir)?,
+            Some(home_dir) => {
+                let sync_warnings = sync_standalone_to_claude_home(&status.root, home_dir)?;
+                status.warnings.extend(sync_warnings);
+            }
             None => status.warnings.push(
                 "Cannot sync skill to ~/.claude/skills: home folder was not provided.".into(),
             ),
@@ -715,25 +772,62 @@ pub fn scaffold_standalone_pack(
 pub(super) fn sync_standalone_to_claude_home(
     canon_standalone_root: &Path,
     home_dir: &Path,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let canon_home = ensure_base_dir(home_dir)?;
+    let mut warnings = Vec::new();
+    let sync_one = |subdirs: &[&str],
+                    file_name: &str,
+                    rel_key: &str,
+                    bytes: &[u8],
+                    warnings: &mut Vec<String>|
+     -> Result<()> {
+        let dst = prepare_write_target(&canon_home, subdirs, file_name)?;
+        let new_sha = sha256_hex(bytes);
+        if let Ok(existing) = std::fs::read(&dst) {
+            let existing_sha = sha256_hex(&existing);
+            if existing_sha == new_sha {
+                record_pack_write(&canon_home, CLAUDE_HOME_SKILL_SUBDIRS, rel_key, bytes)?;
+                return Ok(());
+            }
+            let claude_skill_dir = canon_home.join(".claude/skills/reply-twin");
+            if inspect_file_origin(&claude_skill_dir, rel_key, &existing)
+                != FileOrigin::ConnectUnmodified
+            {
+                warnings.push(format!(
+                    "Skipped syncing {rel_key} to ~/.claude/skills/reply-twin because it was created or edited outside Connect."
+                ));
+                return Ok(());
+            }
+        }
+        write_atomic(&dst, bytes)?;
+        record_pack_write(&canon_home, CLAUDE_HOME_SKILL_SUBDIRS, rel_key, bytes)?;
+        Ok(())
+    };
+
     if let Some(skill_path) = ensure_existing_inside(canon_standalone_root, Path::new("SKILL.md"))?
     {
         let bytes = std::fs::read(&skill_path)?;
-        let dst = prepare_write_target(&canon_home, CLAUDE_HOME_SKILL_SUBDIRS, "SKILL.md")?;
-        write_atomic(&dst, &bytes)?;
+        sync_one(
+            CLAUDE_HOME_SKILL_SUBDIRS,
+            "SKILL.md",
+            "SKILL.md",
+            &bytes,
+            &mut warnings,
+        )?;
     }
     for (_, _, file_name, _) in STANDALONE_CONTEXT_SPECS {
         let rel = Path::new("context").join(file_name);
         if let Some(src) = ensure_existing_inside(canon_standalone_root, &rel)? {
             if src.is_file() {
                 let bytes = std::fs::read(&src)?;
-                let dst = prepare_write_target(
-                    &canon_home,
+                let rel_key = format!("context/{file_name}");
+                sync_one(
                     &[".claude", "skills", "reply-twin", "context"],
                     file_name,
+                    &rel_key,
+                    &bytes,
+                    &mut warnings,
                 )?;
-                write_atomic(&dst, &bytes)?;
             }
         }
     }
@@ -752,19 +846,21 @@ pub(super) fn sync_standalone_to_claude_home(
                     if let Some(src) = ensure_existing_inside(canon_standalone_root, &rel)? {
                         if src.is_file() {
                             let bytes = std::fs::read(&src)?;
-                            let dst = prepare_write_target(
-                                &canon_home,
+                            let rel_key = format!("playbooks/{name}");
+                            sync_one(
                                 &[".claude", "skills", "reply-twin", "playbooks"],
                                 &name,
+                                &rel_key,
+                                &bytes,
+                                &mut warnings,
                             )?;
-                            write_atomic(&dst, &bytes)?;
                         }
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(warnings)
 }
 
 /// Whether a manual Draft with AI uses this pack (spec 5.2, `draftSkillReady` in
@@ -896,12 +992,17 @@ pub fn save_playbook(pack: &SkillPackStatus, slug: &str, markdown: &str) -> Resu
     }
 
     let file_name = format!("{slug}.md");
-    let subdirs: &[&str] = match pack.mode {
-        SkillMode::KnowledgeVault => &["skills", "twin-communicator", "playbooks"],
-        SkillMode::Standalone => &["playbooks"],
+    let (skill_subdirs, subdirs): (&[&str], &[&str]) = match pack.mode {
+        SkillMode::KnowledgeVault => (
+            &["skills", "twin-communicator"],
+            &["skills", "twin-communicator", "playbooks"],
+        ),
+        SkillMode::Standalone => (&[], &["playbooks"]),
     };
     let target = prepare_write_target(&canon_root, subdirs, &file_name)?;
     write_atomic(&target, markdown.as_bytes())?;
+    let rel_key = format!("playbooks/{file_name}");
+    record_pack_write(&canon_root, skill_subdirs, &rel_key, markdown.as_bytes())?;
     Ok(meta)
 }
 
@@ -925,6 +1026,13 @@ pub fn save_standalone_context(data_root: &Path, file_key: &str, markdown: &str)
     let target =
         prepare_write_target(&canon_data, &["skills", "reply-twin", "context"], file_name)?;
     write_atomic(&target, markdown.as_bytes())?;
+    let rel_key = format!("context/{file_name}");
+    record_pack_write(
+        &canon_data,
+        STANDALONE_SKILL_SUBDIRS,
+        &rel_key,
+        markdown.as_bytes(),
+    )?;
     Ok(())
 }
 
@@ -965,15 +1073,106 @@ fn ensure_base_dir(dir: &Path) -> Result<PathBuf> {
         .map_err(|_| WorkspaceError::new("permission_required", "Base directory is unavailable."))
 }
 
-fn write_if_missing(
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn read_pack_ledger(skill_dir: &Path) -> PackWriteLedger {
+    let Ok(canon_skill) = dunce::canonicalize(skill_dir) else {
+        return PackWriteLedger::default();
+    };
+    let Ok(Some(ledger_path)) = ensure_existing_inside(&canon_skill, Path::new(LEDGER_FILE)) else {
+        return PackWriteLedger::default();
+    };
+    std::fs::read_to_string(ledger_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PackWriteLedger>(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Reports whether `rel_path` inside `skill_dir` was written by Connect and left untouched,
+/// written by Connect then edited externally, or created outside Connect.
+pub fn inspect_file_origin(skill_dir: &Path, rel_path: &str, current_bytes: &[u8]) -> FileOrigin {
+    let ledger = read_pack_ledger(skill_dir);
+    let Some(entry) = ledger.files.get(rel_path) else {
+        return FileOrigin::UserCreated;
+    };
+    if entry.sha256 == sha256_hex(current_bytes) {
+        FileOrigin::ConnectUnmodified
+    } else {
+        FileOrigin::UserModified
+    }
+}
+
+fn inspect_ledger_status(skill_dir: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(canon_skill) = dunce::canonicalize(skill_dir) else {
+        return (Vec::new(), Vec::new());
+    };
+    let ledger = read_pack_ledger(&canon_skill);
+    if ledger.files.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut managed = Vec::with_capacity(ledger.files.len());
+    let mut modified = Vec::new();
+    for (rel, entry) in &ledger.files {
+        managed.push(rel.clone());
+        let matches_disk = match ensure_existing_inside(&canon_skill, Path::new(rel)) {
+            Ok(Some(path)) if path.is_file() => std::fs::read(&path)
+                .ok()
+                .is_some_and(|bytes| sha256_hex(&bytes) == entry.sha256),
+            _ => false,
+        };
+        if !matches_disk {
+            modified.push(rel.clone());
+        }
+    }
+    (managed, modified)
+}
+
+fn record_pack_write(
     canon_base: &Path,
+    skill_subdirs: &[&str],
+    rel_key: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    let ledger_target = prepare_write_target(canon_base, skill_subdirs, LEDGER_FILE)?;
+    let mut skill_dir = canon_base.to_path_buf();
+    for seg in skill_subdirs {
+        skill_dir.push(seg);
+    }
+    let mut ledger = read_pack_ledger(&skill_dir);
+    ledger.version = 1;
+    ledger.files.insert(
+        rel_key.to_string(),
+        PackWriteRecord {
+            sha256: sha256_hex(bytes),
+            written_at: now(),
+        },
+    );
+    let encoded = serde_json::to_vec_pretty(&ledger)
+        .map_err(|_| WorkspaceError::new("storage", "Could not serialize skill pack ledger."))?;
+    write_atomic(&ledger_target, &encoded)?;
+    Ok(())
+}
+
+fn write_if_missing_recorded(
+    canon_base: &Path,
+    skill_subdirs: &[&str],
     subdirs: &[&str],
     file_name: &str,
+    rel_key: &str,
     bytes: &[u8],
 ) -> Result<()> {
     let target = prepare_write_target(canon_base, subdirs, file_name)?;
     if std::fs::symlink_metadata(&target).is_err() {
         write_atomic(&target, bytes)?;
+        record_pack_write(canon_base, skill_subdirs, rel_key, bytes)?;
     }
     Ok(())
 }
@@ -1171,6 +1370,8 @@ fn load_playbooks_for_status(
         playbooks: Vec::new(),
         context_files: Vec::new(),
         has_kb_script: false,
+        managed_files: Vec::new(),
+        modified_files: Vec::new(),
     };
 
     let mut out = Vec::new();
@@ -1964,5 +2165,90 @@ source_ref: knowledge/profile/escaped.md\n\
         assert!(has_sensitive_dot_dir(Path::new("/srv/team/.kube/notes")));
         assert!(has_sensitive_dot_dir(Path::new("/srv/team/.config")));
         assert!(!has_sensitive_dot_dir(Path::new("/srv/team/config")));
+    }
+
+    #[test]
+    fn write_ledger_records_connect_files_spots_external_edits_and_protects_claude_home_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let priv_root = tmp.path().join("priv");
+        let home = tmp.path().join("home");
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&priv_root).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(vault.join("skills/twin-communicator/playbooks")).unwrap();
+
+        // Pre-existing user playbook in vault was NOT written by Connect -> UserCreated.
+        let user_pb = vault.join("skills/twin-communicator/playbooks/handcrafted.md");
+        std::fs::write(&user_pb, "# Handcrafted\nMy own rules.\n").unwrap();
+        assert_eq!(
+            inspect_file_origin(
+                &vault.join("skills/twin-communicator"),
+                "playbooks/handcrafted.md",
+                b"# Handcrafted\nMy own rules.\n"
+            ),
+            FileOrigin::UserCreated
+        );
+
+        // Saving a playbook via Connect records it in `.connect-ledger.json` under skills/twin-communicator.
+        let vault_pref = SkillSourcePref {
+            mode: Some(SkillMode::KnowledgeVault),
+            vault_root: Some(vault.clone()),
+            ..Default::default()
+        };
+        let vstatus = resolve_pack(&data, &priv_root, Some(&vault_pref)).unwrap();
+        save_playbook(&vstatus, "connect-made", "# Connect Made\nInitial.\n").unwrap();
+        let vstatus = resolve_pack(&data, &priv_root, Some(&vault_pref)).unwrap();
+        assert_eq!(vstatus.managed_files, vec!["playbooks/connect-made.md"]);
+        assert!(vstatus.modified_files.is_empty());
+
+        // External edit on disk is detected as UserModified and listed in `modified_files`.
+        std::fs::write(
+            vault.join("skills/twin-communicator/playbooks/connect-made.md"),
+            "# Connect Made\nEdited in Obsidian by user.\n",
+        )
+        .unwrap();
+        let vstatus = resolve_pack(&data, &priv_root, Some(&vault_pref)).unwrap();
+        assert_eq!(vstatus.modified_files, vec!["playbooks/connect-made.md"]);
+        assert_eq!(
+            inspect_file_origin(
+                &vault.join("skills/twin-communicator"),
+                "playbooks/connect-made.md",
+                b"# Connect Made\nEdited in Obsidian by user.\n"
+            ),
+            FileOrigin::UserModified
+        );
+
+        // Pre-existing user-edited file in ~/.claude/skills/reply-twin is NOT overwritten by sync.
+        let claude_pb_dir = home.join(".claude/skills/reply-twin/playbooks");
+        std::fs::create_dir_all(&claude_pb_dir).unwrap();
+        let custom_claude_pb = claude_pb_dir.join("close-teammates.md");
+        std::fs::write(&custom_claude_pb, "# Custom user version in ~/.claude\n").unwrap();
+
+        let sstatus = scaffold_standalone_pack(&data, Some(&home), true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&custom_claude_pb).unwrap(),
+            "# Custom user version in ~/.claude\n",
+            "user's file in ~/.claude/skills must not be overwritten"
+        );
+        assert!(
+            sstatus
+                .warnings
+                .iter()
+                .any(|w| w.contains("playbooks/close-teammates.md")),
+            "conflict warning surfaced: {:?}",
+            sstatus.warnings
+        );
+        // Meanwhile Connect-managed files without conflict DID sync and can be updated by Connect.
+        let synced_about = home.join(".claude/skills/reply-twin/context/about-me.md");
+        assert!(synced_about.is_file());
+        save_standalone_context(&data, "about-me", "# Updated via Connect\n").unwrap();
+        let warnings = sync_standalone_to_claude_home(&sstatus.root, &home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&synced_about).unwrap(),
+            "# Updated via Connect\n"
+        );
+        assert_eq!(warnings.len(), 1, "only close-teammates.md conflicted");
     }
 }

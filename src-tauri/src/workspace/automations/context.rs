@@ -211,8 +211,13 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
     let mut first: Vec<Block> = Vec::new();
     let mut rest: Vec<Block> = Vec::new();
     let mut conversation = None;
-    // A saved transcript is what such a run is about, whatever the Read set says.
+    // A meeting trigger (about to start, just ended, or saved transcript) is what such a run is
+    // about, whatever the Read set says.
     let transcript_run = run.trigger["event"] == "meeting_transcript_ready";
+    let meeting_run = matches!(
+        run.trigger["event"].as_str(),
+        Some("meeting_soon" | "meeting_ended" | "meeting_transcript_ready")
+    );
     if let Some(trigger) = run.source {
         if trigger.kind == "message" && (a.read.trigger_conversation || run.draft) {
             if let Some(c) = run.account {
@@ -222,10 +227,10 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
                 first.extend(blocks);
                 conversation = Some(ctx);
             }
-        } else if trigger.kind == "event" && (a.read.trigger_conversation || transcript_run) {
+        } else if trigger.kind == "event" && (a.read.trigger_conversation || meeting_run) {
             totals.push(("triggerMeeting", 1));
-            first.push(event_block("triggerMeeting", 0, trigger, tz, reading.now));
-        } else if trigger.kind == "meeting" && (a.read.trigger_conversation || transcript_run) {
+            first.push(trigger_meeting_event_block(trigger, tz, reading.now));
+        } else if trigger.kind == "meeting" && (a.read.trigger_conversation || meeting_run) {
             totals.push(("triggerMeeting", 1));
             first.push(meeting_record_block(
                 "triggerMeeting",
@@ -697,6 +702,82 @@ fn event_block(section: &'static str, order: usize, e: &Record, tz: Tz, now: i64
     }
 }
 
+/// Full triggering meeting context for `meeting_soon`, `meeting_ended`, and `meeting_transcript_ready`:
+/// time, title, organizer, participants, location, and agenda preview (respecting `private`).
+fn trigger_meeting_event_block(e: &Record, tz: Tz, now: i64) -> Block {
+    let d = &e.data;
+    let start = graph::timestamp(d["start"].as_str().unwrap_or(""));
+    let end = graph::timestamp(d["end"].as_str().unwrap_or(""));
+    let day = today(now, tz);
+    let private = d["private"] == true;
+    let title = if private {
+        "Private event".to_string()
+    } else {
+        prompts::sanitize_line(d["title"].as_str().unwrap_or("Untitled event"), 200)
+    };
+    let mut lines = vec![
+        format!("Time: {}–{}", clock(start, tz, day), clock(end, tz, day)),
+        format!("Title: {title}"),
+    ];
+    if !private {
+        if let Some(org) = d["organizer"]["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                d["organizer"]["address"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+            })
+        {
+            lines.push(format!("Organizer: {}", prompts::sanitize_line(org, 100)));
+        }
+        if let Some(attendees) = d["attendees"].as_array() {
+            let names: Vec<String> = attendees
+                .iter()
+                .filter_map(|a| {
+                    a["name"]
+                        .as_str()
+                        .filter(|n| !n.trim().is_empty())
+                        .or_else(|| a["address"].as_str().filter(|n| !n.trim().is_empty()))
+                })
+                .take(10)
+                .map(|n| prompts::sanitize_line(n, 80))
+                .collect();
+            if !names.is_empty() {
+                lines.push(format!("Participants: {}", names.join(", ")));
+            }
+        }
+    }
+    if let Some(n) = d["attendeeCount"].as_u64().filter(|n| *n > 0) {
+        lines.push(format!("Attendees: {n}"));
+    }
+    let mut place = Vec::new();
+    if let Some(location) = d["location"]
+        .as_str()
+        .filter(|l| !private && !l.trim().is_empty())
+    {
+        place.push(prompts::sanitize_line(location, 200));
+    }
+    if d["isOnlineMeeting"] == true {
+        place.push("online meeting".into());
+    }
+    if !place.is_empty() {
+        lines.push(format!("Where: {}", place.join(", ")));
+    }
+    if !private {
+        let preview = prompts::sanitize_text(d["preview"].as_str().unwrap_or(""), 400);
+        if !preview.is_empty() {
+            lines.push(format!("Agenda: {preview}"));
+        }
+    }
+    Block {
+        section: "triggerMeeting",
+        order: 0,
+        template: format!("<item {ID} kind=\"event\">\n{}\n</item>", lines.join("\n")),
+        source: source("event", e, title, start),
+    }
+}
+
 /// Today's timed meetings in the workspace zone, earliest first: not all-day, cancelled or
 /// declined.
 fn calendar_today(
@@ -793,7 +874,7 @@ fn needs_reply(
     fresh: Option<Fresh>,
 ) -> Result<(Vec<Block>, usize, usize)> {
     let mut records = repo.account_workspace_records(&c.id, &w.id)?;
-    inbox::project(repo, w, Some(c), &mut records)?;
+    inbox::project_all(repo, w, Some(c), &mut records)?;
     let mut messages: Vec<Record> = records
         .into_iter()
         .filter(|m| {
@@ -1296,7 +1377,7 @@ fn waiting_list(
     now: i64,
 ) -> Result<(Vec<Block>, usize)> {
     let mut records = repo.account_workspace_records(&c.id, &w.id)?;
-    inbox::project(repo, w, Some(c), &mut records)?;
+    inbox::project_all(repo, w, Some(c), &mut records)?;
     let mut messages: Vec<Record> = records
         .into_iter()
         .filter(|m| {
@@ -2339,5 +2420,57 @@ mod tests {
             json!({"kind": "teams_chat",
                 "audience": "This text will be posted to a Teams chat, visible to all its members."})
         );
+    }
+
+    #[test]
+    fn meeting_soon_and_meeting_ended_runs_include_their_meeting_without_trigger_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        let ev = Record {
+            id: "ev-dossier-1".into(),
+            kind: "event".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "calendar:cal-1".into(),
+            revision: "1".into(),
+            updated_at: BASE,
+            data: json!({
+                "title": "Q4 Architecture Review",
+                "start": "2026-11-18T14:15:00Z",
+                "end": "2026-11-18T15:00:00Z",
+                "organizer": {"name": "Dana Sterling", "address": "dana@partner.example"},
+                "attendees": [
+                    {"name": "Dana Sterling", "address": "dana@partner.example"},
+                    {"name": "Jordan Lee", "address": "jordan@example.test"}
+                ],
+                "attendeeCount": 2,
+                "location": "Room 4B",
+                "isOnlineMeeting": true,
+                "preview": "Decide EU cutover sequence and rollback owner."
+            }),
+        };
+        r.put_record(&ev).unwrap();
+
+        // Pre-meeting dossier leaves `trigger_conversation: false`.
+        let a = automation(ReadSet::default());
+        for kind in ["meeting_soon", "meeting_ended"] {
+            let trig = json!({"kind": "event", "event": kind, "sourceId": "ev-dossier-1"});
+            let built = build_with(&r, &w, &c, &a, &trig, Some(&ev));
+            let items = built.input["triggerMeeting"]
+                .as_array()
+                .expect("triggerMeeting included");
+            assert_eq!(items.len(), 1);
+            let block = items[0].as_str().unwrap();
+            assert!(block.contains("Title: Q4 Architecture Review"), "{block}");
+            assert!(block.contains("Organizer: Dana Sterling"), "{block}");
+            assert!(
+                block.contains("Participants: Dana Sterling, Jordan Lee"),
+                "{block}"
+            );
+            assert!(
+                block.contains("Agenda: Decide EU cutover sequence"),
+                "{block}"
+            );
+        }
     }
 }

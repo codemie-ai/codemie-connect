@@ -655,6 +655,8 @@ export const approvalLines = d => ((d?.messages?.length ? d.messages : d?.draftM
 /** Whether an approval answers Outlook mail. */
 export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.channel === 'mail' || d?.targetKind === 'mail';
 
+const APPROVAL_SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+
 function approvalCard(s, rec, ui) {
   const d = rec.data || {};
   const id = rec.id;
@@ -665,10 +667,16 @@ function approvalCard(s, rec, ui) {
   const replyAll = ui.replyAll?.[id] ?? (d.dispatchTarget?.replyAll ?? d.replyAll) === true;
   const flags = (d.riskFlags || []).map(f => badge(String(f).replace(/_/g, ' '), 'warning', 'alert')).join('');
   const confidence = Number.isFinite(d.confidence) ? badge(`Confidence ${Math.round(d.confidence * 100)}%`, 'info') : '';
+  const storedErr = d.lastError?.message ? {
+    message: d.lastError.message,
+    ...(d.lastError.force ? { force: true } : {}),
+    ...(d.lastError.code === 'permission_required' ? { consent: APPROVAL_SEND_CAP[d.dispatchTarget?.kind || d.targetKind || d.channel] || 'chat_send' } : {}),
+  } : null;
+  const cardErr = ui.errors?.[`approval:${id}`] || storedErr;
   const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}">
     <header class="ws-auto2-approval-head">
       <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
-      ${badge('Held for you', 'warning', 'clock')}
+      ${d.status === 'dispatching' ? badge('Sending…', 'info') : badge('Held for you', 'warning', 'clock')}
       <time class="ws-muted ws-hint">${e(agoLabel(d.createdAt || rec.updatedAt, zone))}</time>
     </header>
     <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
@@ -678,7 +686,7 @@ function approvalCard(s, rec, ui) {
       ${lines.map((line, i) => textArea(ui.text?.[`approval:${id}:${i}`] ?? line, { name: 'approval-line', 'data-keep': `approval:${id}:${i}`, rows: mail ? 6 : 2, 'aria-label': lines.length > 1 ? `Reply message ${i + 1}` : 'Reply' })).join('')}
     </div>
     ${several ? `<div class="ws-auto2-send-to">${field('Send to', select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: `approval-reply-all-${id}`, 'data-action': 'automation-reply-all', 'data-id': id }))}</div>` : ''}
-    ${errorNote(ui.errors?.[`approval:${id}`], { force: ['approve-send', id], inspect: id })}
+    ${errorNote(cardErr, { force: ['approve-send', id], inspect: id })}
     <footer class="ws-auto2-approval-foot">
       ${button('Approve & send', { action: 'approve-send', variant: 'primary', iconName: 'check', attrs: { 'data-id': id } })}
       ${!d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
@@ -689,7 +697,7 @@ function approvalCard(s, rec, ui) {
       ${button('Inspect thread', { action: 'inspect-event', variant: 'ghost', iconName: 'eye', attrs: { 'data-id': id } })}
     </footer>
   </article>`;
-  return ui.sending?.[`approval:${id}`] ? sendingOff(html, ['approve-send', 'downgrade-rule', 'dismiss-approval']) : html;
+  return (d.status === 'dispatching' || ui.sending?.[`approval:${id}`]) ? sendingOff(html, ['approve-send', 'downgrade-rule', 'dismiss-approval']) : html;
 }
 
 /** An approved reply whose sending stopped part-way: what went out and a note to check the
@@ -1251,7 +1259,8 @@ function inspectorHtml(s, ui) {
   const notice = noticeHtml(st.notice, vm.seenAt);
   if (notice) html = html.replace('<div class="ws-drawer-body">', () => `<div class="ws-drawer-body">${notice}`);
   if (ui.sending?.[`followup:${st.eventId}`]) html = sendingOff(html, ['send-inspector-followup']);
-  if (ui.sending?.[`approval:${st.eventId}`]) html = sendingOff(html, ['approve-send']);
+  const dispatchingApproval = records(s, 'twin_approval').some(r => r.id === st.eventId && r.data?.status === 'dispatching');
+  if (dispatchingApproval || ui.sending?.[`approval:${st.eventId}`]) html = sendingOff(html, ['approve-send']);
   return still(html);
 }
 

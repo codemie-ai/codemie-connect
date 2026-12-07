@@ -137,7 +137,9 @@ impl Core {
         let jobs = r.jobs()?;
         let mut state = load_state(&r, &jobs);
         let before = serde_json::to_value(&state).unwrap_or(Value::Null);
+        state.prune_seen_transcripts(now);
         if automations.is_empty() {
+            state.prune_fired_sources(&HashSet::new(), now);
             if state.last_meeting_check.is_some() {
                 state.last_meeting_check = Some(now);
             }
@@ -377,19 +379,20 @@ impl Core {
                     && matches!(m.data["state"].as_str(), Some("downloaded" | "ready"))
             })
             .collect();
-        let known: HashSet<String> = state.seen_transcripts.iter().cloned().collect();
+        state.prune_seen_transcripts(now);
         let mut out = Vec::new();
         let first = !state.transcripts_initialized;
         state.transcripts_initialized = true;
         // A transcript is offered from the round that first sees it ready until
-        // TRANSCRIPT_OFFER_SECS later; `fired_sources` keeps each automation to one run of it.
+        // TRANSCRIPT_OFFER_SECS later; `fired_source_at` keeps each automation to one run of it.
         state
             .transcripts_ready_at
             .retain(|_, at| now - *at < TRANSCRIPT_OFFER_SECS);
         for m in &meetings {
-            if !known.contains(&m.id) {
-                state.seen_transcripts.push(m.id.clone());
-                if first && (m.updated_at < earliest_rule_at || now - m.updated_at > CATCH_UP_SECS)
+            if !state.seen_transcript_at.contains_key(&m.id) {
+                state.seen_transcript_at.insert(m.id.clone(), now);
+                if (first && m.updated_at < earliest_rule_at)
+                    || (m.updated_at > 0 && now - m.updated_at > CATCH_UP_SECS)
                 {
                     continue;
                 }
@@ -471,7 +474,7 @@ impl Core {
             return Ok((Vec::new(), HashSet::new()));
         }
         let mut records = r.account_workspace_records(&c.id, PERSONAL)?;
-        inbox::project(r, &w, Some(&c), &mut records)?;
+        inbox::project_all(r, &w, Some(&c), &mut records)?;
         let critical: HashSet<String> = records
             .iter()
             .filter(|m| m.kind == "message" && m.data["lane"] == "critical")
@@ -536,92 +539,140 @@ impl Core {
         if w.archived || w.connection_id.as_deref() != Some(&c.id) {
             return Ok(());
         }
-        // The Inbox projection decides what is critical; nothing here classifies on its own.
-        let mut records = r.account_workspace_records(&c.id, PERSONAL)?;
-        inbox::project(&r, &w, Some(&c), &mut records)?;
-        let messages: Vec<&Record> = records
-            .iter()
-            .filter(|m| {
-                m.kind == "message"
-                    && record_selected(m, &w)
-                    && source_permitted(m, &c)
-                    && source_available(m)
-            })
-            .collect();
         let jobs = r.jobs()?;
         let mut state = load_state(&r, &jobs);
+        let before = serde_json::to_value(&state).unwrap_or(Value::Null);
         state.follow_account(&c.id);
         // "Seen" is every message in the cache, not what this view shows, so a message that leaves
         // the view (source change, outage) and returns is never new again. Ids are dropped only
         // when the record leaves the cache.
-        let cached_records = r.provider_records(&c.id, "message")?;
-        let cached: HashSet<String> = cached_records.iter().map(|m| m.id.clone()).collect();
+        let cached_flags = r.provider_message_flags(&c.id)?;
+        let cached: HashSet<String> = cached_flags.iter().map(|(id, _)| id.clone()).collect();
         let known: HashSet<String> = state.seen_messages.iter().cloned().collect();
-        let first_seen: HashSet<&String> = cached.difference(&known).collect();
-        let new: Vec<&Record> = messages
-            .iter()
-            .copied()
-            .filter(|m| first_seen.contains(&m.id))
-            .collect();
-        let added: Vec<String> = first_seen.iter().map(|id| (*id).clone()).collect();
+        let added: Vec<String> = cached.difference(&known).cloned().collect();
         state.seen_messages.retain(|id| cached.contains(id));
-        state.seen_messages.extend(added);
+        state.seen_messages.extend(added.iter().cloned());
 
-        let flagged_cached: HashSet<String> = cached_records
-            .iter()
-            .filter(|m| m.data["flagged"] == true)
-            .map(|m| m.id.clone())
+        let flagged_cached: HashSet<String> = cached_flags
+            .into_iter()
+            .filter(|(_, flagged)| *flagged)
+            .map(|(id, _)| id)
             .collect();
         let known_flagged: HashSet<String> = state.seen_flagged.iter().cloned().collect();
-        let newly_flagged_ids: HashSet<&String> =
-            flagged_cached.difference(&known_flagged).collect();
-        let newly_flagged: Vec<&Record> = messages
-            .iter()
-            .copied()
-            .filter(|m| newly_flagged_ids.contains(&m.id))
-            .collect();
-        let added_flagged: Vec<String> = newly_flagged_ids.iter().map(|id| (*id).clone()).collect();
+        let added_flagged: Vec<String> =
+            flagged_cached.difference(&known_flagged).cloned().collect();
         state.seen_flagged.retain(|id| flagged_cached.contains(id));
-        state.seen_flagged.extend(added_flagged);
+        state.seen_flagged.extend(added_flagged.iter().cloned());
 
         let first_round = !state.initialized;
         state.initialized = true;
-        if !first_round && (!new.is_empty() || !newly_flagged.is_empty()) {
+        if !first_round && (!added.is_empty() || !added_flagged.is_empty()) {
             let automations: Vec<Automation> = load_automations(&r)?
                 .into_iter()
                 .map(|(_, a)| a)
                 .filter(|a| a.enabled)
                 .collect();
-            let inputs: Vec<MessageIn> = new.iter().map(|m| MessageIn::from_record(m)).collect();
-            let flagged_inputs: Vec<MessageIn> = newly_flagged
-                .iter()
-                .map(|m| MessageIn::from_record(m))
-                .collect();
-            let critical: HashSet<String> = new
-                .iter()
-                .filter(|m| m.data["lane"] == "critical")
-                .map(|m| m.id.clone())
-                .collect();
-            let aliases = me_aliases(&r, Some(&c), &automations)?;
-            let batch = EventBatch {
-                new_messages: &inputs,
-                newly_flagged: &flagged_inputs,
-                critical_ids: Some(&critical),
-                me_aliases: &aliases,
-                ..EventBatch::default()
-            };
-            for (aid, source) in match_event_batch(&automations, &batch, &mut state, now()) {
-                if let Some(a) = automations.iter().find(|a| a.id == aid) {
-                    enqueue_run(
-                        &mut r,
-                        a,
-                        format!("automation:{aid}:event:{source}"),
-                        json!({"kind": "event", "event": event_name(a), "sourceId": source}),
-                    )?;
+            if !automations.is_empty() {
+                let mut wanted_ids: Vec<String> = added.to_vec();
+                for fid in &added_flagged {
+                    if !wanted_ids.contains(fid) {
+                        wanted_ids.push(fid.clone());
+                    }
+                }
+                let mut candidate_records: Vec<Record> = r
+                    .provider_records_by_ids(&c.id, "message", &wanted_ids)?
+                    .into_iter()
+                    .filter(|m| {
+                        record_selected(m, &w) && source_permitted(m, &c) && source_available(m)
+                    })
+                    .collect();
+
+                if !candidate_records.is_empty() {
+                    let added_set: HashSet<&str> = added.iter().map(String::as_str).collect();
+                    let flagged_set: HashSet<&str> =
+                        added_flagged.iter().map(String::as_str).collect();
+
+                    // Project only the conversations of newly arrived messages so `lane == "critical"`
+                    // matches the Inbox projection without scanning the entire message table.
+                    if candidate_records
+                        .iter()
+                        .any(|m| added_set.contains(m.id.as_str()))
+                    {
+                        let convs: Vec<String> = candidate_records
+                            .iter()
+                            .filter(|m| added_set.contains(m.id.as_str()))
+                            .map(|m| m.data["conversationId"].as_str().unwrap_or("").to_string())
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let conv_messages = r.provider_messages_of_conversations(&c.id, &convs)?;
+                        let mut proj_records = candidate_records.clone();
+                        proj_records.extend(r.workspace_decisions(&c.id, PERSONAL)?);
+                        if let Ok(lanes) = r.record(
+                            "catalog",
+                            crate::workspace::repository::CHAT_LANES,
+                            Some(&c.id),
+                            None,
+                        ) {
+                            proj_records.push(lanes);
+                        } else if let Ok(chats) = r.record("catalog", "chats", Some(&c.id), None) {
+                            proj_records.push(chats);
+                        }
+                        inbox::project_with(&r, &w, &c, &mut proj_records, &conv_messages)?;
+                        candidate_records = proj_records
+                            .into_iter()
+                            .filter(|rec| rec.kind == "message")
+                            .collect();
+                    }
+
+                    let new: Vec<&Record> = candidate_records
+                        .iter()
+                        .filter(|m| added_set.contains(m.id.as_str()))
+                        .collect();
+                    let newly_flagged: Vec<&Record> = candidate_records
+                        .iter()
+                        .filter(|m| flagged_set.contains(m.id.as_str()))
+                        .collect();
+                    if !new.is_empty() || !newly_flagged.is_empty() {
+                        let inputs: Vec<MessageIn> =
+                            new.iter().map(|m| MessageIn::from_record(m)).collect();
+                        let flagged_inputs: Vec<MessageIn> = newly_flagged
+                            .iter()
+                            .map(|m| MessageIn::from_record(m))
+                            .collect();
+                        let critical: HashSet<String> = new
+                            .iter()
+                            .filter(|m| m.data["lane"] == "critical")
+                            .map(|m| m.id.clone())
+                            .collect();
+                        let aliases = me_aliases(&r, Some(&c), &automations)?;
+                        let batch = EventBatch {
+                            new_messages: &inputs,
+                            newly_flagged: &flagged_inputs,
+                            critical_ids: Some(&critical),
+                            me_aliases: &aliases,
+                            ..EventBatch::default()
+                        };
+                        for (aid, source) in
+                            match_event_batch(&automations, &batch, &mut state, now())
+                        {
+                            if let Some(a) = automations.iter().find(|a| a.id == aid) {
+                                enqueue_run(
+                                    &mut r,
+                                    a,
+                                    format!("automation:{aid}:event:{source}"),
+                                    json!({"kind": "event", "event": event_name(a), "sourceId": source}),
+                                )?;
+                            }
+                        }
+                    }
                 }
             }
         }
-        save_state(&mut r, &state)
+        if serde_json::to_value(&state).unwrap_or(Value::Null) != before {
+            save_state(&mut r, &state)?;
+        }
+        Ok(())
     }
 
     /// `automation_save`, `automation_delete`, `automation_toggle` and `automation_run_now`.

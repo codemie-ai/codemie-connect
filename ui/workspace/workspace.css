@@ -635,11 +635,11 @@ body.ws-drag-nwse,body.ws-drag-nwse *{cursor:nwse-resize!important}
 
 .ws-glance .ws-card-body{display:grid;gap:14px}
 .ws-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.ws-stat{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2);text-align:left;color:var(--ws-text);min-width:0}
+.ws-stat{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:8px;align-items:center;padding:9px 10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2);text-align:left;color:var(--ws-text);min-width:0}
 button.ws-stat:hover{border-color:var(--ws-border-strong)}
-.ws-stat-icon{grid-row:1/3;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--ws-raised);color:var(--ws-muted)}
+.ws-stat-icon{grid-row:1/3;width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:var(--ws-raised);color:var(--ws-muted)}
 .light .ws-stat-icon{background:#F1F8FF;color:#007AFF}
-.ws-stat strong{font-size:16px;line-height:22px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-stat strong{font-size:15px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-stat>span:last-child{font-size:11px;line-height:15px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ws-focus{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-radius:10px;border:1px dashed var(--ws-border-strong)}
 .ws-focus>div:first-child{display:grid;line-height:18px;min-width:0;flex:1}
@@ -781,21 +781,21 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 @container ws-tile (max-height:109px){
   .ws-upnext-actions{display:none}
 }
-@container ws-tile (min-width:520px){
+@container ws-tile (min-width:680px){
   .ws-glance .ws-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 @container ws-tile (max-height:199px){
   .ws-glance .ws-focus{display:none}
 }
-/* A narrow Day at a glance (a third of a 1000 px window is about 280 px): the numbers drop their
-   icons and the focus row its line of text, so no number or label is cut. */
-@container ws-tile (max-width:359px){
+/* A narrow Day at a glance (under 420 px, including 4 columns of a 1280 px window): the numbers
+   drop their icons and the focus row its line of text, so values like "7 h 35 min" never clip. */
+@container ws-tile (max-width:419px){
   .ws-glance .ws-tile-body{gap:10px;padding:14px}
   .ws-glance .ws-stat{grid-template-columns:minmax(0,1fr);padding:8px 10px}
   .ws-glance .ws-stat-icon,.ws-glance .ws-focus>div:first-child>span{display:none}
 }
 /* Narrower still (2 or 3 columns): one number per row. */
-@container ws-tile (max-width:239px){
+@container ws-tile (max-width:259px){
   .ws-glance .ws-stats{grid-template-columns:minmax(0,1fr)}
 }
 @container ws-tile (max-width:419px){
@@ -3317,7 +3317,11 @@ mark.ws-mtg-hit{background:color-mix(in srgb,var(--ws-amber) 40%,transparent);co
 .ws-an-fresh:hover{background:var(--ws-raised);color:var(--ws-text)}
 .ws-an-dot{width:6px;height:6px;border-radius:50%;background:var(--ws-green);flex:none}
 .ws-an-busy .ws-an-dot{background:var(--ws-accent);animation:ws-an-pulse 1s ease-in-out infinite}
-.ws-an-tabs{margin:14px 0 0}
+/* Analytics view tabs (Overview, Efficiency, Sessions) */
+.ws-an-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2);margin:14px 0 0}
+.ws-an-tabs button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ws-muted);font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;transition:all 0.15s ease}
+.ws-an-tabs button:hover{color:var(--ws-text);background:color-mix(in srgb,var(--ws-text) 5%,transparent)}
+.ws-an-tabs button[aria-selected=true]{color:var(--ws-primary-text);border-color:transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box;box-shadow:0 1px 2px rgba(0,0,0,0.05)}
 /* filter row and its menus */
 .ws-an-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:30px;margin-top:14px}
 .ws-an-fbtn{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-card);color:var(--ws-text);font-size:12px;cursor:pointer;white-space:nowrap}

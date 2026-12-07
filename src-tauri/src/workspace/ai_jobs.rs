@@ -46,7 +46,56 @@ impl PostError {
     }
 }
 impl From<PostError> for WorkspaceError {
-    fn from(e: PostError) -> Self {
+    fn from(mut e: PostError) -> Self {
+        e.error.message = if !e.sent {
+            match e.error.code.as_str() {
+                "needs_login" => {
+                    "It was not sent: sign in to Microsoft 365 again before sending.".into()
+                }
+                "permission_required" => {
+                    "It was not sent: allow sending in Microsoft 365 settings first.".into()
+                }
+                "throttled" => match e.error.retry_after {
+                    Some(secs) => format!(
+                        "It was not sent: Microsoft 365 asked Connect to wait {secs} s before sending again."
+                    ),
+                    None => {
+                        "It was not sent: Microsoft 365 asked Connect to wait a moment before sending again.".into()
+                    }
+                },
+                "offline" | "network" => {
+                    "It was not sent: Connect could not reach Microsoft 365. Check your connection and try again.".into()
+                }
+                _ if e.error.message.starts_with("It was not sent:") => e.error.message,
+                _ => format!("It was not sent: {}", e.error.message),
+            }
+        } else {
+            match e.error.code.as_str() {
+                "needs_login" => {
+                    "It was not sent: your Microsoft 365 sign-in expired. Sign in again before retrying.".into()
+                }
+                "permission_required" => {
+                    "It was not sent: Microsoft 365 refused this reply because sending permission is missing. Allow it in Settings and try again.".into()
+                }
+                "throttled" => match e.error.retry_after {
+                    Some(secs) => format!(
+                        "It was not sent: Microsoft 365 rate-limited sending. Try again in {secs} s."
+                    ),
+                    None => {
+                        "It was not sent: Microsoft 365 rate-limited sending. Try again in a moment.".into()
+                    }
+                },
+                "not_found" => {
+                    "Microsoft 365 could not find this conversation or message anymore, so the reply was not delivered.".into()
+                }
+                "offline" | "network" | "unknown_outcome" => {
+                    "The connection dropped while sending, so the reply may already have gone out. Check Teams or Outlook before sending again.".into()
+                }
+                _ => {
+                    "Microsoft 365 returned an error while sending. Check Teams or Outlook before sending again.".into()
+                }
+            }
+        };
         e.error
     }
 }
@@ -425,7 +474,7 @@ pub(super) fn body_text(answer: &Value) -> Option<String> {
         .as_str()
         .is_some_and(|t| t.eq_ignore_ascii_case("html"));
     let text = if html {
-        graph::plain_html(content)
+        graph::plain_html(&super::pictures::mark_cid_html(content))
     } else {
         content.to_string()
     };

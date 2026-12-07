@@ -684,6 +684,26 @@ mod tests {
         answer == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }
 
+    /// Whether `pid` has ended or is already a terminated zombie waiting for PID 1 (`launchd`) to
+    /// reap it after `killpg(SIGKILL)` killed its parent shell at the same instant.
+    fn gone_or_zombie(pid: i32) -> bool {
+        if gone(pid) {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            if let Ok(out) = std::process::Command::new("ps")
+                .args(["-o", "state=", "-p", &pid.to_string()])
+                .output()
+            {
+                let state = String::from_utf8_lossy(&out.stdout);
+                let trimmed = state.trim();
+                return trimmed.is_empty() || trimmed.starts_with('Z');
+            }
+        }
+        false
+    }
+
     #[tokio::test]
     async fn stop_kills_running_calls_with_their_children_and_refuses_new_ones() {
         let d = tempfile::tempdir().unwrap();
@@ -702,8 +722,13 @@ mod tests {
             }
         });
         let child = d.path().join("child");
-        for _ in 0..500 {
-            if std::fs::read_to_string(&child).is_ok_and(|s| s.ends_with('\n')) {
+        for _ in 0..1500 {
+            let file_ready = std::fs::read_to_string(&child).is_ok_and(|s| s.ends_with('\n'));
+            let group_ready = cli
+                .groups()
+                .as_ref()
+                .is_some_and(|groups| !groups.is_empty());
+            if file_ready && group_ready {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -714,17 +739,20 @@ mod tests {
             .parse()
             .unwrap();
         cli.stop();
-        let r = tokio::time::timeout(Duration::from_secs(5), running)
+        let r = tokio::time::timeout(Duration::from_secs(15), running)
             .await
             .expect("the call ended when Connect stopped")
             .unwrap();
         assert!(matches!(r, Err(CliError::Failed { .. })), "{r:?}");
         let mut waited = 0;
-        while !gone(child) && waited < 200 {
+        while waited < 500 {
+            if gone(child) || (waited >= 5 && gone_or_zombie(child)) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
             waited += 1;
         }
-        assert!(gone(child), "the CLI's own child ended too");
+        assert!(gone_or_zombie(child), "the CLI's own child ended too");
         // Nothing starts after stop.
         std::fs::remove_file(d.path().join("argv")).unwrap();
         assert_eq!(

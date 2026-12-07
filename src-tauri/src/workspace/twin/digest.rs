@@ -29,13 +29,14 @@ use crate::workspace::twin::{
     KIND_COMM_RULE, KIND_TWIN_ACTIVITY, KIND_TWIN_APPROVAL, KIND_TWIN_DIGEST, KIND_TWIN_SETTINGS,
     KIND_TWIN_STATE,
 };
-use crate::workspace::{graph, prompts, Core};
+use crate::workspace::{graph, prompts, Core, OwnedTwinSend};
 use chrono::{LocalResult, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const AUTOPILOT_RECORD_ID: &str = "autopilot";
@@ -43,6 +44,25 @@ const DIGEST_STATE_ID: &str = "digest_state";
 const MAX_COMM_RULES: usize = 200;
 const MAX_EXTRA_REF_DIRS: usize = 20;
 const MAX_VOICE_SAMPLES: usize = 35;
+
+struct PendingApprovalSend {
+    w: Workspace,
+    c: Connection,
+    policy: Value,
+    approval: Record,
+    approval_id: String,
+    source: Record,
+    stored: bool,
+    thread: Vec<Record>,
+    rule: CommRule,
+    conv_id: String,
+    surface: DispatchSurface,
+    known_ids: HashSet<String>,
+    trigger_at: i64,
+    force: bool,
+    messages: Vec<String>,
+    op_seed: String,
+}
 const VOICE_SAMPLE_MAX_CHARS: usize = 1_500;
 const VOICE_LEARN_TIMEOUT: Duration = Duration::from_secs(120);
 const DIGEST_AI_TIMEOUT: Duration = Duration::from_secs(90);
@@ -891,6 +911,31 @@ impl Core {
             }
             settings.name_aliases = cleaned;
         }
+        for (field, target) in [
+            ("maxAutoSendsPerHour", &mut settings.max_auto_sends_per_hour),
+            ("maxAutoSendsPerDay", &mut settings.max_auto_sends_per_day),
+        ] {
+            if let Some(val) = payload.get(field) {
+                if val.is_null() {
+                    *target = None;
+                } else if let Some(n) = val.as_u64() {
+                    if !(1..=u64::from(crate::workspace::twin::rules::MAX_AUTO_SENDS_CAP_LIMIT))
+                        .contains(&n)
+                    {
+                        return Err(invalid_field(
+                            field,
+                            "Enter an auto-reply cap between 1 and 500.",
+                        ));
+                    }
+                    *target = Some(n as u16);
+                } else {
+                    return Err(invalid_field(
+                        field,
+                        "Enter a whole number between 1 and 500, or null for the default.",
+                    ));
+                }
+            }
+        }
         if let Some(sp_val) = payload.get("skillPref") {
             if sp_val.is_null() {
                 settings.skill_pref = None;
@@ -945,6 +990,7 @@ impl Core {
         approval_id: &str,
         sent: &[String],
         total: usize,
+        err: Option<&WorkspaceError>,
     ) {
         let Ok(mut r) = self.repo() else {
             return;
@@ -958,6 +1004,14 @@ impl Core {
         if sent.is_empty() {
             cur.data["status"] = "pending".into();
             cur.data["dispatchedAt"] = Value::Null;
+            if let Some(e) = err {
+                let stale = e.code == "conflict" && e.message == STALE_APPROVAL_MSG;
+                cur.data["lastError"] = json!({
+                    "code": e.code,
+                    "message": e.message,
+                    "force": stale,
+                });
+            }
         } else {
             cur.data["status"] = "unknown_outcome".into();
             cur.data["sentMessages"] = json!(sent);
@@ -967,6 +1021,7 @@ impl Core {
             )
             .into();
         }
+        cur.revision = id();
         cur.updated_at = now();
         if r.put_record(&cur).is_ok() {
             drop(r);
@@ -975,7 +1030,12 @@ impl Core {
     }
 
     /// `twin_approval_resolve`: resolves a held `twin_approval` (`approve_send`, `draft_only`, or `dismiss`).
-    pub(in crate::workspace) async fn twin_approval_resolve(&self, req: &Request) -> Result<Value> {
+    /// For `approve_send`, claims the approval as `dispatching` and returns at once while the live
+    /// Graph collision check and outbound POST burst finish in the background (matching `action_confirm`).
+    pub(in crate::workspace) async fn twin_approval_resolve(
+        self: &Arc<Self>,
+        req: &Request,
+    ) -> Result<Value> {
         let w = self.workspace_for_req(req)?;
         let approval_id = required_any(&req.data, &["approvalId", "id"], 200)?;
         let action = required(&req.data, "action", 40)?;
@@ -1042,7 +1102,7 @@ impl Core {
                     ));
                 }
                 let (w, c, policy) = self.connected_account_for_req(req)?;
-                let (source, thread, rule, conv_id, surface, known_ids, has_local_newer) = {
+                let (source, stored, thread, rule, conv_id, surface, known_ids, has_local_newer) = {
                     let r = self.repo()?;
                     let src_id = approval.data["sourceId"]
                         .as_str()
@@ -1072,7 +1132,7 @@ impl Core {
                             "permission_required",
                             format!(
                                 "Authorize {} in Microsoft settings before sending.",
-                                graph::scope_for(surface.required_capability())
+                                graph::scope_label(surface.required_capability())
                                     .unwrap_or(surface.required_capability())
                             ),
                         ));
@@ -1145,6 +1205,7 @@ impl Core {
 
                     (
                         source,
+                        stored,
                         thread,
                         rule,
                         conv_id,
@@ -1160,65 +1221,25 @@ impl Core {
                     messages.truncate(MAX_BURST_LINES);
                 }
 
+                if !force && has_local_newer {
+                    return Err(WorkspaceError::new("conflict", STALE_APPROVAL_MSG));
+                }
+
                 let trigger_at = approval.data["triggerAt"]
                     .as_i64()
                     .or_else(|| source.data["at"].as_i64())
                     .unwrap_or(0);
 
-                // Review Focus #5: Live Graph + local SQLite check against `approval.triggerAt`
-                if !force {
-                    if has_local_newer {
-                        return Err(WorkspaceError::new("conflict", STALE_APPROVAL_MSG));
-                    }
-                    let check_url = surface.live_check_url();
-                    let live_page = self.graph_reads.get(self, &c, &check_url).await?;
-                    match evaluate_live_graph_items(
-                        &surface,
-                        &c,
-                        &source,
-                        trigger_at,
-                        &known_ids,
-                        &HashSet::new(),
-                        &live_page,
-                    ) {
-                        LiveCollision::Clear => {}
-                        LiveCollision::UserReplied => {
-                            return Err(WorkspaceError::new("conflict", STALE_APPROVAL_MSG));
-                        }
-                        LiveCollision::NewInbound {
-                            provider_id,
-                            raw_item,
-                        } => {
-                            let persisted = {
-                                let _guard =
-                                    TWIN_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Ok(mut r) = self.repo() {
-                                    persist_live_inbound_message(
-                                        &mut r,
-                                        &c,
-                                        &source,
-                                        &surface,
-                                        &provider_id,
-                                        &raw_item,
-                                    )
-                                    .is_ok()
-                                } else {
-                                    false
-                                }
-                            };
-                            if persisted {
-                                self.emit("workspace:changed");
-                            }
-                            return Err(WorkspaceError::new("conflict", STALE_APPROVAL_MSG));
-                        }
-                    }
-                }
-
                 // Counted until the burst and its outcome are written: a data-folder change is
                 // refused meanwhile.
-                let _sending = self.begin_twin_send()?;
-                // Atomically claim the approval as `dispatching` before any outbound Graph POST
-                {
+                let sending = self.begin_owned_twin_send()?;
+                let approval_id_owned = approval_id.to_string();
+                let op_seed = req
+                    .operation_id
+                    .as_deref()
+                    .unwrap_or(approval_id)
+                    .to_string();
+                let claimed_approval = {
                     let mut r = self.repo()?;
                     r.check_policy(Some(&w.id), Some(&c.id), &policy)?;
                     let mut current = r
@@ -1241,192 +1262,50 @@ impl Core {
                     }
                     current.data["status"] = "dispatching".into();
                     current.data["dispatchedAt"] = now().into();
+                    current.data["messages"] = json!(messages);
+                    if let Some(ra) = reply_all_override {
+                        current.data["replyAll"] = ra.into();
+                    }
+                    current.data["lastError"] = Value::Null;
+                    current.revision = id();
                     current.updated_at = now();
                     r.put_record(&current)?;
-                }
+                    current
+                };
                 self.emit("workspace:changed");
 
-                let post_url = surface.post_url();
-                let op_seed = req.operation_id.as_deref().unwrap_or(approval_id);
-                let mut sent_messages = Vec::new();
-                let dispatched = async {
-                    for (idx, line) in messages.iter().enumerate() {
-                        if idx > 0 {
-                            let pause_ms = self.twin_burst_pause_ms.load(Ordering::Relaxed);
-                            if pause_ms > 0 {
-                                tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-                            } else {
-                                tokio::task::yield_now().await;
-                            }
-                        }
+                let core = self.clone();
+                tokio::spawn(async move {
+                    core.finish_approval_send(
+                        sending,
+                        PendingApprovalSend {
+                            w,
+                            c,
+                            policy,
+                            approval: claimed_approval,
+                            approval_id: approval_id_owned,
+                            source,
+                            stored,
+                            thread,
+                            rule,
+                            conv_id,
+                            surface,
+                            known_ids,
+                            trigger_at,
+                            force,
+                            messages,
+                            op_seed,
+                        },
+                    )
+                    .await;
+                });
 
-                        // Bound first: a guard in an `if let` scrutinee lives through the block,
-                        // and the block locks the repository again.
-                        let policy_check = self
-                            .repo()
-                            .and_then(|r| r.check_policy(Some(&w.id), Some(&c.id), &policy));
-                        if let Err(policy_err) = policy_check {
-                            if let Ok(mut r) = self.repo() {
-                                if idx == 0 {
-                                    if let Ok(mut cur) =
-                                        r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(&w.id))
-                                    {
-                                        cur.data["status"] = "pending".into();
-                                        cur.data["dispatchedAt"] = Value::Null;
-                                        cur.updated_at = now();
-                                        let _ = r.put_record(&cur);
-                                    }
-                                } else {
-                                    let aborted = &messages[idx..];
-                                    mark_held_activity_resolved(
-                                        &mut r,
-                                        &w.id,
-                                        approval_id,
-                                        "auto_sent_halted",
-                                    );
-                                    let _ = r.delete_local(KIND_TWIN_APPROVAL, approval_id, &w.id);
-                                    let output = output_from_event(&approval, messages.clone());
-                                    let _ = write_activity_record(
-                                        &mut r,
-                                        &ActivityWrite {
-                                            w: &w,
-                                            source: &source,
-                                            thread: &thread,
-                                            rule: &rule,
-                                            conv_id: &conv_id,
-                                            reply_all: surface.reply_all(),
-                                            output: &output,
-                                            sent_messages: &sent_messages,
-                                            aborted_messages: aborted,
-                                            outcome: "auto_sent_halted",
-                                            halted_mid_burst: true,
-                                            hold_reason: Some(&policy_err.message),
-                                            approval_id: Some(approval_id),
-                                            created_at: now(),
-                                        },
-                                    );
-                                }
-                            }
-                            self.emit("workspace:changed");
-                            return Err(policy_err);
-                        }
-
-                        let op_id = deterministic_request_uuid(op_seed, idx);
-                        let body = surface.post_body(line);
-                        match self
-                            .graph_reads
-                            .post(self, &c, &post_url, &body, &op_id, &w.id, &policy)
-                            .await
-                            .map_err(WorkspaceError::from)
-                        {
-                            Ok(_) => sent_messages.push(line.clone()),
-                            Err(post_err) => {
-                                let pre_delivery_rejected = idx == 0
-                                    && matches!(
-                                        post_err.code.as_str(),
-                                        "permission_required" | "needs_login" | "throttled"
-                                    );
-                                if let Ok(mut r) = self.repo() {
-                                    if pre_delivery_rejected {
-                                        if let Ok(mut cur) = r.record(
-                                            KIND_TWIN_APPROVAL,
-                                            approval_id,
-                                            None,
-                                            Some(&w.id),
-                                        ) {
-                                            cur.data["status"] = "pending".into();
-                                            cur.data["dispatchedAt"] = Value::Null;
-                                            cur.updated_at = now();
-                                            let _ = r.put_record(&cur);
-                                        }
-                                    } else {
-                                        let aborted = &messages[idx..];
-                                        let outcome_tag = if idx > 0 {
-                                            "auto_sent_halted"
-                                        } else {
-                                            "dispatch_failed"
-                                        };
-                                        mark_held_activity_resolved(
-                                            &mut r,
-                                            &w.id,
-                                            approval_id,
-                                            outcome_tag,
-                                        );
-                                        let _ =
-                                            r.delete_local(KIND_TWIN_APPROVAL, approval_id, &w.id);
-                                        let output = output_from_event(&approval, messages.clone());
-                                        let _ = write_activity_record(
-                                            &mut r,
-                                            &ActivityWrite {
-                                                w: &w,
-                                                source: &source,
-                                                thread: &thread,
-                                                rule: &rule,
-                                                conv_id: &conv_id,
-                                                reply_all: surface.reply_all(),
-                                                output: &output,
-                                                sent_messages: &sent_messages,
-                                                aborted_messages: aborted,
-                                                outcome: outcome_tag,
-                                                halted_mid_burst: idx > 0,
-                                                hold_reason: Some(&post_err.message),
-                                                approval_id: Some(approval_id),
-                                                created_at: now(),
-                                            },
-                                        );
-                                    }
-                                }
-                                self.emit("workspace:changed");
-                                return Err(post_err);
-                            }
-                        }
-                    }
-
-                    let act = {
-                        let mut r = self.repo()?;
-                        mark_held_activity_resolved(&mut r, &w.id, approval_id, "approved_sent");
-                        r.delete_local(KIND_TWIN_APPROVAL, approval_id, &w.id)?;
-                        let output = output_from_event(&approval, sent_messages.clone());
-                        let empty_aborted: &[String] = &[];
-                        write_activity_record(
-                            &mut r,
-                            &ActivityWrite {
-                                w: &w,
-                                source: &source,
-                                thread: &thread,
-                                rule: &rule,
-                                conv_id: &conv_id,
-                                reply_all: surface.reply_all(),
-                                output: &output,
-                                sent_messages: &sent_messages,
-                                aborted_messages: empty_aborted,
-                                outcome: "approved_sent",
-                                halted_mid_burst: false,
-                                hold_reason: None,
-                                approval_id: Some(approval_id),
-                                created_at: now(),
-                            },
-                        )?
-                    };
-
-                    Ok::<Value, WorkspaceError>(json!({
-                        "resolved": true,
-                        "outcome": "approved_sent",
-                        "approvalId": approval_id,
-                        "activityId": act.id,
-                        "sentLines": sent_messages.len(),
-                    }))
-                }
-                .await;
-                if dispatched.is_err() {
-                    self.release_dispatching_approval(
-                        &w.id,
-                        approval_id,
-                        &sent_messages,
-                        messages.len(),
-                    );
-                }
-                dispatched
+                Ok(json!({
+                    "resolved": false,
+                    "state": "dispatching",
+                    "status": "dispatching",
+                    "approvalId": approval_id,
+                }))
             }
             "draft_only" => {
                 let mut r = self.repo()?;
@@ -1679,6 +1558,281 @@ impl Core {
                 "action",
                 "Choose approve_send, draft_only, or dismiss.",
             )),
+        }
+    }
+
+    async fn finish_approval_send(
+        self: Arc<Self>,
+        _sending: OwnedTwinSend,
+        ctx: PendingApprovalSend,
+    ) {
+        let PendingApprovalSend {
+            w,
+            c,
+            policy,
+            approval,
+            approval_id,
+            source,
+            stored,
+            thread,
+            rule,
+            conv_id,
+            surface,
+            known_ids,
+            trigger_at,
+            force,
+            messages,
+            op_seed,
+        } = ctx;
+
+        if !force {
+            let check_url = surface.live_check_url();
+            let live_page = match self.graph_reads.get(&self, &c, &check_url).await {
+                Ok(page) => page,
+                Err(check_err) => {
+                    self.release_dispatching_approval(
+                        &w.id,
+                        &approval_id,
+                        &[],
+                        messages.len(),
+                        Some(&check_err),
+                    );
+                    return;
+                }
+            };
+            match evaluate_live_graph_items(
+                &surface,
+                &c,
+                &source,
+                trigger_at,
+                &known_ids,
+                &HashSet::new(),
+                &live_page,
+            ) {
+                LiveCollision::Clear => {}
+                LiveCollision::UserReplied => {
+                    let stale = WorkspaceError::new("conflict", STALE_APPROVAL_MSG);
+                    self.release_dispatching_approval(
+                        &w.id,
+                        &approval_id,
+                        &[],
+                        messages.len(),
+                        Some(&stale),
+                    );
+                    return;
+                }
+                LiveCollision::NewInbound {
+                    provider_id,
+                    raw_item,
+                } => {
+                    let persisted = {
+                        let _guard = TWIN_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(mut r) = self.repo() {
+                            persist_live_inbound_message(
+                                &mut r,
+                                &c,
+                                &source,
+                                &surface,
+                                &provider_id,
+                                &raw_item,
+                            )
+                            .is_ok()
+                        } else {
+                            false
+                        }
+                    };
+                    let stale = WorkspaceError::new("conflict", STALE_APPROVAL_MSG);
+                    self.release_dispatching_approval(
+                        &w.id,
+                        &approval_id,
+                        &[],
+                        messages.len(),
+                        Some(&stale),
+                    );
+                    if persisted {
+                        self.emit("workspace:changed");
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Re-check source availability & workspace selection after the async live check.
+        let sendable_check = self.repo().and_then(|r| {
+            let cur_w = r.workspace(&w.id)?;
+            let cur_c = r.connection(&c.id)?;
+            let cur_src = if stored {
+                match find_message(&r, &c.id, &source.id) {
+                    Some(m) => (m, true),
+                    None => (source.clone(), false),
+                }
+            } else {
+                (source.clone(), false)
+            };
+            check_still_sendable(&cur_src.0, cur_src.1, &cur_w, &cur_c)
+        });
+        if let Err(err) = sendable_check {
+            self.release_dispatching_approval(&w.id, &approval_id, &[], messages.len(), Some(&err));
+            return;
+        }
+
+        let post_url = surface.post_url();
+        let mut sent_messages = Vec::new();
+        let outcome: Result<()> = async {
+            for (idx, line) in messages.iter().enumerate() {
+                if idx > 0 {
+                    let pause_ms = self.twin_burst_pause_ms.load(Ordering::Relaxed);
+                    if pause_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
+                }
+
+                let policy_check = self
+                    .repo()
+                    .and_then(|r| r.check_policy(Some(&w.id), Some(&c.id), &policy));
+                if let Err(policy_err) = policy_check {
+                    if idx == 0 {
+                        self.release_dispatching_approval(
+                            &w.id,
+                            &approval_id,
+                            &[],
+                            messages.len(),
+                            Some(&policy_err),
+                        );
+                        return Ok(());
+                    }
+                    let mut r = self.repo()?;
+                    let aborted = &messages[idx..];
+                    mark_held_activity_resolved(&mut r, &w.id, &approval_id, "auto_sent_halted");
+                    r.delete_local(KIND_TWIN_APPROVAL, &approval_id, &w.id)?;
+                    let output = output_from_event(&approval, messages.clone());
+                    write_activity_record(
+                        &mut r,
+                        &ActivityWrite {
+                            w: &w,
+                            source: &source,
+                            thread: &thread,
+                            rule: &rule,
+                            conv_id: &conv_id,
+                            reply_all: surface.reply_all(),
+                            output: &output,
+                            sent_messages: &sent_messages,
+                            aborted_messages: aborted,
+                            outcome: "auto_sent_halted",
+                            halted_mid_burst: true,
+                            hold_reason: Some(&policy_err.message),
+                            approval_id: Some(&approval_id),
+                            created_at: now(),
+                        },
+                    )?;
+                    drop(r);
+                    self.emit("workspace:changed");
+                    return Ok(());
+                }
+
+                let op_id = deterministic_request_uuid(&op_seed, idx);
+                let body = surface.post_body(line);
+                match self
+                    .graph_reads
+                    .post(&self, &c, &post_url, &body, &op_id, &w.id, &policy)
+                    .await
+                {
+                    Ok(_) => sent_messages.push(line.clone()),
+                    Err(raw_err) => {
+                        let pre_delivery_rejected = idx == 0
+                            && (!raw_err.sent
+                                || matches!(
+                                    raw_err.error.code.as_str(),
+                                    "permission_required" | "needs_login" | "throttled"
+                                ));
+                        let post_err = WorkspaceError::from(raw_err);
+                        if pre_delivery_rejected {
+                            self.release_dispatching_approval(
+                                &w.id,
+                                &approval_id,
+                                &[],
+                                messages.len(),
+                                Some(&post_err),
+                            );
+                            return Ok(());
+                        }
+                        let mut r = self.repo()?;
+                        let aborted = &messages[idx..];
+                        let outcome_tag = if idx > 0 {
+                            "auto_sent_halted"
+                        } else {
+                            "dispatch_failed"
+                        };
+                        mark_held_activity_resolved(&mut r, &w.id, &approval_id, outcome_tag);
+                        r.delete_local(KIND_TWIN_APPROVAL, &approval_id, &w.id)?;
+                        let output = output_from_event(&approval, messages.clone());
+                        write_activity_record(
+                            &mut r,
+                            &ActivityWrite {
+                                w: &w,
+                                source: &source,
+                                thread: &thread,
+                                rule: &rule,
+                                conv_id: &conv_id,
+                                reply_all: surface.reply_all(),
+                                output: &output,
+                                sent_messages: &sent_messages,
+                                aborted_messages: aborted,
+                                outcome: outcome_tag,
+                                halted_mid_burst: idx > 0,
+                                hold_reason: Some(&post_err.message),
+                                approval_id: Some(&approval_id),
+                                created_at: now(),
+                            },
+                        )?;
+                        drop(r);
+                        self.emit("workspace:changed");
+                        return Ok(());
+                    }
+                }
+            }
+
+            {
+                let mut r = self.repo()?;
+                mark_held_activity_resolved(&mut r, &w.id, &approval_id, "approved_sent");
+                r.delete_local(KIND_TWIN_APPROVAL, &approval_id, &w.id)?;
+                let output = output_from_event(&approval, sent_messages.clone());
+                let empty_aborted: &[String] = &[];
+                write_activity_record(
+                    &mut r,
+                    &ActivityWrite {
+                        w: &w,
+                        source: &source,
+                        thread: &thread,
+                        rule: &rule,
+                        conv_id: &conv_id,
+                        reply_all: surface.reply_all(),
+                        output: &output,
+                        sent_messages: &sent_messages,
+                        aborted_messages: empty_aborted,
+                        outcome: "approved_sent",
+                        halted_mid_burst: false,
+                        hold_reason: None,
+                        approval_id: Some(&approval_id),
+                        created_at: now(),
+                    },
+                )?;
+            }
+            self.emit("workspace:changed");
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = outcome {
+            self.release_dispatching_approval(
+                &w.id,
+                &approval_id,
+                &sent_messages,
+                messages.len(),
+                Some(&err),
+            );
         }
     }
 
@@ -2122,7 +2276,7 @@ impl Core {
                     "permission_required",
                     format!(
                         "Authorize {} in Microsoft settings before sending.",
-                        graph::scope_for(surface.required_capability())
+                        graph::scope_label(surface.required_capability())
                             .unwrap_or(surface.required_capability())
                     ),
                 ));
@@ -2741,7 +2895,7 @@ impl Core {
             ));
         }
         let saved_meta = pack::save_playbook(&status, slug, markdown)?;
-        let refreshed = pack::resolve_pack_with_home(
+        let mut refreshed = pack::resolve_pack_with_home(
             &self.paths.data,
             &self.paths.private,
             self.home.as_deref(),
@@ -2755,7 +2909,9 @@ impl Core {
             .unwrap_or(saved_meta);
         if sync_home && refreshed.mode == SkillMode::Standalone && refreshed.primary_available {
             if let Some(home_dir) = self.home.as_deref() {
-                pack::sync_standalone_to_claude_home(&refreshed.root, home_dir)?;
+                let sync_warnings =
+                    pack::sync_standalone_to_claude_home(&refreshed.root, home_dir)?;
+                refreshed.warnings.extend(sync_warnings);
             }
         }
 
@@ -2800,7 +2956,7 @@ impl Core {
         }
         pack::save_standalone_context(&self.paths.data, key, markdown)?;
 
-        let status = pack::resolve_pack_with_home(
+        let mut status = pack::resolve_pack_with_home(
             &self.paths.data,
             &self.paths.private,
             self.home.as_deref(),
@@ -2810,7 +2966,9 @@ impl Core {
             if let Some(home_dir) = self.home.as_deref() {
                 let standalone_root = self.paths.data.join("skills/reply-twin");
                 if let Ok(canon_standalone) = dunce::canonicalize(&standalone_root) {
-                    pack::sync_standalone_to_claude_home(&canon_standalone, home_dir)?;
+                    let sync_warnings =
+                        pack::sync_standalone_to_claude_home(&canon_standalone, home_dir)?;
+                    status.warnings.extend(sync_warnings);
                 }
             }
         }
@@ -2925,7 +3083,7 @@ impl Core {
         save_autopilot_settings(&mut r, &w.id, &autopilot)?;
         drop(r);
 
-        let status = pack::resolve_pack_with_home(
+        let mut status = pack::resolve_pack_with_home(
             &self.paths.data,
             &self.paths.private,
             self.home.as_deref(),
@@ -2933,7 +3091,11 @@ impl Core {
         )?;
         if sync_home && status.mode == SkillMode::Standalone && status.primary_available {
             if let Some(home_dir) = self.home.as_deref() {
-                let _ = pack::sync_standalone_to_claude_home(&status.root, home_dir);
+                if let Ok(sync_warnings) =
+                    pack::sync_standalone_to_claude_home(&status.root, home_dir)
+                {
+                    status.warnings.extend(sync_warnings);
+                }
             }
         }
 
@@ -3733,6 +3895,29 @@ mod tests {
         (dir, core, runner, graph)
     }
 
+    async fn settle_approval(core: &Core, approval_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let sending = core.twin_sends.load(Ordering::SeqCst) > 0;
+            let dispatching = core
+                .repo()
+                .ok()
+                .and_then(|r| {
+                    r.record(KIND_TWIN_APPROVAL, approval_id, None, Some("personal"))
+                        .ok()
+                })
+                .is_some_and(|rec| rec.data["status"] == "dispatching");
+            if !sending && !dispatching {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "approval {approval_id} remained dispatching"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn approving_stale_draft_after_newer_thread_reply_returns_conflict_until_reviewed() {
         // Review Focus #5
@@ -3742,23 +3927,30 @@ mod tests {
             "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
             newer_inbound_at_1500_json(),
         );
-        let err = core
+        let claimed = core
             .request(mutation(
                 &core,
                 Operation::TwinApprovalResolve,
                 json!({"approvalId": "ap-1", "action": "approve_send"}),
             ))
             .await
-            .unwrap_err();
-        assert_eq!(err.code, "conflict");
-        assert!(err.message.contains("Inspect the thread before sending."));
+            .unwrap();
+        assert_eq!(claimed["state"], "dispatching");
+        settle_approval(&core, "ap-1").await;
         assert!(core.sent_graph_posts().is_empty());
-        // Approval must remain intact until reviewed
-        assert!(core
+        // Approval must remain intact in `pending` with the stale-thread `lastError`
+        let kept = core
             .repo()
             .unwrap()
             .record(KIND_TWIN_APPROVAL, "ap-1", None, Some("personal"))
-            .is_ok());
+            .unwrap();
+        assert_eq!(kept.data["status"], "pending");
+        assert_eq!(kept.data["lastError"]["code"], "conflict");
+        assert_eq!(kept.data["lastError"]["force"], true);
+        assert!(kept.data["lastError"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect the thread before sending."));
 
         // Inspecting the held approval immediately surfaces the newly arrived message as "after"
         let inspected = core
@@ -3792,15 +3984,23 @@ mod tests {
                 ]
             }),
         );
-        let err_mine = core_m
+        let claimed_mine = core_m
             .request(mutation(
                 &core_m,
                 Operation::TwinApprovalResolve,
                 json!({"approvalId": "ap-mine", "action": "approve_send"}),
             ))
             .await
-            .unwrap_err();
-        assert_eq!(err_mine.code, "conflict");
+            .unwrap();
+        assert_eq!(claimed_mine["state"], "dispatching");
+        settle_approval(&core_m, "ap-mine").await;
+        let kept_mine = core_m
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-mine", None, Some("personal"))
+            .unwrap();
+        assert_eq!(kept_mine.data["status"], "pending");
+        assert_eq!(kept_mine.data["lastError"]["code"], "conflict");
         assert!(core_m.sent_graph_posts().is_empty());
 
         // After inspecting the thread, forceAfterReview: true sends the edited reply and resolves ap-1
@@ -3817,7 +4017,8 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resolved["outcome"], "approved_sent");
+        assert_eq!(resolved["state"], "dispatching");
+        settle_approval(&core, "ap-1").await;
         assert_eq!(core.sent_graph_posts().len(), 1);
         assert_eq!(
             core.sent_graph_posts()[0].body["body"]["content"],
@@ -4753,7 +4954,7 @@ mod tests {
             .unwrap();
 
         graph.answer(
-            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview",
+            "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-mail-1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft",
             json!({"value": []}),
         );
         let mail_res = core
@@ -4769,7 +4970,8 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(mail_res["outcome"], "approved_sent");
+        assert_eq!(mail_res["state"], "dispatching");
+        settle_approval(&core, "ap-mail-1").await;
         assert_eq!(core.sent_graph_posts().len(), 1);
         assert!(core.sent_graph_posts()[0]
             .url
@@ -4838,14 +5040,20 @@ mod tests {
                 json!({"approvalId": "ap-claim", "action": "approve_send"}),
             ))
             .await
-            .unwrap_err();
-        assert_eq!(throttled.code, "throttled");
+            .unwrap();
+        assert_eq!(throttled["state"], "dispatching");
+        settle_approval(&core, "ap-claim").await;
         let restored = core
             .repo()
             .unwrap()
             .record(KIND_TWIN_APPROVAL, "ap-claim", None, Some("personal"))
             .unwrap();
         assert_eq!(restored.data["status"], "pending");
+        assert_eq!(restored.data["lastError"]["code"], "throttled");
+        assert!(restored.data["lastError"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rate-limited sending"));
 
         // 2. While another caller holds status == "dispatching", concurrent actions return `conflict`
         {
@@ -4877,7 +5085,7 @@ mod tests {
             post_url,
             WorkspaceError::new("network", "Connection reset during POST."),
         );
-        let net_err = core
+        let net_claim = core
             .request(mutation(
                 &core,
                 Operation::TwinApprovalResolve,
@@ -4888,8 +5096,9 @@ mod tests {
                 }),
             ))
             .await
-            .unwrap_err();
-        assert_eq!(net_err.code, "network");
+            .unwrap();
+        assert_eq!(net_claim["state"], "dispatching");
+        settle_approval(&core, "ap-claim").await;
         assert!(core
             .repo()
             .unwrap()
@@ -4903,15 +5112,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(inspected["event"]["outcome"], "dispatch_failed");
+        assert!(inspected["event"]["holdReason"]
+            .as_str()
+            .unwrap()
+            .contains("Check Teams or Outlook before sending again"));
         assert_eq!(
             inspected["event"]["abortedMessages"],
             json!(["first line", "second line"])
         );
     }
 
-    /// Runs `req` on its own thread and runtime and waits up to `secs`; `None` means it never
-    /// returned (a thread blocked on the repository mutex never does).
-    fn request_with_deadline(core: &Arc<Core>, req: Request, secs: u64) -> Option<Result<Value>> {
+    /// Runs `req` and waits for `approval_id` to settle on its own thread and runtime; `None`
+    /// means it deadlocked on the repository mutex.
+    fn approve_and_settle_with_deadline(
+        core: &Arc<Core>,
+        req: Request,
+        approval_id: &'static str,
+        secs: u64,
+    ) -> Option<Result<Value>> {
         let core = core.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -4919,7 +5137,14 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let _ = tx.send(rt.block_on(core.request(req)));
+            let out = rt.block_on(async {
+                let res = core.request(req).await;
+                if res.is_ok() {
+                    settle_approval(&core, approval_id).await;
+                }
+                res
+            });
+            let _ = tx.send(out);
         });
         rx.recv_timeout(Duration::from_secs(secs)).ok()
     }
@@ -4949,10 +5174,10 @@ mod tests {
                 "editedMessages": ["first line", "second line"]
             }),
         );
-        let answer = request_with_deadline(&core, req, 20)
-            .expect("the approved burst deadlocked on the repository mutex");
-        let err = answer.unwrap_err();
-        assert_eq!(err.code, "cancelled", "{}", err.message);
+        let answer = approve_and_settle_with_deadline(&core, req, "ap-flip", 20)
+            .expect("the approved burst deadlocked on the repository mutex")
+            .unwrap();
+        assert_eq!(answer["state"], "dispatching");
         assert_eq!(core.sent_graph_posts().len(), 1, "line 2 never goes out");
         let r = core.repo().unwrap();
         assert!(r
@@ -4984,14 +5209,17 @@ mod tests {
                 );
             }
         });
-        core.request(mutation(
-            &core,
-            Operation::TwinApprovalResolve,
-            json!({"approvalId": "ap-unk", "action": "approve_send",
-                "editedMessages": ["first line", "second line"]}),
-        ))
-        .await
-        .unwrap_err();
+        let claimed = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": "ap-unk", "action": "approve_send",
+                    "editedMessages": ["first line", "second line"]}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(claimed["state"], "dispatching");
+        settle_approval(&core, "ap-unk").await;
         core.repo()
             .unwrap()
             .execute_for_tests("DROP TRIGGER refuse_approval_delete;");
@@ -5289,7 +5517,8 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(resolved["outcome"], "approved_sent");
+        assert_eq!(resolved["state"], "dispatching");
+        settle_approval(&core, "ap-post-commit").await;
         assert_eq!(core.sent_graph_posts().len(), 1);
         assert!(core
             .repo()
@@ -5807,5 +6036,48 @@ mod tests {
         ] {
             crate::plugins::testkit::contract_fixture(name, val);
         }
+    }
+
+    #[tokio::test]
+    async fn approve_send_returns_dispatching_immediately_before_slow_live_check_finishes() {
+        let (_dir, core, _runner, graph) = test_core_with_held_approval("ap-async", "chat-1", 1000);
+        let check_url = "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc";
+        graph.answer(check_url, json!({"value": []}));
+        let gate = graph.block(check_url);
+
+        let res = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({
+                    "approvalId": "ap-async",
+                    "action": "approve_send",
+                    "editedMessages": ["Sending without blocking the window."]
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        // Live check is still gated, so no POST has gone out yet and status is `dispatching`.
+        assert!(core.sent_graph_posts().is_empty());
+        let in_flight = core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-async", None, Some("personal"))
+            .unwrap();
+        assert_eq!(in_flight.data["status"], "dispatching");
+
+        gate.add_permits(1);
+        settle_approval(&core, "ap-async").await;
+        assert_eq!(core.sent_graph_posts().len(), 1);
+        assert_eq!(
+            core.sent_graph_posts()[0].body["body"]["content"],
+            "Sending without blocking the window."
+        );
+        assert!(core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-async", None, Some("personal"))
+            .is_err());
     }
 }

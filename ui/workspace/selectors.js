@@ -66,6 +66,9 @@ export function attentionMessages(s) {
   return [...critical, ...replies];
 }
 
+/** A message's visible words in Inbox and Today; picture-only Teams messages (stickers, screenshots) read `[image]`. */
+export const messageText = d => String(d?.text || '').trim() || (d?.pictures?.length ? '[image]' : '');
+
 function currentJobPolicy(s, job) {
   if (!job.policy) return true;
   const w = s.workspaces.find(x => x.id === job.workspaceId);
