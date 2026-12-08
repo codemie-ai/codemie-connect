@@ -112,12 +112,21 @@ function chartBody(d) {
 }
 
 const BODY = { stat: statBody, stats: statsBody, list: listBody, status: statusBody, card: cardBody, table: tableBody, chart: chartBody };
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/i;
+
+function widgetTime(d, fallback, nowMs) {
+  if (typeof d?.asOf === 'string' && ISO_TIME.test(d.asOf)) {
+    const ms = Date.parse(d.asOf);
+    if (Number.isFinite(ms) && ms <= nowMs) return ms;
+  }
+  return fallback;
+}
 
 /**
  * A plugin widget's card. `drawn` is the text of `page` widgets their client half drew
  * (`plugin:<plugin>:<widget>` → text); `catalog` names widgets that have no data yet.
  */
-export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, zone } = {}) {
+export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, zone, now = Date.now() } = {}) {
   const at = parseLayoutId(layoutId);
   if (!at) return '';
   const r = widgetRecord(s, at.plugin, at.widget);
@@ -137,7 +146,8 @@ export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, zone }
     ? (drawn[layoutId] !== undefined ? `<p class="ws-pw-page">${e(cut(drawn[layoutId], 2000))}</p>` : `<p class="ws-muted ws-hint">${e(from)} draws this widget.</p>`)
     : (BODY[kind] || cardBody)(d);
   const stale = r.data.stale ? badge('Not updated', 'warning', 'alert') : '';
-  const when = r.data.at ? ` · ${e(relativeAge(r.data.at, zone))}` : '';
+  const shownAt = widgetTime(d, r.data.at, now);
+  const when = shownAt ? ` · ${e(relativeAge(shownAt, zone, now))}` : '';
   return card({
     title, iconName: 'puzzle', className: 'ws-plugin-widget', attrs,
     actions: stale,

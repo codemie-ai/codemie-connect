@@ -11,6 +11,7 @@ import { pluginNav, renderShell } from '../workspace/shell.js';
 import { tileDefs, today } from '../workspace/view-today.js';
 import { gallery } from '../workspace/today-edit-view.js';
 import { pluginWidgetCatalog, pluginWidgetCard, pluginsCard, showPluginsCard, heldText, parseLayoutId } from '../workspace/today-plugins.js';
+import { relativeAge } from '../workspace/format.js';
 import { settings } from '../workspace/view-settings.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 
@@ -429,4 +430,42 @@ test('a plugin whose host half did not load says why, and can still be turned of
   // A page that failed after it started says so in those words.
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
+});
+
+test('plugin widget time comes from asOf', () => {
+  const now = Date.now();
+  const at = Math.floor(now / 1000) - 60;
+  const twoHoursAgo = new Date(now - 2 * 3600_000).toISOString();
+  const inFuture = new Date(now + 10 * 60_000).toISOString();
+  const snapWith = asOf => {
+    const s = buildSnapshot(now, { zone: 'UTC' });
+    s.records.push({
+      id: 'github:ci',
+      kind: 'plugin_widget',
+      revision: 'r1',
+      updatedAt: at,
+      data: {
+        type: 'widget',
+        plugin: 'github',
+        pluginName: 'GitHub',
+        widget: 'ci',
+        kind: 'status',
+        label: 'GitHub CI',
+        at,
+        data: { state: 'ok', title: 'Green', ...(asOf !== undefined ? { asOf } : {}) },
+      },
+    });
+    return s;
+  };
+
+  const older = pluginWidgetCard(snapWith(twoHoursAgo), 'plugin:github:ci', { zone: 'UTC' });
+  const expectedOlder = relativeAge(twoHoursAgo, 'UTC', now);
+  assert.notEqual(expectedOlder, '1m');
+  assert.ok(older.includes(`GitHub · ${expectedOlder}`), older);
+
+  const future = pluginWidgetCard(snapWith(inFuture), 'plugin:github:ci', { zone: 'UTC' });
+  assert.ok(future.includes('GitHub · 1m'), future);
+
+  const invalid = pluginWidgetCard(snapWith('not-an-iso-time'), 'plugin:github:ci', { zone: 'UTC' });
+  assert.ok(invalid.includes('GitHub · 1m'), invalid);
 });

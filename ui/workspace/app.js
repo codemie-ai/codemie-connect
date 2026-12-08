@@ -716,6 +716,7 @@ function routeHash() {
 
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const PLUGIN_ITEM = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const ECHO_SETTINGS_SECTION = /^([a-z][a-z0-9-]{0,40}):([a-z0-9][a-z0-9_.-]{0,63})$/;
 
 /** Opens a plugin's page: `#/p/<id>/<activity>[/<route>]`. */
 async function routePlugin(id, activity, rest = '') {
@@ -738,7 +739,11 @@ function goHash(hash) {
     const section = id && rest[0] && PLUGIN_ITEM.test(decodeURIComponent(rest[0])) ? decodeURIComponent(rest[0]) : null;
     return route('settings', 'plugins', id ? { id, section } : null);
   }
-  if (head === 'settings') return route('settings', a);
+  if (head === 'settings') {
+    const m = ECHO_SETTINGS_SECTION.exec(a || '');
+    if (m) return route('settings', 'plugins', { id: m[1], section: m[2] });
+    return route('settings', a);
+  }
   if (head === 'meetings') {
     const target = parseHash(`#/${[head, a, b].filter(x => x !== undefined).join('/')}`);
     if (target.meetingId) return meetingsUi.open(target.meetingId, target.tab);
@@ -3155,7 +3160,7 @@ async function boot() {
     await legacyModule.initLegacyTools();
     return;
   }
-  const hash = location.hash.split('/');
+  const hash = ['', ...location.hash.replace(/^#\/?/, '').split('/')];
   if (hash[1] === 'p' && PLUGIN_ID.test(hash[2] || '') && PLUGIN_ITEM.test(hash[3] || '')) {
     state.route = 'plugin';
     state.pluginPage = { id: hash[2], activity: hash[3], route: hash.slice(4).join('/') };
@@ -3170,7 +3175,11 @@ async function boot() {
         showDockTab('meetings', `mtg-${target.tab}`);
       }
     } else if (hash[2] && state.route === 'automations') showAutomationsTab(hash[2]);
-    else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
+    else if (state.route === 'settings' && ECHO_SETTINGS_SECTION.test(hash[2] || '')) {
+      const m = ECHO_SETTINGS_SECTION.exec(hash[2]);
+      state.settingsTab = 'plugins';
+      state.pluginPath = { id: m[1], section: m[2] };
+    } else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
     if (state.route === 'settings' && hash[2] === 'plugins' && PLUGIN_ID.test(decodeURIComponent(hash[3] || ''))) {
       const section = decodeURIComponent(hash[4] || '');
       state.pluginPath = { id: decodeURIComponent(hash[3]), section: PLUGIN_ITEM.test(section) ? section : null };
@@ -3338,6 +3347,7 @@ async function boot() {
     }
   });
   window.addEventListener('cm-theme-change', event => mutate('settings_update', { theme: event.detail }).catch(fail));
+  window.addEventListener('hashchange', () => { if (ready) goHash(location.hash).catch(fail); });
   const authTimer = setInterval(() => { if (store.get()?.authPending) store.refresh().catch(() => {}); }, 1500);
   setInterval(tick, 30_000);
   setInterval(draftTick, 1000);
