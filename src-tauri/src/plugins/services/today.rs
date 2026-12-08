@@ -9,6 +9,7 @@
 use super::deliver::{item, stored};
 use super::{at, bad, lock, text, Granted, Services};
 use crate::plugins::host::HostError;
+use crate::plugins::manifest::WidgetDef;
 use crate::workspace::models::{now, Record};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -191,14 +192,9 @@ fn declared(p: &Granted, v: &Value) -> Result<String, HostError> {
     Ok(id.to_string())
 }
 
-/// A widget's data as Today keeps it, refused as `plugin-api.md` § Data by kind says (the
-/// essentials: what each kind can't be drawn without, and the size).
-pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, HostError> {
-    let def = p
-        .widgets
-        .iter()
-        .find(|w| w.id == widget)
-        .ok_or_else(|| bad(format!("{} declares no widget “{widget}”", p.id)))?;
+/// Checks that non-null widget data matches `def.kind` (`plugin-api.md` § Data by kind, § Scorecard
+/// tables: up to 10 regular columns plus up to 12 `heat` columns).
+pub fn validate_widget_data(def: &WidgetDef, data: &Value) -> Result<(), HostError> {
     if data.to_string().len() > MAX_WIDGET {
         return Err(bad("a widget's data is 64 KB at most"));
     }
@@ -214,11 +210,17 @@ pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, 
                 && data["title"].is_string()
         }
         "card" => data["title"].is_string() || data["text"].is_string(),
-        "table" => {
-            let columns = data["columns"].as_array().map_or(0, Vec::len);
-            (1..=10).contains(&columns)
+        "table" => data["columns"].as_array().is_some_and(|cols| {
+            let heat = cols
+                .iter()
+                .filter(|c| c["kind"].as_str() == Some("heat"))
+                .count();
+            let regular = cols.len().saturating_sub(heat);
+            !cols.is_empty()
+                && regular <= 10
+                && heat <= 12
                 && data["rows"].as_array().is_some_and(|r| r.len() <= MAX_ROWS)
-        }
+        }),
         "chart" => data["type"].is_string() && list("points"),
         _ => true,
     };
@@ -228,6 +230,18 @@ pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, 
             def.kind
         )));
     }
+    Ok(())
+}
+
+/// A widget's data as Today keeps it, refused as `plugin-api.md` § Data by kind says (the
+/// essentials: what each kind can't be drawn without, and the size).
+pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, HostError> {
+    let def = p
+        .widgets
+        .iter()
+        .find(|w| w.id == widget)
+        .ok_or_else(|| bad(format!("{} declares no widget “{widget}”", p.id)))?;
+    validate_widget_data(def, data)?;
     let at = now();
     Ok(Record {
         id: format!("{}:{widget}", p.id),

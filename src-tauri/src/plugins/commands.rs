@@ -119,6 +119,15 @@ pub async fn plugins_request(
             .await
             .map_err(host_error);
     }
+    if op == "ask_widgets" {
+        let a: AskWidgetsArg = arg(data.unwrap_or(Value::Null))?;
+        let _running = running;
+        let answers = manager_of(&window)?
+            .ask_widgets(a.items)
+            .await
+            .map_err(host_error)?;
+        return to_json(answers);
+    }
     let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
     let changes = matches!(
         op.as_str(),
@@ -203,6 +212,10 @@ fn host_error(e: HostError) -> WorkspaceError {
 struct SigninArg {
     id: String,
     host: String,
+}
+#[derive(Deserialize)]
+struct AskWidgetsArg {
+    items: Vec<super::manager::WidgetAsk>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
