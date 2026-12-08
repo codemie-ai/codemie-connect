@@ -12,12 +12,13 @@ export const PALETTE = [
   'var(--ws-chart-6, #64748B)',
 ];
 
-const TONE_COLOR = {
+const TONE_COLOR = Object.freeze({
+  __proto__: null,
   good: 'var(--ws-green)',
   warn: 'var(--ws-amber)',
   bad: 'var(--ws-red)',
   muted: 'var(--ws-faint)',
-};
+});
 
 export const cut = (v, max) => {
   const t = typeof v === 'number' ? String(v) : typeof v === 'string' ? v : '';
@@ -168,7 +169,7 @@ function donutChart(d, head, unitStr, size) {
     .map(p => ({ label: cut(p?.label, 40), value: Number(p?.value) }))
     .filter(p => Number.isFinite(p.value) && p.value > 0);
   const total = raw.reduce((s, p) => s + p.value, 0);
-  if (!total) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
+  if (!total || !Number.isFinite(total)) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
 
   // Keep up to 6 slices >= 3% in given order; fold <3% and past 6th into Other.
   const kept = [];
@@ -508,11 +509,14 @@ function tableBody(d, {
   const mixLegends = [];
   for (const c of cols) {
     if (c.kind === 'mix' && Array.isArray(c.series) && c.series.length) {
-      const ser = c.series.slice(0, 6).map((s, i) => ({
-        key: s.key,
-        label: cut(s.label ?? s.key, 40),
-        color: seriesColor(s, i),
-      }));
+      const ser = c.series
+        .slice(0, 6)
+        .filter(s => s && typeof s.key === 'string')
+        .map((s, i) => ({
+          key: s.key,
+          label: cut(s.label ?? s.key, 40),
+          color: seriesColor(s, i),
+        }));
       mixSeriesByCol.set(c.key, ser);
       for (const s of ser) {
         if (!mixLegends.some(m => m.key === s.key)) mixLegends.push(s);

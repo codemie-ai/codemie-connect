@@ -176,9 +176,31 @@ impl Git for CliGit {
         let read_scope = |scope: &str| -> Result<Vec<String>, String> {
             let mut cmd = Command::new(&self.program);
             cmd.args(["config", scope, "--get-urlmatch", "credential.helper", url])
+                .env_clear()
                 .env("HOME", &home)
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .stdin(Stdio::null());
+            let windows: &[&str] = if cfg!(windows) {
+                PASSED_ON_WINDOWS
+            } else {
+                &[]
+            };
+            for key in PASSED.iter().chain(windows) {
+                if let Some(value) = (self.read_env)(key) {
+                    cmd.env(key, value);
+                }
+            }
+            if let Some(xdg) = (self.read_env)("XDG_CONFIG_HOME") {
+                cmd.env("XDG_CONFIG_HOME", xdg);
+            }
+            if cfg!(windows) {
+                cmd.env("USERPROFILE", &home);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
             let out = cmd.output().map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
                     "Connect needs git to fetch marketplaces; install it, then try again".into()
@@ -289,6 +311,11 @@ impl CliGit {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
         }
         cmd
     }

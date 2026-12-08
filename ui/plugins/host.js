@@ -344,7 +344,7 @@ export function createPluginHost({
     if (t.view === 'section') return { view: 'section', section: String(t.section) };
     if (t.view === 'card') return { view: 'card' };
     if (t.view === 'thread-profile' && t.thread) {
-      return { view: 'thread-profile', thread: { id: String(t.thread.id), name: String(t.thread.name || '') } };
+      return { view: 'thread-profile', thread: { id: String(t.thread.id), name: String(t.thread.name || '').slice(0, 80) } };
     }
     return { view: 'none' };
   }

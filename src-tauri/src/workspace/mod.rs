@@ -409,6 +409,7 @@ impl Core {
             return Err(sending());
         }
         self.kill_graph_reads();
+        self.stop_plugin_scripts();
         let result = self.close_when_idle(Instant::now() + wait);
         if result.is_err() {
             self.hold.store(false, Ordering::SeqCst);
@@ -437,9 +438,11 @@ impl Core {
         // `hold`, so once both read idle no new round can claim a job.
         while self.loop_busy.load(Ordering::SeqCst)
             || self.jobs_in_flight.load(Ordering::SeqCst) > 0
+            || self.active_plugin_scripts() > 0
         {
             // On every pass: a draft that registers its Claude run late is stopped too.
             self.cancel_ai_runs();
+            self.stop_plugin_scripts();
             if Instant::now() >= deadline {
                 return Err(still_working());
             }
@@ -519,10 +522,21 @@ impl Core {
         self.stop.store(true, Ordering::Relaxed);
         self.ai_cancel.cancel();
         self.kill_graph_reads();
+        self.stop_plugin_scripts();
         // The process exits without dropping tasks: an analytics export would outlive it.
         self.analytics_cli.stop();
         #[cfg(target_os = "macos")]
         curl::cleanup(&self.paths.private);
+    }
+    fn stop_plugin_scripts(&self) {
+        if let Some(caller) = self.plugin_caller.get() {
+            caller.stop_scripts();
+        }
+    }
+    fn active_plugin_scripts(&self) -> usize {
+        self.plugin_caller
+            .get()
+            .map_or(0, |caller| caller.active_scripts())
     }
     fn kill_graph_reads(&self) {
         if let Ok(mut children) = self.graph_children.lock() {

@@ -88,6 +88,18 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
                 .map_err(|e| format!("{}: {}", e.code.as_str(), e.message))
         })
     }
+
+    fn stop_scripts(&self) {
+        if let Some(manager) = self.0.upgrade() {
+            manager.services.scripts.kill_all();
+        }
+    }
+
+    fn active_scripts(&self) -> usize {
+        self.0
+            .upgrade()
+            .map_or(0, |manager| manager.services.scripts.in_flight())
+    }
 }
 
 /// What a loaded plugin was loaded from: a change to any of it reloads the plugin.
@@ -251,6 +263,11 @@ impl PluginManager {
         lock(&self.problems).remove(id);
         lock(&self.loaded).insert(id.to_string(), LoadedFrom::of(p));
         log::info!("[plugin:{id}] loaded {}", p.version);
+    }
+
+    /// Kills any running scripts of plugin `id` before its files or data are replaced/deleted.
+    pub fn stop_plugin_scripts(&self, id: &str) {
+        self.services.scripts.kill_plugin(id);
     }
 
     async fn unload(&self, id: &str) {
@@ -608,9 +625,14 @@ impl PluginManager {
             None => format!("{plugin}:work"),
         };
         if target.starts_with("widget:") && matches!(&answer, Ok(Value::Null)) {
-            if let Err(e) = self.core.plugin_delete(Some("plugin_widget"), &id, false) {
-                log::warn!("[plugin:{plugin}] {target} wasn't cleared: {}", e.message);
+            if self.services.granted(plugin).is_ok() {
+                if let Err(e) = self.core.plugin_delete(Some("plugin_widget"), &id, false) {
+                    log::warn!("[plugin:{plugin}] {target} wasn't cleared: {}", e.message);
+                }
             }
+            return;
+        }
+        if self.services.granted(plugin).is_err() {
             return;
         }
         let record = answer.and_then(|data| match target.strip_prefix("widget:") {

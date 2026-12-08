@@ -650,6 +650,7 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
         for dir in &data {
             delete_path(dir).map_err(|e| io_error(&format!("delete the data of “{id}”"), &e))?;
         }
+        super::services::threads::purge_plugin_data(paths, id)?;
     }
     Ok(())
 }

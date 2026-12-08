@@ -138,6 +138,17 @@ pub async fn plugins_request(
         op.as_str(),
         "install" | "update" | "set_enabled" | "remove" | "registry_reset"
     );
+    if matches!(op.as_str(), "remove" | "update") {
+        if let Some(target_id) = data
+            .as_ref()
+            .and_then(|v| v.get("id"))
+            .and_then(Value::as_str)
+        {
+            if let Ok(manager) = manager_of(&window) {
+                manager.stop_plugin_scripts(target_id);
+            }
+        }
+    }
     let listing = op == "installed";
     // The count ends with the work itself, even if this future is dropped first.
     let answer = blocking(move || {
@@ -145,7 +156,7 @@ pub async fn plugins_request(
         dispatch(&paths, &CliGit::default(), &op, data.unwrap_or(Value::Null))
     })
     .await?;
-    if changes && answer.is_ok() {
+    if changes {
         if let Ok(manager) = manager_of(&window) {
             manager.on_registry_change();
         }

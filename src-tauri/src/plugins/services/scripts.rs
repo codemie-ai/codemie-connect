@@ -32,9 +32,14 @@ pub(crate) struct ActiveRun {
 pub struct ScriptRuns {
     pub(crate) active: Mutex<HashMap<ScriptKey, ActiveRun>>,
     pub(crate) exclusive: tokio::sync::Mutex<()>,
+    in_flight: std::sync::atomic::AtomicUsize,
 }
 
 impl ScriptRuns {
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn kill_plugin(&self, id: &str) {
         let entries: Vec<ActiveRun> = {
             let mut active = lock(&self.active);
@@ -80,6 +85,9 @@ impl Drop for RunClaim<'_> {
                 }
             }
         }
+        self.runs
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -163,7 +171,12 @@ pub fn interpreter(first_line: &str) -> Option<(String, Vec<String>)> {
         if prog == "-S" {
             prog = words.next()?;
         }
-        if prog.is_empty() {
+        if prog.is_empty()
+            || prog.starts_with('-')
+            || prog.contains('/')
+            || prog.contains('\\')
+            || prog.contains('=')
+        {
             return None;
         }
         let args = words.map(str::to_string).collect();
@@ -189,14 +202,13 @@ fn read_first_line(path: &Path) -> Result<String, HostError> {
 fn resolve_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     let p = Path::new(name);
     if p.is_absolute() || name.contains('/') || (cfg!(windows) && name.contains('\\')) {
-        return is_runnable_file(p).then(|| p.to_path_buf());
+        return (p.is_absolute() && is_runnable_file(p)).then(|| p.to_path_buf());
     }
     let candidates: Vec<String> = if cfg!(windows) {
         vec![
-            name.to_string(),
             format!("{name}.exe"),
             format!("{name}.cmd"),
-            format!("{name}.bat"),
+            name.to_string(),
         ]
     } else {
         vec![name.to_string()]
@@ -216,14 +228,7 @@ fn resolve_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
 }
 
 fn is_runnable_file(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        crate::ai::discover::is_executable(p)
-    }
-    #[cfg(not(unix))]
-    {
-        p.is_file()
-    }
+    crate::ai::discover::is_executable(p)
 }
 
 fn extra_codemie_dirs(home: &Path) -> Vec<PathBuf> {
@@ -470,11 +475,16 @@ pub(crate) async fn run_with_env(
             },
         );
     }
+    s.scripts
+        .in_flight
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut claim = RunClaim {
         runs: &s.scripts,
         key: key.clone(),
         finished: false,
     };
+    // Checked after counting `in_flight` so `Core::quiesce` and `RunClaim` always see each other.
+    s.writable()?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let _exclusive_guard = if !decl.readonly {
@@ -509,6 +519,7 @@ pub(crate) async fn run_with_env(
         result.insert("stderr".into(), Value::String(String::new()));
         return Ok(Value::Object(result));
     }
+    s.writable()?;
 
     let mut cmd = Command::new(&program);
     cmd.args(&interp_args)
@@ -554,16 +565,26 @@ pub(crate) async fn run_with_env(
     let (err_buf, err_task) = spawn_capped_reader(child.stderr.take());
 
     let wait_res = tokio::time::timeout_at(deadline, child.wait()).await;
+    // Clear the stored PID immediately once `wait()` reaps or we kill the child so a concurrent
+    // `kill_plugin`/`kill_all` during pipe draining never signals a recycled PID.
+    let clear_stored_pid = || {
+        if let Some(slot) = lock(&s.scripts.active).get_mut(&key) {
+            slot.pid = None;
+        }
+    };
     let (status_val, timed_out, drain_limit) = match wait_res {
         Ok(Ok(status)) => {
+            clear_stored_pid();
             claim.finished = true;
-            (
-                status.code().map_or(Value::Null, Value::from),
-                false,
-                DRAIN_AFTER_EXIT,
-            )
+            let code = if cancel.is_cancelled() {
+                Value::Null
+            } else {
+                status.code().map_or(Value::Null, Value::from)
+            };
+            (code, false, DRAIN_AFTER_EXIT)
         }
         Ok(Err(e)) => {
+            clear_stored_pid();
             out_task.abort();
             err_task.abort();
             return Err(io_failed("wait for the script", &e));
@@ -574,6 +595,7 @@ pub(crate) async fn run_with_env(
             }
             let _ = child.kill().await;
             let _ = child.wait().await;
+            clear_stored_pid();
             (Value::Null, true, DRAIN_AFTER_KILL)
         }
     };
@@ -1220,5 +1242,28 @@ mod tests {
             &extra,
         );
         assert_eq!(found, Some(managed_bin.join("codemie")));
+    }
+
+    #[test]
+    fn shebang_env_rejects_flags_paths_and_env_assignments() {
+        assert_eq!(
+            interpreter("#!/usr/bin/env node --input-type=module"),
+            Some(("node".into(), vec!["--input-type=module".into()]))
+        );
+        assert_eq!(
+            interpreter("#!/usr/bin/env -S node --no-warnings"),
+            Some(("node".into(), vec!["--no-warnings".into()]))
+        );
+        for bad_shebang in [
+            "#!/usr/bin/env -i",
+            "#!/usr/bin/env ./helper",
+            "#!/usr/bin/env ../bin/node",
+            "#!/usr/bin/env FOO=bar",
+            "#!/usr/bin/env C:\\tools\\node.exe",
+            "#!relative/bin/sh",
+        ] {
+            assert_eq!(interpreter(bad_shebang), None, "accepted {bad_shebang}");
+        }
+        assert_eq!(resolve_on_path("./relative", OsStr::new("")), None);
     }
 }

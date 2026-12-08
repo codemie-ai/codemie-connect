@@ -272,13 +272,14 @@ test('empty_charts_preserve_note_and_upright_multi_series_bar_renders_side_by_si
   assert.match(groupedBar, /ws-pw-vgroup/);
   assert.doesNotMatch(groupedBar, /ws-pw-vstack/);
 
-  // Duplicate mix series keys across columns are deduplicated in the table legend.
+  // Duplicate mix series keys across columns are deduplicated in the table legend, and null series entries or Object.prototype tones never throw or leak native functions.
   const mixTable = renderWidgetBody('table', {
     columns: [
-      { key: 'm1', label: 'Mix 1', kind: 'mix', series: [{ key: 'a', label: 'Alpha' }] },
+      { key: 'm1', label: 'Mix 1', kind: 'mix', series: [null, { key: 'a', label: 'Alpha', tone: 'constructor' }] },
       { key: 'm2', label: 'Mix 2', kind: 'mix', series: [{ key: 'a', label: 'Alpha' }] },
     ],
-    rows: [{ id: 'r1', cells: { m1: { parts: [{ key: 'a', value: 2 }] }, m2: { parts: [{ key: 'a', value: 3 }] } } }],
+    rows: [{ id: 'r1', cells: { m1: { parts: [{ key: 'a', value: 2, tone: 'toString' }] }, m2: { parts: [{ key: 'a', value: 3 }] } } }],
   }, { size: 'L' });
   assert.equal((mixTable.match(/Alpha/g) || []).length, 3, '2 title attrs + 1 deduplicated legend item');
+  assert.doesNotMatch(mixTable, /native code|function Object/);
 });

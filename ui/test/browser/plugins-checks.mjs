@@ -435,6 +435,13 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.click('[data-action="board-param-pick"][data-param-key="urgency"][data-param-value="critical"]');
       await page.waitForFunction(() => !document.querySelector('.ws-pw-table')?.innerText.includes('In progress'));
 
+      // Clicking a widget external link (`plugin-open-link`) opens Connect's Ruling R41 confirmation modal showing the full URL.
+      await page.locator('[data-action="plugin-open-link"]').first().click();
+      await page.waitForSelector(`${dialog}:has-text("Open this link?")`);
+      assert((await page.locator(`${dialog} .ws-link-confirm`).innerText()).includes('https://example.com/positions/1'), 'shows full URL in R41 confirmation modal');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(dialog, { state: 'detached' });
+
       // Responsive zero-overflow check at 1000, 1440, and 1680 px.
       for (const [w, h] of [[1000, 760], [1440, 900], [1680, 960]]) {
         await page.setViewportSize({ width: w, height: h });

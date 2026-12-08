@@ -378,9 +378,10 @@ export function createPluginBoardController({
     return { installed, owner, dashboard };
   }
 
-  async function loadScopes() {
+  async function loadScopes(seq = requestSeq) {
     try {
       const res = await request('scopes_list');
+      if (seq !== requestSeq) return;
       if (res && typeof res === 'object') {
         state.scopes = {
           auto: Array.isArray(res.auto) ? res.auto : [],
@@ -451,8 +452,11 @@ export function createPluginBoardController({
     state.pluginId = pluginId;
     state.dashboardId = dashboardId;
     if (scopeOverride !== undefined) state.activeScope = scopeOverride;
-    if (changedBoard) state.answers = new Map();
-    await loadScopes();
+    if (changedBoard) {
+      state.answers = new Map();
+      state.refreshing = false;
+    }
+    await loadScopes(openSeq);
     if (openSeq !== requestSeq) return;
     const { owner, dashboard } = activeOwnerAndBoard();
     if (owner && dashboard && state.dashboardId !== dashboard.id) {
@@ -465,26 +469,34 @@ export function createPluginBoardController({
   async function refreshData() {
     const { installed, owner, dashboard } = activeOwnerAndBoard();
     if (!owner || !dashboard || state.refreshing) return;
+    const startOwner = owner.id;
+    const startBoard = dashboard.id;
     state.refreshing = true;
     await render();
-    const items = resolveBoardItems(installed, owner, dashboard, {
-      activeScope: state.activeScope,
-      paramOverrides: state.paramOverrides,
-    });
-    const pluginIds = [...new Set([owner.id, ...items.map(i => i.pluginId)])];
     const errors = [];
-    await Promise.all(pluginIds.map(async pid => {
-      try {
-        await callPlugin(pid, 'refresh', null);
-      } catch (err) {
-        const msg = err?.message || String(err);
-        // Ignore plugins that declare no `refresh` command.
-        if (!/unknown command|has no command|not_found/i.test(msg)) errors.push(`${pid}: ${msg}`);
+    try {
+      const items = resolveBoardItems(installed, owner, dashboard, {
+        activeScope: state.activeScope,
+        paramOverrides: state.paramOverrides,
+      });
+      const pluginIds = [...new Set([owner.id, ...items.map(i => i.pluginId)])];
+      await Promise.all(pluginIds.map(async pid => {
+        try {
+          await callPlugin(pid, 'refresh', null);
+        } catch (err) {
+          const msg = err?.message || String(err);
+          // Ignore plugins that declare no `refresh` command.
+          if (!/unknown command|has no command|not_found/i.test(msg)) errors.push(`${pid}: ${msg}`);
+        }
+      }));
+    } finally {
+      if (state.pluginId === startOwner && state.dashboardId === startBoard) {
+        state.refreshing = false;
       }
-    }));
+    }
+    if (state.pluginId !== startOwner || state.dashboardId !== startBoard) return;
     await loadScopes();
     await loadWidgets();
-    state.refreshing = false;
     await render();
     if (errors.length) toast(errors[0], 'warning');
     else toast('Dashboard refreshed.', 'success');

@@ -551,6 +551,11 @@ pub fn save_scope(paths: &PluginPaths, id: Option<&str>, name: &str) -> WsResult
             "Give the scope a name of 1 to 60 characters.",
         ));
     }
+    if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+        if !valid_scope_id(existing_id) || existing_id.starts_with("watch-") {
+            return Err(WorkspaceError::new("validation", "Invalid scope id."));
+        }
+    }
     with_lock(paths, || {
         let mut scopes = read_scopes(paths);
         let saved = match id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -616,6 +621,31 @@ pub fn delete_scope(paths: &PluginPaths, id: &str) -> WsResult<Value> {
             Err(e) => return Err(io_failed("remove scope values", &e)),
         }
         Ok(json!({"deleted": trimmed}))
+    })
+    .map_err(ws_err)
+}
+
+/// Removes a deleted plugin's private `plugins[plugin_id]` bucket from every custom scope file.
+pub fn purge_plugin_data(paths: &PluginPaths, plugin_id: &str) -> WsResult<()> {
+    with_lock(paths, || {
+        let dir = threads_dir(paths);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(mut tf) = read_thread_strict(&path) else {
+                continue;
+            };
+            if tf.plugins.remove(plugin_id).is_some() {
+                let raw = serde_json::to_value(&tf).map_err(|e| bad(e.to_string()))?;
+                write_json(&path, &raw)?;
+            }
+        }
+        Ok(())
     })
     .map_err(ws_err)
 }
@@ -722,6 +752,24 @@ mod tests {
         assert_eq!(
             env.call("alpha", "threads.list", json!(["fresh"])).unwrap(),
             json!([])
+        );
+
+        // Purging a removed plugin drops only that plugin's private bucket across scopes.
+        let kept = save_scope(&env.services.paths, None, "Kept").unwrap();
+        env.call("alpha", "threads.set", json!([&kept.id, "priv", 1]))
+            .unwrap();
+        env.call("beta", "threads.set", json!([&kept.id, "priv", 2]))
+            .unwrap();
+        purge_plugin_data(&env.services.paths, "alpha").unwrap();
+        assert_eq!(
+            env.call("alpha", "threads.get", json!([&kept.id, "priv"]))
+                .unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            env.call("beta", "threads.get", json!([&kept.id, "priv"]))
+                .unwrap(),
+            json!(2)
         );
     }
 

@@ -52,7 +52,7 @@ import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.j
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
-import { createPluginHost, internalRoute } from '../plugins/host.js';
+import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard, createPluginBoardController } from './view-plugin-board.js';
@@ -996,8 +996,16 @@ async function pluginAction(action, el) {
   switch (action) {
     case 'plugin-page': return routePlugin(id, el.dataset.activity);
     case 'plugin-board': return routeBoard(id, el.dataset.dashboard);
-    case 'plugin-open-link':
-      return invoke('plugins_request', { op: 'open_link', data: { id, url: el.dataset.url || '' } });
+    case 'plugin-open-link': {
+      const url = openableUrl(el.dataset.url || '');
+      if (!url) {
+        toast('Connect opens only https:// and obsidian:// links.', 'warning');
+        return undefined;
+      }
+      const name = (state.installedPlugins || []).find(p => p.id === id)?.name || id || 'Plugin';
+      confirmPluginLink(url, name, id);
+      return undefined;
+    }
     case 'plugin-go': return goHash(el.dataset.go);
     case 'plugin-palette': return pluginHost?.runPalette(id, Number(el.dataset.index));
     case 'plugin-call-menu':
@@ -1619,7 +1627,10 @@ async function foldSidebarGroup(id) {
   const label = SIDEBAR_GROUPS.find(([g]) => g === id)?.[1];
   if (!label) return;
   const saved = sidebarFolded();
-  const plugins = new Set((pluginHost?.activities() || []).map(a => a.plugin)).size;
+  const plugins = new Set([
+    ...(pluginHost?.activities() || []).map(a => a.plugin),
+    ...pluginBoards(state.installedPlugins).map(b => b.plugin),
+  ]).size;
   const fold = !groupFolded(id, saved, plugins);
   setLocalPref(SIDEBAR_FOLDED_KEY, JSON.stringify({ ...saved, [id]: fold }));
   announce(`${label} ${fold ? 'folded' : 'unfolded'}`);
