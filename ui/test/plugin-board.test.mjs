@@ -274,6 +274,56 @@ test('resolve_board_items_falls_back_cleanly_on_invalid_cross_plugin_size_or_par
   assert.deepEqual(resolved[0].askParams, { mode: 'open', flag: false, thread: 'watch-x-p1' });
 });
 
+test('board_with_own_thread_profile_hides_unrelated_watch_pills_and_resets_watch_scope_on_open', async () => {
+  const crmPlugins = [
+    {
+      id: 'alpha-crm',
+      name: 'Alpha CRM',
+      enabled: true,
+      widgets: [{ id: 'pipeline', kind: 'card', label: 'Pipeline', sizes: ['L'], params: [{ key: 'thread', type: 'thread' }] }],
+      dashboards: [{ id: 'crm-main', name: 'Pipeline', kind: 'client', items: [{ widget: 'pipeline', size: 'L' }] }],
+    },
+  ];
+  const emptyHtml = renderPluginBoard({
+    installed: crmPlugins,
+    pluginId: 'alpha-crm',
+    dashboardId: 'crm-main',
+    scopes: { auto: [{ id: 'watch-alpha-prj-one', code: 'PRJ-ONE', namespace: 'alpha' }], custom: [] },
+    activeScope: 'watch-alpha-prj-one',
+    threadProfiles: [{ plugin: 'alpha-crm', pluginName: 'Alpha CRM', id: 'crm', label: 'Alpha CRM' }],
+  });
+  // Unrelated watch-* project pill is hidden, and setup banner guides the user to Create scope.
+  assert.doesNotMatch(emptyHtml, /PRJ-ONE/);
+  assert.match(emptyHtml, /Set up a scope to load data/);
+
+  const asked = [];
+  const ctrl = createPluginBoardController({
+    getInstalled: () => crmPlugins,
+    getThreadProfiles: () => [{ plugin: 'alpha-crm', pluginName: 'Alpha CRM', id: 'crm', label: 'Alpha CRM' }],
+    request: async (op, data) => {
+      if (op === 'scopes_list') {
+        return {
+          auto: [{ id: 'watch-alpha-prj-one', code: 'PRJ-ONE', namespace: 'alpha' }],
+          custom: [{ id: 'scope-mine-123456', name: 'My Pursuits' }],
+        };
+      }
+      if (op === 'ask_widgets') {
+        asked.push(data.items);
+        return [];
+      }
+      return null;
+    },
+    callPlugin: async () => ({}),
+    render: async () => {},
+    openModal: () => {},
+    toast: () => {},
+  });
+  ctrl.state.activeScope = 'watch-alpha-prj-one';
+  await ctrl.open('alpha-crm', 'crm-main');
+  assert.equal(ctrl.state.activeScope, '');
+  assert.equal(asked[0][0].params.thread, undefined);
+});
+
 test('board_controller_ignores_stale_out_of_order_widget_answers', async () => {
   const resolvers = [];
   const ctrl = createPluginBoardController({

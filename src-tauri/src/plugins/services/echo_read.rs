@@ -40,7 +40,7 @@ pub fn read(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError>
         )));
     }
     match kind {
-        "threads" => Ok(json!([])),
+        "threads" => Ok(super::threads::echo_threads(&s.paths)),
         "calls" => s
             .core()?
             .plugin_calls(at(args, 1))
@@ -499,6 +499,19 @@ mod tests {
         assert_eq!(
             env.call("narrow", "echo.read", json!(["threads"])).unwrap(),
             json!([])
+        );
+        let created =
+            super::super::threads::save_scope(&env.services.paths, None, "Scoped View").unwrap();
+        assert_eq!(
+            env.call("narrow", "echo.read", json!(["threads"])).unwrap(),
+            json!([{
+                "id": created.id,
+                "name": "Scoped View",
+                "client": null,
+                "stage": null,
+                "group": "pursuit",
+                "profile": null,
+            }])
         );
         let e = env
             .call("narrow", "echo.dictionary.add", json!([{"name": "x"}]))

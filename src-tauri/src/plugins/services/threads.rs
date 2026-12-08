@@ -543,6 +543,24 @@ pub fn list_scopes(paths: &PluginPaths) -> WsResult<ScopesView> {
     })
 }
 
+/// Custom scopes formatted as Echo's `echo.read("threads")` rows (`{id, name, client, stage, group, profile}`).
+pub fn echo_threads(paths: &PluginPaths) -> Value {
+    let rows: Vec<Value> = read_scopes(paths)
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "client": null,
+                "stage": null,
+                "group": "pursuit",
+                "profile": null,
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
 pub fn save_scope(paths: &PluginPaths, id: Option<&str>, name: &str) -> WsResult<CustomScope> {
     let clean = name.trim();
     if clean.is_empty() || clean.chars().count() > 60 || clean.chars().any(char::is_control) {

@@ -134,6 +134,15 @@ function widgetActions(plugin, list) {
     .join('');
 }
 
+/** True when `pluginId` registers its own `thread.profile` slot outside any `<ns>.watch` auto-scope
+ *  root, meaning read-only `watch-*` project pills cannot hold its filters and should stay hidden. */
+export function boardUsesOwnThreadProfile(pluginId, autoScopes = [], threadProfiles = []) {
+  if (!pluginId) return false;
+  const ownsProfile = (threadProfiles || []).some(tp => tp && tp.plugin === pluginId);
+  if (!ownsProfile) return false;
+  return !(autoScopes || []).some(s => s && s.namespace === pluginId);
+}
+
 /** Pure HTML renderer for `#/boards/<plugin>/<dashboard>`. */
 export function renderPluginBoard({
   installed = [],
@@ -168,7 +177,27 @@ export function renderPluginBoard({
     })}</div>`;
   }
   const dashboard = owner.dashboards.find(d => d.id === dashboardId) || owner.dashboards[0];
-  const resolved = resolveBoardItems(installed, owner, dashboard, { activeScope, paramOverrides });
+
+  // Deduplicate threadProfiles by plugin id, preferring the board's own plugin if it offers one.
+  const uniqueProfiles = [];
+  for (const tp of threadProfiles || []) {
+    if (tp && tp.plugin && !uniqueProfiles.some(x => x.plugin === tp.plugin)) {
+      uniqueProfiles.push(tp);
+    }
+  }
+  const activeProfile = uniqueProfiles.find(x => x.plugin === profilePluginId)
+    || uniqueProfiles.find(x => x.plugin === owner.id)
+    || uniqueProfiles[0]
+    || null;
+
+  // Scope filter bar: All + auto watched project pills (when applicable) + custom scopes + "+ Scope".
+  const allAutoScopes = Array.isArray(scopes?.auto) ? scopes.auto : [];
+  const customScopes = Array.isArray(scopes?.custom) ? scopes.custom : [];
+  const usesOwnProfile = boardUsesOwnThreadProfile(owner.id, allAutoScopes, uniqueProfiles);
+  const autoScopes = usesOwnProfile ? [] : allAutoScopes;
+  const effectiveScope = usesOwnProfile && String(activeScope || '').startsWith('watch-') ? '' : activeScope;
+  const selectedCustom = customScopes.find(s => s.id === effectiveScope) || null;
+  const resolved = resolveBoardItems(installed, owner, dashboard, { activeScope: effectiveScope, paramOverrides });
 
   // Preset tabs when the plugin offers more than one dashboard.
   const presetTabs = owner.dashboards.length > 1
@@ -193,21 +222,16 @@ export function renderPluginBoard({
     attrs: { 'data-plugin-id': owner.id, 'data-go': `#/settings/plugins/${encodeURIComponent(owner.id)}` },
   });
 
-  // Scope filter bar: All + auto watched project pills + custom scopes + "+ Scope".
-  const autoScopes = Array.isArray(scopes?.auto) ? scopes.auto : [];
-  const customScopes = Array.isArray(scopes?.custom) ? scopes.custom : [];
-  const selectedCustom = customScopes.find(s => s.id === activeScope) || null;
-
-  const allPill = `<button type="button" class="ws-scope-pill${!activeScope ? ' is-active' : ''}" data-action="board-scope-pick" data-scope="" aria-pressed="${!activeScope}">All</button>`;
+  const allPill = `<button type="button" class="ws-scope-pill${!effectiveScope ? ' is-active' : ''}" data-action="board-scope-pick" data-scope="" aria-pressed="${!effectiveScope}">All</button>`;
   const autoPills = autoScopes.map(s => {
-    const on = activeScope === s.id;
+    const on = effectiveScope === s.id;
     return `<button type="button" class="ws-scope-pill${on ? ' is-active' : ''}" data-action="board-scope-pick" data-scope="${e(s.id)}" aria-pressed="${on}" title="Watched project ${e(s.code)}">${e(cut(s.code, 40))}</button>`;
   }).join('');
   const customPills = customScopes.map(s => {
-    const on = activeScope === s.id;
+    const on = effectiveScope === s.id;
     return `<button type="button" class="ws-scope-pill ws-scope-pill-custom${on ? ' is-active' : ''}" data-action="board-scope-pick" data-scope="${e(s.id)}" aria-pressed="${on}">${e(cut(s.name, 40))}</button>`;
   }).join('');
-  const newScopeBtn = `<button type="button" class="ws-scope-pill ws-scope-add" data-action="board-scope-new" title="Create a named multi-project or CRM scope">${icon('plus')}<span>Scope</span></button>`;
+  const newScopeBtn = `<button type="button" class="ws-scope-pill ws-scope-add" data-action="board-scope-new" title="Create a named scope">${icon('plus')}<span>Scope</span></button>`;
 
   const customActions = selectedCustom
     ? `<div class="ws-scope-actions">${button(scopePanelOpen ? 'Done' : 'Configure scope', {
@@ -229,18 +253,6 @@ export function renderPluginBoard({
     })}</div>`
     : '';
 
-  // Deduplicate threadProfiles by plugin id, preferring the board's own plugin if it offers one.
-  const uniqueProfiles = [];
-  for (const tp of threadProfiles || []) {
-    if (tp && tp.plugin && !uniqueProfiles.some(x => x.plugin === tp.plugin)) {
-      uniqueProfiles.push(tp);
-    }
-  }
-  const activeProfile = uniqueProfiles.find(x => x.plugin === profilePluginId)
-    || uniqueProfiles.find(x => x.plugin === owner.id)
-    || uniqueProfiles[0]
-    || null;
-
   const profilePanel = selectedCustom && scopePanelOpen
     ? `<section class="ws-card ws-board-profile-card" aria-label="Scope configuration">
         <div class="ws-board-profile-head">
@@ -260,7 +272,10 @@ export function renderPluginBoard({
     : '';
 
   const scopeHint = !autoScopes.length && !customScopes.length
-    ? `<span class="ws-scope-hint ws-muted">Add project codes in Settings or click + Scope to filter this board.</span>`
+    ? `<span class="ws-scope-hint ws-muted">${usesOwnProfile ? 'Click + Scope to choose which items this dashboard reads.' : 'Add project codes in Settings or click + Scope to filter this board.'}</span>`
+    : '';
+  const setupBanner = usesOwnProfile && !customScopes.length
+    ? `<div class="ws-banner ws-banner-info">${icon('sliders')}<div><strong>Set up a scope to load data</strong><p>This plugin reads items matching your scope filters (such as your own name, practice, unit, or accounts). Create a scope once and select <strong>All</strong> to view everything together.</p></div>${button('Create scope', { action: 'board-scope-new', variant: 'primary', size: 'sm', iconName: 'plus' })}</div>`
     : '';
 
   const tilesHtml = [];
@@ -319,17 +334,17 @@ export function renderPluginBoard({
     }));
   });
 
-  const activeScopeLabel = !activeScope
-    ? 'All watched projects'
+  const activeScopeLabel = !effectiveScope
+    ? 'All'
     : selectedCustom
       ? selectedCustom.name
-      : autoScopes.find(s => s.id === activeScope)?.code || activeScope;
+      : autoScopes.find(s => s.id === effectiveScope)?.code || effectiveScope;
 
   return `<div class="ws-board-page" data-plugin-id="${e(owner.id)}" data-dashboard-id="${e(dashboard.id)}">
     <div class="ws-page-heading ws-board-heading">
       <div class="ws-board-title-group">
         <h1>${e(cut(owner.name || dashboard.name, 60))}</h1>
-        <p class="ws-subtitle">${e(cut(dashboard.about || owner.summary || '', 160))}${activeScope ? ` · Scope: ${e(cut(activeScopeLabel, 40))}` : ''}</p>
+        <p class="ws-subtitle">${e(cut(dashboard.about || owner.summary || '', 160))}${effectiveScope ? ` · Scope: ${e(cut(activeScopeLabel, 40))}` : ''}</p>
       </div>
       <div class="ws-board-toolbar">${presetTabs}${refreshBtn}${settingsBtn}</div>
     </div>
@@ -338,6 +353,7 @@ export function renderPluginBoard({
       ${customActions}
     </div>
     ${error ? `<div class="ws-banner ws-banner-warning">${icon('alert')}<div><strong>Couldn’t load all widgets</strong><p>${e(cut(error, 240))}</p></div></div>` : ''}
+    ${setupBanner}
     ${profilePanel}
     <div class="ws-board-grid">${tilesHtml.join('') || emptyState({ iconName: 'puzzle', title: 'No widgets available', text: 'Enable the required plugins in Settings → Plugins.' })}</div>
   </div>`;
@@ -347,6 +363,7 @@ export function renderPluginBoard({
  *  rapid scope/tab switches never overwrite newer data with stale replies. */
 export function createPluginBoardController({
   getInstalled,
+  getThreadProfiles = () => [],
   request,
   callPlugin,
   render,
@@ -448,7 +465,8 @@ export function createPluginBoardController({
 
   async function open(pluginId, dashboardId, scopeOverride) {
     const openSeq = ++requestSeq;
-    const changedBoard = state.pluginId !== pluginId || state.dashboardId !== dashboardId;
+    const changedPlugin = state.pluginId !== pluginId;
+    const changedBoard = changedPlugin || state.dashboardId !== dashboardId;
     state.pluginId = pluginId;
     state.dashboardId = dashboardId;
     if (scopeOverride !== undefined) state.activeScope = scopeOverride;
@@ -458,6 +476,13 @@ export function createPluginBoardController({
     }
     await loadScopes(openSeq);
     if (openSeq !== requestSeq) return;
+    if (
+      String(state.activeScope || '').startsWith('watch-')
+      && boardUsesOwnThreadProfile(pluginId, state.scopes.auto, getThreadProfiles())
+    ) {
+      state.activeScope = '';
+      state.scopePanelOpen = false;
+    }
     const { owner, dashboard } = activeOwnerAndBoard();
     if (owner && dashboard && state.dashboardId !== dashboard.id) {
       state.dashboardId = dashboard.id;

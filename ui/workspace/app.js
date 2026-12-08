@@ -799,6 +799,7 @@ const pluginsUi = createPluginsController({
 
 const boardUi = createPluginBoardController({
   getInstalled: () => state.installedPlugins,
+  getThreadProfiles: () => pluginHost?.threadProfiles() || [],
   request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
   callPlugin: (id, command, args) => invoke('plugin_call', { id, command, args }),
   render: () => { if (ready && !modalOpen()) return render(); return undefined; },
