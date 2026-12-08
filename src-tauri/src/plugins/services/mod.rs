@@ -42,7 +42,7 @@ pub mod window;
 
 use super::host::{ErrorCode, HostError, HostServices, PluginHost};
 use super::manifest::{parse_manifest, SettingDef, WidgetDef};
-use super::registry::{Installed, PluginPaths};
+use super::registry::{Installed, Market, PluginPaths, Registry};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -65,8 +65,58 @@ pub struct Granted {
     pub settings: Vec<SettingDef>,
     pub widgets: Vec<WidgetDef>,
     /// The namespace of the values it shares with its marketplace's plugins: the marketplace's
-    /// name, lowercase.
+    /// declared `name` lowercased (falling back to `market` for older registry entries).
     pub namespace: String,
+    /// True when this plugin's marketplace owns writes to `namespace` (the marketplace of the
+    /// earliest-installed plugin declaring that name).
+    pub owns_namespace: bool,
+}
+
+fn market_namespace(m: &Market) -> String {
+    m.declared
+        .as_deref()
+        .and_then(super::market::slug_of)
+        .unwrap_or_else(|| m.name.to_lowercase())
+}
+
+fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, bool) {
+    if installed.market.is_empty() {
+        return (String::new(), false);
+    }
+    let Ok(reg) = Registry::load(paths) else {
+        return (installed.market.to_lowercase(), true);
+    };
+    let market_for = |p: &Installed| -> Option<(usize, &Market)> {
+        reg.markets
+            .iter()
+            .enumerate()
+            .find(|(_, m)| p.from_market(m))
+            .or_else(|| {
+                reg.markets
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.name == p.market)
+            })
+    };
+    let ns_for = |p: &Installed| -> (String, usize) {
+        match market_for(p) {
+            Some((pos, m)) => (market_namespace(m), pos),
+            None => (p.market.to_lowercase(), usize::MAX),
+        }
+    };
+    let (ns, _) = ns_for(installed);
+    let owner = reg
+        .installed
+        .iter()
+        .filter(|(_, cand)| !cand.market.is_empty())
+        .filter_map(|(cid, cand)| {
+            let (cand_ns, pos) = ns_for(cand);
+            (cand_ns == ns).then_some(((cand.installed_at.as_str(), pos, cid.as_str()), cand))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, cand)| (&cand.market, &cand.source));
+    let owns = owner.is_none_or(|(m, src)| &installed.market == m && &installed.source == src);
+    (ns, owns)
 }
 
 impl Granted {
@@ -83,6 +133,7 @@ impl Granted {
             .into_iter()
             .filter(|(k, _)| installed.agreed.iter().any(|a| a == k))
             .collect();
+        let (namespace, owns_namespace) = resolve_namespace(paths, installed);
         Ok(Granted {
             id: id.to_string(),
             name: m.name,
@@ -92,7 +143,8 @@ impl Granted {
             uses,
             settings: m.settings,
             widgets: m.widgets,
-            namespace: installed.market.to_lowercase(),
+            namespace,
+            owns_namespace,
         })
     }
 
@@ -562,6 +614,7 @@ pub(crate) mod testing {
                 settings: serde_json::from_value(settings).unwrap(),
                 widgets: serde_json::from_value(widgets).unwrap(),
                 namespace: "acme".into(),
+                owns_namespace: true,
             });
             self.services.granted(id).unwrap()
         }

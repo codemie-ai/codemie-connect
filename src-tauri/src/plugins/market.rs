@@ -277,10 +277,10 @@ pub fn plugin_dir(
 
 // ------------------------------------------------------------------ markets
 
-/// A marketplace name from its catalog: lowercase, a-z 0-9 and `-`.
-fn name_from(catalog: &Catalog) -> Result<String> {
+/// A marketplace name from text: lowercase, a-z 0-9 and `-`.
+pub(crate) fn slug_of(raw: &str) -> Option<String> {
     let mut slug = String::new();
-    for c in catalog.name.trim().chars() {
+    for c in raw.trim().chars() {
         if c.is_ascii_alphanumeric() {
             slug.push(c.to_ascii_lowercase());
         } else if !slug.ends_with('-') {
@@ -288,13 +288,16 @@ fn name_from(catalog: &Catalog) -> Result<String> {
         }
     }
     let slug = slug.trim_matches('-').to_string();
-    if super::valid_id(&slug) {
-        Ok(slug)
-    } else {
-        Err(invalid(format!(
+    super::valid_id(&slug).then_some(slug)
+}
+
+/// A marketplace name from its catalog: lowercase, a-z 0-9 and `-`.
+fn name_from(catalog: &Catalog) -> Result<String> {
+    slug_of(&catalog.name).ok_or_else(|| {
+        invalid(format!(
             "Its {CATALOG_FILE} gives it no name Connect can use (a-z, 0-9, -)."
-        )))
-    }
+        ))
+    })
 }
 
 /// `wanted`, or `wanted-2` … `wanted-9` when that name is taken.
@@ -384,10 +387,12 @@ pub fn add(paths: &PluginPaths, git: &dyn Git, text: &str) -> Result<Market> {
         }
     };
     let wanted = name_from(&catalog)?;
+    let declared = Some(catalog.name.trim().to_string()).filter(|s| !s.is_empty());
     let mut locked = Locked::take(paths)?;
     already_added(&locked.reg, &source)?;
     let market = Market {
         name: unique_name(&locked.reg, &wanted)?,
+        declared,
         source,
         built_in: false,
         commit: fetched.as_ref().map(|f| f.commit.clone()),
@@ -443,13 +448,14 @@ pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market>
         .market(name)
         .cloned()
         .ok_or_else(|| no_market(name))?;
-    let fetched = match &market.source {
-        Source::Local { path } => {
-            read_catalog(path)?;
-            None
+    let (catalog, fetched) = match &market.source {
+        Source::Local { path } => (read_catalog(path)?, None),
+        Source::Git { .. } => {
+            let f = fetch(paths, git, &market.source)?;
+            (f.catalog.clone(), Some(f))
         }
-        Source::Git { .. } => Some(fetch(paths, git, &market.source)?),
     };
+    let declared = Some(catalog.name.trim().to_string()).filter(|s| !s.is_empty());
     let mut locked = Locked::take(paths)?;
     let current = locked
         .reg
@@ -464,6 +470,7 @@ pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market>
     if let Some(f) = &fetched {
         current.commit = Some(f.commit.clone());
     }
+    current.declared = declared;
     current.fetched_at = Some(now());
     let updated = current.clone();
     locked.save()?;

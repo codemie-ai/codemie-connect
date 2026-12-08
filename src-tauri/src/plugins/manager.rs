@@ -191,7 +191,11 @@ impl PluginManager {
         }
         lock(&self.problems).retain(|id, _| want.contains_key(id));
         for (id, p) in &want {
-            if !lock(&self.loaded).contains_key(id) {
+            if lock(&self.loaded).contains_key(id) {
+                if let Ok(granted) = Granted::of(&self.paths, id, p) {
+                    self.services.register(granted);
+                }
+            } else {
                 self.load(id, p).await;
             }
         }
@@ -436,14 +440,20 @@ impl PluginManager {
                 format!("it didn't answer within {} s", PROVIDER_ANSWER.as_secs()),
             )),
         };
-        let record = answer.and_then(|data| match target.strip_prefix("widget:") {
-            Some(widget) => widget_record(&p, widget, &data),
-            None => work_record(&p, &data),
-        });
         let id = match target.strip_prefix("widget:") {
             Some(widget) => format!("{plugin}:{widget}"),
             None => format!("{plugin}:work"),
         };
+        if target.starts_with("widget:") && matches!(&answer, Ok(Value::Null)) {
+            if let Err(e) = self.core.plugin_delete(Some("plugin_widget"), &id, false) {
+                log::warn!("[plugin:{plugin}] {target} wasn't cleared: {}", e.message);
+            }
+            return;
+        }
+        let record = answer.and_then(|data| match target.strip_prefix("widget:") {
+            Some(widget) => widget_record(&p, widget, &data),
+            None => work_record(&p, &data),
+        });
         let saved = match record {
             Ok(record) => self.core.plugin_put(&record),
             Err(e) => {
@@ -1247,6 +1257,54 @@ mod tests {
         assert_eq!(
             s.manager.call("reader", "ver", Value::Null).await.unwrap(),
             json!("v2")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_null_answer_means_no_data_yet() {
+        crate::plugins::host::tests::capture_logs();
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "nullw",
+            "1.0.0",
+            json!({
+                "widgets": [{"id": "brief", "label": "Brief", "kind": "card"}]
+            }),
+            r#"
+            let empty = false
+            export function apply(ctx) {
+              ctx.widgets.provide('brief', () => (empty ? null : { title: 'x' }))
+              ctx.command('clear', () => { empty = true; ctx.widgets.changed('brief') })
+            }
+            "#,
+            true,
+        );
+        s.manager.reload().await;
+        s.manager.tick().await;
+        let find = || {
+            s.core
+                .plugin_records("plugin_widget")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == "nullw:brief")
+        };
+        assert_eq!(find().unwrap().data["data"], json!({"title": "x"}));
+
+        s.manager.call("nullw", "clear", Value::Null).await.unwrap();
+        lock(&s.manager.asked).insert(
+            ("nullw".to_string(), "widget:brief".to_string()),
+            Instant::now() - CHANGED_AFTER,
+        );
+        s.manager.tick().await;
+
+        assert!(
+            find().is_none(),
+            "expected nullw:brief record to be deleted"
+        );
+        let logs = crate::plugins::host::tests::logged("[plugin:nullw]");
+        assert!(
+            !logs.iter().any(|l| l.contains("data is an object")),
+            "unexpected warning logs: {logs:?}"
         );
     }
 }

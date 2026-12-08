@@ -153,6 +153,9 @@ impl Source {
 pub struct Market {
     /// Lowercase, a valid plugin-id-like name; unique among the markets.
     pub name: String,
+    /// The catalog's own `name` (`echo-marketplace.json`), used as its shared-value namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<String>,
     pub source: Source,
     #[serde(default)]
     pub built_in: bool,
@@ -266,6 +269,7 @@ impl Registry {
                 0,
                 Market {
                     name: BUILT_IN_NAME.into(),
+                    declared: None,
                     source: Source::built_in(),
                     built_in: true,
                     commit: None,
