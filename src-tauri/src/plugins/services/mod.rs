@@ -28,6 +28,7 @@ pub mod http;
 pub mod m365;
 pub mod markdown;
 pub mod notify;
+pub mod scripts;
 pub mod settings;
 pub mod signin;
 pub mod skills;
@@ -182,6 +183,8 @@ pub struct Services {
     pub(crate) files: Mutex<files::Handles>,
     /// The Claude runs going on under a key (`claude.run({key})`, `claude.stop(key)`).
     pub(crate) runs: Mutex<claude::Keyed>,
+    /// Package scripts running for loaded plugins (`ctx.scripts.run`).
+    pub scripts: scripts::ScriptRuns,
     /// The addresses the user typed for plugins (`http.askAddress`), each good for one read.
     pub(crate) asked: Mutex<web::Asked>,
 }
@@ -201,6 +204,7 @@ impl Services {
             writes: Mutex::new(()),
             files: Mutex::default(),
             runs: Mutex::default(),
+            scripts: scripts::ScriptRuns::default(),
             asked: Mutex::default(),
         })
     }
@@ -391,6 +395,7 @@ impl HostServices for Services {
                     deliver::send(&me, &p, &kind, at(&args, 1)).await
                 }
                 "signin.get" => signin::get(&me, &p, &args).await,
+                "scripts.run" => scripts::run(&me, &p, &args).await,
                 _ => Err(unsupported(&name)),
             }
         })

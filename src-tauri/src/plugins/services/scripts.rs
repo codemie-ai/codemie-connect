@@ -1,0 +1,934 @@
+//! Running a plugin's declared package scripts (`ctx.scripts.run`, Echo plugin API § Scripts).
+use super::{at, bad, io_failed, lock, permission, text, Granted, Services};
+use crate::plugins::host::{ErrorCode, HostError};
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+const MAX_ARGS: usize = 100;
+const MAX_ARG_BYTES: usize = 32 * 1024;
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+const DRAIN_AFTER_KILL: Duration = Duration::from_millis(200);
+
+type ScriptKey = (String, String, String);
+
+/// Tracks in-flight script processes by `(plugin, skill, script)` (`None` while spawning,
+/// `Some(pid)` once spawned).
+#[derive(Default)]
+pub struct ScriptRuns {
+    pub(crate) active: Mutex<HashMap<ScriptKey, Option<u32>>>,
+}
+
+impl ScriptRuns {
+    #[allow(dead_code)]
+    pub fn kill_plugin(&self, _id: &str) {}
+
+    #[allow(dead_code)]
+    pub fn kill_all(&self) {}
+}
+
+struct RunClaim<'a> {
+    runs: &'a ScriptRuns,
+    key: ScriptKey,
+}
+
+impl Drop for RunClaim<'_> {
+    fn drop(&mut self) {
+        lock(&self.runs.active).remove(&self.key);
+    }
+}
+
+/// Environment for a script run: `base` minus every `CLAUDE*` and `ANTHROPIC*` variable, with
+/// `PATH`, `ECHO_PLUGIN_SCRIPT=1` and `ECHO_PLUGIN_CACHE=<cache>`.
+pub fn script_env(
+    base: impl Iterator<Item = (OsString, OsString)>,
+    cache: &Path,
+    path: &OsStr,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = base
+        .filter(|(k, _)| {
+            let name = k.to_string_lossy();
+            let upper = name.to_ascii_uppercase();
+            !upper.starts_with("CLAUDE")
+                && !upper.starts_with("ANTHROPIC")
+                && upper != "PATH"
+                && upper != "ECHO_PLUGIN_SCRIPT"
+                && upper != "ECHO_PLUGIN_CACHE"
+        })
+        .collect();
+    env.push((OsString::from("PATH"), path.to_os_string()));
+    env.push((OsString::from("ECHO_PLUGIN_SCRIPT"), OsString::from("1")));
+    env.push((
+        OsString::from("ECHO_PLUGIN_CACHE"),
+        cache.as_os_str().to_os_string(),
+    ));
+    env
+}
+
+/// Builds the `PATH` for a script run:
+/// 1. Connect's `codemie` folder,
+/// 2. Connect's Node folder,
+/// 3. npm's global bin folder,
+/// 4. the process `PATH`,
+/// 5. `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`,
+/// 6. nvm's newest `bin`.
+pub fn script_path_var(
+    codemie_dir: Option<&Path>,
+    node_dir: Option<&Path>,
+    npm_bin: Option<&Path>,
+    process_path: &OsStr,
+    home: &Path,
+) -> OsString {
+    let mut ordered: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            ordered.push(p);
+        }
+    };
+    for dir in [codemie_dir, node_dir, npm_bin].into_iter().flatten() {
+        push(dir.to_path_buf());
+    }
+    for dir in std::env::split_paths(process_path) {
+        push(dir);
+    }
+    #[cfg(not(windows))]
+    {
+        push(PathBuf::from("/opt/homebrew/bin"));
+        push(PathBuf::from("/usr/local/bin"));
+    }
+    if !home.as_os_str().is_empty() {
+        push(home.join(".local/bin"));
+        if let Some(newest_nvm) = crate::ai::discover::nvm_bins(home).into_iter().next() {
+            push(newest_nvm);
+        }
+    }
+    std::env::join_paths(ordered).unwrap_or_default()
+}
+
+/// Parses `#!` on the first line of a script: `#!/usr/bin/env <name> [args]` or
+/// `#!<absolute path> [args]`.
+pub fn interpreter(first_line: &str) -> Option<(String, Vec<String>)> {
+    let line = first_line.trim_end_matches(['\r', '\n']);
+    let rest = line.strip_prefix("#!")?.trim();
+    let mut words = rest.split_whitespace();
+    let first = words.next()?;
+    if first == "/usr/bin/env" || first == "/bin/env" {
+        let mut prog = words.next()?;
+        if prog == "-S" {
+            prog = words.next()?;
+        }
+        if prog.is_empty() {
+            return None;
+        }
+        let args = words.map(str::to_string).collect();
+        return Some((prog.to_string(), args));
+    }
+    if first.starts_with('/') {
+        let args = words.map(str::to_string).collect();
+        return Some((first.to_string(), args));
+    }
+    None
+}
+
+fn read_first_line(path: &Path) -> Result<String, HostError> {
+    let file = std::fs::File::open(path).map_err(|e| io_failed("read the script", &e))?;
+    let mut reader = BufReader::new(file.take(1024));
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| io_failed("read the script", &e))?;
+    Ok(line)
+}
+
+fn resolve_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if p.is_absolute() || name.contains('/') || (cfg!(windows) && name.contains('\\')) {
+        return is_runnable_file(p).then(|| p.to_path_buf());
+    }
+    let candidates: Vec<String> = if cfg!(windows) {
+        vec![
+            name.to_string(),
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            format!("{name}.bat"),
+        ]
+    } else {
+        vec![name.to_string()]
+    };
+    for dir in std::env::split_paths(path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for cand in &candidates {
+            let full = dir.join(cand);
+            if is_runnable_file(&full) {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+fn is_runnable_file(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        crate::ai::discover::is_executable(p)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+fn bundled_extra_dirs() -> Vec<PathBuf> {
+    let Some(exe) = std::env::current_exe().ok() else {
+        return Vec::new();
+    };
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut out = vec![dir.join("bin"), dir.to_path_buf()];
+    if let Some(contents) = dir.parent() {
+        let res = contents.join("Resources");
+        out.push(res.join("bin"));
+        out.push(res);
+    }
+    out
+}
+
+fn parse_script_args(val: &Value) -> Result<Vec<String>, HostError> {
+    match val {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => {
+            if items.len() > MAX_ARGS {
+                return Err(bad(format!("a script takes at most {MAX_ARGS} arguments")));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| bad("each script argument must be a string"))?;
+                if s.len() > MAX_ARG_BYTES {
+                    return Err(bad("a script argument is at most 32 KB"));
+                }
+                if s.contains('\0') {
+                    return Err(bad("a script argument cannot contain NUL"));
+                }
+                out.push(s.to_string());
+            }
+            Ok(out)
+        }
+        _ => Err(bad("script arguments must be a list of strings")),
+    }
+}
+
+fn parse_timeout(opts: &Value, declared_timeout: u64) -> Result<u64, HostError> {
+    match opts {
+        Value::Null => Ok(declared_timeout),
+        Value::Object(map) => match map.get("timeout") {
+            None | Some(Value::Null) => Ok(declared_timeout),
+            Some(v) => {
+                let secs = v
+                    .as_u64()
+                    .filter(|&t| t >= 1)
+                    .ok_or_else(|| bad("\"timeout\" must be a positive integer"))?;
+                if secs > declared_timeout {
+                    return Err(bad(format!(
+                        "\"timeout\" ({secs} s) exceeds the declared {} s",
+                        declared_timeout
+                    )));
+                }
+                Ok(secs)
+            }
+        },
+        _ => Err(bad("script options must be an object")),
+    }
+}
+
+pub(crate) fn kill_pid_sync(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: each script run leads its own process group (`process_group(0)`).
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+type PipeBuffer = Arc<Mutex<(Vec<u8>, bool)>>;
+
+fn spawn_capped_reader<R>(pipe: Option<R>) -> (PipeBuffer, tokio::task::JoinHandle<()>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let buf = Arc::new(Mutex::new((Vec::new(), false)));
+    let shared = buf.clone();
+    let handle = tokio::spawn(async move {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            let mut guard = lock(&shared);
+            let room = MAX_OUTPUT_BYTES.saturating_sub(guard.0.len());
+            if room > 0 {
+                let take = room.min(n);
+                guard.0.extend_from_slice(&chunk[..take]);
+                if take < n {
+                    guard.1 = true;
+                }
+            } else {
+                guard.1 = true;
+            }
+        }
+    });
+    (buf, handle)
+}
+
+pub async fn run(s: &Services, p: &Granted, args: &Value) -> Result<Value, HostError> {
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    run_with_env(s, p, args, env).await
+}
+
+pub(crate) async fn run_with_env(
+    s: &Services,
+    p: &Granted,
+    args: &Value,
+    collected: Vec<(OsString, OsString)>,
+) -> Result<Value, HostError> {
+    let raw_scripts = p.needs("scripts", "run programs from its package")?;
+    let skill = text(args, 0, "a skill name")?;
+    let script = text(args, 1, "a script path")?;
+    let decls = crate::plugins::scripts::declared(raw_scripts).map_err(bad)?;
+    let Some(decl) = decls
+        .iter()
+        .find(|d| d.skill == skill && d.script == script)
+    else {
+        return Err(permission(format!(
+            "{} didn't declare {skill}/{script} in uses.scripts",
+            p.id
+        )));
+    };
+    let user_args = parse_script_args(at(args, 2))?;
+    let timeout_secs = parse_timeout(at(args, 3), decl.timeout)?;
+    s.writable()?;
+
+    let cwd = crate::plugins::scripts::skill_dir(&p.dir, &decl.skill)
+        .ok_or_else(|| bad(format!("skill {} isn't in the package", decl.skill)))?;
+    let script_file = crate::plugins::scripts::locate(&p.dir, decl).ok_or_else(|| {
+        bad(format!(
+            "{}/{} isn't in the package",
+            decl.skill, decl.script
+        ))
+    })?;
+
+    let find_var = |want: &str| -> Option<OsString> {
+        collected
+            .iter()
+            .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(want))
+            .map(|(_, v)| v.clone())
+    };
+    let process_path = find_var("PATH").unwrap_or_default();
+    let home = find_var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty())
+        .unwrap_or_else(crate::ai::discover::home_dir);
+
+    let extra = bundled_extra_dirs();
+    let codemie_dir = crate::ai::discover::find_codemie_program_in(
+        "codemie",
+        &process_path.to_string_lossy(),
+        &home,
+        &extra,
+    )
+    .and_then(|bin| bin.parent().map(Path::to_path_buf));
+    let node_dir = crate::commands::runtime::node_bin_dir();
+    let npm_env = crate::commands::npm_env::npm_env_for(&home.to_string_lossy(), cfg!(windows));
+    let npm_bin = (!npm_env.bin_dir.is_empty()).then(|| PathBuf::from(&npm_env.bin_dir));
+    let path_var = script_path_var(
+        codemie_dir.as_deref(),
+        node_dir.as_deref(),
+        npm_bin.as_deref(),
+        &process_path,
+        &home,
+    );
+
+    let is_win_ps1 = cfg!(windows)
+        && script_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ps1"));
+    let (interp_name, interp_args) = if is_win_ps1 {
+        (
+            "powershell".to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+            ],
+        )
+    } else {
+        let first_line = read_first_line(&script_file)?;
+        interpreter(&first_line).ok_or_else(|| {
+            bad(format!(
+                "{}/{} has no #! interpreter line",
+                decl.skill, decl.script
+            ))
+        })?
+    };
+
+    let program = resolve_on_path(&interp_name, &path_var).ok_or_else(|| {
+        bad(format!(
+            "{}/{} needs {interp_name}, which isn't on this computer",
+            decl.skill, decl.script
+        ))
+    })?;
+
+    let cache = s.paths.data_of(&p.id).join("store").join("cache");
+    std::fs::create_dir_all(&cache).map_err(|e| io_failed("prepare the script cache", &e))?;
+    let envs = script_env(collected.into_iter(), &cache, &path_var);
+
+    let key = (p.id.clone(), decl.skill.clone(), decl.script.clone());
+    {
+        let mut active = lock(&s.scripts.active);
+        if active.contains_key(&key) {
+            return Err(HostError::new(
+                ErrorCode::Limit,
+                format!("{}/{} is already running", decl.skill, decl.script),
+            ));
+        }
+        active.insert(key.clone(), None);
+    }
+    let _claim = RunClaim {
+        runs: &s.scripts,
+        key: key.clone(),
+    };
+
+    let mut cmd = Command::new(&program);
+    cmd.args(&interp_args)
+        .arg(&script_file)
+        .args(&user_args)
+        .current_dir(&cwd)
+        .env_clear()
+        .envs(envs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    let mut child = cmd.spawn().map_err(|e| io_failed("start the script", &e))?;
+    let pid = child.id();
+    if let Some(pid) = pid {
+        let still_claimed = {
+            let mut active = lock(&s.scripts.active);
+            match active.get_mut(&key) {
+                Some(slot) => {
+                    *slot = Some(pid);
+                    true
+                }
+                None => false,
+            }
+        };
+        if !still_claimed {
+            kill_pid_sync(pid);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(HostError::new(
+                ErrorCode::NotFound,
+                format!("{} was unloaded", p.id),
+            ));
+        }
+    }
+
+    let (out_buf, out_task) = spawn_capped_reader(child.stdout.take());
+    let (err_buf, err_task) = spawn_capped_reader(child.stderr.take());
+
+    let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+    let (status_val, timed_out, drain_limit) = match wait_res {
+        Ok(Ok(status)) => (
+            status.code().map_or(Value::Null, Value::from),
+            false,
+            DRAIN_AFTER_EXIT,
+        ),
+        Ok(Err(e)) => {
+            out_task.abort();
+            err_task.abort();
+            return Err(io_failed("wait for the script", &e));
+        }
+        Err(_) => {
+            if let Some(pid) = pid {
+                kill_pid_sync(pid);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            (Value::Null, true, DRAIN_AFTER_KILL)
+        }
+    };
+
+    for mut task in [out_task, err_task] {
+        if tokio::time::timeout(drain_limit, &mut task).await.is_err() {
+            task.abort();
+        }
+    }
+
+    let (out_bytes, out_trunc) = std::mem::take(&mut *lock(&out_buf));
+    let (err_bytes, err_trunc) = std::mem::take(&mut *lock(&err_buf));
+    let stdout = String::from_utf8_lossy(&out_bytes).into_owned();
+    let stderr = String::from_utf8_lossy(&err_bytes).into_owned();
+
+    let mut result = Map::new();
+    result.insert("status".into(), status_val);
+    result.insert("stdout".into(), Value::String(stdout));
+    result.insert("stderr".into(), Value::String(stderr));
+    if out_trunc || err_trunc {
+        result.insert("truncated".into(), Value::Bool(true));
+    }
+    if timed_out {
+        result.insert("timed_out".into(), Value::Bool(true));
+    }
+    Ok(Value::Object(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::host::{ErrorCode, Grants, Limits, PluginHost};
+    use crate::plugins::services::testing::Env;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    fn setup_plugin(
+        env: &Env,
+        scripts_uses: Value,
+        files: &[(&str, &str)],
+    ) -> std::sync::Arc<Granted> {
+        env.plugin_with(
+            "reader",
+            json!({ "scripts": scripts_uses }),
+            json!([]),
+            json!([]),
+            files,
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_with_args_and_answers_echos_shape() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/read.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/read.sh",
+                "#!/bin/sh\nprintf '%s|%s\\n' \"$1\" \"$2\"\nprintf '{\"ok\":true}\\n'\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/read.sh", ["a b", "--all"]]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!(0));
+        assert_eq!(res["stderr"], json!(""));
+        assert_eq!(res.get("truncated"), None);
+        assert_eq!(res.get("timed_out"), None);
+        let lines: Vec<&str> = res["stdout"].as_str().unwrap().lines().collect();
+        assert_eq!(lines, ["a b|--all", "{\"ok\":true}"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_has_the_cache_and_no_claude_keys() {
+        let env = Env::new();
+        let granted = setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/env.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/env.sh",
+                "#!/bin/sh\npwd\nprintf '%s\\n' \"$ECHO_PLUGIN_CACHE\"\nprintf '%s\\n' \"$ECHO_PLUGIN_SCRIPT\"\nprintf '%s\\n' \"$CODEMIE_BIN\"\nenv | grep -E '^(CLAUDE|ANTHROPIC)' || true\n",
+            )],
+        );
+        let parent_env: Vec<(OsString, OsString)> = std::env::vars_os()
+            .chain([
+                (OsString::from("CLAUDE_CODE_X"), OsString::from("1")),
+                (OsString::from("ANTHROPIC_API_KEY"), OsString::from("k")),
+                (OsString::from("CODEMIE_BIN"), OsString::from("/x")),
+            ])
+            .collect();
+        let res = run_with_env(
+            &env.services,
+            &granted,
+            &json!(["reader", "scripts/env.sh", []]),
+            parent_env,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["status"], json!(0));
+        let lines: Vec<&str> = res["stdout"].as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), 4, "unexpected lines (leaked env?): {lines:?}");
+        assert!(
+            lines[0].ends_with("agent/skills/reader"),
+            "pwd was {}",
+            lines[0]
+        );
+        let expected_cache = env
+            .services
+            .paths
+            .data_of("reader")
+            .join("store")
+            .join("cache");
+        assert!(expected_cache.is_dir());
+        assert_eq!(
+            dunce::canonicalize(lines[1]).unwrap(),
+            dunce::canonicalize(&expected_cache).unwrap()
+        );
+        assert_eq!(lines[2], "1");
+        assert_eq!(lines[3], "/x");
+    }
+
+    #[test]
+    fn path_puts_connects_codemie_and_node_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir_all(home.join(".nvm/versions/node/v20.1.0/bin")).unwrap();
+        std::fs::create_dir_all(home.join(".nvm/versions/node/v22.3.0/bin")).unwrap();
+
+        let cm = Path::new("/app/codemie/bin");
+        let node = Path::new("/app/runtime/node/bin");
+        let npm = Path::new("/users/me/.codemie/agents/bin");
+        let proc_path = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+
+        let built = script_path_var(Some(cm), Some(node), Some(npm), &proc_path, home);
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+        let mut expected = vec![
+            PathBuf::from("/app/codemie/bin"),
+            PathBuf::from("/app/runtime/node/bin"),
+            PathBuf::from("/users/me/.codemie/agents/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ];
+        #[cfg(not(windows))]
+        {
+            expected.push(PathBuf::from("/opt/homebrew/bin"));
+            expected.push(PathBuf::from("/usr/local/bin"));
+        }
+        expected.push(home.join(".local/bin"));
+        expected.push(home.join(".nvm/versions/node/v22.3.0/bin"));
+        assert_eq!(parts, expected);
+    }
+
+    #[test]
+    fn interpreter_from_shebang() {
+        assert_eq!(
+            interpreter("#!/usr/bin/env node\n"),
+            Some(("node".into(), vec![]))
+        );
+        assert_eq!(
+            interpreter("#!/bin/sh -e\r\n"),
+            Some(("/bin/sh".into(), vec!["-e".into()]))
+        );
+        assert_eq!(interpreter("console.log('hi')\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_script_runs() {
+        let has_node = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_node {
+            eprintln!("skipped: no node found on PATH");
+            return;
+        }
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/echo.mjs", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/echo.mjs",
+                "#!/usr/bin/env node\nconsole.log(process.argv[2]);\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/echo.mjs", ["hello-from-node"]]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!(0));
+        assert_eq!(res["stdout"].as_str().unwrap().trim(), "hello-from-node");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_the_group() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/hang.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/hang.sh",
+                "#!/bin/sh\nsleep 30 &\necho $! >> \"$ECHO_PLUGIN_CACHE/pids\"\nsleep 30 &\necho $! >> \"$ECHO_PLUGIN_CACHE/pids\"\nwait\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/hang.sh", [], {"timeout": 1}]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], Value::Null);
+        assert_eq!(res["timed_out"], json!(true));
+
+        let pids_file = env
+            .services
+            .paths
+            .data_of("reader")
+            .join("store/cache/pids");
+        let pids: Vec<i32> = std::fs::read_to_string(&pids_file)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim().parse::<i32>().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let alive = pids.iter().any(|&pid| unsafe { libc::kill(pid, 0) } == 0);
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "background sleep pids still alive: {pids:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_is_capped() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/flood.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/flood.sh",
+                "#!/bin/sh\ndd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\\0' 'a'\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/flood.sh", []]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!(0));
+        assert_eq!(res["stdout"].as_str().unwrap().len(), 1024 * 1024);
+        assert_eq!(res["truncated"], json!(true));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn second_run_is_already_running() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/slow.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/slow.sh",
+                "#!/bin/sh\n: > \"$ECHO_PLUGIN_CACHE/started\"\nsleep 1\n",
+            )],
+        );
+        let started_marker = env
+            .services
+            .paths
+            .data_of("reader")
+            .join("store/cache/started");
+        let s1 = env.services.clone();
+        let first = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s1.spawn_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/slow.sh", []]),
+            )
+            .await
+        });
+        let wait_deadline = Instant::now() + Duration::from_secs(3);
+        while !started_marker.exists() {
+            assert!(Instant::now() < wait_deadline, "first script never started");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let second = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/slow.sh", []]),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            second
+                .message
+                .contains("reader/scripts/slow.sh is already running"),
+            "got: {second:?}"
+        );
+        let first_res = first.await.unwrap().unwrap();
+        assert_eq!(first_res["status"], json!(0));
+    }
+
+    #[tokio::test]
+    async fn undeclared_script_is_refused() {
+        let env = Env::new();
+        env.plugin("plain", json!({}), json!([]));
+        let e = env
+            .call_async("plain", "scripts.run", json!(["plain", "scripts/x.sh", []]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Permission);
+        assert!(e.message.contains("uses.scripts"), "got: {e:?}");
+
+        env.plugin_with(
+            "reader",
+            json!({"scripts": [{"skill": "reader", "script": "scripts/allowed.sh"}]}),
+            json!([]),
+            json!([]),
+            &[("agent/skills/reader/scripts/other.sh", "#!/bin/sh\n")],
+        );
+        let e2 = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/other.sh", []]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e2.code, ErrorCode::Permission);
+        assert!(e2.message.contains("uses.scripts"), "got: {e2:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn longer_timeout_is_refused() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/read.sh", "timeout": 600}]),
+            &[("agent/skills/reader/scripts/read.sh", "#!/bin/sh\nexit 0\n")],
+        );
+        let e = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/read.sh", [], {"timeout": 601}]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::PluginError);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_interpreter_is_said() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/missing.sh", "timeout": 30}]),
+            &[(
+                "agent/skills/reader/scripts/missing.sh",
+                "#!/usr/bin/env no-such-interpreter-connect-test\n",
+            )],
+        );
+        let e = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["reader", "scripts/missing.sh", []]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.message,
+            "reader/scripts/missing.sh needs no-such-interpreter-connect-test, which isn't on this computer"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_waiting_on_a_long_script_is_not_stopped() {
+        assert_eq!(Limits::default().host_wait, Duration::from_secs(61 * 60));
+
+        let env = Env::new();
+        let main_js = r#"
+            export function apply(ctx) {
+              ctx.command('slow', () => ctx.scripts.run('reader', 'scripts/wait.sh', []))
+              ctx.command('ping', () => 'pong')
+            }
+        "#;
+        let granted = setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "scripts/wait.sh", "timeout": 5}]),
+            &[
+                ("main.js", main_js),
+                (
+                    "agent/skills/reader/scripts/wait.sh",
+                    "#!/bin/sh\nsleep 1\nprintf 'done'\n",
+                ),
+            ],
+        );
+        let limits = Limits {
+            call: Duration::from_millis(200),
+            host_wait: Duration::from_secs(2),
+            ..Limits::default()
+        };
+        let host = std::sync::Arc::new(PluginHost::with_limits(env.services.clone(), limits));
+        env.services.set_host(&host);
+        host.load("reader", &granted.dir.join("main.js"), Grants::default())
+            .await
+            .unwrap();
+
+        let res = host.call("reader", "slow", Value::Null).await.unwrap();
+        assert_eq!(res["status"], json!(0));
+        assert_eq!(res["stdout"], json!("done"));
+        assert_eq!(
+            host.call("reader", "ping", Value::Null).await.unwrap(),
+            json!("pong")
+        );
+    }
+}

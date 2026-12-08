@@ -105,6 +105,20 @@ pub(crate) async fn remove_stale_at_launch() {
     imp::remove_stale_at_launch().await;
 }
 
+/// The folder holding Connect's own Node binary (`runtime/node/bin` on macOS, `runtime/<key>/node`
+/// on Windows), for subprocesses that need Node even when the machine has no system Node.
+pub(crate) fn node_bin_dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    {
+        let home = crate::ai::discover::home_dir();
+        (!home.as_os_str().is_empty()).then(|| mac::runtime_base(&home).join("node").join("bin"))
+    }
+    #[cfg(windows)]
+    {
+        win::runtime_dir().ok().map(|d| win::node_dir(&d))
+    }
+}
+
 static RUNTIME_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Windows: the renames that switch Connect's CLI copy to a new version run (`swap`), for

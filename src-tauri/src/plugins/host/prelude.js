@@ -70,7 +70,6 @@
     sessions: ['skills', 'read', 'channel', 'clearChannel'],
     view: ['hints'],
     agent: ['set'],
-    scripts: ['run'],
     threads: ['get', 'set', 'list'],
     slots: ['list', 'add'],
     channel: [],
@@ -193,7 +192,7 @@
   const timers = new Map()
 
   // Members Connect doesn't have are left out (PLUGIN-ENGINE.md rule 3): `sessions`,
-  // `channel`, `agent`, `scripts`, `threads`, `view`, `slots`, `knowledge` and
+  // `channel`, `agent`, `threads`, `view`, `slots`, `knowledge` and
   // `claude.hasPlugin/installPlugin` (`ECHO_ONLY`). Plugins test for them.
   const ctx = noting({
     id: bridge.id,
@@ -314,6 +313,7 @@
       forget: direct('signin.forget'),
       sources: direct('signin.sources'),
     },
+    scripts: { run: deferred('scripts.run') },
   }, 'ctx.', ECHO_ONLY)
 
   // Runs `work()` and answers the host's call once its value (or promise) is known: the value

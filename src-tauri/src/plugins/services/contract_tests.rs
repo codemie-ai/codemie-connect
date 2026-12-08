@@ -244,3 +244,31 @@ async fn connects_answers_have_the_shapes_the_plugins_fakes_give() {
         json!({"text": "str", "size": "num", "truncated": "bool"})
     );
 }
+
+#[tokio::test]
+async fn ctx_exposes_scripts_run_in_quickjs() {
+    let env = Env::new();
+    let p = env.plugin_with(
+        "probe",
+        json!({}),
+        json!([]),
+        json!([]),
+        &[(
+            "main.js",
+            "export function apply(ctx) { ctx.command('check', () => typeof (ctx.scripts && ctx.scripts.run)) }",
+        )],
+    );
+    let host = std::sync::Arc::new(crate::plugins::host::PluginHost::new(env.services.clone()));
+    env.services.set_host(&host);
+    host.load(
+        "probe",
+        &p.dir.join("main.js"),
+        crate::plugins::host::Grants::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        host.call("probe", "check", Value::Null).await.unwrap(),
+        json!("function")
+    );
+}

@@ -8,7 +8,7 @@
 //! A plugin that runs past its turn, or keeps a caller past the call limit, is stopped: its
 //! callers hear `timeout`, and it starts again from its package on its next use.
 //!
-//! Not in Connect (PLUGIN-ENGINE.md §10): `sessions`, `channel`, `agent`, `scripts`, `slots`,
+//! Not in Connect (PLUGIN-ENGINE.md §10): `sessions`, `channel`, `agent`, `slots`,
 //! `threads`, `view`, `knowledge` and `claude.hasPlugin/installPlugin` are `undefined`, and
 //! `terminal` is `false`. A plugin that calls one of them unguarded fails as it would anywhere,
 //! and the failure says so (`unsupported`: the Echo-only API, and that the plugin needs a
@@ -120,7 +120,7 @@ pub struct Limits {
     /// a fetch) doesn't count: those are bounded by their own timeouts, and by `host_wait`.
     pub call: Duration,
     /// How much longer than `call` a caller waits in all, while the plugin waits for its host
-    /// calls (a Claude run takes up to 20 min).
+    /// calls (a declared package script takes up to 60 min).
     pub host_wait: Duration,
     /// A plugin stopped for a fault starts again on its own after this (its timers resume),
     /// doubling while it keeps faulting, up to `restart_max`.
@@ -139,7 +139,7 @@ impl Default for Limits {
             stack: 1024 * 1024,
             slice: Duration::from_secs(5),
             call: Duration::from_secs(30),
-            host_wait: Duration::from_secs(21 * 60),
+            host_wait: Duration::from_secs(61 * 60),
             restart: Duration::from_secs(30),
             restart_max: Duration::from_secs(10 * 60),
             min_every: Duration::from_secs(10),
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(l.memory, 64 * 1024 * 1024);
         assert_eq!(l.slice, Duration::from_secs(5));
         assert_eq!(l.call, Duration::from_secs(30));
-        assert_eq!(l.host_wait, Duration::from_secs(21 * 60));
+        assert_eq!(l.host_wait, Duration::from_secs(61 * 60));
         assert_eq!(l.restart, Duration::from_secs(30));
         assert_eq!(l.restart_max, Duration::from_secs(600));
         assert_eq!(l.min_every, Duration::from_secs(10));
@@ -924,7 +924,7 @@ mod tests {
             r#"
             export function apply(ctx) {
               ctx.command('absent', () =>
-                ['slots', 'threads', 'view', 'knowledge', 'sessions', 'channel', 'agent', 'scripts']
+                ['slots', 'threads', 'view', 'knowledge', 'sessions', 'channel', 'agent']
                   .map((k) => typeof ctx[k])
                   .concat([typeof ctx.claude.hasPlugin, typeof ctx.claude.installPlugin]))
               ctx.command('terminal', () => ctx.terminal)
@@ -934,7 +934,7 @@ mod tests {
         .await;
         assert_eq!(
             s.call("compat", "absent", Value::Null).await,
-            Ok(json!(vec!["undefined"; 10]))
+            Ok(json!(vec!["undefined"; 9]))
         );
         assert_eq!(
             s.call("compat", "terminal", Value::Null).await,
