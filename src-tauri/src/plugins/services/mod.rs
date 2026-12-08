@@ -41,7 +41,7 @@ pub mod web_page;
 pub mod window;
 
 use super::host::{ErrorCode, HostError, HostServices, PluginHost};
-use super::manifest::{parse_manifest, SettingDef, WidgetDef};
+use super::manifest::{parse_manifest, DashboardDef, SettingDef, WidgetDef};
 use super::registry::{Installed, Market, PluginPaths, Registry};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
@@ -64,6 +64,7 @@ pub struct Granted {
     pub uses: Map<String, Value>,
     pub settings: Vec<SettingDef>,
     pub widgets: Vec<WidgetDef>,
+    pub dashboards: Vec<DashboardDef>,
     /// The namespace of the values it shares with its marketplace's plugins: the marketplace's
     /// declared `name` lowercased (falling back to `market` for older registry entries).
     pub namespace: String,
@@ -143,6 +144,7 @@ impl Granted {
             uses,
             settings: m.settings,
             widgets: m.widgets,
+            dashboards: m.dashboards,
             namespace,
             owns_namespace,
         })
@@ -613,6 +615,7 @@ pub(crate) mod testing {
                 uses: serde_json::from_value(uses).unwrap(),
                 settings: serde_json::from_value(settings).unwrap(),
                 widgets: serde_json::from_value(widgets).unwrap(),
+                dashboards: Vec::new(),
                 namespace: "acme".into(),
                 owns_namespace: true,
             });

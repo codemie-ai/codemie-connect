@@ -504,8 +504,8 @@ fn widget_args(p: &Granted, widget: &str) -> Value {
     let params: serde_json::Map<String, Value> = def
         .params
         .iter()
-        .filter(|p| !matches!(p["type"].as_str(), Some("thread" | "client")))
-        .filter_map(|p| Some((p["key"].as_str()?.to_string(), p.get("default")?.clone())))
+        .filter(|p| !matches!(p.kind.as_str(), "thread" | "client"))
+        .filter_map(|p| Some((p.key.clone(), p.default.clone()?)))
         .collect();
     json!({
         "size": size,

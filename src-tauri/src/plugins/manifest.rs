@@ -5,8 +5,9 @@
 //! (the Echo version it needs) is compared with the Echo plugin API Connect provides
 //! (`ECHO_COMPAT`); a range Connect can't read is Echo's own business and ignored.
 use semver::{Version, VersionReq};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::path::{Component, Path};
 
 /// The manifest's file name inside a plugin folder.
@@ -65,6 +66,19 @@ fn string_kind() -> String {
     "string".into()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WidgetParamDef {
+    pub key: String,
+    pub label: String,
+    /// `choice`, `bool`, `thread` or `client`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct WidgetDef {
     pub id: String,
@@ -79,7 +93,32 @@ pub struct WidgetDef {
     #[serde(default)]
     pub refresh: Option<u64>,
     #[serde(default)]
-    pub params: Vec<Value>,
+    pub params: Vec<WidgetParamDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardItemDef {
+    pub widget: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u8>,
+    #[serde(default)]
+    pub row: bool,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardDef {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(rename = "for", default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<String>,
+    pub items: Vec<DashboardItemDef>,
 }
 
 /// Its part for Claude in Echo. Connect keeps the line and ignores the rest (agent is unsupported).
@@ -108,6 +147,7 @@ pub struct Manifest {
     pub main: Option<String>,
     pub client: Option<String>,
     pub widgets: Vec<WidgetDef>,
+    pub dashboards: Vec<DashboardDef>,
     pub skills: Vec<String>,
     pub agent: Option<AgentDef>,
     pub icon: Option<String>,
@@ -137,6 +177,8 @@ struct Raw {
     client: Option<String>,
     #[serde(default)]
     widgets: Vec<WidgetDef>,
+    #[serde(default)]
+    dashboards: Vec<DashboardDef>,
     #[serde(default)]
     skills: Vec<String>,
     #[serde(default)]
@@ -238,7 +280,9 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
                 kind: w.kind.clone(),
             });
         }
+        validate_widget_params(w)?;
     }
+    validate_dashboards(&raw.dashboards, &raw.widgets)?;
     for s in &raw.settings {
         if !SETTING_KINDS.contains(&s.kind.as_str()) {
             return Err(ManifestError::Invalid(format!(
@@ -276,10 +320,279 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
         main: raw.main,
         client: raw.client,
         widgets: raw.widgets,
+        dashboards: raw.dashboards,
         skills: raw.skills,
         agent: raw.agent,
         icon: raw.icon,
     })
+}
+
+fn is_plain_slug(s: &str, max: usize, allow_underscore: bool) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || b == b'-'
+                || (allow_underscore && b == b'_')
+        })
+}
+
+/// Checks whether `val` is a valid value for declared parameter `def`.
+pub fn param_value_ok(def: &WidgetParamDef, val: &Value) -> bool {
+    match def.kind.as_str() {
+        "choice" => val
+            .as_str()
+            .is_some_and(|s| def.options.iter().any(|o| o == s)),
+        "bool" => val.is_boolean(),
+        "thread" | "client" => val
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control)),
+        _ => false,
+    }
+}
+
+fn validate_widget_params(w: &WidgetDef) -> Result<(), ManifestError> {
+    if w.params.len() > 6 {
+        return Err(ManifestError::Invalid(format!(
+            "widget \"{}\" declares more than 6 params",
+            w.id
+        )));
+    }
+    let mut keys = HashSet::new();
+    let mut thread_count = 0usize;
+    let mut client_count = 0usize;
+    for p in &w.params {
+        if !is_plain_slug(&p.key, 40, true) {
+            return Err(ManifestError::Invalid(format!(
+                "widget \"{}\" param key \"{}\" isn't valid",
+                w.id, p.key
+            )));
+        }
+        if !keys.insert(p.key.as_str()) {
+            return Err(ManifestError::Invalid(format!(
+                "widget \"{}\" repeats param \"{}\"",
+                w.id, p.key
+            )));
+        }
+        let label_len = p.label.chars().count();
+        if p.label.trim().is_empty() || label_len > 40 {
+            return Err(ManifestError::Invalid(format!(
+                "widget \"{}\" param \"{}\" label must be 1-40 characters",
+                w.id, p.key
+            )));
+        }
+        match p.kind.as_str() {
+            "choice" => {
+                if !(1..=12).contains(&p.options.len())
+                    || p.options
+                        .iter()
+                        .any(|o| o.trim().is_empty() || o.chars().count() > 40)
+                {
+                    return Err(ManifestError::Invalid(format!(
+                        "widget \"{}\" choice param \"{}\" needs 1-12 options (1-40 chars)",
+                        w.id, p.key
+                    )));
+                }
+                if let Some(def) = &p.default {
+                    if !param_value_ok(p, def) {
+                        return Err(ManifestError::Invalid(format!(
+                            "widget \"{}\" param \"{}\" default isn't one of its options",
+                            w.id, p.key
+                        )));
+                    }
+                }
+            }
+            "bool" => {
+                if !p.options.is_empty() {
+                    return Err(ManifestError::Invalid(format!(
+                        "widget \"{}\" bool param \"{}\" takes no options",
+                        w.id, p.key
+                    )));
+                }
+                if let Some(def) = &p.default {
+                    if !def.is_boolean() {
+                        return Err(ManifestError::Invalid(format!(
+                            "widget \"{}\" bool param \"{}\" default must be true or false",
+                            w.id, p.key
+                        )));
+                    }
+                }
+            }
+            "thread" => {
+                thread_count += 1;
+                if thread_count > 1 || !p.options.is_empty() || p.default.is_some() {
+                    return Err(ManifestError::Invalid(format!(
+                        "widget \"{}\" has an invalid thread param",
+                        w.id
+                    )));
+                }
+            }
+            "client" => {
+                client_count += 1;
+                if client_count > 1 || !p.options.is_empty() || p.default.is_some() {
+                    return Err(ManifestError::Invalid(format!(
+                        "widget \"{}\" has an invalid client param",
+                        w.id
+                    )));
+                }
+            }
+            other => {
+                return Err(ManifestError::Invalid(format!(
+                    "widget \"{}\" param \"{}\" has unknown type \"{other}\"",
+                    w.id, p.key
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_dashboards(
+    dashboards: &[DashboardDef],
+    widgets: &[WidgetDef],
+) -> Result<(), ManifestError> {
+    if dashboards.len() > 6 {
+        return Err(ManifestError::Invalid(
+            "it declares more than 6 dashboards".into(),
+        ));
+    }
+    let mut ids = HashSet::new();
+    for d in dashboards {
+        if !is_plain_slug(&d.id, 40, false) {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard id \"{}\" isn't valid",
+                d.id
+            )));
+        }
+        if !ids.insert(d.id.as_str()) {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" is declared twice",
+                d.id
+            )));
+        }
+        if !matches!(d.kind.as_str(), "client" | "thread") {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" kind must be client or thread",
+                d.id
+            )));
+        }
+        if d.name.trim().is_empty() || d.name.chars().count() > 40 {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" name must be 1-40 characters",
+                d.id
+            )));
+        }
+        if d.about.chars().count() > 160 {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" about is over 160 characters",
+                d.id
+            )));
+        }
+        if d.kind == "client" && !d.stages.is_empty() {
+            return Err(ManifestError::Invalid(format!(
+                "client dashboard \"{}\" cannot set \"for\"",
+                d.id
+            )));
+        }
+        if d.stages
+            .iter()
+            .any(|s| !matches!(s.as_str(), "pursuit" | "delivery" | "closed"))
+        {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" lists an unknown stage in \"for\"",
+                d.id
+            )));
+        }
+        if !(1..=24).contains(&d.items.len()) {
+            return Err(ManifestError::Invalid(format!(
+                "dashboard \"{}\" must list 1-24 items",
+                d.id
+            )));
+        }
+        let mut seen_items = HashSet::new();
+        for item in &d.items {
+            if !seen_items.insert(item.widget.as_str()) {
+                return Err(ManifestError::Invalid(format!(
+                    "dashboard \"{}\" lists widget \"{}\" twice",
+                    d.id, item.widget
+                )));
+            }
+            if let Some(sz) = &item.size {
+                if !matches!(sz.as_str(), "S" | "M" | "L") {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" item \"{}\" has invalid size \"{sz}\"",
+                        d.id, item.widget
+                    )));
+                }
+            }
+            if let Some(h) = item.height {
+                if !matches!(h, 1 | 2) {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" item \"{}\" has invalid height {h}",
+                        d.id, item.widget
+                    )));
+                }
+            }
+            if item.params.contains_key("thread") || item.params.contains_key("client") {
+                return Err(ManifestError::Invalid(format!(
+                    "dashboard \"{}\" item \"{}\" cannot set thread or client in params",
+                    d.id, item.widget
+                )));
+            }
+            if let Some(rest) = item.widget.strip_prefix("plugin:") {
+                let Some((other_plugin, other_widget)) = rest.split_once(':') else {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" item \"{}\" isn't plugin:<id>:<widget>",
+                        d.id, item.widget
+                    )));
+                };
+                if !super::valid_id(other_plugin) || !is_plain_slug(other_widget, 64, true) {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" item \"{}\" has an invalid plugin widget reference",
+                        d.id, item.widget
+                    )));
+                }
+            } else {
+                let Some(w) = widgets.iter().find(|w| w.id == item.widget) else {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" names unknown widget \"{}\"",
+                        d.id, item.widget
+                    )));
+                };
+                if let Some(sz) = &item.size {
+                    if (w.kind == "table" && sz == "S")
+                        || (!w.sizes.is_empty() && !w.sizes.contains(sz))
+                    {
+                        return Err(ManifestError::Invalid(format!(
+                            "dashboard \"{}\" item \"{}\" doesn't take size \"{sz}\"",
+                            d.id, item.widget
+                        )));
+                    }
+                }
+                if item.height == Some(2) && !w.heights.contains(&2) {
+                    return Err(ManifestError::Invalid(format!(
+                        "dashboard \"{}\" item \"{}\" doesn't take height 2",
+                        d.id, item.widget
+                    )));
+                }
+                for (pk, pv) in &item.params {
+                    let Some(pdef) = w.params.iter().find(|p| &p.key == pk) else {
+                        return Err(ManifestError::Invalid(format!(
+                            "dashboard \"{}\" item \"{}\" sets unknown param \"{pk}\"",
+                            d.id, item.widget
+                        )));
+                    };
+                    if !param_value_ok(pdef, pv) {
+                        return Err(ManifestError::Invalid(format!(
+                            "dashboard \"{}\" item \"{}\" sets invalid value for \"{pk}\"",
+                            d.id, item.widget
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_feature(f: &str) -> bool {
@@ -582,5 +895,121 @@ mod tests {
             with("requires", json!(["Threads!"])),
             Err(ManifestError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn parses_dashboards_and_widget_params_and_validates_limits() {
+        let mut good = base();
+        good["widgets"] = json!([
+            {
+                "id": "stages",
+                "label": "Stages",
+                "kind": "chart",
+                "sizes": ["S", "M"],
+                "params": [
+                    {"key": "by", "label": "By", "type": "choice", "options": ["stage", "status"], "default": "stage"},
+                    {"key": "thread", "label": "Thread", "type": "thread"},
+                    {"key": "client", "label": "Client", "type": "client"}
+                ]
+            },
+            {
+                "id": "attention",
+                "label": "Attention",
+                "kind": "table",
+                "sizes": ["M", "L"],
+                "heights": [1, 2],
+                "params": [
+                    {"key": "urgent", "label": "Urgent", "type": "bool", "default": false},
+                    {"key": "level", "label": "Level", "type": "choice", "options": ["all", "high"], "default": "all"},
+                    {"key": "thread", "label": "Thread", "type": "thread"}
+                ]
+            }
+        ]);
+        good["dashboards"] = json!([
+            {
+                "id": "board-client",
+                "kind": "client",
+                "name": "Overview",
+                "about": "Client board",
+                "items": [
+                    {"widget": "stages", "size": "M", "row": true},
+                    {"widget": "attention", "size": "L", "height": 2, "row": true, "params": {"level": "high"}}
+                ]
+            },
+            {
+                "id": "board-thread",
+                "kind": "thread",
+                "name": "Overview",
+                "for": ["delivery"],
+                "items": [
+                    {"widget": "stages", "size": "S", "row": true},
+                    {"widget": "plugin:sibling-plugin:timeoff", "size": "M"}
+                ]
+            }
+        ]);
+        let m = parse_manifest(package(good.clone()).path()).unwrap();
+        assert_eq!(m.dashboards.len(), 2);
+        assert_eq!(m.dashboards[0].id, "board-client");
+        assert_eq!(m.dashboards[0].items[1].height, Some(2));
+        assert_eq!(
+            m.dashboards[0].items[1].params.get("level"),
+            Some(&json!("high"))
+        );
+        assert_eq!(m.widgets[0].params.len(), 3);
+        assert_eq!(m.widgets[0].params[0].options, vec!["stage", "status"]);
+
+        let bad_cases = [
+            // Duplicate dashboard id
+            {
+                let mut j = good.clone();
+                j["dashboards"][1]["id"] = json!("board-client");
+                j
+            },
+            // Unknown own widget
+            {
+                let mut j = good.clone();
+                j["dashboards"][0]["items"] = json!([{"widget": "missing"}]);
+                j
+            },
+            // Table widget at disallowed S size
+            {
+                let mut j = good.clone();
+                j["dashboards"][0]["items"] = json!([{"widget": "attention", "size": "S"}]);
+                j
+            },
+            // thread param inside dashboard item params
+            {
+                let mut j = good.clone();
+                j["dashboards"][0]["items"] =
+                    json!([{"widget": "stages", "params": {"thread": "t1"}}]);
+                j
+            },
+            // Invalid choice value in dashboard item params
+            {
+                let mut j = good.clone();
+                j["dashboards"][0]["items"] =
+                    json!([{"widget": "stages", "params": {"by": "nope"}}]);
+                j
+            },
+            // Invalid choice default on widget
+            {
+                let mut j = good.clone();
+                j["widgets"][0]["params"][0]["default"] = json!("nope");
+                j
+            },
+            // `for` on a client dashboard
+            {
+                let mut j = good.clone();
+                j["dashboards"][0]["for"] = json!(["delivery"]);
+                j
+            },
+        ];
+        for (idx, bad) in bad_cases.into_iter().enumerate() {
+            let res = parse_manifest(package(bad).path());
+            assert!(
+                matches!(res, Err(ManifestError::Invalid(_))),
+                "case {idx} should fail: {res:?}"
+            );
+        }
     }
 }
