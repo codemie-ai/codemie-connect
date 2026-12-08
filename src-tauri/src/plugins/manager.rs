@@ -46,6 +46,8 @@ pub struct WidgetAnswer {
     pub size: String,
     pub height: u8,
     pub data: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unscoped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -226,6 +228,7 @@ impl PluginManager {
                 self.unload(&id).await;
             }
         }
+        self.services.scripts.resume_all();
         let keep: Vec<String> = want.keys().cloned().collect();
         if let Err(e) = self.core.plugin_keep_only(&keep) {
             log::warn!(
@@ -265,9 +268,15 @@ impl PluginManager {
         log::info!("[plugin:{id}] loaded {}", p.version);
     }
 
-    /// Kills any running scripts of plugin `id` before its files or data are replaced/deleted.
-    pub fn stop_plugin_scripts(&self, id: &str) {
-        self.services.scripts.kill_plugin(id);
+    /// Closes script admission and stops running scripts of plugin `id` before its files or data
+    /// are replaced or deleted.
+    pub fn pause_plugin_scripts(&self, id: &str) {
+        self.services.scripts.pause_and_drain(id);
+    }
+
+    /// Reopens script admission for plugin `id` when a package operation did not reload.
+    pub fn resume_plugin_scripts(&self, id: &str) {
+        self.services.scripts.resume_plugin(id);
     }
 
     async fn unload(&self, id: &str) {
@@ -454,6 +463,7 @@ impl PluginManager {
                         size: item.size,
                         height: item.height,
                         data: Some(json!({})),
+                        unscoped: false,
                         error: None,
                     };
                 }
@@ -468,6 +478,7 @@ impl PluginManager {
                         size: item.size,
                         height: item.height,
                         data: pushed,
+                        unscoped: true,
                         error: None,
                     };
                 }
@@ -502,6 +513,7 @@ impl PluginManager {
                     size: item.size,
                     height: item.height,
                     data,
+                    unscoped: false,
                     error,
                 }
             }
@@ -625,11 +637,6 @@ impl PluginManager {
             None => format!("{plugin}:work"),
         };
         if target.starts_with("widget:") && matches!(&answer, Ok(Value::Null)) {
-            if self.services.granted(plugin).is_ok() {
-                if let Err(e) = self.core.plugin_delete(Some("plugin_widget"), &id, false) {
-                    log::warn!("[plugin:{plugin}] {target} wasn't cleared: {}", e.message);
-                }
-            }
             return;
         }
         if self.services.granted(plugin).is_err() {
@@ -948,6 +955,7 @@ mod tests {
                         enabled,
                         agreed,
                         agreed_text: Default::default(),
+                        namespace: None,
                         installed_at: crate::plugins::registry::now(),
                     },
                 );
@@ -1517,10 +1525,12 @@ mod tests {
                 "widgets": [{"id": "brief", "label": "Brief", "kind": "card"}]
             }),
             r#"
-            let empty = false
+            let empty = true
             export function apply(ctx) {
               ctx.widgets.provide('brief', () => (empty ? null : { title: 'x' }))
-              ctx.command('clear', () => { empty = true; ctx.widgets.changed('brief') })
+              ctx.command('publish', () => { empty = false; ctx.widgets.changed('brief') })
+              ctx.command('quiet', () => { empty = true; ctx.widgets.changed('brief') })
+              ctx.command('explicit_clear', () => { ctx.widgets.clear('brief') })
             }
             "#,
             true,
@@ -1534,19 +1544,39 @@ mod tests {
                 .into_iter()
                 .find(|r| r.id == "nullw:brief")
         };
-        assert_eq!(find().unwrap().data["data"], json!({"title": "x"}));
+        // Before any data arrives, returning null keeps Today empty without logging a warning.
+        assert!(find().is_none());
 
-        s.manager.call("nullw", "clear", Value::Null).await.unwrap();
+        // Once data is saved, a later null refresh keeps the last reading instead of erasing it.
+        s.manager
+            .call("nullw", "publish", Value::Null)
+            .await
+            .unwrap();
         lock(&s.manager.asked).insert(
             ("nullw".to_string(), "widget:brief".to_string()),
             Instant::now() - CHANGED_AFTER,
         );
         s.manager.tick().await;
+        assert_eq!(find().unwrap().data["data"], json!({"title": "x"}));
 
-        assert!(
-            find().is_none(),
-            "expected nullw:brief record to be deleted"
+        s.manager.call("nullw", "quiet", Value::Null).await.unwrap();
+        lock(&s.manager.asked).insert(
+            ("nullw".to_string(), "widget:brief".to_string()),
+            Instant::now() - CHANGED_AFTER,
         );
+        s.manager.tick().await;
+        assert_eq!(
+            find().unwrap().data["data"],
+            json!({"title": "x"}),
+            "a null refresh must keep the last saved result on Today"
+        );
+
+        // Explicit ctx.widgets.clear still removes the record.
+        s.manager
+            .call("nullw", "explicit_clear", Value::Null)
+            .await
+            .unwrap();
+        assert!(find().is_none(), "expected explicit clear to delete record");
         let logs = crate::plugins::host::tests::logged("[plugin:nullw]");
         assert!(
             !logs.iter().any(|l| l.contains("data is an object")),

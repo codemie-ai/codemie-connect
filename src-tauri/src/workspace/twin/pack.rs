@@ -1545,6 +1545,7 @@ mod tests {
                     enabled: true,
                     agreed: vec!["folders".into(), "knowledge".into()],
                     agreed_text: BTreeMap::new(),
+                    namespace: None,
                     installed_at: "2026-01-01T00:00:00Z".into(),
                 },
             );

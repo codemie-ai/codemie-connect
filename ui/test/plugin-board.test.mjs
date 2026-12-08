@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { renderShell } from '../workspace/shell.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 import {
+  boardUsesOwnThreadProfile,
   pluginBoards,
   resolveBoardItems,
   renderPluginBoard,
-  createPluginBoardController,
 } from '../workspace/view-plugin-board.js';
+import { createPluginBoardController } from '../workspace/plugin-board-controller.js';
 
 const INSTALLED = [
   {
@@ -373,4 +374,158 @@ test('board_controller_ignores_stale_out_of_order_widget_answers', async () => {
   // Active state MUST still hold FRESH-P2, never overwritten by stale replies!
   assert.equal(ctrl.state.activeScope, 'watch-alpha-p2');
   assert.equal(ctrl.state.answers.get('0')?.data?.title, 'FRESH-P2');
+});
+
+test('board_invalidates_previous_scope_answers_before_render_and_on_error_and_marks_unscoped_tiles', async () => {
+  const renderedSnapshots = [];
+  let failNext = false;
+  const mixedPlugins = [
+    {
+      id: 'suite-board',
+      namespace: 'acme',
+      name: 'Suite Board',
+      enabled: true,
+      widgets: [
+        {
+          id: 'scoped-card',
+          label: 'Scoped card',
+          kind: 'card',
+          sizes: ['M'],
+          params: [{ key: 'thread', label: 'Project', type: 'thread' }],
+        },
+        {
+          id: 'overall-card',
+          label: 'Overall card',
+          kind: 'card',
+          sizes: ['M'],
+          params: [],
+        },
+        {
+          id: 'page-tile',
+          label: 'Custom page',
+          kind: 'page',
+          sizes: ['L'],
+          params: [{ key: 'thread', label: 'Project', type: 'thread' }],
+        },
+      ],
+      dashboards: [{
+        id: 'main',
+        name: 'Overview',
+        kind: 'client',
+        items: [
+          { widget: 'scoped-card', size: 'M' },
+          { widget: 'overall-card', size: 'M' },
+          { widget: 'page-tile', size: 'L', row: true },
+        ],
+      }],
+    },
+  ];
+
+  // T-18: when package id ('suite-board') != marketplace namespace ('acme') and no separate hub
+  // plugin owns <ns>.watch, watched projects in 'acme' remain selectable even if suite-board
+  // registers its own thread.profile!
+  assert.equal(
+    boardUsesOwnThreadProfile(
+      mixedPlugins[0],
+      [{ id: 'watch-acme-prj-1', code: 'PRJ-1', namespace: 'acme' }],
+      [{ plugin: 'suite-board', id: 'prof', label: 'Suite' }],
+      mixedPlugins,
+    ),
+    false,
+  );
+  // Conversely, when a separate hub plugin ('acme') owns the marketplace namespace alongside a
+  // secondary plugin ('acme-crm') with its own private thread.profile, watch-acme-* stays hidden!
+  assert.equal(
+    boardUsesOwnThreadProfile(
+      { id: 'acme-crm', namespace: 'acme' },
+      [{ id: 'watch-acme-prj-1', code: 'PRJ-1', namespace: 'acme' }],
+      [{ plugin: 'acme', id: 'hub', label: 'Hub' }, { plugin: 'acme-crm', id: 'crm', label: 'CRM' }],
+      [{ id: 'acme', namespace: 'acme', enabled: true }, { id: 'acme-crm', namespace: 'acme', enabled: true }],
+    ),
+    true,
+  );
+
+  const modals = [];
+  const deleted = [];
+  const ctrl = createPluginBoardController({
+    getInstalled: () => mixedPlugins,
+    getThreadProfiles: () => [{ plugin: 'suite-board', id: 'prof', label: 'Suite' }],
+    request: async (op, data) => {
+      if (op === 'scopes_list') {
+        return {
+          auto: [{ id: 'watch-acme-prj-1', code: 'PRJ-1', namespace: 'acme' }],
+          custom: [{ id: 'scope-q4-111', name: 'Q4 Scope' }],
+        };
+      }
+      if (op === 'scope_delete') {
+        deleted.push(data.id);
+        return { deleted: true };
+      }
+      if (op === 'ask_widgets') {
+        if (failNext) throw new Error('network down');
+        const scope = data.items[0]?.params?.thread || 'ALL';
+        return [
+          { key: '0', plugin: 'suite-board', pluginName: 'Suite', widget: 'scoped-card', kind: 'card', label: 'Scoped card', size: 'M', height: 1, data: { title: `DATA-${scope}` } },
+          { key: '1', plugin: 'suite-board', pluginName: 'Suite', widget: 'overall-card', kind: 'card', label: 'Overall card', size: 'M', height: 1, data: { title: 'OVERALL' }, unscoped: true },
+          { key: '2', plugin: 'suite-board', pluginName: 'Suite', widget: 'page-tile', kind: 'page', label: 'Custom page', size: 'L', height: 1, data: {} },
+        ];
+      }
+      return null;
+    },
+    callPlugin: async () => ({}),
+    drawWidget: async (_pid, _wid, _data, size) => `Drawn at ${size}`,
+    canDrawWidget: () => true,
+    render: async () => {
+      renderedSnapshots.push(renderPluginBoard({
+        installed: mixedPlugins,
+        pluginId: ctrl.state.pluginId,
+        dashboardId: ctrl.state.dashboardId,
+        scopes: ctrl.state.scopes,
+        activeScope: ctrl.state.activeScope,
+        answers: ctrl.state.answers,
+        loading: ctrl.state.loading,
+        error: ctrl.state.error,
+        drawn: ctrl.state.drawn,
+        threadProfiles: [{ plugin: 'suite-board', id: 'prof', label: 'Suite' }],
+      }));
+    },
+    openModal: m => modals.push(m),
+    toast: () => {},
+  });
+
+  await ctrl.open('suite-board', 'main');
+  await new Promise(r => setTimeout(r, 15));
+  // T-13: page widget is drawn at its own tile size ('L') without Today ever having drawn it!
+  assert.match(renderedSnapshots.at(-1), /Drawn at L/);
+  // Under 'All', no 'All scopes' badge is shown.
+  assert.doesNotMatch(renderedSnapshots.at(-1), /All scopes/);
+
+  // Switch to PRJ-1: immediate pre-request render MUST NOT show DATA-ALL under PRJ-1!
+  const beforeSwitchIdx = renderedSnapshots.length;
+  await ctrl.handle('board-scope-pick', { dataset: { scope: 'watch-acme-prj-1' } });
+  const loadingHtml = renderedSnapshots[beforeSwitchIdx];
+  assert.doesNotMatch(loadingHtml, /DATA-ALL/, 'stale scope data must be cleared before rendering new scope');
+  assert.match(loadingHtml, /Loading…/);
+  const scopedHtml = renderedSnapshots.at(-1);
+  assert.match(scopedHtml, /DATA-watch-acme-prj-1/);
+  // IC-2: unscoped tile displays 'All scopes' badge when a scope filter is active.
+  assert.match(scopedHtml, /All scopes/);
+
+  // T-5 error path: if switching to Q4 Scope fails ask_widgets, PRJ-1 figures are NOT left on screen!
+  failNext = true;
+  await ctrl.handle('board-scope-pick', { dataset: { scope: 'scope-q4-111' } });
+  const errHtml = renderedSnapshots.at(-1);
+  assert.doesNotMatch(errHtml, /DATA-watch-acme-prj-1/, 'failed refresh must not keep previous scope figures');
+  assert.match(errHtml, /network down/);
+
+  // T-6: deleting a scope opens a guarded confirmation modal instead of deleting immediately!
+  failNext = false;
+  await ctrl.handle('board-scope-delete', { dataset: { scopeId: 'scope-q4-111', scopeName: 'Q4 Scope' } });
+  assert.equal(deleted.length, 0, 'scope must not be deleted before modal confirmation');
+  assert.equal(modals.length, 1);
+  assert.equal(modals[0].guard, true);
+  assert.equal(modals[0].variant, 'danger');
+  assert.match(modals[0].title, /Q4 Scope/);
+  await modals[0].onSubmit();
+  assert.deepEqual(deleted, ['scope-q4-111']);
 });

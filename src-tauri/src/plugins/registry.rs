@@ -225,6 +225,9 @@ pub struct Installed {
     /// folder) asks again too.
     #[serde(default)]
     pub agreed_text: BTreeMap<String, String>,
+    /// Pinned shared-value namespace from the marketplace at install time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub installed_at: String,
 }
 
@@ -484,6 +487,7 @@ mod tests {
                                 enabled: true,
                                 agreed: vec![],
                                 agreed_text: BTreeMap::new(),
+                                namespace: None,
                                 installed_at: now(),
                             },
                         );
@@ -605,6 +609,7 @@ mod tests {
             enabled,
             agreed: vec![],
             agreed_text: BTreeMap::new(),
+            namespace: None,
             installed_at: now(),
         };
         Registry::update(&paths, |r| {

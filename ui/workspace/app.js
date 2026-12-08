@@ -55,7 +55,8 @@ import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
-import { pluginBoards, renderPluginBoard, createPluginBoardController } from './view-plugin-board.js';
+import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
+import { createPluginBoardController } from './plugin-board-controller.js';
 import { MENU_BAR } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
@@ -552,6 +553,7 @@ async function render() {
   }
   showPluginView();
   if (state.route === 'today') drawPageWidgets(s);
+  if (state.route === 'boards') boardUi.drawPageWidgets();
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
     showFocusLine();
@@ -802,6 +804,12 @@ const boardUi = createPluginBoardController({
   getThreadProfiles: () => pluginHost?.threadProfiles() || [],
   request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
   callPlugin: (id, command, args) => invoke('plugin_call', { id, command, args }),
+  drawWidget: async (id, widget, data, size) => {
+    if (!pluginHost) return undefined;
+    const html = await pluginHost.draw(id, widget, data, size || 'M');
+    return textOfHtml(html, text => new DOMParser().parseFromString(text, 'text/html'));
+  },
+  canDrawWidget: (id, widget) => !!pluginHost?.status(id)?.widgets?.includes(widget),
   render: () => { if (ready && !modalOpen()) return render(); return undefined; },
   openModal,
   toast,
@@ -826,7 +834,7 @@ function pluginBoardHtml(s) {
     scopePanelOpen: boardUi.state.scopePanelOpen,
     profilePluginId: boardUi.state.profilePluginId,
     threadProfiles: pluginHost?.threadProfiles() || [],
-    drawn: state.widgetText,
+    drawn: { ...state.widgetText, ...boardUi.state.drawn },
     zone: s?.settings?.timeZone,
   });
 }

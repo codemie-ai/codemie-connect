@@ -512,3 +512,39 @@ test('a signin_needed marketplace offers Use my git sign-in and sends useGitSign
   ]);
   assert.deepEqual(toasts, ['acme is added.']);
 });
+
+test('refreshing an existing marketplace that asks for sign-in offers Use my git sign-in', async () => {
+  const signinNeeded = contract('plugins-market-signin-needed');
+  const calls = [];
+  const modals = [];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.push([op, data]);
+      if (op === 'market_refresh' && !data.useGitSignin) {
+        throw Object.assign(new Error(signinNeeded.message), { code: signinNeeded.code });
+      }
+      if (op === 'market_refresh' && data.useGitSignin) {
+        return { name: 'acme', kind: 'git', source: 'https://git.example.com/team/plugins', ref: null, builtIn: false, ready: true, commit: 'abc', fetchedAt: '2026-12-08T10:00:00Z' };
+      }
+      if (op === 'markets') return contract('plugins-markets');
+      if (op === 'catalog') return contract('plugins-catalog');
+      return [];
+    },
+    render: () => {},
+    toast: () => {},
+    openModal: opts => {
+      modals.push(opts);
+      return {};
+    },
+  });
+
+  await c.handle('market-refresh', { dataset: { market: 'acme' } });
+  assert.equal(modals.length, 1, 'opened git sign-in modal on refresh');
+  assert.equal(modals[0].submit, 'Use my git sign-in');
+  assert.equal(modals[0].guard, true);
+  await modals[0].onSubmit();
+  assert.deepEqual(calls.filter(([op]) => op === 'market_refresh'), [
+    ['market_refresh', { market: 'acme' }],
+    ['market_refresh', { market: 'acme', useGitSignin: true }],
+  ]);
+});

@@ -1082,3 +1082,38 @@ test('plugin_bridge_renders_thread_profile_slot_inside_sandboxed_frame', async (
   assert.equal(afterSeen.length, 2);
   assert.deepEqual(afterSeen[1], { id: 'scope-beta-456', client: null });
 });
+
+test('thread_profile_scope_switch_keys_slot_wrapper_by_scope_and_re_reports_same_height', async () => {
+  const t = await connected(ctx => {
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
+      label: 'Project scope',
+      render: () => '<button type="button" class="save-btn">Save</button>',
+    });
+  }, { id: 'scoped2' });
+
+  t.fw.els['cx-root'].getBoundingClientRect = () => ({ height: 180 });
+  const showFor = (id, name) => ({
+    v: V,
+    id: 0,
+    kind: 'event',
+    type: 'show',
+    target: { view: 'thread-profile', thread: { id, name } },
+    where: { view: 'boards', section: '', route: id },
+  });
+
+  t.send(showFor('scope-one-111', 'One'));
+  await settle(40);
+  assert.match(t.fw.els['cx-main'].innerHTML, /id="cx-thread-slot-projects-scope-one-111"/);
+  const heightsAfterOne = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterOne >= 1);
+
+  // Switch directly to a second scope with the exact same natural height (180 px):
+  // 1) T-21: height must be reported again because host.js resets rec.height = 0 on scope switch.
+  // 2) T-14: slot wrapper carries the new scope id so domPatch replaces it instead of reusing old listeners.
+  t.send(showFor('scope-two-222', 'Two'));
+  await settle(40);
+  assert.match(t.fw.els['cx-main'].innerHTML, /id="cx-thread-slot-projects-scope-two-222"/);
+  const heightsAfterTwo = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterTwo > heightsAfterOne, 'same height must be re-reported after scope switch');
+});

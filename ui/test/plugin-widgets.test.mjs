@@ -283,3 +283,36 @@ test('empty_charts_preserve_note_and_upright_multi_series_bar_renders_side_by_si
   assert.equal((mixTable.match(/Alpha/g) || []).length, 3, '2 title attrs + 1 deduplicated legend item');
   assert.doesNotMatch(mixTable, /native code|function Object/);
 });
+
+test('horizontal_bars_keep_signed_values_and_values_map_totals_and_today_stats_keep_six_items', () => {
+  // T-7: seriesless horizontal bars keep signed scalar values and sum values maps.
+  const bars = renderWidgetBody('chart', {
+    type: 'bars',
+    unit: '%',
+    points: [
+      { label: 'Growth', value: 12 },
+      { label: 'Decline', value: -6 },
+      { label: 'MapSum', values: { a: 4, b: -9 } },
+    ],
+  }, { size: 'M', height: 1 });
+  assert.match(bars, /12%/);
+  assert.match(bars, /-6%/);
+  assert.match(bars, /-5%/);
+  assert.match(bars, /width:50\.0%/);
+
+  // T-22: Today medium stats card still displays all 6 metrics, while dashboard M offers +N more.
+  const sixStats = {
+    items: Array.from({ length: 6 }, (_, i) => ({ label: `Metric ${i + 1}`, value: String(i + 1) })),
+  };
+  const todayStats = renderWidgetBody('stats', sixStats, { size: 'M', surface: 'today' });
+  assert.match(todayStats, /Metric 5/);
+  assert.match(todayStats, /Metric 6/);
+
+  const boardStats = renderWidgetBody('stats', sixStats, { size: 'M', widgetKey: 'board:p:d:0' });
+  assert.doesNotMatch(boardStats, /Metric 5/);
+  assert.match(boardStats, /data-action="pw-more"[^>]*>\+2 more</);
+
+  const expandedBoardStats = renderWidgetBody('stats', sixStats, { size: 'M', widgetKey: 'board:p:d:0', showAll: true });
+  assert.match(expandedBoardStats, /Metric 6/);
+  assert.match(expandedBoardStats, /Show less/);
+});

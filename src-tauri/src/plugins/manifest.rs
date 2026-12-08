@@ -69,6 +69,7 @@ fn string_kind() -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WidgetParamDef {
     pub key: String,
+    #[serde(default)]
     pub label: String,
     /// `choice`, `bool`, `thread` or `client`.
     #[serde(rename = "type")]
@@ -254,7 +255,7 @@ const MAX_SKILLS: usize = 10;
 pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
     let text = std::fs::read_to_string(dir.join(MANIFEST_FILE))
         .map_err(|e| ManifestError::Unreadable(e.to_string()))?;
-    let raw: Raw =
+    let mut raw: Raw =
         serde_json::from_str(&text).map_err(|e| ManifestError::Invalid(e.to_string()))?;
     if !super::valid_id(&raw.id) {
         return Err(ManifestError::BadId(raw.id));
@@ -273,12 +274,17 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
             "\"requires\" lists at most 16 feature names (a-z, _)".into(),
         ));
     }
-    for w in &raw.widgets {
+    for w in &mut raw.widgets {
         if !WIDGET_KINDS.contains(&w.kind.as_str()) {
             return Err(ManifestError::BadWidgetKind {
                 id: w.id.clone(),
                 kind: w.kind.clone(),
             });
+        }
+        for p in &mut w.params {
+            if p.label.trim().is_empty() {
+                p.label = p.key.clone();
+            }
         }
         validate_widget_params(w)?;
     }
@@ -1011,5 +1017,18 @@ mod tests {
                 "case {idx} should fail: {res:?}"
             );
         }
+
+        // Legacy widget params that omit `label` fall back to `key` so existing plugins keep loading.
+        let mut legacy = base();
+        legacy["widgets"] = json!([{
+            "id": "prs",
+            "label": "Pull requests",
+            "kind": "list",
+            "params": [
+                {"key": "show_drafts", "type": "bool", "default": true}
+            ]
+        }]);
+        let parsed = parse_manifest(package(legacy).path()).unwrap();
+        assert_eq!(parsed.widgets[0].params[0].label, "show_drafts");
     }
 }

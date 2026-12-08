@@ -74,19 +74,23 @@ pub struct Granted {
     pub owns_namespace: bool,
 }
 
-fn market_namespace(m: &Market) -> String {
+pub(crate) fn market_namespace(m: &Market) -> String {
     m.declared
         .as_deref()
         .and_then(super::market::slug_of)
         .unwrap_or_else(|| m.name.to_lowercase())
 }
 
-fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, bool) {
+pub(crate) fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, bool) {
     if installed.market.is_empty() {
         return (String::new(), false);
     }
     let Ok(reg) = Registry::load(paths) else {
-        return (installed.market.to_lowercase(), true);
+        let fallback = installed
+            .namespace
+            .clone()
+            .unwrap_or_else(|| installed.market.to_lowercase());
+        return (fallback, true);
     };
     let market_for = |p: &Installed| -> Option<(usize, &Market)> {
         reg.markets
@@ -101,23 +105,52 @@ fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, boo
             })
     };
     let ns_for = |p: &Installed| -> (String, usize) {
-        match market_for(p) {
-            Some((pos, m)) => (market_namespace(m), pos),
-            None => (p.market.to_lowercase(), usize::MAX),
-        }
+        let found = market_for(p);
+        let pos = found.map_or(usize::MAX, |(idx, _)| idx);
+        let ns = if let Some(pinned) = p.namespace.as_deref().filter(|s| !s.is_empty()) {
+            pinned.to_string()
+        } else if let Some((_, m)) = found {
+            let legacy_ns = m.name.to_lowercase();
+            let next_ns = market_namespace(m);
+            let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+            let next_shared = paths.root.join("shared").join(format!("{next_ns}.json"));
+            if legacy_shared.exists() && next_ns != legacy_ns && !next_shared.exists() {
+                legacy_ns
+            } else {
+                next_ns
+            }
+        } else {
+            p.market.to_lowercase()
+        };
+        (ns, pos)
     };
     let (ns, _) = ns_for(installed);
-    let owner = reg
-        .installed
-        .iter()
-        .filter(|(_, cand)| !cand.market.is_empty())
-        .filter_map(|(cid, cand)| {
-            let (cand_ns, pos) = ns_for(cand);
-            (cand_ns == ns).then_some(((cand.installed_at.as_str(), pos, cid.as_str()), cand))
-        })
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, cand)| (&cand.market, &cand.source));
-    let owns = owner.is_none_or(|(m, src)| &installed.market == m && &installed.source == src);
+    let mut group_earliest: std::collections::BTreeMap<(&str, &str), (&str, usize, &str)> =
+        std::collections::BTreeMap::new();
+    for (cid, cand) in &reg.installed {
+        if cand.market.is_empty() {
+            continue;
+        }
+        let (cand_ns, pos) = ns_for(cand);
+        if cand_ns != ns {
+            continue;
+        }
+        let key = (cand.market.as_str(), cand.source.as_str());
+        let rank = (cand.installed_at.as_str(), pos, cid.as_str());
+        group_earliest
+            .entry(key)
+            .and_modify(|cur| {
+                if rank < *cur {
+                    *cur = rank;
+                }
+            })
+            .or_insert(rank);
+    }
+    let owner = group_earliest
+        .into_iter()
+        .min_by_key(|(_, rank)| *rank)
+        .map(|(key, _)| key);
+    let owns = owner.is_none_or(|(m, src)| installed.market == m && installed.source == src);
     (ns, owns)
 }
 

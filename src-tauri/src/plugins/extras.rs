@@ -26,6 +26,8 @@ const MAX_CLIENT_STORAGE: usize = 1024 * 1024;
 pub struct Extras {
     /// Its client half, relative to its package; none: no frame.
     pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
     pub widgets: Vec<WidgetView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dashboards: Vec<DashboardDef>,
@@ -120,6 +122,7 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
     let set = object(read_json(&settings_file(paths, id), json!({})));
     Extras {
         client: m.client.clone(),
+        namespace: super::services::resolve_namespace(paths, p).0,
         widgets: m
             .widgets
             .iter()

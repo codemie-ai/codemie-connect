@@ -305,6 +305,9 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     switch (m.type) {
       case 'theme': setTheme(m.theme); graph?.retheme(); renderSoon(); return;
       case 'show':
+        if (m.target.view !== s.target?.view || m.target.thread?.id !== s.target?.thread?.id) {
+          s.height = -1;
+        }
         if (m.target.view !== 'thread-profile' || m.target.thread?.id !== s.target?.thread?.id) {
           s.threadProfileAfter.clear();
         }
@@ -754,7 +757,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
             inner = `<p class="error">${esc(errorOf(e).message)}</p>`;
             pageError(`Slot thread.profile: ${errorOf(e).message}`);
           }
-          return `<div class="cx-thread-slot" data-slot-idx="${idx}">${inner}</div>`;
+          return `<div id="cx-thread-slot-${esc(it.id)}-${esc(arg.id)}" class="cx-thread-slot" data-slot-idx="${idx}">${inner}</div>`;
         }).join(''),
         after: mainEl => {
           const boxes = mainEl?.querySelectorAll?.('[data-slot-idx]') || [];

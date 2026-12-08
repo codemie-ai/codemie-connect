@@ -402,13 +402,39 @@ pub fn install(
     id: &str,
     agreement: Agreement,
 ) -> Result<Outcome> {
-    put(paths, market, id, Consent::Given(agreement), Mode::Install)
+    install_with(paths, market, id, agreement, || {})
+}
+
+pub fn install_with(
+    paths: &PluginPaths,
+    market: &str,
+    id: &str,
+    agreement: Agreement,
+    before_replace: impl FnOnce(),
+) -> Result<Outcome> {
+    put(
+        paths,
+        market,
+        id,
+        Consent::Given(agreement),
+        Mode::Install,
+        before_replace,
+    )
 }
 
 /// Updates an installed plugin to the version its own marketplace offers. Without an
 /// agreement, the earlier one is kept when nothing on the sheet is new; otherwise
 /// `NeedsConsent`.
 pub fn update(paths: &PluginPaths, id: &str, agreement: Option<Agreement>) -> Result<Outcome> {
+    update_with(paths, id, agreement, || {})
+}
+
+pub fn update_with(
+    paths: &PluginPaths,
+    id: &str,
+    agreement: Option<Agreement>,
+    before_replace: impl FnOnce(),
+) -> Result<Outcome> {
     checked_id(id)?;
     let reg = Registry::load(paths)?;
     let cur = reg.installed.get(id).ok_or_else(|| not_installed(id))?;
@@ -422,7 +448,14 @@ pub fn update(paths: &PluginPaths, id: &str, agreement: Option<Agreement>) -> Re
             )
         })?;
     let consent = agreement.map_or(Consent::Kept, Consent::Given);
-    put(paths, &market.name, id, consent, Mode::Update)
+    put(
+        paths,
+        &market.name,
+        id,
+        consent,
+        Mode::Update,
+        before_replace,
+    )
 }
 
 fn put(
@@ -431,6 +464,7 @@ fn put(
     id: &str,
     consent: Consent,
     mode: Mode,
+    before_replace: impl FnOnce(),
 ) -> Result<Outcome> {
     checked_id(id)?;
     let reg = Registry::load(paths)?;
@@ -476,6 +510,9 @@ fn put(
             }
         }
         (Consent::Kept, None) => return Err(not_installed(id)),
+    }
+    if current.is_some() {
+        before_replace();
     }
     commit(paths, &market, id, staged, current.as_ref())
 }
@@ -536,6 +573,18 @@ fn commit(
         .iter()
         .map(|l| (l.key.clone(), l.text.clone()))
         .collect();
+    let pinned_namespace = seen.and_then(|s| s.namespace.clone()).or_else(|| {
+        let legacy_ns = market.name.to_lowercase();
+        let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+        let next_ns = super::services::market_namespace(market);
+        let next_shared = paths.root.join("shared").join(format!("{next_ns}.json"));
+        if seen.is_some() && legacy_shared.exists() && next_ns != legacy_ns && !next_shared.exists()
+        {
+            Some(legacy_ns)
+        } else {
+            Some(next_ns)
+        }
+    });
     locked.reg.installed.insert(
         id.to_string(),
         Installed {
@@ -547,7 +596,8 @@ fn commit(
             enabled: seen.is_none_or(|s| s.enabled),
             agreed,
             agreed_text,
-            installed_at: now(),
+            namespace: pinned_namespace,
+            installed_at: seen.map_or_else(now, |s| s.installed_at.clone()),
         },
     );
     if let Err(e) = locked.save() {
@@ -710,6 +760,7 @@ pub fn reset_registry(paths: &PluginPaths) -> Result<Reset> {
                 enabled: false,
                 agreed: Vec::new(),
                 agreed_text: BTreeMap::new(),
+                namespace: None,
                 installed_at: now(),
             },
         );
@@ -1603,5 +1654,102 @@ mod tests {
             update(&env.paths, "reader", None).unwrap(),
             Outcome::Installed(ref id) if id == "reader"
         ));
+    }
+
+    #[test]
+    fn update_preserves_install_time_and_namespace_ownership_and_skips_retire_on_needs_consent() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[scripted("1.0.0")]);
+        let script = src(&env, "reader").join("agent/skills/reader/scripts/read.mjs");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(1);\n").unwrap();
+        install_shown(&env, "reader").unwrap();
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("reader").unwrap().installed_at = "2026-01-01T00:00:00Z".into();
+            Ok(())
+        })
+        .unwrap();
+
+        // Add a second local marketplace claiming the same catalog name ("local") and install a
+        // later plugin from it.
+        let m2_dir = env.dir.path().join("market-two");
+        fs::create_dir_all(m2_dir.join("plugins/later")).unwrap();
+        fs::write(
+            m2_dir.join("echo-marketplace.json"),
+            r#"{"name":"local","plugins":[{"id":"later","source":"plugins/later"}]}"#,
+        )
+        .unwrap();
+        testkit::write_plugin(
+            &m2_dir.join("plugins/later"),
+            json!({"id": "later", "name": "Later", "version": "1.0.0"}),
+        );
+        let m2 = market::add(
+            &env.paths,
+            &testkit::FakeGit::new(&m2_dir, "c1"),
+            m2_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let shown_later = offer(&env.paths, &m2, "later").unwrap();
+        let later_keys = keys(&shown_later.sheet);
+        let later_hash = sheet_hash(&shown_later.sheet);
+        install(
+            &env.paths,
+            &m2.name,
+            "later",
+            Agreement {
+                keys: &later_keys,
+                sheet_hash: &later_hash,
+            },
+        )
+        .unwrap();
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("later").unwrap().installed_at = "2026-06-01T00:00:00Z".into();
+            Ok(())
+        })
+        .unwrap();
+
+        // Bump `reader` with changed script so `update(..., None)` returns `NeedsConsent`:
+        // `before_replace` MUST NOT run on `NeedsConsent`!
+        testkit::write_plugin(&src(&env, "reader"), scripted("1.1.0"));
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(2);\n").unwrap();
+        let mut retired = 0usize;
+        let (sheet_lines, hash) =
+            match update_with(&env.paths, "reader", None, || retired += 1).unwrap() {
+                Outcome::NeedsConsent {
+                    sheet, sheet_hash, ..
+                } => (sheet, sheet_hash),
+                other => panic!("expected NeedsConsent, got {other:?}"),
+            };
+        assert_eq!(retired, 0, "NeedsConsent must not retire running scripts");
+
+        // Agreeing and completing the update runs `before_replace` once and keeps both
+        // `installed_at` and namespace ownership with the original marketplace!
+        let agree_keys = keys(&sheet_lines);
+        let done = update_with(
+            &env.paths,
+            "reader",
+            Some(Agreement {
+                keys: &agree_keys,
+                sheet_hash: &hash,
+            }),
+            || retired += 1,
+        )
+        .unwrap();
+        assert!(matches!(done, Outcome::Installed(ref id) if id == "reader"));
+        assert_eq!(retired, 1);
+
+        let reg = Registry::load(&env.paths).unwrap();
+        let reader_inst = reg.installed.get("reader").unwrap();
+        let later_inst = reg.installed.get("later").unwrap();
+        assert_eq!(reader_inst.installed_at, "2026-01-01T00:00:00Z");
+        assert_eq!(
+            crate::plugins::services::resolve_namespace(&env.paths, reader_inst),
+            ("local".into(), true)
+        );
+        assert_eq!(
+            crate::plugins::services::resolve_namespace(&env.paths, later_inst),
+            ("local".into(), false)
+        );
     }
 }

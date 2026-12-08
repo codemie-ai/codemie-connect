@@ -86,6 +86,7 @@ export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, widget
     : renderWidgetBody(kind, d, {
       size,
       height: 1,
+      surface: 'today',
       pluginId: at.plugin,
       widgetKey: layoutId,
       expandedRows: uiState.expandedRows || new Set(),

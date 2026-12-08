@@ -4,7 +4,7 @@
 // Pure view exports (`pluginBoards`, `renderPluginBoard`) are side-effect-free for `node:test`.
 import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
-import { badge, button, card, emptyState, field, textInput } from './ui.js';
+import { badge, button, card, emptyState } from './ui.js';
 import { relativeAge } from './format.js';
 import { cut, renderParamControls, renderWidgetBody } from './plugin-widgets.js';
 import { widgetTime } from './today-plugins.js';
@@ -98,9 +98,9 @@ export function resolveBoardItems(installed, ownerPlugin, dashboard, { activeSco
     applyValidatedParams(item.params);
     applyValidatedParams(paramOverrides[widgetKey]);
     const askParams = { ...effectiveParams };
-    if (activeScope) {
-      const threadParam = paramDefs.find(p => p.type === 'thread');
-      if (threadParam) askParams[threadParam.key] = activeScope;
+    const threadParam = paramDefs.find(p => p.type === 'thread');
+    if (activeScope && threadParam) {
+      askParams[threadParam.key] = activeScope;
     }
 
     out.push({
@@ -113,6 +113,7 @@ export function resolveBoardItems(installed, ownerPlugin, dashboard, { activeSco
       size,
       height,
       rowBreak: item.row === true,
+      acceptsScope: !!threadParam,
       effectiveParams,
       askParams,
     });
@@ -134,13 +135,25 @@ function widgetActions(plugin, list) {
     .join('');
 }
 
-/** True when `pluginId` registers its own `thread.profile` slot outside any `<ns>.watch` auto-scope
- *  root, meaning read-only `watch-*` project pills cannot hold its filters and should stay hidden. */
-export function boardUsesOwnThreadProfile(pluginId, autoScopes = [], threadProfiles = []) {
+/** True when `ownerOrId` registers its own `thread.profile` slot outside `<ns>.watch` auto-scopes,
+ *  meaning read-only `watch-*` project pills cannot hold its filters and should stay hidden. */
+export function boardUsesOwnThreadProfile(ownerOrId, autoScopes = [], threadProfiles = [], installed = []) {
+  const pluginId = typeof ownerOrId === 'object' && ownerOrId ? ownerOrId.id : ownerOrId;
+  const namespace = typeof ownerOrId === 'object' && ownerOrId
+    ? (ownerOrId.namespace || ownerOrId.id)
+    : ownerOrId;
   if (!pluginId) return false;
   const ownsProfile = (threadProfiles || []).some(tp => tp && tp.plugin === pluginId);
   if (!ownsProfile) return false;
-  return !(autoScopes || []).some(s => s && s.namespace === pluginId);
+  const hasNsWatch = (autoScopes || []).some(s => s && (s.namespace === namespace || s.namespace === pluginId));
+  if (!hasNsWatch) return true;
+  if (pluginId === namespace) return false;
+  return (installed || []).some(p =>
+    isEnabledPlugin(p)
+    && p.id !== pluginId
+    && (p.namespace || p.id) === namespace
+    && (p.id === namespace || (threadProfiles || []).some(tp => tp && tp.plugin === p.id)),
+  );
 }
 
 /** Pure HTML renderer for `#/boards/<plugin>/<dashboard>`. */
@@ -193,7 +206,7 @@ export function renderPluginBoard({
   // Scope filter bar: All + auto watched project pills (when applicable) + custom scopes + "+ Scope".
   const allAutoScopes = Array.isArray(scopes?.auto) ? scopes.auto : [];
   const customScopes = Array.isArray(scopes?.custom) ? scopes.custom : [];
-  const usesOwnProfile = boardUsesOwnThreadProfile(owner.id, allAutoScopes, uniqueProfiles);
+  const usesOwnProfile = boardUsesOwnThreadProfile(owner, allAutoScopes, uniqueProfiles, installed);
   const autoScopes = usesOwnProfile ? [] : allAutoScopes;
   const effectiveScope = usesOwnProfile && String(activeScope || '').startsWith('watch-') ? '' : activeScope;
   const selectedCustom = customScopes.find(s => s.id === effectiveScope) || null;
@@ -287,9 +300,11 @@ export function renderPluginBoard({
     const d = ans?.data && typeof ans.data === 'object' ? ans.data : null;
     const ui = widgetUi[it.widgetKey] || {};
     const paramBar = renderParamControls(it.def.params, it.effectiveParams, it.widgetKey);
+    const isUnscopedTile = !!(effectiveScope && d && (ans?.unscoped || !it.acceptsScope));
+    const unscopedBadge = isUnscopedTile ? badge('All scopes', 'neutral') : '';
     const shownAt = d ? widgetTime(d, null, now) : null;
     const timeBadge = shownAt ? `<span class="ws-board-asof">${icon('refresh')}<span>${e(relativeAge(shownAt, zone, now))}</span></span>` : '';
-    const headerRight = `${paramBar}${timeBadge}`;
+    const headerRight = `${unscopedBadge}${paramBar}${timeBadge}`;
 
     let body = '';
     if (ans?.error) {
@@ -300,8 +315,9 @@ export function renderPluginBoard({
       body = `<div class="ws-board-empty-tile"><p class="ws-muted ws-hint">No data yet — sign in to ${e(cut(it.pluginName, 40))} in Settings or press Refresh above.</p></div>`;
     } else if (it.def.kind === 'page') {
       const pageKey = `plugin:${it.pluginId}:${it.widgetId}`;
-      body = drawn[pageKey] !== undefined
-        ? `<p class="ws-pw-page">${e(cut(drawn[pageKey], 2000))}</p>`
+      const drawnText = drawn[it.widgetKey] !== undefined ? drawn[it.widgetKey] : drawn[pageKey];
+      body = drawnText !== undefined
+        ? `<p class="ws-pw-page">${e(cut(drawnText, 2000))}</p>`
         : `<p class="ws-muted ws-hint">${e(cut(it.pluginName, 40))} draws this widget.</p>`;
     } else {
       body = renderWidgetBody(it.def.kind, d, {
@@ -357,333 +373,4 @@ export function renderPluginBoard({
     ${profilePanel}
     <div class="ws-board-grid">${tilesHtml.join('') || emptyState({ iconName: 'puzzle', title: 'No widgets available', text: 'Enable the required plugins in Settings → Plugins.' })}</div>
   </div>`;
-}
-
-/** Stateful controller for `#/boards/<plugin>/<dashboard>`, with monotonic `requestSeq` guard so
- *  rapid scope/tab switches never overwrite newer data with stale replies. */
-export function createPluginBoardController({
-  getInstalled,
-  getThreadProfiles = () => [],
-  request,
-  callPlugin,
-  render,
-  openModal,
-  toast,
-}) {
-  const state = {
-    pluginId: '',
-    dashboardId: '',
-    scopes: { auto: [], custom: [] },
-    activeScope: '',
-    answers: new Map(),
-    loading: false,
-    refreshing: false,
-    error: '',
-    paramOverrides: {},
-    widgetUi: {},
-    scopePanelOpen: false,
-    profilePluginId: '',
-  };
-
-  let requestSeq = 0;
-
-  function activeOwnerAndBoard() {
-    const installed = getInstalled() || [];
-    const owner = installed.find(p => p.id === state.pluginId && isEnabledPlugin(p));
-    if (!owner || !Array.isArray(owner.dashboards) || !owner.dashboards.length) return { installed, owner: null, dashboard: null };
-    const dashboard = owner.dashboards.find(d => d.id === state.dashboardId) || owner.dashboards[0];
-    return { installed, owner, dashboard };
-  }
-
-  async function loadScopes(seq = requestSeq) {
-    try {
-      const res = await request('scopes_list');
-      if (seq !== requestSeq) return;
-      if (res && typeof res === 'object') {
-        state.scopes = {
-          auto: Array.isArray(res.auto) ? res.auto : [],
-          custom: Array.isArray(res.custom) ? res.custom : [],
-        };
-        if (state.activeScope) {
-          const stillExists = state.scopes.auto.some(s => s.id === state.activeScope)
-            || state.scopes.custom.some(s => s.id === state.activeScope);
-          if (!stillExists) {
-            state.activeScope = '';
-            state.scopePanelOpen = false;
-          }
-        }
-      }
-    } catch {
-      // Keep previous scopes if transient failure.
-    }
-  }
-
-  async function loadWidgets() {
-    const seq = ++requestSeq;
-    const { installed, owner, dashboard } = activeOwnerAndBoard();
-    if (!owner || !dashboard) {
-      state.loading = false;
-      return;
-    }
-    const items = resolveBoardItems(installed, owner, dashboard, {
-      activeScope: state.activeScope,
-      paramOverrides: state.paramOverrides,
-    });
-    if (!items.length) {
-      state.answers = new Map();
-      state.loading = false;
-      await render();
-      return;
-    }
-    state.loading = true;
-    state.error = '';
-    try {
-      const askPayload = items.map(it => ({
-        key: it.key,
-        plugin: it.pluginId,
-        widget: it.widgetId,
-        size: it.size,
-        height: it.height,
-        params: it.askParams,
-      }));
-      const list = await request('ask_widgets', { items: askPayload });
-      if (seq !== requestSeq) return;
-      const next = new Map();
-      for (const ans of Array.isArray(list) ? list : []) {
-        if (ans && typeof ans.key === 'string') next.set(ans.key, ans);
-      }
-      state.answers = next;
-      state.loading = false;
-      await render();
-    } catch (err) {
-      if (seq !== requestSeq) return;
-      state.loading = false;
-      state.error = err?.message || String(err);
-      await render();
-    }
-  }
-
-  async function open(pluginId, dashboardId, scopeOverride) {
-    const openSeq = ++requestSeq;
-    const changedPlugin = state.pluginId !== pluginId;
-    const changedBoard = changedPlugin || state.dashboardId !== dashboardId;
-    state.pluginId = pluginId;
-    state.dashboardId = dashboardId;
-    if (scopeOverride !== undefined) state.activeScope = scopeOverride;
-    if (changedBoard) {
-      state.answers = new Map();
-      state.refreshing = false;
-    }
-    await loadScopes(openSeq);
-    if (openSeq !== requestSeq) return;
-    if (
-      String(state.activeScope || '').startsWith('watch-')
-      && boardUsesOwnThreadProfile(pluginId, state.scopes.auto, getThreadProfiles())
-    ) {
-      state.activeScope = '';
-      state.scopePanelOpen = false;
-    }
-    const { owner, dashboard } = activeOwnerAndBoard();
-    if (owner && dashboard && state.dashboardId !== dashboard.id) {
-      state.dashboardId = dashboard.id;
-    }
-    await render();
-    await loadWidgets();
-  }
-
-  async function refreshData() {
-    const { installed, owner, dashboard } = activeOwnerAndBoard();
-    if (!owner || !dashboard || state.refreshing) return;
-    const startOwner = owner.id;
-    const startBoard = dashboard.id;
-    state.refreshing = true;
-    await render();
-    const errors = [];
-    try {
-      const items = resolveBoardItems(installed, owner, dashboard, {
-        activeScope: state.activeScope,
-        paramOverrides: state.paramOverrides,
-      });
-      const pluginIds = [...new Set([owner.id, ...items.map(i => i.pluginId)])];
-      await Promise.all(pluginIds.map(async pid => {
-        try {
-          await callPlugin(pid, 'refresh', null);
-        } catch (err) {
-          const msg = err?.message || String(err);
-          // Ignore plugins that declare no `refresh` command.
-          if (!/unknown command|has no command|not_found/i.test(msg)) errors.push(`${pid}: ${msg}`);
-        }
-      }));
-    } finally {
-      if (state.pluginId === startOwner && state.dashboardId === startBoard) {
-        state.refreshing = false;
-      }
-    }
-    if (state.pluginId !== startOwner || state.dashboardId !== startBoard) return;
-    await loadScopes();
-    await loadWidgets();
-    await render();
-    if (errors.length) toast(errors[0], 'warning');
-    else toast('Dashboard refreshed.', 'success');
-  }
-
-  function ensureWidgetUi(widgetKey) {
-    if (!state.widgetUi[widgetKey]) {
-      state.widgetUi[widgetKey] = { expandedRows: new Set(), showAll: false };
-    }
-    return state.widgetUi[widgetKey];
-  }
-
-  function toggleWidgetDetail(widgetKey, rowId) {
-    if (!widgetKey || !rowId) return;
-    const ui = ensureWidgetUi(widgetKey);
-    if (ui.expandedRows.has(rowId)) ui.expandedRows.delete(rowId);
-    else ui.expandedRows.add(rowId);
-  }
-
-  function toggleWidgetMore(widgetKey) {
-    if (!widgetKey) return;
-    const ui = ensureWidgetUi(widgetKey);
-    ui.showAll = !ui.showAll;
-  }
-
-  function activeThreadProfileTarget(threadProfiles = []) {
-    if (!state.scopePanelOpen || !state.activeScope) return null;
-    const custom = (state.scopes.custom || []).find(s => s.id === state.activeScope);
-    if (!custom) return null;
-    const unique = [];
-    for (const tp of threadProfiles) {
-      if (tp?.plugin && !unique.some(x => x.plugin === tp.plugin)) unique.push(tp);
-    }
-    const chosen = unique.find(x => x.plugin === state.profilePluginId)
-      || unique.find(x => x.plugin === state.pluginId)
-      || unique[0];
-    if (!chosen) return null;
-    return { id: chosen.plugin, view: 'thread-profile', thread: { id: custom.id, name: custom.name } };
-  }
-
-  async function handle(action, el) {
-    switch (action) {
-      case 'board-scope-pick': {
-        const next = String(el.dataset.scope || '');
-        state.activeScope = next;
-        if (!state.scopes.custom.some(s => s.id === next)) state.scopePanelOpen = false;
-        await render();
-        return loadWidgets();
-      }
-      case 'board-param-select': {
-        const wk = el.dataset.widgetKey;
-        const pk = el.dataset.paramKey;
-        if (!wk || !pk) return undefined;
-        state.paramOverrides[wk] = { ...(state.paramOverrides[wk] || {}), [pk]: el.value };
-        return loadWidgets();
-      }
-      case 'board-param-pick': {
-        const wk = el.dataset.widgetKey;
-        const pk = el.dataset.paramKey;
-        if (!wk || !pk || el.dataset.paramValue === undefined) return undefined;
-        state.paramOverrides[wk] = { ...(state.paramOverrides[wk] || {}), [pk]: el.dataset.paramValue };
-        return loadWidgets();
-      }
-      case 'board-param-toggle': {
-        const wk = el.dataset.widgetKey;
-        const pk = el.dataset.paramKey;
-        if (!wk || !pk) return undefined;
-        const cur = state.paramOverrides[wk]?.[pk];
-        const pressed = el.getAttribute?.('aria-pressed') === 'true';
-        const nextVal = typeof cur === 'boolean' ? !cur : !pressed;
-        state.paramOverrides[wk] = { ...(state.paramOverrides[wk] || {}), [pk]: nextVal };
-        return loadWidgets();
-      }
-      case 'board-refresh':
-        return refreshData();
-      case 'board-scope-config': {
-        state.scopePanelOpen = !state.scopePanelOpen;
-        await render();
-        if (!state.scopePanelOpen) {
-          await loadScopes();
-          await loadWidgets();
-        }
-        return undefined;
-      }
-      case 'board-profile-tab': {
-        state.profilePluginId = String(el.dataset.pluginId || '');
-        return render();
-      }
-      case 'board-scope-new': {
-        openModal({
-          title: 'New scope',
-          size: 'sm',
-          submit: 'Create scope',
-          body: field('Scope name', textInput({ name: 'name', placeholder: 'e.g. AI Engineering Unit or Q4 Pursuits', required: true, maxlength: 60 })),
-          onSubmit: async form => {
-            const name = String(form.get('name') || '').trim();
-            if (!name) return;
-            const created = await request('scope_save', { name });
-            await loadScopes();
-            if (created?.id) {
-              state.activeScope = created.id;
-              state.scopePanelOpen = true;
-            }
-            await render();
-            await loadWidgets();
-          },
-        });
-        return undefined;
-      }
-      case 'board-scope-rename': {
-        const id = el.dataset.scopeId;
-        const currentName = el.dataset.scopeName || '';
-        if (!id) return undefined;
-        openModal({
-          title: 'Rename scope',
-          size: 'sm',
-          submit: 'Save',
-          body: field('Scope name', textInput({ name: 'name', value: currentName, required: true, maxlength: 60 })),
-          onSubmit: async form => {
-            const name = String(form.get('name') || '').trim();
-            if (!name) return;
-            await request('scope_save', { id, name });
-            await loadScopes();
-            await render();
-          },
-        });
-        return undefined;
-      }
-      case 'board-scope-delete': {
-        const id = el.dataset.scopeId;
-        if (!id) return undefined;
-        await request('scope_delete', { id });
-        if (state.activeScope === id) {
-          state.activeScope = '';
-          state.scopePanelOpen = false;
-        }
-        await loadScopes();
-        await render();
-        await loadWidgets();
-        toast('Scope removed.', 'success');
-        return undefined;
-      }
-      case 'pw-row-toggle': {
-        toggleWidgetDetail(el.dataset.widgetKey, el.dataset.rowId);
-        return render();
-      }
-      case 'pw-more': {
-        toggleWidgetMore(el.dataset.widgetKey);
-        return render();
-      }
-      default:
-        return undefined;
-    }
-  }
-
-  return {
-    state,
-    open,
-    reload: async () => { await loadScopes(); await loadWidgets(); },
-    handle,
-    toggleWidgetDetail,
-    toggleWidgetMore,
-    activeThreadProfileTarget,
-  };
 }

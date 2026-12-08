@@ -31,6 +31,8 @@ pub(crate) struct ActiveRun {
 #[derive(Default)]
 pub struct ScriptRuns {
     pub(crate) active: Mutex<HashMap<ScriptKey, ActiveRun>>,
+    paused: Mutex<HashSet<String>>,
+    plugin_counts: Mutex<HashMap<String, usize>>,
     pub(crate) exclusive: tokio::sync::Mutex<()>,
     in_flight: std::sync::atomic::AtomicUsize,
 }
@@ -38,6 +40,43 @@ pub struct ScriptRuns {
 impl ScriptRuns {
     pub fn in_flight(&self) -> usize {
         self.in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn plugin_in_flight(&self, id: &str) -> usize {
+        lock(&self.plugin_counts).get(id).copied().unwrap_or(0)
+    }
+
+    /// Closes script admission for `id`, kills its running/queued scripts, and waits briefly for
+    /// admitted tasks to unwind before package files are replaced or deleted.
+    pub fn pause_and_drain(&self, id: &str) {
+        let entries: Vec<ActiveRun> = {
+            let mut active = lock(&self.active);
+            lock(&self.paused).insert(id.to_string());
+            let keys: Vec<ScriptKey> = active
+                .keys()
+                .filter(|(plugin, _, _)| plugin == id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| active.remove(&k)).collect()
+        };
+        for entry in entries {
+            entry.cancel.cancel();
+            if let Some(pid) = entry.pid {
+                kill_pid_sync(pid);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while self.plugin_in_flight(id) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn resume_plugin(&self, id: &str) {
+        lock(&self.paused).remove(id);
+    }
+
+    pub fn resume_all(&self) {
+        lock(&self.paused).clear();
     }
 
     pub fn kill_plugin(&self, id: &str) {
@@ -82,6 +121,15 @@ impl Drop for RunClaim<'_> {
                 entry.cancel.cancel();
                 if let Some(pid) = entry.pid {
                     kill_pid_sync(pid);
+                }
+            }
+        }
+        {
+            let mut counts = lock(&self.runs.plugin_counts);
+            if let Some(n) = counts.get_mut(&self.key.0) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    counts.remove(&self.key.0);
                 }
             }
         }
@@ -322,6 +370,23 @@ pub(crate) fn kill_pid_sync(pid: u32) {
     }
 }
 
+#[cfg(unix)]
+fn kill_surviving_group(pid: u32) {
+    let pgid = pid as libc::pid_t;
+    if pgid > 0 {
+        // SAFETY: signal 0 checks whether any member remains in the script's process group
+        // (`pgid == pid`); POSIX reserves `pid` until the whole group exits.
+        unsafe {
+            if libc::killpg(pgid, 0) == 0 {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_surviving_group(_pid: u32) {}
+
 type PipeBuffer = Arc<Mutex<(Vec<u8>, bool)>>;
 
 fn spawn_capped_reader<R>(pipe: Option<R>) -> (PipeBuffer, tokio::task::JoinHandle<()>)
@@ -461,12 +526,21 @@ pub(crate) async fn run_with_env(
     let cancel = CancellationToken::new();
     {
         let mut active = lock(&s.scripts.active);
+        if lock(&s.scripts.paused).contains(&p.id) {
+            return Err(HostError::new(
+                ErrorCode::NotFound,
+                format!("{} was unloaded", p.id),
+            ));
+        }
         if active.contains_key(&key) {
             return Err(HostError::new(
                 ErrorCode::Limit,
                 format!("{}/{} is already running", decl.skill, decl.script),
             ));
         }
+        *lock(&s.scripts.plugin_counts)
+            .entry(p.id.clone())
+            .or_insert(0) += 1;
         active.insert(
             key.clone(),
             ActiveRun {
@@ -519,6 +593,12 @@ pub(crate) async fn run_with_env(
         result.insert("stderr".into(), Value::String(String::new()));
         return Ok(Value::Object(result));
     }
+    if lock(&s.scripts.paused).contains(&p.id) {
+        return Err(HostError::new(
+            ErrorCode::NotFound,
+            format!("{} was unloaded", p.id),
+        ));
+    }
     s.writable()?;
 
     let mut cmd = Command::new(&program);
@@ -542,8 +622,9 @@ pub(crate) async fn run_with_env(
     if let Some(pid) = pid {
         let still_claimed = {
             let mut active = lock(&s.scripts.active);
+            let paused = lock(&s.scripts.paused).contains(&p.id);
             match active.get_mut(&key) {
-                Some(slot) if !slot.cancel.is_cancelled() => {
+                Some(slot) if !paused && !slot.cancel.is_cancelled() => {
                     slot.pid = Some(pid);
                     true
                 }
@@ -565,8 +646,6 @@ pub(crate) async fn run_with_env(
     let (err_buf, err_task) = spawn_capped_reader(child.stderr.take());
 
     let wait_res = tokio::time::timeout_at(deadline, child.wait()).await;
-    // Clear the stored PID immediately once `wait()` reaps or we kill the child so a concurrent
-    // `kill_plugin`/`kill_all` during pipe draining never signals a recycled PID.
     let clear_stored_pid = || {
         if let Some(slot) = lock(&s.scripts.active).get_mut(&key) {
             slot.pid = None;
@@ -574,8 +653,6 @@ pub(crate) async fn run_with_env(
     };
     let (status_val, timed_out, drain_limit) = match wait_res {
         Ok(Ok(status)) => {
-            clear_stored_pid();
-            claim.finished = true;
             let code = if cancel.is_cancelled() {
                 Value::Null
             } else {
@@ -584,7 +661,11 @@ pub(crate) async fn run_with_env(
             (code, false, DRAIN_AFTER_EXIT)
         }
         Ok(Err(e)) => {
+            if let Some(pid) = pid {
+                kill_surviving_group(pid);
+            }
             clear_stored_pid();
+            claim.finished = true;
             out_task.abort();
             err_task.abort();
             return Err(io_failed("wait for the script", &e));
@@ -596,6 +677,7 @@ pub(crate) async fn run_with_env(
             let _ = child.kill().await;
             let _ = child.wait().await;
             clear_stored_pid();
+            claim.finished = true;
             (Value::Null, true, DRAIN_AFTER_KILL)
         }
     };
@@ -605,6 +687,11 @@ pub(crate) async fn run_with_env(
             task.abort();
         }
     }
+    if let Some(pid) = pid {
+        kill_surviving_group(pid);
+    }
+    clear_stored_pid();
+    claim.finished = true;
 
     let (out_bytes, out_trunc) = std::mem::take(&mut *lock(&out_buf));
     let (err_bytes, err_trunc) = std::mem::take(&mut *lock(&err_buf));
@@ -1265,5 +1352,55 @@ mod tests {
             assert_eq!(interpreter(bad_shebang), None, "accepted {bad_shebang}");
         }
         assert_eq!(resolve_on_path("./relative", OsStr::new("")), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kills_surviving_background_helper_on_exit_and_blocks_admission_while_paused() {
+        let env = Env::new();
+        let pid_file = env.dir.path().join("bg-helper.pid");
+        let bg_script = format!(
+            "#!/bin/sh\n(sleep 30 </dev/null >/dev/null 2>&1) &\necho $! > '{}'\nprintf 'done\\n'\n",
+            pid_file.display()
+        );
+        setup_plugin(
+            &env,
+            json!([{"skill": "reader", "script": "spawn.sh", "readonly": true}]),
+            &[("agent/skills/reader/spawn.sh", &bg_script)],
+        );
+        let out = env
+            .call_async("reader", "scripts.run", json!(["reader", "spawn.sh", []]))
+            .await
+            .unwrap();
+        assert_eq!(out["status"], json!(0));
+        let bg_pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(bg_pid, 0) == 0 } && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(
+            unsafe { libc::kill(bg_pid, 0) },
+            0,
+            "background helper in script process group must be terminated on completion"
+        );
+
+        // Closing admission via pause_and_drain blocks new starts until resume_plugin runs.
+        env.services.scripts.pause_and_drain("reader");
+        let blocked = env
+            .call_async("reader", "scripts.run", json!(["reader", "spawn.sh", []]))
+            .await
+            .unwrap_err();
+        assert_eq!(blocked.code, ErrorCode::NotFound);
+
+        env.services.scripts.resume_plugin("reader");
+        let after = env
+            .call_async("reader", "scripts.run", json!(["reader", "spawn.sh", []]))
+            .await
+            .unwrap();
+        assert_eq!(after["status"], json!(0));
     }
 }

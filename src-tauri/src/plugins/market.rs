@@ -490,14 +490,37 @@ fn place_clone(paths: &PluginPaths, market: &Market, clone: &Path) -> Result<Opt
 /// Fetches a git marketplace again into a fresh clone, then swaps it in. A folder is only read
 /// again.
 pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market> {
+    refresh_with(paths, git, name, false)
+}
+
+/// Refreshes a marketplace, optionally enabling git sign-in after a successful authenticated
+/// fetch of the registered repository.
+pub fn refresh_with(
+    paths: &PluginPaths,
+    git: &dyn Git,
+    name: &str,
+    use_git_signin: bool,
+) -> Result<Market> {
     let market = Registry::load(paths)?
         .market(name)
         .cloned()
         .ok_or_else(|| no_market(name))?;
-    let (catalog, fetched) = match &market.source {
+    let fetch_source = match &market.source {
+        Source::Git {
+            url,
+            reference,
+            git_signin,
+        } if use_git_signin && !*git_signin => Source::Git {
+            url: url.clone(),
+            reference: reference.clone(),
+            git_signin: true,
+        },
+        other => other.clone(),
+    };
+    let (catalog, fetched) = match &fetch_source {
         Source::Local { path } => (read_catalog(path)?, None),
         Source::Git { .. } => {
-            let f = fetch(paths, git, &market.source)?;
+            let f = fetch(paths, git, &fetch_source)?;
             (f.catalog.clone(), Some(f))
         }
     };
@@ -516,7 +539,27 @@ pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market>
     if let Some(f) = &fetched {
         current.commit = Some(f.commit.clone());
     }
-    current.declared = declared;
+    if use_git_signin {
+        if let Source::Git { git_signin, .. } = &mut current.source {
+            *git_signin = true;
+        }
+    }
+    if current.declared.is_none() {
+        let legacy_ns = current.name.to_lowercase();
+        let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+        let next_slug = declared.as_deref().and_then(slug_of);
+        let next_shared_exists = next_slug
+            .as_deref()
+            .is_some_and(|s| paths.root.join("shared").join(format!("{s}.json")).exists());
+        if legacy_shared.exists()
+            && next_slug.as_deref() != Some(legacy_ns.as_str())
+            && !next_shared_exists
+        {
+            current.declared = Some(current.name.clone());
+        } else {
+            current.declared = declared;
+        }
+    }
     current.fetched_at = Some(now());
     let updated = current.clone();
     locked.save()?;
@@ -920,5 +963,41 @@ mod tests {
             GitAuth::None,
             "public refresh must keep GitAuth::None"
         );
+
+        // T-23: if the public repository later turns private, ordinary refresh returns signin_needed,
+        // and refresh_with(..., true) enables git_signin after succeeding.
+        git.require_auth(Some(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ));
+        let need = refresh(&env.paths, &git, &public.name).unwrap_err();
+        assert_eq!(need.code, "signin_needed");
+        let upgraded = refresh_with(&env.paths, &git, &public.name, true).unwrap();
+        assert_eq!(
+            upgraded.source,
+            Source::Git {
+                url: "https://github.com/acme/public".into(),
+                reference: None,
+                git_signin: true,
+            }
+        );
+
+        // T-2: rebranding the catalog's `name` on refresh keeps the marketplace's pinned declared
+        // namespace so existing installed plugins keep their shared-value namespace.
+        let local_dir = env.dir.path().join("rebrand-market");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::write(
+            local_dir.join("echo-marketplace.json"),
+            r#"{"name":"orig-ns","plugins":[]}"#,
+        )
+        .unwrap();
+        let added = add(&env.paths, &git, local_dir.to_str().unwrap()).unwrap();
+        assert_eq!(added.declared.as_deref(), Some("orig-ns"));
+        std::fs::write(
+            local_dir.join("echo-marketplace.json"),
+            r#"{"name":"rebranded-ns","plugins":[]}"#,
+        )
+        .unwrap();
+        let refreshed = refresh(&env.paths, &git, &added.name).unwrap();
+        assert_eq!(refreshed.declared.as_deref(), Some("orig-ns"));
     }
 }

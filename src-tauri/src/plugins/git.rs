@@ -130,6 +130,10 @@ pub fn clone_args_with_auth(
 ) -> Vec<OsString> {
     let mut args = hardening();
     if let GitAuth::UserHelpers { helpers, .. } = auth {
+        args.extend([
+            OsString::from("-c"),
+            OsString::from("http.followRedirects=false"),
+        ]);
         for helper in helpers {
             if !helper.chars().any(char::is_control) {
                 args.extend([
@@ -145,6 +149,101 @@ pub fn clone_args_with_auth(
     }
     args.extend([OsString::from("--"), OsString::from(url), dest.into()]);
     args
+}
+
+/// Matches a `[credential "<pattern>"]` subsection against `target_url` following Git's
+/// `urlmatch` rules (scheme, port, optional username, exact or single-label `*.` host, and path
+/// prefix at `/` boundaries).
+fn credential_url_matches(pattern: &str, target_url: &str) -> bool {
+    let Ok(target) = url::Url::parse(target_url) else {
+        return false;
+    };
+    let (normalized, wildcard) = if let Some((scheme, rest)) = pattern.split_once("://*. ") {
+        let _ = (scheme, rest);
+        return false;
+    } else if let Some((scheme, rest)) = pattern.split_once("://*.") {
+        if rest.is_empty() || rest.starts_with('.') {
+            return false;
+        }
+        (format!("{scheme}://{rest}"), true)
+    } else {
+        (pattern.to_string(), false)
+    };
+    let Ok(pat) = url::Url::parse(&normalized) else {
+        return false;
+    };
+    if pat.scheme() != target.scheme()
+        || pat.port_or_known_default() != target.port_or_known_default()
+    {
+        return false;
+    }
+    if !pat.username().is_empty() && pat.username() != target.username() {
+        return false;
+    }
+    let (Some(pat_host), Some(target_host)) = (pat.host_str(), target.host_str()) else {
+        return false;
+    };
+    if pat_host.contains('*') {
+        return false;
+    }
+    let pat_host = pat_host.to_ascii_lowercase();
+    let target_host = target_host.to_ascii_lowercase();
+    let host_ok = if wildcard {
+        target_host
+            .strip_suffix(&format!(".{pat_host}"))
+            .is_some_and(|sub| !sub.is_empty() && !sub.contains('.'))
+    } else {
+        target_host == pat_host
+    };
+    if !host_ok {
+        return false;
+    }
+    let pat_path = pat.path().trim_end_matches('/');
+    if pat_path.is_empty() {
+        return true;
+    }
+    let target_path = target.path();
+    target_path == pat_path
+        || target_path
+            .strip_prefix(pat_path)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Evaluates `git config -z --get-regexp '^credential(\..+)?\.helper$'` chunks in order,
+/// preserving empty `helper =` resets across scopes just as `git credential` does.
+fn apply_credential_helper_config(target_url: &str, raw: &[u8], helpers: &mut Vec<String>) {
+    for entry in raw.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(entry);
+        let Some((key, value)) = text.split_once('\n') else {
+            continue;
+        };
+        let applies = if key.eq_ignore_ascii_case("credential.helper") {
+            true
+        } else if key.len() > "credential..helper".len()
+            && key[..11].eq_ignore_ascii_case("credential.")
+            && key[key.len() - 7..].eq_ignore_ascii_case(".helper")
+        {
+            let pattern = &key[11..key.len() - 7];
+            credential_url_matches(pattern, target_url)
+        } else {
+            false
+        };
+        if !applies {
+            continue;
+        }
+        let val = value.trim();
+        if val.chars().any(char::is_control) {
+            continue;
+        }
+        if val.is_empty() {
+            helpers.clear();
+        } else {
+            helpers.push(val.to_string());
+        }
+    }
 }
 
 impl Git for CliGit {
@@ -173,13 +272,23 @@ impl Git for CliGit {
             .or_else(|| Some(crate::ai::discover::home_dir()))
             .filter(|h| h.is_absolute())
             .ok_or_else(|| "Connect couldn’t find your home folder for git".to_string())?;
-        let read_scope = |scope: &str| -> Result<Vec<String>, String> {
+        let read_scope = |scope: &str| -> Result<Vec<u8>, String> {
             let mut cmd = Command::new(&self.program);
-            cmd.args(["config", scope, "--get-urlmatch", "credential.helper", url])
-                .env_clear()
-                .env("HOME", &home)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .stdin(Stdio::null());
+            cmd.args([
+                "config",
+                scope,
+                "--includes",
+                "-z",
+                "--get-regexp",
+                r"^credential(\..+)?\.helper$",
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null());
+            if scope == "--global" {
+                cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+            }
             let windows: &[&str] = if cfg!(windows) {
                 PASSED_ON_WINDOWS
             } else {
@@ -209,16 +318,16 @@ impl Git for CliGit {
                 }
             })?;
             if out.status.success() {
-                Ok(String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !l.chars().any(char::is_control))
-                    .map(str::to_string)
-                    .collect())
+                Ok(out.stdout)
             } else if out.status.code() == Some(1) {
                 Ok(Vec::new())
             } else {
                 let err = String::from_utf8_lossy(&out.stderr);
+                if scope == "--system"
+                    && (err.contains("No such file") || err.contains("unable to read"))
+                {
+                    return Ok(Vec::new());
+                }
                 let line = err
                     .lines()
                     .map(str::trim)
@@ -227,10 +336,9 @@ impl Git for CliGit {
                 Err(line.to_string())
             }
         };
-        let mut helpers = read_scope("--global")?;
-        if helpers.is_empty() {
-            helpers = read_scope("--system")?;
-        }
+        let mut helpers = Vec::new();
+        apply_credential_helper_config(url, &read_scope("--system")?, &mut helpers);
+        apply_credential_helper_config(url, &read_scope("--global")?, &mut helpers);
         Ok(GitAuth::UserHelpers { helpers, home })
     }
 }
@@ -823,5 +931,58 @@ mod tests {
                 lines[1]
             );
         }
+    }
+
+    #[test]
+    fn authenticated_clone_disables_redirects_and_preserves_multi_helper_chains_and_resets() {
+        let dest = Path::new("/data/plugins/tmp/u/clone");
+        let auth = GitAuth::UserHelpers {
+            helpers: vec!["osxkeychain".into(), "manager".into()],
+            home: PathBuf::from("/Users/taylor"),
+        };
+        let args: Vec<String> =
+            clone_args_with_auth("https://git.example.com/team/plugins", None, dest, &auth)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        assert!(
+            args.contains(&"http.followRedirects=false".to_string()),
+            "{args:?}"
+        );
+        let first = args
+            .iter()
+            .position(|a| a == "credential.helper=osxkeychain")
+            .unwrap();
+        let second = args
+            .iter()
+            .position(|a| a == "credential.helper=manager")
+            .unwrap();
+        assert!(first < second, "{args:?}");
+
+        // System helper + global multi-helper chain without reset keeps both in order.
+        let mut helpers = Vec::new();
+        apply_credential_helper_config(
+            "https://git.example.com/team/plugins",
+            b"credential.helper\nosxkeychain\0",
+            &mut helpers,
+        );
+        apply_credential_helper_config(
+            "https://git.example.com/team/plugins",
+            b"credential.https://*.example.com.helper\ncorp-sso\0\
+              credential.https://other.example.org.helper\nwrong\0\
+              credential.https://git.example.com/team.helper\nteam-token\0\
+              credential.https://git.example.com/team2.helper\nwrong-path\0",
+            &mut helpers,
+        );
+        assert_eq!(helpers, vec!["osxkeychain", "corp-sso", "team-token"]);
+
+        // An empty `helper =` entry resets all earlier helpers before appending subsequent ones.
+        apply_credential_helper_config(
+            "https://git.example.com/team/plugins",
+            b"credential.https://git.example.com.helper\n\0\
+              credential.https://git.example.com.helper\nfresh-helper\0",
+            &mut helpers,
+        );
+        assert_eq!(helpers, vec!["fresh-helper"]);
     }
 }

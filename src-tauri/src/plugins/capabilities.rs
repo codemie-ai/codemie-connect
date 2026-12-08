@@ -88,6 +88,11 @@ fn support_for(key: &str, v: &Value) -> Option<Support> {
         "events" => Some(events_support(v)),
         "echo" => Some(echo_support(v)),
         "network" => Some(network_support(v)),
+        "scripts" => Some(if v.is_object() {
+            Support::Unsupported
+        } else {
+            Support::Supported
+        }),
         _ => support_of(key),
     }
 }
@@ -642,6 +647,12 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             Ok(text)
         }
         "scripts" => {
+            if v.is_object() {
+                let _ = words(v, "run", 20, is_path)?;
+                return Ok(
+                    "Run programs from its package on this computer with your rights".into(),
+                );
+            }
             let list = super::scripts::declared(v)?;
             let named: Vec<String> = list
                 .iter()
@@ -1069,6 +1080,14 @@ mod tests {
         let many: Vec<Value> = (0..21)
             .map(|i| json!({"skill": "reader", "script": format!("s{i}.mjs")}))
             .collect();
+        let legacy = sheet(&manifest_with(json!({ "scripts": { "run": [] } }))).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].support, Support::Unsupported);
+        assert_eq!(
+            legacy[0].text,
+            "Run programs from its package on this computer with your rights"
+        );
+
         let cases = [
             json!([]),
             Value::Array(many),
@@ -1081,7 +1100,8 @@ mod tests {
             json!([{"skill": "reader", "script": "a.mjs", "timeout": 0}]),
             json!([{"skill": "reader", "script": "a.mjs", "timeout": 3601}]),
             json!([{"skill": "Bad Skill", "script": "a.mjs"}]),
-            json!({"run": []}),
+            json!({"run": "not-a-list"}),
+            json!("not-an-array"),
         ];
         for bad in cases {
             let err = sheet(&manifest_with(json!({ "scripts": bad }))).unwrap_err();

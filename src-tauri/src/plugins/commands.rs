@@ -136,33 +136,64 @@ pub async fn plugins_request(
     let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
     let changes = matches!(
         op.as_str(),
-        "install" | "update" | "set_enabled" | "remove" | "registry_reset"
+        "install"
+            | "update"
+            | "set_enabled"
+            | "remove"
+            | "registry_reset"
+            | "market_refresh"
+            | "market_remove"
     );
-    if matches!(op.as_str(), "remove" | "update") {
-        if let Some(target_id) = data
-            .as_ref()
-            .and_then(|v| v.get("id"))
-            .and_then(Value::as_str)
-        {
-            if let Ok(manager) = manager_of(&window) {
-                manager.stop_plugin_scripts(target_id);
+    let maybe_manager = manager_of(&window).ok();
+    let listing = op == "installed";
+    struct ScriptPauseGuard(Option<(Arc<PluginManager>, String)>);
+    impl Drop for ScriptPauseGuard {
+        fn drop(&mut self) {
+            if let Some((manager, id)) = self.0.take() {
+                manager.resume_plugin_scripts(&id);
             }
         }
     }
-    let listing = op == "installed";
+    let pause_manager = maybe_manager.clone();
+    let op_for_work = op.clone();
     // The count ends with the work itself, even if this future is dropped first.
     let answer = blocking(move || {
         let _running = running;
-        dispatch(&paths, &CliGit::default(), &op, data.unwrap_or(Value::Null))
+        let mut guard = ScriptPauseGuard(None);
+        let res = dispatch_with(
+            &paths,
+            &CliGit::default(),
+            &op_for_work,
+            data.unwrap_or(Value::Null),
+            |target_id| {
+                if let Some(m) = pause_manager.as_ref() {
+                    m.pause_plugin_scripts(target_id);
+                    guard.0 = Some((m.clone(), target_id.to_string()));
+                }
+            },
+        );
+        let will_reload = match &res {
+            Ok(val) => {
+                op_for_work == "remove"
+                    || val.get("status").and_then(Value::as_str) == Some("installed")
+            }
+            Err(_) => false,
+        };
+        if will_reload {
+            if let Some((m, _)) = guard.0.take() {
+                m.on_registry_change();
+            }
+        }
+        res
     })
     .await?;
-    if changes {
-        if let Ok(manager) = manager_of(&window) {
+    if changes && answer.is_ok() {
+        if let Some(manager) = maybe_manager.as_ref() {
             manager.on_registry_change();
         }
     }
-    match (listing, manager_of(&window)) {
-        (true, Ok(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
+    match (listing, maybe_manager) {
+        (true, Some(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
         _ => answer,
     }
 }
@@ -243,6 +274,13 @@ struct SourceArg {
 #[derive(Deserialize)]
 struct MarketArg {
     market: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketRefreshArg {
+    market: String,
+    #[serde(default)]
+    use_git_signin: bool,
 }
 #[derive(Deserialize)]
 struct PluginArg {
@@ -498,6 +536,16 @@ fn to_json(value: impl Serialize) -> Result<Value> {
 
 /// Runs one plugin request against the plugin folders of `paths`.
 pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Result<Value> {
+    dispatch_with(paths, git, op, data, |_| {})
+}
+
+fn dispatch_with(
+    paths: &PluginPaths,
+    git: &dyn Git,
+    op: &str,
+    data: Value,
+    mut before_retire: impl FnMut(&str),
+) -> Result<Value> {
     match op {
         "markets" => to_json(market_views(paths)?),
         "market_add" => {
@@ -508,8 +556,11 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
             ))
         }
         "market_refresh" => {
-            let a: MarketArg = arg(data)?;
-            to_json(market_view(paths, &market::refresh(paths, git, &a.market)?))
+            let a: MarketRefreshArg = arg(data)?;
+            to_json(market_view(
+                paths,
+                &market::refresh_with(paths, git, &a.market, a.use_git_signin)?,
+            ))
         }
         "market_remove" => {
             let a: MarketArg = arg(data)?;
@@ -530,12 +581,18 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
                 keys: &a.agreed,
                 sheet_hash: &a.sheet_hash,
             };
-            outcome(paths, install::install(paths, &a.market, &a.id, agreement)?)
+            outcome(
+                paths,
+                install::install_with(paths, &a.market, &a.id, agreement, || before_retire(&a.id))?,
+            )
         }
         "update" => {
             let a: UpdateArg = arg(data)?;
             let agreement = agreement_of(&a.agreed, &a.sheet_hash)?;
-            outcome(paths, install::update(paths, &a.id, agreement)?)
+            outcome(
+                paths,
+                install::update_with(paths, &a.id, agreement, || before_retire(&a.id))?,
+            )
         }
         "set_enabled" => {
             let a: EnableArg = arg(data)?;
@@ -568,6 +625,7 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
         }
         "remove" => {
             let a: RemoveArg = arg(data)?;
+            before_retire(&a.id);
             install::remove(paths, &a.id, a.delete_data)?;
             Ok(json!({"removed": a.id, "deletedData": a.delete_data}))
         }

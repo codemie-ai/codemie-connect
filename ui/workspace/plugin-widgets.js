@@ -123,10 +123,17 @@ function statBody(d, { size = 'M' } = {}) {
   return `<div class="ws-pw-stat${toneClass(d.tone)}"><strong>${e(cut(d.value, 24))}${d.unit ? `<small>${e(cut(d.unit, 12))}</small>` : ''}</strong>${d.label ? `<span>${e(cut(d.label, 80))}</span>` : ''}${p}${note}</div>`;
 }
 
-function statsBody(d, { size = 'M', pluginId = '' } = {}) {
-  const maxItems = size === 'S' ? 2 : size === 'L' ? 6 : 4;
-  const items = (Array.isArray(d.items) ? d.items : []).slice(0, maxItems);
-  if (!items.length) return `<p class="ws-muted ws-hint">Nothing here yet.</p>`;
+function statsBody(d, { size = 'M', pluginId = '', surface = '', widgetKey = '', showAll = false } = {}) {
+  const rawItems = (Array.isArray(d.items) ? d.items : []).slice(0, 24);
+  if (!rawItems.length) return `<p class="ws-muted ws-hint">Nothing here yet.</p>`;
+  const maxItems = size === 'S' ? 2 : (size === 'L' || surface === 'today') ? 6 : 4;
+  const items = showAll ? rawItems : rawItems.slice(0, maxItems);
+  const hiddenCount = rawItems.length - maxItems;
+  const moreBtn = hiddenCount > 0
+    ? (widgetKey
+      ? `<button type="button" class="ws-pw-more-btn" data-action="pw-more" data-widget-key="${e(widgetKey)}">${showAll ? 'Show less' : `+${hiddenCount} more`}</button>`
+      : `<p class="ws-muted ws-hint">+${hiddenCount} more</p>`)
+    : '';
   return `<div class="ws-pw-stats">${items.map(x => {
     const tColor = TONE_COLOR[x?.tone] || 'var(--ws-accent)';
     const spark = renderSparkSvg(x?.trend, tColor, 76, 22);
@@ -135,7 +142,7 @@ function statsBody(d, { size = 'M', pluginId = '' } = {}) {
       ? `<button type="button" class="ws-pw-link ws-pw-stat-link" data-action="plugin-open-link" data-plugin-id="${e(pluginId)}" data-url="${e(url)}" title="${e(safeUrlHost(url))}">${e(cut(x?.label, 120))}</button>`
       : `<span>${e(cut(x?.label, 120))}</span>`;
     return `<div class="ws-pw-cell${toneClass(x?.tone)}"><strong>${e(cut(x?.value, 24))}</strong>${labelHtml}${spark}</div>`;
-  }).join('')}</div>`;
+  }).join('')}</div>${moreBtn}`;
 }
 
 function listBody(d, { size = 'M', height = 1, widgetKey = '', showAll = false } = {}) {
@@ -247,11 +254,23 @@ function horizontalBarsChart(d, head, unitStr, size, height) {
   const asPct = isStacked && d.percent === true;
 
   if (!series) {
-    const vals = pts.map(p => Math.max(0, Number(p?.value) || 0));
-    const max = Math.max(1, ...vals);
+    const vals = pts.map(p => {
+      if (p?.value !== undefined && p?.value !== null && p?.value !== '') {
+        const n = Number(p.value);
+        return Number.isFinite(n) ? n : 0;
+      }
+      if (p?.values && typeof p.values === 'object') {
+        return Object.values(p.values).reduce((sum, x) => {
+          const n = Number(x);
+          return Number.isFinite(n) ? sum + n : sum;
+        }, 0);
+      }
+      return 0;
+    });
+    const maxAbs = Math.max(1, ...vals.map(v => Math.abs(v)));
     const rows = pts.map((p, idx) => {
       const v = vals[idx];
-      const pct = ((v / max) * 100).toFixed(1);
+      const pct = ((Math.abs(v) / maxAbs) * 100).toFixed(1);
       return `<div class="ws-pw-bar-row"><span class="ws-pw-bar-label" title="${e(cut(p?.label, 40))}">${e(cut(p?.label, 40))}</span><div class="ws-pw-bar"><span style="width:${pct}%"></span></div><small class="ws-pw-bar-val">${e(fmtNum(v))}${e(unitStr)}</small></div>`;
     }).join('');
     return `${head}<div class="ws-pw-bars">${rows}</div>${renderNote(d.note, size)}`;

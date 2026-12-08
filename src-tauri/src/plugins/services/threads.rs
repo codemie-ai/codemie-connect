@@ -202,21 +202,38 @@ fn auto_scopes(paths: &PluginPaths) -> Vec<AutoScope> {
         let Some(arr) = val.get("watch").and_then(Value::as_array) else {
             continue;
         };
-        let mut seen = BTreeSet::new();
+        let mut seen_codes = BTreeSet::new();
+        let mut seen_ids = BTreeSet::new();
         for item in arr {
-            if seen.len() >= MAX_WATCH_PER_NS {
+            if seen_codes.len() >= MAX_WATCH_PER_NS {
                 break;
             }
             let Some(raw) = item.as_str() else {
                 continue;
             };
             let code = raw.trim();
-            if !valid_watch_code(code) {
+            if !valid_watch_code(code) || !seen_codes.insert(code.to_string()) {
                 continue;
             }
             let slug = watch_code_slug(code);
-            let id = format!("watch-{ns}-{slug}");
-            if id.len() > MAX_SCOPE_ID_LEN || !seen.insert(id.clone()) {
+            let plain = format!("watch-{ns}-{slug}");
+            let needs_disambig = code.contains('_') || seen_ids.contains(&plain);
+            let id = if !needs_disambig && plain.len() <= MAX_SCOPE_ID_LEN {
+                plain
+            } else {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(format!("{ns}:{code}").as_bytes());
+                let suffix: String = digest.iter().take(3).map(|b| format!("{b:02x}")).collect();
+                let prefix = format!("watch-{ns}-");
+                let max_slug = MAX_SCOPE_ID_LEN.saturating_sub(prefix.len() + 1 + suffix.len());
+                let trimmed = slug[..slug.len().min(max_slug)].trim_end_matches('-');
+                if trimmed.is_empty() {
+                    format!("{prefix}{suffix}")
+                } else {
+                    format!("{prefix}{trimmed}-{suffix}")
+                }
+            };
+            if id.len() > MAX_SCOPE_ID_LEN || !seen_ids.insert(id.clone()) {
                 continue;
             }
             out.push(AutoScope {
@@ -801,29 +818,34 @@ mod tests {
         copycat.owns_namespace = false;
         env.services.register(copycat);
 
-        // Seed shared/<ns>.json with watched codes (invalid entries are ignored).
+        // Seed shared/<ns>.json with watched codes (invalid entries are ignored; underscore vs
+        // hyphen codes produce distinct watch-* scope ids).
         env.call(
             "owner",
             "shared.set",
-            json!(["acme.watch", ["PRJ-ONE", "PRJ-TWO", "bad/code", ""]]),
+            json!([
+                "acme.watch",
+                ["PRJ-ONE", "PRJ_ONE", "PRJ-TWO", "PRJ-ONE", "bad/code", ""]
+            ]),
         )
         .unwrap();
 
         let scopes = list_scopes(&env.services.paths).unwrap();
+        assert_eq!(scopes.auto.len(), 3);
+        assert_eq!(scopes.auto[0].id, "watch-acme-prj-one");
+        assert_eq!(scopes.auto[0].code, "PRJ-ONE");
+        assert_eq!(scopes.auto[1].code, "PRJ_ONE");
+        assert_ne!(scopes.auto[1].id, scopes.auto[0].id);
+        assert!(scopes.auto[1].id.starts_with("watch-acme-prj-one-"));
+        assert_eq!(scopes.auto[2].id, "watch-acme-prj-two");
         assert_eq!(
-            scopes.auto,
-            vec![
-                AutoScope {
-                    id: "watch-acme-prj-one".into(),
-                    code: "PRJ-ONE".into(),
-                    namespace: "acme".into(),
-                },
-                AutoScope {
-                    id: "watch-acme-prj-two".into(),
-                    code: "PRJ-TWO".into(),
-                    namespace: "acme".into(),
-                },
-            ]
+            env.call(
+                "reader",
+                "threads.get",
+                json!([&scopes.auto[1].id, "acme.project_codes"]),
+            )
+            .unwrap(),
+            json!(["PRJ_ONE"])
         );
 
         assert_eq!(
