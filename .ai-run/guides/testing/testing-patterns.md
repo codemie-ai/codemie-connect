@@ -18,7 +18,7 @@ Two suites run in CI: `node:test` files in `ui/test/` (pure UI modules, controll
 | `ui/test/tools/` | replays a captured setup transcript into fixtures | `ui/test/tools/replay-capture.mjs::FIXTURE_DIR` |
 | `src-tauri/src/ (mod tests)` | unit tests next to the code, `test_core` for workspace tests | `src-tauri/src/workspace/mod.rs::test_core` |
 | `src-tauri/src/testing.rs` | doubles for the integration tests (test-support feature) | `src-tauri/src/testing.rs::claude_profile` |
-| `src-tauri/tests/` | integration tests: bundle resources, the published Echo plugins | `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR` |
+| `src-tauri/tests/` | integration tests: bundle resources, the published Echo plugins, an external private marketplace | `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR` |
 
 ## Key abstractions
 
@@ -40,7 +40,7 @@ src-tauri/src/commands/
 src-tauri/src/workspace/meetings/
   tests.rs, notes_tests.rs   test modules declared in meetings/mod.rs
 src-tauri/tests/
-  bundle_resources.rs, echo_plugins.rs   integration tests (test-support feature)
+  bundle_resources.rs, echo_plugins.rs, private_marketplace.rs   integration tests (test-support feature)
 
 ui/test/
   engine.test.mjs   Engine orchestration (step sequencing, gates, fatal logic)
@@ -160,6 +160,7 @@ Approval gate tests (`ignore()` / `approve()`) use a `setTimeout` shim to yield 
 
 ### Rules
 - R1. Point `CONNECT_ECHO_PLUGINS_DIR` at an echo-plugins checkout to run `tests/echo_plugins.rs` for real; when the folder is missing, its tests print `skipped:` and pass. Evidence: `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR`
+- R2. Point `CONNECT_PRIVATE_MARKETPLACE_DIR` at any external marketplace checkout to run `tests/private_marketplace.rs` (optional `CONNECT_PRIVATE_MARKETPLACE_ENV` loads a `KEY=value` fake-CLI environment file for `status`/`check` script runs; optional `CONNECT_PRIVATE_MARKETPLACE_KNOWN` lists `plugin:widget` refusals from known upstream plugin bugs); when `CONNECT_PRIVATE_MARKETPLACE_DIR` is unset, it prints `skipped:` and passes. Evidence: `src-tauri/tests/private_marketplace.rs::private_marketplace_plugins_install_load_tick_and_check`
 
 ---
 
@@ -180,7 +181,7 @@ Approval gate tests (`ignore()` / `approve()`) use a `setTimeout` shim to yield 
 | Mode | What it proves |
 |---|---|
 | `CODEMIE_PLUGIN_SMOKE=isolation ./target/debug/app` | In a real sandboxed `connect-plugin://` frame, `__TAURI__` and `__TAURI_INTERNALS__` are absent, `fetch('ipc://…')` fails, `parent.document` throws. Report: `connect-plugin-isolation.json`. Run it after any change to the frame, CSP, scheme or caller checks |
-| `CODEMIE_PLUGIN_SMOKE=<marketplace folder>` | Installs every plugin the marketplace offers into a fresh temp data root (agreeing to sheets by hash, only in this mode), loads them, opens each page and Settings section, then tells every frame a meeting's page shows (`SMOKE_CALL`) so their `call.*` slots draw, and reports what loaded and why the rest did not. Report: `connect-plugin-smoke.json`. Exit 0 pass, 1 fail, 2 window never reported, 3 cannot run. Telegram is an expected, named failure |
+| `CODEMIE_PLUGIN_SMOKE=<marketplace folder>` | Installs every plugin the marketplace offers into a fresh temp data root (agreeing to sheets by hash, only in this mode), loads them, opens each page and Settings section, then tells every frame a meeting's page shows (`SMOKE_CALL`) so their `call.*` slots draw, and reports what loaded and why the rest did not. Pass fake CLI variables (`CODEMIE_BIN`, state/log paths) in the launch environment when testing plugins whose package scripts talk to an external CLI. Report: `connect-plugin-smoke.json`. Exit 0 pass, 1 fail, 2 window never reported, 3 cannot run. Telegram is an expected, named failure |
 | `CODEMIE_STATUS_SMOKE=status` | The real app boots as the user's own launch does (their data folder unless `CODEMIE_WORKSPACE_TEST_DIR` is set), waits for the workspace, the first sync and the plugin manager, and reports the version, Claude profiles and routes, the data folder, plugins, workspace counts, what needs attention and whether the CodeMie setup sheet would open. Report: `connect-status-smoke.json`, statuses, counts, lengths, timings and ids only (e-mail addresses `<redacted>`, the home folder `~`, no message, draft or summary text). Exit 0 pass, 1 fail, 2 nothing reported in time, 3 cannot run (also beside a running Connect) |
 | `CODEMIE_STATUS_SMOKE=live` | The status report, then one AI draft (discarded), one thread summary (removed) and one Morning brief run (an automation it made is deleted) through the UI's workspace ops; fails on any send op or a change in outgoing actions. Runs Claude three times: only with the owner's approval |
 | `CODEMIE_STATUS_SMOKE=move:<folder>`, `=default` | On a test data root only (refused without `CODEMIE_WORKSPACE_TEST_DIR`): the data-folder check and move into `<folder>`, or "Use the default folder", without the restart; a `status` run after each shows the rows the next start opens |

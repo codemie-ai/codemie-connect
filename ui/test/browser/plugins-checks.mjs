@@ -12,9 +12,11 @@ const HOSTILE = '<img src=x onerror="window.__pwned=1">';
 /** Records a plugin has put on Today before: a widget, an Inbox item, a delivery held as mail. */
 export function pluginRecords(nowMs) {
   const at = Math.floor(nowMs / 1000) - 600;
+  const recentAt = Math.floor(nowMs / 1000) - 120;
+  const olderAsOf = new Date(nowMs - 2 * 3600_000).toISOString();
   const item = (id, data) => ({ id, kind: 'plugin_item', source: `plugin:${data.plugin}`, revision: `r-${id}`, updatedAt: at, connectionId: null, workspaceId: null, data: { at, ...data } });
   return [
-    { id: 'hello:greeting', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-greeting', updatedAt: at, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'greeting', kind: 'card', label: 'Hello greeting', at, data: { title: 'Hello', text: `A card from the host half ${HOSTILE}` } } },
+    { id: 'hello:greeting', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-greeting', updatedAt: recentAt, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'greeting', kind: 'card', label: 'Hello greeting', at: recentAt, data: { title: 'Hello', text: `A card from the host half ${HOSTILE}`, asOf: olderAsOf } } },
     { id: 'hello:board', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-board', updatedAt: at, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'board', kind: 'page', label: 'Hello board', at, data: { text: `Drawn in its frame ${HOSTILE}` } } },
     item('github:inbox:review:7', { type: 'inbox', plugin: 'github', pluginName: 'GitHub', key: 'review:7', title: `Review “Fix the sync retry” ${HOSTILE}`, why: 'Priya asked you to review it this morning.', urgent: true, go: '', actions: [{ label: 'Approve', command: 'approve', args: { pr: 7 }, primary: true }] }),
     item('scheduler:held:1', { type: 'held_message', plugin: 'scheduler', pluginName: 'Scheduler', channel: 'mail', to: { self: true, address: 'taylor@example.com' }, subject: 'Monday plan', markdown: `Three things for this week:\n- Ship the plugin host\n- Review the sync retry\n- Book the review room ${HOSTILE}`, state: 'held', sent: false }),
@@ -74,6 +76,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       const detail = await page.locator('.ws-plugin-detail').innerText();
       assert(detail.includes('Unverified package · installs run with the access you approve'), 'unverified notice');
       assert(/Partial/i.test(detail) && /Supported/i.test(detail), "support markers");
+      assert(detail.includes('hello/scripts/read.mjs (up to 30 min)') && detail.includes('hello/scripts/signin.mjs (up to 10 min)'), `scripts sheet line: ${detail}`);
       await settle(page);
       await shot(page, `plugins-${tag}-detail`);
 
@@ -86,7 +89,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       assert(await page.locator(submit).isDisabled(), 'one line is not all of them');
       await page.waitForTimeout(350);
       await shot(page, `plugins-${tag}-consent`);
-      await boxes.nth(1).check({ force: true });
+      for (let i = 1; i < await boxes.count(); i++) await boxes.nth(i).check({ force: true });
       assert(!(await page.locator(submit).isDisabled()), 'every line ticked');
       await page.waitForTimeout(450);
       await page.click(submit);
@@ -178,9 +181,16 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.waitForSelector('[data-tile="plugin:hello:greeting"]');
       await page.click('.ws-gallery [data-action="today-add"][data-id="plugin:hello:board"]');
       await page.waitForSelector('[data-tile="plugin:hello:board"]');
+      await page.click('.ws-gallery [data-action="today-add"][data-id="plugin:hello:pending"]');
+      await page.waitForSelector('[data-tile="plugin:hello:pending"]');
       await page.click('.ws-today-editbar [data-action="today-done"]');
       await page.waitForSelector('[data-widget="plugin:hello:greeting"]');
-      assert((await page.locator('[data-widget="plugin:hello:greeting"]').innerText()).includes('A card from the host half'), 'widget data');
+      const greetingCard = await page.locator('[data-widget="plugin:hello:greeting"]').innerText();
+      assert(greetingCard.includes('A card from the host half'), 'widget data');
+      const greetingFrom = await page.locator('[data-widget="plugin:hello:greeting"] .ws-pw-from').innerText();
+      assert(!greetingFrom.includes('2m') && /Hello · (\d+h|Yesterday)/.test(greetingFrom), `widget time comes from asOf: ${greetingFrom}`);
+      const pendingCard = await page.locator('[data-widget="plugin:hello:pending"]').innerText();
+      assert(pendingCard.includes('Waiting for its first data'), `widget with no record: ${pendingCard}`);
       // A page widget is drawn by its client half in its frame; Today shows the text of it.
       await page.waitForSelector('[data-widget="plugin:hello:board"] .ws-pw-page:has-text("Drawn in its frame")');
       assert(await page.locator('[data-widget="plugin:hello:board"] img').count() === 0, 'the drawn HTML is shown as text');
@@ -190,6 +200,13 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.locator('.ws-plugins-card').scrollIntoViewIfNeeded();
       await settle(page);
       await shot(page, `plugins-${tag}-today`);
+
+      // Echo-style `#settings/<id>:main` opens that plugin's section directly.
+      await page.evaluate(() => { location.hash = '#settings/hello:main'; });
+      await page.waitForFunction(() => location.hash === '#/settings/plugins/hello/main');
+      await frame.locator('h2:text("Hello settings")').waitFor();
+      await framed(page);
+      assert(await page.locator('.ws-settings-subnav [data-plugin-id="hello"][aria-current=page]').count() === 1, '#settings/hello:main marks section current');
 
       // Wider and narrower windows: the page, the section and Today fit.
       for (const [width, height] of [[1000, 760], [1680, 960]]) {
