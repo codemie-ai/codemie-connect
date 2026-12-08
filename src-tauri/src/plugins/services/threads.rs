@@ -500,7 +500,7 @@ fn set(
             host.emit_to(
                 &others,
                 "shared_changed",
-                json!({"namespace": ns, "key": key, "by": p.id}),
+                json!({"namespace": ns, "key": key, "thread": thread, "by": p.id}),
             );
         }
     }
@@ -848,5 +848,76 @@ mod tests {
             json!([{"thread": scope.id, "value": {"accounts": ["A1"]}}])
         );
         assert_eq!(out["setStageType"], json!("undefined"));
+    }
+
+    #[tokio::test]
+    async fn threads_set_shared_emits_shared_changed_with_thread_to_namespace_peers() {
+        let env = Env::new();
+        let scope = save_scope(&env.services.paths, None, "Shared Scope").unwrap();
+        let owner_js = env.dir.path().join("owner.js");
+        let peer_js = env.dir.path().join("peer.js");
+        std::fs::write(
+            &owner_js,
+            r#"
+            export function apply(ctx) {
+              ctx.command('write_codes', (a) => {
+                ctx.threads.set(a.id, 'acme.project_codes', ['PRJ-ONE']);
+                return true;
+              });
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            &peer_js,
+            r#"
+            export function apply(ctx) {
+              const seen = [];
+              ctx.on('shared_changed', (ev) => { seen.push(ev); });
+              ctx.command('events', () => seen);
+            }
+            "#,
+        )
+        .unwrap();
+        env.plugin("acme", json!({}), json!([]));
+        env.plugin(
+            "acme-staffing",
+            json!({"events": {"on": ["shared_changed"]}}),
+            json!([]),
+        );
+        let mut peer_grant = (*env.services.granted("acme-staffing").unwrap()).clone();
+        peer_grant.namespace = "acme".into();
+        peer_grant.owns_namespace = false;
+        env.services.register(peer_grant);
+
+        let host = Arc::new(PluginHost::new(env.services.clone()));
+        env.services.set_host(&host);
+        host.load("acme", &owner_js, Grants::default())
+            .await
+            .unwrap();
+        let peer_grants = Grants {
+            events: ["shared_changed".to_string()].into(),
+        };
+        host.load("acme-staffing", &peer_js, peer_grants)
+            .await
+            .unwrap();
+
+        host.call("acme", "write_codes", json!({"id": scope.id}))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let seen = host
+            .call("acme-staffing", "events", Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(
+            seen,
+            json!([{
+                "namespace": "acme",
+                "key": "acme.project_codes",
+                "thread": scope.id,
+                "by": "acme",
+            }])
+        );
     }
 }

@@ -4,6 +4,7 @@ import { renderShell } from '../workspace/shell.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 import {
   pluginBoards,
+  resolveBoardItems,
   renderPluginBoard,
   createPluginBoardController,
 } from '../workspace/view-plugin-board.js';
@@ -156,6 +157,8 @@ test('board_renders_rows_sizes_and_scope_pills_and_omits_missing_cross_plugin_wi
 
 test('board_controller_passes_selected_scope_and_param_overrides_to_ask_widgets', async () => {
   const askedBatches = [];
+  const customScopes = [];
+  let openedModal = null;
   let renderCount = 0;
   const ctrl = createPluginBoardController({
     getInstalled: () => INSTALLED,
@@ -163,8 +166,13 @@ test('board_controller_passes_selected_scope_and_param_overrides_to_ask_widgets'
       if (op === 'scopes_list') {
         return {
           auto: [{ id: 'watch-alpha-prj-one', code: 'PRJ-ONE', namespace: 'alpha' }],
-          custom: [],
+          custom: [...customScopes],
         };
+      }
+      if (op === 'scope_save') {
+        const created = { id: 'scope-my-pursuit-123456', name: data.name, createdAt: '2026-12-08T10:00:00Z' };
+        customScopes.push(created);
+        return created;
       }
       if (op === 'ask_widgets') {
         askedBatches.push(data.items);
@@ -184,7 +192,7 @@ test('board_controller_passes_selected_scope_and_param_overrides_to_ask_widgets'
     },
     callPlugin: async () => ({}),
     render: async () => { renderCount += 1; },
-    openModal: () => {},
+    openModal: m => { openedModal = m; },
     toast: () => {},
   });
 
@@ -200,13 +208,70 @@ test('board_controller_passes_selected_scope_and_param_overrides_to_ask_widgets'
   assert.equal(askedBatches[1].find(x => x.key === '0').params.thread, 'watch-alpha-prj-one');
   assert.equal(askedBatches[1].find(x => x.key === '2').params.thread, 'watch-alpha-prj-one');
 
-  // Override choice param `by` on item '0' -> re-asks with `by: 'status'` and keeps active scope.
-  await ctrl.handle('board-param-select', { dataset: { widgetKey: 'board:alpha-staffing:staffing-client:0', paramKey: 'by' }, value: 'status' });
+  // Override choice param `by` via pill button (`board-param-pick`) -> re-asks with `by: 'status'`.
+  await ctrl.handle('board-param-pick', { dataset: { widgetKey: 'board:alpha-staffing:staffing-client:0', paramKey: 'by', paramValue: 'status' } });
   assert.equal(askedBatches.length, 3);
   const stagesItem = askedBatches[2].find(x => x.key === '0');
   assert.equal(stagesItem.params.by, 'status');
   assert.equal(stagesItem.params.thread, 'watch-alpha-prj-one');
-  assert.ok(renderCount >= 3);
+
+  // Create custom scope via `board-scope-new`: input carries `name="name"`, submit activates scope & opens configuration panel!
+  await ctrl.handle('board-scope-new', { dataset: {} });
+  assert.match(openedModal.body, /name="name"/);
+  await openedModal.onSubmit(new Map([['name', 'My Pursuit']]));
+  assert.equal(ctrl.state.activeScope, 'scope-my-pursuit-123456');
+  assert.equal(ctrl.state.scopePanelOpen, true);
+  assert.ok(renderCount >= 4);
+
+  // Rename custom scope via `board-scope-rename`: input carries `name="name"` and current value.
+  await ctrl.handle('board-scope-rename', { dataset: { scopeId: 'scope-my-pursuit-123456', scopeName: 'My Pursuit' } });
+  assert.match(openedModal.body, /name="name"/);
+  assert.match(openedModal.body, /value="My Pursuit"/);
+  await openedModal.onSubmit(new Map([['name', 'Q4 Pursuits']]));
+});
+
+test('resolve_board_items_falls_back_cleanly_on_invalid_cross_plugin_size_or_params', () => {
+  const mismatched = [
+    {
+      id: 'board-owner',
+      name: 'Owner',
+      enabled: true,
+      widgets: [],
+      dashboards: [{
+        id: 'd1',
+        name: 'Board',
+        kind: 'client',
+        items: [{
+          widget: 'plugin:target:tbl',
+          size: 'S', // invalid for table & disallowed by target sizes ['L']
+          params: { mode: 'obsolete-option', flag: 'not-a-bool', thread: 'spoofed' },
+        }],
+      }],
+    },
+    {
+      id: 'target',
+      name: 'Target',
+      enabled: true,
+      widgets: [{
+        id: 'tbl',
+        kind: 'table',
+        label: 'Table',
+        sizes: ['L'],
+        heights: [1],
+        params: [
+          { key: 'mode', type: 'choice', options: ['open', 'closed'], default: 'open' },
+          { key: 'flag', type: 'bool', default: false },
+          { key: 'thread', type: 'thread' },
+        ],
+      }],
+      dashboards: [],
+    },
+  ];
+  const resolved = resolveBoardItems(mismatched, mismatched[0], mismatched[0].dashboards[0], { activeScope: 'watch-x-p1' });
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].size, 'L');
+  assert.deepEqual(resolved[0].effectiveParams, { mode: 'open', flag: false });
+  assert.deepEqual(resolved[0].askParams, { mode: 'open', flag: false, thread: 'watch-x-p1' });
 });
 
 test('board_controller_ignores_stale_out_of_order_widget_answers', async () => {

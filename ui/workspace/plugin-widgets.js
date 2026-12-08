@@ -131,8 +131,8 @@ function statsBody(d, { size = 'M', pluginId = '' } = {}) {
     const spark = renderSparkSvg(x?.trend, tColor, 76, 22);
     const url = safeExternalUrl(x?.link);
     const labelHtml = url && pluginId
-      ? `<button type="button" class="ws-pw-link ws-pw-stat-link" data-action="plugin-open-link" data-plugin-id="${e(pluginId)}" data-url="${e(url)}" title="${e(safeUrlHost(url))}">${e(cut(x?.label, 60))}</button>`
-      : `<span>${e(cut(x?.label, 60))}</span>`;
+      ? `<button type="button" class="ws-pw-link ws-pw-stat-link" data-action="plugin-open-link" data-plugin-id="${e(pluginId)}" data-url="${e(url)}" title="${e(safeUrlHost(url))}">${e(cut(x?.label, 120))}</button>`
+      : `<span>${e(cut(x?.label, 120))}</span>`;
     return `<div class="ws-pw-cell${toneClass(x?.tone)}"><strong>${e(cut(x?.value, 24))}</strong>${labelHtml}${spark}</div>`;
   }).join('')}</div>`;
 }
@@ -168,7 +168,7 @@ function donutChart(d, head, unitStr, size) {
     .map(p => ({ label: cut(p?.label, 40), value: Number(p?.value) }))
     .filter(p => Number.isFinite(p.value) && p.value > 0);
   const total = raw.reduce((s, p) => s + p.value, 0);
-  if (!total) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
+  if (!total) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
 
   // Keep up to 6 slices >= 3% in given order; fold <3% and past 6th into Other.
   const kept = [];
@@ -239,7 +239,7 @@ function horizontalBarsChart(d, head, unitStr, size, height) {
   const base = size === 'S' ? 4 : size === 'L' ? 12 : 6;
   const maxBars = base * (height === 2 ? 2 : 1);
   const pts = (Array.isArray(d.points) ? d.points : []).slice(-maxBars);
-  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
+  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
 
   const series = normalizeSeries(d);
   const isStacked = d.type === 'stacked-bars';
@@ -286,7 +286,7 @@ function horizontalBarsChart(d, head, unitStr, size, height) {
 
 function uprightBarsChart(d, head, unitStr, size) {
   const pts = (Array.isArray(d.points) ? d.points : []).slice(-24);
-  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
+  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
   const series = normalizeSeries(d);
   const isStacked = d.type === 'stacked';
   const asPct = isStacked && d.percent === true;
@@ -309,6 +309,25 @@ function uprightBarsChart(d, head, unitStr, size) {
     return `${head}<div class="ws-pw-vbars">${cols}</div>${renderNote(d.note, size)}`;
   }
 
+  if (!isStacked) {
+    const allVals = pts.flatMap(p => series.map(sr => Number(p?.values?.[sr.key]) || 0));
+    const maxPos = Math.max(0, ...allVals);
+    const minNeg = Math.min(0, ...allVals);
+    const span = (maxPos - minNeg) || 1;
+    const zeroPct = (maxPos / span) * 100;
+    const cols = pts.map((p, i) => {
+      const showLbl = i % step === 0 || i === pts.length - 1;
+      const bars = series.map(sr => {
+        const v = Number(p?.values?.[sr.key]) || 0;
+        const h = (Math.abs(v) / span) * 100;
+        const top = v >= 0 ? zeroPct - h : zeroPct;
+        return `<div class="ws-pw-vtrack"><span class="ws-pw-vbar" style="top:${top.toFixed(1)}%;height:${Math.max(2, h).toFixed(1)}%;background:${sr.color}" title="${e(sr.label)}: ${e(fmtNum(v))}${e(unitStr)}"></span></div>`;
+      }).join('');
+      return `<div class="ws-pw-vcol"><div class="ws-pw-vgroup">${bars}</div><small>${showLbl ? e(cut(p?.label, 12)) : ''}</small></div>`;
+    }).join('');
+    return `${head}<div class="ws-pw-vbars">${cols}</div>${renderLegend(series)}${renderNote(d.note, size)}`;
+  }
+
   const totals = pts.map(p => series.reduce((s, sr) => s + Math.max(0, Number(p?.values?.[sr.key]) || 0), 0));
   const maxTotal = Math.max(1, ...totals);
   const cols = pts.map((p, i) => {
@@ -328,7 +347,7 @@ function uprightBarsChart(d, head, unitStr, size) {
 
 function lineAreaChart(d, head, unitStr, size) {
   const pts = (Array.isArray(d.points) ? d.points : []).slice(-60);
-  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
+  if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
   const series = normalizeSeries(d) || [{ key: '__val', label: '', color: PALETTE[0] }];
   const allVals = [];
   for (const p of pts) {
@@ -380,7 +399,7 @@ function funnelChart(d, head, unitStr, size) {
     .slice(0, 8)
     .map(p => ({ label: cut(p?.label, 40), value: Math.max(0, Number(p?.value) || 0) }));
   const widest = Math.max(0, ...stages.map(s => s.value));
-  if (!stages.length || widest <= 0) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
+  if (!stages.length || widest <= 0) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
 
   const rows = stages.map((s, i) => {
     const widthPct = Math.max(8, (s.value / widest) * 100).toFixed(1);
@@ -495,7 +514,9 @@ function tableBody(d, {
         color: seriesColor(s, i),
       }));
       mixSeriesByCol.set(c.key, ser);
-      mixLegends.push(...ser);
+      for (const s of ser) {
+        if (!mixLegends.some(m => m.key === s.key)) mixLegends.push(s);
+      }
     }
   }
 
@@ -669,7 +690,15 @@ export function renderParamControls(paramDefs = [], current = {}, widgetKey = ''
       const on = val === true;
       return `<button type="button" class="ws-pw-param-bool${on ? ' is-on' : ''}" data-action="board-param-toggle" data-widget-key="${e(widgetKey)}" data-param-key="${e(key)}" aria-pressed="${on ? 'true' : 'false'}" title="${e(label)}">${e(label)}</button>`;
     }
-    const opts = (Array.isArray(p.options) ? p.options : []).map(opt => {
+    const optList = Array.isArray(p.options) ? p.options : [];
+    if (optList.length <= 4) {
+      const btns = optList.map(opt => {
+        const on = opt === val;
+        return `<button type="button" data-action="board-param-pick" data-widget-key="${e(widgetKey)}" data-param-key="${e(key)}" data-param-value="${e(opt)}" aria-pressed="${on ? 'true' : 'false'}">${e(cut(opt, 40))}</button>`;
+      }).join('');
+      return `<div class="ws-segmented ws-pw-param-seg" role="group" aria-label="${e(label)}" data-param-key="${e(key)}">${btns}</div>`;
+    }
+    const opts = optList.map(opt => {
       const selected = opt === val ? ' selected' : '';
       return `<option value="${e(opt)}"${selected}>${e(cut(opt, 40))}</option>`;
     }).join('');

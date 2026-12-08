@@ -432,7 +432,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       assert(tableTextAlpha.includes('PRJ-ALPHA') && !tableTextAlpha.includes('PRJ-BETA'), `scoped to PRJ-ALPHA: ${tableTextAlpha}`);
 
       // Changing choice param `urgency` -> `critical` filters rows to Critical only.
-      await page.selectOption('select[data-param-key="urgency"]', 'critical');
+      await page.click('[data-action="board-param-pick"][data-param-key="urgency"][data-param-value="critical"]');
       await page.waitForFunction(() => !document.querySelector('.ws-pw-table')?.innerText.includes('In progress'));
 
       // Responsive zero-overflow check at 1000, 1440, and 1680 px.

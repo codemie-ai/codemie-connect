@@ -69,31 +69,34 @@ export function resolveBoardItems(installed, ownerPlugin, dashboard, { activeSco
     const def = (targetPlugin.widgets || []).find(w => w.id === targetWidgetId);
     if (!def) return;
 
-    const size = item.size || (def.sizes && def.sizes[0]) || 'M';
+    const allowedSizes = Array.isArray(def.sizes) && def.sizes.length
+      ? def.sizes
+      : (def.kind === 'table' ? ['M', 'L'] : ['S', 'M', 'L']);
+    const validItemSize = ['S', 'M', 'L'].includes(item.size)
+      && !(def.kind === 'table' && item.size === 'S')
+      && allowedSizes.includes(item.size);
+    const size = validItemSize ? item.size : (allowedSizes[0] || (def.kind === 'table' ? 'L' : 'M'));
     const height = item.height === 2 && (def.heights || []).includes(2) ? 2 : 1;
     const widgetKey = `board:${ownerPlugin.id}:${dashboard.id}:${index}`;
     const paramDefs = Array.isArray(def.params) ? def.params : [];
 
     // Start from preset item params, overlay user UI overrides, and inject `thread` when scoped.
     const effectiveParams = {};
-    for (const pd of paramDefs) {
-      if (pd.type === 'thread' || pd.type === 'client') continue;
-      if (pd.default !== undefined && pd.default !== null) effectiveParams[pd.key] = pd.default;
-    }
-    if (item.params && typeof item.params === 'object') {
-      for (const [k, v] of Object.entries(item.params)) {
-        if (v !== undefined && v !== null) effectiveParams[k] = v;
-      }
-    }
-    const over = paramOverrides[widgetKey];
-    if (over && typeof over === 'object') {
-      for (const [k, v] of Object.entries(over)) {
+    const applyValidatedParams = src => {
+      if (!src || typeof src !== 'object') return;
+      for (const [k, v] of Object.entries(src)) {
         const pd = paramDefs.find(p => p.key === k);
         if (!pd || pd.type === 'thread' || pd.type === 'client') continue;
         if (pd.type === 'choice' && Array.isArray(pd.options) && pd.options.includes(v)) effectiveParams[k] = v;
         else if (pd.type === 'bool' && typeof v === 'boolean') effectiveParams[k] = v;
       }
+    };
+    for (const pd of paramDefs) {
+      if (pd.type === 'thread' || pd.type === 'client') continue;
+      if (pd.default !== undefined && pd.default !== null) effectiveParams[pd.key] = pd.default;
     }
+    applyValidatedParams(item.params);
+    applyValidatedParams(paramOverrides[widgetKey]);
     const askParams = { ...effectiveParams };
     if (activeScope) {
       const threadParam = paramDefs.find(p => p.type === 'thread');
@@ -169,10 +172,10 @@ export function renderPluginBoard({
 
   // Preset tabs when the plugin offers more than one dashboard.
   const presetTabs = owner.dashboards.length > 1
-    ? `<div class="ws-seg" role="tablist" aria-label="Dashboard views">${owner.dashboards.map(d => {
+    ? `<div class="ws-segmented" role="tablist" aria-label="Dashboard views">${owner.dashboards.map(d => {
       const active = d.id === dashboard.id;
       const lbl = dashboardLabel(owner, d);
-      return `<button type="button" role="tab" aria-selected="${active}" class="${active ? 'ws-active' : ''}" data-action="plugin-board" data-plugin-id="${e(owner.id)}" data-dashboard="${e(d.id)}">${e(lbl)}</button>`;
+      return `<button type="button" role="tab" aria-selected="${active}" data-action="plugin-board" data-plugin-id="${e(owner.id)}" data-dashboard="${e(d.id)}">${e(lbl)}</button>`;
     }).join('')}</div>`
     : '';
 
@@ -207,7 +210,7 @@ export function renderPluginBoard({
   const newScopeBtn = `<button type="button" class="ws-scope-pill ws-scope-add" data-action="board-scope-new" title="Create a named multi-project or CRM scope">${icon('plus')}<span>Scope</span></button>`;
 
   const customActions = selectedCustom
-    ? `<div class="ws-scope-actions">${button(scopePanelOpen ? 'Done' : 'Configure scope…', {
+    ? `<div class="ws-scope-actions">${button(scopePanelOpen ? 'Done' : 'Configure scope', {
       action: 'board-scope-config',
       variant: scopePanelOpen ? 'primary' : 'secondary',
       size: 'sm',
@@ -243,9 +246,9 @@ export function renderPluginBoard({
         <div class="ws-board-profile-head">
           <div><strong>Configure “${e(cut(selectedCustom.name, 60))}”</strong><span class="ws-muted">Link project codes or CRM filters to this scope.</span></div>
           <div class="ws-board-profile-tabs">
-            ${uniqueProfiles.length > 1 ? `<div class="ws-seg">${uniqueProfiles.map(tp => {
+            ${uniqueProfiles.length > 1 ? `<div class="ws-segmented" role="group" aria-label="Scope providers">${uniqueProfiles.map(tp => {
               const on = activeProfile?.plugin === tp.plugin;
-              return `<button type="button" class="${on ? 'ws-active' : ''}" data-action="board-profile-tab" data-plugin-id="${e(tp.plugin)}">${e(cut(tp.label || tp.pluginName, 40))}</button>`;
+              return `<button type="button" aria-pressed="${on}" data-action="board-profile-tab" data-plugin-id="${e(tp.plugin)}">${e(cut(tp.label || tp.pluginName, 40))}</button>`;
             }).join('')}</div>` : ''}
             ${button('Done', { action: 'board-scope-config', variant: 'primary', size: 'sm', iconName: 'check' })}
           </div>
@@ -443,12 +446,14 @@ export function createPluginBoardController({
   }
 
   async function open(pluginId, dashboardId, scopeOverride) {
+    const openSeq = ++requestSeq;
     const changedBoard = state.pluginId !== pluginId || state.dashboardId !== dashboardId;
     state.pluginId = pluginId;
     state.dashboardId = dashboardId;
     if (scopeOverride !== undefined) state.activeScope = scopeOverride;
     if (changedBoard) state.answers = new Map();
     await loadScopes();
+    if (openSeq !== requestSeq) return;
     const { owner, dashboard } = activeOwnerAndBoard();
     if (owner && dashboard && state.dashboardId !== dashboard.id) {
       state.dashboardId = dashboard.id;
@@ -536,6 +541,13 @@ export function createPluginBoardController({
         state.paramOverrides[wk] = { ...(state.paramOverrides[wk] || {}), [pk]: el.value };
         return loadWidgets();
       }
+      case 'board-param-pick': {
+        const wk = el.dataset.widgetKey;
+        const pk = el.dataset.paramKey;
+        if (!wk || !pk || el.dataset.paramValue === undefined) return undefined;
+        state.paramOverrides[wk] = { ...(state.paramOverrides[wk] || {}), [pk]: el.dataset.paramValue };
+        return loadWidgets();
+      }
       case 'board-param-toggle': {
         const wk = el.dataset.widgetKey;
         const pk = el.dataset.paramKey;
@@ -566,7 +578,7 @@ export function createPluginBoardController({
           title: 'New scope',
           size: 'sm',
           submit: 'Create scope',
-          body: field('Scope name', textInput('name', '', { placeholder: 'e.g. AI Engineering Unit or Q4 Pursuits', required: true, maxlength: 60 })),
+          body: field('Scope name', textInput({ name: 'name', placeholder: 'e.g. AI Engineering Unit or Q4 Pursuits', required: true, maxlength: 60 })),
           onSubmit: async form => {
             const name = String(form.get('name') || '').trim();
             if (!name) return;
@@ -590,7 +602,7 @@ export function createPluginBoardController({
           title: 'Rename scope',
           size: 'sm',
           submit: 'Save',
-          body: field('Scope name', textInput('name', currentName, { required: true, maxlength: 60 })),
+          body: field('Scope name', textInput({ name: 'name', value: currentName, required: true, maxlength: 60 })),
           onSubmit: async form => {
             const name = String(form.get('name') || '').trim();
             if (!name) return;

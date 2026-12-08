@@ -1936,6 +1936,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-pw-vtrack{position:relative;width:100%;height:100%;background:color-mix(in srgb,var(--ws-raised) 55%,transparent);border-radius:4px;overflow:hidden}
 .ws-pw-vbar{position:absolute;left:15%;width:70%;border-radius:3px}
 .ws-pw-vstack{display:flex;flex-direction:column-reverse;justify-content:flex-start}
+.ws-pw-vgroup{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;height:100%}
 .ws-pw-vseg{display:block;width:100%}
 .ws-pw-vcol small{font-size:10px;color:var(--ws-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-pw-line-wrap{position:relative;display:grid;gap:4px}
@@ -1978,6 +1979,7 @@ button.ws-source-chip:hover .ws-icon{color:var(--ws-link)}
 .ws-pw-more-btn{margin-top:8px;background:none;border:0;padding:4px 0;color:var(--ws-link);font-size:12px;font-weight:500}
 .ws-pw-more-btn:hover{text-decoration:underline}
 .ws-pw-params{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ws-pw-param-seg button{height:22px;padding:0 8px;font-size:11px;font-weight:500}
 .ws-pw-param-select{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ws-muted)}
 .ws-pw-param-select>span{display:none}
 .ws-pw-param-select select{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--ws-border);background:var(--ws-card-2);color:var(--ws-text);font-size:11px}

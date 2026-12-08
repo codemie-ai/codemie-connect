@@ -1023,19 +1023,39 @@ test('echo_in_a_plugins_own_words_reads_connect_and_a_users_notes_stay_as_writte
 
 test('plugin_bridge_renders_thread_profile_slot_inside_sandboxed_frame', async () => {
   const afterSeen = [];
+  let loadedVal = 'loading';
   const t = await connected(ctx => {
     ctx.slots.add('thread.profile', {
       id: 'projects',
+      label: 'Old label',
+      render: () => 'old',
+    });
+    // Duplicate id replaces earlier registration.
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
       label: 'Project scope',
-      render: thread => `<div class="picker">Scope ${thread.id} (${thread.name})</div>`,
-      after: (_box, thread) => afterSeen.push(thread.id),
+      render: thread => `<div class="picker">Scope ${thread.id} (${thread.name}) client=${String(thread.client)} state=${loadedVal}</div>`,
+      after: (_box, thread) => {
+        afterSeen.push({ id: thread.id, client: thread.client });
+        loadedVal = 'ready';
+        // Calling ctx.render() inside after() must re-render HTML WITHOUT re-invoking after() in a loop!
+        ctx.render();
+      },
+    });
+    ctx.slots.add('thread.profile', {
+      id: 'broken',
+      label: 'Broken slot',
+      render: () => { throw new Error('boom-slot'); },
     });
   }, { id: 'scoped' });
 
   const contrib = t.got.filter(m => m.kind === 'contribution').at(-1);
   assert.ok(contrib, 'emits contribution with threadProfiles');
   assert.ok(checkFromFrame(contrib), 'window schema accepts threadProfiles contribution');
-  assert.deepEqual(contrib.threadProfiles, [{ id: 'projects', label: 'Project scope' }]);
+  assert.deepEqual(contrib.threadProfiles, [
+    { id: 'projects', label: 'Project scope' },
+    { id: 'broken', label: 'Broken slot' },
+  ]);
 
   const showMsg = {
     v: V,
@@ -1047,8 +1067,18 @@ test('plugin_bridge_renders_thread_profile_slot_inside_sandboxed_frame', async (
   };
   assert.ok(checkFromWindow(showMsg), 'frame schema accepts thread-profile show target');
   t.send(showMsg);
-  await settle(30);
+  await settle(40);
 
-  assert.match(t.fw.els['cx-main'].innerHTML, /Scope scope-alpha-123 \(Alpha\)/);
-  assert.deepEqual(afterSeen, ['scope-alpha-123']);
+  assert.match(t.fw.els['cx-main'].innerHTML, /Scope scope-alpha-123 \(Alpha\) client=null state=ready/);
+  assert.match(t.fw.els['cx-main'].innerHTML, /boom-slot/);
+  assert.deepEqual(afterSeen, [{ id: 'scope-alpha-123', client: null }]);
+
+  // Switching to a different scope id runs after() once for the new scope.
+  t.send({
+    ...showMsg,
+    target: { view: 'thread-profile', thread: { id: 'scope-beta-456', name: 'Beta' } },
+  });
+  await settle(40);
+  assert.equal(afterSeen.length, 2);
+  assert.deepEqual(afterSeen[1], { id: 'scope-beta-456', client: null });
 });

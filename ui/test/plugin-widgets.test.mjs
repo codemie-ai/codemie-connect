@@ -252,3 +252,33 @@ test('widget_renderer_escapes_every_chart_and_table_surface_and_rejects_bad_link
   assert.match(controls, /data-param-key="mine"/);
   assert.doesNotMatch(controls, /data-param-key="thread"/);
 });
+
+test('empty_charts_preserve_note_and_upright_multi_series_bar_renders_side_by_side_groups', () => {
+  for (const type of ['donut', 'bars', 'bar', 'line', 'funnel']) {
+    const emptyHtml = renderWidgetBody('chart', {
+      type,
+      points: [],
+      note: 'Link a project in Configure scope.',
+    }, { size: 'M' });
+    assert.match(emptyHtml, /Nothing to show yet\./);
+    assert.match(emptyHtml, /Link a project in Configure scope\./, `missing note on empty ${type}`);
+  }
+
+  const groupedBar = renderWidgetBody('chart', {
+    type: 'bar',
+    series: [{ key: 'open', label: 'Open' }, { key: 'closed', label: 'Closed' }],
+    points: [{ label: 'W1', values: { open: 4, closed: -2 } }],
+  }, { size: 'M' });
+  assert.match(groupedBar, /ws-pw-vgroup/);
+  assert.doesNotMatch(groupedBar, /ws-pw-vstack/);
+
+  // Duplicate mix series keys across columns are deduplicated in the table legend.
+  const mixTable = renderWidgetBody('table', {
+    columns: [
+      { key: 'm1', label: 'Mix 1', kind: 'mix', series: [{ key: 'a', label: 'Alpha' }] },
+      { key: 'm2', label: 'Mix 2', kind: 'mix', series: [{ key: 'a', label: 'Alpha' }] },
+    ],
+    rows: [{ id: 'r1', cells: { m1: { parts: [{ key: 'a', value: 2 }] }, m2: { parts: [{ key: 'a', value: 3 }] } } }],
+  }, { size: 'L' });
+  assert.equal((mixTable.match(/Alpha/g) || []).length, 3, '2 title attrs + 1 deduplicated legend item');
+});
