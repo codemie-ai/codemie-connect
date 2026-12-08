@@ -79,13 +79,16 @@ function navGroup({ id, label, icon: glyph }, rows, { folded, rail, cls = '' }) 
  *  with one page: its row is that page. With several: the row is the plugin (it opens the first
  *  page), and its pages are listed under it while one is open. Labels and badges are the plugin's
  *  text; a badge is a dot on the rail. */
-function pluginRows(activities = [], current = null, rail = false) {
+function pluginRows(items = [], current = null, rail = false) {
   const cls = rail ? 'ws-count ws-count-dot' : 'ws-count';
   const badge = text => (text ? `<small class="${cls}">${e(text)}</small>` : '');
   const byPlugin = new Map();
-  for (const a of activities) byPlugin.set(a.plugin, [...(byPlugin.get(a.plugin) || []), a]);
-  const isOpen = a => !!current && current.plugin === a.plugin && current.id === a.id;
-  const page = (a, glyph) => `<button type="button" data-action="plugin-page" data-plugin-id="${e(a.plugin)}" data-activity="${e(a.id)}" title="${e(a.label)}" data-tip="${e(a.label)}" ${isOpen(a) ? 'aria-current="page"' : ''}>${glyph}<span>${e(a.label)}</span>${badge(a.badge)}</button>`;
+  for (const a of items) byPlugin.set(a.plugin, [...(byPlugin.get(a.plugin) || []), a]);
+  const isOpen = a => !!current && current.plugin === a.plugin && current.id === a.id && (!current.kind || !a.kind || current.kind === a.kind);
+  const actionAttrs = a => (a.kind === 'board'
+    ? `data-action="plugin-board" data-plugin-id="${e(a.plugin)}" data-dashboard="${e(a.id)}"`
+    : `data-action="plugin-page" data-plugin-id="${e(a.plugin)}" data-activity="${e(a.id)}"`);
+  const page = (a, glyph) => `<button type="button" ${actionAttrs(a)} title="${e(a.label)}" data-tip="${e(a.label)}" ${isOpen(a) ? 'aria-current="page"' : ''}>${glyph}<span>${e(a.label)}</span>${badge(a.badge)}</button>`;
   return [...byPlugin.values()].map(pages => {
     const [first] = pages;
     const here = !!current && current.plugin === first.plugin;
@@ -93,15 +96,16 @@ function pluginRows(activities = [], current = null, rail = false) {
     const total = rollUp(pages.map(a => a.badge));
     if (pages.length === 1) return row(`plugin:${first.plugin}`, first.label, page(first, mark), { current: here, badge: total, mark });
     const name = first.pluginName || first.label;
-    const head = `<button type="button" data-nav="plugin" data-action="plugin-page" data-plugin-id="${e(first.plugin)}" data-activity="${e(first.id)}" title="${e(name)}" data-tip="${e(name)}"${here ? ' class="ws-nav-in"' : ''}>${mark}<span>${e(name)}</span>${here ? '' : badge(total)}</button>`;
+    const head = `<button type="button" data-nav="plugin" ${actionAttrs(first)} title="${e(name)}" data-tip="${e(name)}"${here ? ' class="ws-nav-in"' : ''}>${mark}<span>${e(name)}</span>${here ? '' : badge(total)}</button>`;
     const subs = here ? `<div class="ws-nav-subs">${pages.map(a => page(a, '')).join('')}</div>` : '';
     return row(`plugin:${first.plugin}`, name, head + subs, { current: here, badge: total, mark });
   });
 }
 
-/** The menu's Plugins group ('' while no enabled plugin adds a page). */
-export function pluginNav(activities = [], current = null, { rail = false, folded = {} } = {}) {
-  const rows = pluginRows(activities, current, rail);
+/** The menu's Plugins group ('' while no enabled plugin adds a page or dashboard). */
+export function pluginNav(activities = [], current = null, { rail = false, folded = {}, boards = [] } = {}) {
+  const combined = [...activities, ...boards];
+  const rows = pluginRows(combined, current, rail);
   if (!rows.length) return '';
   return navGroup(PLUGINS_GROUP, rows, { folded: groupFolded('plugins', folded, rows.length), rail, cls: ' ws-plugin-nav' });
 }
@@ -132,7 +136,7 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
   const connected = c && c.status !== 'disconnected';
   return `<aside class="ws-sidebar${sidebarCollapsed ? ' ws-sidebar-rail' : ''}">
       <div class="ws-brand"><span class="ws-brand-logo" role="img" aria-label="EPAM AI/Run CodeMie Connect"><img class="ws-logo-dark" src="workspace/assets/logo-full-dark.svg" alt=""><img class="ws-logo-light" src="workspace/assets/logo-full-light.svg" alt=""></span><button type="button" class="ws-brand-toggle" data-action="sidebar-toggle" aria-expanded="${!sidebarCollapsed}" aria-label="${toggleTitle}" title="${toggleTitle} (${shortcut})" data-tip="${toggleTitle}">${icon(sidebarCollapsed ? 'chevron-right' : 'chevron-left')}</button></div>
-      <nav class="ws-nav ws-main-nav" aria-label="Main navigation"><div class="ws-nav-group ws-nav-home">${pageRow('today').html}</div>${groups}${pluginNav(plugins.activities, plugins.current, { rail: sidebarCollapsed, folded: sidebarFolded })}</nav>
+      <nav class="ws-nav ws-main-nav" aria-label="Main navigation"><div class="ws-nav-group ws-nav-home">${pageRow('today').html}</div>${groups}${pluginNav(plugins.activities, plugins.current, { rail: sidebarCollapsed, folded: sidebarFolded, boards: plugins.boards })}</nav>
       <div class="ws-sidebar-bottom">
         <button type="button" class="ws-user" data-action="settings-tab" data-tab="microsoft" title="${connected ? 'Microsoft 365 account' : 'Connect Microsoft 365'}" data-tip="${e(connected ? c.displayName : 'Connect Microsoft 365')}">
           ${avatar({ name: c?.displayName || w.name, photo: c?.photo, size: 28 })}
@@ -152,7 +156,7 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
         ${bell(pendingDecisions, held)}
       </div>
     </header>
-    <main class="ws-main" id="workspace-main"><div class="ws-page" id="workspace-page"></div></main>`;
+    <main class="ws-main" id="workspace-main"${route === 'boards' ? ' data-plugin-clip' : ''}><div class="ws-page" id="workspace-page"></div></main>`;
 }
 
 /** The topbar bell: decisions and failed work, and the replies the Twin holds for approval. With

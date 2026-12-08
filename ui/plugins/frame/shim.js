@@ -389,6 +389,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           if (!item || typeof item !== 'object') throw new Error(`slots.add(“${name}”) needs an item`);
           if (!s.slots.has(name)) s.slots.set(name, []);
           s.slots.get(name).push(item);
+          if (name === 'thread.profile') changed();
         },
         // The slots Connect draws: a meeting's chip, ⋯ items and the line while its notes run.
         list: () => [...DRAWN_SLOTS],
@@ -611,6 +612,10 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
 
   function contribute() {
     if (s.unloaded) return;
+    const threadProfiles = (s.slots.get('thread.profile') || [])
+      .filter(x => x && typeof x.id === 'string' && ITEM_ID.test(x.id) && typeof x.render === 'function')
+      .slice(0, MAX_LIST)
+      .map(x => ({ id: x.id, label: label(x.label, x.id) }));
     const c = {
       activities: [...s.activities.values()].slice(0, MAX_LIST).map(a => ({ id: a.id, label: label(a.label, a.id), badge: badgeOf(a) })),
       sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x), ...claims(x) })),
@@ -618,6 +623,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
       panels: [...s.panels.values()].slice(0, MAX_LIST).map(p => ({ id: p.id, label: label(p.label, p.id) })),
       palette: s.palette.map(p => ({ label: label(p.label, 'Run'), keywords: String(p.keywords ?? '').slice(0, 200) })),
       widgets: [...s.draws.keys()].slice(0, MAX_LIST),
+      ...(threadProfiles.length ? { threadProfiles } : {}),
     };
     const json = JSON.stringify(c);
     if (json === s.sent) return;
@@ -711,6 +717,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   function viewName(t) {
     if (t.view === 'activity') return `Page “${t.activity}”`;
     if (t.view === 'section') return `Section “${t.section}”`;
+    if (t.view === 'thread-profile') return 'Scope profile';
     return 'Card';
   }
 
@@ -718,6 +725,21 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     if (t.view === 'activity') return s.activities.get(t.activity);
     if (t.view === 'section') return s.sections.get(t.section);
     if (t.view === 'card') return s.card;
+    if (t.view === 'thread-profile') {
+      const items = (s.slots.get('thread.profile') || []).filter(x => typeof x?.render === 'function');
+      if (!items.length || !t.thread) return null;
+      const arg = { id: String(t.thread.id), name: String(t.thread.name || '') };
+      return {
+        id: 'thread.profile',
+        render: () => items.map((it, idx) => `<div class="cx-thread-slot" data-slot-idx="${idx}">${String(it.render({ ...arg }) ?? '')}</div>`).join(''),
+        after: mainEl => {
+          const boxes = mainEl?.querySelectorAll?.('[data-slot-idx]') || [];
+          items.forEach((it, idx) => {
+            if (typeof it.after === 'function') it.after(boxes[idx] || mainEl, { ...arg });
+          });
+        },
+      };
+    }
     return null;
   }
 
@@ -762,7 +784,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           : s.applied ? '<p class="cx-missing">This page isn’t available any more.</p>'
             : '<div class="skeleton"><i></i><i></i><i></i></div>';
       }
-      if (view && t.view !== 'card') panel = pickPanel();
+      if (view && t.view !== 'card' && t.view !== 'thread-profile') panel = pickPanel();
     } catch (e) {
       html = `<p class="error">${esc(errorOf(e).message)}</p>`;
       pageError(`${viewName(t)}: ${errorOf(e).message}`);

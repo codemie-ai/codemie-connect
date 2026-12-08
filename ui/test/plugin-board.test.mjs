@@ -1,0 +1,261 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { renderShell } from '../workspace/shell.js';
+import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
+import {
+  pluginBoards,
+  renderPluginBoard,
+  createPluginBoardController,
+} from '../workspace/view-plugin-board.js';
+
+const INSTALLED = [
+  {
+    id: 'alpha-staffing',
+    name: 'Alpha Staffing',
+    enabled: true,
+    problem: null,
+    loadError: null,
+    widgets: [
+      {
+        id: 'stages',
+        label: 'Positions by stage',
+        kind: 'chart',
+        sizes: ['M', 'L'],
+        heights: [1],
+        params: [
+          { key: 'thread', label: 'Project', type: 'thread' },
+          { key: 'by', label: 'Group by', type: 'choice', options: ['stage', 'status'], default: 'stage' },
+        ],
+      },
+      {
+        id: 'attention',
+        label: 'Needs attention',
+        kind: 'table',
+        sizes: ['M', 'L'],
+        heights: [1, 2],
+        params: [
+          { key: 'thread', label: 'Project', type: 'thread' },
+          { key: 'urgency', label: 'Urgency', type: 'choice', options: ['all', 'critical'], default: 'all' },
+        ],
+      },
+    ],
+    dashboards: [
+      {
+        id: 'staffing-client',
+        kind: 'client',
+        name: 'Staffing',
+        about: 'Client staffing overview',
+        items: [
+          { widget: 'stages', size: 'M' },
+          { widget: 'plugin:alpha-time:timeoff', size: 'M' },
+          { widget: 'attention', size: 'L', height: 2, row: true },
+        ],
+      },
+      {
+        id: 'staffing-thread',
+        kind: 'thread',
+        name: 'Staffing',
+        about: 'Per-project staffing',
+        items: [{ widget: 'attention', size: 'L' }],
+      },
+    ],
+  },
+  {
+    id: 'disabled-board',
+    name: 'Disabled Board',
+    enabled: false,
+    problem: null,
+    widgets: [{ id: 'x', label: 'X', kind: 'card' }],
+    dashboards: [{ id: 'd1', kind: 'client', name: 'Off', items: [{ widget: 'x' }] }],
+  },
+];
+
+test('sidebar_lists_plugin_dashboards_alongside_activities', () => {
+  const boards = pluginBoards(INSTALLED);
+  assert.equal(boards.length, 2);
+  assert.equal(boards[0].plugin, 'alpha-staffing');
+  assert.equal(boards[0].label, 'Staffing (Overview)');
+  assert.equal(boards[1].label, 'Staffing (Project)');
+
+  const s = buildSnapshot(Date.now(), { zone: 'Europe/Kyiv' });
+  const html = renderShell({
+    snapshot: s,
+    route: 'boards',
+    resolvedDark: true,
+    plugins: {
+      activities: [{ plugin: 'obsidian', pluginName: 'Knowledge', id: 'knowledge', label: 'Knowledge', badge: '' }],
+      boards,
+      current: { plugin: 'alpha-staffing', id: 'staffing-client' },
+    },
+  });
+  assert.match(html, /data-action="plugin-page" data-plugin-id="obsidian"/);
+  assert.match(html, /data-action="plugin-board" data-plugin-id="alpha-staffing" data-dashboard="staffing-client"/);
+  assert.match(html, /Staffing \(Overview\)/);
+  assert.doesNotMatch(html, /disabled-board/);
+});
+
+test('board_renders_rows_sizes_and_scope_pills_and_omits_missing_cross_plugin_widgets', () => {
+  const answers = new Map([
+    ['0', {
+      key: '0',
+      plugin: 'alpha-staffing',
+      pluginName: 'Alpha Staffing',
+      widget: 'stages',
+      kind: 'chart',
+      label: 'Positions by stage',
+      size: 'M',
+      height: 1,
+      data: { type: 'donut', center: { value: 5, label: 'to staff' }, points: [{ label: 'Open', value: 5 }] },
+    }],
+    // Notice key '1' (`plugin:alpha-time:timeoff`) is omitted because alpha-time is not installed!
+    ['2', {
+      key: '2',
+      plugin: 'alpha-staffing',
+      pluginName: 'Alpha Staffing',
+      widget: 'attention',
+      kind: 'table',
+      label: 'Needs attention',
+      size: 'L',
+      height: 2,
+      data: {
+        columns: [{ key: 'pos', label: 'Position' }],
+        rows: [{ id: 'r1', cells: { pos: 'Senior Engineer' } }],
+      },
+    }],
+  ]);
+
+  const html = renderPluginBoard({
+    installed: INSTALLED,
+    pluginId: 'alpha-staffing',
+    dashboardId: 'staffing-client',
+    scopes: {
+      auto: [{ id: 'watch-alpha-prj-one', code: 'PRJ-ONE', namespace: 'alpha' }],
+      custom: [{ id: 'scope-unit-a1b2c3', name: 'Core Unit' }],
+    },
+    activeScope: 'watch-alpha-prj-one',
+    answers,
+    loading: false,
+    refreshing: false,
+    paramOverrides: {},
+    widgetUi: {},
+    scopePanelOpen: false,
+    threadProfiles: [],
+  });
+
+  // Scope pills render All + auto project pill + custom scope pill.
+  assert.match(html, /data-action="board-scope-pick" data-scope=""/);
+  assert.match(html, /data-action="board-scope-pick" data-scope="watch-alpha-prj-one"[^>]*aria-pressed="true"[^>]*>PRJ-ONE</);
+  assert.match(html, /data-action="board-scope-pick" data-scope="scope-unit-a1b2c3"[^>]*>Core Unit</);
+  // Tile 0 is size M (w=6), Tile 2 starts a new row and is size L (w=12, height 2); missing cross-plugin tile 1 is omitted cleanly!
+  assert.match(html, /ws-board-tile-m/);
+  assert.match(html, /ws-board-tile-l/);
+  assert.match(html, /ws-board-row-break/);
+  assert.doesNotMatch(html, /alpha-time/);
+  assert.match(html, /Senior Engineer/);
+});
+
+test('board_controller_passes_selected_scope_and_param_overrides_to_ask_widgets', async () => {
+  const askedBatches = [];
+  let renderCount = 0;
+  const ctrl = createPluginBoardController({
+    getInstalled: () => INSTALLED,
+    request: async (op, data) => {
+      if (op === 'scopes_list') {
+        return {
+          auto: [{ id: 'watch-alpha-prj-one', code: 'PRJ-ONE', namespace: 'alpha' }],
+          custom: [],
+        };
+      }
+      if (op === 'ask_widgets') {
+        askedBatches.push(data.items);
+        return data.items.map(it => ({
+          key: it.key,
+          plugin: it.plugin,
+          pluginName: 'Alpha Staffing',
+          widget: it.widget,
+          kind: 'card',
+          label: it.widget,
+          size: it.size || 'M',
+          height: it.height || 1,
+          data: { title: `ok:${it.params?.thread || 'ALL'}:${it.params?.by || it.params?.urgency || ''}` },
+        }));
+      }
+      return null;
+    },
+    callPlugin: async () => ({}),
+    render: async () => { renderCount += 1; },
+    openModal: () => {},
+    toast: () => {},
+  });
+
+  await ctrl.open('alpha-staffing', 'staffing-client');
+  assert.equal(askedBatches.length, 1);
+  // Initially All scope: no `thread` param sent.
+  assert.equal(askedBatches[0][0].params.thread, undefined);
+
+  // Pick auto project scope -> re-asks with thread = 'watch-alpha-prj-one'.
+  await ctrl.handle('board-scope-pick', { dataset: { scope: 'watch-alpha-prj-one' } });
+  assert.equal(askedBatches.length, 2);
+  assert.equal(askedBatches[1].length, 2);
+  assert.equal(askedBatches[1].find(x => x.key === '0').params.thread, 'watch-alpha-prj-one');
+  assert.equal(askedBatches[1].find(x => x.key === '2').params.thread, 'watch-alpha-prj-one');
+
+  // Override choice param `by` on item '0' -> re-asks with `by: 'status'` and keeps active scope.
+  await ctrl.handle('board-param-select', { dataset: { widgetKey: 'board:alpha-staffing:staffing-client:0', paramKey: 'by' }, value: 'status' });
+  assert.equal(askedBatches.length, 3);
+  const stagesItem = askedBatches[2].find(x => x.key === '0');
+  assert.equal(stagesItem.params.by, 'status');
+  assert.equal(stagesItem.params.thread, 'watch-alpha-prj-one');
+  assert.ok(renderCount >= 3);
+});
+
+test('board_controller_ignores_stale_out_of_order_widget_answers', async () => {
+  const resolvers = [];
+  const ctrl = createPluginBoardController({
+    getInstalled: () => INSTALLED,
+    request: async (op, data) => {
+      if (op === 'scopes_list') return { auto: [{ id: 'watch-alpha-p1', code: 'P1', namespace: 'alpha' }, { id: 'watch-alpha-p2', code: 'P2', namespace: 'alpha' }], custom: [] };
+      if (op === 'ask_widgets') {
+        return new Promise(resolve => {
+          resolvers.push({ scope: data.items[0]?.params?.thread || 'ALL', items: data.items, resolve });
+        });
+      }
+      return null;
+    },
+    callPlugin: async () => ({}),
+    render: async () => {},
+    openModal: () => {},
+    toast: () => {},
+  });
+
+  const pOpen = ctrl.open('alpha-staffing', 'staffing-thread');
+  // Wait a microtask for scopes_list to finish and first ask_widgets to start.
+  await new Promise(r => setTimeout(r, 10));
+  const pFirstScope = ctrl.handle('board-scope-pick', { dataset: { scope: 'watch-alpha-p1' } });
+  const pSecondScope = ctrl.handle('board-scope-pick', { dataset: { scope: 'watch-alpha-p2' } });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(resolvers.length, 3);
+
+  // Resolve the LATEST request ('watch-alpha-p2') FIRST:
+  resolvers[2].resolve([{
+    key: '0', plugin: 'alpha-staffing', pluginName: 'Alpha', widget: 'attention', kind: 'card', label: 'Attention', size: 'L', height: 1,
+    data: { title: 'FRESH-P2' },
+  }]);
+  await pSecondScope;
+  assert.equal(ctrl.state.answers.get('0')?.data?.title, 'FRESH-P2');
+
+  // Now resolve the STALE earlier requests ('watch-alpha-p1' and 'ALL') AFTER:
+  resolvers[1].resolve([{
+    key: '0', plugin: 'alpha-staffing', pluginName: 'Alpha', widget: 'attention', kind: 'card', label: 'Attention', size: 'L', height: 1,
+    data: { title: 'STALE-P1' },
+  }]);
+  resolvers[0].resolve([{
+    key: '0', plugin: 'alpha-staffing', pluginName: 'Alpha', widget: 'attention', kind: 'card', label: 'Attention', size: 'L', height: 1,
+    data: { title: 'STALE-ALL' },
+  }]);
+  await Promise.all([pOpen, pFirstScope]);
+
+  // Active state MUST still hold FRESH-P2, never overwritten by stale replies!
+  assert.equal(ctrl.state.activeScope, 'watch-alpha-p2');
+  assert.equal(ctrl.state.answers.get('0')?.data?.title, 'FRESH-P2');
+});

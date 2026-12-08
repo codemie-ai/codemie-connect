@@ -24,7 +24,7 @@ const SANDBOX = 'allow-scripts';
 const DRAW_TIMEOUT_MS = 5000;
 /** A frame not on screen may still navigate this long after the window ran its palette entry. */
 const PALETTE_GRACE_MS = 3000;
-const EMPTY = Object.freeze({ activities: [], sections: [], card: false, panels: [], palette: [], widgets: [] });
+const EMPTY = Object.freeze({ activities: [], sections: [], card: false, panels: [], palette: [], widgets: [], threadProfiles: [] });
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const ITEM_ID = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
 /** The most page errors kept for one frame. */
@@ -233,7 +233,13 @@ export function createPluginHost({
       }
       case 'contribution':
         rec.contrib = {
-          activities: m.activities, sections: m.sections, card: m.card, panels: m.panels, palette: m.palette, widgets: m.widgets,
+          activities: m.activities,
+          sections: m.sections,
+          card: m.card,
+          panels: m.panels,
+          palette: m.palette,
+          widgets: m.widgets,
+          threadProfiles: m.threadProfiles || [],
         };
         return onChange();
       case 'event': return event(rec, m);
@@ -337,6 +343,9 @@ export function createPluginHost({
     if (t.view === 'activity') return { view: 'activity', activity: String(t.activity), route: String(t.route || '') };
     if (t.view === 'section') return { view: 'section', section: String(t.section) };
     if (t.view === 'card') return { view: 'card' };
+    if (t.view === 'thread-profile' && t.thread) {
+      return { view: 'thread-profile', thread: { id: String(t.thread.id), name: String(t.thread.name || '') } };
+    }
     return { view: 'none' };
   }
 
@@ -344,15 +353,20 @@ export function createPluginHost({
     if (t?.view === 'activity') return { view: `${t.id}:${t.activity}`, section: '', route: String(t.route || '') };
     if (t?.view === 'section') return { view: 'settings', section: `${t.id}:${t.section}`, route: '' };
     if (t?.view === 'card') return { view: 'settings', section: 'plugins', route: '' };
+    if (t?.view === 'thread-profile') return { view: 'boards', section: '', route: String(t.thread?.id || '') };
     const w = whereNow() || {};
     return { view: String(w.view || ''), section: String(w.section || ''), route: String(w.route || '') };
   }
 
-  /** Shows one plugin's page, Settings section or card (`{id, view, activity, route, section}`), or
+  /** Shows one plugin's page, Settings section, card or scope profile (`{id, view, ...}`), or
    *  none (null); the others are told where the window is. */
   function show(next) {
-    const t = next && frames.has(next.id) && ['activity', 'section', 'card'].includes(next.view)
-      && (next.view === 'card' || ITEM_ID.test(String(next.activity ?? next.section ?? ''))) ? next : null;
+    const valid = next && frames.has(next.id) && (
+      next.view === 'card'
+      || (next.view === 'thread-profile' && next.thread && typeof next.thread.id === 'string' && next.thread.id.length <= 80)
+      || (['activity', 'section'].includes(next.view) && ITEM_ID.test(String(next.activity ?? next.section ?? '')))
+    );
+    const t = valid ? next : null;
     const same = JSON.stringify(t) === JSON.stringify(target);
     target = t;
     for (const rec of frames.values()) {
@@ -403,7 +417,7 @@ export function createPluginHost({
         // A card takes the height its frame reports; until then the frame is laid out a pixel high,
         // so it can measure what it drew (a hidden frame has no layout to measure). So does a
         // section that shows its settings as Connect's fields, which sit above or below it.
-        const card = target?.view === 'card' || (target?.view === 'section'
+        const card = target?.view === 'card' || target?.view === 'thread-profile' || (target?.view === 'section'
           && rec.contrib.sections.some(x => x.id === target.section && x.settings?.length));
         if (card) slot.style.height = `${Math.max(rec.height, 1)}px`;
         const r = slot.getBoundingClientRect();
@@ -504,6 +518,8 @@ export function createPluginHost({
     activities: () => list('activities'),
     /** Their Settings sections: [{plugin, pluginName, id, label, badge, settings?, at?}]. */
     sections: () => list('sections'),
+    /** Their scope profile slots (`thread.profile`): [{plugin, pluginName, id, label}]. */
+    threadProfiles: () => list('threadProfiles'),
     /** What one plugin's frame has: {loaded, ready, error (the last), errors (each page error it
      *  reported), height, card, sections, palette, widgets, activities}. */
     status(id) {

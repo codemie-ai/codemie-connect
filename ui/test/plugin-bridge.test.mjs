@@ -1020,3 +1020,35 @@ test('echo_in_a_plugins_own_words_reads_connect_and_a_users_notes_stay_as_writte
   assert.equal(renameHost('Echo posts your standup when the meeting ends', fromRust), 'Connect posts your standup when the meeting ends');
   assert.equal(renameHost("Ask in Echo's panel", fromRust), "Ask in Connect's terminal");
 });
+
+test('plugin_bridge_renders_thread_profile_slot_inside_sandboxed_frame', async () => {
+  const afterSeen = [];
+  const t = await connected(ctx => {
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
+      label: 'Project scope',
+      render: thread => `<div class="picker">Scope ${thread.id} (${thread.name})</div>`,
+      after: (_box, thread) => afterSeen.push(thread.id),
+    });
+  }, { id: 'scoped' });
+
+  const contrib = t.got.filter(m => m.kind === 'contribution').at(-1);
+  assert.ok(contrib, 'emits contribution with threadProfiles');
+  assert.ok(checkFromFrame(contrib), 'window schema accepts threadProfiles contribution');
+  assert.deepEqual(contrib.threadProfiles, [{ id: 'projects', label: 'Project scope' }]);
+
+  const showMsg = {
+    v: V,
+    id: 0,
+    kind: 'event',
+    type: 'show',
+    target: { view: 'thread-profile', thread: { id: 'scope-alpha-123', name: 'Alpha' } },
+    where: { view: 'boards', section: '', route: 'alpha' },
+  };
+  assert.ok(checkFromWindow(showMsg), 'frame schema accepts thread-profile show target');
+  t.send(showMsg);
+  await settle(30);
+
+  assert.match(t.fw.els['cx-main'].innerHTML, /Scope scope-alpha-123 \(Alpha\)/);
+  assert.deepEqual(afterSeen, ['scope-alpha-123']);
+});
