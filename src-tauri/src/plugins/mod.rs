@@ -20,6 +20,7 @@ pub mod market;
 pub mod phrases;
 pub mod protocol;
 pub mod registry;
+pub mod scripts;
 pub mod services;
 #[cfg(test)]
 pub(crate) mod testkit;

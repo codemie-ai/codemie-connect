@@ -63,8 +63,13 @@ pub const CATALOG: &[(&str, Support)] = &[
     ("files", Support::Unsupported),
     ("work", Support::Supported),
     ("signin", Support::Partial(Cow::Borrowed("Only GitHub sign-in is available"))),
-    ("scripts", Support::Unsupported),
-    ("ai", Support::Unsupported),
+    ("scripts", Support::Supported),
+    (
+        "ai",
+        Support::Partial(Cow::Borrowed(
+            "Connect already runs Claude through your CodeMie profile (Settings → Claude); it adds no other profile",
+        )),
+    ),
     ("skills", Support::Supported),
     ("m365", Support::Supported),
 ];
@@ -193,9 +198,10 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
                 key: key.clone(),
                 why,
             };
-            // `skills` is a plain `true` in Echo's manifests; every other key is an object.
+            // `skills` is a plain `true` in Echo's manifests; `scripts` is a list; every other key
+            // is an object.
             let plain_true = key == "skills" && value == &Value::Bool(true);
-            if !(value.is_object() || plain_true) {
+            if key != "scripts" && !(value.is_object() || plain_true) {
                 return Err(bad("it must be an object".into()));
             }
             let text = describe(key, value).map_err(bad)?;
@@ -635,7 +641,28 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             }
             Ok(text)
         }
-        "scripts" => Ok("Run programs from its package on this computer with your rights".into()),
+        "scripts" => {
+            let list = super::scripts::declared(v)?;
+            let named: Vec<String> = list
+                .iter()
+                .map(|s| {
+                    if s.timeout > 300 {
+                        let limit = if s.timeout % 60 == 0 {
+                            format!("{} min", s.timeout / 60)
+                        } else {
+                            format!("{} s", s.timeout)
+                        };
+                        format!("{}/{} (up to {limit})", s.skill, s.script)
+                    } else {
+                        format!("{}/{}", s.skill, s.script)
+                    }
+                })
+                .collect();
+            Ok(format!(
+                "Run programs from its package on this computer with your rights; they can reach the network: {}",
+                named.join(", ")
+            ))
+        }
         "ai" => {
             let command = v
                 .pointer("/wrapper/command")
@@ -724,7 +751,7 @@ mod tests {
             "events": {"on": ["meeting_soon", "from_the_future"]},
             "files": {"read": ["~/Library/x.json"]}, "work": {},
             "signin": {"hosts": ["github.com"], "keep": true},
-            "scripts": {"run": []}, "ai": {"wrapper": {"name": "A", "command": "acme"}},
+            "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
             "skills": true, "m365": {"read": ["mail"]},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
@@ -1004,6 +1031,80 @@ mod tests {
         assert_eq!(
             more.support,
             Support::Partial("Connect doesn't provide calendar or background jobs".into())
+        );
+    }
+
+    #[test]
+    fn scripts_list_is_read_and_each_script_named() {
+        let lines = sheet(&manifest_with(json!({
+            "scripts": [
+                {"skill": "reader", "script": "scripts/read.mjs", "readonly": true, "timeout": 1800},
+                {"skill": "reader", "script": "scripts/signin.mjs", "timeout": 600},
+            ]
+        })))
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].key, "scripts");
+        assert_eq!(lines[0].support, Support::Supported);
+        assert_eq!(
+            lines[0].text,
+            "Run programs from its package on this computer with your rights; they can reach the network: reader/scripts/read.mjs (up to 30 min), reader/scripts/signin.mjs (up to 10 min)"
+        );
+
+        let quick = sheet(&manifest_with(json!({
+            "scripts": [
+                {"skill": "reader", "script": "scripts/ask.mjs", "timeout": 120},
+                {"skill": "reader", "script": "scripts/default.mjs"},
+            ]
+        })))
+        .unwrap();
+        assert_eq!(
+            quick[0].text,
+            "Run programs from its package on this computer with your rights; they can reach the network: reader/scripts/ask.mjs, reader/scripts/default.mjs"
+        );
+    }
+
+    #[test]
+    fn scripts_refused_when_unreadable() {
+        let many: Vec<Value> = (0..21)
+            .map(|i| json!({"skill": "reader", "script": format!("s{i}.mjs")}))
+            .collect();
+        let cases = [
+            json!([]),
+            Value::Array(many),
+            json!([
+                {"skill": "reader", "script": "a.mjs"},
+                {"skill": "reader", "script": "a.mjs"}
+            ]),
+            json!([{"skill": "reader", "script": "../x.mjs"}]),
+            json!([{"skill": "reader", "script": "scripts/.hidden.mjs"}]),
+            json!([{"skill": "reader", "script": "a.mjs", "timeout": 0}]),
+            json!([{"skill": "reader", "script": "a.mjs", "timeout": 3601}]),
+            json!([{"skill": "Bad Skill", "script": "a.mjs"}]),
+            json!({"run": []}),
+        ];
+        for bad in cases {
+            let err = sheet(&manifest_with(json!({ "scripts": bad }))).unwrap_err();
+            assert!(
+                matches!(err, ManifestError::BadValue { ref key, .. } if key == "scripts"),
+                "expected BadValue(scripts) for {bad}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_wrapper_line_says_connect_already_runs_claude_through_codemie() {
+        let lines = sheet(&manifest_with(json!({
+            "ai": {"wrapper": {"name": "Claude through CodeMie", "command": "codemie-claude"}}
+        })))
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].support,
+            Support::Partial(
+                "Connect already runs Claude through your CodeMie profile (Settings → Claude); it adds no other profile"
+                    .into()
+            )
         );
     }
 }
