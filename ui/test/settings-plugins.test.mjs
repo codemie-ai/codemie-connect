@@ -469,3 +469,46 @@ test('plugin widget time comes from asOf', () => {
   const invalid = pluginWidgetCard(snapWith('not-an-iso-time'), 'plugin:github:ci', { zone: 'UTC' });
   assert.ok(invalid.includes('GitHub · 1m'), invalid);
 });
+
+test('a signin_needed marketplace offers Use my git sign-in and sends useGitSignin', async () => {
+  const signinNeeded = contract('plugins-market-signin-needed');
+  const calls = [];
+  const modals = [];
+  const toasts = [];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.push([op, data]);
+      if (op === 'market_add' && !data.useGitSignin) {
+        throw Object.assign(new Error(signinNeeded.message), { code: signinNeeded.code });
+      }
+      if (op === 'market_add' && data.useGitSignin) {
+        return { name: 'acme', kind: 'git', source: data.source, ref: null, builtIn: false, ready: true, commit: '9f3c2a1', fetchedAt: '2026-12-07T10:00:00Z' };
+      }
+      if (op === 'markets') return contract('plugins-markets');
+      if (op === 'catalog') return contract('plugins-catalog');
+      return [];
+    },
+    render: () => {},
+    toast: m => toasts.push(m),
+    openModal: opts => {
+      const dialog = { closed: false, close() { this.closed = true; }, querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} };
+      modals.push({ opts, dialog });
+      return dialog;
+    },
+  });
+
+  await c.handle('market-add', { dataset: {} });
+  assert.equal(modals.length, 1);
+  const res = await modals[0].opts.onSubmit(new Map([['source', ' https://git.example.com/team/plugins ']]), modals[0].dialog);
+  assert.equal(res, false);
+  assert.equal(modals[0].dialog.closed, true);
+  assert.equal(modals.length, 2, 'opened the git sign-in confirmation');
+  assert.equal(modals[1].opts.submit, 'Use my git sign-in');
+  assert.match(modals[1].opts.body, /git\.example\.com asks for a sign-in/);
+  await modals[1].opts.onSubmit(new Map(), modals[1].dialog);
+  assert.deepEqual(calls.filter(([op]) => op === 'market_add'), [
+    ['market_add', { source: 'https://git.example.com/team/plugins' }],
+    ['market_add', { source: 'https://git.example.com/team/plugins', useGitSignin: true }],
+  ]);
+  assert.deepEqual(toasts, ['acme is added.']);
+});

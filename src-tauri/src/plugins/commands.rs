@@ -205,8 +205,11 @@ struct SigninArg {
     host: String,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SourceArg {
     source: String,
+    #[serde(default)]
+    use_git_signin: bool,
 }
 #[derive(Deserialize)]
 struct MarketArg {
@@ -464,7 +467,10 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
         "markets" => to_json(market_views(paths)?),
         "market_add" => {
             let a: SourceArg = arg(data)?;
-            to_json(market_view(paths, &market::add(paths, git, &a.source)?))
+            to_json(market_view(
+                paths,
+                &market::add_with(paths, git, &a.source, a.use_git_signin)?,
+            ))
         }
         "market_refresh" => {
             let a: MarketArg = arg(data)?;
@@ -569,7 +575,7 @@ struct MarketView {
 fn market_view(paths: &PluginPaths, m: &Market) -> MarketView {
     let (kind, source, reference) = match &m.source {
         Source::Local { path } => ("local", path.display().to_string(), None),
-        Source::Git { url, reference } => ("git", url.clone(), reference.clone()),
+        Source::Git { url, reference, .. } => ("git", url.clone(), reference.clone()),
     };
     MarketView {
         name: m.name.clone(),
@@ -917,6 +923,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(added["name"], "acme");
+        git.require_auth(Some(
+            "could not read Username for 'https://git.example.com': terminal prompts disabled",
+        ));
+        let signin_needed = run(
+            "market_add",
+            json!({"source": "https://git.example.com/team/private"}),
+        )
+        .unwrap_err();
+        assert_eq!(signin_needed.code, "signin_needed");
+        let signin_needed = json!({"code": signin_needed.code, "message": signin_needed.message});
+        git.require_auth(None);
         let markets = run("markets", Value::Null).unwrap();
         let catalog = run("catalog", json!({"market": "acme"})).unwrap();
         let plugins = catalog["plugins"].as_array().unwrap();
@@ -1005,6 +1022,7 @@ mod tests {
             ("plugins-registry-reset.json", reset),
             ("plugins-installed-adopted.json", adopted),
             ("plugins-enable-needs-consent.json", enable),
+            ("plugins-market-signin-needed.json", signin_needed),
         ] {
             testkit::contract_fixture(name, &pin(value));
         }

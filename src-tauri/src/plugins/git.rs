@@ -8,8 +8,10 @@
 //! credential helpers, proxies-by-config or hooks apply, and no `GIT_*` variable reaches it.
 //! On top, every call carries `-c` settings that allow https only (redirects included), verify
 //! certificates, run no hooks, store and prompt no credentials, check links out as plain files
-//! and never touch submodules. A call that runs past its timeout is killed with everything it
-//! started (its process group).
+//! and never touch submodules. When the user explicitly allows their computer's git sign-in for a
+//! marketplace (`GitAuth::UserHelpers`), that clone call adds their URL-matched
+//! `credential.helper` entries and their `HOME` while keeping all other hardening in place. A call
+//! that runs past its timeout is killed with everything it started (its process group).
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,13 +21,35 @@ use std::time::{Duration, Instant};
 /// How long a fetch may take.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How git authenticates a marketplace clone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum GitAuth {
+    #[default]
+    None,
+    UserHelpers {
+        helpers: Vec<String>,
+        home: PathBuf,
+    },
+}
+
 /// Fetches a marketplace. The real one is `CliGit`; tests use a stand-in so they never reach
 /// the network.
 pub trait Git: Send + Sync {
     /// Clones `url` at `reference` (a branch or tag; the default branch when `None`) into
     /// `dest`, which doesn't exist yet, and returns the commit it checked out. The error is
     /// git's reason, one line.
-    fn clone_at(&self, url: &str, reference: Option<&str>, dest: &Path) -> Result<String, String>;
+    fn clone_at(
+        &self,
+        url: &str,
+        reference: Option<&str>,
+        dest: &Path,
+        auth: &GitAuth,
+    ) -> Result<String, String>;
+
+    /// Reads the user's configured credential helpers for `url` from their own git config.
+    fn user_helpers(&self, _url: &str) -> Result<GitAuth, String> {
+        Ok(GitAuth::None)
+    }
 }
 
 /// The `git` command line.
@@ -94,7 +118,27 @@ fn hardening() -> Vec<OsString> {
 
 /// `git clone --depth 1` of one branch or tag, never its submodules.
 pub fn clone_args(url: &str, reference: Option<&str>, dest: &Path) -> Vec<OsString> {
+    clone_args_with_auth(url, reference, dest, &GitAuth::None)
+}
+
+/// `git clone --depth 1` with optional opt-in credential helpers.
+pub fn clone_args_with_auth(
+    url: &str,
+    reference: Option<&str>,
+    dest: &Path,
+    auth: &GitAuth,
+) -> Vec<OsString> {
     let mut args = hardening();
+    if let GitAuth::UserHelpers { helpers, .. } = auth {
+        for helper in helpers {
+            if !helper.chars().any(char::is_control) {
+                args.extend([
+                    OsString::from("-c"),
+                    OsString::from(format!("credential.helper={helper}")),
+                ]);
+            }
+        }
+    }
     args.extend(["clone", "--depth", "1", "--no-recurse-submodules"].map(OsString::from));
     if let Some(r) = reference {
         args.extend([OsString::from("--branch"), OsString::from(r)]);
@@ -104,11 +148,68 @@ pub fn clone_args(url: &str, reference: Option<&str>, dest: &Path) -> Vec<OsStri
 }
 
 impl Git for CliGit {
-    fn clone_at(&self, url: &str, reference: Option<&str>, dest: &Path) -> Result<String, String> {
+    fn clone_at(
+        &self,
+        url: &str,
+        reference: Option<&str>,
+        dest: &Path,
+        auth: &GitAuth,
+    ) -> Result<String, String> {
         let parent = dest.parent().ok_or("no folder to clone into")?;
         let home = throwaway_home(parent)?;
-        self.run(&clone_args(url, reference, dest), parent, &home)?;
+        self.run_with_auth(
+            &clone_args_with_auth(url, reference, dest, auth),
+            parent,
+            &home,
+            auth,
+        )?;
         self.head(dest, &home)
+    }
+
+    fn user_helpers(&self, url: &str) -> Result<GitAuth, String> {
+        let home = (self.read_env)("HOME")
+            .or_else(|| (self.read_env)("USERPROFILE"))
+            .map(PathBuf::from)
+            .or_else(|| Some(crate::ai::discover::home_dir()))
+            .filter(|h| h.is_absolute())
+            .ok_or_else(|| "Connect couldn’t find your home folder for git".to_string())?;
+        let read_scope = |scope: &str| -> Result<Vec<String>, String> {
+            let mut cmd = Command::new(&self.program);
+            cmd.args(["config", scope, "--get-urlmatch", "credential.helper", url])
+                .env("HOME", &home)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null());
+            let out = cmd.output().map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    "Connect needs git to fetch marketplaces; install it, then try again".into()
+                } else {
+                    e.to_string()
+                }
+            })?;
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.chars().any(char::is_control))
+                    .map(str::to_string)
+                    .collect())
+            } else if out.status.code() == Some(1) {
+                Ok(Vec::new())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let line = err
+                    .lines()
+                    .map(str::trim)
+                    .rfind(|l| !l.is_empty())
+                    .unwrap_or("git config failed");
+                Err(line.to_string())
+            }
+        };
+        let mut helpers = read_scope("--global")?;
+        if helpers.is_empty() {
+            helpers = read_scope("--system")?;
+        }
+        Ok(GitAuth::UserHelpers { helpers, home })
     }
 }
 
@@ -134,7 +235,18 @@ impl CliGit {
     }
 
     /// git in `cwd`, with only the environment described in the module comment.
+    #[cfg(test)]
     fn command(&self, args: &[OsString], cwd: &Path, home: &Path) -> Command {
+        self.command_with_auth(args, cwd, home, &GitAuth::None)
+    }
+
+    fn command_with_auth(
+        &self,
+        args: &[OsString],
+        cwd: &Path,
+        throwaway: &Path,
+        auth: &GitAuth,
+    ) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(args).current_dir(cwd).env_clear();
         let windows: &[&str] = if cfg!(windows) {
@@ -147,9 +259,26 @@ impl CliGit {
                 cmd.env(key, value);
             }
         }
-        cmd.env("HOME", home)
-            .env("XDG_CONFIG_HOME", home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        match auth {
+            GitAuth::None => {
+                cmd.env("HOME", throwaway).env("XDG_CONFIG_HOME", throwaway);
+            }
+            GitAuth::UserHelpers { home, .. } => {
+                cmd.env("HOME", home);
+                if let Some(xdg) = (self.read_env)("XDG_CONFIG_HOME") {
+                    cmd.env("XDG_CONFIG_HOME", xdg);
+                }
+                if cfg!(windows) {
+                    cmd.env("USERPROFILE", home);
+                    for key in ["APPDATA", "LOCALAPPDATA"] {
+                        if let Some(v) = (self.read_env)(key) {
+                            cmd.env(key, v);
+                        }
+                    }
+                }
+            }
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -166,13 +295,26 @@ impl CliGit {
 
     /// Runs git for at most `timeout`; returns its output, or the last line of its complaint.
     fn run(&self, args: &[OsString], cwd: &Path, home: &Path) -> Result<String, String> {
-        let mut child = self.command(args, cwd, home).spawn().map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                "Connect needs git to fetch marketplaces; install it, then try again".into()
-            } else {
-                e.to_string()
-            }
-        })?;
+        self.run_with_auth(args, cwd, home, &GitAuth::None)
+    }
+
+    fn run_with_auth(
+        &self,
+        args: &[OsString],
+        cwd: &Path,
+        throwaway: &Path,
+        auth: &GitAuth,
+    ) -> Result<String, String> {
+        let mut child = self
+            .command_with_auth(args, cwd, throwaway, auth)
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    "Connect needs git to fetch marketplaces; install it, then try again".into()
+                } else {
+                    e.to_string()
+                }
+            })?;
         let out = drain(
             child
                 .stdout
@@ -326,7 +468,7 @@ mod tests {
             ("ssh://127.0.0.1:9/acme/plugins".to_string(), "ssh"),
         ] {
             let dest = dir.path().join(format!("c-{transport}"));
-            let why = git.clone_at(&url, None, &dest).unwrap_err();
+            let why = git.clone_at(&url, None, &dest, &GitAuth::None).unwrap_err();
             assert!(
                 why.contains(&format!("transport '{transport}' not allowed")),
                 "{url}: {why}"
@@ -399,7 +541,12 @@ mod tests {
         let dest = dir.path().join("tmp/clone");
         std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
         let commit = git
-            .clone_at("https://github.com/acme/plugins", Some("v1"), &dest)
+            .clone_at(
+                "https://github.com/acme/plugins",
+                Some("v1"),
+                &dest,
+                &GitAuth::None,
+            )
             .unwrap();
         assert_eq!(commit, "0123456789abcdef0123456789abcdef01234567");
         let text = std::fs::read_to_string(&log).unwrap();
@@ -508,6 +655,7 @@ mod tests {
                 "https://github.com/acme/plugins",
                 None,
                 &dir.path().join("clone"),
+                &GitAuth::None,
             )
             .unwrap_err();
         assert!(why.starts_with("it took longer than"), "{why}");
@@ -523,6 +671,130 @@ mod tests {
         while unsafe { libc::kill(pid, 0) } == 0 {
             assert!(Instant::now() < deadline, "the child {pid} still runs");
             std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn clone_args_with_user_helpers_keep_the_hardening() {
+        let dest = Path::new("/data/plugins/tmp/u/clone");
+        let plain: Vec<String> = clone_args_with_auth(
+            "https://github.com/acme/plugins",
+            Some("v1"),
+            dest,
+            &GitAuth::None,
+        )
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        let baseline: Vec<String> = clone_args("https://github.com/acme/plugins", Some("v1"), dest)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(plain, baseline);
+
+        let user_home = PathBuf::from("/Users/taylor");
+        let auth = GitAuth::UserHelpers {
+            helpers: vec!["osxkeychain".into()],
+            home: user_home.clone(),
+        };
+        let with_helpers: Vec<String> =
+            clone_args_with_auth("https://git.example.com/team/plugins", None, dest, &auth)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        assert!(with_helpers.contains(&"protocol.allow=never".to_string()));
+        assert!(with_helpers.contains(&"protocol.https.allow=always".to_string()));
+        assert!(with_helpers.contains(&"http.sslVerify=true".to_string()));
+        assert!(with_helpers.contains(&"core.symlinks=false".to_string()));
+        assert!(with_helpers.contains(&"submodule.recurse=false".to_string()));
+        let clear_pos = with_helpers
+            .iter()
+            .position(|a| a == "credential.helper=")
+            .expect("credential.helper= must appear first");
+        let helper_pos = with_helpers
+            .iter()
+            .position(|a| a == "credential.helper=osxkeychain")
+            .expect("credential.helper=osxkeychain must appear");
+        assert!(clear_pos < helper_pos, "{with_helpers:?}");
+
+        let git = CliGit::default();
+        let throwaway = Path::new("/data/plugins/tmp/u/git-home");
+        let cmd_none = git.command(&[], Path::new("/tmp"), throwaway);
+        let env_none: std::collections::BTreeMap<_, _> = cmd_none
+            .get_envs()
+            .filter_map(|(k, v)| {
+                v.map(|val| (k.to_string_lossy().into_owned(), val.to_os_string()))
+            })
+            .collect();
+        assert_eq!(env_none.get("HOME"), Some(&OsString::from(throwaway)));
+        assert_eq!(
+            env_none.get("XDG_CONFIG_HOME"),
+            Some(&OsString::from(throwaway))
+        );
+        assert_eq!(
+            env_none.get("GIT_TERMINAL_PROMPT"),
+            Some(&OsString::from("0"))
+        );
+        assert_eq!(
+            env_none.get("GIT_CONFIG_GLOBAL"),
+            Some(&OsString::from(NULL_DEVICE))
+        );
+
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("calls.log");
+            let fake_home = dir.path().join("real-home");
+            std::fs::create_dir_all(&fake_home).unwrap();
+            let fake = script(
+                dir.path(),
+                "fake-git",
+                &format!(
+                    "printf 'CALL %s | HOME=%s | XDG=%s | GLOBAL=%s | PROMPT=%s\\n' \"$*\" \"$HOME\" \"$XDG_CONFIG_HOME\" \"$GIT_CONFIG_GLOBAL\" \"$GIT_TERMINAL_PROMPT\" >> '{}'\n\
+                     case \"$*\" in *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;; esac\n\
+                     case \"$*\" in *' clone '*) for last; do :; done; mkdir -p \"$last\" ;; esac\n",
+                    log.display()
+                ),
+            );
+            let cli = CliGit {
+                program: fake,
+                timeout: Duration::from_secs(10),
+                ..CliGit::default()
+            };
+            let clone_dest = dir.path().join("tmp/clone");
+            std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
+            cli.clone_at(
+                "https://git.example.com/team/plugins",
+                None,
+                &clone_dest,
+                &GitAuth::UserHelpers {
+                    helpers: vec!["osxkeychain".into()],
+                    home: fake_home.clone(),
+                },
+            )
+            .unwrap();
+            let lines: Vec<String> = std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(
+                lines[0].contains(&format!("HOME={}", fake_home.display())),
+                "clone call must get user HOME: {}",
+                lines[0]
+            );
+            assert!(
+                lines[0].contains("GLOBAL=/dev/null") && lines[0].contains("PROMPT=0"),
+                "{}",
+                lines[0]
+            );
+            let expected_throwaway = dir.path().join("tmp/git-home");
+            assert!(
+                lines[1].contains(&format!("HOME={}", expected_throwaway.display())),
+                "rev-parse call must keep throwaway HOME: {}",
+                lines[1]
+            );
         }
     }
 }
