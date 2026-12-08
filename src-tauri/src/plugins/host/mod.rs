@@ -924,9 +924,13 @@ pub(in crate::plugins) mod tests {
             r#"
             export function apply(ctx) {
               ctx.command('absent', () =>
-                ['slots', 'threads', 'view', 'knowledge', 'sessions', 'channel', 'agent']
+                ['slots', 'view', 'knowledge', 'sessions', 'channel', 'agent']
                   .map((k) => typeof ctx[k])
-                  .concat([typeof ctx.claude.hasPlugin, typeof ctx.claude.installPlugin]))
+                  .concat([
+                    typeof ctx.threads.setStage,
+                    typeof ctx.claude.hasPlugin,
+                    typeof ctx.claude.installPlugin,
+                  ]))
               ctx.command('terminal', () => ctx.terminal)
             }
             "#,

@@ -70,7 +70,6 @@
     sessions: ['skills', 'read', 'channel', 'clearChannel'],
     view: ['hints'],
     agent: ['set'],
-    threads: ['get', 'set', 'list'],
     slots: ['list', 'add'],
     channel: [],
     knowledge: [],
@@ -80,6 +79,7 @@
     files: ['text'],
   }
   const ECHO_ONLY_CLAUDE = { __proto__: null, hasPlugin: [], installPlugin: [] }
+  const ECHO_ONLY_THREADS = { __proto__: null, setStage: [] }
   let touched = ''
   const noting = (target, prefix, absent) =>
     new ProxyType(target, {
@@ -94,7 +94,10 @@
   const blame = (e, message) => {
     if (!touched || getPrototypeOf(e) !== TypeErrorProto) return ''
     if (indexOf(message, 'not a function') >= 0) return touched
-    const members = indexOf(touched, 'ctx.claude.') === 0 ? null : ECHO_ONLY[slice(touched, 4)]
+    const members =
+      indexOf(touched, 'ctx.claude.') === 0 || indexOf(touched, 'ctx.threads.') === 0
+        ? null
+        : ECHO_ONLY[slice(touched, 4)]
     if (!members || indexOf(message, 'of undefined') < 0) return ''
     if (members.length === 0) return touched
     for (let i = 0; i < members.length; i += 1) {
@@ -232,6 +235,11 @@
     },
     settings: { get: direct('settings.get'), set: direct('settings.set') },
     shared: { get: direct('shared.get'), set: direct('shared.set') },
+    threads: noting(
+      { get: direct('threads.get'), set: direct('threads.set'), list: direct('threads.list') },
+      'ctx.threads.',
+      ECHO_ONLY_THREADS
+    ),
     package: { read: direct('package.read'), list: direct('package.list') },
     fs: {
       folders: direct('fs.folders'),

@@ -271,6 +271,12 @@ struct IdArg {
     id: String,
 }
 #[derive(Deserialize)]
+struct ScopeSaveArg {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoveArg {
     id: String,
@@ -537,6 +543,19 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
             Ok(json!({"removed": a.id, "deletedData": a.delete_data}))
         }
         "installed" => to_json(installed_views(paths)?),
+        "scopes_list" => to_json(super::services::threads::list_scopes(paths)?),
+        "scope_save" => {
+            let a: ScopeSaveArg = arg(data)?;
+            to_json(super::services::threads::save_scope(
+                paths,
+                a.id.as_deref(),
+                &a.name,
+            )?)
+        }
+        "scope_delete" => {
+            let a: IdArg = arg(data)?;
+            super::services::threads::delete_scope(paths, &a.id)
+        }
         "registry_reset" => {
             let reset = install::reset_registry(paths)?;
             Ok(
@@ -1208,6 +1227,32 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn scopes_crud_lists_saves_renames_and_deletes_custom_scopes() {
+        let env = testkit::env();
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+        assert_eq!(
+            run("scopes_list", Value::Null).unwrap(),
+            json!({"auto": [], "custom": []})
+        );
+        let created = run("scope_save", json!({"name": "Portfolio Alpha"})).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["name"], "Portfolio Alpha");
+        let renamed = run("scope_save", json!({"id": &id, "name": "Portfolio Beta"})).unwrap();
+        assert_eq!(renamed["name"], "Portfolio Beta");
+        let listed = run("scopes_list", Value::Null).unwrap();
+        assert_eq!(listed["custom"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["custom"][0]["name"], "Portfolio Beta");
+        assert_eq!(
+            run("scope_delete", json!({"id": &id})).unwrap(),
+            json!({"deleted": id})
+        );
+        assert_eq!(
+            run("scopes_list", Value::Null).unwrap()["custom"],
+            json!([])
         );
     }
 }

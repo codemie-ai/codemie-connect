@@ -34,6 +34,7 @@ pub mod signin;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
+pub mod threads;
 pub mod today;
 pub mod vault_git;
 pub mod web;
@@ -408,6 +409,7 @@ impl HostServices for Services {
             "shared.set" => {
                 events::shared_set(self, &p, text(&args, 0, "a shared key")?, at(&args, 1))
             }
+            n if n.starts_with("threads.") => threads::call(self, &p, n, &args),
             n if n.starts_with("signin.") => signin::call(self, &p, n, &args),
             _ => Err(unsupported(name)),
         }
