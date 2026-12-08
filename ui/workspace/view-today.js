@@ -157,9 +157,14 @@ export function today(s, ctx) {
     timer: o => timerCard(s, o),
     [PLUGINS_CARD]: () => pluginsCard(s, { zone: m.zone, routeOf: ctx.plugins?.routeOf }),
   };
+  const sizeOfId = id => {
+    const item = (t?.items || []).find(i => i.id === id);
+    if (!item) return 'M';
+    return item.w >= 10 ? 'L' : item.w <= 4 ? 'S' : 'M';
+  };
   const draw = id => (Object.hasOwn(widgets, id)
     ? widgets[id](optionsOf(t, id, defs[id]))
-    : pluginWidgetCard(s, id, { catalog, drawn: ctx.plugins?.drawn, zone: m.zone }));
+    : pluginWidgetCard(s, id, { catalog, drawn: ctx.plugins?.drawn, widgetUi: ctx.plugins?.widgetUi, size: sizeOfId(id), zone: m.zone }));
   // Customize mode and the open panels (`state.today` with `locked`; none in tests that leave it out).
   const ui = ctx.today || {};
   const editing = !!ui.editing;
