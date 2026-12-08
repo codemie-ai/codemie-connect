@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 const MAX_ARGS: usize = 100;
 const MAX_ARG_BYTES: usize = 32 * 1024;
@@ -20,38 +21,45 @@ const DRAIN_AFTER_KILL: Duration = Duration::from_millis(200);
 
 type ScriptKey = (String, String, String);
 
-/// Tracks in-flight script processes by `(plugin, skill, script)` (`None` while spawning,
-/// `Some(pid)` once spawned).
+pub(crate) struct ActiveRun {
+    pub(crate) pid: Option<u32>,
+    pub(crate) cancel: CancellationToken,
+}
+
+/// Tracks in-flight script processes by `(plugin, skill, script)` and serializes non-`readonly`
+/// scripts across plugins so interactive sign-in scripts take turns cleanly.
 #[derive(Default)]
 pub struct ScriptRuns {
-    pub(crate) active: Mutex<HashMap<ScriptKey, Option<u32>>>,
+    pub(crate) active: Mutex<HashMap<ScriptKey, ActiveRun>>,
+    pub(crate) exclusive: tokio::sync::Mutex<()>,
 }
 
 impl ScriptRuns {
     pub fn kill_plugin(&self, id: &str) {
-        let pids: Vec<u32> = {
+        let entries: Vec<ActiveRun> = {
             let mut active = lock(&self.active);
             let keys: Vec<ScriptKey> = active
                 .keys()
                 .filter(|(plugin, _, _)| plugin == id)
                 .cloned()
                 .collect();
-            keys.into_iter()
-                .filter_map(|k| active.remove(&k).flatten())
-                .collect()
+            keys.into_iter().filter_map(|k| active.remove(&k)).collect()
         };
-        for pid in pids {
-            kill_pid_sync(pid);
+        for entry in entries {
+            entry.cancel.cancel();
+            if let Some(pid) = entry.pid {
+                kill_pid_sync(pid);
+            }
         }
     }
 
     pub fn kill_all(&self) {
-        let pids: Vec<u32> = lock(&self.active)
-            .drain()
-            .filter_map(|(_, pid)| pid)
-            .collect();
-        for pid in pids {
-            kill_pid_sync(pid);
+        let entries: Vec<ActiveRun> = lock(&self.active).drain().map(|(_, e)| e).collect();
+        for entry in entries {
+            entry.cancel.cancel();
+            if let Some(pid) = entry.pid {
+                kill_pid_sync(pid);
+            }
         }
     }
 }
@@ -64,10 +72,12 @@ struct RunClaim<'a> {
 
 impl Drop for RunClaim<'_> {
     fn drop(&mut self) {
-        let pid = lock(&self.runs.active).remove(&self.key).flatten();
-        if !self.finished {
-            if let Some(pid) = pid {
-                kill_pid_sync(pid);
+        if let Some(entry) = lock(&self.runs.active).remove(&self.key) {
+            if !self.finished {
+                entry.cancel.cancel();
+                if let Some(pid) = entry.pid {
+                    kill_pid_sync(pid);
+                }
             }
         }
     }
@@ -214,6 +224,15 @@ fn is_runnable_file(p: &Path) -> bool {
     {
         p.is_file()
     }
+}
+
+fn extra_codemie_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(runtime_cli) = crate::commands::runtime::cli_bin_dir_for_home(home) {
+        out.push(runtime_cli);
+    }
+    out.extend(bundled_extra_dirs());
+    out
 }
 
 fn bundled_extra_dirs() -> Vec<PathBuf> {
@@ -378,7 +397,7 @@ pub(crate) async fn run_with_env(
         .filter(|h| !h.as_os_str().is_empty())
         .unwrap_or_else(crate::ai::discover::home_dir);
 
-    let extra = bundled_extra_dirs();
+    let extra = extra_codemie_dirs(&home);
     let codemie_dir = crate::ai::discover::find_codemie_program_in(
         "codemie",
         &process_path.to_string_lossy(),
@@ -434,6 +453,7 @@ pub(crate) async fn run_with_env(
     let envs = script_env(collected.into_iter(), &cache, &path_var);
 
     let key = (p.id.clone(), decl.skill.clone(), decl.script.clone());
+    let cancel = CancellationToken::new();
     {
         let mut active = lock(&s.scripts.active);
         if active.contains_key(&key) {
@@ -442,13 +462,53 @@ pub(crate) async fn run_with_env(
                 format!("{}/{} is already running", decl.skill, decl.script),
             ));
         }
-        active.insert(key.clone(), None);
+        active.insert(
+            key.clone(),
+            ActiveRun {
+                pid: None,
+                cancel: cancel.clone(),
+            },
+        );
     }
     let mut claim = RunClaim {
         runs: &s.scripts,
         key: key.clone(),
         finished: false,
     };
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let _exclusive_guard = if !decl.readonly {
+        tokio::select! {
+            guard = s.scripts.exclusive.lock() => Some(guard),
+            _ = tokio::time::sleep_until(deadline) => {
+                claim.finished = true;
+                let mut result = Map::new();
+                result.insert("status".into(), Value::Null);
+                result.insert("stdout".into(), Value::String(String::new()));
+                result.insert("stderr".into(), Value::String(String::new()));
+                result.insert("timed_out".into(), Value::Bool(true));
+                return Ok(Value::Object(result));
+            }
+            _ = cancel.cancelled() => {
+                claim.finished = true;
+                let mut result = Map::new();
+                result.insert("status".into(), Value::Null);
+                result.insert("stdout".into(), Value::String(String::new()));
+                result.insert("stderr".into(), Value::String(String::new()));
+                return Ok(Value::Object(result));
+            }
+        }
+    } else {
+        None
+    };
+    if cancel.is_cancelled() {
+        claim.finished = true;
+        let mut result = Map::new();
+        result.insert("status".into(), Value::Null);
+        result.insert("stdout".into(), Value::String(String::new()));
+        result.insert("stderr".into(), Value::String(String::new()));
+        return Ok(Value::Object(result));
+    }
 
     let mut cmd = Command::new(&program);
     cmd.args(&interp_args)
@@ -472,11 +532,11 @@ pub(crate) async fn run_with_env(
         let still_claimed = {
             let mut active = lock(&s.scripts.active);
             match active.get_mut(&key) {
-                Some(slot) => {
-                    *slot = Some(pid);
+                Some(slot) if !slot.cancel.is_cancelled() => {
+                    slot.pid = Some(pid);
                     true
                 }
-                None => false,
+                _ => false,
             }
         };
         if !still_claimed {
@@ -493,7 +553,7 @@ pub(crate) async fn run_with_env(
     let (out_buf, out_task) = spawn_capped_reader(child.stdout.take());
     let (err_buf, err_task) = spawn_capped_reader(child.stderr.take());
 
-    let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+    let wait_res = tokio::time::timeout_at(deadline, child.wait()).await;
     let (status_val, timed_out, drain_limit) = match wait_res {
         Ok(Ok(status)) => {
             claim.finished = true;
@@ -970,7 +1030,7 @@ mod tests {
         for id in ["alpha", "beta"] {
             env.plugin_with(
                 id,
-                json!({"scripts": [{"skill": "s", "script": "hold.sh", "timeout": 30}]}),
+                json!({"scripts": [{"skill": "s", "script": "hold.sh", "readonly": true, "timeout": 30}]}),
                 json!([]),
                 json!([]),
                 &[(
@@ -1026,5 +1086,139 @@ mod tests {
         }
         let _ = tokio::time::timeout(Duration::from_secs(1), run_a).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), run_b).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_readonly_scripts_take_turns_across_plugins_and_cancel_while_queued() {
+        let env = Env::new();
+        let timeline = env.services.paths.root.join("timeline.log");
+        let script = format!(
+            "#!/bin/sh\nprintf 'start:%s\\n' \"$1\" >> \"{}\"\n: > \"$ECHO_PLUGIN_CACHE/started\"\nsleep 0.35\nprintf 'end:%s\\n' \"$1\" >> \"{}\"\n",
+            timeline.display(),
+            timeline.display(),
+        );
+        for id in ["alpha", "beta", "gamma"] {
+            env.plugin_with(
+                id,
+                json!({"scripts": [{"skill": "s", "script": "signin.sh", "timeout": 30}]}),
+                json!([]),
+                json!([]),
+                &[("agent/skills/s/signin.sh", &script)],
+            );
+        }
+
+        let s_a = env.services.clone();
+        let run_a = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s_a.spawn_async("alpha", "scripts.run", json!(["s", "signin.sh", ["alpha"]]))
+                .await
+        });
+        let started_a = env
+            .services
+            .paths
+            .data_of("alpha")
+            .join("store/cache/started");
+        let wait_a = Instant::now() + Duration::from_secs(3);
+        while !started_a.exists() {
+            assert!(Instant::now() < wait_a, "alpha never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let s_b = env.services.clone();
+        let run_b = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s_b.spawn_async("beta", "scripts.run", json!(["s", "signin.sh", ["beta"]]))
+                .await
+        });
+        let s_g = env.services.clone();
+        let run_g = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s_g.spawn_async("gamma", "scripts.run", json!(["s", "signin.sh", ["gamma"]]))
+                .await
+        });
+
+        let wait_queued = Instant::now() + Duration::from_secs(2);
+        while {
+            let active = lock(&env.services.scripts.active);
+            !active.contains_key(&("beta".into(), "s".into(), "signin.sh".into()))
+                || !active.contains_key(&("gamma".into(), "s".into(), "signin.sh".into()))
+        } {
+            assert!(Instant::now() < wait_queued, "queued runs not registered");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Duplicate call while queued is still refused as "already running".
+        let dup = env
+            .call_async("beta", "scripts.run", json!(["s", "signin.sh", ["dup"]]))
+            .await
+            .unwrap_err();
+        assert!(dup.message.contains("already running"), "got: {dup:?}");
+
+        // Unloading gamma while queued cancels it without ever spawning its script.
+        env.services.scripts.kill_plugin("gamma");
+        let res_g = tokio::time::timeout(Duration::from_secs(1), run_g)
+            .await
+            .expect("queued gamma must cancel promptly")
+            .unwrap()
+            .unwrap();
+        assert_eq!(res_g["status"], Value::Null);
+
+        let res_a = run_a.await.unwrap().unwrap();
+        let res_b = run_b.await.unwrap().unwrap();
+        assert_eq!(res_a["status"], json!(0));
+        assert_eq!(res_b["status"], json!(0));
+
+        let lines: Vec<String> = std::fs::read_to_string(&timeline)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            lines,
+            vec!["start:alpha", "end:alpha", "start:beta", "end:beta"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_cli_dir_is_searched_so_newer_managed_codemie_wins() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let stale_bin = tmp.path().join("stale-bin");
+        let stale_pkg = tmp.path().join("stale-pkg");
+        let managed_pkg = crate::commands::runtime::cli_bin_dir_for_home(&home)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("@codemieai/code");
+        let managed_bin = crate::commands::runtime::cli_bin_dir_for_home(&home).unwrap();
+
+        for (pkg, bin_dir, ver) in [
+            (&stale_pkg, &stale_bin, "0.15.0"),
+            (&managed_pkg, &managed_bin, "0.17.6"),
+        ] {
+            let entry = pkg.join("bin/codemie.js");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(&entry, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(
+                pkg.join("package.json"),
+                format!(r#"{{"name":"@codemieai/code","version":"{ver}"}}"#),
+            )
+            .unwrap();
+            std::fs::create_dir_all(bin_dir).unwrap();
+            std::os::unix::fs::symlink(&entry, bin_dir.join("codemie")).unwrap();
+        }
+
+        let extra = extra_codemie_dirs(&home);
+        let found = crate::ai::discover::find_codemie_program_in(
+            "codemie",
+            stale_bin.to_str().unwrap(),
+            &home,
+            &extra,
+        );
+        assert_eq!(found, Some(managed_bin.join("codemie")));
     }
 }

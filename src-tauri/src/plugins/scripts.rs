@@ -16,6 +16,7 @@ const MAX_SCRIPT_PATH: usize = 200;
 pub struct ScriptDecl {
     pub skill: String,
     pub script: String,
+    pub readonly: bool,
     pub timeout: u64,
 }
 
@@ -65,10 +66,11 @@ pub fn declared(uses_scripts: &Value) -> Result<Vec<ScriptDecl>, String> {
             .ok_or_else(|| {
                 "\"script\" must be a relative path of plain names inside the skill".to_string()
             })?;
-        match obj.get("readonly") {
-            None | Some(Value::Null) | Some(Value::Bool(_)) => {}
+        let readonly = match obj.get("readonly") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
             Some(_) => return Err("\"readonly\" is true or false".into()),
-        }
+        };
         let timeout = match obj.get("timeout") {
             None | Some(Value::Null) => DEFAULT_TIMEOUT,
             Some(v) => v
@@ -82,6 +84,7 @@ pub fn declared(uses_scripts: &Value) -> Result<Vec<ScriptDecl>, String> {
         out.push(ScriptDecl {
             skill: skill.to_string(),
             script: script.to_string(),
+            readonly,
             timeout,
         });
     }
@@ -146,9 +149,18 @@ mod tests {
         let decl = ScriptDecl {
             skill: "reader".into(),
             script: "scripts/read.mjs".into(),
+            readonly: true,
             timeout: 300,
         };
         assert_eq!(locate(pkg, &decl), None);
+
+        let parsed = declared(&json!([
+            {"skill": "reader", "script": "scripts/read.mjs", "readonly": true},
+            {"skill": "reader", "script": "scripts/signin.mjs"}
+        ]))
+        .unwrap();
+        assert!(parsed[0].readonly);
+        assert!(!parsed[1].readonly);
 
         let agent_script = pkg.join("agent/skills/reader/scripts/read.mjs");
         fs::create_dir_all(agent_script.parent().unwrap()).unwrap();
@@ -176,6 +188,7 @@ mod tests {
             let linked_decl = ScriptDecl {
                 skill: "reader".into(),
                 script: "scripts/linked.mjs".into(),
+                readonly: false,
                 timeout: 300,
             };
             assert_eq!(locate(pkg, &linked_decl), None);
