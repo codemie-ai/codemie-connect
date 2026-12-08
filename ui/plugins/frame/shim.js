@@ -305,9 +305,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     switch (m.type) {
       case 'theme': setTheme(m.theme); graph?.retheme(); renderSoon(); return;
       case 'show':
-        if (m.target.view !== s.target?.view || m.target.thread?.id !== s.target?.thread?.id) {
-          s.height = -1;
-        }
+        s.height = -1;
         if (m.target.view !== 'thread-profile' || m.target.thread?.id !== s.target?.thread?.id) {
           s.threadProfileAfter.clear();
         }

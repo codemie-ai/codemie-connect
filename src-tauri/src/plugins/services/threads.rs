@@ -197,13 +197,13 @@ fn auto_scopes(paths: &PluginPaths) -> Vec<AutoScope> {
     namespaces.sort();
 
     let mut out = Vec::new();
+    let mut seen_ids: BTreeSet<String> = read_scopes(paths).into_iter().map(|s| s.id).collect();
     for ns in namespaces {
         let val = read_json(&shared_dir.join(format!("{ns}.json")), json!({}));
         let Some(arr) = val.get("watch").and_then(Value::as_array) else {
             continue;
         };
         let mut seen_codes = BTreeSet::new();
-        let mut seen_ids = BTreeSet::new();
         for item in arr {
             if seen_codes.len() >= MAX_WATCH_PER_NS {
                 break;
@@ -215,23 +215,17 @@ fn auto_scopes(paths: &PluginPaths) -> Vec<AutoScope> {
             if !valid_watch_code(code) || !seen_codes.insert(code.to_string()) {
                 continue;
             }
+            use sha2::{Digest, Sha256};
             let slug = watch_code_slug(code);
-            let plain = format!("watch-{ns}-{slug}");
-            let needs_disambig = code.contains('_') || seen_ids.contains(&plain);
-            let id = if !needs_disambig && plain.len() <= MAX_SCOPE_ID_LEN {
-                plain
+            let digest = Sha256::digest(format!("{ns}\0{code}").as_bytes());
+            let suffix: String = digest.iter().take(3).map(|b| format!("{b:02x}")).collect();
+            let prefix = format!("watch-{ns}-");
+            let max_slug = MAX_SCOPE_ID_LEN.saturating_sub(prefix.len() + 1 + suffix.len());
+            let trimmed = slug[..slug.len().min(max_slug)].trim_end_matches('-');
+            let id = if trimmed.is_empty() {
+                format!("{prefix}{suffix}")
             } else {
-                use sha2::{Digest, Sha256};
-                let digest = Sha256::digest(format!("{ns}:{code}").as_bytes());
-                let suffix: String = digest.iter().take(3).map(|b| format!("{b:02x}")).collect();
-                let prefix = format!("watch-{ns}-");
-                let max_slug = MAX_SCOPE_ID_LEN.saturating_sub(prefix.len() + 1 + suffix.len());
-                let trimmed = slug[..slug.len().min(max_slug)].trim_end_matches('-');
-                if trimmed.is_empty() {
-                    format!("{prefix}{suffix}")
-                } else {
-                    format!("{prefix}{trimmed}-{suffix}")
-                }
+                format!("{prefix}{trimmed}-{suffix}")
             };
             if id.len() > MAX_SCOPE_ID_LEN || !seen_ids.insert(id.clone()) {
                 continue;
@@ -832,12 +826,22 @@ mod tests {
 
         let scopes = list_scopes(&env.services.paths).unwrap();
         assert_eq!(scopes.auto.len(), 3);
-        assert_eq!(scopes.auto[0].id, "watch-acme-prj-one");
+        assert!(scopes.auto[0].id.starts_with("watch-acme-prj-one-"));
         assert_eq!(scopes.auto[0].code, "PRJ-ONE");
         assert_eq!(scopes.auto[1].code, "PRJ_ONE");
         assert_ne!(scopes.auto[1].id, scopes.auto[0].id);
         assert!(scopes.auto[1].id.starts_with("watch-acme-prj-one-"));
-        assert_eq!(scopes.auto[2].id, "watch-acme-prj-two");
+        assert!(scopes.auto[2].id.starts_with("watch-acme-prj-two-"));
+        let prj_one_id = scopes.auto[0].id.clone();
+        assert_eq!(
+            env.call(
+                "reader",
+                "threads.get",
+                json!([&prj_one_id, "acme.project_codes"]),
+            )
+            .unwrap(),
+            json!(["PRJ-ONE"])
+        );
         assert_eq!(
             env.call(
                 "reader",
@@ -846,16 +850,6 @@ mod tests {
             )
             .unwrap(),
             json!(["PRJ_ONE"])
-        );
-
-        assert_eq!(
-            env.call(
-                "reader",
-                "threads.get",
-                json!(["watch-acme-prj-one", "acme.project_codes"]),
-            )
-            .unwrap(),
-            json!(["PRJ-ONE"])
         );
         // Auto-watch scopes do not appear in threads.list (so plugins don't double-count watched codes).
         assert_eq!(
@@ -868,10 +862,23 @@ mod tests {
             .call(
                 "owner",
                 "threads.set",
-                json!(["watch-acme-prj-one", "acme.project_codes", ["X"]]),
+                json!([&prj_one_id, "acme.project_codes", ["X"]]),
             )
             .unwrap_err();
         assert_eq!(ro.code, ErrorCode::Permission);
+
+        // Cross-namespace boundary (`team` + `OPS-API` vs `team-ops` + `API`) never collides.
+        let shared_dir = env.services.paths.root.join("shared");
+        std::fs::write(shared_dir.join("team.json"), r#"{"watch":["OPS-API"]}"#).unwrap();
+        std::fs::write(shared_dir.join("team-ops.json"), r#"{"watch":["API"]}"#).unwrap();
+        let multi = list_scopes(&env.services.paths).unwrap();
+        let team_sc = multi.auto.iter().find(|s| s.namespace == "team").unwrap();
+        let team_ops_sc = multi
+            .auto
+            .iter()
+            .find(|s| s.namespace == "team-ops")
+            .unwrap();
+        assert_ne!(team_sc.id, team_ops_sc.id);
 
         // On a custom scope, owner can write acme.project_codes, reader can read it, copycat cannot write it.
         let custom = save_scope(&env.services.paths, None, "Group A").unwrap();

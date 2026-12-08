@@ -146,18 +146,18 @@ pub async fn plugins_request(
     );
     let maybe_manager = manager_of(&window).ok();
     let listing = op == "installed";
-    struct ScriptPauseGuard(Option<(Arc<PluginManager>, String)>);
+    struct ScriptPauseGuard(Option<(Arc<PluginManager>, String, u64)>);
     impl Drop for ScriptPauseGuard {
         fn drop(&mut self) {
-            if let Some((manager, id)) = self.0.take() {
-                manager.resume_plugin_scripts(&id);
+            if let Some((manager, id, token)) = self.0.take() {
+                manager.resume_plugin_scripts(&id, token);
             }
         }
     }
     let pause_manager = maybe_manager.clone();
     let op_for_work = op.clone();
     // The count ends with the work itself, even if this future is dropped first.
-    let answer = blocking(move || {
+    let (res, pause_guard) = blocking(move || {
         let _running = running;
         let mut guard = ScriptPauseGuard(None);
         let res = dispatch_with(
@@ -167,31 +167,31 @@ pub async fn plugins_request(
             data.unwrap_or(Value::Null),
             |target_id| {
                 if let Some(m) = pause_manager.as_ref() {
-                    m.pause_plugin_scripts(target_id);
-                    guard.0 = Some((m.clone(), target_id.to_string()));
+                    let token = m.pause_plugin_scripts(target_id);
+                    guard.0 = Some((m.clone(), target_id.to_string(), token));
                 }
             },
         );
-        let will_reload = match &res {
-            Ok(val) => {
-                op_for_work == "remove"
-                    || val.get("status").and_then(Value::as_str) == Some("installed")
-            }
-            Err(_) => false,
-        };
-        if will_reload {
-            if let Some((m, _)) = guard.0.take() {
-                m.on_registry_change();
-            }
-        }
-        res
+        (res, guard)
     })
     .await?;
-    if changes && answer.is_ok() {
+    // When a package retirement modified the registry, unload the retiring generation in `reload`
+    // BEFORE releasing this operation's pause token, so an overlapping reload never reopens
+    // admission early and the outgoing worker cannot start a script before it is unloaded.
+    if changes && res.is_ok() {
+        if pause_guard.0.is_some() {
+            if let Some(manager) = maybe_manager.as_ref() {
+                manager.reload().await;
+            }
+        }
+        drop(pause_guard);
         if let Some(manager) = maybe_manager.as_ref() {
             manager.on_registry_change();
         }
+    } else {
+        drop(pause_guard);
     }
+    let answer = res;
     match (listing, maybe_manager) {
         (true, Some(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
         _ => answer,

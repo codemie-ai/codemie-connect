@@ -315,4 +315,13 @@ test('horizontal_bars_keep_signed_values_and_values_map_totals_and_today_stats_k
   const expandedBoardStats = renderWidgetBody('stats', sixStats, { size: 'M', widgetKey: 'board:p:d:0', showAll: true });
   assert.match(expandedBoardStats, /Metric 6/);
   assert.match(expandedBoardStats, /Show less/);
+
+  // R2-8: Today medium bar charts retain all 12 periods without resizing.
+  const twelvePts = {
+    type: 'bars',
+    points: Array.from({ length: 12 }, (_, i) => ({ label: `M${i + 1}`, value: i + 1 })),
+  };
+  const todayBars12 = renderWidgetBody('chart', twelvePts, { size: 'M', surface: 'today' });
+  assert.match(todayBars12, /M1</);
+  assert.match(todayBars12, /M12</);
 });

@@ -156,6 +156,29 @@ export function boardUsesOwnThreadProfile(ownerOrId, autoScopes = [], threadProf
   );
 }
 
+/** Filters `allAutoScopes` down to watched projects whose marketplace namespace is resolvable by
+ *  `owner` or a scope-aware widget on `dashboard` (and empty when `owner` uses its own private
+ *  `thread.profile` slot). */
+export function eligibleAutoScopes(installed, owner, dashboard, allAutoScopes = [], threadProfiles = []) {
+  if (!owner || !dashboard) return [];
+  if (boardUsesOwnThreadProfile(owner, allAutoScopes, threadProfiles, installed)) return [];
+  const byId = new Map((installed || []).filter(isEnabledPlugin).map(p => [p.id, p]));
+  const allowedNs = new Set([owner.namespace || owner.id]);
+  for (const item of Array.isArray(dashboard.items) ? dashboard.items : []) {
+    if (!item || typeof item.widget !== 'string') continue;
+    const cross = CROSS_PLUGIN_RE.exec(item.widget);
+    const targetPlugin = byId.get(cross ? cross[1] : owner.id);
+    if (!targetPlugin) continue;
+    const targetWidgetId = cross ? cross[2] : item.widget;
+    const def = (targetPlugin.widgets || []).find(w => w.id === targetWidgetId);
+    if (def && (def.params || []).some(p => p.type === 'thread')) {
+      allowedNs.add(targetPlugin.namespace || targetPlugin.id);
+    }
+  }
+  return (Array.isArray(allAutoScopes) ? allAutoScopes : [])
+    .filter(s => s && allowedNs.has(s.namespace));
+}
+
 /** Pure HTML renderer for `#/boards/<plugin>/<dashboard>`. */
 export function renderPluginBoard({
   installed = [],
@@ -203,12 +226,15 @@ export function renderPluginBoard({
     || uniqueProfiles[0]
     || null;
 
-  // Scope filter bar: All + auto watched project pills (when applicable) + custom scopes + "+ Scope".
+  // Scope filter bar: All + resolvable watched project pills + custom scopes + "+ Scope".
   const allAutoScopes = Array.isArray(scopes?.auto) ? scopes.auto : [];
   const customScopes = Array.isArray(scopes?.custom) ? scopes.custom : [];
   const usesOwnProfile = boardUsesOwnThreadProfile(owner, allAutoScopes, uniqueProfiles, installed);
-  const autoScopes = usesOwnProfile ? [] : allAutoScopes;
-  const effectiveScope = usesOwnProfile && String(activeScope || '').startsWith('watch-') ? '' : activeScope;
+  const autoScopes = eligibleAutoScopes(installed, owner, dashboard, allAutoScopes, uniqueProfiles);
+  const scopeAllowed = !activeScope
+    || customScopes.some(s => s.id === activeScope)
+    || autoScopes.some(s => s.id === activeScope);
+  const effectiveScope = scopeAllowed ? activeScope : '';
   const selectedCustom = customScopes.find(s => s.id === effectiveScope) || null;
   const resolved = resolveBoardItems(installed, owner, dashboard, { activeScope: effectiveScope, paramOverrides });
 

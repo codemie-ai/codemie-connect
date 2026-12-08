@@ -233,6 +233,70 @@ pub fn validate_widget_data(def: &WidgetDef, data: &Value) -> Result<(), HostErr
     Ok(())
 }
 
+/// Projects wider scorecard tables down to Today's 10-column persisted record contract (keeping
+/// regular columns first, then `heat` columns up to 10 total) so rolling Connect back never leaves
+/// an unreadable or rejected Today record in SQLite.
+fn project_today_data(def: &WidgetDef, data: &Value) -> Value {
+    if def.kind != "table" {
+        return data.clone();
+    }
+    let Some(cols) = data["columns"].as_array() else {
+        return data.clone();
+    };
+    if cols.len() <= 10 {
+        return data.clone();
+    }
+    let mut kept_indices: Vec<usize> = cols
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c["kind"].as_str() != Some("heat"))
+        .map(|(i, _)| i)
+        .take(10)
+        .collect();
+    if kept_indices.len() < 10 {
+        for (i, c) in cols.iter().enumerate() {
+            if c["kind"].as_str() == Some("heat") {
+                kept_indices.push(i);
+                if kept_indices.len() == 10 {
+                    break;
+                }
+            }
+        }
+    }
+    kept_indices.sort_unstable();
+    let kept_cols: Vec<Value> = kept_indices.into_iter().map(|i| cols[i].clone()).collect();
+    let kept_keys: std::collections::HashSet<String> = kept_cols
+        .iter()
+        .filter_map(|c| c["key"].as_str().map(str::to_string))
+        .collect();
+    let trim_cells = |cells: &Value| -> Value {
+        match cells.as_object() {
+            Some(map) => Value::Object(
+                map.iter()
+                    .filter(|(k, _)| kept_keys.contains(k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
+            None => cells.clone(),
+        }
+    };
+    let mut out = data.clone();
+    out["columns"] = Value::Array(kept_cols);
+    if let Some(rows) = out.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(cells) = row.get("cells").cloned() {
+                row["cells"] = trim_cells(&cells);
+            }
+        }
+    }
+    if let Some(total) = out.get_mut("total").and_then(Value::as_object_mut) {
+        if let Some(cells) = total.get("cells").cloned() {
+            total.insert("cells".into(), trim_cells(&cells));
+        }
+    }
+    out
+}
+
 /// A widget's data as Today keeps it, refused as `plugin-api.md` § Data by kind says (the
 /// essentials: what each kind can't be drawn without, and the size).
 pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, HostError> {
@@ -242,6 +306,7 @@ pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, 
         .find(|w| w.id == widget)
         .ok_or_else(|| bad(format!("{} declares no widget “{widget}”", p.id)))?;
     validate_widget_data(def, data)?;
+    let stored = project_today_data(def, data);
     let at = now();
     Ok(Record {
         id: format!("{}:{widget}", p.id),
@@ -258,7 +323,7 @@ pub fn widget_record(p: &Granted, widget: &str, data: &Value) -> Result<Record, 
             "widget": widget,
             "kind": def.kind,
             "label": def.label,
-            "data": data,
+            "data": stored,
             "at": at,
         }),
     })

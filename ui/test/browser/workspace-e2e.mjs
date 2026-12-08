@@ -1235,6 +1235,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       installedAt: '2026-11-18T10:00:00Z',
       update: null,
       problem: null,
+      namespace: 'atlas',
       client: null,
       widgets: [
         {

@@ -1116,4 +1116,10 @@ test('thread_profile_scope_switch_keys_slot_wrapper_by_scope_and_re_reports_same
   assert.match(t.fw.els['cx-main'].innerHTML, /id="cx-thread-slot-projects-scope-two-222"/);
   const heightsAfterTwo = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
   assert.ok(heightsAfterTwo > heightsAfterOne, 'same height must be re-reported after scope switch');
+
+  // R2-11: renaming the open scope (same id, new name) also re-reports its height.
+  t.send(showFor('scope-two-222', 'Two Renamed'));
+  await settle(40);
+  const heightsAfterRename = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterRename > heightsAfterTwo, 'same height must be re-reported after scope rename');
 });

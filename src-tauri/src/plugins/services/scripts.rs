@@ -23,7 +23,22 @@ type ScriptKey = (String, String, String);
 
 pub(crate) struct ActiveRun {
     pub(crate) pid: Option<u32>,
+    #[cfg(windows)]
+    pub(crate) job: Option<Arc<WinJob>>,
     pub(crate) cancel: CancellationToken,
+}
+
+impl ActiveRun {
+    fn terminate(&self) {
+        self.cancel.cancel();
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+        if let Some(pid) = self.pid {
+            kill_pid_sync(pid);
+        }
+    }
 }
 
 /// Tracks in-flight script processes by `(plugin, skill, script)` and serializes non-`readonly`
@@ -31,7 +46,8 @@ pub(crate) struct ActiveRun {
 #[derive(Default)]
 pub struct ScriptRuns {
     pub(crate) active: Mutex<HashMap<ScriptKey, ActiveRun>>,
-    paused: Mutex<HashSet<String>>,
+    paused: Mutex<HashSet<(String, u64)>>,
+    next_pause_token: std::sync::atomic::AtomicU64,
     plugin_counts: Mutex<HashMap<String, usize>>,
     pub(crate) exclusive: tokio::sync::Mutex<()>,
     in_flight: std::sync::atomic::AtomicUsize,
@@ -46,12 +62,20 @@ impl ScriptRuns {
         lock(&self.plugin_counts).get(id).copied().unwrap_or(0)
     }
 
-    /// Closes script admission for `id`, kills its running/queued scripts, and waits briefly for
-    /// admitted tasks to unwind before package files are replaced or deleted.
-    pub fn pause_and_drain(&self, id: &str) {
+    pub fn is_paused(&self, id: &str) -> bool {
+        lock(&self.paused).iter().any(|(pid, _)| pid == id)
+    }
+
+    /// Closes script admission for `id` under a unique operation token, kills its running/queued
+    /// scripts, and waits briefly for admitted tasks to unwind before package files change.
+    pub fn pause_and_drain(&self, id: &str) -> u64 {
+        let token = self
+            .next_pause_token
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         let entries: Vec<ActiveRun> = {
             let mut active = lock(&self.active);
-            lock(&self.paused).insert(id.to_string());
+            lock(&self.paused).insert((id.to_string(), token));
             let keys: Vec<ScriptKey> = active
                 .keys()
                 .filter(|(plugin, _, _)| plugin == id)
@@ -60,23 +84,17 @@ impl ScriptRuns {
             keys.into_iter().filter_map(|k| active.remove(&k)).collect()
         };
         for entry in entries {
-            entry.cancel.cancel();
-            if let Some(pid) = entry.pid {
-                kill_pid_sync(pid);
-            }
+            entry.terminate();
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while self.plugin_in_flight(id) > 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+        token
     }
 
-    pub fn resume_plugin(&self, id: &str) {
-        lock(&self.paused).remove(id);
-    }
-
-    pub fn resume_all(&self) {
-        lock(&self.paused).clear();
+    pub fn resume_plugin(&self, id: &str, token: u64) {
+        lock(&self.paused).remove(&(id.to_string(), token));
     }
 
     pub fn kill_plugin(&self, id: &str) {
@@ -90,20 +108,14 @@ impl ScriptRuns {
             keys.into_iter().filter_map(|k| active.remove(&k)).collect()
         };
         for entry in entries {
-            entry.cancel.cancel();
-            if let Some(pid) = entry.pid {
-                kill_pid_sync(pid);
-            }
+            entry.terminate();
         }
     }
 
     pub fn kill_all(&self) {
         let entries: Vec<ActiveRun> = lock(&self.active).drain().map(|(_, e)| e).collect();
         for entry in entries {
-            entry.cancel.cancel();
-            if let Some(pid) = entry.pid {
-                kill_pid_sync(pid);
-            }
+            entry.terminate();
         }
     }
 }
@@ -118,10 +130,7 @@ impl Drop for RunClaim<'_> {
     fn drop(&mut self) {
         if let Some(entry) = lock(&self.runs.active).remove(&self.key) {
             if !self.finished {
-                entry.cancel.cancel();
-                if let Some(pid) = entry.pid {
-                    kill_pid_sync(pid);
-                }
+                entry.terminate();
             }
         }
         {
@@ -384,8 +393,177 @@ fn kill_surviving_group(pid: u32) {
     }
 }
 
-#[cfg(not(unix))]
-fn kill_surviving_group(_pid: u32) {}
+#[cfg(windows)]
+pub(crate) struct WinJob(isize);
+
+#[cfg(windows)]
+impl WinJob {
+    fn create_kill_on_close() -> Result<Arc<Self>, std::io::Error> {
+        #[repr(C)]
+        struct BasicLimits {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+        #[repr(C)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+        #[repr(C)]
+        struct ExtendedLimits {
+            basic: BasicLimits,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn CreateJobObjectW(attrs: *mut std::ffi::c_void, name: *const u16) -> isize;
+            fn SetInformationJobObject(
+                job: isize,
+                class: i32,
+                info: *const std::ffi::c_void,
+                len: u32,
+            ) -> i32;
+        }
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+        // SAFETY: standard Win32 Job Object creation with zeroed extended limits struct.
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if h == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let job = Arc::new(Self(h));
+            let mut info: ExtendedLimits = std::mem::zeroed();
+            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                h,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&info as *const ExtendedLimits).cast(),
+                std::mem::size_of::<ExtendedLimits>() as u32,
+            );
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+
+    fn assign(&self, raw_process: std::os::windows::io::RawHandle) -> Result<(), std::io::Error> {
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        }
+        // SAFETY: `self.0` is a valid job handle and `raw_process` is the spawned child handle.
+        let ok = unsafe { AssignProcessToJobObject(self.0, raw_process as isize) };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn terminate(&self) {
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
+        }
+        if self.0 != 0 {
+            // SAFETY: terminating an already-empty or terminated job is a benign no-op.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinJob {
+    fn drop(&mut self) {
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        if self.0 != 0 {
+            self.terminate();
+            // SAFETY: owned job handle created by `CreateJobObjectW`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn resume_suspended_process(pid: u32) -> Result<(), std::io::Error> {
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_process_id: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        dw_flags: u32,
+    }
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Thread32First(snap: isize, entry: *mut ThreadEntry32) -> i32;
+        fn Thread32Next(snap: isize, entry: *mut ThreadEntry32) -> i32;
+        fn OpenThread(access: u32, inherit: i32, tid: u32) -> isize;
+        fn ResumeThread(thread: isize) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    // SAFETY: enumerates threads of `pid` created with `CREATE_SUSPENDED` and resumes them after
+    // `AssignProcessToJobObject` has bound the process into the kill-on-close Job Object.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry: ThreadEntry32 = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ThreadEntry32>() as u32;
+        let mut resumed = 0usize;
+        let mut has = Thread32First(snap, &mut entry);
+        while has != 0 {
+            if entry.th32_owner_process_id == pid {
+                let th = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id);
+                if th != 0 {
+                    let prev = ResumeThread(th);
+                    CloseHandle(th);
+                    if prev != u32::MAX {
+                        resumed += 1;
+                    }
+                }
+            }
+            has = Thread32Next(snap, &mut entry);
+        }
+        CloseHandle(snap);
+        if resumed == 0 {
+            Err(std::io::Error::other("could not resume script process"))
+        } else {
+            Ok(())
+        }
+    }
+}
 
 type PipeBuffer = Arc<Mutex<(Vec<u8>, bool)>>;
 
@@ -522,11 +700,15 @@ pub(crate) async fn run_with_env(
     std::fs::create_dir_all(&cache).map_err(|e| io_failed("prepare the script cache", &e))?;
     let envs = script_env(collected.into_iter(), &cache, &path_var);
 
+    let generation_current = || {
+        s.granted(&p.id)
+            .is_ok_and(|cur| cur.version == p.version && cur.dir == p.dir)
+    };
     let key = (p.id.clone(), decl.skill.clone(), decl.script.clone());
     let cancel = CancellationToken::new();
     {
         let mut active = lock(&s.scripts.active);
-        if lock(&s.scripts.paused).contains(&p.id) {
+        if s.scripts.is_paused(&p.id) || !generation_current() {
             return Err(HostError::new(
                 ErrorCode::NotFound,
                 format!("{} was unloaded", p.id),
@@ -545,6 +727,8 @@ pub(crate) async fn run_with_env(
             key.clone(),
             ActiveRun {
                 pid: None,
+                #[cfg(windows)]
+                job: None,
                 cancel: cancel.clone(),
             },
         );
@@ -593,13 +777,17 @@ pub(crate) async fn run_with_env(
         result.insert("stderr".into(), Value::String(String::new()));
         return Ok(Value::Object(result));
     }
-    if lock(&s.scripts.paused).contains(&p.id) {
+    if s.scripts.is_paused(&p.id) || !generation_current() {
         return Err(HostError::new(
             ErrorCode::NotFound,
             format!("{} was unloaded", p.id),
         ));
     }
     s.writable()?;
+
+    #[cfg(windows)]
+    let win_job =
+        WinJob::create_kill_on_close().map_err(|e| io_failed("prepare the script job", &e))?;
 
     let mut cmd = Command::new(&program);
     cmd.args(&interp_args)
@@ -615,23 +803,46 @@ pub(crate) async fn run_with_env(
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
+    // CREATE_NO_WINDOW | CREATE_SUSPENDED: assigned to the kill-on-close Job Object before its
+    // primary thread executes any instruction.
+    cmd.creation_flags(0x0800_0000 | 0x0000_0004);
 
     let mut child = cmd.spawn().map_err(|e| io_failed("start the script", &e))?;
     let pid = child.id();
+    #[cfg(windows)]
+    {
+        let assigned = child
+            .raw_handle()
+            .ok_or_else(|| std::io::Error::other("missing child handle"))
+            .and_then(|h| win_job.assign(h));
+        if let Err(e) = assigned {
+            if let Some(pid) = pid {
+                kill_pid_sync(pid);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(io_failed("assign the script to its job", &e));
+        }
+    }
     if let Some(pid) = pid {
         let still_claimed = {
             let mut active = lock(&s.scripts.active);
-            let paused = lock(&s.scripts.paused).contains(&p.id);
+            let blocked = s.scripts.is_paused(&p.id) || !generation_current();
             match active.get_mut(&key) {
-                Some(slot) if !paused && !slot.cancel.is_cancelled() => {
+                Some(slot) if !blocked && !slot.cancel.is_cancelled() => {
                     slot.pid = Some(pid);
+                    #[cfg(windows)]
+                    {
+                        slot.job = Some(win_job.clone());
+                    }
                     true
                 }
                 _ => false,
             }
         };
         if !still_claimed {
+            #[cfg(windows)]
+            win_job.terminate();
             kill_pid_sync(pid);
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -640,16 +851,36 @@ pub(crate) async fn run_with_env(
                 format!("{} was unloaded", p.id),
             ));
         }
+        #[cfg(windows)]
+        if let Err(e) = resume_suspended_process(pid) {
+            win_job.terminate();
+            kill_pid_sync(pid);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(io_failed("start the script", &e));
+        }
     }
 
     let (out_buf, out_task) = spawn_capped_reader(child.stdout.take());
     let (err_buf, err_task) = spawn_capped_reader(child.stderr.take());
 
     let wait_res = tokio::time::timeout_at(deadline, child.wait()).await;
-    let clear_stored_pid = || {
+    let clear_stored_handles = || {
         if let Some(slot) = lock(&s.scripts.active).get_mut(&key) {
             slot.pid = None;
+            #[cfg(windows)]
+            {
+                slot.job = None;
+            }
         }
+    };
+    let terminate_surviving_tree = || {
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            kill_surviving_group(pid);
+        }
+        #[cfg(windows)]
+        win_job.terminate();
     };
     let (status_val, timed_out, drain_limit) = match wait_res {
         Ok(Ok(status)) => {
@@ -661,22 +892,21 @@ pub(crate) async fn run_with_env(
             (code, false, DRAIN_AFTER_EXIT)
         }
         Ok(Err(e)) => {
-            if let Some(pid) = pid {
-                kill_surviving_group(pid);
-            }
-            clear_stored_pid();
+            terminate_surviving_tree();
+            clear_stored_handles();
             claim.finished = true;
             out_task.abort();
             err_task.abort();
             return Err(io_failed("wait for the script", &e));
         }
         Err(_) => {
+            terminate_surviving_tree();
             if let Some(pid) = pid {
                 kill_pid_sync(pid);
             }
             let _ = child.kill().await;
             let _ = child.wait().await;
-            clear_stored_pid();
+            clear_stored_handles();
             claim.finished = true;
             (Value::Null, true, DRAIN_AFTER_KILL)
         }
@@ -687,10 +917,8 @@ pub(crate) async fn run_with_env(
             task.abort();
         }
     }
-    if let Some(pid) = pid {
-        kill_surviving_group(pid);
-    }
-    clear_stored_pid();
+    terminate_surviving_tree();
+    clear_stored_handles();
     claim.finished = true;
 
     let (out_bytes, out_trunc) = std::mem::take(&mut *lock(&out_buf));
@@ -1388,15 +1616,22 @@ mod tests {
             "background helper in script process group must be terminated on completion"
         );
 
-        // Closing admission via pause_and_drain blocks new starts until resume_plugin runs.
-        env.services.scripts.pause_and_drain("reader");
+        // Closing admission via pause_and_drain blocks new starts (even across independent tokens)
+        // until every pause token is released.
+        let tok1 = env.services.scripts.pause_and_drain("reader");
+        let tok2 = env.services.scripts.pause_and_drain("reader");
         let blocked = env
             .call_async("reader", "scripts.run", json!(["reader", "spawn.sh", []]))
             .await
             .unwrap_err();
         assert_eq!(blocked.code, ErrorCode::NotFound);
 
-        env.services.scripts.resume_plugin("reader");
+        env.services.scripts.resume_plugin("reader", tok1);
+        assert!(
+            env.services.scripts.is_paused("reader"),
+            "second pause token must keep admission closed"
+        );
+        env.services.scripts.resume_plugin("reader", tok2);
         let after = env
             .call_async("reader", "scripts.run", json!(["reader", "spawn.sh", []]))
             .await

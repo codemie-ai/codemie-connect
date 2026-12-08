@@ -225,6 +225,7 @@ impl Git for FakeGit {
     fn user_helpers(&self, _url: &str) -> Result<GitAuth, String> {
         Ok(GitAuth::UserHelpers {
             helpers: vec!["osxkeychain".into()],
+            use_http_path: None,
             home: self.from.clone(),
         })
     }

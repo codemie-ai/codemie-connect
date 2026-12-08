@@ -367,13 +367,22 @@ export function createPluginHost({
       || (['activity', 'section'].includes(next.view) && ITEM_ID.test(String(next.activity ?? next.section ?? '')))
     );
     const t = valid ? next : null;
-    const same = JSON.stringify(t) === JSON.stringify(target);
+    const prev = target;
+    const same = JSON.stringify(t) === JSON.stringify(prev);
+    const sameProfileId = !!(
+      t && prev
+      && t.id === prev.id
+      && t.view === 'thread-profile'
+      && prev.view === 'thread-profile'
+      && t.thread?.id === prev.thread?.id
+    );
     target = t;
     for (const rec of frames.values()) {
       const mine = !!t && t.id === rec.id;
       if (mine && !same) {
-        // The frame reports the height of what it draws next.
-        rec.height = 0;
+        // Keep the current height across a scope name-only update; reset otherwise so the frame
+        // reports the height of the new view or scope.
+        if (!sameProfileId) rec.height = 0;
         send(rec, { kind: 'event', type: 'show', target: frameTarget(t), where: whereFor(t) });
       }
       else if (!mine && rec.shown) send(rec, { kind: 'event', type: 'show', target: { view: 'none' }, where: whereFor(null) });

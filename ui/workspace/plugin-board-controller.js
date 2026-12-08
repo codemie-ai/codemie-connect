@@ -4,7 +4,7 @@ import { escapeHtml as e } from './store.js';
 import { field, textInput } from './ui.js';
 import { cut } from './plugin-widgets.js';
 import {
-  boardUsesOwnThreadProfile,
+  eligibleAutoScopes,
   isEnabledPlugin,
   resolveBoardItems,
 } from './view-plugin-board.js';
@@ -57,6 +57,17 @@ export function createPluginBoardController({
     return { installed, owner, dashboard };
   }
 
+  function normalizeActiveScope(installed, owner, dashboard) {
+    if (!state.activeScope || !owner || !dashboard) return;
+    if (state.scopes.custom.some(s => s.id === state.activeScope)) return;
+    const auto = eligibleAutoScopes(installed, owner, dashboard, state.scopes.auto, getThreadProfiles());
+    if (!auto.some(s => s.id === state.activeScope)) {
+      state.activeScope = '';
+      state.scopePanelOpen = false;
+      clearAnswers();
+    }
+  }
+
   async function loadScopes(seq = requestSeq) {
     try {
       const res = await request('scopes_list');
@@ -66,7 +77,10 @@ export function createPluginBoardController({
           auto: Array.isArray(res.auto) ? res.auto : [],
           custom: Array.isArray(res.custom) ? res.custom : [],
         };
-        if (state.activeScope) {
+        const { installed, owner, dashboard } = activeOwnerAndBoard();
+        if (owner && dashboard) {
+          normalizeActiveScope(installed, owner, dashboard);
+        } else if (state.activeScope) {
           const stillExists = state.scopes.auto.some(s => s.id === state.activeScope)
             || state.scopes.custom.some(s => s.id === state.activeScope);
           if (!stillExists) {
@@ -197,13 +211,8 @@ export function createPluginBoardController({
     await loadScopes(openSeq);
     if (openSeq !== requestSeq) return;
     const { installed, owner, dashboard } = activeOwnerAndBoard();
-    if (
-      String(state.activeScope || '').startsWith('watch-')
-      && boardUsesOwnThreadProfile(owner || pluginId, state.scopes.auto, getThreadProfiles(), installed)
-    ) {
-      state.activeScope = '';
-      state.scopePanelOpen = false;
-      clearAnswers();
+    if (owner && dashboard) {
+      normalizeActiveScope(installed, owner, dashboard);
     }
     if (owner && dashboard && state.dashboardId !== dashboard.id) {
       state.dashboardId = dashboard.id;
@@ -231,8 +240,10 @@ export function createPluginBoardController({
           await callPlugin(pid, 'refresh', null);
         } catch (err) {
           const msg = err?.message || String(err);
-          // Ignore plugins that declare no `refresh` command.
-          if (!/unknown command|has no command|not_found/i.test(msg)) errors.push(`${pid}: ${msg}`);
+          // Ignore plugins that declare no optional `refresh` command (`not_found`: `no command “refresh”`).
+          const missingCmd = err?.code === 'not_found'
+            || /no command|unknown command|has no command|isn't on/i.test(msg);
+          if (!missingCmd) errors.push(`${pid}: ${msg}`);
         }
       }));
     } finally {

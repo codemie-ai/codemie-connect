@@ -274,6 +274,7 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
             "\"requires\" lists at most 16 feature names (a-z, _)".into(),
         ));
     }
+    let has_dashboards = !raw.dashboards.is_empty();
     for w in &mut raw.widgets {
         if !WIDGET_KINDS.contains(&w.kind.as_str()) {
             return Err(ManifestError::BadWidgetKind {
@@ -286,7 +287,9 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
                 p.label = p.key.clone();
             }
         }
-        validate_widget_params(w)?;
+        if has_dashboards {
+            validate_widget_params(w)?;
+        }
     }
     validate_dashboards(&raw.dashboards, &raw.widgets)?;
     for s in &raw.settings {
@@ -343,6 +346,12 @@ fn is_plain_slug(s: &str, max: usize, allow_underscore: bool) -> bool {
         })
 }
 
+fn is_param_key(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Checks whether `val` is a valid value for declared parameter `def`.
 pub fn param_value_ok(def: &WidgetParamDef, val: &Value) -> bool {
     match def.kind.as_str() {
@@ -368,7 +377,7 @@ fn validate_widget_params(w: &WidgetDef) -> Result<(), ManifestError> {
     let mut thread_count = 0usize;
     let mut client_count = 0usize;
     for p in &w.params {
-        if !is_plain_slug(&p.key, 40, true) {
+        if !is_param_key(&p.key) {
             return Err(ManifestError::Invalid(format!(
                 "widget \"{}\" param key \"{}\" isn't valid",
                 w.id, p.key
@@ -1018,17 +1027,18 @@ mod tests {
             );
         }
 
-        // Legacy widget params that omit `label` fall back to `key` so existing plugins keep loading.
+        // Legacy widget params that omit `label` or use camelCase keys keep loading cleanly.
         let mut legacy = base();
         legacy["widgets"] = json!([{
             "id": "prs",
             "label": "Pull requests",
             "kind": "list",
             "params": [
-                {"key": "show_drafts", "type": "bool", "default": true}
+                {"key": "showPRs", "type": "bool", "default": true}
             ]
         }]);
         let parsed = parse_manifest(package(legacy).path()).unwrap();
-        assert_eq!(parsed.widgets[0].params[0].label, "show_drafts");
+        assert_eq!(parsed.widgets[0].params[0].key, "showPRs");
+        assert_eq!(parsed.widgets[0].params[0].label, "showPRs");
     }
 }

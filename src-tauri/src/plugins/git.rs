@@ -28,6 +28,7 @@ pub enum GitAuth {
     None,
     UserHelpers {
         helpers: Vec<String>,
+        use_http_path: Option<bool>,
         home: PathBuf,
     },
 }
@@ -129,11 +130,22 @@ pub fn clone_args_with_auth(
     auth: &GitAuth,
 ) -> Vec<OsString> {
     let mut args = hardening();
-    if let GitAuth::UserHelpers { helpers, .. } = auth {
+    if let GitAuth::UserHelpers {
+        helpers,
+        use_http_path,
+        ..
+    } = auth
+    {
         args.extend([
             OsString::from("-c"),
             OsString::from("http.followRedirects=false"),
         ]);
+        if let Some(use_path) = use_http_path {
+            args.extend([
+                OsString::from("-c"),
+                OsString::from(format!("credential.useHttpPath={use_path}")),
+            ]);
+        }
         for helper in helpers {
             if !helper.chars().any(char::is_control) {
                 args.extend([
@@ -209,29 +221,61 @@ fn credential_url_matches(pattern: &str, target_url: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Evaluates `git config -z --get-regexp '^credential(\..+)?\.helper$'` chunks in order,
-/// preserving empty `helper =` resets across scopes just as `git credential` does.
-fn apply_credential_helper_config(target_url: &str, raw: &[u8], helpers: &mut Vec<String>) {
+fn parse_git_bool(val: &str) -> Option<bool> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Evaluates `git config -z --get-regexp '^credential(\..+)?\.(helper|usehttppath)$'` chunks in
+/// order, preserving empty `helper =` resets and the effective `credential.useHttpPath` setting.
+fn apply_credential_config(
+    target_url: &str,
+    raw: &[u8],
+    helpers: &mut Vec<String>,
+    use_http_path: &mut Option<bool>,
+) {
     for entry in raw.split(|&b| b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
         let text = String::from_utf8_lossy(entry);
-        let Some((key, value)) = text.split_once('\n') else {
-            continue;
+        // An unvalued boolean (`[credential] useHttpPath`) has no `\n` in `-z` output (`true`).
+        let (key, value, bare_true) = match text.split_once('\n') {
+            Some((k, v)) => (k.trim(), v, false),
+            None if !text.trim().is_empty() => (text.trim(), "", true),
+            None => continue,
         };
-        let applies = if key.eq_ignore_ascii_case("credential.helper") {
-            true
+        let (applies, is_use_path) = if key.eq_ignore_ascii_case("credential.helper") {
+            (true, false)
+        } else if key.eq_ignore_ascii_case("credential.usehttppath") {
+            (true, true)
         } else if key.len() > "credential..helper".len()
             && key[..11].eq_ignore_ascii_case("credential.")
             && key[key.len() - 7..].eq_ignore_ascii_case(".helper")
         {
             let pattern = &key[11..key.len() - 7];
-            credential_url_matches(pattern, target_url)
+            (credential_url_matches(pattern, target_url), false)
+        } else if key.len() > "credential..usehttppath".len()
+            && key[..11].eq_ignore_ascii_case("credential.")
+            && key[key.len() - 12..].eq_ignore_ascii_case(".usehttppath")
+        {
+            let pattern = &key[11..key.len() - 12];
+            (credential_url_matches(pattern, target_url), true)
         } else {
-            false
+            (false, false)
         };
         if !applies {
+            continue;
+        }
+        if is_use_path {
+            if bare_true {
+                *use_http_path = Some(true);
+            } else if let Some(b) = parse_git_bool(value) {
+                *use_http_path = Some(b);
+            }
+            continue;
+        }
+        if bare_true {
             continue;
         }
         let val = value.trim();
@@ -280,7 +324,7 @@ impl Git for CliGit {
                 "--includes",
                 "-z",
                 "--get-regexp",
-                r"^credential(\..+)?\.helper$",
+                r"^credential(\..+)?\.(helper|usehttppath)$",
             ])
             .env_clear()
             .env("HOME", &home)
@@ -337,9 +381,24 @@ impl Git for CliGit {
             }
         };
         let mut helpers = Vec::new();
-        apply_credential_helper_config(url, &read_scope("--system")?, &mut helpers);
-        apply_credential_helper_config(url, &read_scope("--global")?, &mut helpers);
-        Ok(GitAuth::UserHelpers { helpers, home })
+        let mut use_http_path = None;
+        apply_credential_config(
+            url,
+            &read_scope("--system")?,
+            &mut helpers,
+            &mut use_http_path,
+        );
+        apply_credential_config(
+            url,
+            &read_scope("--global")?,
+            &mut helpers,
+            &mut use_http_path,
+        );
+        Ok(GitAuth::UserHelpers {
+            helpers,
+            use_http_path,
+            home,
+        })
     }
 }
 
@@ -830,6 +889,7 @@ mod tests {
         let user_home = PathBuf::from("/Users/taylor");
         let auth = GitAuth::UserHelpers {
             helpers: vec!["osxkeychain".into()],
+            use_http_path: None,
             home: user_home.clone(),
         };
         let with_helpers: Vec<String> =
@@ -904,6 +964,7 @@ mod tests {
                 &clone_dest,
                 &GitAuth::UserHelpers {
                     helpers: vec!["osxkeychain".into()],
+                    use_http_path: None,
                     home: fake_home.clone(),
                 },
             )
@@ -938,6 +999,7 @@ mod tests {
         let dest = Path::new("/data/plugins/tmp/u/clone");
         let auth = GitAuth::UserHelpers {
             helpers: vec!["osxkeychain".into(), "manager".into()],
+            use_http_path: Some(true),
             home: PathBuf::from("/Users/taylor"),
         };
         let args: Vec<String> =
@@ -947,6 +1009,10 @@ mod tests {
                 .collect();
         assert!(
             args.contains(&"http.followRedirects=false".to_string()),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&"credential.useHttpPath=true".to_string()),
             "{args:?}"
         );
         let first = args
@@ -959,29 +1025,36 @@ mod tests {
             .unwrap();
         assert!(first < second, "{args:?}");
 
-        // System helper + global multi-helper chain without reset keeps both in order.
+        // System helper + global multi-helper chain without reset keeps both in order and tracks useHttpPath.
         let mut helpers = Vec::new();
-        apply_credential_helper_config(
+        let mut use_http_path = None;
+        apply_credential_config(
             "https://git.example.com/team/plugins",
-            b"credential.helper\nosxkeychain\0",
+            b"credential.helper\nosxkeychain\0credential.usehttppath\nfalse\0",
             &mut helpers,
+            &mut use_http_path,
         );
-        apply_credential_helper_config(
+        apply_credential_config(
             "https://git.example.com/team/plugins",
             b"credential.https://*.example.com.helper\ncorp-sso\0\
               credential.https://other.example.org.helper\nwrong\0\
+              credential.https://other.example.org.usehttppath\ntrue\0\
               credential.https://git.example.com/team.helper\nteam-token\0\
+              credential.https://git.example.com/team.usehttppath\nyes\0\
               credential.https://git.example.com/team2.helper\nwrong-path\0",
             &mut helpers,
+            &mut use_http_path,
         );
         assert_eq!(helpers, vec!["osxkeychain", "corp-sso", "team-token"]);
+        assert_eq!(use_http_path, Some(true));
 
         // An empty `helper =` entry resets all earlier helpers before appending subsequent ones.
-        apply_credential_helper_config(
+        apply_credential_config(
             "https://git.example.com/team/plugins",
             b"credential.https://git.example.com.helper\n\0\
               credential.https://git.example.com.helper\nfresh-helper\0",
             &mut helpers,
+            &mut use_http_path,
         );
         assert_eq!(helpers, vec!["fresh-helper"]);
     }

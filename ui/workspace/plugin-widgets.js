@@ -243,8 +243,8 @@ function donutChart(d, head, unitStr, size) {
   return `${head}<div class="ws-pw-donut-wrap"><div class="ws-pw-donut-ring"><svg class="ws-pw-donut-svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="${e(centerLbl || 'Chart')}">${rings}</svg>${centerOverlay}</div><div class="ws-pw-donut-legend">${legendRows}</div></div>${renderNote(d.note, size)}`;
 }
 
-function horizontalBarsChart(d, head, unitStr, size, height) {
-  const base = size === 'S' ? 4 : size === 'L' ? 12 : 6;
+function horizontalBarsChart(d, head, unitStr, size, height, surface = '') {
+  const base = surface === 'today' ? 12 : (size === 'S' ? 4 : size === 'L' ? 12 : 6);
   const maxBars = base * (height === 2 ? 2 : 1);
   const pts = (Array.isArray(d.points) ? d.points : []).slice(-maxBars);
   if (!pts.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>${renderNote(d.note, size)}`;
@@ -435,6 +435,7 @@ function funnelChart(d, head, unitStr, size) {
 function chartBody(d, opts = {}) {
   const size = opts.size || 'M';
   const height = opts.height || 1;
+  const surface = opts.surface || '';
   const unitStr = d.unit ? cut(d.unit, 12) : '';
   const unitSpaced = unitStr ? (unitStr === '%' ? '%' : ` ${unitStr}`) : '';
   const head = renderHeadline(d.headline, unitSpaced, size);
@@ -453,7 +454,7 @@ function chartBody(d, opts = {}) {
     case 'bars':
     case 'stacked-bars':
     default:
-      return horizontalBarsChart(d, head, unitSpaced, size, height);
+      return horizontalBarsChart(d, head, unitSpaced, size, height, surface);
   }
 }
 

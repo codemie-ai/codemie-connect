@@ -13,6 +13,7 @@ import { createPluginBoardController } from '../workspace/plugin-board-controlle
 const INSTALLED = [
   {
     id: 'alpha-staffing',
+    namespace: 'alpha',
     name: 'Alpha Staffing',
     enabled: true,
     problem: null,
@@ -528,4 +529,47 @@ test('board_invalidates_previous_scope_answers_before_render_and_on_error_and_ma
   assert.match(modals[0].title, /Q4 Scope/);
   await modals[0].onSubmit();
   assert.deepEqual(deleted, ['scope-q4-111']);
+
+  // R2-6 & R2-7: watched projects from an unrelated marketplace ('other') are hidden, and
+  // refreshing when a plugin lacks an optional `refresh` command (`code: 'not_found'`) succeeds
+  // without warning!
+  const toasts = [];
+  const ctrl2 = createPluginBoardController({
+    getInstalled: () => mixedPlugins,
+    request: async op => {
+      if (op === 'scopes_list') {
+        return {
+          auto: [
+            { id: 'watch-acme-prj-1-aaa111', code: 'PRJ-1', namespace: 'acme' },
+            { id: 'watch-other-ext-9-bbb222', code: 'EXT-9', namespace: 'other' },
+          ],
+          custom: [],
+        };
+      }
+      if (op === 'ask_widgets') return [];
+      return null;
+    },
+    callPlugin: async () => {
+      throw Object.assign(new Error('no command “refresh”'), { code: 'not_found' });
+    },
+    render: async () => {},
+    openModal: () => {},
+    toast: (msg, tone) => toasts.push({ msg, tone }),
+  });
+  ctrl2.state.activeScope = 'watch-other-ext-9-bbb222';
+  await ctrl2.open('suite-board', 'main');
+  assert.equal(ctrl2.state.activeScope, '', 'unresolvable foreign watch scope resets to All');
+  const filteredHtml = renderPluginBoard({
+    installed: mixedPlugins,
+    pluginId: 'suite-board',
+    dashboardId: 'main',
+    scopes: ctrl2.state.scopes,
+    activeScope: '',
+    answers: new Map(),
+  });
+  assert.match(filteredHtml, /PRJ-1/);
+  assert.doesNotMatch(filteredHtml, /EXT-9/);
+
+  await ctrl2.handle('board-refresh', { dataset: {} });
+  assert.deepEqual(toasts, [{ msg: 'Dashboard refreshed.', tone: 'success' }]);
 });

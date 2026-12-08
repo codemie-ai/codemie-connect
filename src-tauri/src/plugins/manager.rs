@@ -228,7 +228,6 @@ impl PluginManager {
                 self.unload(&id).await;
             }
         }
-        self.services.scripts.resume_all();
         let keep: Vec<String> = want.keys().cloned().collect();
         if let Err(e) = self.core.plugin_keep_only(&keep) {
             log::warn!(
@@ -269,14 +268,14 @@ impl PluginManager {
     }
 
     /// Closes script admission and stops running scripts of plugin `id` before its files or data
-    /// are replaced or deleted.
-    pub fn pause_plugin_scripts(&self, id: &str) {
-        self.services.scripts.pause_and_drain(id);
+    /// are replaced or deleted, returning a pause token owned by this retirement operation.
+    pub fn pause_plugin_scripts(&self, id: &str) -> u64 {
+        self.services.scripts.pause_and_drain(id)
     }
 
-    /// Reopens script admission for plugin `id` when a package operation did not reload.
-    pub fn resume_plugin_scripts(&self, id: &str) {
-        self.services.scripts.resume_plugin(id);
+    /// Releases a retirement operation's pause token on plugin `id`.
+    pub fn resume_plugin_scripts(&self, id: &str, token: u64) {
+        self.services.scripts.resume_plugin(id, token);
     }
 
     async fn unload(&self, id: &str) {
@@ -453,6 +452,7 @@ impl PluginManager {
                 .and_then(|r| r.data.get("data").cloned());
             async move {
                 if item.def.kind == "page" {
+                    let has_pushed = pushed.is_some();
                     return WidgetAnswer {
                         key: item.ask.key,
                         plugin: item.ask.plugin,
@@ -462,8 +462,8 @@ impl PluginManager {
                         label: item.def.label,
                         size: item.size,
                         height: item.height,
-                        data: Some(json!({})),
-                        unscoped: false,
+                        data: Some(pushed.unwrap_or_else(|| json!({}))),
+                        unscoped: has_pushed,
                         error: None,
                     };
                 }
