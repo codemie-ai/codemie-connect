@@ -260,8 +260,10 @@ impl Services {
             .insert(granted.id.clone(), Arc::new(granted));
     }
 
-    /// Ends the plugin's services (it was unloaded): its delivery ways and providers go too.
+    /// Ends the plugin's services (it was unloaded): its delivery ways, providers and script runs
+    /// go too.
     pub fn forget(&self, id: &str) {
+        self.scripts.kill_plugin(id);
         self.plugins
             .write()
             .unwrap_or_else(PoisonError::into_inner)

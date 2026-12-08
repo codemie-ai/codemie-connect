@@ -335,9 +335,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app,event|{
-            // Quitting ends the dock's sessions, as closing Terminal.app does.
+            // Quitting ends the dock's sessions, as closing Terminal.app does, and any plugin scripts.
             if matches!(event,tauri::RunEvent::Exit) {
                 if let Some(t)=app.try_state::<commands::terminal::Terminals>(){t.close_all();}
+                if let Some(m)=app.try_state::<Arc<plugins::manager::PluginManager>>(){m.services().scripts.kill_all();}
                 // Windows: an update's installer starts now, once nothing can keep Connect open.
                 #[cfg(windows)]
                 commands::app_updater::run_pending_installer();

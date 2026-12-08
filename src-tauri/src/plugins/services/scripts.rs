@@ -28,21 +28,48 @@ pub struct ScriptRuns {
 }
 
 impl ScriptRuns {
-    #[allow(dead_code)]
-    pub fn kill_plugin(&self, _id: &str) {}
+    pub fn kill_plugin(&self, id: &str) {
+        let pids: Vec<u32> = {
+            let mut active = lock(&self.active);
+            let keys: Vec<ScriptKey> = active
+                .keys()
+                .filter(|(plugin, _, _)| plugin == id)
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| active.remove(&k).flatten())
+                .collect()
+        };
+        for pid in pids {
+            kill_pid_sync(pid);
+        }
+    }
 
-    #[allow(dead_code)]
-    pub fn kill_all(&self) {}
+    pub fn kill_all(&self) {
+        let pids: Vec<u32> = lock(&self.active)
+            .drain()
+            .filter_map(|(_, pid)| pid)
+            .collect();
+        for pid in pids {
+            kill_pid_sync(pid);
+        }
+    }
 }
 
 struct RunClaim<'a> {
     runs: &'a ScriptRuns,
     key: ScriptKey,
+    finished: bool,
 }
 
 impl Drop for RunClaim<'_> {
     fn drop(&mut self) {
-        lock(&self.runs.active).remove(&self.key);
+        let pid = lock(&self.runs.active).remove(&self.key).flatten();
+        if !self.finished {
+            if let Some(pid) = pid {
+                kill_pid_sync(pid);
+            }
+        }
     }
 }
 
@@ -417,9 +444,10 @@ pub(crate) async fn run_with_env(
         }
         active.insert(key.clone(), None);
     }
-    let _claim = RunClaim {
+    let mut claim = RunClaim {
         runs: &s.scripts,
         key: key.clone(),
+        finished: false,
     };
 
     let mut cmd = Command::new(&program);
@@ -467,11 +495,14 @@ pub(crate) async fn run_with_env(
 
     let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
     let (status_val, timed_out, drain_limit) = match wait_res {
-        Ok(Ok(status)) => (
-            status.code().map_or(Value::Null, Value::from),
-            false,
-            DRAIN_AFTER_EXIT,
-        ),
+        Ok(Ok(status)) => {
+            claim.finished = true;
+            (
+                status.code().map_or(Value::Null, Value::from),
+                false,
+                DRAIN_AFTER_EXIT,
+            )
+        }
         Ok(Err(e)) => {
             out_task.abort();
             err_task.abort();
@@ -930,5 +961,70 @@ mod tests {
             host.call("reader", "ping", Value::Null).await.unwrap(),
             json!("pong")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_all_kills_every_run() {
+        let env = Env::new();
+        for id in ["alpha", "beta"] {
+            env.plugin_with(
+                id,
+                json!({"scripts": [{"skill": "s", "script": "hold.sh", "timeout": 30}]}),
+                json!([]),
+                json!([]),
+                &[(
+                    "agent/skills/s/hold.sh",
+                    "#!/bin/sh\nsleep 30 &\necho $! > \"$ECHO_PLUGIN_CACHE/pid\"\nwait\n",
+                )],
+            );
+        }
+        let s_a = env.services.clone();
+        let run_a = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s_a.spawn_async("alpha", "scripts.run", json!(["s", "hold.sh", []]))
+                .await
+        });
+        let s_b = env.services.clone();
+        let run_b = tokio::spawn(async move {
+            use crate::plugins::host::HostServices;
+            s_b.spawn_async("beta", "scripts.run", json!(["s", "hold.sh", []]))
+                .await
+        });
+
+        let pid_a_file = env.services.paths.data_of("alpha").join("store/cache/pid");
+        let pid_b_file = env.services.paths.data_of("beta").join("store/cache/pid");
+        let read_pid = |p: &Path| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+        };
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        let (pid_a, pid_b) = loop {
+            if let (Some(a), Some(b)) = (read_pid(&pid_a_file), read_pid(&pid_b_file)) {
+                break (a, b);
+            }
+            assert!(Instant::now() < start_deadline, "scripts did not start");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        env.services.scripts.kill_all();
+
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let alive = [pid_a, pid_b]
+                .iter()
+                .any(|&pid| unsafe { libc::kill(pid, 0) } == 0);
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < kill_deadline,
+                "pids still alive after kill_all: {pid_a}, {pid_b}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(1), run_a).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), run_b).await;
     }
 }

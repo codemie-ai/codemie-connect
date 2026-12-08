@@ -218,6 +218,7 @@ impl PluginManager {
     }
 
     async fn unload(&self, id: &str) {
+        self.services.scripts.kill_plugin(id);
         self.host.unload(id).await;
         self.services.forget(id);
         lock(&self.loaded).remove(id);
@@ -1088,5 +1089,164 @@ mod tests {
         assert_eq!(now["default"], "claude");
         assert_eq!(now["profiles"][0]["id"], "claude");
         assert!(lock(&s.manager.profiles_at).is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unloading_a_plugin_kills_its_runs() {
+        use crate::plugins::install;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let pkg = s.manager.paths.installed().join("reader/1.0.0");
+        let script = pkg.join("agent/skills/reader/scripts/hold.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nsleep 30 &\necho $! > \"$ECHO_PLUGIN_CACHE/pid\"\nwait\n",
+        )
+        .unwrap();
+        s.install(
+            "reader",
+            "1.0.0",
+            json!({
+                "uses": {
+                    "scripts": [{"skill": "reader", "script": "scripts/hold.sh", "timeout": 30}]
+                }
+            }),
+            "export function apply(ctx) { ctx.command('hold', () => ctx.scripts.run('reader', 'scripts/hold.sh', [])) }",
+            true,
+        );
+        s.manager.reload().await;
+
+        let pid_file = s.manager.paths.data_of("reader").join("store/cache/pid");
+        let m_call = s.manager.clone();
+        let waiting = tokio::spawn(async move { m_call.call("reader", "hold", Value::Null).await });
+
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        let pid: i32 = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < start_deadline, "script did not start");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        install::set_enabled(&s.manager.paths, "reader", false).unwrap();
+        s.manager.reload().await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiting call should settle")
+            .unwrap();
+        assert!(res.is_err(), "expected waiting call to reject, got {res:?}");
+
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < kill_deadline,
+                "script child pid {pid} still alive after plugin unload"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_kills_the_old_versions_run() {
+        use crate::plugins::install::{self, sheet_hash, Agreement, Outcome};
+        use crate::plugins::market;
+        use crate::plugins::testkit;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let market_dir = s._dir.path().join("market");
+        let plugin_src = market_dir.join("plugins/reader");
+        let write_version = |ver: &str, tag: &str| {
+            let mut m = testkit::manifest("reader", ver);
+            m["uses"] = json!({
+                "scripts": [{"skill": "reader", "script": "scripts/hold.sh", "timeout": 30}]
+            });
+            testkit::write_plugin(&plugin_src, m);
+            std::fs::write(
+                plugin_src.join("main.js"),
+                format!(
+                    "export function apply(ctx) {{ ctx.command('hold', () => ctx.scripts.run('reader', 'scripts/hold.sh', [])); ctx.command('ver', () => '{tag}') }}"
+                ),
+            )
+            .unwrap();
+            let script = plugin_src.join("agent/skills/reader/scripts/hold.sh");
+            std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nsleep 30 &\necho $! > \"$ECHO_PLUGIN_CACHE/pid\"\nwait\n",
+            )
+            .unwrap();
+        };
+        write_version("1.0.0", "v1");
+        testkit::write_catalog(&market_dir, "local", &[("reader", "./plugins/reader")]);
+        let m = market::add(
+            &s.manager.paths,
+            &testkit::NoGit,
+            market_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let offer = install::offer(&s.manager.paths, &m, "reader").unwrap();
+        let keys: Vec<String> = offer.sheet.iter().map(|l| l.key.clone()).collect();
+        let hash = sheet_hash(&offer.sheet);
+        install::install(
+            &s.manager.paths,
+            &m.name,
+            "reader",
+            Agreement {
+                keys: &keys,
+                sheet_hash: &hash,
+            },
+        )
+        .unwrap();
+        s.manager.reload().await;
+
+        let pid_file = s.manager.paths.data_of("reader").join("store/cache/pid");
+        let m_call = s.manager.clone();
+        let waiting = tokio::spawn(async move { m_call.call("reader", "hold", Value::Null).await });
+
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        let pid: i32 = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < start_deadline, "script did not start");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        write_version("1.1.0", "v2");
+        assert!(matches!(
+            install::update(&s.manager.paths, "reader", None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        s.manager.reload().await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiting call should settle")
+            .unwrap();
+        assert!(res.is_err(), "expected old run call to reject, got {res:?}");
+
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < kill_deadline,
+                "old version script pid {pid} still alive after update"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            s.manager.call("reader", "ver", Value::Null).await.unwrap(),
+            json!("v2")
+        );
     }
 }
