@@ -391,6 +391,61 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
     });
     await context.close().catch(() => {});
   }
+
+  // Plugin Dashboards (#/boards/<plugin>/<dashboard>), SVG charts, grouped scorecard tables,
+  // disclosure details, "+N more", parameter selectors, and per-project scope pills across dark &
+  // light themes and 1000 / 1440 / 1680 px viewports.
+  for (const theme of ['dark', 'light']) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/today' });
+    await check(`${theme}: plugin dashboard renders donut, stacked bars, grouped scorecard table, scope pills and zero overflow`, async () => {
+      await page.evaluate(() => window.__enableAtlasOpsMock());
+      const navBtn = page.locator('.ws-plugin-nav [data-action="plugin-board"][data-plugin-id="atlas-ops"]');
+      await navBtn.waitFor({ timeout: 8000 });
+      await navBtn.click();
+      await page.waitForFunction(() => location.hash === '#/boards/atlas-ops/ops-overview');
+      await page.waitForSelector('.ws-pw-donut-svg');
+
+      // Donut center shows 10 to staff on All scope, stacked bars show both PRJ-ALPHA and PRJ-BETA.
+      assert((await page.locator('.ws-pw-donut-center strong').innerText()).trim() === '10', 'All scope donut center is 10');
+      assert(await page.locator('.ws-pw-bar-stacked .ws-pw-seg').count() >= 3, 'stacked-bars segments rendered');
+      const tableTextAll = await page.locator('.ws-pw-table').innerText();
+      assert(tableTextAll.includes('PRJ-ALPHA') && tableTextAll.includes('PRJ-BETA'), `both project groups rendered: ${tableTextAll}`);
+      assert(await page.locator('.ws-pw-pill-bad:has-text("Critical")').count() >= 1, 'Critical pill rendered');
+
+      // Disclosure chevron expands and collapses row detail.
+      await page.locator('[data-action="pw-row-toggle"]').first().click();
+      await page.waitForSelector('.ws-pw-detail-row:has-text("Candidate Alex Morgan")');
+      await page.locator('[data-action="pw-row-toggle"]').first().click();
+      await page.waitForSelector('.ws-pw-detail-row', { state: 'detached' });
+
+      // "+2 more" expands all 10 rows in place and flips to "Show less".
+      const moreBtn = page.locator('[data-action="pw-more"]');
+      assert((await moreBtn.innerText()).includes('+2 more'), 'shows +2 more');
+      await moreBtn.click();
+      await page.waitForSelector('td:has-text("Lead Engineer 10")');
+      assert((await moreBtn.innerText()).includes('Show less'), 'flips to Show less');
+
+      // Clicking project pill PRJ-ALPHA filters donut (10 -> 6) and narrows table to PRJ-ALPHA only.
+      await page.click('[data-action="board-scope-pick"][data-scope="watch-atlas-prj-alpha"]');
+      await page.waitForFunction(() => document.querySelector('.ws-pw-donut-center strong')?.textContent?.trim() === '6');
+      const tableTextAlpha = await page.locator('.ws-pw-table').innerText();
+      assert(tableTextAlpha.includes('PRJ-ALPHA') && !tableTextAlpha.includes('PRJ-BETA'), `scoped to PRJ-ALPHA: ${tableTextAlpha}`);
+
+      // Changing choice param `urgency` -> `critical` filters rows to Critical only.
+      await page.selectOption('select[data-param-key="urgency"]', 'critical');
+      await page.waitForFunction(() => !document.querySelector('.ws-pw-table')?.innerText.includes('In progress'));
+
+      // Responsive zero-overflow check at 1000, 1440, and 1680 px.
+      for (const [w, h] of [[1000, 760], [1440, 900], [1680, 960]]) {
+        await page.setViewportSize({ width: w, height: h });
+        await settle(page);
+        await noOverflow(page, `plugin dashboard ${theme} ${w}`);
+      }
+      await shot(page, `plugins-board-${theme}-1440`);
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
 }
 
 /** Adds the folder marketplace and installs hello, agreeing to every line of its sheet. */

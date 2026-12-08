@@ -11,7 +11,7 @@ use app_lib::plugins::capabilities::Support;
 use app_lib::plugins::git::CliGit;
 use app_lib::plugins::host::Limits;
 use app_lib::plugins::install::{self, sheet_hash, Agreement, Outcome};
-use app_lib::plugins::manager::PluginManager;
+use app_lib::plugins::manager::{PluginManager, WidgetAsk};
 use app_lib::plugins::manifest::parse_manifest;
 use app_lib::plugins::market;
 use app_lib::plugins::registry::{PluginPaths, Registry};
@@ -237,6 +237,73 @@ async fn private_marketplace_plugins_install_load_tick_and_check() {
             let installed = &reg.installed[id];
             let pkg_dir = paths.installed().join(id).join(&installed.version);
             let manifest = parse_manifest(&pkg_dir).unwrap();
+
+            // Every declared dashboard evaluates cleanly via `ask_widgets` (both unscoped and
+            // scoped to a synthesized watched-project scope).
+            for dash in &manifest.dashboards {
+                let build_asks = |scope: Option<&str>| -> Vec<WidgetAsk> {
+                    dash.items
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            let (target_plugin, target_widget) =
+                                match item.widget.strip_prefix("plugin:") {
+                                    Some(rest) => rest.split_once(':').unwrap(),
+                                    None => (id.as_str(), item.widget.as_str()),
+                                };
+                            let mut params = item.params.clone();
+                            if let Some(sc) = scope {
+                                if let Ok(tp) = manager.services().granted(target_plugin) {
+                                    if let Some(wdef) =
+                                        tp.widgets.iter().find(|w| w.id == target_widget)
+                                    {
+                                        if let Some(tparam) =
+                                            wdef.params.iter().find(|p| p.kind == "thread")
+                                        {
+                                            params.insert(tparam.key.clone(), json!(sc));
+                                        }
+                                    }
+                                }
+                            }
+                            WidgetAsk {
+                                key: idx.to_string(),
+                                plugin: target_plugin.to_string(),
+                                widget: target_widget.to_string(),
+                                size: item.size.clone(),
+                                height: item.height,
+                                params,
+                            }
+                        })
+                        .collect()
+                };
+                for scope in [None, Some("watch-test-sample-one")] {
+                    let answers =
+                        manager
+                            .ask_widgets(build_asks(scope))
+                            .await
+                            .unwrap_or_else(|e| {
+                                panic!("{id} dashboard {} ask_widgets failed: {e}", dash.id)
+                            });
+                    assert_eq!(
+                        answers.len(),
+                        dash.items.len(),
+                        "{id} dashboard {} omitted an enabled item",
+                        dash.id
+                    );
+                    for ans in &answers {
+                        let wkey = format!("{}:{}", ans.plugin, ans.widget);
+                        if !known.contains(&wkey) {
+                            assert!(
+                                ans.error.is_none(),
+                                "{id} dashboard {} item {wkey} returned error: {:?}",
+                                dash.id,
+                                ans.error
+                            );
+                        }
+                    }
+                }
+            }
+
             let decls = manifest
                 .uses
                 .get("scripts")

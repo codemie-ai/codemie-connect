@@ -1186,7 +1186,7 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   // `__pluginCalls` records what reached native, with the plugin id it went out with.
   const pl = {
     markets: clone(pluginInit.markets), installed: [], storage: {}, addresses: {}, signedIn: {},
-    calls: [], loadErrors: {}, opened: [],
+    calls: [], loadErrors: {}, opened: [], customScopes: [],
     obsidian: {
       defaultVaultId: 'my-ai-twin',
       vaults: [
@@ -1216,6 +1216,84 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       pl.installed.push({ id: 'obsidian', market: 'onetest', source: '/Users/qa/Plugins/echo-plugins', enabled: true, agreed: ['folders', 'echo'] });
     } else {
       pl.installed.find(x => x.id === 'obsidian').enabled = true;
+    }
+    emit('plugins:reloaded');
+  };
+  const atlasOpsView = () => {
+    const p = pl.installed.find(x => x.id === 'atlas-ops');
+    return {
+      id: 'atlas-ops',
+      name: 'Atlas Ops',
+      version: '1.2.0',
+      summary: 'Portfolio staffing, delivery health and scorecards',
+      market: p.market,
+      source: p.source,
+      commit: null,
+      hash: 'a71a5095',
+      enabled: p.enabled,
+      agreed: p.agreed,
+      installedAt: '2026-11-18T10:00:00Z',
+      update: null,
+      problem: null,
+      client: null,
+      widgets: [
+        {
+          id: 'stages',
+          label: 'Positions by stage',
+          about: 'Open positions by stage',
+          kind: 'chart',
+          sizes: ['M', 'L'],
+          heights: [1],
+          params: [
+            { key: 'thread', label: 'Scope', type: 'thread' },
+            { key: 'by', label: 'Group by', type: 'choice', options: ['stage', 'status'], default: 'stage' },
+          ],
+        },
+        {
+          id: 'by-project',
+          label: 'Positions by project',
+          about: 'Urgency mix per project',
+          kind: 'chart',
+          sizes: ['M', 'L'],
+          heights: [1],
+          params: [{ key: 'thread', label: 'Scope', type: 'thread' }],
+        },
+        {
+          id: 'attention',
+          label: 'Needs attention',
+          about: 'Open positions grouped by project',
+          kind: 'table',
+          sizes: ['M', 'L'],
+          heights: [1, 2],
+          params: [
+            { key: 'thread', label: 'Scope', type: 'thread' },
+            { key: 'urgency', label: 'Urgency', type: 'choice', options: ['all', 'critical'], default: 'all' },
+          ],
+        },
+      ],
+      dashboards: [
+        {
+          id: 'ops-overview',
+          kind: 'client',
+          name: 'Operations',
+          about: 'Portfolio staffing and delivery overview',
+          items: [
+            { widget: 'stages', size: 'M' },
+            { widget: 'by-project', size: 'M' },
+            { widget: 'attention', size: 'L', height: 1, row: true },
+          ],
+        },
+      ],
+      signin: [],
+      addresses: [],
+      settings: [],
+    };
+  };
+  window.__enableAtlasOpsMock = () => {
+    if (!pl.installed.some(x => x.id === 'atlas-ops')) {
+      pl.installed.push({ id: 'atlas-ops', market: 'acme', source: '/Users/qa/Plugins/acme-market', enabled: true, agreed: [] });
+    } else {
+      pl.installed.find(x => x.id === 'atlas-ops').enabled = true;
     }
     emit('plugins:reloaded');
   };
@@ -1296,8 +1374,142 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       pl.installed.push({ id: 'hello', market: d.market, source: marketOf(d.market).source, enabled: true, agreed: [...d.agreed].sort() });
       return { status: 'installed', plugin: helloView() };
     },
-    installed: () => pl.installed.map(x => (x.id === 'obsidian' ? obsidianView() : helloView())),
-    set_enabled: d => { pl.installed.find(x => x.id === d.id).enabled = d.enabled; return d.id === 'obsidian' ? obsidianView() : helloView(); },
+    installed: () => pl.installed.map(x => (x.id === 'obsidian' ? obsidianView() : x.id === 'atlas-ops' ? atlasOpsView() : helloView())),
+    set_enabled: d => {
+      pl.installed.find(x => x.id === d.id).enabled = d.enabled;
+      return d.id === 'obsidian' ? obsidianView() : d.id === 'atlas-ops' ? atlasOpsView() : helloView();
+    },
+    scopes_list: () => ({
+      auto: [
+        { id: 'watch-atlas-prj-alpha', code: 'PRJ-ALPHA', namespace: 'atlas' },
+        { id: 'watch-atlas-prj-beta', code: 'PRJ-BETA', namespace: 'atlas' },
+      ],
+      custom: clone(pl.customScopes),
+    }),
+    scope_save: d => {
+      if (d.id) {
+        const found = pl.customScopes.find(s => s.id === d.id);
+        if (found) found.name = d.name;
+        return clone(found);
+      }
+      const created = { id: `scope-${pl.customScopes.length + 1}`, name: d.name, createdAt: new Date().toISOString() };
+      pl.customScopes.push(created);
+      return clone(created);
+    },
+    scope_delete: d => {
+      pl.customScopes = pl.customScopes.filter(s => s.id !== d.id);
+      return { deleted: d.id };
+    },
+    ask_widgets: d => {
+      const items = Array.isArray(d.items) ? d.items : [];
+      return items.map(it => {
+        const scope = it.params?.thread || '';
+        const onlyAlpha = scope === 'watch-atlas-prj-alpha';
+        const onlyBeta = scope === 'watch-atlas-prj-beta';
+        if (it.widget === 'stages') {
+          const total = onlyAlpha ? 6 : onlyBeta ? 4 : 10;
+          const byStatus = it.params?.by === 'status';
+          return {
+            key: it.key,
+            plugin: it.plugin,
+            pluginName: 'Atlas Ops',
+            widget: 'stages',
+            kind: 'chart',
+            label: byStatus ? 'Positions by status' : 'Positions by stage',
+            size: it.size || 'M',
+            height: it.height || 1,
+            data: {
+              type: 'donut',
+              asOf: new Date(Date.now() - 180_000).toISOString(),
+              center: { value: total, label: 'to staff' },
+              points: byStatus
+                ? [{ label: 'Open', value: Math.ceil(total * 0.6) }, { label: 'Proposed', value: Math.floor(total * 0.4) }]
+                : [
+                  { label: 'No candidate', value: Math.ceil(total * 0.5) },
+                  { label: 'Candidate proposed', value: Math.floor(total * 0.3) || 1 },
+                  { label: 'Covered, pending', value: Math.max(1, total - Math.ceil(total * 0.5) - (Math.floor(total * 0.3) || 1)) },
+                ],
+            },
+          };
+        }
+        if (it.widget === 'by-project') {
+          const allPts = [
+            { label: 'PRJ-ALPHA', values: { crit: 4, high: 2, norm: 0 } },
+            { label: 'PRJ-BETA', values: { crit: 1, high: 1, norm: 2 } },
+          ];
+          const pts = onlyAlpha ? [allPts[0]] : onlyBeta ? [allPts[1]] : allPts;
+          return {
+            key: it.key,
+            plugin: it.plugin,
+            pluginName: 'Atlas Ops',
+            widget: 'by-project',
+            kind: 'chart',
+            label: 'Positions by project',
+            size: it.size || 'M',
+            height: it.height || 1,
+            data: {
+              type: 'stacked-bars',
+              asOf: new Date(Date.now() - 180_000).toISOString(),
+              series: [
+                { key: 'crit', label: 'Critical', tone: 'bad' },
+                { key: 'high', label: 'High', tone: 'warn' },
+                { key: 'norm', label: 'Normal', tone: 'muted' },
+              ],
+              points: pts,
+            },
+          };
+        }
+        const allRows = Array.from({ length: 10 }, (_, idx) => {
+          const proj = idx < 6 ? 'PRJ-ALPHA' : 'PRJ-BETA';
+          const crit = idx % 2 === 0;
+          return {
+            id: `pos-${idx + 1}`,
+            group: proj,
+            link: `https://example.com/positions/${idx + 1}`,
+            cells: {
+              urgency: { text: crit ? 'Critical' : 'High', tone: crit ? 'bad' : 'warn' },
+              position: `Lead Engineer ${idx + 1}`,
+              status: crit ? 'Open' : 'In progress',
+              candidates: idx % 3,
+              w1: idx + 1,
+            },
+            detail: idx === 0 ? [{ text: 'Candidate Alex Morgan', sub: 'Proposed 2 days ago' }] : undefined,
+          };
+        });
+        let rows = onlyAlpha ? allRows.filter(r => r.group === 'PRJ-ALPHA')
+          : onlyBeta ? allRows.filter(r => r.group === 'PRJ-BETA')
+            : allRows;
+        if (it.params?.urgency === 'critical') {
+          rows = rows.filter(r => r.cells.urgency.text === 'Critical');
+        }
+        return {
+          key: it.key,
+          plugin: it.plugin,
+          pluginName: 'Atlas Ops',
+          widget: 'attention',
+          kind: 'table',
+          label: 'Needs attention',
+          size: it.size || 'L',
+          height: it.height || 1,
+          data: {
+            asOf: new Date(Date.now() - 180_000).toISOString(),
+            columns: [
+              { key: 'urgency', label: 'Urgency', kind: 'pill' },
+              { key: 'position', label: 'Position' },
+              { key: 'status', label: 'Status' },
+              { key: 'candidates', label: 'Candidates', kind: 'number' },
+              { key: 'w1', label: 'Demand', kind: 'heat' },
+            ],
+            groups: [
+              { id: 'PRJ-ALPHA', label: 'PRJ-ALPHA' },
+              { id: 'PRJ-BETA', label: 'PRJ-BETA' },
+            ],
+            rows,
+            total: { label: 'Total', cells: { candidates: rows.reduce((a, r) => a + r.cells.candidates, 0), w1: rows.length } },
+          },
+        };
+      });
+    },
     update: () => fail('up_to_date', '“hello” is up to date (1.0.0).'),
     remove: d => { pl.installed = pl.installed.filter(x => x.id !== d.id); return { removed: d.id, deletedData: !!d.deleteData }; },
     signin: d => { pl.signedIn[d.id] = true; return clone(pluginInit.signin.signin); },
