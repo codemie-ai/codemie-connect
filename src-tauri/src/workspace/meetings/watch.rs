@@ -24,7 +24,8 @@ pub struct Watch {
 }
 
 /// A time Connect wasn't watching. `backfill`: the first look back, which catches up only
-/// meetings Connect never checked.
+/// meetings Connect never checked. `windowQueued`: the part of it before the window the
+/// regular sync refreshes was queued for a calendar refresh (see [`older_window`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Span {
@@ -32,6 +33,8 @@ pub struct Span {
     pub to: i64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub backfill: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub window_queued: bool,
 }
 
 /// A caught-up gap: its span, when it was caught up and how many meetings it queued.
@@ -77,11 +80,13 @@ pub fn teams_meeting(event: &Record) -> bool {
     has_link(event) && d["allDay"] != true && d["cancelled"] != true && !declined
 }
 
-/// Whether a meeting was missed in `span`: a Teams meeting whose check window (until
-/// [`STOP_AFTER`] after its end) closed inside it, and that no check settled: no record, or one
-/// still waiting (`upcoming`, `pending`) or `none`. The first look back (`backfill`) takes only
-/// meetings Connect never checked.
-pub fn missed_in(span: &Span, event: &Record, record: Option<&MeetingRecord>) -> bool {
+/// Whether a meeting was missed in `span`, caught up at `now`: a Teams meeting whose check
+/// window (until [`STOP_AFTER`] after its end) closed inside it, and that no check settled: no
+/// record, or one still waiting (`upcoming`, `pending`) or `none`. The first look back
+/// (`backfill`) takes only meetings Connect never checked. So does the time since the gap: a
+/// meeting the sync after it brought in only once its window had closed, which the normal round
+/// no longer checks. A window still open at `now` is the normal round's.
+pub fn missed_in(span: &Span, event: &Record, record: Option<&MeetingRecord>, now: i64) -> bool {
     let end = graph::timestamp(event.data["end"].as_str().unwrap_or(""));
     let closed = end + STOP_AFTER;
     let unsettled = match record {
@@ -92,7 +97,9 @@ pub fn missed_in(span: &Span, event: &Record, record: Option<&MeetingRecord>) ->
             MeetingState::Upcoming | MeetingState::Pending | MeetingState::None
         ),
     };
-    teams_meeting(event) && end > 0 && span.from < closed && closed <= span.to && unsettled
+    let in_gap = span.from < closed && closed <= span.to && unsettled;
+    let since = span.to < closed && closed <= now && record.is_none();
+    teams_meeting(event) && end > 0 && (in_gap || since)
 }
 
 /// What a round's [`step`] needs written.
@@ -116,6 +123,7 @@ pub fn step(watch: Option<Watch>, now: i64, slot_len: i64) -> (Watch, Write) {
                 from: now - LOOK_BACK,
                 to: now,
                 backfill: true,
+                window_queued: false,
             }),
             gaps: vec![],
         };
@@ -129,13 +137,14 @@ pub fn step(watch: Option<Watch>, now: i64, slot_len: i64) -> (Watch, Write) {
         let gap = Span {
             from: last,
             to: now,
-            backfill: false,
+            ..Default::default()
         };
+        // A joined gap is a new one: its older part is refreshed again, up to its new end.
         w.waiting = Some(match w.waiting {
             Some(s) => Span {
                 from: s.from.min(gap.from),
                 to: s.to.max(gap.to),
-                backfill: false,
+                ..Default::default()
             },
             None => gap,
         });
@@ -154,14 +163,23 @@ pub fn ready(span: &Span, last_sync: Option<i64>, now: i64) -> bool {
     last_sync.is_some_and(|s| s > span.to) || now - span.to >= SYNC_WAIT
 }
 
-impl crate::workspace::Core {
-    /// The active account's watch, as the snapshot carries it (`meetingsWatch`); `None` without
-    /// an account or before the round first watched.
-    pub(crate) fn shown_meetings_watch(&self) -> Option<Watch> {
-        let r = self.repo().ok()?;
-        let cid = r.settings().ok()?.active_connection?;
-        read(&r, &cid).ok().flatten()
-    }
+/// The longest calendar refresh a catch-up asks for, as long as the Calendar page may ask for.
+pub const WINDOW_AT_MOST: i64 = 124 * 86_400;
+
+/// The part of `span` before the window the regular sync refreshes at `now`
+/// ([`graph::sync_window`]), at most [`WINDOW_AT_MOST`] long, ending where that window starts:
+/// a meeting made or moved there while Connect was off is in no sync's records. `None` when the
+/// gap is inside the window.
+pub fn older_window(span: &Span, now: i64) -> Option<(i64, i64)> {
+    let (synced_from, _) = graph::sync_window(now)?;
+    (span.from < synced_from).then(|| (span.from.max(synced_from - WINDOW_AT_MOST), synced_from))
+}
+
+/// The watch a view carries (`meetingsWatch`): the account the workspace may see (`visible`,
+/// the snapshot scope's), read in the same repository; `None` without one or before the round
+/// first watched.
+pub(crate) fn shown(r: &Repository, visible: Option<&Connection>) -> Option<Watch> {
+    read(r, &visible?.id).ok().flatten()
 }
 
 /// Writes the watch and queues `jobs` in one transaction; `bump` tells the window.
@@ -202,6 +220,7 @@ mod tests {
                 from: 1,
                 to: 2,
                 backfill: true,
+                window_queued: false,
             }),
             gaps: vec![],
         };

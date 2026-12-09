@@ -423,6 +423,40 @@ test('catchUpLine is busy while missed checks run or a gap waits', () => {
   assert.equal(catchUpLine(s, 0, meetingItems(s, NOW), NOW).busy, true);
 });
 
+test('catchUpLine waits quietly for a gap while reading transcripts is off', () => {
+  const { s } = caughtUp();
+  s.meetingsWatch = { ...s.meetingsWatch, waiting: { from: SEC(NOW) - 900, to: SEC(NOW) } };
+  s.connection = { ...s.connection, enabled: (s.connection.enabled || []).filter(x => x !== 'transcripts') };
+  // Native doesn't catch up while reading is off: the line keeps what it found, with Choose notes.
+  const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.equal(line.busy, false);
+  assert.deepEqual(line.toDo, ['c', 'a']);
+});
+
+test('catchUpLine leaves hidden meetings out of Choose notes but still counts them', () => {
+  const { s } = caughtUp();
+  const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW, { ids: ['c'], series: [] });
+  assert.deepEqual([line.found, line.toDo], [2, ['a']]);
+  assert.deepEqual(catchUpLine(s, 0, meetingItems(s, NOW), NOW, { ids: ['a', 'c'], series: [] }).toDo, []);
+});
+
+test('catchUpLine counts the meetings it could not read apart from those without a transcript', () => {
+  const { s, G1, G2 } = caughtUp();
+  const g1 = { from: G1 - 9000, to: G1, at: G1 };
+  const g2 = { from: G2 - 90000, to: G2, at: G2 };
+  // Teams refused one; another's check never got through and stopped retrying a day later.
+  s.records.push(
+    ev('guest', NOW - 31 * HOUR), rec('guest', { state: 'blocked', error: { code: 'transcript_blocked', message: 'Guests can’t read it' }, missed: g2 }),
+    ev('offline', NOW - 6 * 24 * HOUR - 2 * HOUR), rec('offline', { state: 'none', checkedAt: G1 + 60, error: { code: 'offline', message: 'Offline' }, missed: g1 }),
+  );
+  let line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.deepEqual([line.found, line.unread, line.busy], [2, 2, false]);
+  // Still retrying: the check is pending, not unread.
+  s.records.find(r => r.id === 'offline' && r.kind === 'meeting').data.missed = g2;
+  line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.deepEqual([line.unread, line.busy], [1, true]);
+});
+
 test("pickerGroups puts the line's meetings first", () => {
   const { s } = caughtUp();
   const items = meetingItems(s, NOW);

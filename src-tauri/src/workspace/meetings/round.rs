@@ -152,13 +152,41 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
     let slot_len = settings.check_every_min.max(1) * 60;
     let (mut watched, mut write) = watch::step(watch::read(&r, &c.id)?, now, slot_len);
     let mut missed_jobs = Vec::new();
-    if let Some(span) = watched
+    // The part of a gap before the regular sync's window holds no meeting made or moved while
+    // Connect was off: that part of the calendar is refreshed first, and the gap waits for it
+    // (a refresh that failed lets it go with what the calendar has).
+    let window_key = |span: &watch::Span| format!("calendar-window:catch-up:{}", span.to);
+    let mut window_job = None;
+    let ready = watched
         .waiting
-        .filter(|s| watch::ready(s, c.last_sync, now))
-    {
+        .filter(|s| watch::ready(s, c.last_sync, now));
+    let refresh = ready.and_then(|s| Some(s).zip(watch::older_window(&s, now)));
+    if let Some((span, (start, end))) = refresh.filter(|(s, _)| !s.window_queued) {
+        window_job = Some(new_job(
+            "calendar_window",
+            window_key(&span),
+            Some(PERSONAL.into()),
+            Some(c.id.clone()),
+            now,
+            policy.clone(),
+            json!({"start": start, "end": end}),
+        ));
+        watched.waiting = Some(watch::Span {
+            window_queued: true,
+            ..span
+        });
+        write = Write::Bump;
+    }
+    let refreshing = |span: &watch::Span| {
+        window_job.is_some()
+            || jobs.iter().any(|j| {
+                j.key == window_key(span) && matches!(j.state.as_str(), "queued" | "running")
+            })
+    };
+    if let Some(span) = ready.filter(|s| !refreshing(s)) {
         let mut hits: Vec<&Record> = events
             .iter()
-            .filter(|e| watch::missed_in(&span, e, meetings.get(&e.id).map(|(_, m)| m)))
+            .filter(|e| watch::missed_in(&span, e, meetings.get(&e.id).map(|(_, m)| m), now))
             .filter(|e| !busy("transcript_check", &e.id))
             .collect();
         hits.sort_by(|a, b| {
@@ -204,7 +232,10 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
     match write {
         Write::Nothing => {}
         Write::Quiet => watch::commit(&mut r, &c.id, &watched, &[], false)?,
-        Write::Bump => watch::commit(&mut r, &c.id, &watched, &missed_jobs, true)?,
+        Write::Bump => {
+            let queued: Vec<Job> = missed_jobs.iter().cloned().chain(window_job).collect();
+            watch::commit(&mut r, &c.id, &watched, &queued, true)?
+        }
     }
     // Caught-up checks that didn't get through: once a slot, for a day.
     let mut again: Vec<(&String, &MeetingRecord)> = meetings

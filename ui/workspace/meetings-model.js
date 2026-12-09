@@ -730,11 +730,14 @@ const withoutNotes = m => (m.state === 'available' || m.state === 'downloaded') 
 /**
  * The Meetings page's catch-up line: the gaps native caught up (`meetingsWatch.gaps`) that the
  * person hasn't closed (`at` after `gapSeen`), as one span (`from`, `to` in ms), the newest
- * gap's `at`, how many meetings they queued (`total`), how many had a transcript (`found`), the
- * ids with a transcript and no notes, newest first (`toDo`), and whether checks or saves for them
- * still run or a gap waits (`busy`). Null when every gap was closed.
+ * gap's `at`, how many meetings they queued (`total`), how many Connect found a transcript for
+ * (`found`) and how many it couldn't read (`unread`: Teams refused, or the check never got
+ * through), the ids with a transcript and no notes, newest first, hidden ones left out as the
+ * Needs you card leaves them (`toDo`), and whether checks or saves for them still run or a gap
+ * waits (`busy`; never while reading transcripts is off, as native doesn't catch up then).
+ * Null when every gap was closed.
  */
-export function catchUpLine(s, gapSeen, items, now = Date.now()) {
+export function catchUpLine(s, gapSeen, items, now = Date.now(), hidden = null) {
   const w = s?.meetingsWatch;
   const seen = Number(gapSeen) || 0;
   const gaps = (w?.gaps || []).filter(g => Number(g.at) > seen);
@@ -752,11 +755,12 @@ export function catchUpLine(s, gapSeen, items, now = Date.now()) {
     at: Math.max(...gaps.map(g => g.at)),
     total: gaps.reduce((n, g) => n + (Number(g.count) || 0), 0),
     found: mine.filter(m => ['available', 'downloaded', 'ready', 'failed'].includes(m.state)).length,
-    toDo: mine.filter(withoutNotes).sort((a, b) => b.start - a.start || String(a.id).localeCompare(String(b.id))).map(m => m.id),
-    busy: !!w.waiting || running || mine.some(m => m.state === 'pending'),
+    unread: mine.filter(m => m.state === 'blocked' || (m.state === 'none' && !!m.rec?.data?.error)).length,
+    toDo: mine.filter(m => withoutNotes(m) && !isHidden(m, hidden)).sort((a, b) => b.start - a.start || String(a.id).localeCompare(String(b.id))).map(m => m.id),
+    busy: transcriptsAllowed(s) && (!!w.waiting || running || mine.some(m => m.state === 'pending')),
   };
-  // A night or a lunch break that found nothing isn't worth a line to close every morning.
-  if (!line.busy && !line.found && line.to - line.from < 24 * 3_600_000) return null;
+  // A night or a lunch break that found and missed nothing isn't worth a line to close every morning.
+  if (!line.busy && !line.found && !line.unread && line.to - line.from < 24 * 3_600_000) return null;
   return line;
 }
 

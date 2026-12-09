@@ -778,7 +778,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     await check(`${tag}: catch-up line → Choose notes → the picker sends the ticked meeting; ✕ stays closed; Check now`, async () => {
       await page.waitForSelector('.ws-mtg-catchup');
       const line = await page.locator('.ws-mtg-catchup').innerText();
-      assert(/Connect was off .+ · 2 of 3 meetings had transcripts/.test(line), line);
+      assert(/Connect was off .+ · found transcripts for 2 of 3 meetings/.test(line), line);
       await noOverflow(page, `${tag} catch-up line`);
       // Its buttons keep their width: none clipped, none over another.
       const boxes = await page.locator('.ws-mtg-catchup > .ws-btn').evaluateAll(bs => bs.map(b => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, clipped: b.scrollWidth > b.clientWidth + 1 }; }));

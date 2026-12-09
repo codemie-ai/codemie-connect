@@ -282,13 +282,15 @@ function offSpan(from, to, zone) {
 /** The catch-up line above the Needs you card: what Connect checked of the meetings it missed
  *  while it wasn't watching, until the person closes it (spec 2026-12-09 § 6). */
 function catchUpBar(p) {
-  const line = catchUpLine(p.s, p.v.gapSeen, p.items, p.now);
+  const line = catchUpLine(p.s, p.v.gapSeen, p.items, p.now, p.v.hidden);
   if (!line) return '';
   const span = offSpan(line.from, line.to, p.zone);
   const meetingsN = plural(line.total, 'meeting');
+  // What Connect found, not what the meetings had: a meeting it couldn't read may have one.
+  const unread = line.unread ? ` · ${line.unread} couldn’t be read` : '';
   const text = line.busy ? `Catching up on ${meetingsN} from while Connect was off (${span})…`
-    : line.found ? `Connect was off ${span} · ${line.found} of ${meetingsN} had ${line.total === 1 ? 'a transcript' : 'transcripts'}`
-      : `Connect was off ${span} · none of the ${meetingsN} had a transcript`;
+    : line.found ? `Connect was off ${span} · found transcripts for ${line.found} of ${meetingsN}${unread}`
+      : `Connect was off ${span} · found no transcripts in ${meetingsN}${unread}`;
   const choose = !line.busy && line.toDo.length ? button('Choose notes', { action: 'meeting-choose-notes', variant: 'ghost', size: 'sm' }) : '';
   return `<section class="ws-mtg-catchup" aria-label="Meetings missed while Connect was off">${icon(line.busy ? 'refresh' : 'history', line.busy ? 'ws-spin' : '')}<span class="ws-mtg-catchup-text">${e(text)}</span>${choose}${button('', { action: 'meeting-gap-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close' })}</section>`;
 }

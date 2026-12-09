@@ -998,7 +998,6 @@ impl Core {
             let (mut snapshot, scope) = self.repo()?.snapshot_scoped()?;
             snapshot.meetings_root = self.shown_meetings_root(&snapshot.settings.meetings);
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
-            snapshot.meetings_watch = self.shown_meetings_watch();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );

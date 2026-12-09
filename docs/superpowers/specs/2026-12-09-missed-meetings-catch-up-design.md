@@ -21,7 +21,7 @@ Knowledge (the `obsidian` plugin, 1.3.1) only hears about a meeting when notes a
 - No setting for a look-back period. Catch-up runs from the moment Connect last watched (the person's own call: "from last sync").
 - No new automatic notes. Automatic notes keep their rules: within 2 days of the end (`notes_job.rs::AUTO_WINDOW`), or when the meeting's own switch asks.
 - No change to the normal 2-hour watch, its 25-per-round limit or its slot keys.
-- No calendar backfill. A meeting created and over while Connect was off, older than the calendar window (7 days before the 1st of the current month), isn't in the database and isn't caught up.
+- Calendar backfill only for a gap. The part of a gap before the regular sync's window (7 days before the 1st of the current month) is refreshed once, at most 124 days of it, before the gap is caught up (§2). Nothing older, and nothing outside a gap.
 - No catch-up card on Today, no new sidebar count. Caught-up transcripts count in Needs you as every transcript without notes does.
 
 ## Anti-goals
@@ -49,8 +49,8 @@ Knowledge (the `obsidian` plugin, 1.3.1) only hears about a meeting when notes a
 ### 2. Catching up a gap
 
 - **Finding a gap.** When a round sees `now - watchedAt > 2 × slot length` (`checkEveryMin`, so 10–60 min), it writes `waiting = {from: watchedAt, to: now}` (or widens an existing `waiting`: earliest `from`, latest `to`) together with `watchedAt = now`. Connect is watching again from here; only the gap is left to catch up.
-- **Waiting for the calendar.** The round catches up `waiting` only once the account has synced since the gap ended (`Connection.last_sync > waiting.to`, set by `graph.rs` when a sync round succeeds). The meetings round runs before the first sync after a start or a wake (`mod.rs::background_round`), so without this wait it would read the calendar from before the gap and skip meetings created or moved meanwhile; a sync that succeeds also means the network is back.
-- **Missed meetings.** Events with a Teams link, not all-day, cancelled or declined (as `checkable`, without its time test), whose window closed inside the gap — `from < end + STOP_AFTER <= now` — and whose meeting record is absent or in `upcoming`, `pending` or `none`. Meetings whose window is still open are left to the normal round.
+- **Waiting for the calendar.** The round catches up `waiting` only once the account has synced since the gap ended (`Connection.last_sync > waiting.to`, set by `graph.rs` when a sync round succeeds). The meetings round runs before the first sync after a start or a wake (`mod.rs::background_round`), so without this wait it would read the calendar from before the gap and skip meetings created or moved meanwhile; a sync that succeeds also means the network is back. When the gap starts before the regular sync's window, that sync never reads its older part: the round first queues one `calendar_window` refresh of it (key `calendar-window:catch-up:<to>`, at most 124 days, ending where the regular window starts; `waiting.windowQueued` marks it queued) and waits until that job ends. A refresh that fails (offline) lets the gap go with what the calendar has.
+- **Missed meetings.** Events with a Teams link, not all-day, cancelled or declined (as `checkable`, without its time test), whose window closed inside the gap — `from < end + STOP_AFTER <= to` — and whose meeting record is absent or in `upcoming`, `pending` or `none`. Also, from the gap's end to the round that catches it up, meetings with no record at all: the sync after the gap brought them in only once their window had closed, so the normal round no longer checks them. Meetings whose window is still open are left to the normal round.
 - **Queueing.** All missed meetings are queued at once (no `ROUND_LIMIT`) as `transcript_check` jobs keyed `transcript_check:missed:<meetingId>:<to>` with payload `{meetingId, title, missed: {from, to, at}}`. The jobs, `waiting = null` and the new entry in `gaps` (`{from, to, at: now, count}`) are written in one transaction, so a crash leaves either all of it or none of it.
 - The same round's give-up loop (`pending` → `none` two hours after the end) skips the meetings it just queued.
 - **Load.** The job runner's existing pacing and `throttled` handling apply. If it would run a two-week batch (~100 checks) all at once, the jobs get staggered `due_at` — builder's call after reading the runner.
@@ -58,6 +58,7 @@ Knowledge (the `obsidian` plugin, 1.3.1) only hears about a meeting when notes a
 ### 3. The check and the save of a missed meeting
 
 - `run_transcript_check` works as today; with `missed` in the payload it also writes `missed: {from, to, at}` on the meeting record (camelCase, kept by later writes). Nothing found → `none` (the window is over); found → `available` and its save queued; refused → `blocked`.
+- Catch-up checks are background work: `claim_ready` takes `transcript_check:missed:` jobs after everything the person asked for (with automation runs) and runs two at most at once, so a backlog after a long break never fills the worker pool.
 - **A missed check that didn't get through** (`throttled`, `offline`, `provider`, `needs_login` — e.g. one 429 in a large batch makes `graph.rs::check_backoff` fail the rest as `throttled`) leaves the record `none` with that error and `missed` set. The round checks such a meeting again in its next slot (`transcript_check:missed:<meetingId>:<slot>`), for a day after `missed.at`, as it does for failed saves. Until then the UI shows it as still being checked, not "Nobody transcribed". After the day it reads as a meeting Connect never checked (§5), with *Check now*.
 - A save that fails with a reason that passes (`throttled`, `offline`, `provider`, `needs_login`) is tried again by the round for a day after `max(end, missed.at)` instead of after the end (`round.rs::retry_due`), so a caught-up meeting from two weeks ago isn't given up on at once.
 - After the save, plugins hear `transcribed` as today.
@@ -78,14 +79,16 @@ One line above the Needs you card for the gaps the person hasn't closed yet: eve
 
 ```
 While checks run:  Catching up on 12 meetings from while Connect was off (Dec 8, 08:00 – Dec 9, 10:44)…
-Done:              Connect was off Dec 8, 08:00 – Dec 9, 10:44 · 5 of 12 meetings had transcripts   [Choose notes]  [×]
-None found:        Connect was off Dec 8, 08:00 – Dec 9, 10:44 · none of the 12 meetings had a transcript   [×]
+Done:              Connect was off Dec 8, 08:00 – Dec 9, 10:44 · found transcripts for 5 of 12 meetings   [Choose notes]  [×]
+None found:        Connect was off Dec 8, 08:00 – Dec 9, 10:44 · found no transcripts in 12 meetings · 1 couldn’t be read   [×]
 ```
 
+- **Found, not had.** The line says what Connect found. Meetings it couldn't read (Teams refused this account, or the check never got through and stopped retrying) are counted apart ("· 1 couldn’t be read"), as the meeting detail tells blocked from no transcript.
+
 - **Which meetings.** Those whose record has `missed.at` after `gapSeen`.
-- **"Catching up…"** while any `transcript_check` or `transcript_download` job for one of them is queued or running, or `waiting` is set. Otherwise the line is done. This goes by jobs, not counts, so a check that never writes a record (the event gone, a job cancelled) doesn't keep it spinning.
+- **"Catching up…"** while any `transcript_check` or `transcript_download` job for one of them is queued or running, or `waiting` is set, and only while reading transcripts is on (native doesn't catch up while it is off). Otherwise the line is done. This goes by jobs, not counts, so a check that never writes a record (the event gone, a job cancelled) doesn't keep it spinning.
 - **The total** ("of 12") is the sum of the gaps' `count`.
-- **Choose notes** shows while at least one of them has a transcript without notes.
+- **Choose notes** shows while at least one of them has a transcript without notes and isn't hidden: the picker takes its meetings from the Needs you card, which leaves hidden meetings out. The counts include hidden meetings.
 - **Times:** a span shorter than a day shows times; a longer one shows dates only.
 
 ### 7. The picker dialog: "Make notes for…"
@@ -106,7 +109,7 @@ Make notes for…
 - Opened from *Choose notes*: the missed ones ticked. Opened from the Needs you card, whose "Make notes for N" becomes "Make notes…": all ticked, so one more click keeps today's behaviour.
 - Each meeting uses its own template (`resolveTemplate`), with tasks, as a batch (`batch: true`) — what `makeAll` does today.
 - **The vault select** first shows "Each meeting's own vault": nothing is sent, and native picks as today (`notes_job.rs` order: job, meeting, rule, Settings' default). Picking a vault, or "Don't send to Knowledge" (`off`), sends it as `knowledgeVault` with every picked meeting's notes. That is the person's explicit choice for this batch, so it wins over meeting and rule vaults, as the job's value does in native today. Native's order doesn't change.
-- **No default vault.** This account has no default vault set, so "Each meeting's own vault" sends notes without a meeting or rule vault nowhere. When that applies to any picked meeting, the dialog says so under the select ("3 of these won't go to Knowledge: no vault set"). The select remembers the person's last pick (window preference `codemie.meetings.batchVault`). With no Knowledge plugin installed the select doesn't show.
+- **No default vault.** This account has no default vault set, so "Each meeting's own vault" sends notes without a meeting or rule vault nowhere. When that applies to any picked meeting, the dialog says so under the select ("3 of these won't go to Knowledge: no vault set"). The select remembers the person's last pick (window preference `codemie.meetings.batchVault`). With no Knowledge plugin installed the select doesn't show. Without a vault list (the lookup failed) a remembered *Don’t send to Knowledge* still goes with every meeting, so native never falls back to the default vault against that choice.
 - Submit closes the dialog and shows one batch toast, as `makeAll` does.
 
 ## Calls made after the builder check (the designer's, for the person to check)

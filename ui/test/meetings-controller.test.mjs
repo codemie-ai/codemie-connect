@@ -776,6 +776,20 @@ test('a vault picked in the picker goes with every meeting', async () => {
   assert.equal('knowledgeVault' in notesFor(h.calls).at(-1), false);
 });
 
+test('without the vault list the picker still keeps “Don’t send to Knowledge”', async () => {
+  // The vault lookup failed (no Knowledge answer): the remembered opt-out goes with every meeting.
+  const h = harness({ s: caughtUp(), view: { batchVault: 'off' } });
+  await h.ctl.handle('meeting-choose-notes', control());
+  assert.doesNotMatch(h.calls.modals.at(-1).body, /name="vault"/);
+  await submitPicker(h.calls);
+  assert.deepEqual(notesFor(h.calls).map(d => d.knowledgeVault), ['off', 'off']);
+  // A remembered vault isn't sent blind: each meeting keeps its own.
+  const v = harness({ s: caughtUp(), view: { batchVault: 'v1' } });
+  await v.ctl.handle('meeting-choose-notes', control());
+  await submitPicker(v.calls);
+  assert.deepEqual(notesFor(v.calls).map(d => 'knowledgeVault' in d), [false, false]);
+});
+
 test('closing the catch-up line remembers the newest gap', async () => {
   const h = harness({ s: caughtUp() });
   await h.ctl.handle('meeting-gap-close', control());

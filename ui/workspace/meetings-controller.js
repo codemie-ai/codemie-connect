@@ -646,7 +646,7 @@ export function createMeetingsController({
   // ---------------------------------------------------------------- catching up (spec 2026-12-09)
 
   /** The catch-up line as the page shows it. */
-  const catchUp = () => catchUpLine(snap(), v().gapSeen, items(), now());
+  const catchUp = () => catchUpLine(snap(), v().gapSeen, items(), now(), v().hidden);
   const pickLabel = n => (n ? `Make notes for ${n}` : 'Make notes');
   /** The open picker: its dialog and the meetings it lists. */
   let picker = null;
@@ -679,7 +679,9 @@ export function createMeetingsController({
         const ids = new Set(f.getAll('pick').map(String));
         const picked = all.filter(m => ids.has(m.id));
         if (!picked.length) throw new Error('Tick at least one meeting.');
-        const chosen = vaults.length ? String(f.get('vault') ?? '') : '';
+        // Without the vault list (the lookup failed) a remembered "Don't send" still goes:
+        // leaving it out would let native send the notes to the default vault.
+        const chosen = vaults.length ? String(f.get('vault') ?? '') : vault === 'off' ? 'off' : '';
         if (vaults.length) {
           v().batchVault = chosen;
           setPref('codemie.meetings.batchVault', JSON.stringify(chosen));

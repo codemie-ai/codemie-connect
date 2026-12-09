@@ -307,11 +307,11 @@ impl Core {
                 "settings": scope.settings, "workspaces": scope.workspaces,
                 "connection": scope.connection, "available": scope.visible.is_some(),
                 "noteTemplates": templates,
+                "meetingsWatch": meetings::watch::shown(&repo, scope.visible.as_ref()),
             })
         };
         let settings = self.repo()?.settings()?;
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
-        delta["meetingsWatch"] = json!(self.shown_meetings_watch());
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -415,6 +415,46 @@ mod tests {
         assert_eq!(
             snapshot(&core).await["snapshot"]["meetingsWatch"],
             delta["meetingsWatch"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_meetings_watch_follows_the_account_the_workspace_may_see() {
+        let (_dir, core) = core();
+        connect(&core);
+        let w = meetings::watch::Watch {
+            watched_at: Some(500),
+            ..Default::default()
+        };
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(
+            snapshot(&core).await["snapshot"]["meetingsWatch"]["watchedAt"],
+            500
+        );
+        // A workspace not bound to the account sees none, in its snapshot and its changes.
+        let bind = |to: Option<&str>| {
+            let mut r = core.repo().unwrap();
+            let mut ws = r.workspace("personal").unwrap();
+            ws.connection_id = to.map(String::from);
+            r.save_workspace(&ws).unwrap();
+        };
+        bind(None);
+        let unbound = snapshot(&core).await;
+        assert_eq!(unbound["snapshot"]["available"], false);
+        assert_eq!(unbound["snapshot"]["meetingsWatch"], Value::Null);
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(since(&core, &unbound).await["meetingsWatch"], Value::Null);
+        // Nor does the account's own workspace while it is signed out.
+        bind(Some(ACCT));
+        let mut c = core.repo().unwrap().connection(ACCT).unwrap();
+        c.status = "needs_login".into();
+        core.repo().unwrap().save_connection(&c).unwrap();
+        let signed_out = snapshot(&core).await;
+        assert_eq!(signed_out["snapshot"]["meetingsWatch"], Value::Null);
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        assert_eq!(
+            since(&core, &signed_out).await["meetingsWatch"],
+            Value::Null
         );
     }
 

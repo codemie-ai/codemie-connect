@@ -43,7 +43,7 @@ const lineOf = html => html.match(/<section class="ws-mtg-catchup"[^]*?<\/sectio
 
 test('the catch-up line says what Connect caught up', () => {
   const done = lineOf(page(caughtUp()));
-  assert.ok(done.includes(`Connect was off ${SPAN()} · 2 of 3 meetings had transcripts`), done);
+  assert.ok(done.includes(`Connect was off ${SPAN()} · found transcripts for 2 of 3 meetings`), done);
   assert.match(done, /data-action="meeting-choose-notes"/);
   assert.match(done, /data-action="meeting-gap-close"/);
   const busy = lineOf(page(caughtUp({ waiting: { from: SEC(NOW) - 900, to: SEC(NOW) } })));
@@ -58,8 +58,26 @@ test('the catch-up line says what Connect caught up', () => {
   assert.equal(lineOf(page(s)), '');
   s.meetingsWatch.gaps[0].from = G - 26 * 3600;
   const none = lineOf(page(s));
-  assert.match(none, /none of the 3 meetings had a transcript/);
+  assert.match(none, /found no transcripts in 3 meetings/);
   assert.doesNotMatch(none, /meeting-choose-notes/);
+});
+
+test('the catch-up line tells meetings it could not read from meetings without a transcript', () => {
+  const s = caughtUp();
+  const quiet = s.records.find(r => r.kind === 'meeting' && r.id === 'quiet');
+  quiet.data.state = 'blocked';
+  quiet.data.error = { code: 'transcript_blocked', message: 'Guests can’t read this meeting’s transcript.' };
+  assert.ok(lineOf(page(s)).includes(`found transcripts for 2 of 3 meetings · 1 couldn’t be read`), lineOf(page(s)));
+  // Nothing found, one unread: it doesn't say the meetings had no transcript, even after a night.
+  for (const r of s.records) if (r.data?.missed && r.id !== 'quiet') r.data.state = 'none';
+  assert.match(lineOf(page(s)), /found no transcripts in 3 meetings · 1 couldn’t be read/);
+});
+
+test('Choose notes leaves the catch-up line when its meetings are hidden', () => {
+  const line = lineOf(page(caughtUp(), { hidden: { ids: ['slow-horses', 'daily'], series: [] } }));
+  assert.match(line, /found transcripts for 2 of 3 meetings/);
+  assert.doesNotMatch(line, /meeting-choose-notes/);
+  assert.match(lineOf(page(caughtUp(), { hidden: { ids: ['daily'], series: [] } })), /meeting-choose-notes/);
 });
 
 test('a long gap shows dates only', () => {
@@ -116,7 +134,7 @@ test('the contract fixture of a catch-up reads as a line', () => {
   const s = withMeetings(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
   s.records = [...s.records, ...fixture.records];
   s.meetingsWatch = fixture.meetingsWatch;
-  assert.match(lineOf(page(s)), /1 of 2 meetings had transcripts/);
+  assert.match(lineOf(page(s)), /found transcripts for 1 of 2 meetings/);
 });
 
 test('the Needs you card offers Make notes… from one transcript without notes', () => {

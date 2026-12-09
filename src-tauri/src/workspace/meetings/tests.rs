@@ -2471,6 +2471,74 @@ fn checked_none(core: &Core, id: &str, checked_at: i64) {
     store_for_test(core, id, &m);
 }
 
+/// The catch-up's refresh of the calendar before the regular sync's window, if one was queued.
+fn catch_up_window(core: &Core) -> Option<Job> {
+    jobs(core, "calendar_window")
+        .into_iter()
+        .find(|j| j.key.starts_with("calendar-window:catch-up:"))
+}
+
+/// Finishes the catch-up's calendar refresh as `state`, if one waits; says whether one did.
+fn finish_window(core: &Core, state: &str) -> bool {
+    let Some(mut j) = catch_up_window(core).filter(|j| j.state == "queued") else {
+        return false;
+    };
+    j.state = state.into();
+    core.repo().unwrap().save_job(&j).unwrap();
+    true
+}
+
+#[tokio::test]
+async fn a_gap_before_the_synced_window_refreshes_that_part_of_the_calendar_first() {
+    let e = env();
+    let at = now();
+    let (synced_from, _) = graph::sync_window(at).unwrap();
+    watched(&e.core, at - 60 * DAY);
+    synced(&e.core, at + 5);
+    // Ended 50 days ago: before any regular sync's window (at most 38 days back).
+    put(&e.core, ended("older", 50 * 24 * 60, json!({})));
+    meetings_round_at(&e.core, at).unwrap();
+    let window = catch_up_window(&e.core).expect("the older part of the gap is refreshed");
+    assert_eq!(
+        window.payload,
+        json!({"start": at - 60 * DAY, "end": synced_from})
+    );
+    assert_eq!(window.workspace_id.as_deref(), Some("personal"));
+    assert_eq!(window.connection_id.as_deref(), Some(ACCT));
+    assert!(missed_checks(&e.core).is_empty(), "the gap waits for it");
+    assert!(watch_of(&e.core).waiting.is_some_and(|s| s.window_queued));
+    meetings_round_at(&e.core, at + 15).unwrap();
+    assert!(missed_checks(&e.core).is_empty(), "still waiting");
+    assert_eq!(jobs(&e.core, "calendar_window").len(), 1, "queued once");
+    // A refresh that failed (offline) still lets the gap go, with what the calendar has.
+    assert!(finish_window(&e.core, "failed"));
+    meetings_round_at(&e.core, at + 30).unwrap();
+    let missed = missed_checks(&e.core);
+    assert_eq!(missed.len(), 1, "{missed:#?}");
+    assert_eq!(missed[0].payload["meetingId"], "older");
+    assert_eq!(watch_of(&e.core).waiting, None);
+}
+
+#[test]
+fn the_older_window_of_a_gap_is_at_most_124_days() {
+    let at = now();
+    let (synced_from, _) = graph::sync_window(at).unwrap();
+    let span = |from| watch::Span {
+        from,
+        to: at,
+        ..Default::default()
+    };
+    assert_eq!(watch::older_window(&span(synced_from), at), None);
+    assert_eq!(
+        watch::older_window(&span(synced_from - DAY), at),
+        Some((synced_from - DAY, synced_from))
+    );
+    assert_eq!(
+        watch::older_window(&span(at - 400 * DAY), at),
+        Some((synced_from - 124 * DAY, synced_from))
+    );
+}
+
 #[tokio::test]
 async fn the_first_round_looks_back_14_days_for_meetings_never_checked() {
     let e = env();
@@ -2492,11 +2560,20 @@ async fn the_first_round_looks_back_14_days_for_meetings_never_checked() {
         Some(watch::Span {
             from: at - 14 * DAY,
             to: at,
-            backfill: true
+            backfill: true,
+            window_queued: false,
         })
     );
     synced(&e.core, at + 1);
     meetings_round_at(&e.core, at + 15).unwrap();
+    // In a month's first week the look back starts before the regular sync's window: that
+    // part of the calendar is refreshed first.
+    let caught = if finish_window(&e.core, "succeeded") {
+        meetings_round_at(&e.core, at + 30).unwrap();
+        at + 30
+    } else {
+        at + 15
+    };
     let missed = missed_checks(&e.core);
     assert_eq!(missed.len(), 1, "{missed:#?}");
     assert_eq!(
@@ -2505,7 +2582,7 @@ async fn the_first_round_looks_back_14_days_for_meetings_never_checked() {
     );
     assert_eq!(
         missed[0].payload["missed"],
-        json!({"from": first, "to": at, "at": at + 15})
+        json!({"from": first, "to": at, "at": caught})
     );
     let w = watch_of(&e.core);
     assert_eq!(w.waiting, None);
@@ -2514,7 +2591,7 @@ async fn the_first_round_looks_back_14_days_for_meetings_never_checked() {
         vec![watch::Gap {
             from: first,
             to: at,
-            at: at + 15,
+            at: caught,
             count: 1
         }]
     );
@@ -2538,7 +2615,8 @@ async fn catch_up_waits_for_a_sync_after_the_gap() {
         Some(watch::Span {
             from: at - 3 * DAY,
             to: at,
-            backfill: false
+            backfill: false,
+            window_queued: false,
         })
     );
     meetings_round_at(&e.core, at + 600).unwrap();
@@ -2594,6 +2672,32 @@ async fn a_meeting_whose_window_is_still_open_is_left_to_the_normal_round() {
     assert!(jobs(&e.core, "transcript_check")
         .iter()
         .any(|j| j.key == format!("transcript_check:open:{}", slot(at))));
+}
+
+#[tokio::test]
+async fn a_meeting_the_sync_back_brings_after_its_window_closed_is_caught_up() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    // The first round back finds the gap before the startup sync brought these meetings in.
+    meetings_round_at(&e.core, at).unwrap();
+    // Their windows closed 5 minutes after the gap, before the round that sees them.
+    put(&e.core, ended("late", 115, json!({})));
+    put(&e.core, ended("seen", 115, json!({})));
+    checked_none(&e.core, "seen", at + 100);
+    put(&e.core, ended("open", 30, json!({})));
+    meetings_round_at(&e.core, at + 400).unwrap();
+    synced(&e.core, at + 700);
+    meetings_round_at(&e.core, at + 720).unwrap();
+    let missed: Vec<String> = missed_checks(&e.core)
+        .iter()
+        .map(|j| j.payload["meetingId"].as_str().unwrap().to_string())
+        .collect();
+    // Never checked: caught up. Checked while Connect watched, or still open: not caught up.
+    assert_eq!(missed, ["late"]);
+    assert!(jobs(&e.core, "transcript_check")
+        .iter()
+        .any(|j| j.key.starts_with("transcript_check:open:")));
 }
 
 #[tokio::test]
