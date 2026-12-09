@@ -1043,7 +1043,11 @@ export function createMeetingsController({
         const shown = el.dataset.name || (/^@\d+$/.test(voice) ? `Speaker ${voice.slice(1)}` : voice);
         return toast(`${shown} is ${name}`, 'success');
       }
-      case 'meeting-speaker-filter': view.speaker = el.dataset.key || ''; return render();
+      case 'meeting-speaker-filter':
+        // A speaker picked from the "+N" list closes the list as they join the row.
+        el.closest?.('details.ws-menu')?.removeAttribute('open');
+        view.speaker = el.dataset.key || '';
+        return render();
       case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null);
       case 'meeting-cancel':
         try {

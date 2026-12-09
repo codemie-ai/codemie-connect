@@ -81,6 +81,18 @@ test('primaryAction offers Check now for a meeting Connect never checked', () =>
   assert.doesNotMatch(page(s, { selected: 'nobody', showNone: true }), /Connect wasn’t watching/);
 });
 
+test('the picker’s vault choice is Connect’s own select, below the list that scrolls', () => {
+  const s = caughtUp();
+  const items = meetingItems(s, NOW);
+  const html = pickerBody(s, { missed: items.filter(m => m.id === 'daily'), earlier: [] }, { ticked: new Set(), vaults: [{ id: 'v1', name: 'Work' }], vault: 'v1', zone: 'UTC' });
+  // Drawn like every select in Connect (the theme's field and caret), not the system's light one.
+  assert.match(html, /<label class="ws-field ws-mtg-pick-vault"><span class="ws-field-label">Knowledge vault<\/span><span class="ws-select-wrap"><select class="ws-select" name="vault">/);
+  assert.match(html, /<option value="v1" selected>Work<\/option>/);
+  assert.match(html, /<small class="ws-field-hint" data-vault-hint><\/small><\/label>/);
+  // Only the meetings scroll; the vault stays in view under them.
+  assert.match(html, /<div class="ws-mtg-pick-list">[^]*?<\/fieldset><\/div><label class="ws-field ws-mtg-pick-vault">/);
+});
+
 test('pickerBody ticks the given meetings and lists vaults', () => {
   const s = caughtUp();
   const items = meetingItems(s, NOW);
@@ -90,11 +102,11 @@ test('pickerBody ticks the given meetings and lists vaults', () => {
   assert.match(html, /Earlier without notes/);
   const boxes = [...html.matchAll(/<input type="checkbox" name="pick" value="([^"]+)"( checked)?/g)].map(x => [x[1], !!x[2]]);
   assert.deepEqual(boxes, [['slow-horses', false], ['daily', true], ['mtg-philips', false]]);
-  assert.match(html, /<select name="vault"/);
+  assert.match(html, /<select class="ws-select" name="vault"/);
   assert.match(html, /Each meeting’s own vault/);
-  assert.match(html, /<option value="v1">Work<\/option>/);
-  assert.match(html, /<option value="off">Don’t send to Knowledge<\/option>/);
-  assert.doesNotMatch(pickerBody(s, groups, { ticked: new Set(), vaults: [], vault: '', zone: 'UTC' }), /<select name="vault"/);
+  assert.match(html, /<option value="v1" >Work<\/option>/);
+  assert.match(html, /<option value="off" >Don’t send to Knowledge<\/option>/);
+  assert.doesNotMatch(pickerBody(s, groups, { ticked: new Set(), vaults: [], vault: '', zone: 'UTC' }), /name="vault"/);
   // A group without meetings isn't drawn.
   assert.doesNotMatch(pickerBody(s, { missed: [], earlier: groups.earlier }, { ticked: new Set(), vaults: [], zone: 'UTC' }), /Missed while Connect was off/);
 });

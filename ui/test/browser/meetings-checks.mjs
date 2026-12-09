@@ -487,6 +487,28 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert(await page.locator('mark.ws-mtg-fix').count() >= 1, 'glossary spellings are underlined');
         await noOverflow(page, 'transcript');
         await shot(page, `${tag}-meetings-transcript`);
+        // Six speakers: Everyone and the four who talked most in one row, the other two behind +2.
+        const rowChips = () => page.locator('.ws-mtg-speakers > .ws-mtg-spk[data-action="meeting-speaker-filter"]');
+        assert(await rowChips().count() === 5, `speaker row: ${await rowChips().count()} chips`);
+        assert((await page.locator('.ws-mtg-spk-more > summary').innerText()).trim().endsWith('+2'), await page.locator('.ws-mtg-spk-more > summary').innerText());
+        const tops = await page.locator('.ws-mtg-speakers > .ws-mtg-spk, .ws-mtg-spk-more > summary').evaluateAll(xs => xs.map(x => Math.round(x.getBoundingClientRect().top)));
+        assert(new Set(tops).size === 1, `the speakers take one line: ${JSON.stringify(tops)}`);
+        await page.click('.ws-mtg-spk-more > summary');
+        await page.waitForSelector('.ws-mtg-spk-more[open] .ws-mtg-spk-pop');
+        const items = page.locator('.ws-mtg-spk-pop [data-action="meeting-speaker-filter"]');
+        assert(await items.count() === 2, `+2 list: ${await items.count()}`);
+        await noOverflow(page, 'speaker list open');
+        const pop = await page.evaluate(() => { const r = document.querySelector('.ws-mtg-spk-pop').getBoundingClientRect(); const pane = document.querySelector('.ws-mtg-detail').getBoundingClientRect(); return { left: r.left, right: r.right, paneLeft: pane.left, paneRight: pane.right }; });
+        assert(pop.left >= pop.paneLeft && pop.right <= pop.paneRight, `the speaker list leaves the meeting: ${JSON.stringify(pop)}`);
+        await shot(page, `${tag}-meetings-speakers`);
+        // A speaker picked from the list joins the row, marked; the list closes; only their lines show.
+        const quiet = await items.first().getAttribute('data-key');
+        await items.first().click();
+        await page.waitForSelector(`.ws-mtg-speakers > .ws-mtg-spk.ws-mtg-on[data-key="${quiet}"]`);
+        assert(await page.locator('.ws-mtg-spk-more[open]').count() === 0, 'the list closes after a pick');
+        assert(await page.locator('.ws-mtg-line').count() < 10, 'only the picked speaker\'s lines');
+        await page.click('.ws-mtg-speakers > .ws-mtg-spk[data-key=""]');
+        await page.waitForFunction(() => document.querySelectorAll('.ws-mtg-line').length === 10);
         // From the Tasks board's drawer too.
         await page.click('.ws-nav button[data-route=tasks]');
         await page.click('[data-task="task-endpoint"] .ws-task-title');
@@ -762,9 +784,28 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       const boxes = await page.locator('.ws-mtg-catchup > .ws-btn').evaluateAll(bs => bs.map(b => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, clipped: b.scrollWidth > b.clientWidth + 1 }; }));
       assert(boxes.length === 2 && !boxes.some(b => b.clipped) && boxes[0].right <= boxes[1].left, `the line's buttons: ${JSON.stringify(boxes)}`);
       await shot(page, `${tag}-meetings-catchup-line`);
+      // With Knowledge on, the picker asks which vault the notes go to.
+      await page.evaluate(() => window.__enableObsidianMock());
+      await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
       // Choose notes: the two missed transcripts ticked, the rest listed below.
       await page.click('.ws-mtg-catchup [data-action="meeting-choose-notes"]');
       await page.waitForSelector(`${dialog} .ws-mtg-picker`);
+      // The vault is Connect's own select in the theme's input colours, in view under the list
+      // that scrolls, and nothing scrolls sideways.
+      const vault = await page.evaluate(sel => {
+        const s = document.querySelector(sel);
+        if (!s) return null;
+        const probe = document.createElement('span');
+        probe.style.background = 'var(--ws-input)';
+        s.parentElement.append(probe);
+        const want = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const list = document.querySelector('.ws-modal[open] .ws-mtg-pick-list');
+        return { appearance: getComputedStyle(s).appearance, bg: getComputedStyle(s).backgroundColor, want, bottom: s.getBoundingClientRect().bottom, footer: document.querySelector('.ws-modal[open] .ws-modal-footer').getBoundingClientRect().top, sideways: list.scrollWidth - list.clientWidth, options: [...s.options].map(o => o.textContent) };
+      }, `${dialog} .ws-mtg-pick-vault .ws-select-wrap > select.ws-select[name="vault"]`);
+      assert(vault && vault.appearance === 'none' && vault.bg === vault.want, `the vault select: ${JSON.stringify(vault)}`);
+      assert(vault.bottom <= vault.footer && vault.sideways <= 0, `the vault select's place: ${JSON.stringify(vault)}`);
+      assert(vault.options.includes('My AI Twin'), JSON.stringify(vault.options));
       const ticked = await page.locator(`${dialog} input[name="pick"]:checked`).evaluateAll(xs => xs.map(x => x.value).sort());
       assert(JSON.stringify(ticked) === JSON.stringify(['mtg-missed-budget', 'mtg-missed-design']), JSON.stringify(ticked));
       assert(await page.locator(`${dialog} fieldset[data-group="earlier"] input[name="pick"]`).count() >= 1, 'earlier transcripts without notes are listed');

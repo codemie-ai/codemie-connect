@@ -641,6 +641,15 @@ test('Make notes for all takes the card’s meetings: a search narrows both the 
   assert.deepEqual(made, ['mtg-release', 'mtg-roadmap'], 'Vendor onboarding is not on screen');
 });
 
+test('a speaker picked from the transcript’s +N list filters the lines and closes the list', async () => {
+  const { ctl, state } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const closed = [];
+  const list = { removeAttribute: name => closed.push(name) };
+  await ctl.handle('meeting-speaker-filter', control({ key: 'a:sam@example.test' }, { closest: sel => (sel === 'details.ws-menu' ? list : null) }));
+  assert.equal(state.meetings.speaker, 'a:sam@example.test');
+  assert.deepEqual(closed, ['open']);
+});
+
 test('"Who is this?" scrolls the speaker list into view', async () => {
   const { ctl, calls } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
   await ctl.handle('meeting-name-speaker', control({ voice: '@1' }));
@@ -756,7 +765,7 @@ test('the picker makes notes only for the ticked meetings, each with its own tem
 test('a vault picked in the picker goes with every meeting', async () => {
   const h = harness({ s: caughtUp(), pluginCall: VAULTS });
   await h.ctl.handle('meeting-choose-notes', control());
-  assert.match(h.calls.modals.at(-1).body, /<option value="v1">Work<\/option>/);
+  assert.match(h.calls.modals.at(-1).body, /<option value="v1" >Work<\/option>/);
   await submitPicker(h.calls, { vault: 'v1' });
   assert.deepEqual(notesFor(h.calls).map(d => d.knowledgeVault), ['v1', 'v1']);
   assert.deepEqual(h.calls.prefs.at(-1), ['codemie.meetings.batchVault', '"v1"']);

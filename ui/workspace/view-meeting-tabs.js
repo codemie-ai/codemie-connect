@@ -497,6 +497,9 @@ function folderGone(mc, error) {
   return card({ body: emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'This meeting’s folder is gone' : 'The meeting folder couldn’t be read', text, actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) }) });
 }
 
+/** Speakers in the transcript's row before the rest go behind "+N". */
+const SPEAKERS_IN_ROW = 4;
+
 export function transcriptTab(p, mc) {
   const { m } = mc;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
@@ -540,13 +543,21 @@ export function transcriptTab(p, mc) {
     const first = !v.seg.address ? name : String(v.seg.address).toLowerCase() === String(me.address || '').toLowerCase() ? 'You' : name.includes(',') ? name.split(',')[1].trim().split(/\s+/)[0] : name.split(/\s+/)[0];
     return `<button type="button" class="ws-mtg-spk${p.v.speaker === v.key ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="${e(v.key)}" aria-pressed="${p.v.speaker === v.key}" title="${e(`${v.seg.name} · ${share(v)}% of the talking`)}">${v.seg.address ? avatar({ name: v.seg.name, size: 18, seed: String(v.seg.address).toLowerCase() }) : ''}<span>${e(first || v.seg.name)}</span><i style="--w:${share(v)}%"></i><small>${share(v)}%</small></button>`;
   };
+  // One row: Everyone and the four who talked most (and the one picked, wherever they rank); the
+  // rest behind "+N" with a few of their faces, listed biggest talker first. Five or fewer: all.
+  const ranked = [...voices.values()].sort((a, b) => b.chars - a.chars);
+  const inRow = ranked.length <= SPEAKERS_IN_ROW + 1 ? ranked : ranked.filter((v, i) => i < SPEAKERS_IN_ROW || v.key === p.v.speaker);
+  const rest = ranked.filter(v => !inRow.includes(v));
+  const face = (v, size) => avatar({ name: v.seg.name, size, seed: String(v.seg.address).toLowerCase() });
+  const faces = rest.filter(v => v.seg.address).slice(0, 3).map(v => face(v, 16)).join('');
+  const more = rest.length ? `<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-${e(m.id)}"><summary class="ws-mtg-spk" aria-label="${rest.length} more speakers" title="${rest.length} more speakers">${faces ? `<span class="ws-mtg-faces">${faces}</span>` : ''}<span>+${rest.length}</span></summary><div class="ws-menu-panel ws-mtg-spk-pop">${rest.map(v => `<button type="button" class="ws-menu-item ws-mtg-spk-item" data-action="meeting-speaker-filter" data-key="${e(v.key)}" title="${e(`${v.seg.name} · ${share(v)}% of the talking`)}">${v.seg.address ? face(v, 20) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}<span>${e(v.seg.name)}</span><i style="--w:${share(v)}%"></i><small>${share(v)}%</small></button>`).join('')}</div></details>` : '';
   const fixes = pairs.filter(([h]) => h && lines.some(seg => String(seg.text || '').toLowerCase().includes(h.toLowerCase()))).length;
   const minutes = Math.round((Number(lines.at(-1)?.end || 0)) / 60);
   return `<div class="ws-mtg-transcript">
     ${unnamed.length ? speakerMap(p, mc, unnamed, [`${plural(unnamed.length, 'speaker')} without a name`, 'Teams couldn’t name them. Match them to the people invited so tasks get the right owner.']) : ''}
     <div class="ws-mtg-tr-toolbar">
       <label class="ws-search">${icon('search')}<input id="meeting-transcript-search" type="search" placeholder="Find in transcript" value="${e(p.v.tq || '')}" aria-label="Find in transcript" autocomplete="off"></label>
-      <div class="ws-mtg-speakers" role="group" aria-label="Filter by speaker"><button type="button" class="ws-mtg-spk${!p.v.speaker ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="" aria-pressed="${!p.v.speaker}">Everyone</button>${[...voices.values()].map(chip).join('')}</div>
+      <div class="ws-mtg-speakers" role="group" aria-label="Filter by speaker"><button type="button" class="ws-mtg-spk${!p.v.speaker ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="" aria-pressed="${!p.v.speaker}">Everyone</button>${inRow.map(chip).join('')}${more}</div>
     </div>
     <p class="ws-mtg-tr-info ws-muted">${plural(lines.length, 'line')}${minutes ? ` · ${e(durationLabel(minutes))}` : ''} · started ${e(formatTime(base, p.zone))}${mc.imported ? ` · imported from ${e(mc.r.imported)}` : ''}${fixes ? ` · <mark class="ws-mtg-fix">${plural(fixes, 'term')}</mark> spelled by your glossary` : ''}${q ? ` · ${plural(shown.length, 'match', 'matches')}` : ''}</p>
     <div class="ws-card ws-mtg-lines">${rows || emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' })}</div>

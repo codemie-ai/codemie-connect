@@ -1670,6 +1670,32 @@ test('meeting detail: the title once, one meta line with faces, no strip, four t
   assert.match(detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'people' }))), /data-tab="mtg-notes" aria-selected="true"/);
 });
 
+test('A transcript with many speakers keeps one row: the four who talked most, the rest behind +N', () => {
+  const s = meetingsSnapshot();
+  // Nine people; person i says (i + 1) × 10 characters, so p8 talked most.
+  const segments = Array.from({ length: 9 }, (_, i) => ({ address: `p${i}@example.test`, name: `Person${i} Test`, voice: `Person${i} Test`, speaker: 'remote', start: i * 10, end: i * 10 + 8, text: 'x'.repeat((i + 1) * 10) }));
+  const view = (extra = {}) => detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript', ...extra }, { reads: reads({ 'mtg-philips': { transcript: { segments } } }) })));
+  const speakers = html => html.match(/<div class="ws-mtg-speakers"[^]*?<\/details><\/div>/)?.[0] || '';
+  const rowKeys = html => [...speakers(html).replace(/<details[^]*$/, '').matchAll(/data-action="meeting-speaker-filter" data-key="([^"]*)"/g)].map(m => m[1]);
+  const listKeys = html => [...(speakers(html).match(/<div class="ws-menu-panel ws-mtg-spk-pop">[^]*$/)?.[0] || '').matchAll(/data-key="([^"]*)"/g)].map(m => m[1]);
+  const key = i => `a:p${i}@example.test`;
+  const all = view();
+  assert.deepEqual(rowKeys(all), ['', key(8), key(7), key(6), key(5)]);
+  // The other five sit behind one chip with their faces; its list goes biggest talker first, full names.
+  assert.match(speakers(all), /<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-mtg-philips"><summary class="ws-mtg-spk" aria-label="5 more speakers" title="5 more speakers"><span class="ws-mtg-faces">(?:<span class="ws-avatar[^]*?){3}<\/span><span>\+5<\/span><\/summary>/);
+  assert.deepEqual(listKeys(all), [key(4), key(3), key(2), key(1), key(0)]);
+  assert.match(speakers(all), /data-key="a:p4@example.test"[^>]*>[^]*?<span>Person4 Test<\/span>[^]*?<small>11%<\/small>/);
+  // A speaker picked from the list joins the row, marked; the list keeps the others.
+  const picked = view({ speaker: key(1) });
+  assert.deepEqual(rowKeys(picked), ['', key(8), key(7), key(6), key(5), key(1)]);
+  assert.match(speakers(picked), /class="ws-mtg-spk ws-mtg-on" data-action="meeting-speaker-filter" data-key="a:p1@example.test"/);
+  assert.deepEqual(listKeys(picked), [key(4), key(3), key(2), key(0)]);
+  // Five speakers or fewer: all in the row, no +1 chip.
+  const few = detailOf(meetings(s, meetingsCtx({ selected: 'mtg-philips', tab: 'transcript' }, { reads: reads({ 'mtg-philips': { transcript: { segments: segments.slice(4) } } }) })));
+  assert.doesNotMatch(few, /ws-mtg-spk-more/);
+  assert.equal((few.match(/data-action="meeting-speaker-filter"/g) || []).length, 6);
+});
+
 test('an upcoming, blocked, pending or untranscribed meeting shows its explainer instead of its tabs', () => {
   const s = meetingsSnapshot();
   for (const [id, text, action] of [
