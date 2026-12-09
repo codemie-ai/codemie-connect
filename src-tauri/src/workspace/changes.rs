@@ -311,6 +311,7 @@ impl Core {
         };
         let settings = self.repo()?.settings()?;
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
+        delta["meetingsWatch"] = json!(self.shown_meetings_watch());
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -387,6 +388,34 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_and_its_changes_carry_the_meetings_watch() {
+        let (_dir, core) = core();
+        connect(&core);
+        let first = snapshot(&core).await;
+        assert_eq!(first["snapshot"]["meetingsWatch"], Value::Null);
+        let w = meetings::watch::Watch {
+            watched_at: Some(500),
+            waiting: None,
+            gaps: vec![meetings::watch::Gap {
+                from: 100,
+                to: 400,
+                at: 450,
+                count: 3,
+            }],
+        };
+        meetings::watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], true).unwrap();
+        let delta = since(&core, &first).await;
+        assert_eq!(
+            delta["meetingsWatch"],
+            json!({"watchedAt": 500, "waiting": null, "gaps": [{"from": 100, "to": 400, "at": 450, "count": 3}]})
+        );
+        assert_eq!(
+            snapshot(&core).await["snapshot"]["meetingsWatch"],
+            delta["meetingsWatch"]
+        );
     }
 
     async fn snapshot(core: &Arc<Core>) -> Value {
@@ -986,6 +1015,7 @@ mod tests {
             "connection",
             "available",
             "meetingsRoot",
+            "meetingsWatch",
             "noteTemplates",
         ] {
             snap[field] = delta[field].clone();

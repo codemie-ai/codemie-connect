@@ -12,11 +12,12 @@ import { DEFAULT_FILTERS } from './tasks-model.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, failedNotesJob, isHidden, laneFor, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
+  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
 import { plural } from './view-meeting-tabs.js';
+import { pickerBody } from './view-meeting-picker.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
 const GLOSSARY_FOR_MS = 60_000;
@@ -633,15 +634,102 @@ export function createMeetingsController({
     else toast(`${verb === 'Making notes for' ? 'No notes were started' : 'Nothing was checked'} · ${need}`, 'error', action);
   }
 
-  /** Make notes for every transcript without notes, each with its own template. */
-  async function makeAll() {
+  /** Make notes for `picked`, each with its own template; `vault` (a vault id or `off`) goes
+   *  with every one, '' leaves each meeting's own. */
+  async function makeBatch(picked, vault) {
     const s = snap();
     const rules = rulesOf(s);
-    // What the Needs you card's "Make notes for N" counts: its transcripts without notes, so a
-    // search or a hidden meeting narrows the run as it narrows the label.
-    const todo = model().needs.filter(m => (m.state === 'available' || m.state === 'downloaded') && !m.run && !m.paused);
-    const result = await eachMeeting(todo, m => makeNotes(m.id, { templateId: resolveTemplate(m.ev, m.rec, s, rules).id, wishes: '', findTasks: true, remember: false, batch: true }));
-    batchToast(result, todo.length, { verb: 'Making notes for', noun: 'meeting', all: n => `Making notes for ${plural(n, 'meeting')}. Each uses its own template.` });
+    const result = await eachMeeting(picked, m => makeNotes(m.id, { templateId: resolveTemplate(m.ev, m.rec, s, rules).id, wishes: '', findTasks: true, remember: false, batch: true, ...(vault ? { knowledgeVault: vault } : {}) }));
+    batchToast(result, picked.length, { verb: 'Making notes for', noun: 'meeting', all: n => `Making notes for ${plural(n, 'meeting')}. Each uses its own template.` });
+  }
+
+  // ---------------------------------------------------------------- catching up (spec 2026-12-09)
+
+  /** The catch-up line as the page shows it. */
+  const catchUp = () => catchUpLine(snap(), v().gapSeen, items(), now());
+  const pickLabel = n => (n ? `Make notes for ${n}` : 'Make notes');
+  /** The open picker: its dialog and the meetings it lists. */
+  let picker = null;
+
+  /** "Make notes for…": the transcripts without notes the Needs you card holds (a search or a
+   *  hidden meeting narrows them), the catch-up line's first. From the line its meetings start
+   *  ticked, from the card all of them. */
+  async function pickNotes({ from }) {
+    await loadKnowledge();
+    const s = snap();
+    // From every meeting, whatever the list shows: the line is there in every filter, and its
+    // meetings are the picker's first group even while a search narrows the list.
+    const every = listModel(s, { ...v(), filter: 'all', ...(from === 'line' ? { q: '' } : {}) }, { now: now(), zone: s.settings?.timeZone || 'UTC' });
+    const groups = pickerGroups(every, catchUp());
+    const all = [...groups.missed, ...groups.earlier];
+    if (!all.length) {
+      toast('Every transcript here already has notes.', 'info');
+      return null;
+    }
+    const ticked = new Set((from === 'line' ? groups.missed : all).map(m => m.id));
+    const vaults = kn.vaults;
+    const kept = v().batchVault;
+    const vault = kept === 'off' || vaults.some(x => x.id === kept) ? kept : '';
+    const dialog = openModal({
+      title: 'Make notes for…',
+      body: pickerBody(s, groups, { ticked, vaults, vault, zone: s.settings.timeZone }),
+      submit: pickLabel(ticked.size), variant: 'magic', size: 'lg',
+      // The dialog closes with the click; the batch's toast follows, as Make notes does.
+      onSubmit: (f, dlg) => {
+        const ids = new Set(f.getAll('pick').map(String));
+        const picked = all.filter(m => ids.has(m.id));
+        if (!picked.length) throw new Error('Tick at least one meeting.');
+        const chosen = vaults.length ? String(f.get('vault') ?? '') : '';
+        if (vaults.length) {
+          v().batchVault = chosen;
+          setPref('codemie.meetings.batchVault', JSON.stringify(chosen));
+        }
+        dlg?.close?.();
+        return makeBatch(picked, chosen);
+      },
+    });
+    dialog?.classList?.add('ws-mtg-pick-modal');
+    picker = { dialog, all };
+    dialog?.addEventListener?.('change', refreshPicker);
+    dialog?.addEventListener?.('close', () => { if (picker?.dialog === dialog) picker = null; });
+    refreshPicker();
+    return dialog;
+  }
+
+  /** The picker's button counts the ticked meetings; with each meeting's own vault, the hint says
+   *  how many of them have none (their notes stay out of Knowledge). */
+  function refreshPicker() {
+    const form = picker?.dialog?.querySelector?.('form');
+    if (!form) return;
+    const ids = new Set([...form.querySelectorAll('input[name="pick"]:checked')].map(x => x.value));
+    const submit = form.querySelector('[type=submit]');
+    if (submit) {
+      submit.textContent = pickLabel(ids.size);
+      submit.disabled = !ids.size;
+    }
+    const hint = form.querySelector('[data-vault-hint]');
+    if (!hint) return;
+    const s = snap();
+    const plugin = { vaults: kn.vaults, defaultVaultId: kn.defaultVaultId };
+    const none = form.querySelector('select[name="vault"]')?.value ? 0
+      : picker.all.filter(m => ids.has(m.id) && resolveKnowledgeTarget(m, s, undefined, plugin).mode === 'none').length;
+    hint.textContent = none ? `${none} of these won’t go to Knowledge: no vault set` : '';
+  }
+
+  /** The picker group's All / None. */
+  function pickerTick(el, on) {
+    for (const box of el?.closest?.('fieldset')?.querySelectorAll?.('input[name="pick"]') || []) box.checked = on;
+    refreshPicker();
+  }
+
+  /** Closing the catch-up line: the newest gap it showed is seen; a later gap brings it back. */
+  async function closeGap() {
+    const at = catchUp()?.at;
+    if (at) {
+      v().gapSeen = at;
+      setPref('codemie.meetings.gapSeen', JSON.stringify(at));
+    }
+    await render();
   }
 
   async function retry(id) {
@@ -889,7 +977,11 @@ export function createMeetingsController({
       case 'meeting-compare': await setCompare(el.dataset.v === '1'); return render();
       case 'meeting-open': return open(id);
       case 'meeting-make-notes': return makeNotesDialog(id);
-      case 'meeting-make-all': return makeAll();
+      case 'meeting-make-all': return pickNotes({ from: 'card' });
+      case 'meeting-choose-notes': return pickNotes({ from: 'line' });
+      case 'meeting-picker-all': return pickerTick(el, true);
+      case 'meeting-picker-none': return pickerTick(el, false);
+      case 'meeting-gap-close': return closeGap();
       case 'meeting-retry': return guarded(id, () => retry(id));
       case 'meeting-check':
         return guarded(id, async () => {

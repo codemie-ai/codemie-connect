@@ -36,6 +36,7 @@ pub(crate) mod templates;
 mod tests;
 pub(crate) mod transcripts;
 pub(crate) mod vtt;
+pub(crate) mod watch;
 
 pub(crate) use record::remember_removed_line;
 pub(crate) use round::meetings_round_at;

@@ -130,6 +130,13 @@ export function explainer(p, mc) {
       <ol><li>Ask ${e(org?.name || 'the organizer')} to send the transcript (.vtt) from Teams — <button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-copy-ask" data-id="${e(m.id)}">copy a ready message</button>.</li><li>Import the file here. Connect matches the speakers to the attendees and carries on as usual.</li></ol>
       <div class="ws-actions ws-mtg-explain-actions">${button('Import transcript file', { action: 'meeting-import', variant: 'primary', iconName: 'upload', attrs: id })}</div>`);
   }
+  if (m.state === 'none' && m.unchecked) {
+    // Asked, but Teams' answer never came (offline, busy): why, instead of "nobody transcribed".
+    const unanswered = m.rec?.data?.error?.message;
+    return box('history', '', `<h3>${unanswered ? 'Connect couldn’t reach Teams about this meeting' : 'Connect wasn’t watching when this meeting ended'}</h3>
+      <p>${unanswered ? `${e(unanswered)} Teams may still have its transcript.` : 'Teams may still have its transcript. Connect looks for it once you ask.'}</p>
+      <div class="ws-actions ws-mtg-explain-actions">${button('Check now', { action: 'meeting-check', variant: 'primary', iconName: 'refresh', attrs: id })}${button('Import transcript file', { action: 'meeting-import', iconName: 'upload', attrs: id })}</div>`);
+  }
   if (m.state === 'none') {
     return box('transcript', '', `<h3>Nobody transcribed this meeting</h3>
       <p>Teams keeps a transcript only when the organizer or a presenter starts one (<em>More › Record and transcribe › Start transcription</em>). If someone has notes or a recording transcript, import it.</p>

@@ -99,7 +99,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         // One header row; the Needs you card first; rows hold no button and colour only what needs you.
         assert(await page.locator('.ws-mtg-filters, .ws-mtg-bulk, .ws-mtg-list-foot').count() === 0, 'no filter bar, banner or footer switch');
         assert(await page.locator('.ws-mtg-needs .ws-mtg-row').count() === 5, 'five meetings need you');
-        assert(/Make notes for 3/.test(await page.locator('.ws-mtg-needs [data-action="meeting-make-all"]').innerText()), 'Make notes for 3');
+        assert((await page.locator('.ws-mtg-needs [data-action="meeting-make-all"]').innerText()).trim() === 'Make notes…', 'Make notes…');
         assert(await page.locator('.ws-mtg-row button').count() === 0, 'no row holds a button');
         assert(await page.locator(`${row('mtg-critique')} .ws-tone-error`).innerText() === 'Notes failed', 'failed in red');
         assert(await page.locator(`${row('mtg-philips')} svg`).count() === 0, 'no status icons');
@@ -437,6 +437,10 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.evaluate(() => { window.__notesPlan = { outcome: 'ok', stepMs: 150 }; });
         const sends = (await calls(page, 'meeting_notes')).length;
         await page.click('[data-action="meeting-make-all"]');
+        // Make notes… opens the picker with them all ticked: Make notes as it opened.
+        await page.waitForSelector(`${dialog} .ws-mtg-picker`);
+        assert(await page.locator(`${dialog} input[name="pick"]:checked`).count() === todo.length, 'the picker ticks the card’s transcripts without notes');
+        await page.click(submit);
         const summary = page.locator(`.ws-toast:has-text("needs you: “${gone.title}” (its folder is gone)")`);
         await summary.waitFor();
         const text = await summary.innerText();
@@ -738,6 +742,64 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       await knFrame.locator('#kn-route').waitFor();
       const gotRoute = await knFrame.locator('#kn-route').innerText();
       assert(gotRoute.startsWith('my-ai-twin/pages/notes%2F') && !gotRoute.includes('knowledge'), gotRoute);
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // Catching up on meetings Connect missed (docs/superpowers/specs/2026-12-09-missed-meetings-catch-up-design.md):
+  // the catch-up line, Choose notes and the picker, closing the line, and Check now for a meeting
+  // Connect never checked.
+  for (const [theme, width, height] of [['dark', 1440, 900], ['light', 1000, 760]]) {
+    const tag = `${theme}-${width}`;
+    const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings', meetings: 'catch-up' });
+    await check(`${tag}: catch-up line → Choose notes → the picker sends the ticked meeting; ✕ stays closed; Check now`, async () => {
+      await page.waitForSelector('.ws-mtg-catchup');
+      const line = await page.locator('.ws-mtg-catchup').innerText();
+      assert(/Connect was off .+ · 2 of 3 meetings had transcripts/.test(line), line);
+      await noOverflow(page, `${tag} catch-up line`);
+      // Its buttons keep their width: none clipped, none over another.
+      const boxes = await page.locator('.ws-mtg-catchup > .ws-btn').evaluateAll(bs => bs.map(b => { const r = b.getBoundingClientRect(); return { left: r.left, right: r.right, clipped: b.scrollWidth > b.clientWidth + 1 }; }));
+      assert(boxes.length === 2 && !boxes.some(b => b.clipped) && boxes[0].right <= boxes[1].left, `the line's buttons: ${JSON.stringify(boxes)}`);
+      await shot(page, `${tag}-meetings-catchup-line`);
+      // Choose notes: the two missed transcripts ticked, the rest listed below.
+      await page.click('.ws-mtg-catchup [data-action="meeting-choose-notes"]');
+      await page.waitForSelector(`${dialog} .ws-mtg-picker`);
+      const ticked = await page.locator(`${dialog} input[name="pick"]:checked`).evaluateAll(xs => xs.map(x => x.value).sort());
+      assert(JSON.stringify(ticked) === JSON.stringify(['mtg-missed-budget', 'mtg-missed-design']), JSON.stringify(ticked));
+      assert(await page.locator(`${dialog} fieldset[data-group="earlier"] input[name="pick"]`).count() >= 1, 'earlier transcripts without notes are listed');
+      assert((await page.locator(submit).innerText()).trim() === 'Make notes for 2', await page.locator(submit).innerText());
+      await noOverflow(page, `${tag} Make notes for… picker`);
+      await dialogShot(page, `${tag}-meetings-picker`);
+      // None in the group: nothing to make. Ticking one: Make notes for 1.
+      await page.click(`${dialog} fieldset[data-group="missed"] [data-action="meeting-picker-none"]`);
+      await page.waitForFunction(sel => document.querySelector(sel)?.disabled === true, submit);
+      await page.check(`${dialog} input[name="pick"][value="mtg-missed-design"]`);
+      await page.waitForFunction(sel => document.querySelector(sel)?.textContent.trim() === 'Make notes for 1', submit);
+      const before = (await calls(page, 'meeting_notes')).length;
+      await page.click(submit);
+      await page.waitForSelector(dialog, { state: 'detached' });
+      await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'meeting_notes').length > n, before);
+      const made = (await calls(page, 'meeting_notes')).slice(before);
+      assert(made.length === 1 && made[0].meetingId === 'mtg-missed-design' && made[0].batch === true && !('knowledgeVault' in made[0]), JSON.stringify(made));
+      // ✕: the line goes, and stays gone after a reload.
+      await page.click('.ws-mtg-catchup [data-action="meeting-gap-close"]');
+      await page.waitForSelector('.ws-mtg-catchup', { state: 'detached' });
+      await page.reload();
+      await page.waitForSelector('.ws-dock[data-page="meetings"]');
+      await settled(page);
+      assert(await page.locator('.ws-mtg-catchup').count() === 0, 'the closed line stays closed after a reload');
+      // A meeting Connect never checked: Check now on its row and in its tab, which asks Teams.
+      await filterSwitch(page, 'meeting-show-none');
+      await page.waitForSelector(`${row('mtg-unchecked')}`);
+      await select(page, 'mtg-unchecked');
+      await page.waitForSelector('.ws-mtg-explain:has-text("Connect wasn’t watching when this meeting ended")');
+      await noOverflow(page, `${tag} never-checked meeting`);
+      await shot(page, `${tag}-meetings-unchecked`);
+      const asks = (await calls(page, 'meeting_check')).length;
+      await page.click('.ws-mtg-explain [data-action="meeting-check"]');
+      await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'meeting_check').length > n, asks);
+      assert((await lastCall(page, 'meeting_check')).meetingId === 'mtg-unchecked', JSON.stringify(await lastCall(page, 'meeting_check')));
       assert(errors.length === 0, errors.join('\n'));
     });
     await context.close().catch(() => {});

@@ -19,7 +19,7 @@ import { taskStatus } from './tasks-model.js';
 import { activateTab, normalizeDock, paneOf, visibleTabs } from './dock-model.js';
 import { renderDock } from './dock-view.js';
 import {
-  FILTERS, LEGEND, STATES, TABS, callOfMeeting, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
+  FILTERS, LEGEND, STATES, TABS, callOfMeeting, catchUpLine, inLane, isHidden, legendOf, listModel, listOrder, meetingCounts, meetingErrors, meetingItems, meetingRows, newMeetingsView, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, tabsOf, tasksByMeeting, transcriptsAllowed,
 } from './meetings-model.js';
 import {
   callKnSaved, dotsSummary, explainer, filesTab, makeNotesForm, meetingContext, menu, menuItems, notesTab, peopleList, plural, PAUSED, pausedFix, saveNextStep, tasksTab, tplChip, tplColor, transcriptTab,
@@ -141,7 +141,10 @@ export function primaryAction(m, mc, { size, where = 'detail' } = {}) {
     case 'pending': return button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size });
     // On now by the calendar, perhaps over already: its transcript may be in Teams.
     case 'upcoming': return m.live ? button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size }) : '';
-    case 'none': case 'offline': return m.ended ? button('Import file', { action: 'meeting-import', iconName: 'upload', variant: 'ghost', attrs: id, size }) : '';
+    // Connect never asked Teams (it wasn't running): Teams may still have the transcript.
+    case 'none': if (m.unchecked && m.ended) return button('Check now', { action: 'meeting-check', iconName: 'refresh', variant: 'ghost', attrs: id, size });
+    // falls through
+    case 'offline': return m.ended ? button('Import file', { action: 'meeting-import', iconName: 'upload', variant: 'ghost', attrs: id, size }) : '';
     default: return '';
   }
 }
@@ -159,7 +162,13 @@ function stateLine(m, mc) {
     case 'pending': return mc.tpl.auto ? `${icon('automations')}Notes as soon as it arrives` : 'Teams usually has it 5–15 minutes after the end';
     case 'failed': return `<span class="ws-mtg-err">${e(mc.notesError?.message || 'The notes run failed.')}</span>`;
     case 'blocked': return 'Guests can’t read it — import the file';
-    case 'none': return 'Nobody started transcription';
+    case 'none': {
+      // Only Teams' answer says nobody transcribed it; a meeting Connect never got that answer
+      // for says why, beside its Check now.
+      if (!m.unchecked) return 'Nobody started transcription';
+      const why = m.rec?.data?.error?.message;
+      return why ? `Couldn’t reach Teams · ${e(why)}` : 'Connect hasn’t asked Teams about it yet';
+    }
     case 'offline': return e(mc.d.location || 'In person');
     case 'upcoming': return m.online ? (mc.tpl.auto ? `${icon('automations')}Notes made automatically` : 'Transcript saved after it ends') : e(mc.d.location || 'In person');
     default: return '';
@@ -263,6 +272,27 @@ function rowMenu(p) {
 
 const foldButton = (attrs, open, inner, title) => `<button type="button" class="ws-mtg-fold" ${attrs} aria-expanded="${open}"${title ? ` title="${e(title)}"` : ''}>${icon('chevron-down')}${inner}</button>`;
 
+/** When Connect was off, as the catch-up line says it: times under a day, dates beyond. */
+function offSpan(from, to, zone) {
+  const day = { month: 'short', day: 'numeric' };
+  if (to - from < 24 * 3_600_000) return `${formatDate(from, zone, day)}, ${formatTime(from, zone)} – ${formatDate(to, zone, day)}, ${formatTime(to, zone)}`;
+  return `${formatDate(from, zone, day)} – ${formatDate(to, zone, day)}`;
+}
+
+/** The catch-up line above the Needs you card: what Connect checked of the meetings it missed
+ *  while it wasn't watching, until the person closes it (spec 2026-12-09 § 6). */
+function catchUpBar(p) {
+  const line = catchUpLine(p.s, p.v.gapSeen, p.items, p.now);
+  if (!line) return '';
+  const span = offSpan(line.from, line.to, p.zone);
+  const meetingsN = plural(line.total, 'meeting');
+  const text = line.busy ? `Catching up on ${meetingsN} from while Connect was off (${span})…`
+    : line.found ? `Connect was off ${span} · ${line.found} of ${meetingsN} had ${line.total === 1 ? 'a transcript' : 'transcripts'}`
+      : `Connect was off ${span} · none of the ${meetingsN} had a transcript`;
+  const choose = !line.busy && line.toDo.length ? button('Choose notes', { action: 'meeting-choose-notes', variant: 'ghost', size: 'sm' }) : '';
+  return `<section class="ws-mtg-catchup" aria-label="Meetings missed while Connect was off">${icon(line.busy ? 'refresh' : 'history', line.busy ? 'ws-spin' : '')}<span class="ws-mtg-catchup-text">${e(text)}</span>${choose}${button('', { action: 'meeting-gap-close', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Close' })}</section>`;
+}
+
 function list(p) {
   const { v, s, model } = p;
   const counts = meetingCounts(s, p.now, p.items, v.hidden);
@@ -286,7 +316,7 @@ function list(p) {
     ['Meetings settings', 'settings-tab', { 'data-tab': 'meetings-transcripts' }, 'settings'],
   ]);
   const card = model.needs.length ? `<section class="ws-mtg-needs" aria-label="Needs you">
-      <div class="ws-mtg-needs-head">${foldButton('data-action="meeting-needs-fold"', !v.needsFolded, '<strong>Needs you</strong>')}<span class="ws-mtg-count">${model.needs.length}</span><span class="ws-spacer"></span>${toDo.length > 1 ? button(`Make notes for ${toDo.length}`, { action: 'meeting-make-all', variant: 'ghost', size: 'sm' }) : ''}</div>
+      <div class="ws-mtg-needs-head">${foldButton('data-action="meeting-needs-fold"', !v.needsFolded, '<strong>Needs you</strong>')}<span class="ws-mtg-count">${model.needs.length}</span><span class="ws-spacer"></span>${toDo.length ? button('Make notes…', { action: 'meeting-make-all', variant: 'ghost', size: 'sm' }) : ''}</div>
       ${v.needsFolded ? '' : model.needs.map(m => row(p, m, { withDay: true })).join('')}
     </section>` : '';
   const days = model.days.map(d => {
@@ -303,7 +333,8 @@ function list(p) {
   }).join('');
   const n = model.hiddenCount;
   const hiddenFoot = n ? `<button type="button" class="ws-mtg-hid-foot" data-action="meeting-show-hidden">${icon(v.showHidden ? 'eye' : 'eye-off')}<span>${v.showHidden ? `Showing ${plural(n, 'hidden meeting')} · <u>Hide them</u>` : `${plural(n, 'hidden meeting')} · <u>Show</u>`}</span></button>` : '';
-  const body = card || days ? `${card}${days}` : `<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
+  const caught = catchUpBar(p);
+  const body = card || days ? `${caught}${card}${days}` : `${caught}<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
   const off = s.connection && s.connection.status === 'connected' && !transcriptsAllowed(s);
   const search = v.searchOpen || v.q ? `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>` : '';
   return `<section class="ws-mtg-list" aria-label="Meetings list">

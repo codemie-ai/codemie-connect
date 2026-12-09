@@ -212,6 +212,20 @@ pub struct MeetingRecord {
     pub last_error: Option<ErrorInfo>,
     /// Transcript lines whose task the person deleted: notes made again don't bring it back.
     pub removed_lines: Vec<u64>,
+    /// Checked after Connect wasn't watching when the meeting ended: the gap and when its
+    /// catch-up queued the check (`watch.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Missed>,
+}
+
+/// The gap a caught-up meeting fell in (`from`, `to`) and when the catch-up queued it (`at`),
+/// unix seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Missed {
+    pub from: i64,
+    pub to: i64,
+    pub at: i64,
 }
 
 /// A Make notes that waits for the transcript: what it asked for, where its tasks go, and the

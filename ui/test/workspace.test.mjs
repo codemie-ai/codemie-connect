@@ -1519,7 +1519,7 @@ test('meetings list: one header row with search, filter and more; no segmented f
   assert.match(meetings(s, meetingsCtx({ q: 'zzz' })), /Nothing matches “zzz”/);
 });
 
-test('meetings list: Needs you card with Make notes for N, rows without buttons', () => {
+test('meetings list: Needs you card with Make notes…, rows without buttons', () => {
   const s = meetingsSnapshot();
   s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
   s.records.find(r => r.kind === 'event' && r.id === 'mtg-roadmap').data.title = 'Roadmap <b>review</b>';
@@ -1528,7 +1528,7 @@ test('meetings list: Needs you card with Make notes for N, rows without buttons'
   assert.match(card, /Needs you/);
   const inCard = [...card.matchAll(/class="ws-mtg-row[^"]*"[^>]*data-id="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual([...inCard].sort(), ['mtg-critique', 'mtg-northwind', 'mtg-release', 'mtg-roadmap', 'mtg-vendor']);
-  assert.match(card, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes for 3/);
+  assert.match(card, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes…/);
   assert.match(card, /data-action="meeting-needs-fold"/);
   // Each row is one button holding no other control.
   for (const id of ['mtg-philips', ...inCard]) {
@@ -1557,13 +1557,13 @@ test('meetings list: Needs you card with Make notes for N, rows without buttons'
   assert.equal(rowOf(html, 'mtg-sprint'), '', 'a meeting waiting for Teams stays out of All');
   const withNone = meetings(s, meetingsCtx({ selected: 'mtg-philips', showNone: true }));
   assert.match(rowOf(withNone, 'mtg-sprint'), /Waiting for Teams/);
-  // A run: the row shows its step in purple and the one spinner; Make notes for all counts the rest.
+  // A run: the row shows its step in purple and the one spinner; Make notes… stays for the rest.
   s.jobs.push(notesJob('mtg-roadmap'));
   html = meetings(s, meetingsCtx({ selected: 'mtg-philips' }));
   assert.match(rowOf(html, 'mtg-roadmap'), /<em class="ws-tone-purple">Writing notes with Meeting notes…<\/em>/);
   assert.match(rowOf(html, 'mtg-roadmap'), /<span class="ws-spinner ws-mtg-row-spin" role="status" aria-label="In progress"><\/span>/);
   assert.equal((html.match(/ws-mtg-row-spin/g) || []).length, 1);
-  assert.match(html, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes for 2/);
+  assert.match(html, /data-action="meeting-make-all"[^>]*>(<span>)?Make notes…/);
   // Today's meetings still to come: their own group on top of the days, greyed.
   assert.match(html, /aria-label="Coming up, [^"]*" data-day="coming"><div class="ws-mtg-day"><button type="button" class="ws-mtg-fold" data-action="meeting-day-fold" data-day="coming"[^>]*>[^]*?<strong>Coming up<\/strong><span>Today<\/span>/);
   assert.ok(html.indexOf('data-day="coming"') < html.indexOf('data-day="2026-'), 'Coming up comes before the days');
@@ -1718,6 +1718,11 @@ test('make notes for all queues one meeting_notes per to-do meeting with its own
   s.jobs.push(notesJob('mtg-vendor', { notesKey: 'mtg-vendor:meeting-notes' }));
   const { ctl, calls } = meetingsHarness(s);
   await ctl.handle('meeting-make-all', { dataset: {}, closest: () => null });
+  // The picker opens with every transcript without notes ticked: Make notes as it shows.
+  const picker = calls.modals.at(-1);
+  const f = new FormData();
+  for (const [, id] of picker.body.matchAll(/name="pick" value="([^"]+)" checked/g)) f.append('pick', id);
+  await picker.onSubmit(f);
   const queued = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => [d.meetingId, d.templateId]).sort();
   assert.deepEqual(queued, [['mtg-release', 'short-summary'], ['mtg-roadmap', 'meeting-notes']], 'a running one is left alone');
   assert.ok(calls.mutate.every(([, d]) => d.findTasks === true && d.wishes === '' && d.batch === true), 'marked as a batch: a draft asked for meanwhile goes first');
@@ -1859,8 +1864,9 @@ test('stored available and pending meetings show as waiting, with why, while tra
   const detail = detailOf(html);
   assert.doesNotMatch(detail, /ws-spin|ws-mtg-runline/);
   assert.match(detail, /Reading Teams transcripts is off[^]*?data-action="meeting-transcripts-on"/);
-  // Not "Make notes for all" (it can't save them now), and one meeting left needs no batch.
-  assert.doesNotMatch(html, /data-action="meeting-make-all"/);
+  // Make notes… stays for the saved transcript left; the waiting ones can't be saved now, so the
+  // picker leaves them out (pickerGroups, tested in meetings-model.test.mjs).
+  assert.match(html, /data-action="meeting-make-all"/);
 });
 
 test('a meeting waiting for Teams offers "Make notes as soon as it arrives", which sends meeting_set {auto:true}', async () => {

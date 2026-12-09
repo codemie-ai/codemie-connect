@@ -77,11 +77,17 @@ export function isHidden(m, hidden) {
 }
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
-export const newMeetingsView = ({ hidden = null } = {}) => ({
+export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } = {}) => ({
   filter: 'all', q: '', selected: null, tab: 'notes', showNone: false, compare: false, focusLine: null,
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
   hidden: readHidden(hidden), showHidden: false, searchOpen: false, folded: {}, needsFolded: false, rowMenu: null,
+  // The newest caught-up gap the person closed the catch-up line for (`codemie.meetings.gapSeen`,
+  // a preference, unix seconds).
+  gapSeen: Number(gapSeen) || 0,
+  // The vault the "Make notes for…" picker last sent notes to (`codemie.meetings.batchVault`, a
+  // preference): '' each meeting's own, a vault id, or 'off'.
+  batchVault: typeof batchVault === 'string' ? batchVault : '',
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
@@ -121,6 +127,14 @@ export const isOnline = d => hasLink(d) || d?.isOnlineMeeting === true;
 
 /** Native stops waiting for a transcript two hours after the meeting ended (transcripts.rs `STOP_AFTER`). */
 export const STOP_AFTER_MS = 2 * 3_600_000;
+/** Errors that pass by themselves: native's round asks Teams again (round.rs `RETRYABLE`). */
+export const RETRYABLE = ['throttled', 'offline', 'provider', 'needs_login'];
+/** How long native retries a caught-up check that didn't get through (round.rs `RETRY_FOR`). */
+const RETRY_FOR_MS = 24 * 3_600_000;
+
+/** A caught-up check that didn't get through and that native still asks Teams again about. */
+const missedRetrying = (r, now) => !!r?.missed && r.state === 'none' && RETRYABLE.includes(r.error?.code)
+  && now - Number(r.missed.at) * 1000 < RETRY_FOR_MS;
 
 /**
  * Where a meeting's transcript stands. A record says (`event`, `record`: records or their data);
@@ -134,6 +148,8 @@ export function meetingState(event, record, now = Date.now(), transcriptsOn = tr
   const d = dataOf(event) || r || {};
   const end = timeOf(d.end ?? r?.end);
   const ended = Number.isFinite(end) && end <= now;
+  // A caught-up check that didn't get through is still being asked about, for a day.
+  if (missedRetrying(r, now)) return 'pending';
   // A stored `pending` past the day of waiting is `none`, as the round makes it when it runs.
   if (r?.state === 'pending' && ended && now - end >= STOP_AFTER_MS) return 'none';
   if (r?.state && STATES[r.state] && !(r.state === 'upcoming' && ended)) return r.state;
@@ -335,6 +351,10 @@ export function meetingItems(s, now = Date.now()) {
       // Found or waiting for Teams, but nothing can get it now: why (`signin` while Microsoft
       // needs the person to sign in again, `off` while reading transcripts is off), else null.
       paused: !on && !run && (state === 'available' || state === 'pending') ? waiting : null,
+      // Ended without a transcript because Connect never asked Teams: Check now may find one.
+      unchecked: on && neverChecked(d, rec ? r : null, state, end, now),
+      // The gap it was caught up from (`{from, to, at}`, unix seconds), or null.
+      missed: r.missed || null,
     };
   };
   const out = [];
@@ -345,6 +365,16 @@ export function meetingItems(s, now = Date.now()) {
   }
   for (const rec of records.values()) if (!events.has(rec.id)) out.push(item(null, rec));
   return out.filter(m => Number.isFinite(m.start));
+}
+
+/** A Teams meeting that ended as `none` with no check that settled it: no record, a last check
+ *  before its end, or a last check that never got Teams' answer (offline, throttled). */
+function neverChecked(d, r, state, end, now) {
+  if (state !== 'none' || !(end <= now) || !hasLink(d)) return false;
+  if (lower(d.response) === 'declined' || d.cancelled === true || d.allDay === true) return false;
+  if (!r) return true;
+  if (RETRYABLE.includes(r.error?.code)) return true;
+  return !Number.isFinite(r.checkedAt) || r.checkedAt * 1000 < end;
 }
 
 const IN_LANE = {
@@ -693,3 +723,47 @@ export function parseHash(hash) {
 }
 
 export const meetingHash = (id, tab) => (id ? `#/meetings/${encodeURIComponent(id)}/${TABS.includes(tab) ? tab : 'notes'}` : '#/meetings');
+
+/** Meetings with a transcript and no notes, newest first (what Make notes… can run). */
+const withoutNotes = m => (m.state === 'available' || m.state === 'downloaded') && !m.run && !m.paused;
+
+/**
+ * The Meetings page's catch-up line: the gaps native caught up (`meetingsWatch.gaps`) that the
+ * person hasn't closed (`at` after `gapSeen`), as one span (`from`, `to` in ms), the newest
+ * gap's `at`, how many meetings they queued (`total`), how many had a transcript (`found`), the
+ * ids with a transcript and no notes, newest first (`toDo`), and whether checks or saves for them
+ * still run or a gap waits (`busy`). Null when every gap was closed.
+ */
+export function catchUpLine(s, gapSeen, items, now = Date.now()) {
+  const w = s?.meetingsWatch;
+  const seen = Number(gapSeen) || 0;
+  const gaps = (w?.gaps || []).filter(g => Number(g.at) > seen);
+  if (!gaps.length) return null;
+  // Only the meetings of the gaps still kept: an older gap's would outnumber `total`.
+  const kept = new Set(gaps.map(g => Number(g.at)));
+  const mine = items.filter(m => m.missed && kept.has(Number(m.missed.at)));
+  const ids = new Set(mine.map(m => m.id));
+  const running = (s.jobs || []).some(j => ['transcript_check', 'transcript_download'].includes(j.kind)
+    && ['queued', 'running'].includes(j.state)
+    && (Number(j.payload?.missed?.at) > seen || ids.has(j.payload?.meetingId)));
+  const line = {
+    from: Math.min(...gaps.map(g => g.from)) * 1000,
+    to: Math.max(...gaps.map(g => g.to)) * 1000,
+    at: Math.max(...gaps.map(g => g.at)),
+    total: gaps.reduce((n, g) => n + (Number(g.count) || 0), 0),
+    found: mine.filter(m => ['available', 'downloaded', 'ready', 'failed'].includes(m.state)).length,
+    toDo: mine.filter(withoutNotes).sort((a, b) => b.start - a.start || String(a.id).localeCompare(String(b.id))).map(m => m.id),
+    busy: !!w.waiting || running || mine.some(m => m.state === 'pending'),
+  };
+  // A night or a lunch break that found nothing isn't worth a line to close every morning.
+  if (!line.busy && !line.found && line.to - line.from < 24 * 3_600_000) return null;
+  return line;
+}
+
+/** The picker's two groups from the Needs you card: the catch-up line's meetings (`missed`),
+ *  then every other transcript without notes (`earlier`), each newest first. */
+export function pickerGroups(model, line) {
+  const todo = (model?.needs || []).filter(withoutNotes);
+  const ids = new Set(line?.toDo || []);
+  return { missed: todo.filter(m => ids.has(m.id)), earlier: todo.filter(m => !ids.has(m.id)) };
+}

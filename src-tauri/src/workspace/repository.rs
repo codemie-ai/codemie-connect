@@ -736,6 +736,7 @@ impl Repository {
                 jobs,
                 meetings_root: None,
                 note_templates: Vec::new(),
+                meetings_watch: None,
             },
             hash,
         ))
@@ -1481,6 +1482,37 @@ impl Repository {
                 encode(job)?
             ],
         )?;
+        Ok(())
+    }
+    /// Writes cursor `resource` of `cid` and queues `jobs` (a key already queued is kept) in one
+    /// transaction; `bump` moves the revision so the window reads the change.
+    pub fn commit_cursor_and_jobs(
+        &mut self,
+        cid: &str,
+        resource: &str,
+        cursor: &str,
+        jobs: &[Job],
+        bump_revision: bool,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO cursors VALUES(?1,?2,?3) ON CONFLICT(connection_id,resource) DO UPDATE SET cursor=excluded.cursor",params![cid,resource,cursor])?;
+        for job in jobs {
+            tx.execute(
+                "INSERT OR IGNORE INTO jobs VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    job.id,
+                    job.key,
+                    job.state,
+                    job.due_at,
+                    job.lease_until,
+                    encode(job)?
+                ],
+            )?;
+        }
+        if bump_revision {
+            bump(&tx)?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn commit_incident(&mut self, incident: &Record, jobs: &[Job]) -> Result<()> {

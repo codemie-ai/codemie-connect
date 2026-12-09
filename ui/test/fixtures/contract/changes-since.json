@@ -57,6 +57,7 @@
         "isDefault": true,
         "path": "/Users/taylor/CodeMie Connect/Meetings"
       },
+      "meetingsWatch": null,
       "noteTemplates": [
         {
           "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",
@@ -408,6 +409,7 @@
         "isDefault": true,
         "path": "/Users/taylor/CodeMie Connect/Meetings"
       },
+      "meetingsWatch": null,
       "noteTemplates": [
         {
           "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",
@@ -763,6 +765,7 @@
       "isDefault": true,
       "path": "/Users/taylor/CodeMie Connect/Meetings"
     },
+    "meetingsWatch": null,
     "noteTemplates": [
       {
         "blurb": "Your reference format: organized by topic, decisions keep their “why”, every task has one owner. Still makes sense months later.",

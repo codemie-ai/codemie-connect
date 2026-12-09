@@ -359,6 +359,9 @@ pub struct Snapshot {
     /// Every note template: the built-ins (with the person's changes) and the person's own and
     /// skills. Filled by `Core` for the window's snapshot; empty elsewhere.
     pub note_templates: Vec<super::meetings::templates::Template>,
+    /// The active account's `meetings-watch` cursor (`watchedAt`, `waiting`, `gaps`): what the
+    /// Meetings page's catch-up line shows. Filled by `Core` for the window's snapshot.
+    pub meetings_watch: Option<super::meetings::watch::Watch>,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

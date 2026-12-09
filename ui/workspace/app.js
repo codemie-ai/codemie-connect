@@ -112,7 +112,7 @@ const state = {
   // Meetings: the list's filter and search, the selected meeting and tab, the hidden list, the
   // document editor (view state only; meetings are native's). The calendar's "Only meetings with
   // transcripts" and the legend groups turned off.
-  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null) }),
+  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null), gapSeen: localJson('codemie.meetings.gapSeen', 0), batchVault: localJson('codemie.meetings.batchVault', '') }),
   calendarTranscripts: localPref('codemie.calendar.transcripts', 'false') === 'true', calendarLegend: {},
   // Settings › Meetings: the template being edited, refusals by field, the glossary and tags as
   // typed, the rule tester (view state only; settings, templates and rules are native's).
