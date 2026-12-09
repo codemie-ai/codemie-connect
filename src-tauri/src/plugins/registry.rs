@@ -126,6 +126,8 @@ pub enum Source {
         url: String,
         #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        git_signin: bool,
     },
 }
 
@@ -135,16 +137,36 @@ impl Source {
         Source::Git {
             url: format!("https://github.com/{BUILT_IN_REPO}"),
             reference: None,
+            git_signin: false,
         }
     }
     /// How the source is shown and recorded: the folder, or the address with `#ref`.
     pub fn text(&self) -> String {
         match self {
             Source::Local { path } => path.display().to_string(),
-            Source::Git { url, reference } => match reference {
+            Source::Git { url, reference, .. } => match reference {
                 Some(r) => format!("{url}#{r}"),
                 None => url.clone(),
             },
+        }
+    }
+    /// Whether two sources name the same folder or git URL + ref.
+    pub fn same_place(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Source::Local { path: a }, Source::Local { path: b }) => a == b,
+            (
+                Source::Git {
+                    url: u1,
+                    reference: r1,
+                    ..
+                },
+                Source::Git {
+                    url: u2,
+                    reference: r2,
+                    ..
+                },
+            ) => u1 == u2 && r1 == r2,
+            _ => false,
         }
     }
 }
@@ -153,6 +175,9 @@ impl Source {
 pub struct Market {
     /// Lowercase, a valid plugin-id-like name; unique among the markets.
     pub name: String,
+    /// The catalog's own `name` (`echo-marketplace.json`), used as its shared-value namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared: Option<String>,
     pub source: Source,
     #[serde(default)]
     pub built_in: bool,
@@ -200,6 +225,9 @@ pub struct Installed {
     /// folder) asks again too.
     #[serde(default)]
     pub agreed_text: BTreeMap<String, String>,
+    /// Pinned shared-value namespace from the marketplace at install time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub installed_at: String,
 }
 
@@ -266,6 +294,7 @@ impl Registry {
                 0,
                 Market {
                     name: BUILT_IN_NAME.into(),
+                    declared: None,
                     source: Source::built_in(),
                     built_in: true,
                     commit: None,
@@ -458,6 +487,7 @@ mod tests {
                                 enabled: true,
                                 agreed: vec![],
                                 agreed_text: BTreeMap::new(),
+                                namespace: None,
                                 installed_at: now(),
                             },
                         );
@@ -579,6 +609,7 @@ mod tests {
             enabled,
             agreed: vec![],
             agreed_text: BTreeMap::new(),
+            namespace: None,
             installed_at: now(),
         };
         Registry::update(&paths, |r| {

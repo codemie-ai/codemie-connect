@@ -34,6 +34,14 @@ pub trait PluginCaller: Send + Sync {
         command: &str,
         args: Value,
     ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>>;
+
+    /// Stops all active plugin script subprocesses (for `quiesce` and `stop_background`).
+    fn stop_scripts(&self) {}
+
+    /// Number of in-flight plugin script runs (including pipe drain).
+    fn active_scripts(&self) -> usize {
+        0
+    }
 }
 
 /// A meeting is told this long before it starts.

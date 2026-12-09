@@ -12,9 +12,11 @@ const HOSTILE = '<img src=x onerror="window.__pwned=1">';
 /** Records a plugin has put on Today before: a widget, an Inbox item, a delivery held as mail. */
 export function pluginRecords(nowMs) {
   const at = Math.floor(nowMs / 1000) - 600;
+  const recentAt = Math.floor(nowMs / 1000) - 120;
+  const olderAsOf = new Date(nowMs - 2 * 3600_000).toISOString();
   const item = (id, data) => ({ id, kind: 'plugin_item', source: `plugin:${data.plugin}`, revision: `r-${id}`, updatedAt: at, connectionId: null, workspaceId: null, data: { at, ...data } });
   return [
-    { id: 'hello:greeting', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-greeting', updatedAt: at, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'greeting', kind: 'card', label: 'Hello greeting', at, data: { title: 'Hello', text: `A card from the host half ${HOSTILE}` } } },
+    { id: 'hello:greeting', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-greeting', updatedAt: recentAt, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'greeting', kind: 'card', label: 'Hello greeting', at: recentAt, data: { title: 'Hello', text: `A card from the host half ${HOSTILE}`, asOf: olderAsOf } } },
     { id: 'hello:board', kind: 'plugin_widget', source: 'plugin:hello', revision: 'r-board', updatedAt: at, connectionId: null, workspaceId: null, data: { type: 'widget', plugin: 'hello', pluginName: 'Hello', widget: 'board', kind: 'page', label: 'Hello board', at, data: { text: `Drawn in its frame ${HOSTILE}` } } },
     item('github:inbox:review:7', { type: 'inbox', plugin: 'github', pluginName: 'GitHub', key: 'review:7', title: `Review “Fix the sync retry” ${HOSTILE}`, why: 'Priya asked you to review it this morning.', urgent: true, go: '', actions: [{ label: 'Approve', command: 'approve', args: { pr: 7 }, primary: true }] }),
     item('scheduler:held:1', { type: 'held_message', plugin: 'scheduler', pluginName: 'Scheduler', channel: 'mail', to: { self: true, address: 'taylor@example.com' }, subject: 'Monday plan', markdown: `Three things for this week:\n- Ship the plugin host\n- Review the sync retry\n- Book the review room ${HOSTILE}`, state: 'held', sent: false }),
@@ -74,6 +76,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       const detail = await page.locator('.ws-plugin-detail').innerText();
       assert(detail.includes('Unverified package · installs run with the access you approve'), 'unverified notice');
       assert(/Partial/i.test(detail) && /Supported/i.test(detail), "support markers");
+      assert(detail.includes('hello/scripts/read.mjs (up to 30 min)') && detail.includes('hello/scripts/signin.mjs (up to 10 min)'), `scripts sheet line: ${detail}`);
       await settle(page);
       await shot(page, `plugins-${tag}-detail`);
 
@@ -86,7 +89,7 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       assert(await page.locator(submit).isDisabled(), 'one line is not all of them');
       await page.waitForTimeout(350);
       await shot(page, `plugins-${tag}-consent`);
-      await boxes.nth(1).check({ force: true });
+      for (let i = 1; i < await boxes.count(); i++) await boxes.nth(i).check({ force: true });
       assert(!(await page.locator(submit).isDisabled()), 'every line ticked');
       await page.waitForTimeout(450);
       await page.click(submit);
@@ -178,9 +181,16 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.waitForSelector('[data-tile="plugin:hello:greeting"]');
       await page.click('.ws-gallery [data-action="today-add"][data-id="plugin:hello:board"]');
       await page.waitForSelector('[data-tile="plugin:hello:board"]');
+      await page.click('.ws-gallery [data-action="today-add"][data-id="plugin:hello:pending"]');
+      await page.waitForSelector('[data-tile="plugin:hello:pending"]');
       await page.click('.ws-today-editbar [data-action="today-done"]');
       await page.waitForSelector('[data-widget="plugin:hello:greeting"]');
-      assert((await page.locator('[data-widget="plugin:hello:greeting"]').innerText()).includes('A card from the host half'), 'widget data');
+      const greetingCard = await page.locator('[data-widget="plugin:hello:greeting"]').innerText();
+      assert(greetingCard.includes('A card from the host half'), 'widget data');
+      const greetingFrom = await page.locator('[data-widget="plugin:hello:greeting"] .ws-pw-from').innerText();
+      assert(!greetingFrom.includes('2m') && /Hello · (\d+h|Yesterday)/.test(greetingFrom), `widget time comes from asOf: ${greetingFrom}`);
+      const pendingCard = await page.locator('[data-widget="plugin:hello:pending"]').innerText();
+      assert(pendingCard.includes('Waiting for its first data'), `widget with no record: ${pendingCard}`);
       // A page widget is drawn by its client half in its frame; Today shows the text of it.
       await page.waitForSelector('[data-widget="plugin:hello:board"] .ws-pw-page:has-text("Drawn in its frame")');
       assert(await page.locator('[data-widget="plugin:hello:board"] img').count() === 0, 'the drawn HTML is shown as text');
@@ -190,6 +200,13 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.locator('.ws-plugins-card').scrollIntoViewIfNeeded();
       await settle(page);
       await shot(page, `plugins-${tag}-today`);
+
+      // Echo-style `#settings/<id>:main` opens that plugin's section directly.
+      await page.evaluate(() => { location.hash = '#settings/hello:main'; });
+      await page.waitForFunction(() => location.hash === '#/settings/plugins/hello/main');
+      await frame.locator('h2:text("Hello settings")').waitFor();
+      await framed(page);
+      assert(await page.locator('.ws-settings-subnav [data-plugin-id="hello"][aria-current=page]').count() === 1, '#settings/hello:main marks section current');
 
       // Wider and narrower windows: the page, the section and Today fit.
       for (const [width, height] of [[1000, 760], [1680, 960]]) {
@@ -370,6 +387,68 @@ export async function pluginChecks({ open, check, assert, shot, quiet }) {
       await page.click(submit);
       await page.waitForSelector(dialog, { state: 'detached' });
       await page.waitForSelector('.ws-plugin-nav [data-action="plugin-page"][data-plugin-id="obsidian"]', { timeout: 8000 });
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await context.close().catch(() => {});
+  }
+
+  // Plugin Dashboards (#/boards/<plugin>/<dashboard>), SVG charts, grouped scorecard tables,
+  // disclosure details, "+N more", parameter selectors, and per-project scope pills across dark &
+  // light themes and 1000 / 1440 / 1680 px viewports.
+  for (const theme of ['dark', 'light']) {
+    const { page, context, errors } = await open({ theme, width: 1440, height: 900, hash: '#/today' });
+    await check(`${theme}: plugin dashboard renders donut, stacked bars, grouped scorecard table, scope pills and zero overflow`, async () => {
+      await page.evaluate(() => window.__enableAtlasOpsMock());
+      const navBtn = page.locator('.ws-plugin-nav [data-action="plugin-board"][data-plugin-id="atlas-ops"]');
+      await navBtn.waitFor({ timeout: 8000 });
+      await navBtn.click();
+      await page.waitForFunction(() => location.hash === '#/boards/atlas-ops/ops-overview');
+      await page.waitForSelector('.ws-pw-donut-svg');
+
+      // Donut center shows 10 to staff on All scope, stacked bars show both PRJ-ALPHA and PRJ-BETA.
+      assert((await page.locator('.ws-pw-donut-center strong').innerText()).trim() === '10', 'All scope donut center is 10');
+      assert(await page.locator('.ws-pw-bar-stacked .ws-pw-seg').count() >= 3, 'stacked-bars segments rendered');
+      const tableTextAll = await page.locator('.ws-pw-table').innerText();
+      assert(tableTextAll.includes('PRJ-ALPHA') && tableTextAll.includes('PRJ-BETA'), `both project groups rendered: ${tableTextAll}`);
+      assert(await page.locator('.ws-pw-pill-bad:has-text("Critical")').count() >= 1, 'Critical pill rendered');
+
+      // Disclosure chevron expands and collapses row detail.
+      await page.locator('[data-action="pw-row-toggle"]').first().click();
+      await page.waitForSelector('.ws-pw-detail-row:has-text("Candidate Alex Morgan")');
+      await page.locator('[data-action="pw-row-toggle"]').first().click();
+      await page.waitForSelector('.ws-pw-detail-row', { state: 'detached' });
+
+      // "+2 more" expands all 10 rows in place and flips to "Show less".
+      const moreBtn = page.locator('[data-action="pw-more"]');
+      assert((await moreBtn.innerText()).includes('+2 more'), 'shows +2 more');
+      await moreBtn.click();
+      await page.waitForSelector('td:has-text("Lead Engineer 10")');
+      assert((await moreBtn.innerText()).includes('Show less'), 'flips to Show less');
+
+      // Clicking project pill PRJ-ALPHA filters donut (10 -> 6) and narrows table to PRJ-ALPHA only.
+      await page.click('[data-action="board-scope-pick"][data-scope="watch-atlas-prj-alpha"]');
+      await page.waitForFunction(() => document.querySelector('.ws-pw-donut-center strong')?.textContent?.trim() === '6');
+      const tableTextAlpha = await page.locator('.ws-pw-table').innerText();
+      assert(tableTextAlpha.includes('PRJ-ALPHA') && !tableTextAlpha.includes('PRJ-BETA'), `scoped to PRJ-ALPHA: ${tableTextAlpha}`);
+
+      // Changing choice param `urgency` -> `critical` filters rows to Critical only.
+      await page.click('[data-action="board-param-pick"][data-param-key="urgency"][data-param-value="critical"]');
+      await page.waitForFunction(() => !document.querySelector('.ws-pw-table')?.innerText.includes('In progress'));
+
+      // Clicking a widget external link (`plugin-open-link`) opens Connect's Ruling R41 confirmation modal showing the full URL.
+      await page.locator('[data-action="plugin-open-link"]').first().click();
+      await page.waitForSelector(`${dialog}:has-text("Open this link?")`);
+      assert((await page.locator(`${dialog} .ws-link-confirm`).innerText()).includes('https://example.com/positions/1'), 'shows full URL in R41 confirmation modal');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(dialog, { state: 'detached' });
+
+      // Responsive zero-overflow check at 1000, 1440, and 1680 px.
+      for (const [w, h] of [[1000, 760], [1440, 900], [1680, 960]]) {
+        await page.setViewportSize({ width: w, height: h });
+        await settle(page);
+        await noOverflow(page, `plugin dashboard ${theme} ${w}`);
+      }
+      await shot(page, `plugins-board-${theme}-1440`);
       assert(errors.length === 0, errors.join(' | '));
     });
     await context.close().catch(() => {});

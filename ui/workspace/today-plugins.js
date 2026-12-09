@@ -7,16 +7,11 @@ import { escapeHtml as e } from './store.js';
 import { icon } from './icons.js';
 import { badge, button, card, emptyState } from './ui.js';
 import { relativeAge } from './format.js';
+import { cut, renderWidgetBody } from './plugin-widgets.js';
 
 export const PLUGINS_CARD = 'plugins';
 const PLUGIN_LAYOUT_ID = /^plugin:([a-z][a-z0-9-]{1,40}):([a-z0-9][a-z0-9_.-]{0,63})$/;
 const WIDTH_OF = { S: 4, M: 6, L: 12 };
-
-const cut = (v, max) => {
-  const t = typeof v === 'number' ? String(v) : typeof v === 'string' ? v : '';
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-};
-const tone = t => (['good', 'warn', 'bad', 'muted'].includes(t) ? ` ws-pw-${t}` : '');
 
 /** `plugin:<plugin>:<widget>` → {plugin, widget}, or null. */
 export function parseLayoutId(id) {
@@ -55,69 +50,21 @@ function actionsOf(plugin, list) {
     })).join('');
 }
 
-function statBody(d) {
-  const p = d.progress && Number.isFinite(d.progress.used) && Number.isFinite(d.progress.of) && d.progress.of > 0
-    ? `<div class="ws-pw-bar"><span style="width:${Math.min(100, Math.max(0, (d.progress.used / d.progress.of) * 100)).toFixed(1)}%"></span></div>` : '';
-  return `<div class="ws-pw-stat${tone(d.tone)}"><strong>${e(cut(d.value, 24))}${d.unit ? `<small>${e(cut(d.unit, 12))}</small>` : ''}</strong>${d.label ? `<span>${e(cut(d.label, 80))}</span>` : ''}${p}${d.note ? `<p class="ws-muted">${e(cut(d.note, 200))}</p>` : ''}</div>`;
-}
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/i;
 
-function statsBody(d) {
-  const items = (Array.isArray(d.items) ? d.items : []).slice(0, 6);
-  return `<div class="ws-pw-stats">${items.map(x => `<div class="ws-pw-cell${tone(x?.tone)}"><strong>${e(cut(x?.value, 24))}</strong><span>${e(cut(x?.label, 60))}</span></div>`).join('')}</div>`;
+export function widgetTime(d, fallback, nowMs) {
+  if (typeof d?.asOf === 'string' && ISO_TIME.test(d.asOf)) {
+    const ms = Date.parse(d.asOf);
+    if (Number.isFinite(ms) && ms <= nowMs) return ms;
+  }
+  return fallback;
 }
-
-function listBody(d) {
-  const items = Array.isArray(d.items) ? d.items : [];
-  if (!items.length) return `<p class="ws-muted ws-hint">${e(cut(d.empty || 'Nothing here yet.', 200))}</p>`;
-  const shown = items.slice(0, 8);
-  return `<ul class="ws-pw-list">${shown.map(x => `<li><strong>${e(cut(x?.title, 200))}</strong>${x?.sub ? `<span>${e(cut(x.sub, 200))}</span>` : ''}</li>`).join('')}</ul>${items.length > shown.length ? `<p class="ws-muted ws-hint">+${items.length - shown.length} more</p>` : ''}`;
-}
-
-function statusBody(d) {
-  const state = ['ok', 'warn', 'bad'].includes(d.state) ? d.state : 'warn';
-  return `<div class="ws-pw-status ws-pw-${state}"><span class="ws-pw-dot" aria-hidden="true"></span><div><strong>${e(cut(d.title, 80))}</strong>${d.text ? `<p>${e(cut(d.text, 300))}</p>` : ''}</div></div>`;
-}
-
-function cardBody(d) {
-  return `<div class="ws-pw-card">${d.title ? `<strong>${e(cut(d.title, 120))}</strong>` : ''}${d.text ? `<p>${e(cut(d.text, 2000))}</p>` : ''}</div>`;
-}
-
-function cellText(c) {
-  if (c && typeof c === 'object') return [cut(c.text ?? (Array.isArray(c.values) ? c.values.at(-1) : ''), 200), c.tone];
-  return [cut(c, 200), null];
-}
-
-function tableBody(d) {
-  const cols = (Array.isArray(d.columns) ? d.columns : []).slice(0, 10).filter(c => c && typeof c.key === 'string');
-  const rows = Array.isArray(d.rows) ? d.rows : [];
-  if (!rows.length) return `<p class="ws-muted ws-hint">${e(cut(d.empty || 'Nothing here yet.', 200))}</p>`;
-  const shown = rows.slice(0, 8);
-  return `<div class="ws-pw-table-wrap"><table class="ws-pw-table"><thead><tr>${cols.map(c => `<th>${e(cut(c.label ?? c.key, 40))}</th>`).join('')}</tr></thead><tbody>${shown.map(r => `<tr>${cols.map(c => {
-    const [text, t] = cellText(r?.cells?.[c.key]);
-    return `<td class="${c.kind === 'number' ? 'ws-pw-num' : ''}${tone(t)}">${e(text)}</td>`;
-  }).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > shown.length ? `<p class="ws-muted ws-hint">+${rows.length - shown.length} more</p>` : ''}`;
-}
-
-function chartBody(d) {
-  const points = (Array.isArray(d.points) ? d.points : []).slice(-12);
-  const valueOf = p => (Number.isFinite(p?.value) ? p.value : p?.values && typeof p.values === 'object' ? Object.values(p.values).filter(Number.isFinite).reduce((a, b) => a + b, 0) : 0);
-  const max = Math.max(1, ...points.map(p => Math.abs(valueOf(p))));
-  const unit = d.unit ? ` ${cut(d.unit, 12)}` : '';
-  const head = d.headline ? `<div class="ws-pw-stat"><strong>${e(cut(d.headline.value, 24))}</strong>${d.headline.label ? `<span>${e(cut(d.headline.label, 60))}</span>` : ''}</div>` : '';
-  if (!points.length) return `${head}<p class="ws-muted ws-hint">Nothing to show yet.</p>`;
-  return `${head}<div class="ws-pw-bars">${points.map(p => {
-    const v = valueOf(p);
-    return `<div class="ws-pw-bar-row"><span>${e(cut(p?.label, 40))}</span><div class="ws-pw-bar"><span style="width:${((Math.abs(v) / max) * 100).toFixed(1)}%"></span></div><small>${e(cut(Number(v.toFixed(2)), 24))}${e(unit)}</small></div>`;
-  }).join('')}</div>${d.note ? `<p class="ws-muted ws-hint">${e(cut(d.note, 200))}</p>` : ''}`;
-}
-
-const BODY = { stat: statBody, stats: statsBody, list: listBody, status: statusBody, card: cardBody, table: tableBody, chart: chartBody };
 
 /**
  * A plugin widget's card. `drawn` is the text of `page` widgets their client half drew
  * (`plugin:<plugin>:<widget>` → text); `catalog` names widgets that have no data yet.
  */
-export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, zone } = {}) {
+export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, widgetUi = {}, size = 'M', zone, now = Date.now() } = {}) {
   const at = parseLayoutId(layoutId);
   if (!at) return '';
   const r = widgetRecord(s, at.plugin, at.widget);
@@ -133,11 +80,21 @@ export function pluginWidgetCard(s, layoutId, { catalog = [], drawn = {}, zone }
   }
   const d = r.data.data && typeof r.data.data === 'object' ? r.data.data : {};
   const kind = r.data.kind;
+  const uiState = widgetUi[layoutId] || {};
   const body = kind === 'page'
     ? (drawn[layoutId] !== undefined ? `<p class="ws-pw-page">${e(cut(drawn[layoutId], 2000))}</p>` : `<p class="ws-muted ws-hint">${e(from)} draws this widget.</p>`)
-    : (BODY[kind] || cardBody)(d);
+    : renderWidgetBody(kind, d, {
+      size,
+      height: 1,
+      surface: 'today',
+      pluginId: at.plugin,
+      widgetKey: layoutId,
+      expandedRows: uiState.expandedRows || new Set(),
+      showAll: !!uiState.showAll,
+    });
   const stale = r.data.stale ? badge('Not updated', 'warning', 'alert') : '';
-  const when = r.data.at ? ` · ${e(relativeAge(r.data.at, zone))}` : '';
+  const shownAt = widgetTime(d, r.data.at, now);
+  const when = shownAt ? ` · ${e(relativeAge(shownAt, zone, now))}` : '';
   return card({
     title, iconName: 'puzzle', className: 'ws-plugin-widget', attrs,
     actions: stale,

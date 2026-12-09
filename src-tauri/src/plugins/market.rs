@@ -13,7 +13,7 @@
 //! other address (http, ssh, git, file) is refused, here and again by git's own protocol
 //! allowlist. A clone keeps only its checked-out files (its `.git` folder is deleted once the
 //! commit is read) and must stay within 5000 files and 64 MB.
-use super::git::Git;
+use super::git::{Git, GitAuth};
 use super::registry::{io_error, now, Locked, Market, PluginPaths, Registry, Source};
 use super::tree::{check_market_tree, delete_path, open_plain};
 use crate::workspace::models::{Result, WorkspaceError};
@@ -71,6 +71,7 @@ pub fn parse_source(text: &str) -> Result<Source> {
             return Ok(Source::Git {
                 url: format!("https://github.com/{owner}/{name}"),
                 reference: checked_ref(reference)?,
+                git_signin: false,
             });
         }
     }
@@ -100,6 +101,7 @@ fn parse_https(t: &str) -> Result<Source> {
     Ok(Source::Git {
         url: bare.as_str().trim_end_matches('/').to_string(),
         reference,
+        git_signin: false,
     })
 }
 
@@ -277,10 +279,10 @@ pub fn plugin_dir(
 
 // ------------------------------------------------------------------ markets
 
-/// A marketplace name from its catalog: lowercase, a-z 0-9 and `-`.
-fn name_from(catalog: &Catalog) -> Result<String> {
+/// A marketplace name from text: lowercase, a-z 0-9 and `-`.
+pub(crate) fn slug_of(raw: &str) -> Option<String> {
     let mut slug = String::new();
-    for c in catalog.name.trim().chars() {
+    for c in raw.trim().chars() {
         if c.is_ascii_alphanumeric() {
             slug.push(c.to_ascii_lowercase());
         } else if !slug.ends_with('-') {
@@ -288,13 +290,16 @@ fn name_from(catalog: &Catalog) -> Result<String> {
         }
     }
     let slug = slug.trim_matches('-').to_string();
-    if super::valid_id(&slug) {
-        Ok(slug)
-    } else {
-        Err(invalid(format!(
+    super::valid_id(&slug).then_some(slug)
+}
+
+/// A marketplace name from its catalog: lowercase, a-z 0-9 and `-`.
+fn name_from(catalog: &Catalog) -> Result<String> {
+    slug_of(&catalog.name).ok_or_else(|| {
+        invalid(format!(
             "Its {CATALOG_FILE} gives it no name Connect can use (a-z, 0-9, -)."
-        )))
-    }
+        ))
+    })
 }
 
 /// `wanted`, or `wanted-2` … `wanted-9` when that name is taken.
@@ -311,13 +316,24 @@ fn unique_name(reg: &Registry, wanted: &str) -> Result<String> {
 }
 
 fn already_added(reg: &Registry, source: &Source) -> Result<()> {
-    match reg.markets.iter().find(|m| &m.source == source) {
+    match reg.markets.iter().find(|m| m.source.same_place(source)) {
         Some(m) => Err(WorkspaceError::new(
             "exists",
             format!("That marketplace is already added, as “{}”.", m.name),
         )),
         None => Ok(()),
     }
+}
+
+fn is_auth_failure(why: &str) -> bool {
+    why.contains("could not read Username") || why.contains("Authentication failed")
+}
+
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.to_string())
 }
 
 /// A git marketplace fetched into `tmp/`: its checked-out files only, within the limits.
@@ -329,19 +345,38 @@ struct Fetched {
 }
 
 fn fetch(paths: &PluginPaths, git: &dyn Git, source: &Source) -> Result<Fetched> {
-    let Source::Git { url, reference } = source else {
+    let Source::Git {
+        url,
+        reference,
+        git_signin,
+    } = source
+    else {
         return Err(invalid("Only a git marketplace is fetched."));
     };
     let failed = |why: String| {
+        if !*git_signin && is_auth_failure(&why) {
+            return WorkspaceError::new(
+                "signin_needed",
+                format!(
+                    "{} asks for a sign-in. Connect can use this computer's git sign-in for it.",
+                    host_of(url)
+                ),
+            );
+        }
         WorkspaceError::new(
             "fetch_failed",
             format!("Connect couldn’t fetch {}: {why}.", source.text()),
         )
     };
+    let auth = if *git_signin {
+        git.user_helpers(url).map_err(failed)?
+    } else {
+        GitAuth::None
+    };
     let tmp = paths.fresh_tmp()?;
     let dir = tmp.join("clone");
     let commit = git
-        .clone_at(url, reference.as_deref(), &dir)
+        .clone_at(url, reference.as_deref(), &dir, &auth)
         .map_err(failed)?;
     // The commit is read; the history isn't needed and would only take room.
     delete_path(&dir.join(".git")).map_err(|e| io_error("tidy the fetched marketplace", &e))?;
@@ -365,6 +400,16 @@ fn discard(path: &Path) {
 
 /// Adds a marketplace: reads a folder's catalog where it is, or clones a git one.
 pub fn add(paths: &PluginPaths, git: &dyn Git, text: &str) -> Result<Market> {
+    add_with(paths, git, text, false)
+}
+
+/// Adds a marketplace, optionally using the user's own git sign-in for a git address.
+pub fn add_with(
+    paths: &PluginPaths,
+    git: &dyn Git,
+    text: &str,
+    git_signin: bool,
+) -> Result<Market> {
     let source = match parse_source(text)? {
         Source::Local { path } => {
             let path = dunce::canonicalize(&path)
@@ -373,7 +418,11 @@ pub fn add(paths: &PluginPaths, git: &dyn Git, text: &str) -> Result<Market> {
                 .ok_or_else(|| invalid(format!("There is no folder {}.", path.display())))?;
             Source::Local { path }
         }
-        git => git,
+        Source::Git { url, reference, .. } => Source::Git {
+            url,
+            reference,
+            git_signin,
+        },
     };
     already_added(&Registry::load(paths)?, &source)?;
     let (catalog, fetched) = match &source {
@@ -384,10 +433,12 @@ pub fn add(paths: &PluginPaths, git: &dyn Git, text: &str) -> Result<Market> {
         }
     };
     let wanted = name_from(&catalog)?;
+    let declared = Some(catalog.name.trim().to_string()).filter(|s| !s.is_empty());
     let mut locked = Locked::take(paths)?;
     already_added(&locked.reg, &source)?;
     let market = Market {
         name: unique_name(&locked.reg, &wanted)?,
+        declared,
         source,
         built_in: false,
         commit: fetched.as_ref().map(|f| f.commit.clone()),
@@ -439,17 +490,41 @@ fn place_clone(paths: &PluginPaths, market: &Market, clone: &Path) -> Result<Opt
 /// Fetches a git marketplace again into a fresh clone, then swaps it in. A folder is only read
 /// again.
 pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market> {
+    refresh_with(paths, git, name, false)
+}
+
+/// Refreshes a marketplace, optionally enabling git sign-in after a successful authenticated
+/// fetch of the registered repository.
+pub fn refresh_with(
+    paths: &PluginPaths,
+    git: &dyn Git,
+    name: &str,
+    use_git_signin: bool,
+) -> Result<Market> {
     let market = Registry::load(paths)?
         .market(name)
         .cloned()
         .ok_or_else(|| no_market(name))?;
-    let fetched = match &market.source {
-        Source::Local { path } => {
-            read_catalog(path)?;
-            None
-        }
-        Source::Git { .. } => Some(fetch(paths, git, &market.source)?),
+    let fetch_source = match &market.source {
+        Source::Git {
+            url,
+            reference,
+            git_signin,
+        } if use_git_signin && !*git_signin => Source::Git {
+            url: url.clone(),
+            reference: reference.clone(),
+            git_signin: true,
+        },
+        other => other.clone(),
     };
+    let (catalog, fetched) = match &fetch_source {
+        Source::Local { path } => (read_catalog(path)?, None),
+        Source::Git { .. } => {
+            let f = fetch(paths, git, &fetch_source)?;
+            (f.catalog.clone(), Some(f))
+        }
+    };
+    let declared = Some(catalog.name.trim().to_string()).filter(|s| !s.is_empty());
     let mut locked = Locked::take(paths)?;
     let current = locked
         .reg
@@ -463,6 +538,27 @@ pub fn refresh(paths: &PluginPaths, git: &dyn Git, name: &str) -> Result<Market>
     };
     if let Some(f) = &fetched {
         current.commit = Some(f.commit.clone());
+    }
+    if use_git_signin {
+        if let Source::Git { git_signin, .. } = &mut current.source {
+            *git_signin = true;
+        }
+    }
+    if current.declared.is_none() {
+        let legacy_ns = current.name.to_lowercase();
+        let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+        let next_slug = declared.as_deref().and_then(slug_of);
+        let next_shared_exists = next_slug
+            .as_deref()
+            .is_some_and(|s| paths.root.join("shared").join(format!("{s}.json")).exists());
+        if legacy_shared.exists()
+            && next_slug.as_deref() != Some(legacy_ns.as_str())
+            && !next_shared_exists
+        {
+            current.declared = Some(current.name.clone());
+        } else {
+            current.declared = declared;
+        }
     }
     current.fetched_at = Some(now());
     let updated = current.clone();
@@ -512,6 +608,7 @@ mod tests {
         let gh = |url: &str, r: Option<&str>| Source::Git {
             url: url.into(),
             reference: r.map(str::to_string),
+            git_signin: false,
         };
         // A folder's full path on this platform.
         const LOCAL: &str = if cfg!(windows) {
@@ -760,5 +857,147 @@ mod tests {
                 .unwrap();
             assert!(read_catalog(&root).is_err());
         }
+    }
+
+    #[test]
+    fn market_add_says_signin_needed_on_auth_failure() {
+        let env = testkit::env();
+        let upstream = env.dir.path().join("upstream");
+        testkit::write_catalog(&upstream, "Private", &[]);
+        let git = FakeGit::new(&upstream, "a1b2c3");
+        git.fail_with(
+            "could not read Username for 'https://git.example.com': terminal prompts disabled",
+        );
+        let e = add(&env.paths, &git, "https://git.example.com/team/plugins.git").unwrap_err();
+        assert_eq!(e.code, "signin_needed");
+        assert_eq!(
+            e.message,
+            "git.example.com asks for a sign-in. Connect can use this computer's git sign-in for it."
+        );
+
+        git.fail_with("Authentication failed for 'https://git.example.com/team/plugins.git/'");
+        let e2 = add(&env.paths, &git, "https://git.example.com/team/plugins.git").unwrap_err();
+        assert_eq!(e2.code, "signin_needed");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fake_bin = env.dir.path().join("fake-git-128");
+            std::fs::write(
+                &fake_bin,
+                "#!/bin/sh\necho \"fatal: could not read Username for 'https://git.example.com': terminal prompts disabled\" >&2\nexit 128\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cli = crate::plugins::git::CliGit {
+                program: fake_bin,
+                timeout: std::time::Duration::from_secs(5),
+                ..Default::default()
+            };
+            let e3 = add(&env.paths, &cli, "https://git.example.com/team/plugins.git").unwrap_err();
+            assert_eq!(e3.code, "signin_needed");
+            assert_eq!(
+                e3.message,
+                "git.example.com asks for a sign-in. Connect can use this computer's git sign-in for it."
+            );
+        }
+    }
+
+    #[test]
+    fn market_refresh_uses_the_choice_it_was_added_with() {
+        let env = testkit::env();
+        let upstream = env.dir.path().join("upstream");
+        testkit::write_catalog(&upstream, "Acme", &[("hello", "./plugins/hello")]);
+        testkit::write_plugin(
+            &upstream.join("plugins/hello"),
+            testkit::manifest("hello", "1.0.0"),
+        );
+        let git = FakeGit::new(&upstream, "111111");
+        git.require_auth(Some(
+            "could not read Username for 'https://git.example.com': terminal prompts disabled",
+        ));
+
+        let err = add(&env.paths, &git, "https://git.example.com/team/private").unwrap_err();
+        assert_eq!(err.code, "signin_needed");
+
+        let private = add_with(
+            &env.paths,
+            &git,
+            "https://git.example.com/team/private",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            private.source,
+            Source::Git {
+                url: "https://git.example.com/team/private".into(),
+                reference: None,
+                git_signin: true,
+            }
+        );
+
+        git.require_auth(None);
+        let public = add(&env.paths, &git, "https://github.com/acme/public").unwrap();
+        assert_eq!(
+            public.source,
+            Source::Git {
+                url: "https://github.com/acme/public".into(),
+                reference: None,
+                git_signin: false,
+            }
+        );
+
+        git.set_commit("222222");
+        refresh(&env.paths, &git, &private.name).unwrap();
+        refresh(&env.paths, &git, &public.name).unwrap();
+
+        let calls = git.auth_calls();
+        let last_two = &calls[calls.len() - 2..];
+        assert!(
+            matches!(last_two[0].2, GitAuth::UserHelpers { .. }),
+            "private refresh must use user helpers: {:?}",
+            last_two[0]
+        );
+        assert_eq!(
+            last_two[1].2,
+            GitAuth::None,
+            "public refresh must keep GitAuth::None"
+        );
+
+        // T-23: if the public repository later turns private, ordinary refresh returns signin_needed,
+        // and refresh_with(..., true) enables git_signin after succeeding.
+        git.require_auth(Some(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ));
+        let need = refresh(&env.paths, &git, &public.name).unwrap_err();
+        assert_eq!(need.code, "signin_needed");
+        let upgraded = refresh_with(&env.paths, &git, &public.name, true).unwrap();
+        assert_eq!(
+            upgraded.source,
+            Source::Git {
+                url: "https://github.com/acme/public".into(),
+                reference: None,
+                git_signin: true,
+            }
+        );
+
+        // T-2: rebranding the catalog's `name` on refresh keeps the marketplace's pinned declared
+        // namespace so existing installed plugins keep their shared-value namespace.
+        let local_dir = env.dir.path().join("rebrand-market");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::write(
+            local_dir.join("echo-marketplace.json"),
+            r#"{"name":"orig-ns","plugins":[]}"#,
+        )
+        .unwrap();
+        let added = add(&env.paths, &git, local_dir.to_str().unwrap()).unwrap();
+        assert_eq!(added.declared.as_deref(), Some("orig-ns"));
+        std::fs::write(
+            local_dir.join("echo-marketplace.json"),
+            r#"{"name":"rebranded-ns","plugins":[]}"#,
+        )
+        .unwrap();
+        let refreshed = refresh(&env.paths, &git, &added.name).unwrap();
+        assert_eq!(refreshed.declared.as_deref(), Some("orig-ns"));
     }
 }

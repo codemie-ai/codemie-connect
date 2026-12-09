@@ -5,18 +5,52 @@
 //! and work-row providers (on load, after `refresh`, after `changed()`), refreshes what
 //! `ctx.profiles()` answers, and starts again plugins stopped for a fault.
 use super::host::{ErrorCode, Grants, HostError, Limits, PluginHost};
+use super::manifest::WidgetDef;
 use super::registry::{Installed, PluginPaths, Registry};
 use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
-use super::services::today::{widget_record, work_record};
+use super::services::today::{validate_widget_data, widget_record, work_record};
 use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetAsk {
+    pub key: String,
+    pub plugin: String,
+    pub widget: String,
+    #[serde(default)]
+    pub size: Option<String>,
+    #[serde(default)]
+    pub height: Option<u8>,
+    #[serde(default)]
+    pub params: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetAnswer {
+    pub key: String,
+    pub plugin: String,
+    pub plugin_name: String,
+    pub widget: String,
+    pub kind: String,
+    pub label: String,
+    pub size: String,
+    pub height: u8,
+    pub data: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unscoped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 /// How often the manager looks after its plugins.
 const TICK: Duration = Duration::from_secs(2);
@@ -55,6 +89,18 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
                 .await
                 .map_err(|e| format!("{}: {}", e.code.as_str(), e.message))
         })
+    }
+
+    fn stop_scripts(&self) {
+        if let Some(manager) = self.0.upgrade() {
+            manager.services.scripts.kill_all();
+        }
+    }
+
+    fn active_scripts(&self) -> usize {
+        self.0
+            .upgrade()
+            .map_or(0, |manager| manager.services.scripts.in_flight())
     }
 }
 
@@ -191,7 +237,11 @@ impl PluginManager {
         }
         lock(&self.problems).retain(|id, _| want.contains_key(id));
         for (id, p) in &want {
-            if !lock(&self.loaded).contains_key(id) {
+            if lock(&self.loaded).contains_key(id) {
+                if let Ok(granted) = Granted::of(&self.paths, id, p) {
+                    self.services.register(granted);
+                }
+            } else {
                 self.load(id, p).await;
             }
         }
@@ -217,7 +267,19 @@ impl PluginManager {
         log::info!("[plugin:{id}] loaded {}", p.version);
     }
 
+    /// Closes script admission and stops running scripts of plugin `id` before its files or data
+    /// are replaced or deleted, returning a pause token owned by this retirement operation.
+    pub fn pause_plugin_scripts(&self, id: &str) -> u64 {
+        self.services.scripts.pause_and_drain(id)
+    }
+
+    /// Releases a retirement operation's pause token on plugin `id`.
+    pub fn resume_plugin_scripts(&self, id: &str, token: u64) {
+        self.services.scripts.resume_plugin(id, token);
+    }
+
     async fn unload(&self, id: &str) {
+        self.services.scripts.kill_plugin(id);
         self.host.unload(id).await;
         self.services.forget(id);
         lock(&self.loaded).remove(id);
@@ -323,6 +385,141 @@ impl PluginManager {
         } else {
             signin::revoke(&self.services, &p, host)
         }
+    }
+
+    /// Evaluates a batch of dashboard or parameterized widgets on demand without writing Today's
+    /// SQLite records. Cross-plugin items whose plugin is off or uninstalled are omitted cleanly.
+    pub async fn ask_widgets(&self, asks: Vec<WidgetAsk>) -> Result<Vec<WidgetAnswer>, HostError> {
+        if asks.len() > 24 {
+            return Err(HostError::new(
+                ErrorCode::Limit,
+                "at most 24 widgets may be asked at once",
+            ));
+        }
+        if self.reloads_pending() > 0 {
+            let mut reloads = self.reloads.subscribe();
+            let _ = tokio::time::timeout(LOAD_WAIT, reloads.wait_for(|n| *n == 0)).await;
+        }
+
+        struct Prepared {
+            ask: WidgetAsk,
+            p: Arc<Granted>,
+            def: WidgetDef,
+            size: String,
+            height: u8,
+            call_args: Value,
+            provided: bool,
+        }
+
+        let provided_map = lock(self.services.today()).widgets.clone();
+        let mut prepared = Vec::with_capacity(asks.len());
+        for ask in asks {
+            if !lock(&self.loaded).contains_key(&ask.plugin) {
+                continue;
+            }
+            let Ok(p) = self.services.granted(&ask.plugin) else {
+                continue;
+            };
+            let Some(def) = p.widgets.iter().find(|w| w.id == ask.widget).cloned() else {
+                continue;
+            };
+            let (size, height, call_args) =
+                build_widget_call_args(&def, ask.size.as_deref(), ask.height, &ask.params)?;
+            let provided = provided_map
+                .get(&ask.plugin)
+                .is_some_and(|ws| ws.contains(&ask.widget));
+            prepared.push(Prepared {
+                ask,
+                p,
+                def,
+                size,
+                height,
+                call_args,
+                provided,
+            });
+        }
+
+        let pushed_records = self
+            .core
+            .plugin_records("plugin_widget")
+            .unwrap_or_default();
+
+        let futures = prepared.into_iter().map(|item| {
+            let host = self.host.clone();
+            let pushed = pushed_records
+                .iter()
+                .find(|r| r.id == format!("{}:{}", item.ask.plugin, item.ask.widget))
+                .and_then(|r| r.data.get("data").cloned());
+            async move {
+                if item.def.kind == "page" {
+                    let has_pushed = pushed.is_some();
+                    return WidgetAnswer {
+                        key: item.ask.key,
+                        plugin: item.ask.plugin,
+                        plugin_name: item.p.name.clone(),
+                        widget: item.ask.widget,
+                        kind: item.def.kind,
+                        label: item.def.label,
+                        size: item.size,
+                        height: item.height,
+                        data: Some(pushed.unwrap_or_else(|| json!({}))),
+                        unscoped: has_pushed,
+                        error: None,
+                    };
+                }
+                if !item.provided {
+                    return WidgetAnswer {
+                        key: item.ask.key,
+                        plugin: item.ask.plugin,
+                        plugin_name: item.p.name.clone(),
+                        widget: item.ask.widget,
+                        kind: item.def.kind,
+                        label: item.def.label,
+                        size: item.size,
+                        height: item.height,
+                        data: pushed,
+                        unscoped: true,
+                        error: None,
+                    };
+                }
+                let target = format!("widget:{}", item.ask.widget);
+                let asked = tokio::time::timeout(
+                    PROVIDER_ANSWER,
+                    host.ask(&item.ask.plugin, &target, item.call_args),
+                )
+                .await;
+                let (data, error) = match asked {
+                    Ok(Ok(Value::Null)) => (None, None),
+                    Ok(Ok(val)) => match validate_widget_data(&item.def, &val) {
+                        Ok(()) => (Some(val), None),
+                        Err(e) => (None, Some(e.message)),
+                    },
+                    Ok(Err(e)) => (None, Some(e.message)),
+                    Err(_) => (
+                        None,
+                        Some(format!(
+                            "it didn't answer within {} s",
+                            PROVIDER_ANSWER.as_secs()
+                        )),
+                    ),
+                };
+                WidgetAnswer {
+                    key: item.ask.key,
+                    plugin: item.ask.plugin,
+                    plugin_name: item.p.name.clone(),
+                    widget: item.ask.widget,
+                    kind: item.def.kind,
+                    label: item.def.label,
+                    size: item.size,
+                    height: item.height,
+                    data,
+                    unscoped: false,
+                    error,
+                }
+            }
+        });
+
+        Ok(futures_util::future::join_all(futures).await)
     }
 
     /// One look after the plugins: faulted ones started again, providers asked when due, the
@@ -435,14 +632,20 @@ impl PluginManager {
                 format!("it didn't answer within {} s", PROVIDER_ANSWER.as_secs()),
             )),
         };
-        let record = answer.and_then(|data| match target.strip_prefix("widget:") {
-            Some(widget) => widget_record(&p, widget, &data),
-            None => work_record(&p, &data),
-        });
         let id = match target.strip_prefix("widget:") {
             Some(widget) => format!("{plugin}:{widget}"),
             None => format!("{plugin}:work"),
         };
+        if target.starts_with("widget:") && matches!(&answer, Ok(Value::Null)) {
+            return;
+        }
+        if self.services.granted(plugin).is_err() {
+            return;
+        }
+        let record = answer.and_then(|data| match target.strip_prefix("widget:") {
+            Some(widget) => widget_record(&p, widget, &data),
+            None => work_record(&p, &data),
+        });
         let saved = match record {
             Ok(record) => self.core.plugin_put(&record),
             Err(e) => {
@@ -477,6 +680,80 @@ impl Drop for ReloadAsked {
     }
 }
 
+fn build_widget_call_args(
+    def: &WidgetDef,
+    size_override: Option<&str>,
+    height_override: Option<u8>,
+    param_overrides: &Map<String, Value>,
+) -> Result<(String, u8, Value), HostError> {
+    let size = match size_override {
+        Some(sz) => {
+            if !matches!(sz, "S" | "M" | "L")
+                || (def.kind == "table" && sz == "S")
+                || (!def.sizes.is_empty() && !def.sizes.iter().any(|s| s == sz))
+            {
+                return Err(HostError::new(
+                    ErrorCode::PluginError,
+                    format!("widget “{}” doesn't take size “{sz}”", def.id),
+                ));
+            }
+            sz.to_string()
+        }
+        None => def.sizes.first().cloned().unwrap_or_else(|| "M".into()),
+    };
+    let height = match height_override {
+        Some(1) | None => 1,
+        Some(2) if def.heights.contains(&2) => 2,
+        Some(h) => {
+            return Err(HostError::new(
+                ErrorCode::PluginError,
+                format!("widget “{}” doesn't take height {h}", def.id),
+            ));
+        }
+    };
+    let mult = height as usize;
+    let (base_items, base_bars) = match size.as_str() {
+        "S" => (3, 4),
+        "L" => (10, 12),
+        _ => (5, 6),
+    };
+    let mut params: Map<String, Value> = def
+        .params
+        .iter()
+        .filter(|p| !matches!(p.kind.as_str(), "thread" | "client"))
+        .filter_map(|p| Some((p.key.clone(), p.default.clone()?)))
+        .collect();
+    for (k, v) in param_overrides {
+        if v.is_null() {
+            continue;
+        }
+        let Some(pdef) = def.params.iter().find(|p| &p.key == k) else {
+            return Err(HostError::new(
+                ErrorCode::PluginError,
+                format!("widget “{}” declares no param “{k}”", def.id),
+            ));
+        };
+        if !super::manifest::param_value_ok(pdef, v) {
+            return Err(HostError::new(
+                ErrorCode::PluginError,
+                format!("widget “{}” param “{k}” doesn't take that value", def.id),
+            ));
+        }
+        params.insert(k.clone(), v.clone());
+    }
+    let args = json!({
+        "size": size,
+        "height": height,
+        "fits": {
+            "rows": 8 * mult,
+            "items": base_items * mult,
+            "bars": base_bars * mult,
+        },
+        "params": params,
+    });
+    Ok((size, height, args))
+}
+
 /// What a widget's provider is asked with: its first size, one row high, what that size draws
 /// (`fits`), and its settings' defaults (`thread` and `client` settings stay unset: Connect has
 /// neither).
@@ -484,24 +761,9 @@ fn widget_args(p: &Granted, widget: &str) -> Value {
     let Some(def) = p.widgets.iter().find(|w| w.id == widget) else {
         return json!({});
     };
-    let size = def.sizes.first().cloned().unwrap_or_else(|| "M".into());
-    let (items, bars) = match size.as_str() {
-        "S" => (3, 4),
-        "L" => (10, 12),
-        _ => (5, 6),
-    };
-    let params: serde_json::Map<String, Value> = def
-        .params
-        .iter()
-        .filter(|p| !matches!(p["type"].as_str(), Some("thread" | "client")))
-        .filter_map(|p| Some((p["key"].as_str()?.to_string(), p.get("default")?.clone())))
-        .collect();
-    json!({
-        "size": size,
-        "height": 1,
-        "fits": {"rows": 8, "items": items, "bars": bars},
-        "params": params,
-    })
+    build_widget_call_args(def, None, None, &Map::new())
+        .map(|(_, _, args)| args)
+        .unwrap_or_else(|_| json!({}))
 }
 
 /// The address boxes Connect's window has open for plugins (`http.askAddress`), by ask.
@@ -693,6 +955,7 @@ mod tests {
                         enabled,
                         agreed,
                         agreed_text: Default::default(),
+                        namespace: None,
                         installed_at: crate::plugins::registry::now(),
                     },
                 );
@@ -840,7 +1103,8 @@ mod tests {
               fetch: await refused(() => ctx.http.fetch('https://evil.example.com/')),
               folder: await refused(() => ctx.fs.read('/etc', 'hosts')),
               sources: await refused(() => ctx.echo.read('sources')),
-              missing: [typeof ctx.sessions, typeof ctx.threads, ctx.terminal],
+              missing: [typeof ctx.sessions, typeof ctx.threads.setStage, ctx.terminal],
+              hasThreads: typeof ctx.threads,
             }
           })
         }
@@ -900,6 +1164,7 @@ mod tests {
         assert_eq!(out["folder"], "permission");
         assert_eq!(out["sources"], "permission");
         assert_eq!(out["missing"], json!(["undefined", "undefined", false]));
+        assert_eq!(out["hasThreads"], json!("object"));
         // The run was tool-free and recorded as the plugin's.
         assert_eq!(runner.calls()[0].purpose, "plugin");
         let runs = s.core.repo().unwrap().records_of_kind("ai_run").unwrap();
@@ -1088,5 +1353,453 @@ mod tests {
         assert_eq!(now["default"], "claude");
         assert_eq!(now["profiles"][0]["id"], "claude");
         assert!(lock(&s.manager.profiles_at).is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unloading_a_plugin_kills_its_runs() {
+        use crate::plugins::install;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let pkg = s.manager.paths.installed().join("reader/1.0.0");
+        let script = pkg.join("agent/skills/reader/scripts/hold.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nsleep 30 &\necho $! > \"$ECHO_PLUGIN_CACHE/pid\"\nwait\n",
+        )
+        .unwrap();
+        s.install(
+            "reader",
+            "1.0.0",
+            json!({
+                "uses": {
+                    "scripts": [{"skill": "reader", "script": "scripts/hold.sh", "timeout": 30}]
+                }
+            }),
+            "export function apply(ctx) { ctx.command('hold', () => ctx.scripts.run('reader', 'scripts/hold.sh', [])) }",
+            true,
+        );
+        s.manager.reload().await;
+
+        let pid_file = s.manager.paths.data_of("reader").join("store/cache/pid");
+        let m_call = s.manager.clone();
+        let waiting = tokio::spawn(async move { m_call.call("reader", "hold", Value::Null).await });
+
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        let pid: i32 = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < start_deadline, "script did not start");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        install::set_enabled(&s.manager.paths, "reader", false).unwrap();
+        s.manager.reload().await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiting call should settle")
+            .unwrap();
+        assert!(res.is_err(), "expected waiting call to reject, got {res:?}");
+
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < kill_deadline,
+                "script child pid {pid} still alive after plugin unload"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_kills_the_old_versions_run() {
+        use crate::plugins::install::{self, sheet_hash, Agreement, Outcome};
+        use crate::plugins::market;
+        use crate::plugins::testkit;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let market_dir = s._dir.path().join("market");
+        let plugin_src = market_dir.join("plugins/reader");
+        let write_version = |ver: &str, tag: &str| {
+            let mut m = testkit::manifest("reader", ver);
+            m["uses"] = json!({
+                "scripts": [{"skill": "reader", "script": "scripts/hold.sh", "timeout": 30}]
+            });
+            testkit::write_plugin(&plugin_src, m);
+            std::fs::write(
+                plugin_src.join("main.js"),
+                format!(
+                    "export function apply(ctx) {{ ctx.command('hold', () => ctx.scripts.run('reader', 'scripts/hold.sh', [])); ctx.command('ver', () => '{tag}') }}"
+                ),
+            )
+            .unwrap();
+            let script = plugin_src.join("agent/skills/reader/scripts/hold.sh");
+            std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nsleep 30 &\necho $! > \"$ECHO_PLUGIN_CACHE/pid\"\nwait\n",
+            )
+            .unwrap();
+        };
+        write_version("1.0.0", "v1");
+        testkit::write_catalog(&market_dir, "local", &[("reader", "./plugins/reader")]);
+        let m = market::add(
+            &s.manager.paths,
+            &testkit::NoGit,
+            market_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let offer = install::offer(&s.manager.paths, &m, "reader").unwrap();
+        let keys: Vec<String> = offer.sheet.iter().map(|l| l.key.clone()).collect();
+        let hash = sheet_hash(&offer.sheet);
+        install::install(
+            &s.manager.paths,
+            &m.name,
+            "reader",
+            Agreement {
+                keys: &keys,
+                sheet_hash: &hash,
+            },
+        )
+        .unwrap();
+        s.manager.reload().await;
+
+        let pid_file = s.manager.paths.data_of("reader").join("store/cache/pid");
+        let m_call = s.manager.clone();
+        let waiting = tokio::spawn(async move { m_call.call("reader", "hold", Value::Null).await });
+
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        let pid: i32 = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < start_deadline, "script did not start");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+
+        write_version("1.1.0", "v2");
+        assert!(matches!(
+            install::update(&s.manager.paths, "reader", None).unwrap(),
+            Outcome::Installed(_)
+        ));
+        s.manager.reload().await;
+
+        let res = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiting call should settle")
+            .unwrap();
+        assert!(res.is_err(), "expected old run call to reject, got {res:?}");
+
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < kill_deadline,
+                "old version script pid {pid} still alive after update"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            s.manager.call("reader", "ver", Value::Null).await.unwrap(),
+            json!("v2")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_null_answer_means_no_data_yet() {
+        crate::plugins::host::tests::capture_logs();
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "nullw",
+            "1.0.0",
+            json!({
+                "widgets": [{"id": "brief", "label": "Brief", "kind": "card"}]
+            }),
+            r#"
+            let empty = true
+            export function apply(ctx) {
+              ctx.widgets.provide('brief', () => (empty ? null : { title: 'x' }))
+              ctx.command('publish', () => { empty = false; ctx.widgets.changed('brief') })
+              ctx.command('quiet', () => { empty = true; ctx.widgets.changed('brief') })
+              ctx.command('explicit_clear', () => { ctx.widgets.clear('brief') })
+            }
+            "#,
+            true,
+        );
+        s.manager.reload().await;
+        s.manager.tick().await;
+        let find = || {
+            s.core
+                .plugin_records("plugin_widget")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == "nullw:brief")
+        };
+        // Before any data arrives, returning null keeps Today empty without logging a warning.
+        assert!(find().is_none());
+
+        // Once data is saved, a later null refresh keeps the last reading instead of erasing it.
+        s.manager
+            .call("nullw", "publish", Value::Null)
+            .await
+            .unwrap();
+        lock(&s.manager.asked).insert(
+            ("nullw".to_string(), "widget:brief".to_string()),
+            Instant::now() - CHANGED_AFTER,
+        );
+        s.manager.tick().await;
+        assert_eq!(find().unwrap().data["data"], json!({"title": "x"}));
+
+        s.manager.call("nullw", "quiet", Value::Null).await.unwrap();
+        lock(&s.manager.asked).insert(
+            ("nullw".to_string(), "widget:brief".to_string()),
+            Instant::now() - CHANGED_AFTER,
+        );
+        s.manager.tick().await;
+        assert_eq!(
+            find().unwrap().data["data"],
+            json!({"title": "x"}),
+            "a null refresh must keep the last saved result on Today"
+        );
+
+        // Explicit ctx.widgets.clear still removes the record.
+        s.manager
+            .call("nullw", "explicit_clear", Value::Null)
+            .await
+            .unwrap();
+        assert!(find().is_none(), "expected explicit clear to delete record");
+        let logs = crate::plugins::host::tests::logged("[plugin:nullw]");
+        assert!(
+            !logs.iter().any(|l| l.contains("data is an object")),
+            "unexpected warning logs: {logs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_widgets_validates_size_height_and_declared_params() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "boardp",
+            "1.0.0",
+            json!({
+                "widgets": [{
+                    "id": "attention",
+                    "label": "Needs attention",
+                    "kind": "table",
+                    "sizes": ["M", "L"],
+                    "heights": [1, 2],
+                    "params": [
+                        {"key": "thread", "label": "Project", "type": "thread"},
+                        {"key": "urgency", "label": "Urgency", "type": "choice", "options": ["all", "critical"], "default": "all"},
+                        {"key": "only_mine", "label": "Only mine", "type": "bool", "default": false}
+                    ]
+                }]
+            }),
+            r#"
+            export function apply(ctx) {
+              ctx.widgets.provide('attention', (req) => ({
+                columns: [{ key: 'info', label: 'Info' }],
+                rows: [{
+                  id: 'r1',
+                  cells: {
+                    info: `${req.size}:${req.height}:${req.fits.rows}:${req.fits.items}:${req.fits.bars}:${req.params.thread || 'ALL'}:${req.params.urgency}:${req.params.only_mine}`,
+                  },
+                }],
+              }))
+            }
+            "#,
+            true,
+        );
+        s.manager.reload().await;
+
+        let mut p = Map::new();
+        p.insert("thread".into(), json!("watch-acme-prj-one"));
+        p.insert("only_mine".into(), json!(true));
+        let out = s
+            .manager
+            .ask_widgets(vec![WidgetAsk {
+                key: "item-0".into(),
+                plugin: "boardp".into(),
+                widget: "attention".into(),
+                size: Some("L".into()),
+                height: Some(2),
+                params: p,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].size, "L");
+        assert_eq!(out[0].height, 2);
+        assert_eq!(out[0].error, None);
+        assert_eq!(
+            out[0].data.as_ref().unwrap()["rows"][0]["cells"]["info"],
+            json!("L:2:16:20:24:watch-acme-prj-one:all:true")
+        );
+
+        // Invalid choice option is rejected.
+        let mut bad_choice = Map::new();
+        bad_choice.insert("urgency".into(), json!("extreme"));
+        assert!(s
+            .manager
+            .ask_widgets(vec![WidgetAsk {
+                key: "item-0".into(),
+                plugin: "boardp".into(),
+                widget: "attention".into(),
+                size: Some("M".into()),
+                height: Some(1),
+                params: bad_choice,
+            }])
+            .await
+            .is_err());
+
+        // Undeclared param key is rejected.
+        let mut undeclared = Map::new();
+        undeclared.insert("injected".into(), json!("x"));
+        assert!(s
+            .manager
+            .ask_widgets(vec![WidgetAsk {
+                key: "item-0".into(),
+                plugin: "boardp".into(),
+                widget: "attention".into(),
+                size: None,
+                height: None,
+                params: undeclared,
+            }])
+            .await
+            .is_err());
+
+        // Disallowed size "S" on a table is rejected.
+        assert!(s
+            .manager
+            .ask_widgets(vec![WidgetAsk {
+                key: "item-0".into(),
+                plugin: "boardp".into(),
+                widget: "attention".into(),
+                size: Some("S".into()),
+                height: Some(1),
+                params: Map::new(),
+            }])
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn ask_widgets_skips_missing_or_disabled_cross_plugin_items() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "hostp",
+            "1.0.0",
+            json!({
+                "widgets": [{"id": "summary", "label": "Summary", "kind": "card"}]
+            }),
+            r#"
+            export function apply(ctx) {
+              ctx.widgets.provide('summary', () => ({ title: 'Ready' }))
+            }
+            "#,
+            true,
+        );
+        s.install(
+            "offp",
+            "1.0.0",
+            json!({
+                "widgets": [{"id": "timeoff", "label": "Time off", "kind": "list"}]
+            }),
+            r#"
+            export function apply(ctx) {
+              ctx.widgets.provide('timeoff', () => ({ items: [{ title: 'Away' }] }))
+            }
+            "#,
+            false,
+        );
+        s.manager.reload().await;
+
+        let out = s
+            .manager
+            .ask_widgets(vec![
+                WidgetAsk {
+                    key: "0".into(),
+                    plugin: "hostp".into(),
+                    widget: "summary".into(),
+                    size: None,
+                    height: None,
+                    params: Map::new(),
+                },
+                WidgetAsk {
+                    key: "1".into(),
+                    plugin: "offp".into(),
+                    widget: "timeoff".into(),
+                    size: None,
+                    height: None,
+                    params: Map::new(),
+                },
+                WidgetAsk {
+                    key: "2".into(),
+                    plugin: "not-installed".into(),
+                    widget: "timeoff".into(),
+                    size: None,
+                    height: None,
+                    params: Map::new(),
+                },
+            ])
+            .await
+            .unwrap();
+
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, "0");
+        assert_eq!(out[0].plugin, "hostp");
+        assert_eq!(out[0].data, Some(json!({"title": "Ready"})));
+    }
+
+    #[test]
+    fn scorecard_table_allows_up_to_twelve_extra_heat_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+        let env = super::super::services::testing::Env::with(
+            Some(core),
+            super::super::services::http::Client::new(),
+        );
+        let p = env.plugin_with(
+            "scorecard",
+            json!({}),
+            json!([]),
+            json!([{"id": "matrix", "label": "Matrix", "kind": "table"}]),
+            &[],
+        );
+
+        let mut cols = vec![
+            json!({"key": "project", "label": "Project"}),
+            json!({"key": "owner", "label": "Owner"}),
+            json!({"key": "status", "label": "Status", "kind": "pill"}),
+            json!({"key": "total", "label": "Total", "kind": "number"}),
+        ];
+        for w in 1..=12 {
+            cols.push(json!({"key": format!("w{w}"), "label": format!("W{w}"), "kind": "heat", "group": "Weeks"}));
+        }
+        assert_eq!(cols.len(), 16);
+        let ok = widget_record(
+            &p,
+            "matrix",
+            &json!({"columns": cols, "rows": [{"id": "r1", "cells": {"project": "Alpha", "w1": 5}}]}),
+        );
+        assert!(
+            ok.is_ok(),
+            "expected 4 non-heat + 12 heat columns to pass, got {ok:?}"
+        );
+
+        let mut too_many_heat = cols;
+        too_many_heat.push(json!({"key": "w13", "label": "W13", "kind": "heat"}));
+        assert!(
+            widget_record(&p, "matrix", &json!({"columns": too_many_heat, "rows": []})).is_err()
+        );
     }
 }

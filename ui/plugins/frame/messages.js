@@ -137,14 +137,15 @@ export function checkFromFrame(m) {
         default: return null;
       }
     case 'contribution': {
-      const ok = exactly(m, ['v', 'id', 'kind', 'activities', 'sections', 'card', 'panels', 'palette', 'widgets'])
+      const ok = exactly(m, ['v', 'id', 'kind', 'activities', 'sections', 'card', 'panels', 'palette', 'widgets', 'threadProfiles'])
         && list(m.activities, x => labelled(x) && exactly(x, ['id', 'label', 'badge']) && text(x.id, 64) && ITEM_ID.test(x.id) && (x.badge === undefined || text(x.badge, 8)))
         && list(m.sections, x => labelled(x) && exactly(x, ['id', 'label', 'badge', 'settings', 'at']) && text(x.id, 64) && ITEM_ID.test(x.id) && text(x.badge, 8)
           && (x.settings === undefined || list(x.settings, claim)) && (x.at === undefined || ['top', 'bottom'].includes(x.at)))
         && typeof m.card === 'boolean'
         && list(m.panels, x => labelled(x) && exactly(x, ['id', 'label']) && text(x.id, 64) && ITEM_ID.test(x.id))
         && list(m.palette, x => labelled(x) && exactly(x, ['label', 'keywords']) && text(x.keywords, 200))
-        && list(m.widgets, x => text(x, 64) && ITEM_ID.test(x));
+        && list(m.widgets, x => text(x, 64) && ITEM_ID.test(x))
+        && (m.threadProfiles === undefined || list(m.threadProfiles, x => labelled(x) && exactly(x, ['id', 'label']) && text(x.id, 64) && ITEM_ID.test(x.id)));
       return ok ? m : null;
     }
     default:
@@ -153,7 +154,8 @@ export function checkFromFrame(m) {
 }
 
 const THEMES = ['light', 'dark'];
-const VIEWS = ['activity', 'section', 'card', 'none'];
+const VIEWS = ['activity', 'section', 'card', 'thread-profile', 'none'];
+const threadTarget = t => isObject(t) && exactly(t, ['id', 'name']) && text(t.id, NAME) && t.id !== '' && text(t.name, LABEL);
 
 function where(w) {
   return isObject(w) && exactly(w, ['view', 'section', 'route']) && text(w.view, HASH) && text(w.section, HASH) && text(w.route, HASH);
@@ -186,6 +188,7 @@ export function checkFromWindow(m) {
         case 'theme': return exactly(m, ['v', 'id', 'kind', 'type', 'theme']) && THEMES.includes(m.theme) ? m : null;
         case 'show':
           return exactly(m, ['v', 'id', 'kind', 'type', 'target', 'where']) && isObject(m.target) && VIEWS.includes(m.target.view)
+            && (m.target.view !== 'thread-profile' || threadTarget(m.target.thread))
             && where(m.where) ? m : null;
         case 'palette': return exactly(m, ['v', 'id', 'kind', 'type', 'index']) && Number.isInteger(m.index) && m.index >= 0 ? m : null;
         case 'files': return exactly(m, ['v', 'id', 'kind', 'type', 'files']) && Array.isArray(m.files) && m.files.length <= MAX_FILES && m.files.every(fileHandle) ? m : null;

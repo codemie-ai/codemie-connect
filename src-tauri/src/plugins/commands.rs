@@ -30,6 +30,11 @@
 //! | `frame_skill_install` | `{id, name, md}` | `{installed, path}`: after the user said yes in Connect's window |
 //! | `frame_skill_remove` | `{id, name}` | `{removed: true}`: its page's `ctx.claude.removeSkill`, after the user said yes |
 //! | `address_answer` | `{ask, url}` | `{answered}`: what the user typed in Connect's box for a plugin's `http.askAddress` (`url` null: cancelled) |
+//! | `host_phrases` | `{id}` | `{phrases}`: the plugin's own phrases naming Echo (`renameTable`) |
+//! | `ask_widgets` | `{items}` | `[WidgetAnswer]`: parameterized widget evaluation for plugin dashboards |
+//! | `scopes_list` | | `{auto, custom}`: watched project pills and custom named scopes |
+//! | `scope_save` | `{id?, name}` | `CustomScope`: creates or renames a custom scope |
+//! | `scope_delete` | `{id}` | `{deleted}`: deletes a custom scope and its stored thread values |
 //!
 //! `agreed` is every key of the sheet the user was shown and `sheetHash` that sheet's hash (from
 //! `inspect` or `needs_consent`): a sheet that changed since is refused as `changed`.
@@ -119,25 +124,76 @@ pub async fn plugins_request(
             .await
             .map_err(host_error);
     }
+    if op == "ask_widgets" {
+        let a: AskWidgetsArg = arg(data.unwrap_or(Value::Null))?;
+        let _running = running;
+        let answers = manager_of(&window)?
+            .ask_widgets(a.items)
+            .await
+            .map_err(host_error)?;
+        return to_json(answers);
+    }
     let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
     let changes = matches!(
         op.as_str(),
-        "install" | "update" | "set_enabled" | "remove" | "registry_reset"
+        "install"
+            | "update"
+            | "set_enabled"
+            | "remove"
+            | "registry_reset"
+            | "market_refresh"
+            | "market_remove"
     );
+    let maybe_manager = manager_of(&window).ok();
     let listing = op == "installed";
-    // The count ends with the work itself, even if this future is dropped first.
-    let answer = blocking(move || {
-        let _running = running;
-        dispatch(&paths, &CliGit::default(), &op, data.unwrap_or(Value::Null))
-    })
-    .await?;
-    if changes && answer.is_ok() {
-        if let Ok(manager) = manager_of(&window) {
-            manager.on_registry_change();
+    struct ScriptPauseGuard(Option<(Arc<PluginManager>, String, u64)>);
+    impl Drop for ScriptPauseGuard {
+        fn drop(&mut self) {
+            if let Some((manager, id, token)) = self.0.take() {
+                manager.resume_plugin_scripts(&id, token);
+            }
         }
     }
-    match (listing, manager_of(&window)) {
-        (true, Ok(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
+    let pause_manager = maybe_manager.clone();
+    let op_for_work = op.clone();
+    // The count ends with the work itself, even if this future is dropped first.
+    let (res, pause_guard) = blocking(move || {
+        let _running = running;
+        let mut guard = ScriptPauseGuard(None);
+        let res = dispatch_with(
+            &paths,
+            &CliGit::default(),
+            &op_for_work,
+            data.unwrap_or(Value::Null),
+            |target_id| {
+                if let Some(m) = pause_manager.as_ref() {
+                    let token = m.pause_plugin_scripts(target_id);
+                    guard.0 = Some((m.clone(), target_id.to_string(), token));
+                }
+            },
+        );
+        (res, guard)
+    })
+    .await?;
+    // When a package retirement modified the registry, unload the retiring generation in `reload`
+    // BEFORE releasing this operation's pause token, so an overlapping reload never reopens
+    // admission early and the outgoing worker cannot start a script before it is unloaded.
+    if changes && res.is_ok() {
+        if pause_guard.0.is_some() {
+            if let Some(manager) = maybe_manager.as_ref() {
+                manager.reload().await;
+            }
+        }
+        drop(pause_guard);
+        if let Some(manager) = maybe_manager.as_ref() {
+            manager.on_registry_change();
+        }
+    } else {
+        drop(pause_guard);
+    }
+    let answer = res;
+    match (listing, maybe_manager) {
+        (true, Some(manager)) => answer.map(|list| with_load_errors(list, &manager.problems())),
         _ => answer,
     }
 }
@@ -205,12 +261,26 @@ struct SigninArg {
     host: String,
 }
 #[derive(Deserialize)]
+struct AskWidgetsArg {
+    items: Vec<super::manager::WidgetAsk>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SourceArg {
     source: String,
+    #[serde(default)]
+    use_git_signin: bool,
 }
 #[derive(Deserialize)]
 struct MarketArg {
     market: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketRefreshArg {
+    market: String,
+    #[serde(default)]
+    use_git_signin: bool,
 }
 #[derive(Deserialize)]
 struct PluginArg {
@@ -266,6 +336,12 @@ struct StorageArg {
 #[derive(Deserialize)]
 struct IdArg {
     id: String,
+}
+#[derive(Deserialize)]
+struct ScopeSaveArg {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -460,15 +536,31 @@ fn to_json(value: impl Serialize) -> Result<Value> {
 
 /// Runs one plugin request against the plugin folders of `paths`.
 pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Result<Value> {
+    dispatch_with(paths, git, op, data, |_| {})
+}
+
+fn dispatch_with(
+    paths: &PluginPaths,
+    git: &dyn Git,
+    op: &str,
+    data: Value,
+    mut before_retire: impl FnMut(&str),
+) -> Result<Value> {
     match op {
         "markets" => to_json(market_views(paths)?),
         "market_add" => {
             let a: SourceArg = arg(data)?;
-            to_json(market_view(paths, &market::add(paths, git, &a.source)?))
+            to_json(market_view(
+                paths,
+                &market::add_with(paths, git, &a.source, a.use_git_signin)?,
+            ))
         }
         "market_refresh" => {
-            let a: MarketArg = arg(data)?;
-            to_json(market_view(paths, &market::refresh(paths, git, &a.market)?))
+            let a: MarketRefreshArg = arg(data)?;
+            to_json(market_view(
+                paths,
+                &market::refresh_with(paths, git, &a.market, a.use_git_signin)?,
+            ))
         }
         "market_remove" => {
             let a: MarketArg = arg(data)?;
@@ -489,12 +581,18 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
                 keys: &a.agreed,
                 sheet_hash: &a.sheet_hash,
             };
-            outcome(paths, install::install(paths, &a.market, &a.id, agreement)?)
+            outcome(
+                paths,
+                install::install_with(paths, &a.market, &a.id, agreement, || before_retire(&a.id))?,
+            )
         }
         "update" => {
             let a: UpdateArg = arg(data)?;
             let agreement = agreement_of(&a.agreed, &a.sheet_hash)?;
-            outcome(paths, install::update(paths, &a.id, agreement)?)
+            outcome(
+                paths,
+                install::update_with(paths, &a.id, agreement, || before_retire(&a.id))?,
+            )
         }
         "set_enabled" => {
             let a: EnableArg = arg(data)?;
@@ -527,10 +625,24 @@ pub fn dispatch(paths: &PluginPaths, git: &dyn Git, op: &str, data: Value) -> Re
         }
         "remove" => {
             let a: RemoveArg = arg(data)?;
+            before_retire(&a.id);
             install::remove(paths, &a.id, a.delete_data)?;
             Ok(json!({"removed": a.id, "deletedData": a.delete_data}))
         }
         "installed" => to_json(installed_views(paths)?),
+        "scopes_list" => to_json(super::services::threads::list_scopes(paths)?),
+        "scope_save" => {
+            let a: ScopeSaveArg = arg(data)?;
+            to_json(super::services::threads::save_scope(
+                paths,
+                a.id.as_deref(),
+                &a.name,
+            )?)
+        }
+        "scope_delete" => {
+            let a: IdArg = arg(data)?;
+            super::services::threads::delete_scope(paths, &a.id)
+        }
         "registry_reset" => {
             let reset = install::reset_registry(paths)?;
             Ok(
@@ -569,7 +681,7 @@ struct MarketView {
 fn market_view(paths: &PluginPaths, m: &Market) -> MarketView {
     let (kind, source, reference) = match &m.source {
         Source::Local { path } => ("local", path.display().to_string(), None),
-        Source::Git { url, reference } => ("git", url.clone(), reference.clone()),
+        Source::Git { url, reference, .. } => ("git", url.clone(), reference.clone()),
     };
     MarketView {
         name: m.name.clone(),
@@ -917,6 +1029,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(added["name"], "acme");
+        git.require_auth(Some(
+            "could not read Username for 'https://git.example.com': terminal prompts disabled",
+        ));
+        let signin_needed = run(
+            "market_add",
+            json!({"source": "https://git.example.com/team/private"}),
+        )
+        .unwrap_err();
+        assert_eq!(signin_needed.code, "signin_needed");
+        let signin_needed = json!({"code": signin_needed.code, "message": signin_needed.message});
+        git.require_auth(None);
         let markets = run("markets", Value::Null).unwrap();
         let catalog = run("catalog", json!({"market": "acme"})).unwrap();
         let plugins = catalog["plugins"].as_array().unwrap();
@@ -1005,6 +1128,7 @@ mod tests {
             ("plugins-registry-reset.json", reset),
             ("plugins-installed-adopted.json", adopted),
             ("plugins-enable-needs-consent.json", enable),
+            ("plugins-market-signin-needed.json", signin_needed),
         ] {
             testkit::contract_fixture(name, &pin(value));
         }
@@ -1190,6 +1314,32 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn scopes_crud_lists_saves_renames_and_deletes_custom_scopes() {
+        let env = testkit::env();
+        let run = |op: &str, data: Value| dispatch(&env.paths, &testkit::NoGit, op, data);
+        assert_eq!(
+            run("scopes_list", Value::Null).unwrap(),
+            json!({"auto": [], "custom": []})
+        );
+        let created = run("scope_save", json!({"name": "Portfolio Alpha"})).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["name"], "Portfolio Alpha");
+        let renamed = run("scope_save", json!({"id": &id, "name": "Portfolio Beta"})).unwrap();
+        assert_eq!(renamed["name"], "Portfolio Beta");
+        let listed = run("scopes_list", Value::Null).unwrap();
+        assert_eq!(listed["custom"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["custom"][0]["name"], "Portfolio Beta");
+        assert_eq!(
+            run("scope_delete", json!({"id": &id})).unwrap(),
+            json!({"deleted": id})
+        );
+        assert_eq!(
+            run("scopes_list", Value::Null).unwrap()["custom"],
+            json!([])
         );
     }
 }

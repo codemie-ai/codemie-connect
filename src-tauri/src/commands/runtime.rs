@@ -105,6 +105,42 @@ pub(crate) async fn remove_stale_at_launch() {
     imp::remove_stale_at_launch().await;
 }
 
+/// The folder holding Connect's own Node binary (`runtime/node/bin` on macOS, `runtime/<key>/node`
+/// on Windows), for subprocesses that need Node even when the machine has no system Node.
+pub(crate) fn node_bin_dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    {
+        let home = crate::ai::discover::home_dir();
+        (!home.as_os_str().is_empty()).then(|| mac::runtime_base(&home).join("node").join("bin"))
+    }
+    #[cfg(windows)]
+    {
+        win::runtime_dir().ok().map(|d| win::node_dir(&d))
+    }
+}
+
+/// The folder holding Connect's own `codemie` shims (`runtime/cli/node_modules/.bin` on macOS,
+/// `runtime/<key>/cli/node_modules/.bin` on Windows), so `find_codemie_program_in` compares
+/// Connect's managed CLI version alongside any user-installed CLI.
+pub(crate) fn cli_bin_dir_for_home(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    {
+        (!home.as_os_str().is_empty()).then(|| {
+            mac::runtime_base(home)
+                .join("cli")
+                .join("node_modules")
+                .join(".bin")
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = home;
+        win::runtime_dir()
+            .ok()
+            .map(|d| d.join("cli").join("node_modules").join(".bin"))
+    }
+}
+
 static RUNTIME_OPERATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Windows: the renames that switch Connect's CLI copy to a new version run (`swap`), for

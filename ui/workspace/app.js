@@ -52,9 +52,11 @@ import { formatBytes, removeOldBody, useDefaultBody } from './settings-storage.j
 import { createDataLocationFlow } from './data-location-flow.js';
 import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
-import { createPluginHost, internalRoute } from '../plugins/host.js';
+import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
+import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
+import { createPluginBoardController } from './plugin-board-controller.js';
 import { MENU_BAR } from './platform.js';
 
 const ROUTES = HASH_ROUTES;
@@ -117,9 +119,10 @@ const state = {
   meetingsSettings: newMeetingsSettingsView(),
   // Today: Customize mode, undo and redo, the open options panel, the gallery search, renaming.
   today: newTodayView(),
-  // Plugins: the page open under #/p/<id>/<activity>/<route>, the Settings → Plugins path
-  // ({id, section}), what is installed, and the text of page widgets their frames drew.
-  pluginPage: null, pluginPath: null, installedPlugins: [], pluginsKnown: false, widgetText: {},
+  // Plugins: the page open under #/p/<id>/<activity>/<route>, the dashboard open under
+  // #/boards/<id>/<dashboard>, the Settings → Plugins path ({id, section}), what is installed,
+  // and the text of page widgets their frames drew.
+  pluginPage: null, pluginBoard: null, pluginPath: null, installedPlugins: [], pluginsKnown: false, widgetText: {}, todayWidgetUi: {},
 };
 let pluginHost = null;
 // Connect's terminal dock (terminal-dock.js), made with the plugin host.
@@ -280,10 +283,19 @@ const shellMarkup = () => {
   const updates = updatesNow();
   // Every render draws the shell: what it drew of the update items, for `updatesMoved`.
   drawnUpdates = updatesSignature(updates);
+  const currentPluginNav = state.route === 'plugin' && state.pluginPage
+    ? { kind: 'activity', plugin: state.pluginPage.id, id: state.pluginPage.activity }
+    : state.route === 'boards' && state.pluginBoard
+      ? { kind: 'board', plugin: state.pluginBoard.id, id: state.pluginBoard.dashboard }
+      : null;
   return renderShell({
     snapshot: snap(), route: state.route, resolvedDark: document.documentElement.classList.contains('dark'),
     terminals: terminalDock?.state(),
-    plugins: { activities: pluginHost?.activities() || [], current: state.route === 'plugin' && state.pluginPage ? { plugin: state.pluginPage.id, id: state.pluginPage.activity } : null },
+    plugins: {
+      activities: pluginHost?.activities() || [],
+      boards: pluginBoards(state.installedPlugins),
+      current: currentPluginNav,
+    },
     settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
     sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
     meetingsHidden: state.meetings.hidden,
@@ -496,7 +508,8 @@ async function render() {
           : state.route === 'tasks' ? tasksPage(s, ctx)
           : state.route === 'meetings' ? meetings(s, { ...ctx, reads: meetingsUi.data, glossary: meetingsUi.glossary(), knowledge: meetingsUi.knowledge(), callSlots: pluginHost?.callSlots() || [] })
           : state.route === 'plugin' ? pluginPageHtml()
-            : settings(s, ctx);
+            : state.route === 'boards' ? pluginBoardHtml(s)
+              : settings(s, ctx);
   const next = keepReply && state.route === 'inbox' ? document.createElement('div') : null;
   if (next) {
     next.innerHTML = shellMarkup();
@@ -540,6 +553,7 @@ async function render() {
   }
   showPluginView();
   if (state.route === 'today') drawPageWidgets(s);
+  if (state.route === 'boards') boardUi.drawPageWidgets();
   if (state.route === 'analytics') drawAnalyticsCharts();
   if (state.route === 'meetings') {
     showFocusLine();
@@ -682,6 +696,7 @@ async function route(name, tab, pluginPath = null) {
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
   state.pluginPath = onPluginsTab ? pluginPath : null;
   state.pluginPage = null;
+  state.pluginBoard = null;
   if (onPluginsTab && !pluginPath) pluginsUi.ui.offer = null;
   if (state.pluginPath) {
     const { id, section } = state.pluginPath;
@@ -716,6 +731,7 @@ function routeHash() {
 
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const PLUGIN_ITEM = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const ECHO_SETTINGS_SECTION = /^([a-z][a-z0-9-]{0,40}):([a-z0-9][a-z0-9_.-]{0,63})$/;
 
 /** Opens a plugin's page: `#/p/<id>/<activity>[/<route>]`. */
 async function routePlugin(id, activity, rest = '') {
@@ -723,22 +739,40 @@ async function routePlugin(id, activity, rest = '') {
   await savePendingNote();
   state.route = 'plugin';
   state.pluginPage = { id, activity, route: rest };
+  state.pluginBoard = null;
   state.pluginPath = null;
   history.replaceState(null, '', `#/p/${id}/${activity}${rest ? `/${rest}` : ''}`);
   await render();
 }
 
-/** Opens a Connect hash: one of the app's routes, Settings → Plugins or a plugin's section, or a
- *  plugin's page. Anything else opens Today. */
+/** Opens a plugin's dashboard: `#/boards/<id>/<dashboard>`. */
+async function routeBoard(id, dashboardId) {
+  if (!PLUGIN_ID.test(id) || !PLUGIN_ITEM.test(dashboardId)) return route('today');
+  await savePendingNote();
+  state.route = 'boards';
+  state.pluginBoard = { id, dashboard: dashboardId };
+  state.pluginPage = null;
+  state.pluginPath = null;
+  history.replaceState(null, '', `#/boards/${id}/${dashboardId}`);
+  await boardUi.open(id, dashboardId);
+}
+
+/** Opens a Connect hash: one of the app's routes, Settings → Plugins or a plugin's section, a
+ *  plugin's dashboard, or a plugin's page. Anything else opens Today. */
 function goHash(hash) {
   const [head, a, b, ...rest] = String(hash || '').replace(/^#\/?/, '').split('/');
   if (head === 'p') return routePlugin(a || '', b || '', rest.join('/'));
+  if (head === 'boards') return routeBoard(a || '', b || '');
   if (head === 'settings' && a === 'plugins') {
     const id = b && PLUGIN_ID.test(decodeURIComponent(b)) ? decodeURIComponent(b) : null;
     const section = id && rest[0] && PLUGIN_ITEM.test(decodeURIComponent(rest[0])) ? decodeURIComponent(rest[0]) : null;
     return route('settings', 'plugins', id ? { id, section } : null);
   }
-  if (head === 'settings') return route('settings', a);
+  if (head === 'settings') {
+    const m = ECHO_SETTINGS_SECTION.exec(a || '');
+    if (m) return route('settings', 'plugins', { id: m[1], section: m[2] });
+    return route('settings', a);
+  }
   if (head === 'meetings') {
     const target = parseHash(`#/${[head, a, b].filter(x => x !== undefined).join('/')}`);
     if (target.meetingId) return meetingsUi.open(target.meetingId, target.tab);
@@ -757,10 +791,53 @@ const pluginsUi = createPluginsController({
     pluginHost?.sync(list);
     meetingsUi?.forgetKnowledge();
     meetingsSettingsUi?.forgetKnowledge();
+    if (state.route === 'boards' && state.pluginBoard) {
+      boardUi.open(state.pluginBoard.id, state.pluginBoard.dashboard).catch(fail);
+    }
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
 });
+
+const boardUi = createPluginBoardController({
+  getInstalled: () => state.installedPlugins,
+  getThreadProfiles: () => pluginHost?.threadProfiles() || [],
+  request: (op, data) => invoke('plugins_request', data === undefined ? { op } : { op, data }),
+  callPlugin: (id, command, args) => invoke('plugin_call', { id, command, args }),
+  drawWidget: async (id, widget, data, size) => {
+    if (!pluginHost) return undefined;
+    const html = await pluginHost.draw(id, widget, data, size || 'M');
+    return textOfHtml(html, text => new DOMParser().parseFromString(text, 'text/html'));
+  },
+  canDrawWidget: (id, widget) => !!pluginHost?.status(id)?.widgets?.includes(widget),
+  render: () => { if (ready && !modalOpen()) return render(); return undefined; },
+  openModal,
+  toast,
+});
+
+/** Renders the currently open `#/boards/<id>/<dashboard>` page. */
+function pluginBoardHtml(s) {
+  const b = state.pluginBoard || { id: '', dashboard: '' };
+  return renderPluginBoard({
+    installed: state.installedPlugins,
+    pluginsKnown: state.pluginsKnown,
+    pluginId: b.id,
+    dashboardId: b.dashboard,
+    scopes: boardUi.state.scopes,
+    activeScope: boardUi.state.activeScope,
+    answers: boardUi.state.answers,
+    loading: boardUi.state.loading,
+    refreshing: boardUi.state.refreshing,
+    error: boardUi.state.error,
+    paramOverrides: boardUi.state.paramOverrides,
+    widgetUi: boardUi.state.widgetUi,
+    scopePanelOpen: boardUi.state.scopePanelOpen,
+    profilePluginId: boardUi.state.profilePluginId,
+    threadProfiles: pluginHost?.threadProfiles() || [],
+    drawn: { ...state.widgetText, ...boardUi.state.drawn },
+    zone: s?.settings?.timeZone,
+  });
+}
 
 /** What the views need of the plugins: Settings' tab state and Today's widget catalog. */
 function pluginContext() {
@@ -771,6 +848,7 @@ function pluginContext() {
     sections: pluginHost?.sections() || [],
     catalog: pluginWidgetCatalog(state.installedPlugins),
     drawn: state.widgetText,
+    widgetUi: state.todayWidgetUi,
     routeOf: internalRoute,
   };
 }
@@ -787,13 +865,15 @@ function pluginPageHtml() {
   return `<div class="ws-plugin-missing"><div class="ws-empty"><span class="ws-empty-icon">${icon('puzzle')}</span><strong>This page isn’t available</strong><p>${e(why)}</p><div class="ws-actions">${button('Settings → Plugins', { action: 'settings-tab', variant: 'primary', attrs: { 'data-tab': 'plugins' } })}</div></div></div>`;
 }
 
-/** Shows the plugin frame the current route needs (a page, a section, a card), or none. */
+/** Shows the plugin frame the current route needs (a page, a section, a card, a scope profile), or none. */
 function showPluginView() {
   if (!pluginHost) return;
   const path = state.pluginPath;
   const p = state.pluginPage;
   const onPluginsTab = state.route === 'settings' && state.settingsTab === 'plugins';
+  const profileTarget = state.route === 'boards' ? boardUi.activeThreadProfileTarget(pluginHost.threadProfiles()) : null;
   if (state.route === 'plugin' && p) pluginHost.show({ id: p.id, view: 'activity', activity: p.activity, route: p.route });
+  else if (profileTarget) pluginHost.show(profileTarget);
   else if (onPluginsTab && path?.section) pluginHost.show({ id: path.id, view: 'section', section: path.section });
   else if (onPluginsTab && path?.id && pluginHost.status(path.id)?.card) pluginHost.show({ id: path.id, view: 'card' });
   else pluginHost.show(null);
@@ -924,6 +1004,17 @@ async function pluginAction(action, el) {
   const id = el.dataset.pluginId;
   switch (action) {
     case 'plugin-page': return routePlugin(id, el.dataset.activity);
+    case 'plugin-board': return routeBoard(id, el.dataset.dashboard);
+    case 'plugin-open-link': {
+      const url = openableUrl(el.dataset.url || '');
+      if (!url) {
+        toast('Connect opens only https:// and obsidian:// links.', 'warning');
+        return undefined;
+      }
+      const name = (state.installedPlugins || []).find(p => p.id === id)?.name || id || 'Plugin';
+      confirmPluginLink(url, name, id);
+      return undefined;
+    }
     case 'plugin-go': return goHash(el.dataset.go);
     case 'plugin-palette': return pluginHost?.runPalette(id, Number(el.dataset.index));
     case 'plugin-call-menu':
@@ -941,6 +1032,7 @@ async function pluginAction(action, el) {
       try { args = JSON.parse(el.dataset.args || 'null'); } catch { /* none */ }
       await invoke('plugin_call', { id, command: el.dataset.command, args });
       toast('Done.', 'success');
+      if (state.route === 'boards') await boardUi.reload();
       return store.refresh();
     }
     default:
@@ -1544,7 +1636,10 @@ async function foldSidebarGroup(id) {
   const label = SIDEBAR_GROUPS.find(([g]) => g === id)?.[1];
   if (!label) return;
   const saved = sidebarFolded();
-  const plugins = new Set((pluginHost?.activities() || []).map(a => a.plugin)).size;
+  const plugins = new Set([
+    ...(pluginHost?.activities() || []).map(a => a.plugin),
+    ...pluginBoards(state.installedPlugins).map(b => b.plugin),
+  ]).size;
   const fold = !groupFolded(id, saved, plugins);
   setLocalPref(SIDEBAR_FOLDED_KEY, JSON.stringify({ ...saved, [id]: fold }));
   announce(`${label} ${fold ? 'folded' : 'unfolded'}`);
@@ -2062,6 +2157,19 @@ async function handle(action, el, ev) {
     return undefined;
   }
   if (action.startsWith('task')) return tasksUi.handle(action, el);
+  if (action.startsWith('board-')) return boardUi.handle(action, el);
+  if (action === 'pw-row-toggle' || action === 'pw-more') {
+    const wk = el.dataset.widgetKey || '';
+    if (wk.startsWith('board:')) return boardUi.handle(action, el);
+    if (!state.todayWidgetUi[wk]) state.todayWidgetUi[wk] = { expandedRows: new Set(), showAll: false };
+    if (action === 'pw-more') state.todayWidgetUi[wk].showAll = !state.todayWidgetUi[wk].showAll;
+    else if (el.dataset.rowId) {
+      const set = state.todayWidgetUi[wk].expandedRows;
+      if (set.has(el.dataset.rowId)) set.delete(el.dataset.rowId);
+      else set.add(el.dataset.rowId);
+    }
+    return render();
+  }
   if (action.startsWith('plugin') || action.startsWith('market-')) return pluginAction(action, el);
   if (action.startsWith('cm-') && await codemie.handle(action, el)) return undefined;
   const id = el.dataset.id;
@@ -3155,10 +3263,13 @@ async function boot() {
     await legacyModule.initLegacyTools();
     return;
   }
-  const hash = location.hash.split('/');
+  const hash = ['', ...location.hash.replace(/^#\/?/, '').split('/')];
   if (hash[1] === 'p' && PLUGIN_ID.test(hash[2] || '') && PLUGIN_ITEM.test(hash[3] || '')) {
     state.route = 'plugin';
     state.pluginPage = { id: hash[2], activity: hash[3], route: hash.slice(4).join('/') };
+  } else if (hash[1] === 'boards' && PLUGIN_ID.test(hash[2] || '') && PLUGIN_ITEM.test(hash[3] || '')) {
+    state.route = 'boards';
+    state.pluginBoard = { id: hash[2], dashboard: hash[3] };
   } else {
     const target = parseHash(location.hash);
     if (target.route) state.route = target.route;
@@ -3170,7 +3281,11 @@ async function boot() {
         showDockTab('meetings', `mtg-${target.tab}`);
       }
     } else if (hash[2] && state.route === 'automations') showAutomationsTab(hash[2]);
-    else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
+    else if (state.route === 'settings' && ECHO_SETTINGS_SECTION.test(hash[2] || '')) {
+      const m = ECHO_SETTINGS_SECTION.exec(hash[2]);
+      state.settingsTab = 'plugins';
+      state.pluginPath = { id: m[1], section: m[2] };
+    } else if (hash[2]) state.settingsTab = settingsTabFor(hash[2]);
     if (state.route === 'settings' && hash[2] === 'plugins' && PLUGIN_ID.test(decodeURIComponent(hash[3] || ''))) {
       const section = decodeURIComponent(hash[4] || '');
       state.pluginPath = { id: decodeURIComponent(hash[3]), section: PLUGIN_ITEM.test(section) ? section : null };
@@ -3243,9 +3358,23 @@ async function boot() {
     if (!editing()) render().catch(fail);
     flushNotification();
   });
+  let lastPluginWidgetSig = '';
+  const pluginWidgetSig = s => (s?.records || [])
+    .filter(r => r.kind === 'plugin_widget')
+    .map(r => `${r.id}:${r.revision}`)
+    .sort()
+    .join('|');
+  lastPluginWidgetSig = pluginWidgetSig(snap());
   store.subscribe(result => {
     applyTheme(result.snapshot.settings.theme);
     if (!ready) return;
+    const nextWidgetSig = pluginWidgetSig(result.snapshot);
+    if (nextWidgetSig !== lastPluginWidgetSig) {
+      lastPluginWidgetSig = nextWidgetSig;
+      if (state.route === 'boards' && !boardUi.state.refreshing) {
+        boardUi.reload().catch(() => {});
+      }
+    }
     settleSends(result.snapshot);
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
@@ -3338,6 +3467,7 @@ async function boot() {
     }
   });
   window.addEventListener('cm-theme-change', event => mutate('settings_update', { theme: event.detail }).catch(fail));
+  window.addEventListener('hashchange', () => { if (ready) goHash(location.hash).catch(fail); });
   const authTimer = setInterval(() => { if (store.get()?.authPending) store.refresh().catch(() => {}); }, 1500);
   setInterval(tick, 30_000);
   setInterval(draftTick, 1000);

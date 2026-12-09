@@ -1,5 +1,5 @@
 //! Synthetic plugins and marketplaces for the plugin tests: temp folders only, never the network.
-use super::git::Git;
+use super::git::{Git, GitAuth};
 use super::manifest::MANIFEST_FILE;
 use super::market::{self, CATALOG_FILE};
 use super::registry::{Market, PluginPaths};
@@ -140,7 +140,13 @@ pub fn count(dir: &Path) -> usize {
 /// For tests that must never fetch.
 pub struct NoGit;
 impl Git for NoGit {
-    fn clone_at(&self, url: &str, _: Option<&str>, _: &Path) -> Result<String, String> {
+    fn clone_at(
+        &self,
+        url: &str,
+        _: Option<&str>,
+        _: &Path,
+        _: &GitAuth,
+    ) -> Result<String, String> {
         panic!("a test tried to fetch {url}");
     }
 }
@@ -153,8 +159,10 @@ pub struct FakeGit {
 
 struct FakeState {
     calls: Vec<(String, Option<String>)>,
+    auth_calls: Vec<(String, Option<String>, GitAuth)>,
     commit: String,
     fail: Option<String>,
+    fail_without_auth: Option<String>,
 }
 
 impl FakeGit {
@@ -163,13 +171,18 @@ impl FakeGit {
             from: from.to_path_buf(),
             state: Mutex::new(FakeState {
                 calls: Vec::new(),
+                auth_calls: Vec::new(),
                 commit: commit.into(),
                 fail: None,
+                fail_without_auth: None,
             }),
         }
     }
     pub fn calls(&self) -> Vec<(String, Option<String>)> {
         self.state.lock().unwrap().calls.clone()
+    }
+    pub fn auth_calls(&self) -> Vec<(String, Option<String>, GitAuth)> {
+        self.state.lock().unwrap().auth_calls.clone()
     }
     pub fn set_commit(&self, commit: &str) {
         self.state.lock().unwrap().commit = commit.into();
@@ -177,19 +190,44 @@ impl FakeGit {
     pub fn fail_with(&self, why: &str) {
         self.state.lock().unwrap().fail = Some(why.into());
     }
+    pub fn require_auth(&self, why: Option<&str>) {
+        self.state.lock().unwrap().fail_without_auth = why.map(str::to_string);
+    }
 }
 
 impl Git for FakeGit {
-    fn clone_at(&self, url: &str, reference: Option<&str>, dest: &Path) -> Result<String, String> {
+    fn clone_at(
+        &self,
+        url: &str,
+        reference: Option<&str>,
+        dest: &Path,
+        auth: &GitAuth,
+    ) -> Result<String, String> {
         let mut state = self.state.lock().unwrap();
         state
             .calls
             .push((url.to_string(), reference.map(str::to_string)));
+        state
+            .auth_calls
+            .push((url.to_string(), reference.map(str::to_string), auth.clone()));
         if let Some(why) = &state.fail {
             return Err(why.clone());
         }
+        if matches!(auth, GitAuth::None) {
+            if let Some(why) = &state.fail_without_auth {
+                return Err(why.clone());
+            }
+        }
         copy_dir(&self.from, dest);
         Ok(state.commit.clone())
+    }
+
+    fn user_helpers(&self, _url: &str) -> Result<GitAuth, String> {
+        Ok(GitAuth::UserHelpers {
+            helpers: vec!["osxkeychain".into()],
+            use_http_path: None,
+            home: self.from.clone(),
+        })
     }
 }
 

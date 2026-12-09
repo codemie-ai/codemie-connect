@@ -9,7 +9,7 @@
 //! - what its client half keeps in its frame's `localStorage` stand-in (an opaque frame has no
 //!   storage of its own), in `<data>/plugins/data/<id>/client-storage.json`, which goes with
 //!   "Also delete its data".
-use super::manifest::{Manifest, SettingDef};
+use super::manifest::{DashboardDef, Manifest, SettingDef, WidgetParamDef};
 use super::registry::{Installed, PluginPaths, Registry};
 use super::services::{read_json, write_json};
 use crate::workspace::models::{Result, WorkspaceError};
@@ -26,7 +26,11 @@ const MAX_CLIENT_STORAGE: usize = 1024 * 1024;
 pub struct Extras {
     /// Its client half, relative to its package; none: no frame.
     pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
     pub widgets: Vec<WidgetView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dashboards: Vec<DashboardDef>,
     pub signin: Vec<SigninView>,
     pub addresses: Vec<AddressView>,
     pub settings: Vec<SettingView>,
@@ -39,6 +43,10 @@ pub struct WidgetView {
     about: String,
     kind: String,
     sizes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    heights: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    params: Vec<WidgetParamDef>,
 }
 
 #[derive(Serialize)]
@@ -114,6 +122,7 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
     let set = object(read_json(&settings_file(paths, id), json!({})));
     Extras {
         client: m.client.clone(),
+        namespace: super::services::resolve_namespace(paths, p).0,
         widgets: m
             .widgets
             .iter()
@@ -123,8 +132,11 @@ pub fn extras(paths: &PluginPaths, id: &str, p: &Installed, m: Option<&Manifest>
                 about: w.about.clone(),
                 kind: w.kind.clone(),
                 sizes: w.sizes.clone(),
+                heights: w.heights.clone(),
+                params: w.params.clone(),
             })
             .collect(),
+        dashboards: m.dashboards.clone(),
         signin: agreed_words(m, p, "signin", "hosts")
             .into_iter()
             .map(|host| {
@@ -505,5 +517,36 @@ mod tests {
             client_storage(&env.paths, "ghost").unwrap_err().code,
             "not_found"
         );
+    }
+
+    #[test]
+    fn extras_exposes_dashboards_and_widget_params_when_declared() {
+        let env = testkit::env();
+        let mut m = relay();
+        m["widgets"] = json!([{
+            "id": "attention",
+            "label": "Attention",
+            "about": "Urgent rows",
+            "kind": "table",
+            "sizes": ["M", "L"],
+            "heights": [1, 2],
+            "params": [{"key": "level", "label": "Level", "type": "choice", "options": ["all", "high"], "default": "all"}]
+        }]);
+        m["dashboards"] = json!([{
+            "id": "board",
+            "kind": "client",
+            "name": "Board",
+            "about": "Overview",
+            "items": [{"widget": "attention", "size": "L", "height": 2, "row": true}]
+        }]);
+        installed(&env, m);
+        let reg = Registry::load(&env.paths).unwrap();
+        let p = &reg.installed["relay"];
+        let parsed = crate::plugins::install::installed_manifest(&env.paths, "relay", p);
+        let ex = serde_json::to_value(extras(&env.paths, "relay", p, parsed.as_ref())).unwrap();
+        assert_eq!(ex["dashboards"][0]["id"], "board");
+        assert_eq!(ex["dashboards"][0]["items"][0]["height"], 2);
+        assert_eq!(ex["widgets"][0]["heights"], json!([1, 2]));
+        assert_eq!(ex["widgets"][0]["params"][0]["key"], "level");
     }
 }

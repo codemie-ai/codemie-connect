@@ -122,7 +122,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     owned: { listeners: [], windowListeners: [], styles: [], cleanups: [] },
     calls: new Map(), nextId: 1, sent: '', renderQueued: false, height: -1,
     pendingItems: null, flushTimer: null, reported: new Set(), early: [],
-    slots: new Map(), drops: [], sheet: null,
+    slots: new Map(), drops: [], sheet: null, threadProfileAfter: new Set(),
     // The meeting the window's Meetings page shows (Echo's call), its slots' text as last sent,
     // and the ⋯ items that text lists, in order.
     call: null, slotsSent: '', menuShown: [],
@@ -304,7 +304,16 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     if (m.kind === 'call') return answerDraw(m);
     switch (m.type) {
       case 'theme': setTheme(m.theme); graph?.retheme(); renderSoon(); return;
-      case 'show': s.target = m.target; s.where = m.where; mirrorHash(m.target); renderSoon(); return;
+      case 'show':
+        s.height = -1;
+        if (m.target.view !== 'thread-profile' || m.target.thread?.id !== s.target?.thread?.id) {
+          s.threadProfileAfter.clear();
+        }
+        s.target = m.target;
+        s.where = m.where;
+        mirrorHash(m.target);
+        renderSoon();
+        return;
       case 'palette': return runPalette(m.index);
       case 'files': return dropFiles(m.files);
       case 'call': s.call = m.call; s.where = m.where; renderSoon(); return;
@@ -389,6 +398,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           if (!item || typeof item !== 'object') throw new Error(`slots.add(“${name}”) needs an item`);
           if (!s.slots.has(name)) s.slots.set(name, []);
           s.slots.get(name).push(item);
+          if (name === 'thread.profile') changed();
         },
         // The slots Connect draws: a meeting's chip, ⋯ items and the line while its notes run.
         list: () => [...DRAWN_SLOTS],
@@ -609,8 +619,19 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     renderSoon();
   }
 
+  function threadProfileItems() {
+    const byId = new Map();
+    for (const x of s.slots.get('thread.profile') || []) {
+      if (x && typeof x.id === 'string' && ITEM_ID.test(x.id) && typeof x.render === 'function') {
+        byId.set(x.id, x);
+      }
+    }
+    return [...byId.values()].slice(0, MAX_LIST);
+  }
+
   function contribute() {
     if (s.unloaded) return;
+    const threadProfiles = threadProfileItems().map(x => ({ id: x.id, label: label(x.label, x.id) }));
     const c = {
       activities: [...s.activities.values()].slice(0, MAX_LIST).map(a => ({ id: a.id, label: label(a.label, a.id), badge: badgeOf(a) })),
       sections: [...s.sections.values()].slice(0, MAX_LIST).map(x => ({ id: x.id, label: label(x.label, x.id), badge: badgeOf(x), ...claims(x) })),
@@ -618,6 +639,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
       panels: [...s.panels.values()].slice(0, MAX_LIST).map(p => ({ id: p.id, label: label(p.label, p.id) })),
       palette: s.palette.map(p => ({ label: label(p.label, 'Run'), keywords: String(p.keywords ?? '').slice(0, 200) })),
       widgets: [...s.draws.keys()].slice(0, MAX_LIST),
+      ...(threadProfiles.length ? { threadProfiles } : {}),
     };
     const json = JSON.stringify(c);
     if (json === s.sent) return;
@@ -711,6 +733,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
   function viewName(t) {
     if (t.view === 'activity') return `Page “${t.activity}”`;
     if (t.view === 'section') return `Section “${t.section}”`;
+    if (t.view === 'thread-profile') return 'Scope profile';
     return 'Card';
   }
 
@@ -718,6 +741,38 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     if (t.view === 'activity') return s.activities.get(t.activity);
     if (t.view === 'section') return s.sections.get(t.section);
     if (t.view === 'card') return s.card;
+    if (t.view === 'thread-profile') {
+      const items = threadProfileItems();
+      if (!items.length || !t.thread) return null;
+      const arg = { id: String(t.thread.id), name: String(t.thread.name || ''), client: null };
+      return {
+        id: 'thread.profile',
+        render: () => items.map((it, idx) => {
+          let inner = '';
+          try {
+            inner = String(it.render({ ...arg }) ?? '');
+          } catch (e) {
+            inner = `<p class="error">${esc(errorOf(e).message)}</p>`;
+            pageError(`Slot thread.profile: ${errorOf(e).message}`);
+          }
+          return `<div id="cx-thread-slot-${esc(it.id)}-${esc(arg.id)}" class="cx-thread-slot" data-slot-idx="${idx}">${inner}</div>`;
+        }).join(''),
+        after: mainEl => {
+          const boxes = mainEl?.querySelectorAll?.('[data-slot-idx]') || [];
+          items.forEach((it, idx) => {
+            if (typeof it.after !== 'function') return;
+            const onceKey = `${it.id}:${arg.id}`;
+            if (s.threadProfileAfter.has(onceKey)) return;
+            s.threadProfileAfter.add(onceKey);
+            try {
+              it.after(boxes[idx] || mainEl, { ...arg });
+            } catch (e) {
+              pageError(`Slot thread.profile: ${errorOf(e).message}`);
+            }
+          });
+        },
+      };
+    }
     return null;
   }
 
@@ -762,7 +817,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
           : s.applied ? '<p class="cx-missing">This page isn’t available any more.</p>'
             : '<div class="skeleton"><i></i><i></i><i></i></div>';
       }
-      if (view && t.view !== 'card') panel = pickPanel();
+      if (view && t.view !== 'card' && t.view !== 'thread-profile') panel = pickPanel();
     } catch (e) {
       html = `<p class="error">${esc(errorOf(e).message)}</p>`;
       pageError(`${viewName(t)}: ${errorOf(e).message}`);
@@ -950,6 +1005,7 @@ export function createShim({ win, doc, importClient, patch = domPatch, graphs = 
     s.palette = [];
     s.card = null;
     s.slots.clear();
+    s.threadProfileAfter.clear();
     s.renamer?.disconnect();
     s.renamer = null;
     s.call = null;

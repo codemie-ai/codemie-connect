@@ -15,6 +15,7 @@
     "installedAt": "2026-11-17T09:30:00Z",
     "market": "acme",
     "name": "Stand-up digest",
+    "namespace": "acme",
     "problem": null,
     "settings": [],
     "signin": [],

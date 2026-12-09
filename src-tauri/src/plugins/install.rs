@@ -17,7 +17,7 @@
 //! user's agreement when every line is one they agreed to, word for word; a new line, or a line
 //! that now says something else (a new host), asks again.
 use super::capabilities::{sheet, SheetLine, Support};
-use super::manifest::{check_compat, parse_manifest, Manifest, MANIFEST_FILE};
+use super::manifest::{check_compat, parse_manifest, Manifest, ManifestError, MANIFEST_FILE};
 use super::market::{self, CatalogEntry};
 use super::registry::{
     self, io_error, now, Installed, Locked, Market, PluginPaths, Registry, TmpDir,
@@ -147,16 +147,20 @@ fn judge(root: &Path, entry: &CatalogEntry, featured: bool) -> Offer {
         sheet: Vec::new(),
         refusal: None,
     };
-    let manifest = market::entry_dir(root, &entry.source)
-        .map_err(|why| refused(&entry.id, why))
-        .and_then(|dir| read_package(&dir, &entry.id));
-    match manifest {
-        Ok(m) => {
+    let pkg = market::entry_dir(root, &entry.source).map_err(|why| refused(&entry.id, why));
+    let manifest = pkg
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|dir| read_package(dir, &entry.id));
+    match (pkg, manifest) {
+        (Ok(dir), Ok(m)) => {
             offer.sheet = sheet(&m).unwrap_or_default();
-            offer.refusal = admit(&m, &entry.id).err();
+            offer.refusal = admit(&m, &entry.id)
+                .and_then(|_| check_scripts(&dir, &m, &entry.id))
+                .err();
             offer.manifest = Some(m);
         }
-        Err(e) => offer.refusal = Some(e),
+        (_, Err(e)) | (Err(e), _) => offer.refusal = Some(e),
     }
     offer
 }
@@ -270,12 +274,58 @@ fn stage_with(
     }
     let manifest = parse_manifest(&dir).map_err(|e| refused(id, e))?;
     let sheet = admit(&manifest, id)?;
+    check_scripts(&dir, &manifest, id)?;
     Ok(Staged {
         _tmp: tmp,
         dir,
         hash,
         manifest,
         sheet,
+    })
+}
+
+/// Every script declared in `uses.scripts` must be a plain file inside its skill folder.
+fn check_scripts(dir: &Path, m: &Manifest, id: &str) -> Result<()> {
+    let Some(v) = m.uses.get("scripts") else {
+        return Ok(());
+    };
+    let list = super::scripts::declared(v).map_err(|why| {
+        refused(
+            id,
+            ManifestError::BadValue {
+                key: "scripts".into(),
+                why,
+            },
+        )
+    })?;
+    for d in &list {
+        if super::scripts::locate(dir, d).is_none() {
+            return Err(refused(
+                id,
+                format!("{}/{} isn't in the package", d.skill, d.script),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether any skill folder holding a declared script differs between `old_pkg` and `staged_dir`.
+fn script_skills_changed(old_pkg: Option<&Path>, staged_dir: &Path, staged: &Manifest) -> bool {
+    let Some(v) = staged.uses.get("scripts") else {
+        return false;
+    };
+    let Ok(list) = super::scripts::declared(v) else {
+        return true;
+    };
+    let Some(old_pkg) = old_pkg else {
+        return true;
+    };
+    let skills: BTreeSet<&str> = list.iter().map(|d| d.skill.as_str()).collect();
+    skills.iter().any(|skill| {
+        let old_hash = super::scripts::skill_dir(old_pkg, skill).and_then(|d| tree_hash(&d).ok());
+        let new_hash =
+            super::scripts::skill_dir(staged_dir, skill).and_then(|d| tree_hash(&d).ok());
+        old_hash.is_none() || old_hash != new_hash
     })
 }
 
@@ -305,13 +355,15 @@ fn check_version(
     }
 }
 
-/// Lines the user hasn't agreed to: new keys, and keys whose words changed.
-fn new_lines(sheet: &[SheetLine], cur: &Installed) -> Vec<SheetLine> {
+/// Lines the user hasn't agreed to: new keys, keys whose words changed, and `scripts` when a
+/// skill folder holding a declared script changed.
+fn new_lines(sheet: &[SheetLine], cur: &Installed, scripts_changed: bool) -> Vec<SheetLine> {
     sheet
         .iter()
         .filter(|l| {
             !cur.agreed.contains(&l.key)
                 || cur.agreed_text.get(&l.key).is_some_and(|t| t != &l.text)
+                || (scripts_changed && l.key == "scripts")
         })
         .cloned()
         .collect()
@@ -350,13 +402,39 @@ pub fn install(
     id: &str,
     agreement: Agreement,
 ) -> Result<Outcome> {
-    put(paths, market, id, Consent::Given(agreement), Mode::Install)
+    install_with(paths, market, id, agreement, || {})
+}
+
+pub fn install_with(
+    paths: &PluginPaths,
+    market: &str,
+    id: &str,
+    agreement: Agreement,
+    before_replace: impl FnOnce(),
+) -> Result<Outcome> {
+    put(
+        paths,
+        market,
+        id,
+        Consent::Given(agreement),
+        Mode::Install,
+        before_replace,
+    )
 }
 
 /// Updates an installed plugin to the version its own marketplace offers. Without an
 /// agreement, the earlier one is kept when nothing on the sheet is new; otherwise
 /// `NeedsConsent`.
 pub fn update(paths: &PluginPaths, id: &str, agreement: Option<Agreement>) -> Result<Outcome> {
+    update_with(paths, id, agreement, || {})
+}
+
+pub fn update_with(
+    paths: &PluginPaths,
+    id: &str,
+    agreement: Option<Agreement>,
+    before_replace: impl FnOnce(),
+) -> Result<Outcome> {
     checked_id(id)?;
     let reg = Registry::load(paths)?;
     let cur = reg.installed.get(id).ok_or_else(|| not_installed(id))?;
@@ -370,7 +448,14 @@ pub fn update(paths: &PluginPaths, id: &str, agreement: Option<Agreement>) -> Re
             )
         })?;
     let consent = agreement.map_or(Consent::Kept, Consent::Given);
-    put(paths, &market.name, id, consent, Mode::Update)
+    put(
+        paths,
+        &market.name,
+        id,
+        consent,
+        Mode::Update,
+        before_replace,
+    )
 }
 
 fn put(
@@ -379,6 +464,7 @@ fn put(
     id: &str,
     consent: Consent,
     mode: Mode,
+    before_replace: impl FnOnce(),
 ) -> Result<Outcome> {
     checked_id(id)?;
     let reg = Registry::load(paths)?;
@@ -408,7 +494,10 @@ fn put(
     match (consent, &current) {
         (Consent::Given(agreement), _) => require(id, agreement, &staged.sheet)?,
         (Consent::Kept, Some(cur)) => {
-            let lines = new_lines(&staged.sheet, cur);
+            let old_pkg = version_dir(paths, id, &cur.version);
+            let scripts_changed =
+                script_skills_changed(old_pkg.as_deref(), &staged.dir, &staged.manifest);
+            let lines = new_lines(&staged.sheet, cur, scripts_changed);
             if !lines.is_empty() {
                 return Ok(Outcome::NeedsConsent {
                     id: id.to_string(),
@@ -421,6 +510,9 @@ fn put(
             }
         }
         (Consent::Kept, None) => return Err(not_installed(id)),
+    }
+    if current.is_some() {
+        before_replace();
     }
     commit(paths, &market, id, staged, current.as_ref())
 }
@@ -481,6 +573,18 @@ fn commit(
         .iter()
         .map(|l| (l.key.clone(), l.text.clone()))
         .collect();
+    let pinned_namespace = seen.and_then(|s| s.namespace.clone()).or_else(|| {
+        let legacy_ns = market.name.to_lowercase();
+        let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+        let next_ns = super::services::market_namespace(market);
+        let next_shared = paths.root.join("shared").join(format!("{next_ns}.json"));
+        if seen.is_some() && legacy_shared.exists() && next_ns != legacy_ns && !next_shared.exists()
+        {
+            Some(legacy_ns)
+        } else {
+            Some(next_ns)
+        }
+    });
     locked.reg.installed.insert(
         id.to_string(),
         Installed {
@@ -492,7 +596,8 @@ fn commit(
             enabled: seen.is_none_or(|s| s.enabled),
             agreed,
             agreed_text,
-            installed_at: now(),
+            namespace: pinned_namespace,
+            installed_at: seen.map_or_else(now, |s| s.installed_at.clone()),
         },
     );
     if let Err(e) = locked.save() {
@@ -546,7 +651,7 @@ pub fn enable(
                 )
             })?;
             let lines = sheet(&m).map_err(|e| refused(id, e))?;
-            let new = new_lines(&lines, p);
+            let new = new_lines(&lines, p, false);
             if !new.is_empty() {
                 let Some(given) = agreement else {
                     return Ok(Outcome::NeedsConsent {
@@ -595,6 +700,7 @@ pub fn remove(paths: &PluginPaths, id: &str, delete_data: bool) -> Result<()> {
         for dir in &data {
             delete_path(dir).map_err(|e| io_error(&format!("delete the data of “{id}”"), &e))?;
         }
+        super::services::threads::purge_plugin_data(paths, id)?;
     }
     Ok(())
 }
@@ -654,6 +760,7 @@ pub fn reset_registry(paths: &PluginPaths) -> Result<Reset> {
                 enabled: false,
                 agreed: Vec::new(),
                 agreed_text: BTreeMap::new(),
+                namespace: None,
                 installed_at: now(),
             },
         );
@@ -1479,5 +1586,170 @@ mod tests {
             );
         }
         assert!(keeper_data.is_dir());
+    }
+
+    fn scripted(version: &str) -> serde_json::Value {
+        let mut m = manifest("reader", version);
+        m["uses"] = json!({
+            "scripts": [
+                {"skill": "reader", "script": "scripts/read.mjs", "readonly": true, "timeout": 1800}
+            ]
+        });
+        m
+    }
+
+    #[test]
+    fn install_refuses_a_declared_script_not_in_the_package() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[scripted("1.0.0")]);
+        let e = install_shown(&env, "reader").unwrap_err();
+        assert!(
+            e.message
+                .contains("reader/scripts/read.mjs isn't in the package"),
+            "unexpected message: {}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn update_asks_again_when_a_script_skill_changed() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[scripted("1.0.0")]);
+        let script = src(&env, "reader").join("agent/skills/reader/scripts/read.mjs");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(1);\n").unwrap();
+        install_shown(&env, "reader").unwrap();
+
+        testkit::write_plugin(&src(&env, "reader"), scripted("1.1.0"));
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(2);\n").unwrap();
+
+        match update(&env.paths, "reader", None).unwrap() {
+            Outcome::NeedsConsent { lines, .. } => {
+                assert_eq!(keys(&lines), ["scripts"]);
+            }
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_keeps_agreement_when_only_other_files_changed() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[scripted("1.0.0")]);
+        let script = src(&env, "reader").join("agent/skills/reader/scripts/read.mjs");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(1);\n").unwrap();
+        install_shown(&env, "reader").unwrap();
+
+        testkit::write_plugin(&src(&env, "reader"), scripted("1.1.0"));
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(1);\n").unwrap();
+        fs::write(
+            src(&env, "reader").join("main.js"),
+            "export function apply() { return 2; }\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            update(&env.paths, "reader", None).unwrap(),
+            Outcome::Installed(ref id) if id == "reader"
+        ));
+    }
+
+    #[test]
+    fn update_preserves_install_time_and_namespace_ownership_and_skips_retire_on_needs_consent() {
+        let env = testkit::env();
+        testkit::local_market(&env, &[scripted("1.0.0")]);
+        let script = src(&env, "reader").join("agent/skills/reader/scripts/read.mjs");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(1);\n").unwrap();
+        install_shown(&env, "reader").unwrap();
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("reader").unwrap().installed_at = "2026-01-01T00:00:00Z".into();
+            Ok(())
+        })
+        .unwrap();
+
+        // Add a second local marketplace claiming the same catalog name ("local") and install a
+        // later plugin from it.
+        let m2_dir = env.dir.path().join("market-two");
+        fs::create_dir_all(m2_dir.join("plugins/later")).unwrap();
+        fs::write(
+            m2_dir.join("echo-marketplace.json"),
+            r#"{"name":"local","plugins":[{"id":"later","source":"plugins/later"}]}"#,
+        )
+        .unwrap();
+        testkit::write_plugin(
+            &m2_dir.join("plugins/later"),
+            json!({"id": "later", "name": "Later", "version": "1.0.0"}),
+        );
+        let m2 = market::add(
+            &env.paths,
+            &testkit::FakeGit::new(&m2_dir, "c1"),
+            m2_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let shown_later = offer(&env.paths, &m2, "later").unwrap();
+        let later_keys = keys(&shown_later.sheet);
+        let later_hash = sheet_hash(&shown_later.sheet);
+        install(
+            &env.paths,
+            &m2.name,
+            "later",
+            Agreement {
+                keys: &later_keys,
+                sheet_hash: &later_hash,
+            },
+        )
+        .unwrap();
+        Registry::update(&env.paths, |r| {
+            r.installed.get_mut("later").unwrap().installed_at = "2026-06-01T00:00:00Z".into();
+            Ok(())
+        })
+        .unwrap();
+
+        // Bump `reader` with changed script so `update(..., None)` returns `NeedsConsent`:
+        // `before_replace` MUST NOT run on `NeedsConsent`!
+        testkit::write_plugin(&src(&env, "reader"), scripted("1.1.0"));
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\nconsole.log(2);\n").unwrap();
+        let mut retired = 0usize;
+        let (sheet_lines, hash) =
+            match update_with(&env.paths, "reader", None, || retired += 1).unwrap() {
+                Outcome::NeedsConsent {
+                    sheet, sheet_hash, ..
+                } => (sheet, sheet_hash),
+                other => panic!("expected NeedsConsent, got {other:?}"),
+            };
+        assert_eq!(retired, 0, "NeedsConsent must not retire running scripts");
+
+        // Agreeing and completing the update runs `before_replace` once and keeps both
+        // `installed_at` and namespace ownership with the original marketplace!
+        let agree_keys = keys(&sheet_lines);
+        let done = update_with(
+            &env.paths,
+            "reader",
+            Some(Agreement {
+                keys: &agree_keys,
+                sheet_hash: &hash,
+            }),
+            || retired += 1,
+        )
+        .unwrap();
+        assert!(matches!(done, Outcome::Installed(ref id) if id == "reader"));
+        assert_eq!(retired, 1);
+
+        let reg = Registry::load(&env.paths).unwrap();
+        let reader_inst = reg.installed.get("reader").unwrap();
+        let later_inst = reg.installed.get("later").unwrap();
+        assert_eq!(reader_inst.installed_at, "2026-01-01T00:00:00Z");
+        assert_eq!(
+            crate::plugins::services::resolve_namespace(&env.paths, reader_inst),
+            ("local".into(), true)
+        );
+        assert_eq!(
+            crate::plugins::services::resolve_namespace(&env.paths, later_inst),
+            ("local".into(), false)
+        );
     }
 }

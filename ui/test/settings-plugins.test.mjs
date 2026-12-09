@@ -11,6 +11,7 @@ import { pluginNav, renderShell } from '../workspace/shell.js';
 import { tileDefs, today } from '../workspace/view-today.js';
 import { gallery } from '../workspace/today-edit-view.js';
 import { pluginWidgetCatalog, pluginWidgetCard, pluginsCard, showPluginsCard, heldText, parseLayoutId } from '../workspace/today-plugins.js';
+import { relativeAge } from '../workspace/format.js';
 import { settings } from '../workspace/view-settings.js';
 import { buildSnapshot } from './fixtures/workspace-fixture.mjs';
 
@@ -429,4 +430,121 @@ test('a plugin whose host half did not load says why, and can still be turned of
   // A page that failed after it started says so in those words.
   const failed = installedDetail(readyUi({ installed: [{ ...p, loadError: null }] }), 'telegram', { error: 'Page “main”: boom', errors: ['Page “main”: boom'] });
   assert.match(failed, /Its page failed: Page “main”: boom/);
+});
+
+test('plugin widget time comes from asOf', () => {
+  const now = Date.now();
+  const at = Math.floor(now / 1000) - 60;
+  const twoHoursAgo = new Date(now - 2 * 3600_000).toISOString();
+  const inFuture = new Date(now + 10 * 60_000).toISOString();
+  const snapWith = asOf => {
+    const s = buildSnapshot(now, { zone: 'UTC' });
+    s.records.push({
+      id: 'github:ci',
+      kind: 'plugin_widget',
+      revision: 'r1',
+      updatedAt: at,
+      data: {
+        type: 'widget',
+        plugin: 'github',
+        pluginName: 'GitHub',
+        widget: 'ci',
+        kind: 'status',
+        label: 'GitHub CI',
+        at,
+        data: { state: 'ok', title: 'Green', ...(asOf !== undefined ? { asOf } : {}) },
+      },
+    });
+    return s;
+  };
+
+  const older = pluginWidgetCard(snapWith(twoHoursAgo), 'plugin:github:ci', { zone: 'UTC' });
+  const expectedOlder = relativeAge(twoHoursAgo, 'UTC', now);
+  assert.notEqual(expectedOlder, '1m');
+  assert.ok(older.includes(`GitHub · ${expectedOlder}`), older);
+
+  const future = pluginWidgetCard(snapWith(inFuture), 'plugin:github:ci', { zone: 'UTC' });
+  assert.ok(future.includes('GitHub · 1m'), future);
+
+  const invalid = pluginWidgetCard(snapWith('not-an-iso-time'), 'plugin:github:ci', { zone: 'UTC' });
+  assert.ok(invalid.includes('GitHub · 1m'), invalid);
+});
+
+test('a signin_needed marketplace offers Use my git sign-in and sends useGitSignin', async () => {
+  const signinNeeded = contract('plugins-market-signin-needed');
+  const calls = [];
+  const modals = [];
+  const toasts = [];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.push([op, data]);
+      if (op === 'market_add' && !data.useGitSignin) {
+        throw Object.assign(new Error(signinNeeded.message), { code: signinNeeded.code });
+      }
+      if (op === 'market_add' && data.useGitSignin) {
+        return { name: 'acme', kind: 'git', source: data.source, ref: null, builtIn: false, ready: true, commit: '9f3c2a1', fetchedAt: '2026-12-07T10:00:00Z' };
+      }
+      if (op === 'markets') return contract('plugins-markets');
+      if (op === 'catalog') return contract('plugins-catalog');
+      return [];
+    },
+    render: () => {},
+    toast: m => toasts.push(m),
+    openModal: opts => {
+      const dialog = { closed: false, close() { this.closed = true; }, querySelector: () => ({}), querySelectorAll: () => [], addEventListener() {} };
+      modals.push({ opts, dialog });
+      return dialog;
+    },
+  });
+
+  await c.handle('market-add', { dataset: {} });
+  assert.equal(modals.length, 1);
+  const res = await modals[0].opts.onSubmit(new Map([['source', ' https://git.example.com/team/plugins ']]), modals[0].dialog);
+  assert.equal(res, false);
+  assert.equal(modals[0].dialog.closed, true);
+  assert.equal(modals.length, 2, 'opened the git sign-in confirmation');
+  assert.equal(modals[1].opts.submit, 'Use my git sign-in');
+  assert.match(modals[1].opts.body, /git\.example\.com asks for a sign-in/);
+  await modals[1].opts.onSubmit(new Map(), modals[1].dialog);
+  assert.deepEqual(calls.filter(([op]) => op === 'market_add'), [
+    ['market_add', { source: 'https://git.example.com/team/plugins' }],
+    ['market_add', { source: 'https://git.example.com/team/plugins', useGitSignin: true }],
+  ]);
+  assert.deepEqual(toasts, ['acme is added.']);
+});
+
+test('refreshing an existing marketplace that asks for sign-in offers Use my git sign-in', async () => {
+  const signinNeeded = contract('plugins-market-signin-needed');
+  const calls = [];
+  const modals = [];
+  const c = createPluginsController({
+    request: async (op, data) => {
+      calls.push([op, data]);
+      if (op === 'market_refresh' && !data.useGitSignin) {
+        throw Object.assign(new Error(signinNeeded.message), { code: signinNeeded.code });
+      }
+      if (op === 'market_refresh' && data.useGitSignin) {
+        return { name: 'acme', kind: 'git', source: 'https://git.example.com/team/plugins', ref: null, builtIn: false, ready: true, commit: 'abc', fetchedAt: '2026-12-08T10:00:00Z' };
+      }
+      if (op === 'markets') return contract('plugins-markets');
+      if (op === 'catalog') return contract('plugins-catalog');
+      return [];
+    },
+    render: () => {},
+    toast: () => {},
+    openModal: opts => {
+      modals.push(opts);
+      return {};
+    },
+  });
+
+  await c.handle('market-refresh', { dataset: { market: 'acme' } });
+  assert.equal(modals.length, 1, 'opened git sign-in modal on refresh');
+  assert.equal(modals[0].submit, 'Use my git sign-in');
+  assert.equal(modals[0].guard, true);
+  await modals[0].onSubmit();
+  assert.deepEqual(calls.filter(([op]) => op === 'market_refresh'), [
+    ['market_refresh', { market: 'acme' }],
+    ['market_refresh', { market: 'acme', useGitSignin: true }],
+  ]);
 });

@@ -1020,3 +1020,106 @@ test('echo_in_a_plugins_own_words_reads_connect_and_a_users_notes_stay_as_writte
   assert.equal(renameHost('Echo posts your standup when the meeting ends', fromRust), 'Connect posts your standup when the meeting ends');
   assert.equal(renameHost("Ask in Echo's panel", fromRust), "Ask in Connect's terminal");
 });
+
+test('plugin_bridge_renders_thread_profile_slot_inside_sandboxed_frame', async () => {
+  const afterSeen = [];
+  let loadedVal = 'loading';
+  const t = await connected(ctx => {
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
+      label: 'Old label',
+      render: () => 'old',
+    });
+    // Duplicate id replaces earlier registration.
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
+      label: 'Project scope',
+      render: thread => `<div class="picker">Scope ${thread.id} (${thread.name}) client=${String(thread.client)} state=${loadedVal}</div>`,
+      after: (_box, thread) => {
+        afterSeen.push({ id: thread.id, client: thread.client });
+        loadedVal = 'ready';
+        // Calling ctx.render() inside after() must re-render HTML WITHOUT re-invoking after() in a loop!
+        ctx.render();
+      },
+    });
+    ctx.slots.add('thread.profile', {
+      id: 'broken',
+      label: 'Broken slot',
+      render: () => { throw new Error('boom-slot'); },
+    });
+  }, { id: 'scoped' });
+
+  const contrib = t.got.filter(m => m.kind === 'contribution').at(-1);
+  assert.ok(contrib, 'emits contribution with threadProfiles');
+  assert.ok(checkFromFrame(contrib), 'window schema accepts threadProfiles contribution');
+  assert.deepEqual(contrib.threadProfiles, [
+    { id: 'projects', label: 'Project scope' },
+    { id: 'broken', label: 'Broken slot' },
+  ]);
+
+  const showMsg = {
+    v: V,
+    id: 0,
+    kind: 'event',
+    type: 'show',
+    target: { view: 'thread-profile', thread: { id: 'scope-alpha-123', name: 'Alpha' } },
+    where: { view: 'boards', section: '', route: 'alpha' },
+  };
+  assert.ok(checkFromWindow(showMsg), 'frame schema accepts thread-profile show target');
+  t.send(showMsg);
+  await settle(40);
+
+  assert.match(t.fw.els['cx-main'].innerHTML, /Scope scope-alpha-123 \(Alpha\) client=null state=ready/);
+  assert.match(t.fw.els['cx-main'].innerHTML, /boom-slot/);
+  assert.deepEqual(afterSeen, [{ id: 'scope-alpha-123', client: null }]);
+
+  // Switching to a different scope id runs after() once for the new scope.
+  t.send({
+    ...showMsg,
+    target: { view: 'thread-profile', thread: { id: 'scope-beta-456', name: 'Beta' } },
+  });
+  await settle(40);
+  assert.equal(afterSeen.length, 2);
+  assert.deepEqual(afterSeen[1], { id: 'scope-beta-456', client: null });
+});
+
+test('thread_profile_scope_switch_keys_slot_wrapper_by_scope_and_re_reports_same_height', async () => {
+  const t = await connected(ctx => {
+    ctx.slots.add('thread.profile', {
+      id: 'projects',
+      label: 'Project scope',
+      render: () => '<button type="button" class="save-btn">Save</button>',
+    });
+  }, { id: 'scoped2' });
+
+  t.fw.els['cx-root'].getBoundingClientRect = () => ({ height: 180 });
+  const showFor = (id, name) => ({
+    v: V,
+    id: 0,
+    kind: 'event',
+    type: 'show',
+    target: { view: 'thread-profile', thread: { id, name } },
+    where: { view: 'boards', section: '', route: id },
+  });
+
+  t.send(showFor('scope-one-111', 'One'));
+  await settle(40);
+  assert.match(t.fw.els['cx-main'].innerHTML, /id="cx-thread-slot-projects-scope-one-111"/);
+  const heightsAfterOne = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterOne >= 1);
+
+  // Switch directly to a second scope with the exact same natural height (180 px):
+  // 1) T-21: height must be reported again because host.js resets rec.height = 0 on scope switch.
+  // 2) T-14: slot wrapper carries the new scope id so domPatch replaces it instead of reusing old listeners.
+  t.send(showFor('scope-two-222', 'Two'));
+  await settle(40);
+  assert.match(t.fw.els['cx-main'].innerHTML, /id="cx-thread-slot-projects-scope-two-222"/);
+  const heightsAfterTwo = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterTwo > heightsAfterOne, 'same height must be re-reported after scope switch');
+
+  // R2-11: renaming the open scope (same id, new name) also re-reports its height.
+  t.send(showFor('scope-two-222', 'Two Renamed'));
+  await settle(40);
+  const heightsAfterRename = t.got.filter(m => m.kind === 'event' && m.type === 'height').length;
+  assert.ok(heightsAfterRename > heightsAfterTwo, 'same height must be re-reported after scope rename');
+});

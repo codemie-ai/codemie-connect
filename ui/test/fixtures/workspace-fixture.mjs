@@ -624,6 +624,7 @@ export function pluginContract() {
       sheet: [
         { key: 'signin', support: { status: 'partial', limit: 'Connect signs in to GitHub only' }, text: 'Use your sign-in to github.com, and send it to the places it talks to' },
         { key: 'network', support: { status: 'supported' }, text: 'Connect to api.example.com and the addresses you list in its settings' },
+        { key: 'scripts', support: { status: 'supported' }, text: 'Run these programs from its package when it syncs or you ask: hello/scripts/read.mjs (up to 30 min) and hello/scripts/signin.mjs (up to 10 min)' },
       ],
       sheetHash: 'f00dfeed',
       manifest: hello,

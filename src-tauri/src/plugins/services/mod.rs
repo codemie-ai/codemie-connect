@@ -28,11 +28,13 @@ pub mod http;
 pub mod m365;
 pub mod markdown;
 pub mod notify;
+pub mod scripts;
 pub mod settings;
 pub mod signin;
 pub mod skills;
 pub mod snapshot;
 pub mod store;
+pub mod threads;
 pub mod today;
 pub mod vault_git;
 pub mod web;
@@ -40,8 +42,8 @@ pub mod web_page;
 pub mod window;
 
 use super::host::{ErrorCode, HostError, HostServices, PluginHost};
-use super::manifest::{parse_manifest, SettingDef, WidgetDef};
-use super::registry::{Installed, PluginPaths};
+use super::manifest::{parse_manifest, DashboardDef, SettingDef, WidgetDef};
+use super::registry::{Installed, Market, PluginPaths, Registry};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -63,9 +65,93 @@ pub struct Granted {
     pub uses: Map<String, Value>,
     pub settings: Vec<SettingDef>,
     pub widgets: Vec<WidgetDef>,
+    pub dashboards: Vec<DashboardDef>,
     /// The namespace of the values it shares with its marketplace's plugins: the marketplace's
-    /// name, lowercase.
+    /// declared `name` lowercased (falling back to `market` for older registry entries).
     pub namespace: String,
+    /// True when this plugin's marketplace owns writes to `namespace` (the marketplace of the
+    /// earliest-installed plugin declaring that name).
+    pub owns_namespace: bool,
+}
+
+pub(crate) fn market_namespace(m: &Market) -> String {
+    m.declared
+        .as_deref()
+        .and_then(super::market::slug_of)
+        .unwrap_or_else(|| m.name.to_lowercase())
+}
+
+pub(crate) fn resolve_namespace(paths: &PluginPaths, installed: &Installed) -> (String, bool) {
+    if installed.market.is_empty() {
+        return (String::new(), false);
+    }
+    let Ok(reg) = Registry::load(paths) else {
+        let fallback = installed
+            .namespace
+            .clone()
+            .unwrap_or_else(|| installed.market.to_lowercase());
+        return (fallback, true);
+    };
+    let market_for = |p: &Installed| -> Option<(usize, &Market)> {
+        reg.markets
+            .iter()
+            .enumerate()
+            .find(|(_, m)| p.from_market(m))
+            .or_else(|| {
+                reg.markets
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.name == p.market)
+            })
+    };
+    let ns_for = |p: &Installed| -> (String, usize) {
+        let found = market_for(p);
+        let pos = found.map_or(usize::MAX, |(idx, _)| idx);
+        let ns = if let Some(pinned) = p.namespace.as_deref().filter(|s| !s.is_empty()) {
+            pinned.to_string()
+        } else if let Some((_, m)) = found {
+            let legacy_ns = m.name.to_lowercase();
+            let next_ns = market_namespace(m);
+            let legacy_shared = paths.root.join("shared").join(format!("{legacy_ns}.json"));
+            let next_shared = paths.root.join("shared").join(format!("{next_ns}.json"));
+            if legacy_shared.exists() && next_ns != legacy_ns && !next_shared.exists() {
+                legacy_ns
+            } else {
+                next_ns
+            }
+        } else {
+            p.market.to_lowercase()
+        };
+        (ns, pos)
+    };
+    let (ns, _) = ns_for(installed);
+    let mut group_earliest: std::collections::BTreeMap<(&str, &str), (&str, usize, &str)> =
+        std::collections::BTreeMap::new();
+    for (cid, cand) in &reg.installed {
+        if cand.market.is_empty() {
+            continue;
+        }
+        let (cand_ns, pos) = ns_for(cand);
+        if cand_ns != ns {
+            continue;
+        }
+        let key = (cand.market.as_str(), cand.source.as_str());
+        let rank = (cand.installed_at.as_str(), pos, cid.as_str());
+        group_earliest
+            .entry(key)
+            .and_modify(|cur| {
+                if rank < *cur {
+                    *cur = rank;
+                }
+            })
+            .or_insert(rank);
+    }
+    let owner = group_earliest
+        .into_iter()
+        .min_by_key(|(_, rank)| *rank)
+        .map(|(key, _)| key);
+    let owns = owner.is_none_or(|(m, src)| installed.market == m && installed.source == src);
+    (ns, owns)
 }
 
 impl Granted {
@@ -82,6 +168,7 @@ impl Granted {
             .into_iter()
             .filter(|(k, _)| installed.agreed.iter().any(|a| a == k))
             .collect();
+        let (namespace, owns_namespace) = resolve_namespace(paths, installed);
         Ok(Granted {
             id: id.to_string(),
             name: m.name,
@@ -91,7 +178,9 @@ impl Granted {
             uses,
             settings: m.settings,
             widgets: m.widgets,
-            namespace: installed.market.to_lowercase(),
+            dashboards: m.dashboards,
+            namespace,
+            owns_namespace,
         })
     }
 
@@ -182,6 +271,8 @@ pub struct Services {
     pub(crate) files: Mutex<files::Handles>,
     /// The Claude runs going on under a key (`claude.run({key})`, `claude.stop(key)`).
     pub(crate) runs: Mutex<claude::Keyed>,
+    /// Package scripts running for loaded plugins (`ctx.scripts.run`).
+    pub scripts: scripts::ScriptRuns,
     /// The addresses the user typed for plugins (`http.askAddress`), each good for one read.
     pub(crate) asked: Mutex<web::Asked>,
 }
@@ -201,6 +292,7 @@ impl Services {
             writes: Mutex::new(()),
             files: Mutex::default(),
             runs: Mutex::default(),
+            scripts: scripts::ScriptRuns::default(),
             asked: Mutex::default(),
         })
     }
@@ -256,8 +348,10 @@ impl Services {
             .insert(granted.id.clone(), Arc::new(granted));
     }
 
-    /// Ends the plugin's services (it was unloaded): its delivery ways and providers go too.
+    /// Ends the plugin's services (it was unloaded): its delivery ways, providers and script runs
+    /// go too.
     pub fn forget(&self, id: &str) {
+        self.scripts.kill_plugin(id);
         self.plugins
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -348,6 +442,7 @@ impl HostServices for Services {
             "shared.set" => {
                 events::shared_set(self, &p, text(&args, 0, "a shared key")?, at(&args, 1))
             }
+            n if n.starts_with("threads.") => threads::call(self, &p, n, &args),
             n if n.starts_with("signin.") => signin::call(self, &p, n, &args),
             _ => Err(unsupported(name)),
         }
@@ -391,6 +486,7 @@ impl HostServices for Services {
                     deliver::send(&me, &p, &kind, at(&args, 1)).await
                 }
                 "signin.get" => signin::get(&me, &p, &args).await,
+                "scripts.run" => scripts::run(&me, &p, &args).await,
                 _ => Err(unsupported(&name)),
             }
         })
@@ -554,7 +650,9 @@ pub(crate) mod testing {
                 uses: serde_json::from_value(uses).unwrap(),
                 settings: serde_json::from_value(settings).unwrap(),
                 widgets: serde_json::from_value(widgets).unwrap(),
+                dashboards: Vec::new(),
                 namespace: "acme".into(),
+                owns_namespace: true,
             });
             self.services.granted(id).unwrap()
         }

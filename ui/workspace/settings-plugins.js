@@ -550,18 +550,35 @@ export function createPluginsController({ request, render, openModal, toast, ins
     });
   }
 
+  async function finishAddMarket(source, useGitSignin = false) {
+    const data = useGitSignin ? { source, useGitSignin: true } : { source };
+    const market = await withBusy('market-add', () => request('market_add', data));
+    ui.markets = await request('markets');
+    await loadCatalog(market.name);
+    toast(`${market.name} is added.`, 'success');
+    render();
+  }
+
   function addMarket() {
     openModal({
       title: 'Add a marketplace', size: 'md', submit: 'Add',
       body: marketBody(),
-      onSubmit: async f => {
+      onSubmit: async (f, dialog) => {
         const source = String(f.get('source') || '').trim();
         if (!source) throw new Error('Type an address or choose a folder.');
-        const market = await withBusy('market-add', () => request('market_add', { source }));
-        ui.markets = await request('markets');
-        await loadCatalog(market.name);
-        toast(`${market.name} is added.`, 'success');
-        render();
+        try {
+          await finishAddMarket(source, false);
+        } catch (err) {
+          if (err?.code !== 'signin_needed') throw err;
+          dialog?.close?.();
+          openModal({
+            title: 'Use your git sign-in?', size: 'sm', submit: 'Use my git sign-in',
+            guard: true, initialFocus: 'cancel',
+            body: `<p class="ws-modal-text">${e(sentence(err))}</p>`,
+            onSubmit: () => finishAddMarket(source, true),
+          });
+          return false;
+        }
       },
     });
   }
@@ -575,13 +592,28 @@ export function createPluginsController({ request, render, openModal, toast, ins
     }
   }
 
-  async function refreshMarket(name) {
+  async function runRefreshMarket(name, useGitSignin = false) {
+    const data = useGitSignin ? { market: name, useGitSignin: true } : { market: name };
     await withBusy(`market:${name}`, async () => {
-      await request('market_refresh', { market: name });
+      await request('market_refresh', data);
       ui.markets = await request('markets');
       await loadCatalog(name);
       await loadInstalled();
     });
+  }
+
+  async function refreshMarket(name) {
+    try {
+      await runRefreshMarket(name, false);
+    } catch (err) {
+      if (err?.code !== 'signin_needed') throw err;
+      openModal({
+        title: 'Use your git sign-in?', size: 'sm', submit: 'Use my git sign-in',
+        guard: true, initialFocus: 'cancel',
+        body: `<p class="ws-modal-text">${e(sentence(err))}</p>`,
+        onSubmit: () => runRefreshMarket(name, true),
+      });
+    }
   }
 
   function removeMarket(name) {
