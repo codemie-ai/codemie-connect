@@ -333,6 +333,21 @@ mod tests {
             first_statement(workspace, "workspace_request"),
             "crate::plugins::caller::require_main_frame(&call)?;"
         );
+        // The meeting popup's commands read the workspace's calendar and settings.
+        let popup = include_str!("../workspace/meeting_alert.rs");
+        let names = [
+            "meeting_alert_state",
+            "meeting_alert_act",
+            "meeting_alert_fit",
+        ];
+        assert_eq!(command_names(popup), names);
+        for name in names {
+            assert_eq!(
+                first_statement(popup, name),
+                "crate::plugins::caller::require_main_frame(&call)?;",
+                "{name}"
+            );
+        }
         // Every plugin command reaches plugins or plugin data (ruling R4).
         let plugins = include_str!("commands.rs");
         assert_eq!(command_names(plugins), ["plugins_request", "plugin_call"]);

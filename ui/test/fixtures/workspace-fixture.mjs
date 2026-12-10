@@ -137,7 +137,7 @@ export function buildSnapshot(nowMs = Date.now(), { connected = true, zone = 'UT
     // (contract/note-templates.json), there signed in or not.
     noteTemplates: contract('note-templates'),
     settings: {
-      theme, timeZone: zone, background: true, launchAtLogin: false, criticalRepeat: true, syncDays: 30, notifications: true, notificationPreview: false,
+      theme, timeZone: zone, background: true, launchAtLogin: false, criticalRepeat: true, syncDays: 30, notifications: true, notificationPreview: false, meetingPopup: true, meetingPopupMin: 0,
       quietStart: '22:00', quietEnd: '08:00', clientId: '3d7688c6-f449-4d04-8b0d-57d94818e922', tenant: 'common', activeWorkspace: 'personal',
       activeConnection: connected ? CID : null, notificationPermission: 'os_managed', focusUntil: null,
     },

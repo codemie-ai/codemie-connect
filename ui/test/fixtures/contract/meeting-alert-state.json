@@ -1,0 +1,25 @@
+{
+  "alerts": [
+    {
+      "attendees": 2,
+      "end": "2026-12-10T10:30:00.0000000Z",
+      "key": "soon@1796896800",
+      "organizer": "Ann Lee",
+      "people": [
+        {
+          "address": "taylor@example.test",
+          "name": "Taylor Reed"
+        },
+        {
+          "address": "sam@example.test",
+          "name": "Sam Ortiz"
+        }
+      ],
+      "preview": false,
+      "start": "2026-12-10T10:00:00.0000000Z",
+      "title": "Meeting soon"
+    }
+  ],
+  "theme": "system",
+  "timeZone": "UTC"
+}

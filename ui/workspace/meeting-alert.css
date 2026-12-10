@@ -1,0 +1,35 @@
+/* The meeting popup (ui/meeting-alert.html): a small window over other apps, in Connect's
+   tokens (workspace.css) for the light and dark themes. */
+html,body{background:var(--ws-card);color:var(--ws-text)}
+.ma-body{margin:0;overflow-x:hidden;overflow-y:auto;cursor:default;-webkit-user-select:none;user-select:none}
+.ma{position:relative;display:flex;flex-direction:column;padding:14px 16px 16px;font-family:var(--font-ui)}
+.ma::before{content:'';position:absolute;inset:0 0 auto;height:3px;background:var(--ws-magic)}
+.ma-head{display:flex;align-items:center;gap:7px;margin-bottom:10px;color:var(--ws-faint);font-size:11px;line-height:16px;font-weight:600;letter-spacing:.2px}
+.ma-logo{width:16px;height:16px;flex-shrink:0}
+.ma-count{margin-left:auto;color:var(--ws-muted)}
+.ma-card{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ma-card+.ma-card{margin-top:14px;padding-top:14px;border-top:1px solid var(--ws-border)}
+.ma-top{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:16px}
+.ma-when{display:inline-flex;align-items:center;gap:7px;font-weight:700;white-space:nowrap}
+.ma-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex-shrink:0}
+.ma-when-info{color:var(--ws-blue)}
+.ma-when-now{color:var(--ws-green)}
+.ma-when-now .ma-dot{animation:ma-pulse 1.6s ease-out infinite}
+.ma-when-late{color:var(--ws-amber)}
+.ma-time{margin-left:auto;color:var(--ws-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ma-title{margin:0;color:var(--ws-text);font-size:16px;line-height:22px;font-weight:600;letter-spacing:-.2px;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.ma-meta{display:flex;flex-wrap:wrap;gap:4px 14px;min-width:0;color:var(--ws-muted);font-size:12px;line-height:18px}
+.ma-meta-item{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.ma-meta-item>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ma-meta-item .ws-icon{width:14px;height:14px;flex-shrink:0}
+.ma-error{display:flex;align-items:flex-start;gap:6px;margin:0;padding:6px 8px;border-radius:var(--ws-radius);background:var(--ws-red-bg);color:var(--ws-red);font-size:12px;line-height:16px}
+.ma-error .ws-icon{width:14px;height:14px;flex-shrink:0;margin-top:1px}
+.ma-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px}
+.ma-people{display:inline-flex;align-items:center;gap:6px;margin-right:auto;min-width:0;color:var(--ws-muted);font-size:12px;line-height:16px}
+/* Less overlap than the shared stack: Geist Mono's two initials need the room. */
+.ma-people .ws-face-stack .ws-avatar:not(:first-child){margin-left:-3px}
+.ma-more{font-variant-numeric:tabular-nums;white-space:nowrap}
+.ma-actions .ws-btn{--btn-h:32px;padding:0 16px;font-size:13px}
+.ma-actions .ws-btn-magic{min-width:104px}
+@keyframes ma-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 60%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
+@media (prefers-reduced-motion:reduce){.ma-when-now .ma-dot{animation:none}}

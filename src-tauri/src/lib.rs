@@ -238,6 +238,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The meeting popup is its own window: none of the main window's rules below apply.
+            if window.label() == workspace::meeting_alert::LABEL {
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                    workspace::meeting_alert::window_closed(window);
+                }
+                return;
+            }
             if matches!(event,tauri::WindowEvent::Moved(_)|tauri::WindowEvent::Resized(_)) {
                 if let Some(state)=window.try_state::<workspace::WorkspaceState>(){if let Some(core)=&state.core{workspace::geometry::save(window,&core.paths.private);}}
             }
@@ -323,6 +330,9 @@ pub fn run() {
             updates::updates_defer,
             workspace::workspace_request,
             workspace::workspace_installer_busy,
+            workspace::meeting_alert::meeting_alert_state,
+            workspace::meeting_alert::meeting_alert_act,
+            workspace::meeting_alert::meeting_alert_fit,
             storage::commands::storage_status,
             storage::commands::data_location_use_default,
             storage::commands::app_relaunch,

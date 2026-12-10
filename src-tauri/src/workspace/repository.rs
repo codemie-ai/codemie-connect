@@ -1583,6 +1583,15 @@ impl Repository {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+    /// The account's calendar events that start between `from` and `to` (unix seconds), for the
+    /// meeting popup's round, which runs every few seconds and so never reads the whole calendar.
+    pub fn events_starting(&self, cid: &str, from: i64, to: i64) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE connection_id=?1 AND kind='event' AND workspace_id='' AND CAST(strftime('%s',json_extract(body,'$.start')) AS INTEGER) BETWEEN ?2 AND ?3")?;
+        let rows = stmt
+            .query_map(params![cid, from, to], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
     /// Lightweight `(id, flagged)` summary of every cached message of `cid`, without decoding
     /// full message JSON payloads.
     pub fn provider_message_flags(&self, cid: &str) -> Result<Vec<(String, bool)>> {

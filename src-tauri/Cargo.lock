@@ -95,6 +95,7 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
+ "objc2-app-kit",
  "portable-pty",
  "pulldown-cmark",
  "rand 0.8.6",
