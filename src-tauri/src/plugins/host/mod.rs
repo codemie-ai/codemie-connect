@@ -1,9 +1,9 @@
 //! Plugin host halves (PLUGIN-ENGINE.md §4, DESIGN 7.2): each plugin's `main.js` runs in its own
 //! QuickJS runtime and context on its own thread (`worker`), under `Limits`: 64 MB, a 5 s slice
-//! of JavaScript per turn (and twice that of wall time), 30 s a call. The plugin gets `ctx`
-//! (`prelude.js`) from `apply(ctx)`; `ctx` reaches Connect only through `HostServices`, which
-//! always hears the plugin's id from the runtime, never from the plugin's arguments. `bridge` is
-//! one plugin's runtime and the text-only bridge into it.
+//! of JavaScript CPU time per turn (and twice that in all, host services included), 30 s a
+//! call. The plugin gets `ctx` (`prelude.js`) from `apply(ctx)`; `ctx` reaches Connect only
+//! through `HostServices`, which always hears the plugin's id from the runtime, never from the
+//! plugin's arguments. `bridge` is one plugin's runtime and the text-only bridge into it.
 //!
 //! A plugin that runs past its turn, or keeps a caller past the call limit, is stopped: its
 //! callers hear `timeout`, and it starts again from its package on its next use.
@@ -90,9 +90,9 @@ impl HostError {
 /// `http.fetch`, `widgets.provide`, …), with the plugin's arguments as one JSON array.
 pub trait HostServices: Send + Sync {
     /// Answers now. It runs on the plugin's own thread while its JavaScript waits (that wait
-    /// counts against the turn's wall time, not its JavaScript slice), so it should be quick;
-    /// it can't call back into the `PluginHost` (refused). Its first `unsupported` answer to
-    /// each service is logged.
+    /// counts in the turn's budget in all, by the clock, not in its JavaScript slice), so it
+    /// should be quick; it can't call back into the `PluginHost` (refused). Its first
+    /// `unsupported` answer to each service is logged.
     fn sync(&self, plugin: &str, name: &str, args: Value) -> Result<Value, HostError>;
     /// Answers later: the plugin gets a promise, settled on its thread when this future is
     /// done. Dropped unfinished when the plugin stops.
@@ -112,8 +112,10 @@ pub struct Limits {
     /// JavaScript stack of one plugin.
     pub stack: usize,
     /// JavaScript time of one turn: a message from the host (a call, an event, the due timers,
-    /// an async answer) and the promise jobs after it. A turn also ends after twice this of wall
-    /// time, host services included. A plugin that runs past it is stopped.
+    /// an async answer) and the promise jobs after it. Counted in the CPU time the plugin's
+    /// thread got, so time spent waiting for a busy machine's CPU isn't the plugin's. A turn
+    /// also ends after twice this in all: that JavaScript time plus the clock time of the host
+    /// services it called. A plugin that runs past it is stopped.
     pub slice: Duration,
     /// A command or provider answers its caller within this, or the caller is told `timeout`
     /// and the plugin is stopped. Time it spends waiting for its async host calls (a Claude run,

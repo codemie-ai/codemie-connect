@@ -26,6 +26,11 @@ split-debuginfo = "packed"
 [profile.dev.package."*"]
 debug = false
 
+# QuickJS's C optimized in debug builds too: unoptimized, plugin JavaScript ran about 4× slower,
+# and a long plugin turn (Knowledge's index build) could reach its 5 s slice.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -80,7 +85,7 @@ rfd = { version = "0.17", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading"] }
 
 [features]
 # Test doubles (a scripted Claude, a `Core` over a temp folder, offline stand-ins) for the tests in

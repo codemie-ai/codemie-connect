@@ -6,9 +6,11 @@
 //! are made by the prelude, which alone decides what a thrown value says.
 //!
 //! Every entry into JavaScript happens within a turn (`begin_turn` … `end_turn`): one message
-//! from the host and the promise jobs after it, under one budget, a slice of JavaScript time
-//! and twice that of wall time. A turn that runs past its budget leaves the plugin to be
-//! restarted (the worker's job). Everything here lives on the plugin's own thread.
+//! from the host and the promise jobs after it, under one budget: a slice of JavaScript,
+//! counted in the CPU time the plugin's thread got (so a busy machine doesn't spend it), and
+//! twice that in all, where the host services the turn called count by the clock. A turn that
+//! runs past its budget leaves the plugin to be restarted (the worker's job). Everything here
+//! lives on the plugin's own thread.
 use super::worker::{Halt, Msg, Notes};
 use super::{ErrorCode, Grants, HostError, HostServices, Limits};
 use rquickjs::{
@@ -78,13 +80,23 @@ impl Drop for InFlight {
     }
 }
 
-/// The budget of the turn under way.
+/// The budget of the turn under way. The two marks are cheap to check on every interrupt:
+/// JavaScript never gets more CPU time than clock time, so before a mark passes its budget
+/// can't be spent; once one has, the thread's CPU clock decides.
 #[derive(Default)]
 struct Turn {
-    /// JavaScript time: moved on by what host services take.
+    /// The JavaScript slice can't be spent before this: moved on by what host services take,
+    /// and by what the thread didn't get of the CPU.
     js: Cell<Option<Instant>>,
-    /// Wall time, services included.
+    /// The budget in all (services included) can't be spent before this.
     wall: Cell<Option<Instant>>,
+    /// The thread's CPU time when the turn began; `None` where it can't be read, and then the
+    /// marks alone decide.
+    cpu_start: Cell<Option<Duration>>,
+    /// The thread's CPU time inside host services this turn: the host's, not the plugin's.
+    cpu_services: Cell<Duration>,
+    /// Clock time inside host services this turn.
+    services: Cell<Duration>,
     /// The turn ran past its budget (JavaScript was interrupted, a service refused, or jobs
     /// were left).
     overran: Cell<bool>,
@@ -133,15 +145,44 @@ impl State {
         }
         let now = Instant::now();
         let past = |d: &Cell<Option<Instant>>| d.get().is_some_and(|d| now >= d);
-        past(&self.turn.js) || past(&self.turn.wall)
+        if !past(&self.turn.js) && !past(&self.turn.wall) {
+            return false;
+        }
+        let (Some(start), Some(cpu)) = (self.turn.cpu_start.get(), thread_cpu()) else {
+            return true;
+        };
+        let slice = self.limits.slice;
+        let js = cpu
+            .saturating_sub(start)
+            .saturating_sub(self.turn.cpu_services.get());
+        let all = js + self.turn.services.get();
+        if js >= slice || all >= 2 * slice {
+            return true;
+        }
+        // Waiting for the CPU spent the clock, not the budget: the marks move to where the
+        // budget left could be spent at the soonest.
+        self.turn.js.set(Some(now + (slice - js)));
+        self.turn.wall.set(Some(now + (2 * slice - all)));
+        false
     }
 
-    /// Host time isn't the plugin's JavaScript time: the JavaScript budget moves on by what a
-    /// service took (the wall budget doesn't).
-    fn exclude(&self, since: Instant) {
+    /// Runs a host service. Its time is the host's, not the plugin's JavaScript: the
+    /// JavaScript mark moves on by it, and it counts in the budget in all by the clock.
+    fn service<R>(&self, call: impl FnOnce() -> R) -> R {
+        let (asked, cpu) = (Instant::now(), thread_cpu());
+        let out = call();
+        let took = asked.elapsed();
         if let Some(d) = self.turn.js.get() {
-            self.turn.js.set(Some(d + since.elapsed()));
+            self.turn.js.set(Some(d + took));
         }
+        self.turn.services.set(self.turn.services.get() + took);
+        if let (Some(before), Some(after)) = (cpu, thread_cpu()) {
+            let spent = after.saturating_sub(before);
+            self.turn
+                .cpu_services
+                .set(self.turn.cpu_services.get() + spent);
+        }
+        out
     }
 
     fn overrun(&self) -> HostError {
@@ -420,6 +461,9 @@ impl Plugin {
         let turn = &self.state.turn;
         turn.js.set(Some(now + self.state.limits.slice));
         turn.wall.set(Some(now + 2 * self.state.limits.slice));
+        turn.cpu_start.set(thread_cpu());
+        turn.cpu_services.set(Duration::ZERO);
+        turn.services.set(Duration::ZERO);
         turn.overran.set(false);
     }
 
@@ -782,9 +826,7 @@ fn bridge<'js>(
             Ok(args) => args,
             Err(e) => return refusal(&e),
         };
-        let asked = Instant::now();
-        let answer = services.sync(&s.plugin, &name, args);
-        s.exclude(asked);
+        let answer = s.service(|| services.sync(&s.plugin, &name, args));
         s.wire(&name, answer)
     };
     bridge.set("host", Function::new(ctx.clone(), sync_call)?)?;
@@ -814,9 +856,7 @@ fn bridge<'js>(
             };
             let token = s.next_token.get();
             s.next_token.set(token + 1);
-            let asked = Instant::now();
-            let answer = services.spawn_async(&s.plugin, &name, args);
-            s.exclude(asked);
+            let answer = s.service(|| services.spawn_async(&s.plugin, &name, args));
             let (queue, generation) = (queue.clone(), s.generation);
             let task = tauri::async_runtime::spawn(async move {
                 let result = answer.await;
@@ -892,4 +932,45 @@ fn bridge<'js>(
     };
     bridge.set("report", Function::new(ctx.clone(), report)?)?;
     Ok(bridge)
+}
+
+/// The CPU time the current thread has had, user and system, where the platform tells it.
+#[cfg(unix)]
+fn thread_cpu() -> Option<Duration> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec to write to.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0;
+    read.then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(windows)]
+fn thread_cpu() -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = || FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+    // SAFETY: the current thread's pseudo-handle needs no closing; the four times are writable.
+    let read = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0;
+    // FILETIME counts 100 ns.
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    read.then(|| Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn thread_cpu() -> Option<Duration> {
+    None
 }
