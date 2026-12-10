@@ -3,8 +3,9 @@
 //! when a meeting stops waiting.
 use super::model::*;
 use super::notes_job::AutoNotes;
-use super::record::{has_link, parse, saved, slot, store};
+use super::record::{parse, saved, slot, store};
 use super::transcripts;
+use super::watch::{self, Gap, Write};
 use crate::workspace::{
     graph,
     models::*,
@@ -42,15 +43,9 @@ pub(super) const RETRY_FOR: i64 = 24 * 3600;
 /// is still on too: Teams lists a transcript once the meeting ends, which may be early.
 pub(super) fn checkable(event: &Record, now: i64) -> bool {
     let d = &event.data;
-    let declined = d["response"]
-        .as_str()
-        .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
     let start = graph::timestamp(d["start"].as_str().unwrap_or(""));
     let end = graph::timestamp(d["end"].as_str().unwrap_or(""));
-    has_link(event)
-        && d["allDay"] != true
-        && d["cancelled"] != true
-        && !declined
+    watch::teams_meeting(event)
         && start > 0
         && end > 0
         && start + CHECK_AFTER <= now
@@ -71,14 +66,25 @@ pub(super) fn late_look_due(m: &MeetingRecord, now: i64) -> bool {
 }
 
 /// Whether the round may still try a failed save again: its last error is one that passes
-/// ([`RETRYABLE`]) and the meeting ended less than [`RETRY_FOR`] ago. After
-/// that only Try again / Download again run it.
+/// ([`RETRYABLE`]) and the meeting ended, or the catch-up found it, less than [`RETRY_FOR`] ago.
+/// After that only Try again / Download again run it.
 pub(super) fn retry_due(m: &MeetingRecord, now: i64) -> bool {
     let Some(e) = &m.save_error else {
         return true;
     };
     let end = graph::timestamp(&m.end);
-    RETRYABLE.contains(&e.code.as_str()) && end > 0 && now - end < RETRY_FOR
+    let since = end.max(m.missed.map_or(0, |x| x.at));
+    RETRYABLE.contains(&e.code.as_str()) && end > 0 && now - since < RETRY_FOR
+}
+
+/// Whether a caught-up meeting's check, which didn't get through for a reason that passes
+/// ([`RETRYABLE`]), is asked again: for [`RETRY_FOR`] after the catch-up queued it.
+pub(super) fn missed_retry_due(m: &MeetingRecord, now: i64) -> bool {
+    m.missed.is_some_and(|x| now - x.at < RETRY_FOR)
+        && m.state == MeetingState::None
+        && m.error
+            .as_ref()
+            .is_some_and(|e| RETRYABLE.contains(&e.code.as_str()))
 }
 
 /// The background look at meetings, every 15 seconds: queues a check for every Teams meeting
@@ -140,6 +146,128 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
         .provider_records(&c.id, "event")?
         .into_iter()
         .filter(|e| visible(e))
+        .collect();
+    // Meetings whose window passed while Connect wasn't watching: once the account synced
+    // after the gap, one check each, queued with the watch in one transaction.
+    let slot_len = settings.check_every_min.max(1) * 60;
+    let (mut watched, mut write) = watch::step(watch::read(&r, &c.id)?, now, slot_len);
+    let mut missed_jobs = Vec::new();
+    // The part of a gap before the regular sync's window holds no meeting made or moved while
+    // Connect was off: that part of the calendar is refreshed first, and the gap waits for it
+    // (a refresh that failed lets it go with what the calendar has).
+    let window_key = |span: &watch::Span| format!("calendar-window:catch-up:{}", span.to);
+    let mut window_job = None;
+    let ready = watched
+        .waiting
+        .filter(|s| watch::ready(s, c.last_sync, now));
+    let refresh = ready.and_then(|s| Some(s).zip(watch::older_window(&s, now)));
+    if let Some((span, (start, end))) = refresh.filter(|(s, _)| !s.window_queued) {
+        window_job = Some(new_job(
+            "calendar_window",
+            window_key(&span),
+            Some(PERSONAL.into()),
+            Some(c.id.clone()),
+            now,
+            policy.clone(),
+            json!({"start": start, "end": end}),
+        ));
+        watched.waiting = Some(watch::Span {
+            window_queued: true,
+            ..span
+        });
+        write = Write::Bump;
+    }
+    let refreshing = |span: &watch::Span| {
+        window_job.is_some()
+            || jobs.iter().any(|j| {
+                j.key == window_key(span) && matches!(j.state.as_str(), "queued" | "running")
+            })
+    };
+    if let Some(span) = ready.filter(|s| !refreshing(s)) {
+        let mut hits: Vec<&Record> = events
+            .iter()
+            .filter(|e| watch::missed_in(&span, e, meetings.get(&e.id).map(|(_, m)| m), now))
+            .filter(|e| !busy("transcript_check", &e.id))
+            .collect();
+        hits.sort_by(|a, b| {
+            b.data["end"]
+                .as_str()
+                .cmp(&a.data["end"].as_str())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        // The first look back doesn't know when Connect was last on: its gap starts at the
+        // first meeting it caught up, not 14 days back.
+        let from = if span.backfill {
+            hits.iter()
+                .map(|e| graph::timestamp(e.data["start"].as_str().unwrap_or("")))
+                .filter(|t| *t > 0)
+                .min()
+                .map_or(span.from, |t| t.max(span.from))
+        } else {
+            span.from
+        };
+        for e in hits {
+            missed_jobs.push(new_job(
+                "transcript_check",
+                format!("transcript_check:missed:{}:{}", e.id, span.to),
+                Some(PERSONAL.into()),
+                Some(c.id.clone()),
+                now,
+                policy.clone(),
+                json!({"meetingId": e.id, "title": e.data["title"],
+                    "missed": {"from": from, "to": span.to, "at": now}}),
+            ));
+        }
+        if !missed_jobs.is_empty() {
+            watched.push_gap(Gap {
+                from,
+                to: span.to,
+                at: now,
+                count: missed_jobs.len(),
+            });
+        }
+        watched.waiting = None;
+        write = Write::Bump;
+    }
+    match write {
+        Write::Nothing => {}
+        Write::Quiet => watch::commit(&mut r, &c.id, &watched, &[], false)?,
+        Write::Bump => {
+            let queued: Vec<Job> = missed_jobs.iter().cloned().chain(window_job).collect();
+            watch::commit(&mut r, &c.id, &watched, &queued, true)?
+        }
+    }
+    // Caught-up checks that didn't get through: once a slot, for a day.
+    let mut again: Vec<(&String, &MeetingRecord)> = meetings
+        .iter()
+        .filter(|(id, (_, m))| missed_retry_due(m, now) && !busy("transcript_check", id))
+        .map(|(id, (_, m))| (id, m))
+        .collect();
+    again.sort_by(|a, b| b.1.end.cmp(&a.1.end).then_with(|| a.0.cmp(b.0)));
+    // Counts what it queues, so meetings already tried this slot don't hold back older ones.
+    let mut retried = 0;
+    for (id, m) in again {
+        if retried >= ROUND_LIMIT {
+            break;
+        }
+        let key = format!("transcript_check:missed:{id}:{slot}");
+        if keys.contains(key.as_str()) {
+            continue;
+        }
+        retried += 1;
+        r.enqueue(&new_job(
+            "transcript_check",
+            key,
+            Some(PERSONAL.into()),
+            Some(c.id.clone()),
+            now,
+            policy.clone(),
+            json!({"meetingId": id, "title": m.title, "missed": m.missed}),
+        ))?;
+    }
+    let caught_up: HashSet<String> = missed_jobs
+        .iter()
+        .filter_map(|j| j.payload["meetingId"].as_str().map(String::from))
         .collect();
     let mut due: Vec<(i64, Record)> = events
         .iter()
@@ -254,6 +382,7 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
             && end > 0
             && now - end >= transcripts::STOP_AFTER
             && !busy("transcript_check", id)
+            && !caught_up.contains(id)
         {
             let mut m = m.clone();
             m.state = MeetingState::None;

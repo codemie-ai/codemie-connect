@@ -131,6 +131,8 @@ export function buildSnapshot(nowMs = Date.now(), { connected = true, zone = 'UT
     available: connected,
     // The resolved meetings folder (`meetingsRoot`): a setting, there signed in or not.
     meetingsRoot: { path: '/Users/taylor/CodeMie Connect/Meetings', isDefault: true },
+    // The account's `meetings-watch` cursor (`meetingsWatch`): no gap caught up.
+    meetingsWatch: connected ? { watchedAt: null, waiting: null, gaps: [] } : null,
     // Every note template (`noteTemplates`): the two built-ins as native sends them
     // (contract/note-templates.json), there signed in or not.
     noteTemplates: contract('note-templates'),
@@ -631,4 +633,45 @@ export function pluginContract() {
     },
     signin: contract('plugins-signin'),
   };
+}
+
+/**
+ * One caught-up gap over `withMeetings` (docs/superpowers/specs/2026-12-09-missed-meetings-catch-up-design.md):
+ * Connect was off until half an hour ago; of the three Teams meetings it missed, two had
+ * transcripts (saved, no notes yet) and one had none. Also a Teams meeting the day before that
+ * Connect never checked (no record): it offers Check now.
+ */
+export function withCatchUp(snapshot, nowMs = Date.now()) {
+  const now = Math.floor(nowMs / 1000);
+  const cid = snapshot.connection?.id || CID;
+  const { records } = meetingContract();
+  const at = now - 1800;
+  const missed = { from: at - 20 * 3600, to: at, at };
+  const plan = [
+    ['mtg-missed-design', 'Design review', 18, 'downloaded'],
+    ['mtg-missed-budget', 'Budget check-in', 16, 'downloaded'],
+    ['mtg-missed-coffee', 'Team coffee', 14, 'none'],
+    ['mtg-unchecked', 'Partner intro', 30, null],
+  ];
+  for (const [id, title, hoursAgo, state] of plan) {
+    const end = Math.floor(nowMs / 60_000) * 60_000 - hoursAgo * 3_600_000;
+    const ev = {
+      id, kind: 'event', source: 'calendar:cal-main', connectionId: cid, workspaceId: null, revision: `r-${id}`, updatedAt: now - 600,
+      data: {
+        title, start: isoOf(end - 30 * 60_000), end: isoOf(end), allDay: false, cancelled: false, calendarId: 'cal-main',
+        location: 'Microsoft Teams Meeting', organizer: P.jordan, attendees: [P.jordan, P.me].map(p => ({ ...p, type: 'required', response: 'accepted' })),
+        url: 'https://outlook.office.com/calendar/item/fixture', joinUrl: `https://teams.microsoft.com/l/meetup-join/${id}`, isOnlineMeeting: true,
+        preview: '', showAs: 'busy', response: 'accepted', isOrganizer: false, categories: [], importance: 'normal', private: false,
+      },
+    };
+    snapshot.records.push(ev);
+    if (!state) continue;
+    const base = records.find(r => r.data.state === state);
+    snapshot.records.push({
+      ...base, id, connectionId: cid, workspaceId: null, source: 'calendar:cal-main', revision: `r-meeting-${id}`, updatedAt: now - 300,
+      data: { ...clonePlain(base.data), eventId: id, title, start: ev.data.start, end: ev.data.end, state, folder: null, docs: [], checkedAt: at + 60, missed },
+    });
+  }
+  snapshot.meetingsWatch = { watchedAt: now, waiting: null, gaps: [{ ...missed, count: 3 }] };
+  return snapshot;
 }

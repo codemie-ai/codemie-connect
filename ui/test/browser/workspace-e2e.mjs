@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, meetingFolders, meetingContract, withTwin, twinContract } from '../fixtures/workspace-fixture.mjs';
+import { buildSnapshot, aiStatus, aiUsage, contractFixtures, dataLocation, folderCheck, CHECKS, automationContract, withAutomations, pluginContract, withTasks, withMeetings, withCatchUp, meetingFolders, meetingContract, withTwin, twinContract } from '../fixtures/workspace-fixture.mjs';
 import { pluginChecks } from './plugins-checks.mjs';
 import { meetingChecks } from './meetings-checks.mjs';
 import { meetingSettingsChecks } from './meetings-settings-checks.mjs';
@@ -1745,6 +1745,8 @@ async function open({ theme = 'dark', width = 1440, height = 900, start = 'conne
   if (automations) withAutomations(connected, now);
   if (tasks) withTasks(connected, now);
   if (meetings) withMeetings(connected, now);
+  // `meetings: 'catch-up'`: and one gap Connect caught up after it was off (withCatchUp).
+  if (meetings === 'catch-up') withCatchUp(connected, now);
   // The Reply Twin's records (rules, held replies, activity, reports); Priya's roadmap mail goes to
   // two more people, so its approval and the composer offer Reply all.
   if (twin) {

@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
+  catchUpLine, pickerGroups,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -344,4 +345,157 @@ test('meeting writes show before native has them: the switch, the template, the 
   // The snapshot it came from stays as it was.
   assert.equal(runOf(s, 'mtg-vendor'), null);
   assert.equal(item(s, 'mtg-philips').rec.data.docs.length, 2);
+});
+
+// ---------------------------------------------------------------- catching up missed meetings
+
+const SEC = ms => Math.floor(ms / 1000);
+const ev = (id, endMs, data = {}) => ({ id, kind: 'event', data: { ...event(data).data, title: id, start: iso(endMs - HOUR / 2), end: iso(endMs) } });
+const rec = (id, data) => ({ id, kind: 'meeting', data: { eventId: id, title: id, ...data } });
+const withRecords = records => { const s = snapshot(); s.records = records; s.jobs = []; return s; };
+const itemOf = (s, id) => meetingItems(s, NOW).find(m => m.id === id);
+
+test('unchecked marks ended Teams meetings Connect never checked', () => {
+  const end = NOW - 25 * HOUR;
+  const s = withRecords([
+    ev('never', end),
+    ev('before-end', end), rec('before-end', { state: 'none', checkedAt: SEC(end) - 600 }),
+    ev('really-none', end), rec('really-none', { state: 'none', checkedAt: SEC(end) + 600 }),
+    ev('in-person', end, { joinUrl: null, isOnlineMeeting: false, attendees: [{ name: 'Ana', address: 'ana@example.test', type: 'required' }] }),
+    ev('declined', end, { response: 'declined' }),
+    ev('waiting', NOW - HOUR),
+  ]);
+  assert.equal(itemOf(s, 'never').unchecked, true);
+  assert.equal(itemOf(s, 'before-end').unchecked, true);
+  assert.equal(itemOf(s, 'really-none').unchecked, false);
+  assert.equal(itemOf(s, 'in-person').unchecked, false);
+  assert.equal(itemOf(s, 'declined').unchecked, false);
+  assert.equal(itemOf(s, 'waiting').unchecked, false);
+  // Transcripts off: Check now couldn't run, so nothing offers it.
+  s.connection = { ...s.connection, enabled: (s.connection.enabled || []).filter(x => x !== 'transcripts') };
+  assert.equal(itemOf(s, 'never').unchecked, false);
+});
+
+test('a missed check that did not get through reads pending for a day, then unchecked', () => {
+  const end = NOW - 3 * 24 * HOUR;
+  const missed = at => rec('m', { state: 'none', checkedAt: SEC(NOW) - 60, error: { code: 'throttled', message: 'Busy' }, missed: { from: SEC(end) - 3600, to: SEC(NOW) - 7200, at } });
+  let s = withRecords([ev('m', end), missed(SEC(NOW) - 3600)]);
+  assert.equal(itemOf(s, 'm').state, 'pending');
+  assert.equal(itemOf(s, 'm').missed.at, SEC(NOW) - 3600);
+  s = withRecords([ev('m', end), missed(SEC(NOW) - 25 * 3600)]);
+  assert.equal(itemOf(s, 'm').state, 'none');
+  assert.equal(itemOf(s, 'm').unchecked, true);
+});
+
+/** Two caught-up gaps: G1 (two meetings, one with a transcript), G2 (one meeting, saved). */
+function caughtUp() {
+  const G1 = SEC(NOW) - 5 * 24 * 3600, G2 = SEC(NOW) - 3600;
+  const s = withRecords([
+    ev('a', NOW - 6 * 24 * HOUR), rec('a', { state: 'downloaded', missed: { from: G1 - 9000, to: G1, at: G1 } }),
+    ev('b', NOW - 6 * 24 * HOUR - HOUR), rec('b', { state: 'none', checkedAt: G1 + 60, missed: { from: G1 - 9000, to: G1, at: G1 } }),
+    ev('c', NOW - 30 * HOUR), rec('c', { state: 'downloaded', missed: { from: G2 - 90000, to: G2, at: G2 } }),
+    ev('d', NOW - 40 * HOUR), rec('d', { state: 'downloaded' }),
+  ]);
+  s.meetingsWatch = { watchedAt: SEC(NOW), waiting: null, gaps: [{ from: G1 - 9000, to: G1, at: G1, count: 2 }, { from: G2 - 90000, to: G2, at: G2, count: 1 }] };
+  return { s, G1, G2 };
+}
+
+test('catchUpLine joins unclosed gaps', () => {
+  const { s, G1, G2 } = caughtUp();
+  const items = meetingItems(s, NOW);
+  const all = catchUpLine(s, 0, items, NOW);
+  assert.deepEqual(
+    { from: all.from, to: all.to, at: all.at, total: all.total, found: all.found, toDo: all.toDo, busy: all.busy },
+    { from: (G1 - 9000) * 1000, to: G2 * 1000, at: G2, total: 3, found: 2, toDo: ['c', 'a'], busy: false },
+  );
+  const newer = catchUpLine(s, G1, items, NOW);
+  assert.deepEqual([newer.from, newer.to, newer.total, newer.toDo], [(G2 - 90000) * 1000, G2 * 1000, 1, ['c']]);
+  assert.equal(catchUpLine(s, G2, items, NOW), null);
+  assert.equal(catchUpLine({ ...s, meetingsWatch: null }, 0, items, NOW), null);
+});
+
+test('catchUpLine is busy while missed checks run or a gap waits', () => {
+  const { s, G2 } = caughtUp();
+  s.jobs = [{ id: 'j', kind: 'transcript_check', state: 'queued', key: 'transcript_check:missed:e9:1', payload: { meetingId: 'e9', missed: { from: 1, to: G2, at: G2 } } }];
+  assert.equal(catchUpLine(s, 0, meetingItems(s, NOW), NOW).busy, true);
+  s.jobs = [];
+  s.meetingsWatch = { ...s.meetingsWatch, waiting: { from: SEC(NOW) - 900, to: SEC(NOW) } };
+  assert.equal(catchUpLine(s, 0, meetingItems(s, NOW), NOW).busy, true);
+});
+
+test('catchUpLine waits quietly for a gap while reading transcripts is off', () => {
+  const { s } = caughtUp();
+  s.meetingsWatch = { ...s.meetingsWatch, waiting: { from: SEC(NOW) - 900, to: SEC(NOW) } };
+  s.connection = { ...s.connection, enabled: (s.connection.enabled || []).filter(x => x !== 'transcripts') };
+  // Native doesn't catch up while reading is off: the line keeps what it found, with Choose notes.
+  const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.equal(line.busy, false);
+  assert.deepEqual(line.toDo, ['c', 'a']);
+});
+
+test('catchUpLine leaves hidden meetings out of Choose notes but still counts them', () => {
+  const { s } = caughtUp();
+  const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW, { ids: ['c'], series: [] });
+  assert.deepEqual([line.found, line.toDo], [2, ['a']]);
+  assert.deepEqual(catchUpLine(s, 0, meetingItems(s, NOW), NOW, { ids: ['a', 'c'], series: [] }).toDo, []);
+});
+
+test('catchUpLine counts the meetings it could not read apart from those without a transcript', () => {
+  const { s, G1, G2 } = caughtUp();
+  const g1 = { from: G1 - 9000, to: G1, at: G1 };
+  const g2 = { from: G2 - 90000, to: G2, at: G2 };
+  // Teams refused one; another's check never got through and stopped retrying a day later.
+  s.records.push(
+    ev('guest', NOW - 31 * HOUR), rec('guest', { state: 'blocked', error: { code: 'transcript_blocked', message: 'Guests can’t read it' }, missed: g2 }),
+    ev('offline', NOW - 6 * 24 * HOUR - 2 * HOUR), rec('offline', { state: 'none', checkedAt: G1 + 60, error: { code: 'offline', message: 'Offline' }, missed: g1 }),
+  );
+  let line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.deepEqual([line.found, line.unread, line.busy], [2, 2, false]);
+  // Still retrying: the check is pending, not unread.
+  s.records.find(r => r.id === 'offline' && r.kind === 'meeting').data.missed = g2;
+  line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.deepEqual([line.unread, line.busy], [1, true]);
+});
+
+test("pickerGroups puts the line's meetings first", () => {
+  const { s } = caughtUp();
+  const items = meetingItems(s, NOW);
+  const model = listModel(s, newMeetingsView(), { now: NOW, zone: 'UTC', items });
+  const groups = pickerGroups(model, catchUpLine(s, 0, items, NOW));
+  assert.deepEqual(groups.missed.map(m => m.id), ['c', 'a']);
+  assert.deepEqual(groups.earlier.map(m => m.id), ['d']);
+  assert.deepEqual(pickerGroups(model, null).missed, []);
+});
+
+test('a check that never reached Teams offers Check now again', () => {
+  const end = NOW - 30 * HOUR;
+  const checked = error => withRecords([ev('m', end), rec('m', { state: 'none', checkedAt: SEC(NOW) - 60, error })]);
+  assert.equal(itemOf(checked({ code: 'offline', message: 'Microsoft sign-in service is unavailable.' }), 'm').unchecked, true);
+  assert.equal(itemOf(checked({ code: 'throttled', message: 'Busy' }), 'm').unchecked, true);
+  // Teams answered: nobody transcribed it, or its organizer's Teams doesn't share it.
+  assert.equal(itemOf(checked(null), 'm').unchecked, false);
+  assert.equal(itemOf(checked({ code: 'transcript_blocked', message: 'Blocked' }), 'm').unchecked, false);
+});
+
+test('catchUpLine stays quiet after a short gap that found nothing', () => {
+  const G = SEC(NOW) - 600;
+  const night = (hours, jobs = []) => {
+    const missed = { from: G - hours * 3600, to: G, at: G };
+    const s = withRecords([ev('n', NOW - 14 * HOUR), rec('n', { state: 'none', checkedAt: G + 30, missed })]);
+    s.meetingsWatch = { watchedAt: SEC(NOW), waiting: null, gaps: [{ ...missed, count: 1 }] };
+    s.jobs = jobs;
+    return catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  };
+  assert.equal(night(15), null, 'a night with nothing found');
+  // Still catching up, or a day or longer: the line shows, also with nothing found.
+  assert.equal(night(15, [{ id: 'j', kind: 'transcript_check', state: 'queued', payload: { meetingId: 'n', missed: { at: G } } }]).busy, true);
+  assert.deepEqual([night(30).found, night(30).total], [0, 1]);
+});
+
+test('catchUpLine counts only the meetings of the gaps it keeps', () => {
+  const { s, G2 } = caughtUp();
+  // G1 fell out of the ten kept gaps: its meetings no longer count.
+  s.meetingsWatch.gaps = s.meetingsWatch.gaps.filter(g => g.at === G2);
+  const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
+  assert.deepEqual([line.total, line.found, line.toDo], [1, 1, ['c']]);
 });

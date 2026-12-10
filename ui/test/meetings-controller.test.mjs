@@ -42,7 +42,7 @@ const transcriptApart = side => moveTab(normalizeDock(MEETINGS_DOCK, null), MEET
 
 /** A controller over fakes; `answers` maps an op to what it returns (a function of the data, a
  *  value, or an error to throw). */
-function harness({ answers = {}, s = snapshot(), view = {}, dock } = {}) {
+function harness({ answers = {}, s = snapshot(), view = {}, dock, pluginCall } = {}) {
   const calls = { mutate: [], query: [], render: 0, toasts: [], modals: [], routes: [], focus: [], copied: [], saved: [], prefs: [] };
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), ...view }, tasks: newTasksView() };
   const answer = (op, data) => {
@@ -66,6 +66,7 @@ function harness({ answers = {}, s = snapshot(), view = {}, dock } = {}) {
     setPref: (key, value) => calls.prefs.push([key, value]),
     now: () => NOW,
     ...(dock ? { dock } : {}),
+    ...(pluginCall ? { pluginCall } : {}),
   });
   const record = id => s.records.find(r => r.kind === 'meeting' && r.id === id);
   return { ctl, state, calls, s, record };
@@ -77,6 +78,20 @@ const form = fields => {
   return f;
 };
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
+/** The open "Make notes for…" picker's ids, ticked or all. */
+const pickerIds = (calls, ticked = true) => [...calls.modals.at(-1).body.matchAll(/name="pick" value="([^"]+)"( checked)?/g)].filter(x => !ticked || x[2]).map(x => x[1]);
+/** Submits the open picker as it shows (its ticked meetings), or with `ids` and `vault`. */
+function submitPicker(calls, { ids = pickerIds(calls), vault } = {}) {
+  const f = new FormData();
+  for (const id of ids) f.append('pick', id);
+  if (vault !== undefined) f.append('vault', vault);
+  return calls.modals.at(-1).onSubmit(f);
+}
+/** Make notes… on the Needs you card, then the picker's Make notes as it opened. */
+async function makeAll(h) {
+  await h.ctl.handle('meeting-make-all', control());
+  return submitPicker(h.calls);
+}
 
 test('open() switches the filter so the meeting is visible and sets the tab', async () => {
   const { ctl, state, calls } = harness({ view: { filter: 'ready', q: 'philips' } });
@@ -331,13 +346,13 @@ test('a failed step never ends with a success toast', async () => {
   assert.equal(h.calls.mutate.filter(([op]) => op === 'meeting_check').length, 1, 'stops at the first failure');
   // Make notes for all with no Claude chosen: no “Making notes for n meetings”, one chooser.
   h = harness({ answers: { meeting_notes: failure('needs_choice') } });
-  await h.ctl.handle('meeting-make-all', control({}));
+  await makeAll(h);
   assert.deepEqual(successes(h.calls), []);
   assert.equal(h.calls.mutate.filter(([op]) => op === 'meeting_notes').length, 1, 'stops at the first failure');
   // The second of three can't be queued: no plain success; the others still are.
   let n = 0;
   h = harness({ answers: { meeting_notes: () => { if (++n === 2) throw failure('folder_missing'); return { queued: true }; } } });
-  await h.ctl.handle('meeting-make-all', control({}));
+  await makeAll(h);
   assert.deepEqual(successes(h.calls), []);
   assert.match(h.calls.toasts.at(-1).message, /^Making notes for 2 of 3 meetings · 1 needs you/);
 });
@@ -419,7 +434,7 @@ test('Make notes for all and Check all go on past one meeting’s problem and st
   const tried = (calls, op) => calls.mutate.filter(([o]) => o === op).map(([, d]) => d.meetingId);
   // A missing folder: the others are still queued, and the summary says which one needs you.
   let h = harness({ answers: { meeting_notes: d => { if (d.meetingId === 'mtg-roadmap') throw failure('folder_missing', 'The meeting folder was moved or deleted.'); return { queued: true }; } } });
-  await h.ctl.handle('meeting-make-all', control({}));
+  await makeAll(h);
   assert.equal(tried(h.calls, 'meeting_notes').length, 3, 'every meeting was tried');
   let summary = h.calls.toasts.at(-1);
   assert.equal(summary.message, 'Making notes for 2 of 3 meetings · 1 needs you: “Roadmap review” (its folder is gone).');
@@ -429,7 +444,7 @@ test('Make notes for all and Check all go on past one meeting’s problem and st
   assert.equal(h.state.meetings.selected, 'mtg-roadmap');
   // None could be queued: an error, still naming them, the first one opens.
   h = harness({ answers: { meeting_notes: failure('transcript_missing', 'Teams no longer has this transcript.') } });
-  await h.ctl.handle('meeting-make-all', control({}));
+  await makeAll(h);
   assert.equal(tried(h.calls, 'meeting_notes').length, 3);
   summary = h.calls.toasts.at(-1);
   assert.match(summary.message, /^No notes were started · 3 meetings need you: “[^”]+”, “[^”]+”, “[^”]+” \(Teams no longer has the transcript\)\.$/);
@@ -438,7 +453,7 @@ test('Make notes for all and Check all go on past one meeting’s problem and st
   // Signed out would repeat for every meeting: one try and its fix, with what was queued before.
   let n = 0;
   h = harness({ answers: { meeting_notes: () => { if (++n === 2) throw failure('needs_login', 'Connect Microsoft.'); return { queued: true }; } } });
-  await h.ctl.handle('meeting-make-all', control({}));
+  await makeAll(h);
   assert.equal(tried(h.calls, 'meeting_notes').length, 2);
   assert.ok(h.calls.toasts.some(t => t.action?.label === 'Sign in to Microsoft'), 'its fix');
   assert.equal(h.calls.toasts.at(-1).message, 'Making notes for 1 of 3 meetings. The others wait until that’s fixed.');
@@ -596,8 +611,9 @@ test('↑/↓ skips folded days and hidden meetings', async () => {
 });
 
 test('Make notes for all leaves hidden meetings alone', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', hidden: { ids: ['mtg-roadmap'], series: [] } } });
-  await ctl.handle('meeting-make-all', control());
+  const h = harness({ view: { selected: 'mtg-philips', hidden: { ids: ['mtg-roadmap'], series: [] } } });
+  const { calls } = h;
+  await makeAll(h);
   const made = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d.meetingId).sort();
   assert.deepEqual(made, ['mtg-release', 'mtg-vendor']);
 });
@@ -618,10 +634,20 @@ test('"Who is this?" on an unnamed line goes to that voice in the transcript\'s 
 });
 
 test('Make notes for all takes the card’s meetings: a search narrows both the label and the run', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', q: 're' } });
-  await ctl.handle('meeting-make-all', control());
+  const h = harness({ view: { selected: 'mtg-philips', q: 're' } });
+  const { calls } = h;
+  await makeAll(h);
   const made = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d.meetingId).sort();
   assert.deepEqual(made, ['mtg-release', 'mtg-roadmap'], 'Vendor onboarding is not on screen');
+});
+
+test('a speaker picked from the transcript’s +N list filters the lines and closes the list', async () => {
+  const { ctl, state } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const closed = [];
+  const list = { removeAttribute: name => closed.push(name) };
+  await ctl.handle('meeting-speaker-filter', control({ key: 'a:sam@example.test' }, { closest: sel => (sel === 'details.ws-menu' ? list : null) }));
+  assert.equal(state.meetings.speaker, 'a:sam@example.test');
+  assert.deepEqual(closed, ['open']);
 });
 
 test('"Who is this?" scrolls the speaker list into view', async () => {
@@ -689,4 +715,94 @@ test('"+n more" keeps the people list open', async () => {
   await ctl.handle('meeting-people-all', control({ id: 'mtg-philips' }, { closest: () => ({ removeAttribute: () => { closed = true; } }) }));
   assert.equal(state.meetings.peopleAll, 'mtg-philips');
   assert.equal(closed, false);
+});
+
+// ---------------------------------------------------------------- catching up missed meetings
+
+const SEC = ms => Math.floor(ms / 1000);
+/** Connect was off until G: Release and Roadmap were caught up (with transcripts), Vendor wasn't. */
+const G = SEC(NOW) - 600;
+function caughtUp() {
+  const s = snapshot();
+  for (const r of s.records) if (r.kind === 'meeting' && ['mtg-release', 'mtg-roadmap'].includes(r.id)) r.data.missed = { from: G - 9000, to: G, at: G };
+  s.meetingsWatch = { watchedAt: SEC(NOW), waiting: null, gaps: [{ from: G - 9000, to: G, at: G, count: 2 }] };
+  return s;
+}
+const VAULTS = async op => (op === 'vaults_summary' ? { vaults: [{ id: 'v1', name: 'Work' }], defaultVaultId: null } : null);
+const notesFor = calls => calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d);
+
+test('Choose notes opens the picker with the missed meetings ticked', async () => {
+  const h = harness({ s: caughtUp() });
+  await h.ctl.handle('meeting-choose-notes', control());
+  const modal = h.calls.modals.at(-1);
+  assert.equal(modal.title, 'Make notes for…');
+  assert.equal(modal.submit, 'Make notes for 2');
+  assert.match(modal.body, /Missed while Connect was off[^]*mtg-r[^]*Earlier without notes[^]*mtg-vendor/);
+  assert.deepEqual(pickerIds(h.calls).sort(), ['mtg-release', 'mtg-roadmap']);
+  assert.deepEqual(pickerIds(h.calls, false).sort(), ['mtg-release', 'mtg-roadmap', 'mtg-vendor']);
+});
+
+test('Make notes… ticks every transcript without notes', async () => {
+  const h = harness({ s: caughtUp() });
+  await h.ctl.handle('meeting-make-all', control());
+  assert.deepEqual(pickerIds(h.calls).sort(), ['mtg-release', 'mtg-roadmap', 'mtg-vendor']);
+  assert.equal(h.calls.modals.at(-1).submit, 'Make notes for 3');
+});
+
+test('the picker makes notes only for the ticked meetings, each with its own template', async () => {
+  const s = caughtUp();
+  s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-release').data.template = 'short-summary';
+  const h = harness({ s });
+  await h.ctl.handle('meeting-choose-notes', control());
+  await submitPicker(h.calls, { ids: ['mtg-release'] });
+  assert.deepEqual(notesFor(h.calls).map(d => [d.meetingId, d.templateId, d.batch, 'knowledgeVault' in d]), [['mtg-release', 'short-summary', true, false]]);
+  assert.match(h.calls.toasts.at(-1).message, /Making notes for 1 meeting/);
+  // Nothing ticked: nothing made, the dialog says why.
+  await h.ctl.handle('meeting-choose-notes', control());
+  await assert.rejects(async () => submitPicker(h.calls, { ids: [] }), /Tick at least one meeting/);
+});
+
+test('a vault picked in the picker goes with every meeting', async () => {
+  const h = harness({ s: caughtUp(), pluginCall: VAULTS });
+  await h.ctl.handle('meeting-choose-notes', control());
+  assert.match(h.calls.modals.at(-1).body, /<option value="v1" >Work<\/option>/);
+  await submitPicker(h.calls, { vault: 'v1' });
+  assert.deepEqual(notesFor(h.calls).map(d => d.knowledgeVault), ['v1', 'v1']);
+  assert.deepEqual(h.calls.prefs.at(-1), ['codemie.meetings.batchVault', '"v1"']);
+  // The next picker starts there; "Each meeting's own vault" sends none.
+  await h.ctl.handle('meeting-make-all', control());
+  assert.match(h.calls.modals.at(-1).body, /<option value="v1" selected>/);
+  await submitPicker(h.calls, { ids: ['mtg-vendor'], vault: '' });
+  assert.equal('knowledgeVault' in notesFor(h.calls).at(-1), false);
+});
+
+test('without the vault list the picker still keeps “Don’t send to Knowledge”', async () => {
+  // The vault lookup failed (no Knowledge answer): the remembered opt-out goes with every meeting.
+  const h = harness({ s: caughtUp(), view: { batchVault: 'off' } });
+  await h.ctl.handle('meeting-choose-notes', control());
+  assert.doesNotMatch(h.calls.modals.at(-1).body, /name="vault"/);
+  await submitPicker(h.calls);
+  assert.deepEqual(notesFor(h.calls).map(d => d.knowledgeVault), ['off', 'off']);
+  // A remembered vault isn't sent blind: each meeting keeps its own.
+  const v = harness({ s: caughtUp(), view: { batchVault: 'v1' } });
+  await v.ctl.handle('meeting-choose-notes', control());
+  await submitPicker(v.calls);
+  assert.deepEqual(notesFor(v.calls).map(d => 'knowledgeVault' in d), [false, false]);
+});
+
+test('closing the catch-up line remembers the newest gap', async () => {
+  const h = harness({ s: caughtUp() });
+  await h.ctl.handle('meeting-gap-close', control());
+  assert.equal(h.state.meetings.gapSeen, G);
+  assert.deepEqual(h.calls.prefs.at(-1), ['codemie.meetings.gapSeen', String(G)]);
+  assert.ok(h.calls.render > 0);
+});
+
+test('Choose notes on the catch-up line opens the picker whatever the filter or search', async () => {
+  for (const view of [{ filter: 'needs' }, { filter: 'ready' }, { filter: 'upcoming' }, { q: 'vendor' }]) {
+    const h = harness({ s: caughtUp(), view });
+    await h.ctl.handle('meeting-choose-notes', control());
+    assert.equal(h.calls.modals.at(-1)?.title, 'Make notes for…', JSON.stringify(view));
+    assert.deepEqual(pickerIds(h.calls).sort(), ['mtg-release', 'mtg-roadmap'], JSON.stringify(view));
+  }
 });

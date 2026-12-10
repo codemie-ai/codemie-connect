@@ -171,6 +171,11 @@ impl Core {
             m.state = state;
             m.error = error.clone();
             m.checked_at = Some(now());
+            // A check the catch-up queued: the meeting remembers the gap it fell in.
+            let missed = &job.payload["missed"];
+            if missed.is_object() {
+                m.missed = serde_json::from_value(missed.clone()).ok().or(m.missed);
+            }
             if let Some(external) = external {
                 m.external = Some(external);
             }

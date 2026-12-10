@@ -736,6 +736,8 @@ impl Repository {
                 jobs,
                 meetings_root: None,
                 note_templates: Vec::new(),
+                // Read in the same scope as the records: the account the workspace may see.
+                meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
             },
             hash,
         ))
@@ -1483,6 +1485,37 @@ impl Repository {
         )?;
         Ok(())
     }
+    /// Writes cursor `resource` of `cid` and queues `jobs` (a key already queued is kept) in one
+    /// transaction; `bump` moves the revision so the window reads the change.
+    pub fn commit_cursor_and_jobs(
+        &mut self,
+        cid: &str,
+        resource: &str,
+        cursor: &str,
+        jobs: &[Job],
+        bump_revision: bool,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO cursors VALUES(?1,?2,?3) ON CONFLICT(connection_id,resource) DO UPDATE SET cursor=excluded.cursor",params![cid,resource,cursor])?;
+        for job in jobs {
+            tx.execute(
+                "INSERT OR IGNORE INTO jobs VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    job.id,
+                    job.key,
+                    job.state,
+                    job.due_at,
+                    job.lease_until,
+                    encode(job)?
+                ],
+            )?;
+        }
+        if bump_revision {
+            bump(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn commit_incident(&mut self, incident: &Record, jobs: &[Job]) -> Result<()> {
         let tx = self.db.transaction()?;
         put_record(&tx, incident)?;
@@ -1666,9 +1699,12 @@ impl Repository {
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted after dispatch; check Activity before retrying') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind') IN ('send','notification','reminder','twin_reply')",[at])?;
         tx.execute("UPDATE jobs SET state='failed',body=json_set(body,'$.state','failed','$.result','Interrupted while posting; the post may already be out. Check the conversation before running it again.') WHERE state='running' AND lease_until<?1 AND json_extract(body,'$.kind')='automation_run' AND json_extract(body,'$.payload.dispatchStartedAt') IS NOT NULL",[at])?;
         tx.execute("UPDATE jobs SET state='queued',body=json_set(body,'$.state','queued','$.leaseUntil',NULL) WHERE state='running' AND lease_until<?1",[at])?;
+        // Background work goes last: automation runs, Reply Twin and automatic notes one at a
+        // time, and the checks of a catch-up (`transcript_check:missed:`) two at a time, so a
+        // backlog after a long break never fills the pool or holds up what the person asked for.
         let raw: Option<String> = tx
             .query_row(
-                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
+                "SELECT body FROM jobs WHERE state='queued' AND due_at<=?1 AND (?2 OR json_extract(body,'$.kind')!='sync') AND (json_extract(body,'$.kind')!='calendar_window' OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind')='calendar_window')) AND (json_extract(body,'$.kind') NOT IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply') OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.kind') IN ('ai_draft','ai_summarize','automation_run','meeting_notes','twin_reply'))<2) AND (NOT (json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%') OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND (json_extract(busy.body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(busy.body,'$.key') LIKE 'meeting_notes:auto:%'))) AND (json_extract(body,'$.key') NOT LIKE 'transcript_check:missed:%' OR (SELECT count(*) FROM jobs busy WHERE busy.state='running' AND busy.lease_until>=?1 AND json_extract(busy.body,'$.key') LIKE 'transcript_check:missed:%')<2) ORDER BY CASE WHEN json_extract(body,'$.kind') IN ('notification','reminder') THEN 0 WHEN json_extract(body,'$.kind') IN ('automation_run','twin_reply') OR json_extract(body,'$.key') LIKE 'meeting_notes:auto:%' OR json_extract(body,'$.key') LIKE 'transcript_check:missed:%' THEN 3 WHEN json_extract(body,'$.kind')='meeting_notes' AND json_extract(body,'$.payload.batch')=1 THEN 2 ELSE 1 END,due_at LIMIT 1",
                 params![at,allow_sync],
                 |r| r.get(0),
             )
@@ -3705,6 +3741,50 @@ mod tests {
         );
         r.enqueue(&queued("ai_summarize", "summary-0", at)).unwrap();
         assert_eq!(r.claim(at).unwrap().unwrap().key, "summary-0");
+    }
+    #[test]
+    fn caught_up_checks_wait_behind_new_work_and_take_two_slots_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Repository::open(&dir.path().join("db")).unwrap();
+        let at = now();
+        let queued = |kind: &str, key: &str, due: i64| {
+            let mut j = job_of(kind, key, "queued", json!({}));
+            j.due_at = due;
+            j
+        };
+        // Back from a break: a backlog of the gap's checks, then the person asks for work.
+        for n in 0..4 {
+            r.enqueue(&queued(
+                "transcript_check",
+                &format!("transcript_check:missed:m{n}:{at}"),
+                at - 60 + n,
+            ))
+            .unwrap();
+        }
+        r.enqueue(&queued("ai_draft", "draft-0", at)).unwrap();
+        r.enqueue(&queued("calendar_window", "calendar-window:1", at))
+            .unwrap();
+        r.enqueue(&queued(
+            "transcript_check",
+            &format!("transcript_check:now-on:{at}"),
+            at,
+        ))
+        .unwrap();
+        let mut order = Vec::new();
+        while let Some(j) = r.claim(at).unwrap() {
+            order.push(j.key);
+        }
+        assert_eq!(
+            order,
+            [
+                "draft-0".to_string(),
+                "calendar-window:1".into(),
+                format!("transcript_check:now-on:{at}"),
+                format!("transcript_check:missed:m0:{at}"),
+                format!("transcript_check:missed:m1:{at}"),
+            ],
+            "the backlog goes last, two checks at a time"
+        );
     }
     #[test]
     fn routine_transcript_checks_never_push_other_work_out_of_the_snapshot() {

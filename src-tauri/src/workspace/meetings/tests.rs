@@ -2403,3 +2403,568 @@ async fn the_round_reminds_of_tasks_due_today_and_still_checks_transcripts() {
     assert_eq!(reminders[0].payload["title"], "1 task due today");
     assert_eq!(jobs(&e.core, "transcript_check").len(), 1);
 }
+
+#[test]
+fn a_missed_record_round_trips() {
+    let m = MeetingRecord {
+        missed: Some(Missed {
+            from: 1,
+            to: 2,
+            at: 3,
+        }),
+        ..Default::default()
+    };
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(v["missed"], json!({"from": 1, "to": 2, "at": 3}));
+    assert_eq!(serde_json::from_value::<MeetingRecord>(v).unwrap(), m);
+    let plain = serde_json::to_value(MeetingRecord::default()).unwrap();
+    assert!(plain.get("missed").is_none(), "{plain}");
+}
+
+// ---------------------------------------------------------------- catching up missed meetings
+
+const DAY: i64 = 86_400;
+
+/// The account synced at `at` (what `graph.rs` writes after a sync round without failures).
+fn synced(core: &Core, at: i64) {
+    let mut r = core.repo().unwrap();
+    let mut c = r.connection(ACCT).unwrap();
+    c.last_sync = Some(at);
+    r.save_connection(&c).unwrap();
+}
+
+fn watch_of(core: &Core) -> watch::Watch {
+    watch::read(&core.repo().unwrap(), ACCT).unwrap().unwrap()
+}
+
+/// Connect last watched at `at`.
+fn watched(core: &Core, at: i64) {
+    let w = watch::Watch {
+        watched_at: Some(at),
+        ..Default::default()
+    };
+    watch::commit(&mut core.repo().unwrap(), ACCT, &w, &[], false).unwrap();
+}
+
+fn missed_checks(core: &Core) -> Vec<Job> {
+    jobs(core, "transcript_check")
+        .into_iter()
+        .filter(|j| j.key.starts_with("transcript_check:missed:"))
+        .collect()
+}
+
+fn checked_none(core: &Core, id: &str, checked_at: i64) {
+    let r = core
+        .repo()
+        .unwrap()
+        .record("event", id, Some(ACCT), None)
+        .unwrap();
+    let mut m = MeetingRecord {
+        event_id: id.into(),
+        state: MeetingState::None,
+        checked_at: Some(checked_at),
+        ..Default::default()
+    };
+    m.title = SYNC.into();
+    m.start = r.data["start"].as_str().unwrap().into();
+    m.end = r.data["end"].as_str().unwrap().into();
+    store_for_test(core, id, &m);
+}
+
+/// The catch-up's refresh of the calendar before the regular sync's window, if one was queued.
+fn catch_up_window(core: &Core) -> Option<Job> {
+    jobs(core, "calendar_window")
+        .into_iter()
+        .find(|j| j.key.starts_with("calendar-window:catch-up:"))
+}
+
+/// Finishes the catch-up's calendar refresh as `state`, if one waits; says whether one did.
+fn finish_window(core: &Core, state: &str) -> bool {
+    let Some(mut j) = catch_up_window(core).filter(|j| j.state == "queued") else {
+        return false;
+    };
+    j.state = state.into();
+    core.repo().unwrap().save_job(&j).unwrap();
+    true
+}
+
+#[tokio::test]
+async fn a_gap_before_the_synced_window_refreshes_that_part_of_the_calendar_first() {
+    let e = env();
+    let at = now();
+    let (synced_from, _) = graph::sync_window(at).unwrap();
+    watched(&e.core, at - 60 * DAY);
+    synced(&e.core, at + 5);
+    // Ended 50 days ago: before any regular sync's window (at most 38 days back).
+    put(&e.core, ended("older", 50 * 24 * 60, json!({})));
+    meetings_round_at(&e.core, at).unwrap();
+    let window = catch_up_window(&e.core).expect("the older part of the gap is refreshed");
+    assert_eq!(
+        window.payload,
+        json!({"start": at - 60 * DAY, "end": synced_from})
+    );
+    assert_eq!(window.workspace_id.as_deref(), Some("personal"));
+    assert_eq!(window.connection_id.as_deref(), Some(ACCT));
+    assert!(missed_checks(&e.core).is_empty(), "the gap waits for it");
+    assert!(watch_of(&e.core).waiting.is_some_and(|s| s.window_queued));
+    meetings_round_at(&e.core, at + 15).unwrap();
+    assert!(missed_checks(&e.core).is_empty(), "still waiting");
+    assert_eq!(jobs(&e.core, "calendar_window").len(), 1, "queued once");
+    // A refresh that failed (offline) still lets the gap go, with what the calendar has.
+    assert!(finish_window(&e.core, "failed"));
+    meetings_round_at(&e.core, at + 30).unwrap();
+    let missed = missed_checks(&e.core);
+    assert_eq!(missed.len(), 1, "{missed:#?}");
+    assert_eq!(missed[0].payload["meetingId"], "older");
+    assert_eq!(watch_of(&e.core).waiting, None);
+}
+
+#[test]
+fn the_older_window_of_a_gap_is_at_most_124_days() {
+    let at = now();
+    let (synced_from, _) = graph::sync_window(at).unwrap();
+    let span = |from| watch::Span {
+        from,
+        to: at,
+        ..Default::default()
+    };
+    assert_eq!(watch::older_window(&span(synced_from), at), None);
+    assert_eq!(
+        watch::older_window(&span(synced_from - DAY), at),
+        Some((synced_from - DAY, synced_from))
+    );
+    assert_eq!(
+        watch::older_window(&span(at - 400 * DAY), at),
+        Some((synced_from - 124 * DAY, synced_from))
+    );
+}
+
+#[tokio::test]
+async fn the_first_round_looks_back_14_days_for_meetings_never_checked() {
+    let e = env();
+    let at = now();
+    let yesterday = ended("yesterday", 24 * 60, json!({}));
+    // Connect wasn't off for 14 days: the line starts at the first meeting it caught up.
+    let first = graph::timestamp(yesterday.data["start"].as_str().unwrap());
+    put(&e.core, yesterday);
+    put(&e.core, ended("checked", 3 * 24 * 60, json!({})));
+    checked_none(&e.core, "checked", at - 3 * DAY + 600);
+    put(&e.core, ended("too-old", 20 * 24 * 60, json!({})));
+    put(&e.core, ended("recent", 30, json!({})));
+    // Waits for a sync first.
+    meetings_round_at(&e.core, at).unwrap();
+    assert!(missed_checks(&e.core).is_empty());
+    let w = watch_of(&e.core);
+    assert_eq!(
+        w.waiting,
+        Some(watch::Span {
+            from: at - 14 * DAY,
+            to: at,
+            backfill: true,
+            window_queued: false,
+        })
+    );
+    synced(&e.core, at + 1);
+    meetings_round_at(&e.core, at + 15).unwrap();
+    // In a month's first week the look back starts before the regular sync's window: that
+    // part of the calendar is refreshed first.
+    let caught = if finish_window(&e.core, "succeeded") {
+        meetings_round_at(&e.core, at + 30).unwrap();
+        at + 30
+    } else {
+        at + 15
+    };
+    let missed = missed_checks(&e.core);
+    assert_eq!(missed.len(), 1, "{missed:#?}");
+    assert_eq!(
+        missed[0].key,
+        format!("transcript_check:missed:yesterday:{at}")
+    );
+    assert_eq!(
+        missed[0].payload["missed"],
+        json!({"from": first, "to": at, "at": caught})
+    );
+    let w = watch_of(&e.core);
+    assert_eq!(w.waiting, None);
+    assert_eq!(
+        w.gaps,
+        vec![watch::Gap {
+            from: first,
+            to: at,
+            at: caught,
+            count: 1
+        }]
+    );
+    // The meeting that ended half an hour ago is the normal round's.
+    assert!(jobs(&e.core, "transcript_check")
+        .iter()
+        .any(|j| j.key == format!("transcript_check:recent:{}", slot(at))));
+}
+
+#[tokio::test]
+async fn catch_up_waits_for_a_sync_after_the_gap() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    synced(&e.core, at - 3 * DAY);
+    put(&e.core, ended("m1", 24 * 60, json!({})));
+    meetings_round_at(&e.core, at).unwrap();
+    assert!(missed_checks(&e.core).is_empty());
+    assert_eq!(
+        watch_of(&e.core).waiting,
+        Some(watch::Span {
+            from: at - 3 * DAY,
+            to: at,
+            backfill: false,
+            window_queued: false,
+        })
+    );
+    meetings_round_at(&e.core, at + 600).unwrap();
+    assert!(missed_checks(&e.core).is_empty());
+    synced(&e.core, at + 700);
+    meetings_round_at(&e.core, at + 720).unwrap();
+    assert_eq!(missed_checks(&e.core).len(), 1);
+}
+
+#[tokio::test]
+async fn catch_up_stops_waiting_half_an_hour_after_the_gap() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    put(&e.core, ended("m1", 24 * 60, json!({})));
+    for later in (0..1800).step_by(300) {
+        meetings_round_at(&e.core, at + later).unwrap();
+        assert!(missed_checks(&e.core).is_empty(), "at +{later}");
+    }
+    meetings_round_at(&e.core, at + 1800).unwrap();
+    assert_eq!(missed_checks(&e.core).len(), 1);
+}
+
+#[tokio::test]
+async fn a_gap_is_queued_once_even_when_rounds_repeat() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    synced(&e.core, at + 5);
+    put(&e.core, ended("m1", 24 * 60, json!({})));
+    meetings_round_at(&e.core, at).unwrap();
+    meetings_round_at(&e.core, at).unwrap();
+    meetings_round_at(&e.core, at + 300).unwrap();
+    assert_eq!(missed_checks(&e.core).len(), 1);
+    assert_eq!(watch_of(&e.core).gaps.len(), 1);
+}
+
+#[tokio::test]
+async fn a_meeting_whose_window_is_still_open_is_left_to_the_normal_round() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    synced(&e.core, at + 5);
+    put(&e.core, ended("open", 30, json!({})));
+    put(&e.core, ended("closed", 180, json!({})));
+    put(&e.core, ended("before-the-gap", 5 * 24 * 60, json!({})));
+    meetings_round_at(&e.core, at).unwrap();
+    let missed: Vec<String> = missed_checks(&e.core)
+        .iter()
+        .map(|j| j.payload["meetingId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(missed, ["closed"]);
+    assert!(jobs(&e.core, "transcript_check")
+        .iter()
+        .any(|j| j.key == format!("transcript_check:open:{}", slot(at))));
+}
+
+#[tokio::test]
+async fn a_meeting_the_sync_back_brings_after_its_window_closed_is_caught_up() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    // The first round back finds the gap before the startup sync brought these meetings in.
+    meetings_round_at(&e.core, at).unwrap();
+    // Their windows closed 5 minutes after the gap, before the round that sees them.
+    put(&e.core, ended("late", 115, json!({})));
+    put(&e.core, ended("seen", 115, json!({})));
+    checked_none(&e.core, "seen", at + 100);
+    put(&e.core, ended("open", 30, json!({})));
+    meetings_round_at(&e.core, at + 400).unwrap();
+    synced(&e.core, at + 700);
+    meetings_round_at(&e.core, at + 720).unwrap();
+    let missed: Vec<String> = missed_checks(&e.core)
+        .iter()
+        .map(|j| j.payload["meetingId"].as_str().unwrap().to_string())
+        .collect();
+    // Never checked: caught up. Checked while Connect watched, or still open: not caught up.
+    assert_eq!(missed, ["late"]);
+    assert!(jobs(&e.core, "transcript_check")
+        .iter()
+        .any(|j| j.key.starts_with("transcript_check:open:")));
+}
+
+#[tokio::test]
+async fn a_gap_with_no_missed_meeting_is_not_kept() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 3 * DAY);
+    synced(&e.core, at + 5);
+    meetings_round_at(&e.core, at).unwrap();
+    let w = watch_of(&e.core);
+    assert_eq!(w.waiting, None);
+    assert!(w.gaps.is_empty());
+    assert_eq!(w.watched_at, Some(at));
+}
+
+#[tokio::test]
+async fn short_breaks_are_not_gaps() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 300);
+    meetings_round_at(&e.core, at).unwrap();
+    let w = watch_of(&e.core);
+    assert_eq!(w.waiting, None);
+    assert_eq!(w.watched_at, Some(at));
+    // Written at most once a minute.
+    meetings_round_at(&e.core, at + 30).unwrap();
+    assert_eq!(watch_of(&e.core).watched_at, Some(at));
+}
+
+#[tokio::test]
+async fn watching_stops_while_signed_out() {
+    let e = env();
+    let at = now();
+    watched(&e.core, at - 100);
+    set_status(&e.core, "needs_login");
+    meetings_round_at(&e.core, at).unwrap();
+    assert_eq!(watch_of(&e.core).watched_at, Some(at - 100));
+}
+
+/// Connect last watched five days ago and has synced since: the next round catches up.
+fn back_after_five_days(e: &Env, at: i64) {
+    watched(&e.core, at - 5 * DAY);
+    synced(&e.core, at + 5);
+}
+
+#[tokio::test]
+async fn a_missed_check_marks_the_meeting_and_saves_its_transcript() {
+    let e = env();
+    let at = now();
+    let record = ended("m1", 3 * 24 * 60, json!({}));
+    let created = rfc(graph::timestamp(record.data["start"].as_str().unwrap()) + 60);
+    put(&e.core, record);
+    teams(&e.graph, &created, VTT);
+    back_after_five_days(&e, at);
+    meetings_round_at(&e.core, at).unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.state, MeetingState::Downloaded, "{m:?}");
+    assert_eq!(
+        m.missed,
+        Some(Missed {
+            from: at - 5 * DAY,
+            to: at,
+            at
+        })
+    );
+    assert!(folder_of(&e.core, "m1").join("transcript.md").is_file());
+}
+
+#[tokio::test]
+async fn a_missed_meeting_without_transcript_is_none() {
+    let e = env();
+    let at = now();
+    put(&e.core, ended("m1", 3 * 24 * 60, json!({})));
+    e.graph
+        .answer(&lookup_url(JOIN), json!({"value": [{"id": ONLINE}]}));
+    e.graph.answer(&list_url(ONLINE), json!({"value": []}));
+    back_after_five_days(&e, at);
+    meetings_round_at(&e.core, at).unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.state, MeetingState::None);
+    assert!(m.missed.is_some());
+    assert!(m.error.is_none(), "{m:?}");
+}
+
+#[tokio::test]
+async fn a_throttled_missed_check_is_tried_again_for_a_day() {
+    let e = env();
+    let at = now();
+    put(&e.core, ended("m1", 3 * 24 * 60, json!({})));
+    e.graph.fail(
+        &lookup_url(JOIN),
+        WorkspaceError::new("throttled", "Teams is busy."),
+    );
+    back_after_five_days(&e, at);
+    meetings_round_at(&e.core, at).unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.state, MeetingState::None);
+    assert_eq!(m.error.as_ref().unwrap().code, "throttled");
+    assert!(m.missed.is_some());
+    // The next slot asks Teams again.
+    meetings_round_at(&e.core, at + 300).unwrap();
+    let retry = format!("transcript_check:missed:m1:{}", slot(at + 300));
+    assert!(
+        missed_checks(&e.core).iter().any(|j| j.key == retry),
+        "{:#?}",
+        missed_checks(&e.core)
+    );
+    // A day after the catch-up it gives up: Check now is the person's.
+    let before = missed_checks(&e.core).len();
+    meetings_round_at(&e.core, at + 25 * 3600).unwrap();
+    assert_eq!(missed_checks(&e.core).len(), before);
+}
+
+#[tokio::test]
+async fn older_missed_checks_are_retried_while_newer_ones_keep_failing() {
+    let e = env();
+    let at = now();
+    // 26 caught-up meetings whose checks Teams throttled: one more than a round queues.
+    for i in 0..26 {
+        let id = format!("m{i:02}");
+        let mut m = MeetingRecord {
+            event_id: id.clone(),
+            state: MeetingState::None,
+            checked_at: Some(at - 600),
+            error: Some(ErrorInfo {
+                code: "throttled".into(),
+                message: "Teams is busy.".into(),
+            }),
+            missed: Some(Missed {
+                from: at - 5 * DAY,
+                to: at - 3600,
+                at: at - 3600,
+            }),
+            ..Default::default()
+        };
+        m.title = SYNC.into();
+        m.end = rfc(at - 3 * DAY + i * 60);
+        store_for_test(&e.core, &id, &m);
+    }
+    meetings_round_at(&e.core, at).unwrap();
+    let first = missed_checks(&e.core);
+    assert_eq!(first.len(), 25);
+    // The 25 newest fail again within the slot: the oldest gets its turn.
+    {
+        let mut r = e.core.repo().unwrap();
+        for mut j in first {
+            j.state = "failed".into();
+            r.save_job(&j).unwrap();
+        }
+    }
+    meetings_round_at(&e.core, at).unwrap();
+    let oldest = format!("transcript_check:missed:m00:{}", slot(at));
+    assert!(
+        missed_checks(&e.core).iter().any(|j| j.key == oldest),
+        "{:#?}",
+        missed_checks(&e.core)
+            .iter()
+            .map(|j| &j.key)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_save_of_a_missed_meeting_is_retried_for_a_day_after_the_catch_up() {
+    for (caught_up_ago, retried) in [(3600, true), (25 * 3600, false)] {
+        let e = env();
+        let at = now();
+        put(&e.core, ended("m1", 3 * 24 * 60, json!({})));
+        let mut m = MeetingRecord {
+            event_id: "m1".into(),
+            state: MeetingState::Available,
+            external: Some(ONLINE.into()),
+            transcript_ids: vec!["t1".into()],
+            save_error: Some(ErrorInfo {
+                code: "offline".into(),
+                message: "No connection.".into(),
+            }),
+            missed: Some(Missed {
+                from: at - 5 * DAY,
+                to: at - caught_up_ago,
+                at: at - caught_up_ago,
+            }),
+            ..Default::default()
+        };
+        m.title = SYNC.into();
+        m.end = rfc(at - 3 * DAY);
+        store_for_test(&e.core, "m1", &m);
+        meetings_round_at(&e.core, at).unwrap();
+        let saves = jobs(&e.core, "transcript_download");
+        assert_eq!(!saves.is_empty(), retried, "{caught_up_ago}: {saves:#?}");
+    }
+}
+
+#[tokio::test]
+async fn contract_fixtures_match_the_real_catch_up() {
+    let e = env();
+    let at = 1_795_000_000;
+    let home = e.core.home.clone().unwrap();
+    let data = e.core.paths.data.clone();
+    for (id, title, found) in [
+        ("m-caught", "Weekly sync", true),
+        ("m-quiet", "Office hours", false),
+    ] {
+        let join = format!("https://teams.microsoft.com/l/{id}");
+        let online = format!("ONLINE-{id}");
+        let end = at - 2 * DAY;
+        put(
+            &e.core,
+            event(
+                id,
+                title,
+                &rfc(end - 1800),
+                &rfc(end),
+                json!({"joinUrl": join}),
+            ),
+        );
+        e.graph
+            .answer(&lookup_url(&join), json!({"value": [{"id": online}]}));
+        if found {
+            e.graph.answer(
+                &list_url(&online),
+                json!({"value": [{"id": "t", "createdDateTime": rfc(end - 1740)}]}),
+            );
+            e.graph.answer_text(&content_url(&online, "t"), VTT);
+        } else {
+            e.graph.answer(&list_url(&online), json!({"value": []}));
+        }
+    }
+    watched(&e.core, at - 3 * DAY);
+    synced(&e.core, at + 5);
+    meetings_round_at(&e.core, at).unwrap();
+    run_jobs(&e.core).await;
+    let snap = e
+        .core
+        .request(read(Operation::Snapshot, json!({})))
+        .await
+        .unwrap();
+    let watch = snap["snapshot"]["meetingsWatch"].clone();
+    assert_eq!(watch["gaps"][0]["count"], 2, "{watch}");
+    let mut records = Vec::new();
+    for id in ["m-caught", "m-quiet"] {
+        let record = e
+            .core
+            .repo()
+            .unwrap()
+            .record(KIND, id, Some(ACCT), None)
+            .unwrap();
+        let mut v = serde_json::to_value(&record).unwrap();
+        v["revision"] = "rev-0".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["checkedAt"] = 1_795_000_400.into();
+        crate::plugins::testkit::pin_paths(
+            &mut v,
+            &[
+                (home.as_path(), "/Users/taylor"),
+                (data.as_path(), "/Users/taylor/Work"),
+            ],
+        );
+        records.push(v);
+    }
+    assert_eq!(records[0]["data"]["state"], "downloaded");
+    assert_eq!(records[1]["data"]["state"], "none");
+    crate::plugins::testkit::contract_fixture(
+        "meetings-watch.json",
+        &json!({"meetingsWatch": watch, "records": records}),
+    );
+}

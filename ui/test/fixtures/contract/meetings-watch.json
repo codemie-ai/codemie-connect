@@ -1,0 +1,92 @@
+{
+  "meetingsWatch": {
+    "gaps": [
+      {
+        "at": 1795000000,
+        "count": 2,
+        "from": 1794740800,
+        "to": 1795000000
+      }
+    ],
+    "waiting": null,
+    "watchedAt": 1795000000
+  },
+  "records": [
+    {
+      "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+      "data": {
+        "auto": null,
+        "checkedAt": 1795000400,
+        "docs": [],
+        "end": "2026-11-16T11:06:40Z",
+        "error": null,
+        "eventId": "m-caught",
+        "external": "ONLINE-m-caught",
+        "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-16_123740-weekly-sync",
+        "imported": null,
+        "main": null,
+        "missed": {
+          "at": 1795000000,
+          "from": 1794740800,
+          "to": 1795000000
+        },
+        "notesError": null,
+        "pendingNotes": null,
+        "removedLines": [],
+        "saveError": null,
+        "speakers": {},
+        "start": "2026-11-16T10:36:40Z",
+        "state": "downloaded",
+        "template": null,
+        "title": "Weekly sync",
+        "transcriptIds": [
+          "t"
+        ],
+        "transcriptStart": "2026-11-16T10:37:40Z"
+      },
+      "id": "m-caught",
+      "kind": "meeting",
+      "revision": "rev-0",
+      "source": "calendar:cal-1",
+      "updatedAt": 1795000500,
+      "workspaceId": null
+    },
+    {
+      "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+      "data": {
+        "auto": null,
+        "checkedAt": 1795000400,
+        "docs": [],
+        "end": "2026-11-16T11:06:40Z",
+        "error": null,
+        "eventId": "m-quiet",
+        "external": "ONLINE-m-quiet",
+        "folder": null,
+        "imported": null,
+        "main": null,
+        "missed": {
+          "at": 1795000000,
+          "from": 1794740800,
+          "to": 1795000000
+        },
+        "notesError": null,
+        "pendingNotes": null,
+        "removedLines": [],
+        "saveError": null,
+        "speakers": {},
+        "start": "2026-11-16T10:36:40Z",
+        "state": "none",
+        "template": null,
+        "title": "Office hours",
+        "transcriptIds": [],
+        "transcriptStart": null
+      },
+      "id": "m-quiet",
+      "kind": "meeting",
+      "revision": "rev-0",
+      "source": "calendar:cal-1",
+      "updatedAt": 1795000500,
+      "workspaceId": null
+    }
+  ]
+}
