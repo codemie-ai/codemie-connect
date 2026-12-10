@@ -1020,15 +1020,11 @@ impl Core {
                 "Calendar reads are disabled.",
             ));
         }
-        use chrono::Datelike;
-        let anchor = chrono::Utc::now()
-            .date_naive()
-            .with_day(1)
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .ok_or_else(|| WorkspaceError::new("validation", "Invalid calendar date."))?
-            .and_utc()
-            .timestamp();
-        let (start_at, end_at) = window.unwrap_or((anchor - 86400 * 7, anchor + 86400 * 62));
+        let (start_at, end_at) = match window {
+            Some(w) => w,
+            None => sync_window(now())
+                .ok_or_else(|| WorkspaceError::new("validation", "Invalid calendar date."))?,
+        };
         let start = chrono::DateTime::from_timestamp(start_at, 0)
             .ok_or_else(|| WorkspaceError::new("validation", "Invalid date."))?
             .to_rfc3339();
@@ -1745,6 +1741,19 @@ async fn read_json(
 ) -> Result<Value> {
     let (status, retry, bytes) = read_body(response).await?;
     graph_response(status, &retry, &bytes)
+}
+
+/// The window the regular sync refreshes a calendar in at `now` (unix seconds): from 7 days
+/// before the first of this month (UTC) to 62 days after it.
+pub fn sync_window(now: i64) -> Option<(i64, i64)> {
+    use chrono::Datelike;
+    let anchor = chrono::DateTime::from_timestamp(now, 0)?
+        .date_naive()
+        .with_day(1)?
+        .and_hms_opt(0, 0, 0)?
+        .and_utc()
+        .timestamp();
+    Some((anchor - 86400 * 7, anchor + 86400 * 62))
 }
 
 pub fn timestamp(v: &str) -> i64 {

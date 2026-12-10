@@ -2615,6 +2615,25 @@ button.ws-task-src:hover span{color:var(--ws-link)}
 .ws-mtg-needs{margin:4px 0 6px;padding:6px 4px 4px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-mtg-needs-head{display:flex;align-items:center;gap:6px;padding:0 4px 4px 4px;min-height:28px}
 .ws-mtg-needs-head .ws-btn{color:var(--ws-accent);font-weight:600;padding:0 6px}
+/* Catch-up line: what Connect checked of the meetings it missed while it was off. */
+.ws-mtg-catchup{display:flex;align-items:center;gap:8px;margin:4px 0 6px;padding:4px 4px 4px 10px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);font-size:12px;line-height:16px;color:var(--ws-text-2)}
+.ws-mtg-catchup>.ws-icon{flex:none;width:14px;height:14px;color:var(--ws-muted)}
+.ws-mtg-catchup-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.ws-mtg-catchup>.ws-btn{flex:none}
+.ws-mtg-catchup .ws-btn-sm:not(.ws-btn-icon){color:var(--ws-accent);font-weight:600;padding:0 6px;white-space:nowrap}
+/* Make notes for…: the picker's groups, rows and vault. */
+.ws-mtg-picker{display:grid;gap:14px}
+.ws-mtg-pick-list{display:grid;gap:12px;max-height:min(52vh,460px);overflow:auto;padding-right:2px}
+.ws-mtg-pick-group{margin:0;padding:0;border:0;display:grid;gap:2px;min-width:0}
+.ws-mtg-pick-group>legend{display:flex;align-items:center;gap:4px;width:100%;padding:0 0 4px;font-size:12px;font-weight:600;color:var(--ws-muted)}
+.ws-mtg-pick-row{display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:baseline;padding:5px 6px;border-radius:6px;cursor:pointer}
+.ws-mtg-pick-row:hover{background:var(--ws-hover)}
+.ws-mtg-pick-row>input{grid-row:span 2;align-self:center}
+.ws-mtg-pick-title{min-width:0;font-size:13px;color:var(--ws-text);overflow-wrap:anywhere}
+.ws-mtg-pick-meta{font-size:11.5px;color:var(--ws-muted)}
+.ws-mtg-pick-vault{padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-mtg-pick-vault .ws-select-wrap{width:min(320px,100%)}
+.ws-mtg-picker [data-vault-hint]:empty{display:none}
 .ws-mtg-count{font-size:11px;color:var(--ws-faint);white-space:nowrap}
 .ws-mtg-fold{display:inline-flex;align-items:center;gap:6px;min-width:0;padding:2px 6px 2px 2px;border:0;border-radius:6px;background:none;color:var(--ws-text);font:inherit;font-size:12px;cursor:pointer}
 .ws-mtg-fold:hover{background:var(--ws-hover)}
@@ -2869,13 +2888,28 @@ button.ws-task-src:hover span{color:var(--ws-link)}
    beside the text with its controls spilling past the card. */
 .ws-mtg-speakers-banner>div.ws-mtg-speaker-map{flex:1 1 180px;max-width:100%}
 .ws-mtg-speaker-map label{display:grid;gap:4px;font-size:11px;color:var(--ws-muted);min-width:min(180px,100%)}
-.ws-mtg-tr-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ws-mtg-tr-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;container:ws-mtg-tr/inline-size}
+/* A narrow transcript keeps its speakers on one line: the chips drop the % (the bar under each
+   still shows it, and so does the tooltip). */
+@container ws-mtg-tr (max-width:679px){.ws-mtg-speakers>.ws-mtg-spk small{display:none}}
 .ws-mtg-tr-toolbar .ws-search{width:240px;max-width:100%}
 .ws-mtg-speakers{display:flex;gap:6px;flex-wrap:wrap;min-width:0}
 .ws-mtg-spk{position:relative;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 6px;border:1px solid var(--ws-border);border-radius:15px;background:var(--ws-card-2);color:var(--ws-muted);font-size:12px;overflow:hidden}
 .ws-mtg-spk:first-child{padding-left:10px}
 .ws-mtg-spk i{position:absolute;left:0;bottom:0;height:2px;width:var(--w);background:var(--ws-accent);opacity:.7}
 .ws-mtg-spk small{font-size:10px;color:var(--ws-faint)}
+/* "+N" more speakers: a chip with a few faces; the list hangs from the row's right edge. */
+.ws-mtg-speakers{position:relative}
+.ws-mtg-spk-more{position:static;flex:none}
+.ws-mtg-spk-more>summary{cursor:pointer;padding:0 10px 0 6px}
+.ws-mtg-spk-more>summary:hover,.ws-mtg-spk-more[open]>summary{color:var(--ws-text);border-color:var(--ws-input-hover)}
+.ws-mtg-spk-more .ws-mtg-faces .ws-avatar{box-shadow:0 0 0 2px var(--ws-card-2);font-size:8px}
+.ws-mtg-spk-pop{left:auto;right:0;width:min(300px,80vw);max-height:min(360px,50vh);overflow:auto;padding:6px}
+.ws-mtg-spk-item{display:grid;grid-template-columns:20px minmax(0,1fr) 48px 32px;gap:8px;width:100%;height:32px;padding:0 8px}
+.ws-mtg-spk-item i{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--ws-accent) var(--w),var(--ws-border) var(--w))}
+.ws-mtg-spk-item small{font-size:11px;color:var(--ws-faint);text-align:right}
+.ws-mtg-spk-item .ws-mtg-unknown{width:20px;height:20px}
+.ws-mtg-spk-item .ws-mtg-unknown .ws-icon{width:11px;height:11px}
 .ws-mtg-spk.ws-mtg-on{color:var(--ws-text);border-color:var(--ws-accent);background:color-mix(in srgb,var(--ws-accent) 12%,var(--ws-card))}
 .ws-mtg-tr-info{font-size:12px;padding:0 4px}
 .ws-mtg-lines{padding:6px 0}
