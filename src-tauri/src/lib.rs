@@ -212,6 +212,10 @@ pub fn run() {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
                         .level(log::LevelFilter::Info)
+                        // The default keeps one 40 KB file, about two hours: a plugin fault
+                        // from the night before was gone by morning.
+                        .max_file_size(5_000_000)
+                        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
                         .build(),
                 )?;
             }
