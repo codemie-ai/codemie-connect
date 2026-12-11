@@ -187,6 +187,7 @@ pub fn run() {
                     registry_url: commands::runtime::REGISTRY_LATEST.to_string(),
                     http: updates::http_client(),
                     own_cli: existing_cli_detected,
+                    min_cli: updates::min_cli_from_config().unwrap_or("").to_string(),
                     version_cmd: "codemie --version".to_string(),
                     team: Arc::new(commands::app_updater::running_team_id),
                 },

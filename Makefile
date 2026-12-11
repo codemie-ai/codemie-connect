@@ -14,7 +14,7 @@ APP        := $(TARGET_DIR)/release/bundle/macos/$(PRODUCT).app
 
 .PHONY: help setup stage restage dev run open \
         build build-fast build-app sign notarize \
-        fmt fmt-check lint lint-fix test test-js test-rust test-ui check \
+        fmt fmt-check lint lint-fix test test-js test-rust test-ui check check-floor \
         version clean
 
 help: ## List available targets
@@ -91,7 +91,10 @@ test: test-js test-rust ## Run JS and Rust unit tests
 test-ui: ## Run Playwright UI tests
 	npm run test:ui
 
-check: fmt-check lint test ## Run all quality gates (fmt, clippy, tests)
+check: fmt-check lint test check-floor ## Run all quality gates (fmt, clippy, tests, CLI floor)
+
+check-floor: ## Verify the pinned CLI version meets the gateway floor (config/cli-floor.json)
+	@node -e 'const fs=require("fs");const pinned=JSON.parse(fs.readFileSync("runtime.json","utf8")).cliVersion;const floor=JSON.parse(fs.readFileSync("config/cli-floor.json","utf8")).minimumCliVersion;const parts=(v)=>v.split(".").map(Number);const [p,f]=[parts(pinned),parts(floor)];for(let i=0;i<Math.max(p.length,f.length);i++){const a=p[i]??0,b=f[i]??0;if(a<b){console.error("runtime.json pins CLI "+pinned+" below the gateway floor "+floor);process.exit(1);}if(a>b)break;}console.log("runtime.json pins CLI "+pinned+" >= gateway floor "+floor);'
 
 ## ---- Misc --------------------------------------------------------------
 
