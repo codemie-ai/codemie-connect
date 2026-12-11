@@ -186,9 +186,8 @@ pub struct Core {
 }
 
 /// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
-/// the recorder itself, weakly, so the two don't keep each other; whether the `recording` feature
-/// is on, read again after the plugins change (it reads their manifests); and the meeting each
-/// part being recorded belongs to.
+/// the recorder itself, weakly, so the two don't keep each other; and whether the `recording`
+/// feature is on, read again after the plugins change (it reads their manifests).
 #[derive(Default)]
 struct RecorderLink {
     recorder: std::sync::OnceLock<std::sync::Weak<crate::recording::Recorder>>,
@@ -196,40 +195,44 @@ struct RecorderLink {
     plugins_changed: AtomicU64,
     /// `(changes counted, on)` when the feature was last read.
     active: Mutex<Option<(u64, bool)>>,
-    /// Part stamp -> its meeting id.
-    parts: Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// The recorder reads the calendar and settings through `Core`, which lists its parts on their
 /// meetings and tells plugins and the window what happened. Called with no lock of `Core`'s held.
 impl crate::recording::RecorderSink for Core {
     /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
-    /// workspace shows, from those that started [`RUNNING_MAX_H`] ago to those starting soon.
+    /// workspace shows, starting in `recording::matching::window(now)`.
     fn events_now(&self, now: i64) -> Vec<Record> {
-        use crate::recording::matching::{MATCH_EARLY_MIN, RUNNING_MAX_H};
+        let (from, to) = crate::recording::matching::window(now);
         let read = || -> Result<Vec<Record>> {
             let r = self.repo()?;
             let scope = r.snapshot_scope()?;
             let Some(c) = scope.visible.as_ref() else {
                 return Ok(Vec::new());
             };
-            Ok(r.events_starting(
-                &c.id,
-                now - RUNNING_MAX_H * 3600,
-                now + MATCH_EARLY_MIN * 60,
-            )?
-            .into_iter()
-            .filter(|e| {
-                repository::record_selected(e, &scope.active)
-                    && repository::source_permitted(e, c)
-                    && meeting_alert::alertable(e)
-            })
-            .collect())
+            Ok(r.events_starting(&c.id, from, to)?
+                .into_iter()
+                .filter(|e| {
+                    repository::record_selected(e, &scope.active)
+                        && repository::source_permitted(e, c)
+                        && meeting_alert::alertable(e)
+                })
+                .collect())
         };
         read().unwrap_or_else(|e| {
             log::warn!("recording: the calendar wasn't read: {}", e.message);
             Vec::new()
         })
+    }
+
+    /// The event `id` of the account the active workspace shows, whenever it starts.
+    fn meeting_times(&self, id: &str) -> Option<(i64, i64)> {
+        let r = self.repo().ok()?;
+        let scope = r.snapshot_scope().ok()?;
+        let c = scope.visible.as_ref()?;
+        let e = r.record("event", id, Some(&c.id), None).ok()?;
+        let (start, end) = meeting_alert::span(&e);
+        (start > 0 && end > 0).then_some((start, end))
     }
 
     fn settings(&self) -> crate::recording::RecordingSettings {
@@ -245,17 +248,10 @@ impl crate::recording::RecorderSink for Core {
 
     fn emit(&self, e: crate::recording::RecorderEvent) {
         use crate::recording::RecorderEvent as E;
-        let parts = || {
-            self.recorder
-                .parts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
         match &e {
             E::CallStarted(call) => self.tell_call_started(&call.stamp),
             E::CallEnded { stamp, recording } => self.tell_call_ended(stamp, *recording),
             E::Started { stamp, meeting_id } => {
-                parts().insert(stamp.clone(), meeting_id.clone());
                 let title = self
                     .recording_part_started(meeting_id, stamp, now())
                     .unwrap_or_else(|e| {
@@ -264,13 +260,17 @@ impl crate::recording::RecorderSink for Core {
                     });
                 self.tell_recording_started(stamp, &title);
             }
-            E::Stopped { stamp, reason } => {
-                let at = now();
-                let start = parts()
-                    .remove(stamp)
-                    .and_then(|m| self.recording_part_stopped(&m, stamp, at, *reason).ok())
-                    .map_or(at, |(_, start)| start);
-                self.tell_recording_stopped(stamp, at - start, reason.as_str());
+            E::Stopped {
+                stamp,
+                meeting_id,
+                reason,
+                since,
+                at,
+            } => {
+                if let Err(e) = self.recording_part_stopped(meeting_id, stamp, *at, *reason) {
+                    log::warn!("recording: part {stamp}'s end wasn't saved: {}", e.message);
+                }
+                self.tell_recording_stopped(stamp, at - since, reason.as_str());
             }
             // The popup offers the call, and speech and capture report, in later tasks.
             E::Offer(_) | E::Transcribed { .. } | E::Problem { .. } => {}

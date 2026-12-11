@@ -11,6 +11,12 @@ pub const MATCH_EARLY_MIN: i64 = 10;
 pub const MATCH_LATE_MIN: i64 = 30;
 pub const RUNNING_MAX_H: i64 = 2;
 
+/// From when to when (Unix seconds) a meeting may start for a call at `now` to be it: the
+/// meetings `RecorderSink::events_now` gives.
+pub fn window(now: i64) -> (i64, i64) {
+    (now - RUNNING_MAX_H * 3600, now + MATCH_EARLY_MIN * 60)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Match {
     /// This meeting's call (its event id).

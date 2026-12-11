@@ -1,7 +1,9 @@
 //! Arms (spec §3): each choice to record (Record, Join & record, Always) writes one, and the next
-//! call that is its own takes it. One at a time, single-use: taken before the recording starts and
-//! used up even if the start fails. It expires after [`ARM_EXPIRES_S`]; one waiting for its own
-//! meeting's call lasts until that meeting ends. Setting, cancelling, expiring and taking all hold
+//! call that is its own takes it; every recording starts by taking one. One at a time, single-use:
+//! taken before the recording starts and used up even if the start fails. It expires after
+//! [`ARM_EXPIRES_S`]; one waiting for its own meeting's call lasts until that meeting ends. Join &
+//! record opens its meeting in Teams, so for [`JOIN_TAKES_S`] its arm takes the next call whatever
+//! the call matched. Setting, cancelling, expiring and taking all hold
 //! one lock, so none of them acts on an arm another one just changed.
 use super::CallInfo;
 use serde::Serialize;
@@ -9,6 +11,8 @@ use std::sync::{Mutex, PoisonError};
 
 /// An arm lives this long (seconds) unless it waits for a meeting that ends later.
 pub const ARM_EXPIRES_S: i64 = 900;
+/// A Join & record arm takes any call starting this long (seconds) after it was written.
+pub const JOIN_TAKES_S: i64 = 600;
 
 /// Who wrote the arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -18,8 +22,7 @@ pub enum ArmBy {
     Record,
     /// Join & record.
     JoinRecord,
-    /// A meeting or series set to "Always record".
-    #[allow(dead_code)] // Written by the per-meeting setting (a later task).
+    /// "Always record" (the setting, or a meeting's own in a later task).
     Always,
 }
 
@@ -65,7 +68,8 @@ impl Arms {
     }
 
     /// The arm `call` takes at `now`, which is then gone: one with no meeting is taken by any
-    /// call, one for a meeting only by that meeting's call. An expired arm is dropped.
+    /// call, one for a meeting only by that meeting's call (or, Join & record's, by any call in
+    /// its first [`JOIN_TAKES_S`]). An expired arm is dropped.
     pub fn take(&self, now: i64, call: &CallInfo) -> Option<Arm> {
         let mut slot = self.slot();
         let arm = slot.as_ref()?;
@@ -73,11 +77,12 @@ impl Arms {
             *slot = None;
             return None;
         }
-        if arm
+        let its_call = arm
             .meeting_id
             .as_ref()
-            .is_some_and(|m| call.meeting_id.as_ref() != Some(m))
-        {
+            .is_none_or(|m| call.meeting_id.as_ref() == Some(m));
+        let joined = arm.by == ArmBy::JoinRecord && now - arm.at <= JOIN_TAKES_S;
+        if !its_call && !joined {
             return None;
         }
         slot.take()
@@ -159,6 +164,22 @@ mod tests {
         // Once the meeting is over it's gone.
         arms.set(arm(Some("m-a"), Some(end)));
         assert_eq!(arms.take(end, &call(Some("m-a"))), None);
+    }
+
+    #[test]
+    fn a_join_arm_takes_any_call_for_10_min() {
+        let arms = Arms::default();
+        let join = Arm {
+            by: ArmBy::JoinRecord,
+            ..arm(Some("m-a"), Some(T + 3600))
+        };
+        arms.set(join.clone());
+        assert_eq!(arms.take(T + JOIN_TAKES_S, &call(None)), Some(join.clone()));
+        arms.set(join);
+        assert_eq!(arms.take(T + JOIN_TAKES_S + 1, &call(Some("m-b"))), None);
+        assert!(arms
+            .take(T + JOIN_TAKES_S + 1, &call(Some("m-a")))
+            .is_some());
     }
 
     #[test]

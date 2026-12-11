@@ -124,7 +124,7 @@ pub fn due(event: &Record, now: i64, lead_min: i64) -> bool {
 }
 
 /// The event's start and end, Unix seconds (0 when missing).
-fn span(event: &Record) -> (i64, i64) {
+pub(crate) fn span(event: &Record) -> (i64, i64) {
     let at = |k: &str| graph::timestamp(event.data[k].as_str().unwrap_or(""));
     (at("start"), at("end"))
 }

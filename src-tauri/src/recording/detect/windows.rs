@@ -13,7 +13,7 @@ use windows::Win32::Media::Audio::{
     IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -69,12 +69,28 @@ fn teams_tree() -> HashSet<u32> {
     }
 }
 
+/// This thread in COM's multithreaded apartment: joined once, left when the thread ends.
+struct Com(bool);
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances this thread's successful CoInitializeEx.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+thread_local! {
+    // SAFETY: joins this thread to the multithreaded apartment.
+    static COM: Com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+}
+
 /// Whether an active capture session belongs to a process in `tree`.
 fn capturing(tree: &HashSet<u32>) -> windows::core::Result<bool> {
-    // SAFETY: COM calls on this thread's multithreaded apartment (joined here, never left: the
-    // watcher's thread lives as long as Connect).
+    COM.with(|_| ());
+    // SAFETY: COM calls on this thread's apartment, joined above.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoints = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
         for i in 0..endpoints.GetCount()? {

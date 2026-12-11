@@ -85,16 +85,15 @@ impl Core {
     }
 
     /// Part `stamp` of meeting `meeting_id` stopped at `at`: next it is transcribed, unless it
-    /// failed. An ad-hoc call's meeting ends with it. Answers the meeting's title and the part's
-    /// start.
+    /// failed. An ad-hoc call's meeting ends with it.
     pub(crate) fn recording_part_stopped(
         &self,
         meeting_id: &str,
         stamp: &str,
         at: i64,
         reason: StopReason,
-    ) -> Result<(String, i64)> {
-        let m = self.change_recorded(meeting_id, |m| {
+    ) -> Result<()> {
+        self.change_recorded(meeting_id, |m| {
             if let Some(part) = m.recordings.iter_mut().rev().find(|p| p.stamp == stamp) {
                 part.end = Some(at);
                 part.state = if reason == StopReason::Failed {
@@ -112,13 +111,7 @@ impl Core {
                 m.state = MeetingState::Pending;
             }
         })?;
-        let start = m
-            .recordings
-            .iter()
-            .rev()
-            .find(|p| p.stamp == stamp)
-            .map_or(at, |p| p.start);
-        Ok((m.title, start))
+        Ok(())
     }
 
     /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
@@ -183,6 +176,68 @@ mod tests {
         assert!(snapshot.records.iter().any(|x| x.id == id));
     }
 
+    /// Core, as the recorder's sink, saves a stopped part's end at the time the stop carries (a
+    /// sleep's is when the computer was last awake, not when it woke).
+    #[test]
+    fn a_stopped_part_keeps_the_time_it_stopped() {
+        use crate::recording::{RecorderEvent, RecorderSink};
+        let e = env();
+        let at = graph::timestamp(START);
+        let id = e
+            .core
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .unwrap();
+        let stamp = "2026-11-04_140000".to_string();
+        RecorderSink::emit(
+            &*e.core,
+            RecorderEvent::Started {
+                stamp: stamp.clone(),
+                meeting_id: id.clone(),
+            },
+        );
+        RecorderSink::emit(
+            &*e.core,
+            RecorderEvent::Stopped {
+                stamp,
+                meeting_id: id.clone(),
+                reason: StopReason::ComputerSlept,
+                since: at,
+                at: at + 600,
+            },
+        );
+        let r = e.core.repo().unwrap();
+        let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
+        assert_eq!(m.recordings[0].end, Some(at + 600));
+        assert_eq!(m.recordings[0].state, PartState::Transcribing);
+        assert_eq!(m.end, rfc3339(at + 600));
+    }
+
+    /// An arm written 20 minutes before its meeting gets the meeting's times from Core, though the
+    /// meetings a call may be (`events_now`) don't include it yet.
+    #[test]
+    fn an_arm_gets_its_meetings_times_from_core() {
+        use crate::recording::{Recorder, RecorderSink, RecorderState};
+        let e = env();
+        put(
+            &e.core,
+            event("m-arm", "Weekly sync", START, END, json!({})),
+        );
+        let (start, end) = (graph::timestamp(START), graph::timestamp(END));
+        let now = start - 20 * 60;
+        assert!(e.core.events_now(start).iter().any(|r| r.id == "m-arm"));
+        assert!(!e.core.events_now(now).iter().any(|r| r.id == "m-arm"));
+        assert_eq!(e.core.meeting_times("m-arm"), Some((start, end)));
+        assert_eq!(e.core.meeting_times("m-none"), None);
+        // The feature on, as a plugin turns it.
+        *e.core.recorder.active.lock().unwrap() = Some((0, true));
+        let rec = Recorder::with_clock(e.core.clone(), Box::new(move || now * 1000));
+        rec.join_record("m-arm".into()).unwrap();
+        let RecorderState::Armed(arm) = rec.state() else {
+            panic!("armed: {:?}", rec.state())
+        };
+        assert_eq!((arm.start, arm.end, arm.at), (Some(start), Some(end), now));
+    }
+
     /// `meeting-recordings.json`: an ad-hoc call's meeting and a calendar meeting, each with a
     /// part recorded (one stopped, one going), as the snapshot carries them.
     #[test]
@@ -205,11 +260,9 @@ mod tests {
         e.core
             .recording_part_started(&adhoc, "2026-11-04_140000", at)
             .unwrap();
-        let (title, start) = e
-            .core
+        e.core
             .recording_part_stopped(&adhoc, "2026-11-04_140000", at + 1200, StopReason::User)
             .unwrap();
-        assert_eq!((title.as_str(), start), ("Call with Anna Koval", at));
         assert_eq!(
             e.core
                 .recording_part_started("m-rec", "2026-11-04_140500", at + 300)

@@ -372,6 +372,13 @@ const SENT: &[&str] = &[
     "sources_changed",
     "shared_changed",
 ];
+/** The events Connect sends only while meeting recording is on. */
+const WHILE_RECORDING: &[&str] = &[
+    "call_started",
+    "call_ended",
+    "recording_started",
+    "recording_stopped",
+];
 /** Events Echo defines for things Connect doesn't have: it keeps no threads, so these never
  *  happen there. */
 const NEVER: &[&str] = &["thread_synced", "threads_changed"];
@@ -585,6 +592,9 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             let mut lines = vec![];
             if !known.is_empty() {
                 lines.push(format!("Know when {}", join_words(&known)));
+            }
+            if on.iter().any(|o| WHILE_RECORDING.contains(&o.as_str())) {
+                lines.push("Calls and recordings are told while meeting recording is on".into());
             }
             if !never.is_empty() {
                 lines.push(format!(
@@ -925,7 +935,8 @@ mod tests {
         assert_eq!(
             by("events").text,
             "Know when a recording starts, a recording stops, a call's transcript is ready, a \
-             call's minutes are written and your mail, chat or calendar change"
+             call's minutes are written and your mail, chat or calendar change. Calls and \
+             recordings are told while meeting recording is on"
         );
         assert_eq!(by("events").support, Support::Supported);
         // Its reads are there, but Connect has no clients or threads: those read as empty.
@@ -1009,7 +1020,8 @@ mod tests {
         assert_eq!(calls.support, Support::Supported);
         assert_eq!(
             calls.text,
-            "Know when a call starts, a call ends and a call's minutes are written"
+            "Know when a call starts, a call ends and a call's minutes are written. Calls and \
+             recordings are told while meeting recording is on"
         );
         // Only things that never happen in Connect: nothing will ever come.
         let never = line(

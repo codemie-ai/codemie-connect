@@ -4,9 +4,11 @@
 //! going when it turns off finishes normally.
 //!
 //! The watcher (`watch`) asks the detector once a second, with no lock held, and tells the
-//! [`Recorder`] when a call starts or ends. Recording starts only from the person's choice: an
-//! arm ([`Arms`], Record or Join & record before the call), Record during it, or the "Always"
-//! setting; otherwise the call is only offered ([`RecorderEvent::Offer`]). Stop ends the part
+//! [`Recorder`] when a call starts or ends. Recording starts only from the person's choice, and
+//! always by taking an arm ([`Arms`]): one written before the call (Record, Join & record), or
+//! written and taken at once (Record during the call, the calendar's "Always" setting); otherwise
+//! the call is only offered ([`RecorderEvent::Offer`]). Other calls are never recorded by
+//! themselves: their "Always" is Ask (spec §3). Stop ends the part
 //! being recorded, and nothing starts again by itself until that call ends; Record again makes a
 //! new part of the same meeting. One recording at a time.
 //!
@@ -128,9 +130,13 @@ pub enum RecorderEvent {
         stamp: String,
         meeting_id: String,
     },
+    /// A part stopped at `at` (Unix seconds); it started at `since`.
     Stopped {
         stamp: String,
+        meeting_id: String,
         reason: StopReason,
+        since: i64,
+        at: i64,
     },
     #[allow(dead_code)] // Speech (a later task).
     Transcribed {
@@ -154,8 +160,11 @@ pub enum RecorderEvent {
 
 /// Where the recorder reads the calendar and settings and tells what happened (`Core`).
 pub trait RecorderSink: Send + Sync {
-    /// The Teams meetings on the selected calendars a call at `now` may be.
+    /// The Teams meetings on the selected calendars a call at `now` may be: those starting in
+    /// [`matching::window`].
     fn events_now(&self, now: i64) -> Vec<Record>;
+    /// The start and end (Unix seconds) of calendar meeting `id`, whenever it is.
+    fn meeting_times(&self, id: &str) -> Option<(i64, i64)>;
     fn settings(&self) -> RecordingSettings;
     /// Whether the `recording` feature is on. Asked once a second: kept cheap.
     fn active(&self) -> bool;
@@ -189,6 +198,9 @@ struct Part {
     meeting_id: String,
     since: i64,
     live: LiveState,
+    /// The arm that started it.
+    #[cfg_attr(not(test), allow(dead_code))] // Read by tests; the top bar's (a later task).
+    by: ArmBy,
 }
 
 #[derive(Debug, Default)]
@@ -198,6 +210,8 @@ struct Inner {
     /// The meeting this call records into: its own, or the one an earlier part made.
     meeting: Option<String>,
     part: Option<Part>,
+    /// When the last part started: the next starts a second later at least, so its stamp differs.
+    last_start: Option<i64>,
 }
 
 pub struct Recorder {
@@ -212,12 +226,6 @@ pub struct Recorder {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn time(v: &serde_json::Value) -> Option<i64> {
-    v.as_str()
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| t.timestamp())
 }
 
 impl Recorder {
@@ -281,7 +289,7 @@ impl Recorder {
     /// is its own or its setting says Always; otherwise it is offered (Ask) or left (Manual).
     pub fn call_started(&self, at: i64) {
         let _turn = self.turn();
-        if lock(&self.inner).call.is_some() {
+        if self.quitting() || lock(&self.inner).call.is_some() {
             return;
         }
         let mut call = CallInfo {
@@ -305,39 +313,54 @@ impl Recorder {
                 .map(String::from);
             call.meeting_id = Some(id);
         }
+        let recording = self.recording();
+        let mut armed = if recording {
+            None
+        } else {
+            self.arms.take(at, &call)
+        };
+        // Join & record's call is its meeting's, whatever it matched.
+        if let Some(id) = armed.as_ref().and_then(|a| a.meeting_id.clone()) {
+            if call.meeting_id.as_ref() != Some(&id) {
+                call.title = None;
+                call.meeting_id = Some(id);
+            }
+        }
         {
             let mut inner = lock(&self.inner);
             inner.call = Some(call.clone());
             inner.meeting = call.meeting_id.clone();
         }
         self.sink.emit(RecorderEvent::CallStarted(call.clone()));
-        if self.recording() {
+        if recording {
             return;
         }
         let settings = self.sink.settings();
-        if self.arms.take(at, &call).is_some() {
-            self.start(&call, at, None, &settings);
-            return;
+        if armed.is_none() {
+            let when = match (&call.meeting_id, settings.other_calls) {
+                (Some(_), _) => settings.calendar,
+                (None, When::Always) => When::Ask,
+                (None, when) => when,
+            };
+            match when {
+                When::Always => armed = self.arm_now(&call, ArmBy::Always, at),
+                When::Ask => self.sink.emit(RecorderEvent::Offer(call.clone())),
+                When::Manual => {}
+            }
         }
-        let when = if call.meeting_id.is_some() {
-            settings.calendar
-        } else {
-            settings.other_calls
-        };
-        match when {
-            When::Always => self.start(&call, at, None, &settings),
-            When::Ask => self.sink.emit(RecorderEvent::Offer(call)),
-            When::Manual => {}
+        if let Some(arm) = armed {
+            self.start(&call, at, arm.meeting_id, arm.by, &settings);
         }
     }
 
-    /// Teams let the microphone go and no rejoin came: the call and its recording are over.
-    pub fn call_ended(&self) {
+    /// Teams let the microphone go at `at` (Unix seconds) and no rejoin came: the call and its
+    /// recording are over.
+    pub fn call_ended(&self, at: i64) {
         let _turn = self.turn();
         let Some(call) = lock(&self.inner).call.take() else {
             return;
         };
-        let recording = self.close(StopReason::CallEnded);
+        let recording = self.close(StopReason::CallEnded, at);
         lock(&self.inner).meeting = None;
         if self.sink.active() {
             self.sink.emit(RecorderEvent::CallEnded {
@@ -347,17 +370,18 @@ impl Recorder {
         }
     }
 
-    /// The computer slept (the wall clock jumped): the part being recorded closes.
-    pub fn slept(&self) {
+    /// The computer slept after `at` (Unix seconds), the last time it was seen awake: the part
+    /// being recorded closes then.
+    pub fn slept(&self, at: i64) {
         let _turn = self.turn();
-        self.close(StopReason::ComputerSlept);
+        self.close(StopReason::ComputerSlept, at);
     }
 
-    /// Connect quits: the part being recorded closes, and the watcher stops.
+    /// Connect quits: the part being recorded closes, nothing starts after, and the watcher stops.
     pub fn quit(&self) {
         self.quitting.store(true, Ordering::SeqCst);
         let _turn = self.turn();
-        self.close(StopReason::Quit);
+        self.close(StopReason::Quit, self.now());
     }
 
     /// The feature is off and nothing records: the call is forgotten and the arm dropped.
@@ -381,8 +405,13 @@ impl Recorder {
         let now = self.now();
         let call = lock(&self.inner).call.clone();
         match call {
-            Some(call) => self.start(&call, now, meeting, &self.sink.settings()),
-            None => self.arm(meeting, ArmBy::Record, now),
+            Some(call) => {
+                if let Some(arm) = self.arm_now(&call, ArmBy::Record, now) {
+                    let into = meeting.or(arm.meeting_id);
+                    self.start(&call, now, into, arm.by, &self.sink.settings());
+                }
+            }
+            None => self.arms.set(self.new_arm(meeting, ArmBy::Record, now)),
         }
         Ok(())
     }
@@ -396,9 +425,13 @@ impl Recorder {
         let call = lock(&self.inner).call.clone();
         match call {
             Some(call) if call.meeting_id.as_ref() == Some(&meeting_id) => {
-                self.start(&call, now, Some(meeting_id), &self.sink.settings())
+                if let Some(arm) = self.arm_now(&call, ArmBy::JoinRecord, now) {
+                    self.start(&call, now, arm.meeting_id, arm.by, &self.sink.settings());
+                }
             }
-            _ => self.arm(Some(meeting_id), ArmBy::JoinRecord, now),
+            _ => self
+                .arms
+                .set(self.new_arm(Some(meeting_id), ArmBy::JoinRecord, now)),
         }
         Ok(())
     }
@@ -407,7 +440,7 @@ impl Recorder {
     #[allow(dead_code)] // The popup and the top bar (later tasks).
     pub fn stop(&self) {
         let _turn = self.turn();
-        self.close(StopReason::User);
+        self.close(StopReason::User, self.now());
     }
 
     /// Drops the arm waiting for a call.
@@ -418,6 +451,9 @@ impl Recorder {
     }
 
     fn ready(&self) -> Result<()> {
+        if self.quitting() {
+            return Err(WorkspaceError::new("quitting", "Connect is quitting."));
+        }
         if !self.sink.active() {
             return Err(WorkspaceError::new(
                 "recording_off",
@@ -433,27 +469,45 @@ impl Recorder {
         Ok(())
     }
 
-    fn arm(&self, meeting_id: Option<String>, by: ArmBy, now: i64) {
-        let times = meeting_id.as_ref().and_then(|id| {
-            self.sink
-                .events_now(now)
-                .into_iter()
-                .find(|e| &e.id == id)
-                .map(|e| (time(&e.data["start"]), time(&e.data["end"])))
-        });
-        let (start, end) = times.unwrap_or_default();
-        self.arms.set(Arm {
+    /// An arm for `meeting_id`'s call (any call for `None`), with its meeting's times.
+    fn new_arm(&self, meeting_id: Option<String>, by: ArmBy, at: i64) -> Arm {
+        let times = meeting_id
+            .as_deref()
+            .and_then(|id| self.sink.meeting_times(id));
+        Arm {
             meeting_id,
-            start,
-            end,
-            at: now,
+            start: times.map(|t| t.0),
+            end: times.map(|t| t.1),
+            at,
             by,
-        });
+        }
+    }
+
+    /// Writes an arm for `call`, on now, and takes it: the one way every recording starts. An
+    /// arm waiting for another meeting's call stays.
+    fn arm_now(&self, call: &CallInfo, by: ArmBy, at: i64) -> Option<Arm> {
+        let waiting = self.arms.peek(at);
+        self.arms.set(self.new_arm(call.meeting_id.clone(), by, at));
+        let taken = self.arms.take(at, call);
+        if let Some(w) = waiting {
+            self.arms.set(w);
+        }
+        taken
     }
 
     /// Starts a part of `call` at `at`, into `meeting` when given, else the meeting this call
     /// records into, else a new ad-hoc meeting.
-    fn start(&self, call: &CallInfo, at: i64, meeting: Option<String>, s: &RecordingSettings) {
+    fn start(
+        &self,
+        call: &CallInfo,
+        at: i64,
+        meeting: Option<String>,
+        by: ArmBy,
+        s: &RecordingSettings,
+    ) {
+        let at = lock(&self.inner)
+            .last_start
+            .map_or(at, |last| at.max(last + 1));
         let meeting = meeting.or_else(|| lock(&self.inner).meeting.clone());
         let meeting_id = meeting.unwrap_or_else(|| {
             self.sink.ensure_adhoc(
@@ -472,24 +526,29 @@ impl Recorder {
             } else {
                 LiveState::Live
             },
+            by,
         };
         let stamp = part.stamp.clone();
         {
             let mut inner = lock(&self.inner);
             inner.meeting = Some(meeting_id.clone());
             inner.part = Some(part);
+            inner.last_start = Some(at);
         }
         self.sink.emit(RecorderEvent::Started { stamp, meeting_id });
     }
 
-    /// Ends the part being recorded, if any; says whether one was.
-    fn close(&self, reason: StopReason) -> bool {
+    /// Ends the part being recorded, if any, at `at`; says whether one was.
+    fn close(&self, reason: StopReason, at: i64) -> bool {
         let Some(part) = lock(&self.inner).part.take() else {
             return false;
         };
         self.sink.emit(RecorderEvent::Stopped {
             stamp: part.stamp,
+            meeting_id: part.meeting_id,
             reason,
+            since: part.since,
+            at: at.max(part.since),
         });
         true
     }
@@ -501,6 +560,12 @@ pub(crate) mod testkit {
     use super::*;
     use std::sync::atomic::AtomicI64;
 
+    fn time(v: &serde_json::Value) -> Option<i64> {
+        v.as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp())
+    }
+
     #[derive(Default)]
     pub struct FakeSink {
         pub on: AtomicBool,
@@ -511,8 +576,19 @@ pub(crate) mod testkit {
     }
 
     impl RecorderSink for FakeSink {
-        fn events_now(&self, _now: i64) -> Vec<Record> {
-            lock(&self.events).clone()
+        /// As `Core` gives them: those starting in [`matching::window`].
+        fn events_now(&self, now: i64) -> Vec<Record> {
+            let (from, to) = matching::window(now);
+            lock(&self.events)
+                .iter()
+                .filter(|e| time(&e.data["start"]).is_some_and(|s| (from..=to).contains(&s)))
+                .cloned()
+                .collect()
+        }
+        fn meeting_times(&self, id: &str) -> Option<(i64, i64)> {
+            let events = lock(&self.events);
+            let e = events.iter().find(|e| e.id == id)?;
+            Some((time(&e.data["start"])?, time(&e.data["end"])?))
         }
         fn settings(&self) -> RecordingSettings {
             lock(&self.settings).clone()
@@ -576,6 +652,8 @@ mod tests {
         sink: Arc<FakeSink>,
         rec: Arc<Recorder>,
         clock: Arc<AtomicI64>,
+        /// The awake clock (ms): stops while the computer sleeps.
+        awake: i64,
         mic: FakeDetector,
         watcher: Watcher,
     }
@@ -591,6 +669,7 @@ mod tests {
                 sink,
                 rec,
                 clock,
+                awake: 0,
                 mic,
                 watcher,
             }
@@ -604,12 +683,34 @@ mod tests {
             self.clock.load(Ordering::SeqCst) / 1000
         }
 
+        /// Moves the wall clock to `at` (seconds), as a sleep does.
+        fn set_clock(&self, at: i64) {
+            self.clock.store(at * 1000, Ordering::SeqCst);
+        }
+
+        /// `secs` seconds with no step, both clocks running: a busy computer.
+        fn stall(&mut self, secs: i64) {
+            self.clock.fetch_add(secs * 1000, Ordering::SeqCst);
+            self.awake += secs * 1000;
+        }
+
+        /// `secs` seconds asleep: the wall clock runs, the awake clock doesn't.
+        fn sleep(&mut self, secs: i64) {
+            self.clock.fetch_add(secs * 1000, Ordering::SeqCst);
+        }
+
+        /// The part being recorded's arm.
+        fn part_by(&self) -> Option<ArmBy> {
+            lock(&self.rec.inner).part.as_ref().map(|p| p.by)
+        }
+
         /// `secs` seconds of the watcher's steps with Teams holding the mic or not.
         fn run(&mut self, secs: usize, held: bool) {
             self.mic.hold(held);
             for _ in 0..secs {
                 let t = self.clock.fetch_add(1000, Ordering::SeqCst) + 1000;
-                self.watcher.step(&self.rec, t);
+                self.awake += 1000;
+                self.watcher.step(&self.rec, t, self.awake);
             }
         }
 
@@ -700,9 +801,13 @@ mod tests {
         assert_eq!(
             rig.told(),
             [
+                // It stopped when Teams let the microphone go.
                 RecorderEvent::Stopped {
                     stamp: stamp(TEN),
-                    reason: StopReason::CallEnded
+                    meeting_id: "sync".into(),
+                    reason: StopReason::CallEnded,
+                    since: TEN,
+                    at: TEN + 3,
                 },
                 RecorderEvent::CallEnded {
                     stamp: stamp(TEN),
@@ -728,7 +833,10 @@ mod tests {
             rig.told(),
             [RecorderEvent::Stopped {
                 stamp: stamp(TEN),
-                reason: StopReason::User
+                meeting_id: "sync".into(),
+                reason: StopReason::User,
+                since: TEN,
+                at: TEN + 1,
             }]
         );
         // The same call goes on for a minute: it isn't recorded again by itself.
@@ -801,23 +909,75 @@ mod tests {
         rig.settings(|s| s.calendar = When::Always);
         rig.run(2, true);
         rig.told();
-        // 30 s late is still a step (a busy machine), over 30 s the computer slept.
-        rig.clock.fetch_add(29_000, Ordering::SeqCst);
+        // 30 s asleep is still a step, over 30 s the computer slept: the part closes when it was
+        // last seen awake, not when it woke.
+        rig.sleep(29);
         rig.run(1, true);
         assert!(rig.told().is_empty());
-        rig.clock.fetch_add(30_000, Ordering::SeqCst);
+        let awake = rig.now();
+        rig.sleep(40);
         rig.run(1, true);
         assert_eq!(
             rig.told(),
             [RecorderEvent::Stopped {
                 stamp: stamp(TEN),
-                reason: StopReason::ComputerSlept
+                meeting_id: "sync".into(),
+                reason: StopReason::ComputerSlept,
+                since: TEN,
+                at: awake,
             }]
         );
         // The call goes on after the sleep: it isn't recorded again by itself.
         rig.run(10, true);
         assert!(rig.told().is_empty());
         assert!(!rig.rec.recording());
+    }
+
+    #[test]
+    fn a_stall_is_not_sleep() {
+        // A busy computer (App Nap, low priority) misses 40 s of steps; both clocks ran.
+        let mut rig = Rig::at(TEN - 1);
+        rig.settings(|s| s.calendar = When::Always);
+        rig.run(2, true);
+        rig.told();
+        rig.stall(40);
+        rig.run(5, true);
+        assert!(rig.told().is_empty());
+        assert!(rig.rec.recording());
+        // A clock set back an hour is no sleep either, and the call goes on.
+        rig.set_clock(TEN - 3600);
+        rig.run(5, true);
+        assert!(rig.told().is_empty());
+        assert!(rig.rec.recording());
+    }
+
+    #[test]
+    fn every_start_takes_an_arm() {
+        // Join & record for a later meeting, written over 10 minutes before this call.
+        let mut rig = Rig::at(TEN - 11 * 60);
+        lock(&rig.sink.events).push(event("later", "Later", TEN + 3600, 30));
+        rig.settings(|s| s.calendar = When::Always);
+        rig.rec.join_record("later".into()).unwrap();
+        let waiting = rig.rec.arms.peek(rig.now());
+        rig.run(11 * 60, false);
+        rig.run(1, true);
+        // Always records through an arm of its own; the one waiting stays.
+        assert_eq!(Rig::started(&rig.told()).len(), 1);
+        assert_eq!(rig.part_by(), Some(ArmBy::Always));
+        assert_eq!(rig.rec.arms.peek(rig.now()), waiting);
+        // So does Record during the call.
+        rig.rec.stop();
+        rig.rec.record_now(None).unwrap();
+        assert_eq!(rig.part_by(), Some(ArmBy::Record));
+        assert_eq!(rig.rec.arms.peek(rig.now()), waiting);
+        // And Join & record when its call is on.
+        rig.rec.stop();
+        rig.rec.join_record("sync".into()).unwrap();
+        assert_eq!(rig.part_by(), Some(ArmBy::JoinRecord));
+        assert_eq!(rig.rec.arms.peek(rig.now()), waiting);
+        // Nothing starts once Connect quits.
+        rig.rec.quit();
+        assert_eq!(rig.rec.record_now(None).unwrap_err().code, "quitting");
     }
 
     #[test]
@@ -852,19 +1012,17 @@ mod tests {
         rig.run(10, true);
         assert!(rig.rec.recording());
         rig.run(13, false);
-        assert_eq!(
-            rig.told(),
-            [RecorderEvent::Stopped {
-                stamp: part,
-                reason: StopReason::CallEnded
-            }]
+        let told = rig.told();
+        assert!(
+            matches!(&told[..], [RecorderEvent::Stopped { stamp, reason: StopReason::CallEnded, .. }] if *stamp == part),
+            "{told:?}"
         );
     }
 
     #[test]
     fn armed_meeting_ignores_other_calls() {
-        // Join & record 20 minutes before the meeting: the arm waits for its call until it ends.
-        let mut rig = Rig::at(TEN - 20 * 60);
+        // Join & record 25 minutes before the meeting: the arm waits for its call until it ends.
+        let mut rig = Rig::at(TEN - 25 * 60);
         lock(&rig.sink.events).push(event("early", "Early chat", TEN - 15 * 60, 10));
         rig.rec.join_record("sync".into()).unwrap();
         let RecorderState::Armed(arm) = rig.rec.state() else {
@@ -874,8 +1032,8 @@ mod tests {
             (arm.meeting_id.as_deref(), arm.end, arm.by),
             (Some("sync"), Some(TEN + 30 * 60), ArmBy::JoinRecord)
         );
-        // A call matched to another meeting doesn't take it.
-        rig.clock.store((TEN - 15 * 60) * 1000, Ordering::SeqCst);
+        // A call matched to another meeting, over 10 minutes later, doesn't take it.
+        rig.set_clock(TEN - 14 * 60);
         rig.run(5, true);
         let told = rig.told();
         assert!(Rig::started(&told).is_empty(), "{told:?}");
@@ -900,13 +1058,66 @@ mod tests {
         };
         assert_eq!(rig.rec.arms.take(TEN, &call), None);
         // Its own call does, past the 15 minutes an arm lasts otherwise.
-        rig.clock.store(TEN * 1000, Ordering::SeqCst);
+        rig.set_clock(TEN);
         rig.told();
         rig.run(2, true);
         assert_eq!(
             Rig::started(&rig.told()),
             [(stamp(TEN + 1), "sync".to_string())]
         );
+    }
+
+    #[test]
+    fn join_record_takes_the_next_call_within_10_min() {
+        // Join & record opens the meeting in Teams: the next call, a minute later, is that
+        // meeting's, though it is too early to match it.
+        let mut rig = Rig::at(TEN - 20 * 60);
+        rig.rec.join_record("sync".into()).unwrap();
+        rig.run(60, false);
+        rig.run(1, true);
+        let told = rig.told();
+        assert_eq!(
+            Rig::started(&told),
+            [(stamp(TEN - 19 * 60 + 1), "sync".to_string())]
+        );
+        assert!(!told.iter().any(|e| matches!(e, RecorderEvent::Offer(_))));
+        assert!(lock(&rig.sink.adhoc).is_empty());
+        // Past 10 minutes, a call that isn't the meeting's leaves the arm waiting.
+        let mut rig = Rig::at(TEN - 25 * 60);
+        rig.rec.join_record("sync".into()).unwrap();
+        rig.run(11 * 60, false);
+        rig.run(1, true);
+        assert!(Rig::started(&rig.told()).is_empty());
+        assert!(matches!(rig.rec.state(), RecorderState::Armed(_)));
+    }
+
+    #[test]
+    fn other_calls_always_is_asked() {
+        // Other calls are Ask or Manual (spec §3): Always there is Ask.
+        let mut rig = Rig::at(TEN + 3600);
+        rig.settings(|s| {
+            s.calendar = When::Always;
+            s.other_calls = When::Always;
+        });
+        rig.run(2, true);
+        let told = rig.told();
+        assert!(Rig::started(&told).is_empty(), "{told:?}");
+        assert!(
+            matches!(&told[..], [RecorderEvent::CallStarted(_), RecorderEvent::Offer(c)] if c.meeting_id.is_none())
+        );
+    }
+
+    #[test]
+    fn stop_then_record_in_the_same_second_is_a_new_part() {
+        let mut rig = Rig::at(TEN - 1);
+        rig.settings(|s| s.calendar = When::Always);
+        rig.run(1, true);
+        rig.rec.stop();
+        rig.rec.record_now(None).unwrap();
+        let parts = Rig::started(&rig.told());
+        assert_eq!(parts.len(), 2);
+        assert_ne!(parts[0].0, parts[1].0, "two parts, two stamps");
+        assert_eq!(parts[1].1, "sync");
     }
 
     #[test]
