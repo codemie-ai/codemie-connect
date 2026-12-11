@@ -16,8 +16,7 @@ use objc2_core_audio::{
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioProcessPropertyDevices,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
-    AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
-    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
+    AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, CATapDescription, CATapMuteBehavior,
 };
@@ -36,6 +35,29 @@ use std::sync::Arc;
 
 /// Seconds of audio the ring buffer holds if the writer falls behind.
 const RING_S: usize = 10;
+
+type CreateTap = unsafe extern "C-unwind" fn(*const CATapDescription, *mut AudioObjectID) -> i32;
+type DestroyTap = unsafe extern "C-unwind" fn(AudioObjectID) -> i32;
+
+/// The process tap calls (macOS 14.2+), looked up when first used rather than linked, so Connect
+/// still launches on macOS 10.15–14.1, where they don't exist.
+fn tap_calls() -> Option<(CreateTap, DestroyTap)> {
+    static CALLS: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
+    let (create, destroy) = (*CALLS.get_or_init(|| {
+        // SAFETY: looks up two C symbols of CoreAudio, already loaded, by name.
+        let find = |name: &CStr| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) as usize };
+        let create = find(c"AudioHardwareCreateProcessTap");
+        let destroy = find(c"AudioHardwareDestroyProcessTap");
+        (create != 0 && destroy != 0).then_some((create, destroy))
+    }))?;
+    // SAFETY: both are the CoreAudio functions of these signatures (AudioHardware.h).
+    unsafe {
+        Some((
+            std::mem::transmute::<usize, CreateTap>(create),
+            std::mem::transmute::<usize, DestroyTap>(destroy),
+        ))
+    }
+}
 
 fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -220,6 +242,8 @@ impl Tap {
     /// Taps `processes` (Core Audio process objects) mixed to mono; or every process when
     /// `processes` is empty (the permission probe).
     pub(crate) fn open(processes: &[AudioObjectID]) -> Result<Tap> {
+        // Before anything of 14.2's, CATapDescription among them, is touched.
+        let (create, _) = tap_calls().ok_or("process taps need macOS 14.2 or later")?;
         let ids: Vec<_> = processes.iter().map(|&p| NSNumber::new_u32(p)).collect();
         let list = NSArray::from_retained_slice(&ids);
         // SAFETY: a new description of a private, unmuted mono tap.
@@ -239,7 +263,7 @@ impl Tap {
         };
         let mut tap: AudioObjectID = 0;
         // SAFETY: `desc` is a valid description; Core Audio writes the tap's id.
-        let status = unsafe { AudioHardwareCreateProcessTap(Some(&desc), &mut tap) };
+        let status = unsafe { create(&*desc, &mut tap) };
         if status != 0 {
             return Err(format!("the process tap wasn't made (status {status})"));
         }
@@ -401,7 +425,9 @@ impl Drop for Tap {
             if self.device != 0 {
                 AudioHardwareDestroyAggregateDevice(self.device);
             }
-            AudioHardwareDestroyProcessTap(self.tap);
+            if let Some((_, destroy)) = tap_calls() {
+                destroy(self.tap);
+            }
             if !self.ring.is_null() {
                 drop(Box::from_raw(self.ring));
             }

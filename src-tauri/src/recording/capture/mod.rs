@@ -28,7 +28,7 @@ pub mod tap_macos;
 mod tests;
 pub mod wav;
 
-pub use wav::{repair_wav, TrackWriter};
+pub use wav::{repair_wav, samples_in, TrackWriter};
 
 use super::StopReason;
 use dsp::{Resampler, Voice};
@@ -48,6 +48,13 @@ pub const RATE: u32 = 16_000;
 /// A chunk this much later (or earlier) than its stream's last one starts the stream again at its
 /// own time: the silence between is padded with zeros. Less is jitter, written on.
 pub const GAP_TOLERANCE_MS: u64 = 200;
+/// Within a stream, its clock drifting from the capture clock (±100 ppm is 0.36 s an hour) is
+/// followed once the smoothed difference reaches this: that much is padded or dropped, the
+/// resampler going on. Not a gap.
+pub const DRIFT_STEP_MS: u64 = 20;
+/// How much of each chunk's timing error the smoothed difference takes in (about 1 s of 50 ms
+/// chunks): enough to ride out the jitter of when chunks are drained.
+const DRIFT_SMOOTHING: f64 = 0.05;
 /// A failed source is reopened after the first, doubling each time up to the last.
 pub const BACKOFF: RangeInclusive<Duration> = Duration::from_secs(1)..=Duration::from_secs(30);
 /// Planned reopens allowed per [`PLANNED_WINDOW`] before they back off as failures do.
@@ -211,10 +218,12 @@ struct Shared {
     out: Mutex<Out>,
 }
 
-/// The stream being written: its resampler and where its next chunk should start.
+/// The stream being written: its resampler, where its next chunk should start, and how far its
+/// chunks arrive from there, smoothed (its clock's drift).
 struct Run {
     rs: Resampler,
     next_us: f64,
+    drift_us: f64,
 }
 
 /// One track's thread state.
@@ -231,6 +240,8 @@ struct Track {
     mute: Option<Arc<AtomicBool>>,
     /// The remote track's speech flag.
     voice: Option<Voice>,
+    /// The remote track has heard sound (which confirms System Audio Recording).
+    heard: bool,
     supervisor: Supervisor,
     /// Digital zeros in a row from the source.
     zeros: u64,
@@ -241,6 +252,25 @@ struct Track {
 }
 
 impl Track {
+    fn new(source: Box<dyn Source>, shared: Arc<Shared>, t0_us: u64) -> Track {
+        Track {
+            source,
+            shared,
+            t0_us,
+            run: None,
+            skip: 0,
+            begun: false,
+            mute: None,
+            voice: None,
+            heard: false,
+            supervisor: Supervisor::default(),
+            zeros: 0,
+            zero_restarts: 0,
+            restart: None,
+            scratch: Vec::new(),
+        }
+    }
+
     fn name(&self) -> String {
         lock(&self.shared.out).stats.name.clone()
     }
@@ -255,7 +285,9 @@ impl Track {
             let now = Instant::now();
             if !stopping && checked.is_none_or(|t| now.duration_since(t) >= HEALTH_EVERY) {
                 checked = Some(now);
-                self.check(now);
+                if !self.check(now) {
+                    return;
+                }
             }
             self.source.drain(&mut chunks);
             for c in chunks.drain(..) {
@@ -271,10 +303,10 @@ impl Track {
         }
     }
 
-    fn check(&mut self, now: Instant) {
+    /// Asks the source's health and reopens it when due; false when the track is over.
+    fn check(&mut self, now: Instant) -> bool {
         if let Some(why) = self.restart.take() {
-            self.reopen(false, &why);
-            return;
+            return self.reopen(false, &why);
         }
         let health = self.source.poll();
         if let Decision::Reopen { planned } = self.supervisor.decide(&health, now) {
@@ -282,12 +314,16 @@ impl Track {
                 SourceHealth::Restart(why) => why,
                 _ => "a new device or format".into(),
             };
-            self.reopen(planned, &why);
+            return self.reopen(planned, &why);
         }
+        true
     }
 
-    fn reopen(&mut self, planned: bool, why: &str) {
-        self.end_run();
+    /// Ends the stream and reopens the source; false when the stream's end couldn't be written.
+    fn reopen(&mut self, planned: bool, why: &str) -> bool {
+        if !self.end_run() {
+            return false;
+        }
         if !planned {
             lock(&self.shared.out).stats.restarts += 1;
             note(&format!("the {} track restarts: {why}", self.name()));
@@ -296,6 +332,7 @@ impl Track {
             note(&format!("the {} track didn't open: {e}", self.name()));
             self.supervisor.failed(Instant::now());
         }
+        true
     }
 
     /// Writes `f`'s change to the file; false when it failed or Stop took the file.
@@ -343,6 +380,7 @@ impl Track {
                 (chunk.epoch.saturating_sub(self.t0_us) as u128 * RATE as u128 / 1_000_000) as u64;
             let written = self.written();
             if at > written {
+                self.skip = 0;
                 let gap = at - written;
                 if self.begun && gap > GAP_TOLERANCE_MS * RATE as u64 / 1000 {
                     lock(&self.shared.out).stats.gaps += 1;
@@ -356,7 +394,10 @@ impl Track {
             self.run = Some(Run {
                 rs: Resampler::new(chunk.rate),
                 next_us: chunk.epoch as f64,
+                drift_us: 0.0,
             });
+        } else if !self.follow_drift(chunk.epoch) {
+            return false;
         }
         self.begun = true;
         let mut out = std::mem::take(&mut self.scratch);
@@ -365,6 +406,31 @@ impl Track {
             run.rs.process(&chunk.samples, &mut out);
         }
         self.emit(out)
+    }
+
+    /// Follows the stream's clock drift: once its chunks arrive [`DRIFT_STEP_MS`] off where it
+    /// would place them (smoothed), that much is padded (a slow clock) or dropped (a fast one).
+    /// False when the padding couldn't be written.
+    fn follow_drift(&mut self, epoch: u64) -> bool {
+        let Some(run) = self.run.as_mut() else {
+            return true;
+        };
+        run.drift_us += (epoch as f64 - run.next_us - run.drift_us) * DRIFT_SMOOTHING;
+        if run.drift_us.abs() < (DRIFT_STEP_MS * 1000) as f64 {
+            return true;
+        }
+        let step = run.drift_us;
+        run.next_us += step;
+        run.drift_us = 0.0;
+        let n = (step.abs() * RATE as f64 / 1e6).round() as u64;
+        if step < 0.0 {
+            self.skip += n;
+            return true;
+        }
+        // Owed output samples are taken from the padding first.
+        let owed = n.min(self.skip);
+        self.skip -= owed;
+        n == owed || self.write(|w| w.pad(n - owed))
     }
 
     /// Writes the end of the stream being written.
@@ -393,6 +459,10 @@ impl Track {
             }
             if let Some(v) = self.voice.as_mut() {
                 v.push(&out);
+                if !self.heard && out.iter().any(|s| *s != 0.0) {
+                    self.heard = true;
+                    super::permissions::confirm_system_audio();
+                }
             }
             self.write(|w| w.write(&out))
         };
@@ -488,21 +558,9 @@ impl Session {
                     },
                 }),
             });
-            let track = Track {
-                source,
-                shared: shared.clone(),
-                t0_us: clock_us(t0),
-                run: None,
-                skip: 0,
-                begun: false,
-                mute: (name == "mic").then(|| mute.clone()),
-                voice: (name == "remote").then(|| Voice::new(session.voice.clone())),
-                supervisor: Supervisor::default(),
-                zeros: 0,
-                zero_restarts: 0,
-                restart: None,
-                scratch: Vec::new(),
-            };
+            let mut track = Track::new(source, shared.clone(), clock_us(t0));
+            track.mute = (name == "mic").then(|| mute.clone());
+            track.voice = (name == "remote").then(|| Voice::new(session.voice.clone()));
             // A failure here drops `session`, which stops the track started before.
             let thread = std::thread::Builder::new()
                 .name(format!("recorder-{name}"))

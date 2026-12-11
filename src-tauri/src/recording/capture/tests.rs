@@ -149,7 +149,8 @@ fn gap_over_200ms_is_padded_with_zeros() {
     let t0 = Instant::now();
     let mut remote = sine(Some(t0), 0.0, 1.0, 48_000, 10.0, 0.5);
     remote.extend(sine(Some(t0), 1500.0, 1.0, 48_000, 10.0, 0.5));
-    // 100 ms is under the tolerance: written on.
+    // 100 ms is under the tolerance: no gap; the stream goes on and catches up with its time in
+    // steps of about 20 ms.
     let mut mic = sine(Some(t0), 0.0, 1.0, 48_000, 10.0, 0.5);
     mic.extend(sine(Some(t0), 1100.0, 1.0, 48_000, 10.0, 0.5));
     let run = start(Fake::new(vec![mic]), Fake::new(vec![remote]), false, t0);
@@ -162,7 +163,7 @@ fn gap_over_200ms_is_padded_with_zeros() {
     near(onset(&remote[1100 * MS..]) + 1100 * MS, 1500 * MS, 8);
     assert_eq!(meta.tracks[1].gaps, 1);
     let mic = wav(&work, "mic");
-    near(mic.len(), 2000 * MS, 2);
+    near(mic.len(), 2100 * MS, DRIFT_STEP_MS as usize * MS);
     assert_eq!(meta.tracks[0].gaps, 0);
 }
 
@@ -422,4 +423,100 @@ fn remote_voice_flag_follows_speech() {
     assert!(flag.load(Ordering::SeqCst));
     v.push(&noise[..RATE as usize / 2]);
     assert!(!flag.load(Ordering::SeqCst));
+}
+
+/// A file that only keeps its length (an hour of audio costs no disk).
+#[derive(Default)]
+struct Null {
+    pos: u64,
+    len: u64,
+}
+
+impl Write for Null {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.pos += b.len() as u64;
+        self.len = self.len.max(self.pos);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Seek for Null {
+    fn seek(&mut self, to: std::io::SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            std::io::SeekFrom::Start(n) => n,
+            std::io::SeekFrom::End(d) => (self.len as i64 + d) as u64,
+            std::io::SeekFrom::Current(d) => (self.pos as i64 + d) as u64,
+        };
+        Ok(self.pos)
+    }
+}
+
+/// A track driven by hand (no thread, no device), writing into a [`Null`].
+fn bare_track(t0_us: u64) -> Track {
+    let shared = Arc::new(Shared {
+        stop: AtomicBool::new(false),
+        out: Mutex::new(Out {
+            writer: Some(TrackWriter::new(Box::new(Null::default())).unwrap()),
+            stats: TrackStats::default(),
+        }),
+    });
+    Track::new(Box::new(Fake::new(vec![])), shared, t0_us)
+}
+
+/// A device clock ±100 ppm off the capture clock (USB and Bluetooth are), for an hour, its
+/// chunks drained up to 5 ms early or late: the track stays within 30 ms of true time, without
+/// a "gap", and no correction pads or drops more than about 20 ms.
+#[test]
+fn clock_drift_is_followed_in_small_steps() {
+    for ppm in [100.0, -100.0] {
+        let t0 = 1_000_000_000u64;
+        let mut track = bare_track(t0);
+        // Each chunk is 1 s of the device's samples, which takes 1/(1+ppm) s of true time.
+        let real_s = 1.0 / (1.0 + ppm * 1e-6);
+        let mut last = 0i64;
+        let mut worst = 0i64;
+        for i in 0..3600u64 {
+            let true_us = i as f64 * real_s * 1e6;
+            let jitter = 5_000.0 * (i as f64 * 1.7).sin();
+            let chunk = Chunk {
+                epoch: t0 + (true_us + jitter).max(0.0) as u64,
+                rate: RATE,
+                samples: vec![0.1; RATE as usize],
+            };
+            assert!(track.place(chunk));
+            // Where the track is (owed drops taken off), against where this chunk truly ends.
+            let at = track.written() as i64 - track.skip as i64;
+            let truth = ((true_us + real_s * 1e6) * RATE as f64 / 1e6) as i64;
+            worst = worst.max((at - truth).abs());
+            let step = at - last - RATE as i64;
+            assert!(
+                step.abs() <= 21 * MS as i64,
+                "{ppm} ppm: chunk {i} moved by {step} samples"
+            );
+            last = at;
+        }
+        assert!(
+            worst <= 30 * MS as i64,
+            "{ppm} ppm: {worst} samples off true time"
+        );
+        assert_eq!(lock(&track.shared.out).stats.gaps, 0, "{ppm} ppm");
+    }
+}
+
+/// System Audio Recording a probe couldn't confirm (silence) is granted once a recording's
+/// remote track carries sound.
+#[test]
+fn a_remote_track_with_sound_confirms_system_audio() {
+    use crate::recording::permissions::{probed, set_unconfirmed, Probe};
+    set_unconfirmed();
+    let t0 = Instant::now();
+    let mic = Fake::new(vec![zeros(t0, 0.0, 1, 48_000)]);
+    let remote = Fake::new(vec![sine(Some(t0), 0.0, 0.5, 48_000, 10.0, 0.5)]);
+    let run = start(mic, remote, false, t0);
+    both_done(&run);
+    run.session.stop(StopReason::User);
+    assert_eq!(probed(), Some(Probe::Granted));
 }

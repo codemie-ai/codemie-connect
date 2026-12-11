@@ -8,12 +8,67 @@ use super::{note, now_us, Chunk, Result, Source, SourceHealth, MIC_FALLBACK_S};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapRb};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Seconds of audio the ring buffer holds if the writer falls behind.
 const RING_S: usize = 10;
+/// Overruns are logged at most this often.
+const XRUNS_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// What a stream's error callback reported. The callback may run on the real-time audio thread,
+/// so it only counts and stores codes, with atomics: no lock, no allocation.
+#[derive(Default)]
+pub(super) struct StreamErrors {
+    /// Overruns and underruns (an audio glitch; the stream goes on).
+    xruns: AtomicU64,
+    /// The first error that ended the stream: one of the codes below, 0 while it runs.
+    fatal: AtomicU8,
+}
+
+/// The stream must be rebuilt (a new sample rate, say): reopened at once.
+const INVALIDATED: u8 = 1;
+/// The device went away.
+const GONE: u8 = 2;
+/// Any other error: the stream is treated as ended.
+const FAILED: u8 = 3;
+
+impl StreamErrors {
+    pub(super) fn record(&self, kind: cpal::ErrorKind) {
+        use cpal::ErrorKind as K;
+        let code = match kind {
+            K::Xrun => {
+                self.xruns.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            // Rerouted, or no real-time priority: the stream goes on.
+            K::DeviceChanged | K::RealtimeDenied => return,
+            K::StreamInvalidated => INVALIDATED,
+            K::DeviceNotAvailable => GONE,
+            _ => FAILED,
+        };
+        let _ = self
+            .fatal
+            .compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// What the errors mean for the source: `None` while the stream runs.
+    pub(super) fn health(&self) -> Option<SourceHealth> {
+        match self.fatal.load(Ordering::SeqCst) {
+            0 => None,
+            INVALIDATED => Some(SourceHealth::Reopen),
+            GONE => Some(SourceHealth::Restart("the device went away".into())),
+            _ => Some(SourceHealth::Restart(
+                "the audio system reported an error".into(),
+            )),
+        }
+    }
+
+    fn take_xruns(&self) -> u64 {
+        self.xruns.swap(0, Ordering::Relaxed)
+    }
+}
 
 /// A running cpal input stream whose callback only copies into a ring buffer.
 pub(super) struct Input {
@@ -22,8 +77,10 @@ pub(super) struct Input {
     channels: usize,
     rate: u32,
     dropped: Arc<AtomicU64>,
-    /// What the stream's error callback said (the device went away, say).
-    failed: Arc<Mutex<Option<String>>>,
+    errors: Arc<StreamErrors>,
+    /// Overruns not logged yet, and when they last were.
+    xruns: u64,
+    xruns_logged: Option<Instant>,
 }
 
 impl Input {
@@ -42,17 +99,15 @@ impl Input {
         let config = supported.config();
         let (mut prod, cons) = HeapRb::<f32>::new(rate as usize * channels * RING_S).split();
         let dropped = Arc::new(AtomicU64::new(0));
-        let failed: Arc<Mutex<Option<String>>> = Arc::default();
+        let errors: Arc<StreamErrors> = Arc::default();
         let lost = dropped.clone();
         let push = move |n: usize, pushed: usize| {
             if pushed < n {
                 lost.fetch_add((n - pushed) as u64, Ordering::Relaxed);
             }
         };
-        let said = failed.clone();
-        let on_error = move |e: cpal::Error| {
-            *said.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
-        };
+        let said = errors.clone();
+        let on_error = move |e: cpal::Error| said.record(e.kind());
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 config,
@@ -96,15 +151,15 @@ impl Input {
             channels,
             rate,
             dropped,
-            failed,
+            errors,
+            xruns: 0,
+            xruns_logged: None,
         })
     }
 
-    pub(super) fn failed(&self) -> Option<String> {
-        self.failed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// The stream ended (`Restart`) or must be rebuilt (`Reopen`); `None` while it runs.
+    pub(super) fn health(&self) -> Option<SourceHealth> {
+        self.errors.health()
     }
 
     /// What was captured since the last call, mixed to mono; silence when `silent`.
@@ -112,6 +167,19 @@ impl Input {
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
             note(&format!("an input fell behind: {dropped} samples lost"));
+        }
+        self.xruns += self.errors.take_xruns();
+        if self.xruns > 0
+            && self
+                .xruns_logged
+                .is_none_or(|t| t.elapsed() >= XRUNS_LOG_EVERY)
+        {
+            note(&format!(
+                "an input glitched {} time(s) (overruns)",
+                self.xruns
+            ));
+            self.xruns = 0;
+            self.xruns_logged = Some(Instant::now());
         }
         let n = self.cons.occupied_len() / self.channels * self.channels;
         if n == 0 {
@@ -199,9 +267,17 @@ impl Mic {
 
 impl Source for Mic {
     fn poll(&mut self) -> SourceHealth {
-        if let Some(why) = self.input.as_ref().and_then(Input::failed) {
-            self.input = None;
-            self.failed = Some(why);
+        match self.input.as_ref().and_then(Input::health) {
+            // A new format: opened again below, at once.
+            Some(SourceHealth::Reopen) => {
+                self.input = None;
+                self.opened = None;
+            }
+            Some(SourceHealth::Restart(why)) => {
+                self.input = None;
+                self.failed = Some(why);
+            }
+            _ => {}
         }
         if let Some(why) = &self.failed {
             return SourceHealth::Restart(format!("the microphone failed: {why}"));
@@ -261,5 +337,35 @@ impl Source for Mic {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Overruns (which loopback reports at every discontinuity) are counted, never a restart; a
+    /// stream-ending error restarts once; a new format reopens at once.
+    #[test]
+    fn overruns_dont_restart_a_stream_but_its_end_does() {
+        let e = StreamErrors::default();
+        for _ in 0..500 {
+            e.record(cpal::ErrorKind::Xrun);
+        }
+        e.record(cpal::ErrorKind::DeviceChanged);
+        e.record(cpal::ErrorKind::RealtimeDenied);
+        assert_eq!(e.health(), None);
+        assert_eq!(e.take_xruns(), 500);
+        e.record(cpal::ErrorKind::DeviceNotAvailable);
+        e.record(cpal::ErrorKind::Xrun);
+        e.record(cpal::ErrorKind::StreamInvalidated);
+        // The first stream-ending error holds.
+        assert!(matches!(e.health(), Some(SourceHealth::Restart(_))));
+        let e = StreamErrors::default();
+        e.record(cpal::ErrorKind::StreamInvalidated);
+        assert_eq!(e.health(), Some(SourceHealth::Reopen));
+        let e = StreamErrors::default();
+        e.record(cpal::ErrorKind::BackendError);
+        assert!(matches!(e.health(), Some(SourceHealth::Restart(_))));
     }
 }

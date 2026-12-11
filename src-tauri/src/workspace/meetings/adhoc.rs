@@ -135,15 +135,16 @@ impl Core {
                     .and_then(|meta| meta.end)
                     .map_or(part.start, |ms| (ms / 1000).max(part.start));
                 part.end = Some(at);
+                // Headers are repaired by now: a file that says no samples has no audio.
                 let audio = capture::TRACKS
                     .iter()
-                    .any(|t| work.join(format!("{t}.wav")).exists());
+                    .any(|t| capture::samples_in(&work.join(format!("{t}.wav"))) > 0);
                 part.state = if audio {
                     PartState::Transcribing
                 } else {
                     part.error = Some(ErrorInfo {
                         code: "recording_failed".into(),
-                        message: "Connect quit before this part was captured.".into(),
+                        message: "Connect quit before any sound of this part was captured.".into(),
                     });
                     PartState::Failed
                 };
@@ -264,7 +265,7 @@ mod tests {
     }
 
     /// After a crash, parts still listed `recording` are closed where their audio ends (from the
-    /// folder `capture::recover` closed) and transcribed; one with no audio fails.
+    /// folder `capture::recover` closed) and transcribed; one whose files hold no audio fails.
     #[test]
     fn parts_a_crash_left_recording_are_closed_at_start() {
         use crate::recording::capture;
@@ -284,7 +285,8 @@ mod tests {
         e.core
             .recording_part_started("m-rec", "2026-11-04_140500", at + 300)
             .unwrap();
-        // The ad-hoc part has audio and a closed meta.json; the calendar part has none.
+        // The ad-hoc part has audio and a closed meta.json; the calendar part's file is empty (a
+        // crash before its first sample).
         let work = capture::work_dir(&e.core.paths.data, "2026-11-04_140000");
         std::fs::create_dir_all(&work).unwrap();
         let mut w = capture::TrackWriter::create(&work.join("mic.wav")).unwrap();
@@ -297,6 +299,12 @@ mod tests {
             ..Default::default()
         };
         std::fs::write(work.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let empty = capture::work_dir(&e.core.paths.data, "2026-11-04_140500");
+        std::fs::create_dir_all(&empty).unwrap();
+        capture::TrackWriter::create(&empty.join("mic.wav"))
+            .unwrap()
+            .finish()
+            .unwrap();
 
         assert_eq!(e.core.close_left_parts().unwrap(), 2);
         let r = e.core.repo().unwrap();

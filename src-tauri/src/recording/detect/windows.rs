@@ -26,6 +26,9 @@ const TEAMS: [&str; 2] = ["ms-teams.exe", "teams.exe"];
 const TREE_FOR: Duration = Duration::from_secs(2);
 /// How long an answer is kept for the next caller.
 const ANSWER_FOR: Duration = Duration::from_millis(750);
+/// How long the endpoint Teams uses is kept (asked by each track's health check, 4 times a
+/// second).
+const ENDPOINT_FOR: Duration = Duration::from_millis(1_500);
 
 /// Teams' processes and every process they started, by id.
 fn teams_tree() -> HashSet<u32> {
@@ -135,29 +138,44 @@ fn capturing(tree: &HashSet<u32>) -> windows::core::Result<bool> {
 /// The endpoint of `flow` Teams uses (`eCapture`: its mic, `eRender`: where it plays), by id: one
 /// with an active session of Teams', else any with a session of Teams'.
 pub fn teams_endpoint(flow: EDataFlow) -> Option<String> {
+    let now = Instant::now();
     let tree = {
         let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         let s = guard.get_or_insert_with(Shared::default);
-        let now = Instant::now();
+        if let Some((_, _, id)) = s
+            .endpoints
+            .iter()
+            .find(|(f, at, _)| *f == flow.0 && now.duration_since(*at) < ENDPOINT_FOR)
+        {
+            return id.clone();
+        }
         if s.listed.is_none_or(|at| now.duration_since(at) >= TREE_FOR) {
             s.tree = teams_tree();
             s.listed = Some(now);
         }
         s.tree.clone()
     };
-    if tree.is_empty() {
-        return None;
-    }
-    let found = sessions(flow, &tree).ok()?;
-    found
+    let found = if tree.is_empty() {
+        Vec::new()
+    } else {
+        sessions(flow, &tree).unwrap_or_default()
+    };
+    let id = found
         .iter()
         .find(|(_, active)| *active)
         .or(found.first())
-        .map(|(id, _)| id.clone())
+        .map(|(id, _)| id.clone());
+    let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let s = guard.get_or_insert_with(Shared::default);
+    s.endpoints.retain(|(f, _, _)| *f != flow.0);
+    s.endpoints.push((flow.0, now, id.clone()));
+    id
 }
 
 #[derive(Default)]
 struct Shared {
+    /// The endpoint Teams uses per data flow, and when it was found.
+    endpoints: Vec<(i32, Instant, Option<String>)>,
     tree: HashSet<u32>,
     listed: Option<Instant>,
     answer: Option<(Instant, bool)>,

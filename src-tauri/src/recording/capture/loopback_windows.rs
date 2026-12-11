@@ -36,9 +36,17 @@ fn default_output() -> Option<String> {
 impl Source for TeamsLoopback {
     fn poll(&mut self) -> SourceHealth {
         com();
-        if let Some(why) = self.input.as_ref().and_then(Input::failed) {
-            self.input = None;
-            self.failed = Some(why);
+        match self.input.as_ref().and_then(Input::health) {
+            // A new format: opened again below, at once.
+            Some(SourceHealth::Reopen) => {
+                self.input = None;
+                self.opened = None;
+            }
+            Some(SourceHealth::Restart(why)) => {
+                self.input = None;
+                self.failed = Some(why);
+            }
+            _ => {}
         }
         if let Some(why) = &self.failed {
             return SourceHealth::Restart(format!("Teams' output device failed: {why}"));

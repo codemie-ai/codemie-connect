@@ -1,9 +1,11 @@
 //! What recording needs from the system (spec §12), for Settings › Recording and Health: the
 //! microphone, System Audio Recording (Teams' audio, macOS 14.2+) and Accessibility (the Teams
 //! window reader). [`report`] never asks the person anything; [`request`] may show the system's
-//! prompt. System Audio Recording has no status to read: a 1.5 s probe tap ([`request`]) confirms
-//! it, and [`report`] says what the last probe found.
+//! prompt. System Audio Recording has no status to read, and a refused tap still runs, giving
+//! digital silence: it is confirmed only by sound, from a 1.5 s probe tap ([`request`]) or from a
+//! recording's remote track ([`confirm_system_audio`]).
 use serde::Serialize;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +19,51 @@ pub struct Permission {
 }
 
 pub const IDS: [&str; 3] = ["microphone", "system_audio", "accessibility"];
+
+/// What is known of System Audio Recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    /// Sound came through a tap.
+    Granted,
+    /// A tap ran but gave only silence: refused, or nothing was playing.
+    Unconfirmed,
+    /// A tap gave nothing at all.
+    Denied,
+}
+
+static PROBED: Mutex<Option<Probe>> = Mutex::new(None);
+
+/// What a probe tap that ran `cycles` IO cycles, with sound or not, says.
+pub(crate) fn probe_result(cycles: u64, heard: bool) -> Probe {
+    match (cycles, heard) {
+        (_, true) => Probe::Granted,
+        (0, false) => Probe::Denied,
+        _ => Probe::Unconfirmed,
+    }
+}
+
+pub(crate) fn probed() -> Option<Probe> {
+    *PROBED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Saves a probe's result; silence doesn't undo sound heard before.
+fn set_probed(p: Probe) {
+    let mut probed = PROBED.lock().unwrap_or_else(|e| e.into_inner());
+    if !(p == Probe::Unconfirmed && *probed == Some(Probe::Granted)) {
+        *probed = Some(p);
+    }
+}
+
+/// Forgets sound heard before (a test starting from a probe that heard silence).
+#[cfg(test)]
+pub(crate) fn set_unconfirmed() {
+    *PROBED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Probe::Unconfirmed);
+}
+
+/// A recording's remote track heard sound: System Audio Recording is granted.
+pub(crate) fn confirm_system_audio() {
+    *PROBED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Probe::Granted);
+}
 
 fn permission(id: &'static str, state: &'static str, fix: Option<&str>) -> Permission {
     Permission {
@@ -77,11 +124,12 @@ pub fn request(id: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{permission, taps_supported, Permission, IDS};
+    use super::{
+        permission, probe_result, probed, set_probed, taps_supported, Permission, Probe, IDS,
+    };
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
     use std::ffi::c_void;
-    use std::sync::Mutex;
     use std::time::Duration;
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -90,9 +138,6 @@ mod imp {
         fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
         static kAXTrustedCheckOptionPrompt: *const c_void;
     }
-
-    /// What the last System Audio Recording probe found.
-    static PROBED: Mutex<Option<bool>> = Mutex::new(None);
 
     const MIC_FIX: &str =
         "Turn on CodeMie Connect in System Settings › Privacy & Security › Microphone.";
@@ -124,9 +169,16 @@ mod imp {
                 "unsupported",
                 Some("Recording needs macOS 14.2 or later."),
             ),
-            "system_audio" => match *PROBED.lock().unwrap_or_else(|e| e.into_inner()) {
-                Some(true) => permission(id, "granted", None),
-                Some(false) => permission(id, "denied", Some(AUDIO_FIX)),
+            "system_audio" => match probed() {
+                Some(Probe::Granted) => permission(id, "granted", None),
+                Some(Probe::Denied) => permission(id, "denied", Some(AUDIO_FIX)),
+                Some(Probe::Unconfirmed) => permission(
+                    id,
+                    "unknown",
+                    Some(
+                        "Connect couldn't confirm it: the check heard nothing. If Teams isn't recorded, turn on CodeMie Connect in System Settings › Privacy & Security › Screen & System Audio Recording, under System Audio Recording Only.",
+                    ),
+                ),
                 None => permission(
                     id,
                     "unknown",
@@ -158,25 +210,25 @@ mod imp {
                 if !taps_supported() {
                     return Err("Recording needs macOS 14.2 or later.".into());
                 }
-                // A tap on every process for 1.5 s: macOS asks the first time, and a refused
-                // permission gives no IO.
-                let granted = match crate::recording::capture::tap_macos::Tap::open(&[]) {
+                // A tap on every process for 1.5 s: macOS asks the first time. Only sound proves
+                // the permission; a refused tap still runs, giving silence.
+                let result = match crate::recording::capture::tap_macos::Tap::open(&[]) {
                     Ok(tap) => {
                         std::thread::sleep(Duration::from_millis(1_500));
                         let (cycles, heard) = tap.heard();
                         crate::recording::capture::note(&format!(
                             "System Audio Recording probe: {cycles} IO cycles, sound {heard}"
                         ));
-                        cycles > 0
+                        probe_result(cycles, heard)
                     }
                     Err(e) => {
                         crate::recording::capture::note(&format!(
                             "System Audio Recording probe failed: {e}"
                         ));
-                        false
+                        Probe::Denied
                     }
                 };
-                *PROBED.lock().unwrap_or_else(|e| e.into_inner()) = Some(granted);
+                set_probed(result);
                 Ok(())
             }
             _ => {
@@ -270,5 +322,13 @@ mod tests {
         assert!(version("10.15.7").unwrap() < (14, 2));
         assert_eq!(version("x"), None);
         assert!(request("camera").is_err());
+    }
+
+    /// A refused tap still runs, giving digital silence: only sound proves the permission.
+    #[test]
+    fn system_audio_is_granted_only_by_sound() {
+        assert_eq!(probe_result(140, false), Probe::Unconfirmed);
+        assert_eq!(probe_result(140, true), Probe::Granted);
+        assert_eq!(probe_result(0, false), Probe::Denied);
     }
 }
