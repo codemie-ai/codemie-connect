@@ -14,7 +14,9 @@
 //! the notes run); `ops` holds the person's transcript operations and the reads; `notes_job`
 //! runs Claude for notes, `notes_ops` and `library_ops` hold the notes, template, rule and
 //! glossary operations, `docs` the documents in a folder; `folder`, `folder_files`, `vtt`,
-//! `transcripts`, `glossary`, `rules`, `templates` and `notes` are the pure parts.
+//! `transcripts`, `glossary`, `rules`, `templates` and `notes` are the pure parts. `adhoc` holds
+//! recorded calls: ad-hoc calls' meetings and the parts recorded on a meeting.
+mod adhoc;
 mod docs;
 pub(crate) mod folder;
 mod folder_files;
@@ -38,6 +40,7 @@ pub(crate) mod transcripts;
 pub(crate) mod vtt;
 pub(crate) mod watch;
 
+pub(crate) use adhoc::adhoc_id;
 pub(crate) use record::remember_removed_line;
 pub(crate) use round::meetings_round_at;
 

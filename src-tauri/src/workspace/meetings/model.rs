@@ -216,6 +216,42 @@ pub struct MeetingRecord {
     /// catch-up queued the check (`watch.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<Missed>,
+    /// An ad-hoc Teams call's meeting (`call:<stamp>`, local to its workspace), not a calendar's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhoc: Option<Adhoc>,
+    /// The parts recorded on this computer, oldest first (`crate::recording`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<RecordingPart>,
+}
+
+/// What an ad-hoc call's meeting knows of the call: the people its window showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Adhoc {
+    pub people: Vec<String>,
+}
+
+/// Where a recorded part stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    #[default]
+    Recording,
+    Transcribing,
+    Ready,
+    Failed,
+}
+
+/// One part of a meeting recorded on this computer (one per Record), keyed by its stamp; times
+/// are Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordingPart {
+    pub stamp: String,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub state: PartState,
+    pub error: Option<ErrorInfo>,
 }
 
 /// The gap a caught-up meeting fell in (`from`, `to`) and when the catch-up queued it (`at`),
@@ -302,6 +338,8 @@ pub struct MeetingSettings {
     pub knowledge_transcript_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_compile_topics: Option<bool>,
+    /// Settings › Meetings › Recording.
+    pub recording: crate::recording::RecordingSettings,
 }
 impl Default for MeetingSettings {
     fn default() -> Self {
@@ -329,6 +367,7 @@ impl Default for MeetingSettings {
             default_knowledge_vault: None,
             knowledge_transcript_mode: None,
             knowledge_compile_topics: None,
+            recording: Default::default(),
         }
     }
 }
@@ -573,7 +612,8 @@ mod tests {
                 "waitMin": 15, "skipShort": true, "keepVtt": true, "keepVersions": true, "review": true,
                 "onlyAttendees": true, "weMe": true, "askSpeakers": true, "glossarySource": "connect",
                 "glossaryFile": null, "tagsFile": null, "defaultTemplate": "meeting-notes", "columns": {},
-                "doneDays": 14, "remind": true, "dueOnlySaid": true})
+                "doneDays": 14, "remind": true, "dueOnlySaid": true,
+                "recording": crate::recording::RecordingSettings::default()})
         );
         // Older settings without the group, or with only part of it, read as the defaults.
         let settings: Settings = serde_json::from_value(json!({"theme": "dark"})).unwrap();

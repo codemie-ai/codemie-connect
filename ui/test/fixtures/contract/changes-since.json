@@ -101,6 +101,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -318,6 +321,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "languages": [],
+            "live": "adaptive",
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -456,6 +472,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -661,6 +680,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "languages": [],
+            "live": "adaptive",
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -815,6 +847,9 @@
         "skillPath": null
       }
     ],
+    "recorder": {
+      "state": "idle"
+    },
     "records": [
       {
         "connectionId": null,
@@ -1031,6 +1066,19 @@
         "keepVersions": true,
         "keepVtt": true,
         "onlyAttendees": true,
+        "recording": {
+          "aec": true,
+          "both": "combined",
+          "calendar": "ask",
+          "followMute": true,
+          "keepAudio": false,
+          "languages": [],
+          "live": "adaptive",
+          "otherCalls": "ask",
+          "readNames": true,
+          "remindTell": true,
+          "waitTeamsMin": 15
+        },
         "remind": true,
         "review": true,
         "root": null,

@@ -375,6 +375,9 @@ pub struct Snapshot {
     /// The Connect features plugins turn on (`plugins::features`), ids only. Filled by `Core` for
     /// the window's snapshot; empty elsewhere.
     pub features: Vec<String>,
+    /// What the meeting recorder does (`crate::recording`); `{"state": "idle"}` while recording is
+    /// off. Filled by `Core` for the window's snapshot.
+    pub recorder: crate::recording::RecorderState,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

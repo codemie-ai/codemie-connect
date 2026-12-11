@@ -1,0 +1,41 @@
+[
+  {
+    "state": "idle"
+  },
+  {
+    "at": 1800007080,
+    "by": "joinRecord",
+    "end": 1800009000,
+    "meetingId": "sync",
+    "start": 1800007200,
+    "state": "armed"
+  },
+  {
+    "call": {
+      "meetingId": "sync",
+      "people": [],
+      "stamp": "2027-01-15_095801",
+      "started": 1800007081,
+      "title": "Weekly sync"
+    },
+    "state": "idle"
+  },
+  {
+    "live": {
+      "mode": "live"
+    },
+    "meetingId": "sync",
+    "since": 1800007140,
+    "stamp": "2027-01-15_095900",
+    "state": "recording"
+  },
+  {
+    "meetingId": "sync",
+    "progress": 0.62,
+    "stamp": "2027-01-15_100000",
+    "state": "transcribing"
+  },
+  {
+    "state": "idle"
+  }
+]

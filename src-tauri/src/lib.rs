@@ -6,6 +6,7 @@ mod navigation;
 // again at serve time (`plugins::protocol` does); parsing a manifest is not that check.
 #[doc(hidden)]
 pub mod plugins;
+mod recording;
 mod state;
 mod steps;
 mod storage;
@@ -205,6 +206,11 @@ pub fn run() {
             // Plugins start after Core, with the data folder it opened (DESIGN 7.2).
             if let Some(core) = &core {
                 app.manage(plugins::manager::PluginManager::start(app.handle(), core));
+                // The meeting recorder watches Teams calls; idle unless a plugin turns it on.
+                let recorder = recording::Recorder::new(core.clone());
+                core.set_recorder(&recorder);
+                recording::watch::start(recorder.clone(), recording::detect::system());
+                app.manage(recorder);
             }
             commands::status_smoke::arm(app.handle());
             workspace::setup_tray(app)?;
@@ -355,6 +361,8 @@ pub fn run() {
         .run(|app,event|{
             // Quitting ends the dock's sessions, as closing Terminal.app does, and any plugin scripts.
             if matches!(event,tauri::RunEvent::Exit) {
+                // A recording going closes (reason `quit`) while plugins still hear it.
+                if let Some(r)=app.try_state::<Arc<recording::Recorder>>(){r.quit();}
                 if let Some(t)=app.try_state::<commands::terminal::Terminals>(){t.close_all();}
                 if let Some(m)=app.try_state::<Arc<plugins::manager::PluginManager>>(){m.services().scripts.kill_all();}
                 // Windows: an update's installer starts now, once nothing can keep Connect open.

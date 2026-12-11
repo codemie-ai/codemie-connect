@@ -1,0 +1,11 @@
+Third-party notices for CodeMie Connect
+
+Meeting recording adds the components below. Each is listed with its license; the license texts
+are in each package's source as published.
+
+--------------------------------------------------------------------------------
+windows (Rust crate) 0.62, Windows builds only
+Copyright (c) Microsoft Corporation.
+License: MIT OR Apache-2.0
+Source: https://github.com/microsoft/windows-rs
+Used for: detecting a Teams call from the capture sessions of Teams' processes (WASAPI).

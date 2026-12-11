@@ -181,6 +181,119 @@ pub struct Core {
     running_claims: Mutex<std::collections::HashSet<(String, i64)>>,
     /// Heartbeat interval (ms) for renewing active job claims (`15_000` in app; adjustable in tests).
     pub(crate) claim_renew_ms: AtomicU64,
+    /// The meeting recorder, as `Core` sees it ([`RecorderLink`]).
+    recorder: RecorderLink,
+}
+
+/// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
+/// the recorder itself, weakly, so the two don't keep each other; whether the `recording` feature
+/// is on, read again after the plugins change (it reads their manifests); and the meeting each
+/// part being recorded belongs to.
+#[derive(Default)]
+struct RecorderLink {
+    recorder: std::sync::OnceLock<std::sync::Weak<crate::recording::Recorder>>,
+    /// Counts the plugin changes ([`Core::plugins_changed`]).
+    plugins_changed: AtomicU64,
+    /// `(changes counted, on)` when the feature was last read.
+    active: Mutex<Option<(u64, bool)>>,
+    /// Part stamp -> its meeting id.
+    parts: Mutex<std::collections::HashMap<String, String>>,
+}
+
+/// The recorder reads the calendar and settings through `Core`, which lists its parts on their
+/// meetings and tells plugins and the window what happened. Called with no lock of `Core`'s held.
+impl crate::recording::RecorderSink for Core {
+    /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
+    /// workspace shows, from those that started [`RUNNING_MAX_H`] ago to those starting soon.
+    fn events_now(&self, now: i64) -> Vec<Record> {
+        use crate::recording::matching::{MATCH_EARLY_MIN, RUNNING_MAX_H};
+        let read = || -> Result<Vec<Record>> {
+            let r = self.repo()?;
+            let scope = r.snapshot_scope()?;
+            let Some(c) = scope.visible.as_ref() else {
+                return Ok(Vec::new());
+            };
+            Ok(r.events_starting(
+                &c.id,
+                now - RUNNING_MAX_H * 3600,
+                now + MATCH_EARLY_MIN * 60,
+            )?
+            .into_iter()
+            .filter(|e| {
+                repository::record_selected(e, &scope.active)
+                    && repository::source_permitted(e, c)
+                    && meeting_alert::alertable(e)
+            })
+            .collect())
+        };
+        read().unwrap_or_else(|e| {
+            log::warn!("recording: the calendar wasn't read: {}", e.message);
+            Vec::new()
+        })
+    }
+
+    fn settings(&self) -> crate::recording::RecordingSettings {
+        self.repo()
+            .and_then(|r| r.settings())
+            .map(|s| s.meetings.recording)
+            .unwrap_or_default()
+    }
+
+    fn active(&self) -> bool {
+        self.recording_on()
+    }
+
+    fn emit(&self, e: crate::recording::RecorderEvent) {
+        use crate::recording::RecorderEvent as E;
+        let parts = || {
+            self.recorder
+                .parts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        match &e {
+            E::CallStarted(call) => self.tell_call_started(&call.stamp),
+            E::CallEnded { stamp, recording } => self.tell_call_ended(stamp, *recording),
+            E::Started { stamp, meeting_id } => {
+                parts().insert(stamp.clone(), meeting_id.clone());
+                let title = self
+                    .recording_part_started(meeting_id, stamp, now())
+                    .unwrap_or_else(|e| {
+                        log::warn!("recording: part {stamp} wasn't listed: {}", e.message);
+                        String::new()
+                    });
+                self.tell_recording_started(stamp, &title);
+            }
+            E::Stopped { stamp, reason } => {
+                let at = now();
+                let start = parts()
+                    .remove(stamp)
+                    .and_then(|m| self.recording_part_stopped(&m, stamp, at, *reason).ok())
+                    .map_or(at, |(_, start)| start);
+                self.tell_recording_stopped(stamp, at - start, reason.as_str());
+            }
+            // The popup offers the call, and speech and capture report, in later tasks.
+            E::Offer(_) | E::Transcribed { .. } | E::Problem { .. } => {}
+        }
+        Core::emit(self, "workspace:changed");
+    }
+
+    fn ensure_adhoc(
+        &self,
+        stamp: &str,
+        title: Option<&str>,
+        people: &[String],
+        start: i64,
+    ) -> String {
+        self.ensure_adhoc_meeting(stamp, title, people, start)
+            .unwrap_or_else(|e| {
+                log::warn!(
+                    "recording: call {stamp}'s meeting wasn't made: {}",
+                    e.message
+                );
+                meetings::adhoc_id(stamp)
+            })
+    }
 }
 
 fn poisoned() -> WorkspaceError {
@@ -345,6 +458,7 @@ impl Core {
             incident_cursors: Default::default(),
             running_claims: Default::default(),
             claim_renew_ms: AtomicU64::new(15_000),
+            recorder: Default::default(),
         }))
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
@@ -552,6 +666,57 @@ impl Core {
         self.plugin_caller
             .get()
             .map(|caller| caller.features())
+            .unwrap_or_default()
+    }
+    /// The plugins changed (installed, removed, turned on or off, agreed to): features are read
+    /// again.
+    pub(crate) fn plugins_changed(&self) {
+        self.recorder.plugins_changed.fetch_add(1, Ordering::SeqCst);
+    }
+    /// `feature_active("recording")`, read again only after the plugins change: the watcher asks
+    /// every second.
+    fn recording_on(&self) -> bool {
+        let changes = self.recorder.plugins_changed.load(Ordering::SeqCst);
+        let lock = || {
+            self.recorder
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some((seen, on)) = *lock() {
+            if seen == changes {
+                return on;
+            }
+        }
+        let on = self.feature_active("recording");
+        *lock() = Some((changes, on));
+        on
+    }
+    pub(crate) fn set_recorder(&self, recorder: &Arc<crate::recording::Recorder>) {
+        if self
+            .recorder
+            .recorder
+            .set(Arc::downgrade(recorder))
+            .is_err()
+        {
+            log::warn!("recording: the recorder was set already");
+        }
+    }
+    /// The meeting recorder, once the app started it.
+    #[allow(dead_code)] // The popup and the top bar (later tasks).
+    pub(crate) fn recorder(&self) -> Option<Arc<crate::recording::Recorder>> {
+        self.recorder
+            .recorder
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+    }
+    /// What the recorder does, for the snapshot and plugins.
+    pub(crate) fn recorder_state(&self) -> crate::recording::RecorderState {
+        self.recorder
+            .recorder
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|r| r.state())
             .unwrap_or_default()
     }
     fn kill_graph_reads(&self) {
@@ -1018,6 +1183,7 @@ impl Core {
             snapshot.meetings_root = self.shown_meetings_root(&snapshot.settings.meetings);
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
             snapshot.features = self.features().into_iter().collect();
+            snapshot.recorder = self.recorder_state();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );

@@ -1,6 +1,7 @@
 //! Connect's meetings as Echo's calls, for plugins (`echo.read('calls' | 'source' | 'dictionary')`
-//! and the `minutes_written` / `transcribed` events, Echo 0.10's plugin API). Read-only, over the
-//! meetings the active workspace shows: a meeting with a saved folder is a call, named by its
+//! and the `minutes_written` / `transcribed` events, Echo 0.10's plugin API; while meeting recording
+//! is on, also `call_started`, `call_ended`, `recording_started` and `recording_stopped`).
+//! Read-only, over the meetings the active workspace shows: a meeting with a saved folder is a call, named by its
 //! folder (`call:<folder>`), its stamp the `YYYY-MM-DD_HHMMSS` its folder's name starts with (Echo's
 //! folder pattern), else the folder's name. Its minutes are the main notes document (`notes.md`),
 //! its action items the folder's `tasks.json`, its transcript `transcript.md`. Nothing in
@@ -499,6 +500,44 @@ impl Core {
             self.tell(
                 "transcribed",
                 json!({"call": c.folder, "stamp": c.stamp, "ok": true}),
+            );
+        }
+    }
+
+    /// A Teams call started (`call_started`), keyed by its stamp, as Echo tells it.
+    pub(crate) fn tell_call_started(&self, stamp: &str) {
+        if self.heard("call_started") {
+            self.tell("call_started", json!({"app": "teams", "stamp": stamp}));
+        }
+    }
+
+    /// A Teams call ended (`call_ended`); `recording`: a part of it was being recorded then.
+    pub(crate) fn tell_call_ended(&self, stamp: &str, recording: bool) {
+        if self.heard("call_ended") {
+            self.tell(
+                "call_ended",
+                json!({"app": "teams", "stamp": stamp, "recording": recording, "next_call": false}),
+            );
+        }
+    }
+
+    /// A part started recording (`recording_started`). Its call is named by its stamp, the name
+    /// of its work folder (`<data>/recordings/<stamp>/`).
+    pub(crate) fn tell_recording_started(&self, stamp: &str, title: &str) {
+        if self.heard("recording_started") {
+            self.tell(
+                "recording_started",
+                json!({"call": stamp, "stamp": stamp, "title": title, "memo": false}),
+            );
+        }
+    }
+
+    /// A part stopped recording (`recording_stopped`), after `duration_s`, for `reason`.
+    pub(crate) fn tell_recording_stopped(&self, stamp: &str, duration_s: i64, reason: &str) {
+        if self.heard("recording_stopped") {
+            self.tell(
+                "recording_stopped",
+                json!({"call": stamp, "stamp": stamp, "duration_s": duration_s, "reason": reason}),
             );
         }
     }

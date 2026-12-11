@@ -1,0 +1,237 @@
+//! Recorded calls on meeting records (spec §2, §11). A Teams call that is no calendar meeting gets
+//! a local meeting record `call:<stamp>` in the active workspace, titled from the call window
+//! ("Call with Anna Koval") or "Teams call · 14:05", with the people the window showed. Each part
+//! the recorder starts is listed in its meeting's `recordings`: `recording` while it goes, then
+//! `transcribing` (or `failed`). Writers hold the meeting lock, then the repository.
+use super::model::*;
+use super::record::{self, not_found, rfc3339, storage};
+use crate::recording::StopReason;
+use crate::workspace::{models::*, Core};
+
+/// The meeting record id of ad-hoc call `stamp`.
+pub(crate) fn adhoc_id(stamp: &str) -> String {
+    format!("call:{stamp}")
+}
+
+/// `HH:MM` of `at` (Unix seconds) in time zone `zone`.
+fn clock_time(at: i64, zone: &str) -> String {
+    let tz: chrono_tz::Tz = zone.parse().unwrap_or(chrono_tz::UTC);
+    chrono::DateTime::from_timestamp(at, 0)
+        .unwrap_or_default()
+        .with_timezone(&tz)
+        .format("%H:%M")
+        .to_string()
+}
+
+impl Core {
+    /// The meeting record of ad-hoc call `stamp`, made once. Answers its id.
+    pub(crate) fn ensure_adhoc_meeting(
+        &self,
+        stamp: &str,
+        title: Option<&str>,
+        people: &[String],
+        start: i64,
+    ) -> Result<String> {
+        let id = adhoc_id(stamp);
+        let _folders = self.meeting_lock();
+        let mut r = self.repo()?;
+        let s = r.settings()?;
+        if r.record(KIND, &id, None, Some(&s.active_workspace)).is_ok() {
+            return Ok(id);
+        }
+        let title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("Teams call · {}", clock_time(start, &s.time_zone)));
+        let m = MeetingRecord {
+            event_id: id.clone(),
+            title,
+            start: rfc3339(start),
+            state: MeetingState::Upcoming,
+            adhoc: Some(Adhoc {
+                people: people.to_vec(),
+            }),
+            ..Default::default()
+        };
+        r.put_record(&Record {
+            id: id.clone(),
+            kind: KIND.into(),
+            connection_id: None,
+            workspace_id: Some(s.active_workspace),
+            source: "local".into(),
+            revision: crate::workspace::models::id(),
+            updated_at: now(),
+            data: serde_json::to_value(&m).map_err(storage)?,
+        })?;
+        Ok(id)
+    }
+
+    /// Part `stamp` of meeting `meeting_id` started at `at`. Answers the meeting's title.
+    pub(crate) fn recording_part_started(
+        &self,
+        meeting_id: &str,
+        stamp: &str,
+        at: i64,
+    ) -> Result<String> {
+        let m = self.change_recorded(meeting_id, |m| {
+            m.recordings.push(RecordingPart {
+                stamp: stamp.into(),
+                start: at,
+                ..Default::default()
+            })
+        })?;
+        Ok(m.title)
+    }
+
+    /// Part `stamp` of meeting `meeting_id` stopped at `at`: next it is transcribed, unless it
+    /// failed. An ad-hoc call's meeting ends with it. Answers the meeting's title and the part's
+    /// start.
+    pub(crate) fn recording_part_stopped(
+        &self,
+        meeting_id: &str,
+        stamp: &str,
+        at: i64,
+        reason: StopReason,
+    ) -> Result<(String, i64)> {
+        let m = self.change_recorded(meeting_id, |m| {
+            if let Some(part) = m.recordings.iter_mut().rev().find(|p| p.stamp == stamp) {
+                part.end = Some(at);
+                part.state = if reason == StopReason::Failed {
+                    part.error = Some(ErrorInfo {
+                        code: "recording_failed".into(),
+                        message: "The recording stopped: Connect couldn't capture the call.".into(),
+                    });
+                    PartState::Failed
+                } else {
+                    PartState::Transcribing
+                };
+            }
+            if m.adhoc.is_some() {
+                m.end = rfc3339(at);
+                m.state = MeetingState::Pending;
+            }
+        })?;
+        let start = m
+            .recordings
+            .iter()
+            .rev()
+            .find(|p| p.stamp == stamp)
+            .map_or(at, |p| p.start);
+        Ok((m.title, start))
+    }
+
+    /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
+    /// meeting's of the active account (made from its event when it has none yet).
+    fn change_recorded(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut MeetingRecord),
+    ) -> Result<MeetingRecord> {
+        let _folders = self.meeting_lock();
+        let mut r = self.repo()?;
+        let s = r.settings()?;
+        if id.starts_with("call:") {
+            let mut stored = r.record(KIND, id, None, Some(&s.active_workspace))?;
+            let mut m = record::parse(&stored)?;
+            change(&mut m);
+            stored.data = serde_json::to_value(&m).map_err(storage)?;
+            stored.revision = crate::workspace::models::id();
+            stored.updated_at = now();
+            r.put_record(&stored)?;
+            return Ok(m);
+        }
+        let cid = s.active_connection.ok_or_else(not_found)?;
+        let c = r.connection(&cid)?;
+        let (mut m, _, source) = self.current(&r, &c, id)?;
+        change(&mut m);
+        record::store(&mut r, &c, &source, &m)?;
+        Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{env, event, put, ACCT, END, START};
+    use super::*;
+    use crate::workspace::graph;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn an_adhoc_call_is_a_local_meeting_made_once() {
+        let e = env();
+        let at = graph::timestamp(START);
+        let id = e
+            .core
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .unwrap();
+        assert_eq!(id, "call:2026-11-04_140000");
+        let again = e
+            .core
+            .ensure_adhoc_meeting("2026-11-04_140000", Some("Call with Anna Koval"), &[], at)
+            .unwrap();
+        assert_eq!(again, id);
+        let r = e.core.repo().unwrap();
+        let stored = r.record(KIND, &id, None, Some("personal")).unwrap();
+        assert_eq!(stored.source, "local");
+        assert_eq!(stored.connection_id, None);
+        let m = record::parse(&stored).unwrap();
+        assert!(m.title.starts_with("Teams call · "), "{}", m.title);
+        assert_eq!(m.adhoc, Some(Adhoc { people: vec![] }));
+        // The snapshot shows it.
+        let snapshot = r.snapshot().unwrap();
+        assert!(snapshot.records.iter().any(|x| x.id == id));
+    }
+
+    /// `meeting-recordings.json`: an ad-hoc call's meeting and a calendar meeting, each with a
+    /// part recorded (one stopped, one going), as the snapshot carries them.
+    #[test]
+    fn contract_fixture_meeting_recordings() {
+        let e = env();
+        put(
+            &e.core,
+            event("m-rec", "Weekly sync", START, END, json!({})),
+        );
+        let at = graph::timestamp(START);
+        let adhoc = e
+            .core
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                Some("Call with Anna Koval"),
+                &["Anna Koval".to_string()],
+                at,
+            )
+            .unwrap();
+        e.core
+            .recording_part_started(&adhoc, "2026-11-04_140000", at)
+            .unwrap();
+        let (title, start) = e
+            .core
+            .recording_part_stopped(&adhoc, "2026-11-04_140000", at + 1200, StopReason::User)
+            .unwrap();
+        assert_eq!((title.as_str(), start), ("Call with Anna Koval", at));
+        assert_eq!(
+            e.core
+                .recording_part_started("m-rec", "2026-11-04_140500", at + 300)
+                .unwrap(),
+            "Weekly sync"
+        );
+        let r = e.core.repo().unwrap();
+        let records: Vec<Value> = [
+            r.record(KIND, &adhoc, None, Some("personal")).unwrap(),
+            r.record(KIND, "m-rec", Some(ACCT), None).unwrap(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, rec)| {
+            let mut v = serde_json::to_value(&rec).unwrap();
+            v["revision"] = format!("rev-{i}").into();
+            v["updatedAt"] = 1_795_000_500.into();
+            v
+        })
+        .collect();
+        let m = record::parse(&r.record(KIND, "m-rec", Some(ACCT), None).unwrap()).unwrap();
+        assert_eq!(m.recordings[0].state, PartState::Recording);
+        crate::plugins::testkit::contract_fixture("meeting-recordings.json", &json!(records));
+    }
+}

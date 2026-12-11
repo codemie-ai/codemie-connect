@@ -360,23 +360,21 @@ const EVENTS: &[(&str, &str)] = &[
     ("threads_changed", "a thread is renamed, merged or deleted"),
     ("shared_changed", "a value its plugins share changes"),
 ];
-/** The events Connect sends. */
+/** The events Connect sends (the call and recording ones while meeting recording is on). */
 const SENT: &[&str] = &[
     "meeting_soon",
+    "call_started",
+    "call_ended",
+    "recording_started",
+    "recording_stopped",
     "transcribed",
     "minutes_written",
     "sources_changed",
     "shared_changed",
 ];
-/** Events Echo defines for things Connect doesn't have: it records no calls and keeps no
- *  threads, so these never happen there. (`call_started`, `call_ended`: calls happen, but Connect
- *  doesn't watch them, so those are missed.) */
-const NEVER: &[&str] = &[
-    "recording_started",
-    "recording_stopped",
-    "thread_synced",
-    "threads_changed",
-];
+/** Events Echo defines for things Connect doesn't have: it keeps no threads, so these never
+ *  happen there. */
+const NEVER: &[&str] = &["thread_synced", "threads_changed"];
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
 
@@ -590,7 +588,7 @@ fn describe(key: &str, v: &Value) -> Result<String, String> {
             }
             if !never.is_empty() {
                 lines.push(format!(
-                    "Never happen in Connect, which records no calls and keeps no threads: {}",
+                    "Never happen in Connect, which keeps no threads: {}",
                     never.join(", ")
                 ));
             }
@@ -923,13 +921,11 @@ mod tests {
             "{echo}"
         );
         assert!(!echo.contains("doesn't have"), "{echo}");
-        // Everything Knowledge hears that can happen in Connect is sent: recordings and threads
-        // never happen there, so they are named but cost nothing.
+        // Everything Knowledge hears is sent, recordings too.
         assert_eq!(
             by("events").text,
-            "Know when a call's transcript is ready, a call's minutes are written and your mail, \
-             chat or calendar change. Never happen in Connect, which records no calls and keeps no \
-             threads: recording_started, recording_stopped"
+            "Know when a recording starts, a recording stops, a call's transcript is ready, a \
+             call's minutes are written and your mail, chat or calendar change"
         );
         assert_eq!(by("events").support, Support::Supported);
         // Its reads are there, but Connect has no clients or threads: those read as empty.
@@ -1005,25 +1001,19 @@ mod tests {
         );
         assert_eq!(sent.support, Support::Supported);
         assert!(!sent.text.contains("Never happen"), "{}", sent.text);
-        // Calls happen, but Connect doesn't watch them: partial, named.
+        // Calls and recordings: sent while meeting recording is on.
         let calls = line(
             json!({"events": {"on": ["minutes_written", "call_started", "call_ended"]}}),
             "events",
         );
+        assert_eq!(calls.support, Support::Supported);
         assert_eq!(
-            calls.support,
-            Support::Partial("Connect doesn't send call_started, call_ended".into())
-        );
-        assert!(
-            calls.text.ends_with(
-                "Ask to hear about things Connect doesn't send: call_started, call_ended"
-            ),
-            "{}",
-            calls.text
+            calls.text,
+            "Know when a call starts, a call ends and a call's minutes are written"
         );
         // Only things that never happen in Connect: nothing will ever come.
         let never = line(
-            json!({"events": {"on": ["recording_started", "threads_changed"]}}),
+            json!({"events": {"on": ["thread_synced", "threads_changed"]}}),
             "events",
         );
         assert_eq!(

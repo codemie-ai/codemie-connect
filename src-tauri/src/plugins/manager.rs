@@ -689,6 +689,7 @@ struct ReloadAsked(Arc<PluginManager>);
 impl Drop for ReloadAsked {
     fn drop(&mut self) {
         self.0.reloads.send_modify(|n| *n = n.saturating_sub(1));
+        self.0.core.plugins_changed();
         self.0.core.emit(RELOADED_EVENT);
     }
 }
