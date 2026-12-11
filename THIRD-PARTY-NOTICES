@@ -9,3 +9,65 @@ Copyright (c) Microsoft Corporation.
 License: MIT OR Apache-2.0
 Source: https://github.com/microsoft/windows-rs
 Used for: detecting a Teams call from the capture sessions of Teams' processes (WASAPI).
+
+--------------------------------------------------------------------------------
+NeMo-Speech.cpp 0.3.1, macOS builds (prebuilt libraries in Contents/Frameworks)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+License: Apache-2.0
+Source: https://github.com/NVIDIA/NeMo-Speech.cpp
+Used for: transcribing meeting recordings and telling the voices apart, on this computer.
+NOTICE: "This product includes software developed by third parties. See THIRD_PARTY_NOTICES.md
+for applicable notices, attributions, and license terms."
+The release's LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and third_party/ license texts ship in the
+app under Contents/Resources/licenses/nemo-speech/. The libraries include, each under its own
+license given there: ggml and llama.cpp (MIT), cpp-httplib (MIT), Flashlight Text (MIT),
+SentencePiece (Apache-2.0), OpenFst and Sparrowhawk (Apache-2.0), Protocol Buffers (BSD-3-Clause),
+RE2 (BSD-3-Clause). KenLM (LGPL) is not in the macOS libraries.
+
+--------------------------------------------------------------------------------
+Speech models, downloaded on first use of Meeting Recorder (not part of the app)
+Parakeet TDT 0.6B v3 (nvidia/parakeet-tdt-0.6b-v3), speech recognition
+Streaming Sortformer 4spk v2 (nvidia/diar_streaming_sortformer_4spk-v2), speaker diarization
+Copyright (c) NVIDIA Corporation.
+License: CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/
+Source: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+        https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2
+Connect downloads the q8_0 GGUF files published in these repositories for NeMo-Speech.cpp,
+pinned by revision and SHA-256, and does not change them.
+
+--------------------------------------------------------------------------------
+aec3 (Rust crate) 0.5
+Copyright (c) 2025, Angelos-Ermis Mangos (Rust port), MIT License.
+Copyright (c) 2011, The WebRTC project authors. All rights reserved. (derived WebRTC code)
+License: MIT OR BSD-3-Clause, with the WebRTC patent grant
+Source: https://github.com/RubyBit/aec3-rs
+Used for: removing the other side's voice from the microphone track of a recording made without
+headphones.
+The BSD-3-Clause license of the WebRTC code:
+  Redistribution and use in source and binary forms, with or without modification, are permitted
+  provided that the following conditions are met:
+  * Redistributions of source code must retain the above copyright notice, this list of
+    conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice, this list of
+    conditions and the following disclaimer in the documentation and/or other materials provided
+    with the distribution.
+  * Neither the name of Google nor the names of its contributors may be used to endorse or
+    promote products derived from this software without specific prior written permission.
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+  IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+  FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+aec3 depends on rustfft 6.4, num-complex 0.4, num-integer 0.1, primal-check 0.3,
+strength_reduce 0.2 and transpose 0.2, each MIT OR Apache-2.0.
+
+--------------------------------------------------------------------------------
+libloading (Rust crate) 0.8
+Copyright (c) 2015, Simonas Kazlauskas
+License: ISC
+Source: https://github.com/nagisa/rust_libloading
+Used for: loading the speech libraries at first use.

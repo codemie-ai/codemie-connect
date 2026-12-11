@@ -15,8 +15,11 @@
 //! recorder while holding its own locks.
 pub mod arms;
 pub mod detect;
+pub mod live;
 pub mod matching;
 pub mod settings;
+pub mod speech;
+pub mod voices;
 pub mod watch;
 
 pub use arms::{Arm, ArmBy, Arms};

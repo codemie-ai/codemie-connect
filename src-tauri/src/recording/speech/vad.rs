@@ -1,0 +1,137 @@
+//! Cuts a track into utterances with an adaptive energy detector, no model (spike: it matched
+//! Silero VAD on the fixtures). 30 ms frames; the noise floor falls to a quieter frame at once and
+//! rises 0.05 dB a frame; a frame is speech above floor + 12 dB. An utterance ends after
+//! [`SILENCE_S`] without speech and is cut at [`FORCE_S`]; each gets [`PAD_S`] of context, and
+//! speech shorter than [`MIN_S`] is dropped.
+use std::ops::Range;
+
+pub const FRAME_S: f64 = 0.03;
+pub const SILENCE_S: f64 = 0.8;
+pub const FORCE_S: f64 = 25.0;
+pub const PAD_S: f64 = 0.2;
+pub const MIN_S: f64 = 0.25;
+const ABOVE_FLOOR_DB: f32 = 12.0;
+const FLOOR_RISE_DB: f32 = 0.05;
+const FLOOR_MIN_DB: f32 = -90.0;
+
+/// The utterances of `pcm` (mono at `rate`), as sample ranges in order. Pieces cut at
+/// [`FORCE_S`] follow each other with no gap and no overlap.
+pub fn utterances(pcm: &[f32], rate: u32) -> Vec<Range<usize>> {
+    let frame = (f64::from(rate) * FRAME_S) as usize;
+    let frames = |s: f64| (s / FRAME_S).ceil() as usize;
+    let (hangover, force, min) = (frames(SILENCE_S), frames(FORCE_S), frames(MIN_S));
+    // Frame spans [first, end) of speech, and whether each ended by force.
+    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
+    let (mut floor, mut open, mut last) = (None::<f32>, None::<usize>, 0);
+    for (i, f) in pcm.chunks_exact(frame.max(1)).enumerate() {
+        let db = 10.0 * (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32 + 1e-10).log10();
+        let fl = match floor {
+            Some(fl) if db > fl => db.min(fl + FLOOR_RISE_DB),
+            _ => db,
+        }
+        .max(FLOOR_MIN_DB);
+        floor = Some(fl);
+        if db > fl + ABOVE_FLOOR_DB {
+            open.get_or_insert(i);
+            last = i;
+        }
+        if let Some(first) = open {
+            if i - last >= hangover {
+                spans.push((first, last + 1, false));
+                open = None;
+            } else if i + 1 - first >= force {
+                spans.push((first, i + 1, true));
+                open = None;
+            }
+        }
+    }
+    if let Some(first) = open {
+        spans.push((first, last + 1, false));
+    }
+    let pad = (PAD_S * f64::from(rate)) as usize;
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (first, end, forced) in spans.into_iter().filter(|s| s.1 - s.0 >= min) {
+        let floor = out.last().map_or(0, |r| r.end);
+        let start = (first * frame).saturating_sub(pad).max(floor);
+        let end = if forced {
+            end * frame
+        } else {
+            (end * frame + pad).min(pcm.len())
+        };
+        out.push(start..end);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 16_000;
+
+    fn silence(s: f64) -> Vec<f32> {
+        vec![0.0; (s * f64::from(RATE)) as usize]
+    }
+
+    /// Speech-like: 200 ms syllables of a tone with 100 ms gaps.
+    fn talk(s: f64) -> Vec<f32> {
+        (0..(s * f64::from(RATE)) as usize)
+            .map(|i| {
+                let t = i as f64 / f64::from(RATE);
+                if (t % 0.3) < 0.2 {
+                    (0.3 * (t * 2.0 * std::f64::consts::PI * 220.0).sin()) as f32
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    fn secs(r: &Range<usize>) -> (f64, f64) {
+        (
+            r.start as f64 / f64::from(RATE),
+            r.end as f64 / f64::from(RATE),
+        )
+    }
+
+    fn near(got: f64, want: f64) -> bool {
+        (got - want).abs() <= 0.1
+    }
+
+    #[test]
+    fn utterance_cut_on_0_8s_silence_and_forced_at_25s() {
+        // 0.5 s of silence doesn't cut, 1 s does; a 0.1 s blip is dropped.
+        let pcm = [
+            silence(1.0),
+            talk(2.0),
+            silence(0.5),
+            talk(2.0),
+            silence(1.0),
+            talk(2.0),
+            silence(2.0),
+            talk(0.1),
+            silence(1.0),
+        ]
+        .concat();
+        let cuts: Vec<(f64, f64)> = utterances(&pcm, RATE).iter().map(secs).collect();
+        assert_eq!(cuts.len(), 2, "{cuts:?}");
+        assert!(near(cuts[0].0, 0.8) && near(cuts[0].1, 5.7), "{cuts:?}");
+        assert!(near(cuts[1].0, 6.3) && near(cuts[1].1, 8.7), "{cuts:?}");
+
+        // 30 s without a pause: cut at 25 s, the rest follows at once.
+        let pcm = [silence(1.0), talk(30.0), silence(1.0)].concat();
+        let cuts = utterances(&pcm, RATE);
+        assert_eq!(cuts.len(), 2, "{cuts:?}");
+        let (first, second) = (secs(&cuts[0]), secs(&cuts[1]));
+        assert!(near(first.0, 0.8), "{first:?}");
+        assert!((first.1 - 1.0 - FORCE_S).abs() <= 0.1, "{first:?}");
+        assert_eq!(cuts[0].end, cuts[1].start);
+        assert!(near(second.1, 31.1), "{second:?}");
+    }
+
+    #[test]
+    fn silence_and_empty_input_have_no_utterances() {
+        assert!(utterances(&[], RATE).is_empty());
+        assert!(utterances(&silence(5.0), RATE).is_empty());
+    }
+}
