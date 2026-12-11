@@ -17,6 +17,7 @@ pub mod arms;
 pub mod detect;
 pub mod matching;
 pub mod settings;
+pub mod teams_ui;
 pub mod watch;
 
 pub use arms::{Arm, ArmBy, Arms};
