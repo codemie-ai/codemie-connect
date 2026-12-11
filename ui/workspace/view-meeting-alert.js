@@ -19,14 +19,15 @@ export function startsLabel(start, nowMs) {
 }
 
 /** Up to four faces (initials), as Today's Up next shows them, and how many more are invited;
- *  the names show on hover. */
-function faces(people = [], attendees = 0) {
+ *  the names show on hover. `partial`: a meeting synced before Connect counted everyone, so
+ *  there may be more than `attendees`. */
+function faces(people = [], attendees = 0, partial = false) {
   if (!people.length) return '';
   const more = Math.max(0, attendees - people.length);
-  const names = people.map(p => p.name).join(', ') + (more ? ` and ${more} more` : '');
+  const names = people.map(p => p.name).join(', ') + (more ? ` and ${more}${partial ? ' or' : ''} more` : '');
   return `<span class="ma-people" role="img" aria-label="${e(`Invited: ${names}`)}" title="${e(names)}">
     <span class="ws-face-stack">${people.map(p => avatar({ name: p.name, size: 24, seed: p.address || p.name })).join('')}</span>
-    ${more ? `<span class="ma-more">+${more}</span>` : ''}
+    ${more ? `<span class="ma-more">${partial ? `${more}+ more` : `+${more}`}</span>` : ''}
   </span>`;
 }
 
@@ -44,7 +45,7 @@ function card(a, zone, nowMs, error) {
     <div class="ma-meta"><span class="ma-meta-item">${teamsGlyph}<span>Microsoft Teams</span></span>${who}</div>
     ${error ? `<p class="ma-error" role="alert">${icon('alert')}<span>${e(error)}</span></p>` : ''}
     <div class="ma-actions">
-      ${faces(a.people, a.attendees)}
+      ${faces(a.people, a.attendees, a.attendeesPartial)}
       ${button('Close', { action: 'alert-close', variant: 'secondary', attrs: key })}
       ${button('Join', { action: 'alert-join', variant: 'magic', iconName: 'video', attrs: key })}
     </div>

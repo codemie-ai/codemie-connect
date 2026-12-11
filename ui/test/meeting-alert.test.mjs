@@ -56,6 +56,10 @@ test('calendar text is escaped, several meetings are counted, a failed Join says
   assert.match(html, /title="Eve &quot;&lt;x&gt;&quot; and 11 more"/);
   assert.match(html, /<span class="ma-more">\+11<\/span>/);
   assert.match(html, /<span class="ma-count">2 meetings<\/span>/);
+  // Synced before Connect counted everyone: there may be more.
+  const partial = renderMeetingAlerts({ alerts: [{ ...odd, attendeesPartial: true }], timeZone: 'UTC' }, START);
+  assert.match(partial, /title="Eve &quot;&lt;x&gt;&quot; and 11 or more"/);
+  assert.match(partial, /<span class="ma-more">11\+ more<\/span>/);
   const oddCard = html.slice(html.indexOf('data-key="odd@1"'));
   assert.match(oddCard, /alert-join/);
   assert.match(oddCard, /alert-close/);
@@ -68,14 +72,19 @@ test('the sample from Settings is marked Preview; a meeting with nobody listed h
   assert.doesNotMatch(renderMeetingAlerts({ alerts: [{ ...a, people: [], attendees: 0 }] }, START), /ma-people/);
 });
 
-test('Settings › Notifications turns the meeting popup on and off, picks when it shows and previews it', () => {
+test('Settings › Notifications turns the meeting popup on (off by default) and off, picks when it shows and previews it', () => {
   const ctx = { state: { settingsTab: 'notifications' }, auth: {} };
+  // Off until turned on: Teams shows its own reminder.
+  const fresh = settings(buildSnapshot(Date.now()), ctx);
+  assert.match(fresh, /<input(?![^>]*checked)[^>]*data-action="setting-toggle" data-key="meetingPopup"/);
+  assert.match(fresh, /<select[^>]*data-action="meetings-settings-popup-lead"[^>]*disabled/);
   const s = buildSnapshot(Date.now());
+  s.settings.meetingPopup = true;
   const html = settings(s, ctx);
   assert.match(html, /Meeting popup/);
   assert.match(html, /<input[^>]*checked[^>]*data-action="setting-toggle" data-key="meetingPopup"/);
-  assert.match(html, /data-action="popup-preview"/);
-  const lead = html.slice(html.indexOf('data-action="popup-lead"') - 200);
+  assert.match(html, /data-action="meetings-settings-popup-preview"/);
+  const lead = html.slice(html.indexOf('data-action="meetings-settings-popup-lead"') - 200);
   assert.match(lead, /<option value="0" selected>When it starts \(default\)<\/option>/);
   assert.deepEqual(MEETING_POPUP_LEAD.map(([m]) => m), [0, 1, 2, 5, 10, 15]);
   assert.doesNotMatch(html, /Turn on Keep running/, 'background is on in the fixture');
@@ -83,7 +92,7 @@ test('Settings › Notifications turns the meeting popup on and off, picks when 
   const off = structuredClone(s);
   Object.assign(off.settings, { meetingPopup: false, meetingPopupMin: 5, background: false });
   const offHtml = settings(off, ctx);
-  assert.match(offHtml, /<select[^>]*data-action="popup-lead"[^>]*disabled/);
+  assert.match(offHtml, /<select[^>]*data-action="meetings-settings-popup-lead"[^>]*disabled/);
   assert.match(offHtml, /<option value="5" selected>5 minutes before<\/option>/);
   assert.match(offHtml, /Turn on Keep running in the (menu bar|system tray) in General/);
 });

@@ -2254,7 +2254,6 @@ async function handle(action, el, ev) {
     case 'sync': await mutate('sync_request'); return;
     case 'sync-days': return mutate('settings_update', { syncDays: Number(el.value) });
     case 'sync-every': return mutate('settings_update', { syncEveryMin: Number(el.value) });
-    case 'popup-lead': return mutate('settings_update', { meetingPopupMin: Number(el.value) });
 
     // Appearance & settings
     case 'theme': return mutate('settings_update', { theme: el.dataset.theme });
@@ -2521,7 +2520,6 @@ async function handle(action, el, ev) {
     case 'job-retry': return mutate('job_retry', { id });
     case 'notification-permission': return mutate('notification_permission');
     case 'notification-test': await mutate('notification_test'); return toast('Test reminder queued. Check Notification Center.');
-    case 'popup-preview': await store.query('meeting_alert_preview'); return toast('A sample meeting popup is in the top-right corner of your screen.');
     case 'export': {
       const result = await store.query('export');
       const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }));

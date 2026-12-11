@@ -2,6 +2,7 @@
   "alerts": [
     {
       "attendees": 2,
+      "attendeesPartial": false,
       "end": "2026-12-10T10:30:00.0000000Z",
       "key": "soon@1796896800",
       "organizer": "Ann Lee",
@@ -20,6 +21,7 @@
       "title": "Meeting soon"
     }
   ],
+  "revision": 1,
   "theme": "system",
   "timeZone": "UTC"
 }

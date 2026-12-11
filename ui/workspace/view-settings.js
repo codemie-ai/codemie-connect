@@ -282,14 +282,14 @@ export const MEETING_POPUP_LEAD = [[0, 'When it starts (default)'], [1, '1 minut
 /** The meeting popup: on/off, when it appears and a sample. It is Connect's own window, so OS
  *  notification permission and Focus don't decide it. */
 function meetingPopupCard(s) {
-  const on = s.settings.meetingPopup !== false;
+  const on = s.settings.meetingPopup === true;
   const lead = s.settings.meetingPopupMin ?? 0;
   const hint = s.settings.background ? '' : `<p class="ws-muted ws-hint">Closing Connect’s window quits it. Turn on Keep running in the ${MENU_BAR} in General to get the popup with the window closed.</p>`;
   return card({
     title: 'Meeting popup', iconName: 'video',
-    actions: button('Preview', { action: 'popup-preview', variant: 'ghost', iconName: 'eye' }),
+    actions: button('Preview', { action: 'meetings-settings-popup-preview', variant: 'ghost', iconName: 'eye' }),
     body: `${settingRow({ title: 'Show a popup when a meeting starts', text: `A small window over your other apps with Join and Close, for Teams meetings you haven’t declined. It shows while Connect runs, also in the ${MENU_BAR} with its window closed.`, control: toggle({ action: 'setting-toggle', checked: on, attrs: { 'data-key': 'meetingPopup', 'aria-label': 'Show a popup when a meeting starts' } }) })}
-      ${settingRow({ title: 'Show it', text: 'How long before the meeting starts.', control: select(MEETING_POPUP_LEAD, lead, { 'data-action': 'popup-lead', 'aria-label': 'When the meeting popup appears', disabled: !on }) })}
+      ${settingRow({ title: 'Show it', text: 'How long before the meeting starts.', control: select(MEETING_POPUP_LEAD, lead, { 'data-action': 'meetings-settings-popup-lead', 'aria-label': 'When the meeting popup appears', disabled: !on }) })}
       ${hint}`,
   });
 }

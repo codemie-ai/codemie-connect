@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 /// 2026-12-10T10:00:00Z.
 const T: i64 = 1_796_896_800;
+/// The test account (`crate::testing::signed_in`).
+const ACCT: &str = "acct";
 
 /// As Microsoft Graph writes times, seven fractional digits and the `Z` the sync adds.
 fn at(t: i64) -> String {
@@ -27,6 +29,7 @@ fn event(id: &str, start: i64, extra: Value) -> Record {
             {"name": "Room 4", "address": "room4@example.test", "type": "resource", "response": "accepted"},
         ],
         "attendeeCount": 3,
+        "peopleCount": 2,
         "organizer": {"name": "Ann Lee", "address": "ann@example.test"},
         "response": "accepted",
     });
@@ -36,13 +39,27 @@ fn event(id: &str, start: i64, extra: Value) -> Record {
     Record {
         id: id.into(),
         kind: "event".into(),
-        connection_id: Some("acct".into()),
+        connection_id: Some(ACCT.into()),
         workspace_id: None,
         source: "calendar:cal-1".into(),
         revision: "v1".into(),
         updated_at: T - 86_400,
         data,
     }
+}
+
+/// The calendar as `Alerts::step` asks it: an open card's meeting as it is now.
+fn calendar(events: &[Record]) -> impl Fn(&Alert) -> Option<Record> + '_ {
+    |a| events.iter().find(|e| e.id == a.event_id).cloned()
+}
+
+/// One look over `events`, all of them on the calendar and the due ones offered.
+fn look(alerts: &mut Alerts, events: &[Record], now: i64, lead: Option<i64>) -> bool {
+    alerts.step(now, lead, events, ACCT, calendar(events))
+}
+
+fn keys(alerts: &Alerts) -> Vec<&str> {
+    alerts.open().iter().map(|a| a.key.as_str()).collect()
 }
 
 #[test]
@@ -101,44 +118,43 @@ fn each_occurrence_pops_up_once_soonest_first() {
     let mut alerts = Alerts::default();
     let later = event("later", T + 60, json!({}));
     let now_one = event("now", T, json!({}));
-    assert!(!alerts.step(&[later.clone(), now_one.clone()], T - 30, Some(0)));
-    assert!(alerts.step(&[later.clone(), now_one.clone()], T, Some(0)));
-    assert_eq!(alerts.open().len(), 1);
-    assert!(alerts.step(&[later.clone(), now_one.clone()], T + 60, Some(0)));
-    let keys: Vec<&str> = alerts.open().iter().map(|a| a.key.as_str()).collect();
-    assert_eq!(keys, [format!("now@{T}"), format!("later@{}", T + 60)]);
+    let both = [later.clone(), now_one.clone()];
+    assert!(!look(&mut alerts, &both, T - 30, Some(0)));
+    assert!(look(&mut alerts, &both, T, Some(0)));
+    assert_eq!(keys(&alerts), [format!("now@{T}")]);
+    assert!(look(&mut alerts, &both, T + 60, Some(0)));
+    assert_eq!(
+        keys(&alerts),
+        [format!("now@{T}"), format!("later@{}", T + 60)]
+    );
     // Closed, it doesn't come back while it is still due.
     alerts.remove(&format!("now@{T}"));
-    assert!(!alerts.step(&[later.clone(), now_one.clone()], T + 90, Some(0)));
+    assert!(!look(&mut alerts, &both, T + 90, Some(0)));
     assert_eq!(alerts.open().len(), 1);
     // Two at the same time share the popup.
     let same = event("same", T + 60, json!({}));
-    assert!(alerts.step(&[same], T + 61, Some(0)));
-    let keys: Vec<&str> = alerts.open().iter().map(|a| a.key.as_str()).collect();
+    let three = [later, now_one, same];
+    assert!(look(&mut alerts, &three, T + 91, Some(0)));
     assert_eq!(
-        keys,
+        keys(&alerts),
         [format!("later@{}", T + 60), format!("same@{}", T + 60)]
     );
-    // Moved to another time, it is another occurrence.
-    let moved = event("now", T + 120, json!({}));
-    assert!(alerts.step(&[moved], T + 120, Some(0)));
-    assert_eq!(alerts.open().len(), 3);
 }
 
 #[test]
 fn ended_meetings_leave_and_turning_the_popup_off_clears_all_but_a_preview() {
     let mut alerts = Alerts::default();
-    let e = event("a", T, json!({}));
-    assert!(alerts.step(std::slice::from_ref(&e), T, Some(0)));
-    assert!(alerts.step(&[], T + 1800, Some(0)), "ended");
+    let e = [event("a", T, json!({}))];
+    assert!(look(&mut alerts, &e, T, Some(0)));
+    assert!(look(&mut alerts, &e, T + 1800, Some(0)), "ended");
     assert!(alerts.open().is_empty());
 
-    let b = event("b", T + 3600, json!({}));
-    alerts.step(std::slice::from_ref(&b), T + 3600, Some(0));
+    let b = [event("b", T + 3600, json!({}))];
+    look(&mut alerts, &b, T + 3600, Some(0));
     alerts.preview(T + 3600, 2);
     assert_eq!(alerts.open().len(), 2);
     assert!(alerts.open()[0].preview, "the preview comes first");
-    assert!(alerts.step(&[], T + 3601, None));
+    assert!(look(&mut alerts, &b, T + 3601, None));
     assert_eq!(alerts.open().len(), 1);
     assert!(alerts.open()[0].preview);
     // A second preview replaces the first.
@@ -148,8 +164,65 @@ fn ended_meetings_leave_and_turning_the_popup_off_clears_all_but_a_preview() {
 }
 
 #[test]
-fn the_popup_says_who_and_never_carries_the_link() {
-    let a = alert_of(&event("a", T, json!({})), "a@1".into());
+fn open_cards_follow_the_calendar() {
+    let mut alerts = Alerts::default();
+    let first = ["a", "b", "c", "d"].map(|id| event(id, T, json!({})));
+    assert!(look(&mut alerts, &first, T, Some(0)));
+    assert_eq!(alerts.open().len(), 4);
+    // Past the five minutes that admit a card, a meeting still on keeps its card, with its
+    // latest title. b is cancelled, c moved to the afternoon, d declined.
+    let now = T + LATE + 60;
+    let calendar_now = [
+        event("a", T, json!({"title": "Design review"})),
+        event("b", T, json!({"cancelled": true})),
+        event("c", T + 4 * 3600, json!({})),
+        event("d", T, json!({"response": "declined"})),
+    ];
+    assert!(alerts.step(now, Some(0), &[], ACCT, calendar(&calendar_now)));
+    assert_eq!(keys(&alerts), [format!("a@{T}")]);
+    assert_eq!(alerts.open()[0].title, "Design review");
+    // Gone from the calendar, or hidden from this workspace.
+    assert!(alerts.step(now, Some(0), &[], ACCT, |_| None));
+    assert!(alerts.open().is_empty());
+    // The moved one pops up again at its new time.
+    let moved = [event("c", T + 4 * 3600, json!({}))];
+    assert!(look(&mut alerts, &moved, T + 4 * 3600, Some(0)));
+    assert_eq!(keys(&alerts), [format!("c@{}", T + 4 * 3600)]);
+}
+
+#[test]
+fn the_window_draws_each_change_of_the_list() {
+    let mut alerts = Alerts::default();
+    assert!(!alerts.undrawn(), "nothing to draw");
+    let e = [event("a", T, json!({}))];
+    look(&mut alerts, &e, T, Some(0));
+    assert!(alerts.undrawn());
+    let first = alerts.revision();
+    alerts.drawn = first;
+    assert!(!alerts.undrawn());
+    // No change, nothing new to draw; a change is.
+    assert!(!look(&mut alerts, &e, T + 5, Some(0)));
+    assert!(!alerts.undrawn());
+    alerts.preview(T + 6, 0);
+    assert!(alerts.undrawn());
+    assert!(alerts.revision() > first);
+}
+
+#[test]
+fn a_late_answer_about_an_older_list_doesnt_undo_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = signed_in_core(dir.path());
+    core.alerts().preview(T, 0);
+    core.alerts().preview(T + 1, 0);
+    let latest = core.alerts().revision();
+    core.popup_drawn(latest);
+    core.popup_drawn(latest - 1);
+    assert!(!core.alerts().undrawn());
+}
+
+#[test]
+fn the_popup_says_who_and_never_carries_the_link_or_account() {
+    let a = alert_of(&event("a", T, json!({})), "a@1".into(), ACCT);
     assert_eq!(a.organizer.as_deref(), Some("Ann Lee"));
     let shown = serde_json::to_value(&a).unwrap();
     assert!(
@@ -157,39 +230,68 @@ fn the_popup_says_who_and_never_carries_the_link() {
         "{shown}"
     );
     assert!(shown.get("eventId").is_none());
-    let untitled = alert_of(&event("u", T, json!({"title": "  "})), "u@1".into());
+    assert!(shown.get("account").is_none());
+    let untitled = alert_of(&event("u", T, json!({"title": "  "})), "u@1".into(), ACCT);
     assert_eq!(untitled.title, "Untitled meeting");
 }
 
 #[test]
-fn the_popup_shows_the_first_faces_and_counts_everyone_invited_but_rooms() {
-    let a = alert_of(&event("a", T, json!({})), "a@1".into());
+fn the_popup_shows_the_first_faces_and_counts_the_people_but_rooms() {
+    let a = alert_of(&event("a", T, json!({})), "a@1".into(), ACCT);
     let names: Vec<&str> = a.people.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["Taylor Reed", "Sam Ortiz"]);
     assert_eq!(a.people[0].address, "taylor@example.test");
-    assert_eq!(a.attendees, 2, "the room isn't counted");
-    // A big meeting: four faces, and the calendar's count past the first 50 listed.
+    assert_eq!((a.attendees, a.attendees_partial), (2, false));
+    // A big meeting: four faces, and the sync's count of the people among all 120 entries.
     let crowd: Vec<Value> = (0..50)
         .map(|i| json!({"name": format!("P{i}"), "address": format!("p{i}@example.test"), "type": "required"}))
         .collect();
     let big = alert_of(
-        &event("b", T, json!({"attendees": crowd, "attendeeCount": 120})),
+        &event(
+            "b",
+            T,
+            json!({"attendees": crowd.clone(), "attendeeCount": 120, "peopleCount": 117}),
+        ),
         "b@1".into(),
+        ACCT,
     );
     assert_eq!(big.people.len(), 4);
-    assert_eq!(big.attendees, 120);
+    assert_eq!((big.attendees, big.attendees_partial), (117, false));
+    // Synced before the sync counted people: the 50 kept, and there may be more.
+    let older = alert_of(
+        &event(
+            "o",
+            T,
+            json!({"attendees": crowd, "attendeeCount": 120, "peopleCount": null}),
+        ),
+        "o@1".into(),
+        ACCT,
+    );
+    assert_eq!((older.attendees, older.attendees_partial), (50, true));
     // Nobody listed: no faces.
     let alone = alert_of(
-        &event("c", T, json!({"attendees": [], "attendeeCount": 0})),
+        &event(
+            "c",
+            T,
+            json!({"attendees": [], "attendeeCount": 0, "peopleCount": 0}),
+        ),
         "c@1".into(),
+        ACCT,
     );
     assert!(alone.people.is_empty());
     assert_eq!(alone.attendees, 0);
 }
 
+/// Signed in, with the popup turned on (it is off by default).
 fn signed_in_core(dir: &std::path::Path) -> Arc<Core> {
     let core = test_core(dir, Arc::new(FakeRunner::new(vec![])), ready());
     crate::testing::signed_in(&core);
+    {
+        let mut r = core.repo().unwrap();
+        let mut s = r.settings().unwrap();
+        s.meeting_popup = true;
+        r.settings_update(&s).unwrap();
+    }
     core
 }
 
@@ -213,7 +315,7 @@ fn the_round_reads_the_active_accounts_calendar_and_follows_the_setting() {
         "not yet: at the start by default"
     );
     core.meeting_alerts_round(T);
-    let view = core.popup_view().unwrap();
+    let view = core.popup_view(T).unwrap();
     let keys: Vec<&str> = view["alerts"]
         .as_array()
         .unwrap()
@@ -221,6 +323,7 @@ fn the_round_reads_the_active_accounts_calendar_and_follows_the_setting() {
         .map(|a| a["key"].as_str().unwrap())
         .collect();
     assert_eq!(keys, [format!("soon@{T}")]);
+    assert_eq!(view["revision"], 1);
     assert_eq!(view["timeZone"], "UTC");
     assert_eq!(view["theme"], "system");
     crate::plugins::testkit::contract_fixture("meeting-alert-state.json", &view);
@@ -252,13 +355,104 @@ fn the_round_reads_the_active_accounts_calendar_and_follows_the_setting() {
     );
 }
 
-#[tokio::test]
-async fn settings_take_the_offered_lead_times_only() {
+#[test]
+fn cards_leave_once_the_main_window_no_longer_shows_their_calendar() {
     let dir = tempfile::tempdir().unwrap();
     let core = signed_in_core(dir.path());
+    core.repo()
+        .unwrap()
+        .put_record(&event("a", T, json!({})))
+        .unwrap();
+    // A fresh popup over the same meeting each time.
+    let pops_up = |at: i64| {
+        core.popup_closed();
+        core.alerts().shown.clear();
+        core.meeting_alerts_round(at);
+        assert_eq!(core.alerts().open().len(), 1, "pops up at {at}");
+    };
+    let change = |f: &dyn Fn(&mut Repository)| f(&mut core.repo().unwrap());
+    let status = |s: &'static str| {
+        move |r: &mut Repository| {
+            let mut c = r.connection(ACCT).unwrap();
+            c.status = s.into();
+            r.save_connection(&c).unwrap();
+        }
+    };
+    let sources = |v: Value| {
+        move |r: &mut Repository| {
+            let mut w = r.workspace("personal").unwrap();
+            w.sources = v.clone();
+            r.save_workspace(&w).unwrap();
+        }
+    };
+
+    // The account asks to sign in again: the main window hides its calendar, so does the popup.
+    pops_up(T);
+    change(&status("needs_login"));
+    core.meeting_alerts_round(T + 5);
+    assert!(core.alerts().open().is_empty(), "needs sign-in");
+    change(&status("connected"));
+
+    // The workspace leaves the meeting's calendar out.
+    pops_up(T + 10);
+    change(&sources(json!({"calendars": ["cal-2"]})));
+    core.meeting_alerts_round(T + 15);
+    assert!(core.alerts().open().is_empty(), "calendar left out");
+    change(&sources(json!({"all": true})));
+
+    // Signed out, the account's records deleted: the window reads nothing.
+    pops_up(T + 20);
+    change(&|r| {
+        r.purge_connection(ACCT, false).unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = None;
+        r.settings_update(&s).unwrap();
+    });
+    let view = core.popup_view(T + 21).unwrap();
+    assert!(view["alerts"].as_array().unwrap().is_empty(), "signed out");
+}
+
+#[tokio::test]
+async fn a_change_made_in_connect_reaches_open_cards_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = signed_in_core(dir.path());
+    core.repo()
+        .unwrap()
+        .put_record(&event("a", now(), json!({})))
+        .unwrap();
+    core.meeting_alerts_round(now());
+    assert_eq!(core.alerts().open().len(), 1);
+    core.request(mutation(
+        &core,
+        Operation::SettingsUpdate,
+        json!({"meetingPopup": false}),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        core.alerts().open().is_empty(),
+        "without waiting for the next round"
+    );
+}
+
+#[tokio::test]
+async fn the_popup_is_off_by_default_and_takes_the_offered_lead_times_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+    crate::testing::signed_in(&core);
     let s = core.repo().unwrap().settings().unwrap();
-    assert!(s.meeting_popup, "on by default");
+    assert!(
+        !s.meeting_popup,
+        "off by default: Teams shows its own reminder"
+    );
     assert_eq!(s.meeting_popup_min, 0, "at the start by default");
+    // Off, a due meeting doesn't pop up.
+    core.repo()
+        .unwrap()
+        .put_record(&event("a", T, json!({})))
+        .unwrap();
+    core.meeting_alerts_round(T);
+    assert!(core.alerts().open().is_empty());
     let set = |data: Value| mutation(&core, Operation::SettingsUpdate, data);
     core.request(set(json!({"meetingPopupMin": 5, "meetingPopup": false})))
         .await
@@ -303,16 +497,16 @@ async fn close_and_preview_join_take_a_meeting_off_the_popup() {
     assert!(open[0].preview);
 
     assert_eq!(
-        core.popup_act(&open[1].key, "snooze").unwrap_err().code,
+        core.popup_act(&open[1].key, "snooze", T).unwrap_err().code,
         "validation"
     );
     // Join on the sample opens nothing and closes it.
-    let view = core.popup_act(&open[0].key, "join").unwrap();
+    let view = core.popup_act(&open[0].key, "join", T).unwrap();
     assert_eq!(view["alerts"].as_array().unwrap().len(), 1);
-    let view = core.popup_act(&open[1].key, "close").unwrap();
+    let view = core.popup_act(&open[1].key, "close", T).unwrap();
     assert!(view["alerts"].as_array().unwrap().is_empty());
     // A key that is gone already answers what is left.
-    let view = core.popup_act(&open[1].key, "close").unwrap();
+    let view = core.popup_act(&open[1].key, "close", T).unwrap();
     assert!(view["alerts"].as_array().unwrap().is_empty());
     // Closed, it stays closed.
     core.meeting_alerts_round(T + 30);
@@ -320,21 +514,20 @@ async fn close_and_preview_join_take_a_meeting_off_the_popup() {
 }
 
 #[test]
-fn a_meeting_that_lost_its_teams_link_has_nothing_to_join() {
+fn join_on_a_meeting_that_changed_since_it_popped_up_opens_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let core = signed_in_core(dir.path());
-    core.repo()
-        .unwrap()
-        .put_record(&event("a", T, json!({})))
-        .unwrap();
+    let put = |e: Record| core.repo().unwrap().put_record(&e).unwrap();
+    put(event("a", T, json!({})));
+    put(event("b", T, json!({})));
     core.meeting_alerts_round(T);
-    // Moved to a room after it popped up.
-    core.repo()
-        .unwrap()
-        .put_record(&event("a", T, json!({"joinUrl": null})))
-        .unwrap();
-    let key = core.alerts().open()[0].key.clone();
-    let e = core.popup_act(&key, "join").unwrap_err();
-    assert_eq!(e.code, "validation");
-    assert_eq!(core.alerts().open().len(), 1, "still listed");
+    assert_eq!(core.alerts().open().len(), 2);
+    // Cancelled, and moved to a room without its Teams link, after they popped up.
+    put(event("a", T, json!({"cancelled": true})));
+    put(event("b", T, json!({"joinUrl": null})));
+    for key in [format!("a@{T}"), format!("b@{T}")] {
+        let e = core.popup_act(&key, "join", T + 30).unwrap_err();
+        assert_eq!(e.code, "validation", "{key}");
+    }
+    assert!(core.alerts().open().is_empty(), "both left the popup");
 }

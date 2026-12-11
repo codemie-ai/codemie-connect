@@ -165,7 +165,7 @@ pub struct Core {
     /// The meetings plugins were told of (`meeting_soon`), with their start.
     meetings_told: Mutex<std::collections::HashMap<String, i64>>,
     /// The meeting popup's state: occurrences shown and the ones its window lists.
-    pub(crate) meeting_alerts: Mutex<meeting_alert::Alerts>,
+    pub(crate) meeting_popup: meeting_alert::Popup,
     /// Held by one writer of meeting records and transcript files at a time
     /// (`Core::meeting_lock`).
     meeting_writes: Mutex<()>,
@@ -338,7 +338,7 @@ impl Core {
             events: std::sync::OnceLock::new(),
             plugin_caller: std::sync::OnceLock::new(),
             meetings_told: Default::default(),
-            meeting_alerts: Default::default(),
+            meeting_popup: Default::default(),
             meeting_writes: Default::default(),
             home,
             twin_burst_pause_ms: AtomicU64::new(burst_pause_ms),
@@ -1598,6 +1598,7 @@ impl Core {
         self.repo()?
             .finish_operation(req.operation_id.as_deref().unwrap_or(""), &response)?;
         self.refresh_incidents()?;
+        self.meeting_alerts_after_change(now());
         self.emit("workspace:changed");
         Ok(response)
     }

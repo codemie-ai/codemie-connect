@@ -243,7 +243,8 @@ pub struct Settings {
     pub notifications: bool,
     pub notification_preview: bool,
     /// The meeting popup (`meeting_alert`): a window with Join over other apps as a calendar
-    /// meeting starts. On by default; its own window, so OS notification settings don't apply.
+    /// meeting starts. Off by default: Teams shows its own reminder; its own window, so OS
+    /// notification settings don't apply.
     pub meeting_popup: bool,
     /// How many minutes before the start the popup appears (`meeting_alert::LEAD_MIN`).
     pub meeting_popup_min: i64,
@@ -271,7 +272,7 @@ impl Default for Settings {
             sync_every_min: 1,
             notifications: false,
             notification_preview: false,
-            meeting_popup: true,
+            meeting_popup: false,
             meeting_popup_min: 0,
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),

@@ -257,6 +257,10 @@ pub fn run() {
                             api.prevent_close(); let _ = window.hide();
                         } else if !core.may_exit() {
                             api.prevent_close(); core.emit("workspace:quit-request");
+                        } else {
+                            // Background off: Connect quits with its window, as the tray's Quit does,
+                            // also while the meeting popup's window is open.
+                            window.app_handle().exit(0);
                         }
                     }
                 }

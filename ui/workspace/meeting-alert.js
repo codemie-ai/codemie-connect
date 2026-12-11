@@ -1,7 +1,8 @@
 // The meeting popup's page (ui/meeting-alert.html), in its own small window over other apps.
 // Rust opens it when a calendar meeting is due (src-tauri/src/workspace/meeting_alert.rs) and
-// says `meeting-alert:changed` when what it lists changes; the page reads the list, draws it in
-// Connect's theme, asks for the height it drew (the window then shows) and answers Join or Close.
+// says `meeting-alert:changed` until the page has drawn what it lists now; the page reads the list,
+// draws it in Connect's theme, says which list it drew and its height (the window then shows) and
+// answers Join or Close.
 import { withAppOrigin } from './app-invoke.js';
 import { renderMeetingAlerts } from './view-meeting-alert.js';
 
@@ -9,10 +10,10 @@ const tauri = window.__TAURI__;
 const invoke = withAppOrigin(tauri.core.invoke, location.origin);
 const root = document.getElementById('meeting-alert');
 
-let view = { alerts: [], timeZone: 'UTC', theme: 'system' };
+let view = { alerts: [], revision: 0, timeZone: 'UTC', theme: 'system' };
 let errors = {};
 let theme = '';
-let fitted = 0;
+let fitted = { height: 0, revision: -1 };
 let acting = false;
 
 function draw() {
@@ -22,9 +23,11 @@ function draw() {
   }
   root.innerHTML = renderMeetingAlerts(view, Date.now(), errors);
   const height = Math.ceil(root.getBoundingClientRect().height);
-  if (height !== fitted) {
-    fitted = height;
-    invoke('meeting_alert_fit', { height }).catch(() => {});
+  const { revision } = view;
+  if (height !== fitted.height || revision !== fitted.revision) {
+    invoke('meeting_alert_fit', { height, revision })
+      .then(() => { fitted = { height, revision }; })
+      .catch(() => {});
   }
 }
 
