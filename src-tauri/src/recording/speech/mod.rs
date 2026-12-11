@@ -17,6 +17,7 @@ pub mod vad;
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The sample rate every engine and track uses.
@@ -59,16 +60,19 @@ pub trait Diarizer: Send {
     }
 }
 
-type Loader<T> = Box<dyn FnMut() -> Result<Box<T>> + Send>;
+/// Builds a model; the flag says whether it may use the GPU.
+type Loader<T> = Box<dyn FnMut(bool) -> Result<Box<T>> + Send>;
 
 /// Loads the engine and the diarizer when asked, one at a time, and unloads whichever is loaded
-/// once it has gone unused for [`models::UNLOAD_AFTER_S`].
+/// once it has gone unused for [`models::UNLOAD_AFTER_S`]. A model that fails on the GPU is
+/// rebuilt on the CPU and the call made once more; both load on the CPU from then on.
 pub struct Transcriber {
     load_engine: Loader<dyn Engine>,
     load_diarizer: Loader<dyn Diarizer>,
     engine: Option<Box<dyn Engine>>,
     diarizer: Option<Box<dyn Diarizer>>,
     used: Instant,
+    cpu_only: bool,
 }
 
 impl Transcriber {
@@ -79,6 +83,7 @@ impl Transcriber {
             engine: None,
             diarizer: None,
             used: Instant::now(),
+            cpu_only: false,
         }
     }
 
@@ -97,9 +102,11 @@ impl Transcriber {
         };
         let (engine, diarizer) = (model(models::PARAKEET), model(models::SORTFORMER));
         Transcriber::new(
-            Box::new(move || Ok(Box::new(nemo::NemoEngine::load(&engine()?)?) as Box<dyn Engine>)),
-            Box::new(move || {
-                Ok(Box::new(nemo::NemoDiarizer::load(&diarizer()?)?) as Box<dyn Diarizer>)
+            Box::new(move |gpu| {
+                Ok(Box::new(nemo::NemoEngine::load(&engine()?, gpu)?) as Box<dyn Engine>)
+            }),
+            Box::new(move |gpu| {
+                Ok(Box::new(nemo::NemoDiarizer::load(&diarizer()?, gpu)?) as Box<dyn Diarizer>)
             }),
         )
     }
@@ -109,17 +116,51 @@ impl Transcriber {
         self.used = Instant::now();
         if self.engine.is_none() {
             self.diarizer = None;
-            self.engine = Some((self.load_engine)()?);
+            self.engine = Some((self.load_engine)(!self.cpu_only)?);
         }
         Ok(self.engine.as_deref_mut().expect("loaded above"))
     }
 
+    /// Decodes with the engine (see [`Engine::decode`]); on a GPU failure, once more on the CPU.
+    pub fn decode(&mut self, pcm16k: &[f32], hint: Option<&str>) -> Result<Vec<Piece>> {
+        let mut out = self.engine()?.decode(pcm16k, hint);
+        if let Err(e) = &out {
+            if self.engine.as_ref().is_some_and(|m| m.gpu()) {
+                self.gpu_failed("speech model", e);
+                out = self.engine()?.decode(pcm16k, hint);
+            }
+        }
+        self.used = Instant::now();
+        out
+    }
+
+    /// The remote track's turns from the diarizer (see [`Diarizer::turns`]); on a GPU failure,
+    /// once more on the CPU.
+    pub fn turns(&mut self, remote: &[f32]) -> Result<Vec<Turn>> {
+        let mut out = self.diarizer()?.turns(remote);
+        if let Err(e) = &out {
+            if self.diarizer.as_ref().is_some_and(|m| m.gpu()) {
+                self.gpu_failed("speaker model", e);
+                out = self.diarizer()?.turns(remote);
+            }
+        }
+        self.used = Instant::now();
+        out
+    }
+
+    /// Drops the models and loads them on the CPU from now on.
+    fn gpu_failed(&mut self, what: &str, e: &WorkspaceError) {
+        note_cpu(what, &e.message);
+        self.cpu_only = true;
+        (self.engine, self.diarizer) = (None, None);
+    }
+
     /// The diarizer, loaded now if it isn't (the engine is unloaded first).
-    pub fn diarizer(&mut self) -> Result<&mut dyn Diarizer> {
+    fn diarizer(&mut self) -> Result<&mut dyn Diarizer> {
         self.used = Instant::now();
         if self.diarizer.is_none() {
             self.engine = None;
-            self.diarizer = Some((self.load_diarizer)()?);
+            self.diarizer = Some((self.load_diarizer)(!self.cpu_only)?);
         }
         Ok(self.diarizer.as_deref_mut().expect("loaded above"))
     }
@@ -136,6 +177,17 @@ impl Transcriber {
         }
         (self.engine, self.diarizer) = (None, None);
         true
+    }
+}
+
+/// Logs once per process that a model runs on the CPU because the GPU failed it.
+fn note_cpu(what: &str, why: &str) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::Relaxed) {
+        crate::commands::logger::write_line(
+            &format!("Recording: the {what} runs on the CPU (slower): the GPU failed: {why}"),
+            "stderr",
+        );
     }
 }
 
@@ -172,12 +224,17 @@ pub mod fake {
         /// Seconds of wall time each second of audio takes to decode.
         pub rtf: f64,
         pub gpu: bool,
+        /// Every decode fails, as a GPU that went away would.
+        pub fail: bool,
         pub decodes: usize,
     }
 
     impl Engine for FakeEngine {
         fn decode(&mut self, pcm16k: &[f32], _hint: Option<&str>) -> Result<Vec<Piece>> {
             self.decodes += 1;
+            if self.fail {
+                return Err(WorkspaceError::new("speech_failed", "fake failure"));
+            }
             let seconds = pcm16k.len() as f64 / f64::from(RATE);
             std::thread::sleep(Duration::from_secs_f64(seconds * self.rtf));
             Ok(self.script.pop_front().unwrap_or_default())
@@ -191,11 +248,21 @@ pub mod fake {
     #[derive(Default)]
     pub struct FakeDiarizer {
         pub turns: Vec<Turn>,
+        pub gpu: bool,
+        /// Every call fails, as a GPU that went away would.
+        pub fail: bool,
     }
 
     impl Diarizer for FakeDiarizer {
         fn turns(&mut self, _remote: &[f32]) -> Result<Vec<Turn>> {
+            if self.fail {
+                return Err(WorkspaceError::new("speech_failed", "fake failure"));
+            }
             Ok(self.turns.clone())
+        }
+
+        fn gpu(&self) -> bool {
+            self.gpu
         }
     }
 }
@@ -205,7 +272,7 @@ mod tests {
     use super::fake::{FakeDiarizer, FakeEngine};
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     /// Counts the models in memory: a loader adds one, a drop takes it away.
     struct Counted<T> {
@@ -236,14 +303,14 @@ mod tests {
         let live = Arc::new(AtomicUsize::new(0));
         let (a, b) = (live.clone(), live.clone());
         let mut t = Transcriber::new(
-            Box::new(move || {
+            Box::new(move |_gpu| {
                 a.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Counted {
                     inner: FakeEngine::default(),
                     live: a.clone(),
                 }) as Box<dyn Engine>)
             }),
-            Box::new(move || {
+            Box::new(move |_gpu| {
                 b.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Counted {
                     inner: FakeDiarizer::default(),
@@ -251,9 +318,9 @@ mod tests {
                 }) as Box<dyn Diarizer>)
             }),
         );
-        t.engine().unwrap().decode(&[0.0; 160], None).unwrap();
+        t.decode(&[0.0; 160], None).unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1);
-        t.diarizer().unwrap().turns(&[0.0; 160]).unwrap();
+        t.turns(&[0.0; 160]).unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1, "the engine went first");
         t.engine().unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1, "the diarizer went first");
@@ -264,5 +331,108 @@ mod tests {
         let later = Instant::now() + Duration::from_secs(models::UNLOAD_AFTER_S + 1);
         assert!(t.unload_idle(later));
         assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    type Loads = Arc<Mutex<Vec<(&'static str, bool)>>>;
+
+    /// A transcriber whose models run on the GPU when allowed and `gpu_there`, fail there, and
+    /// fail on the CPU too when `cpu_fails`; with the (model, GPU allowed) of every load.
+    fn flaky(gpu_there: bool, cpu_fails: bool) -> (Transcriber, Loads) {
+        let loads = Loads::default();
+        let (a, b) = (loads.clone(), loads.clone());
+        let t = Transcriber::new(
+            Box::new(move |gpu| {
+                a.lock().unwrap().push(("engine", gpu));
+                let gpu = gpu && gpu_there;
+                Ok(Box::new(FakeEngine {
+                    script: vec![vec![said()]; 4].into(),
+                    gpu,
+                    fail: gpu || cpu_fails,
+                    ..FakeEngine::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(move |gpu| {
+                b.lock().unwrap().push(("diarizer", gpu));
+                let gpu = gpu && gpu_there;
+                Ok(Box::new(FakeDiarizer {
+                    turns: vec![TURN],
+                    gpu,
+                    fail: gpu || cpu_fails,
+                }) as Box<dyn Diarizer>)
+            }),
+        );
+        (t, loads)
+    }
+
+    const TURN: Turn = Turn {
+        start: 0.0,
+        end: 1.0,
+        voice: 1,
+    };
+
+    fn said() -> Piece {
+        Piece {
+            start: 0.0,
+            end: 1.0,
+            text: "Hello.".into(),
+            lang: None,
+        }
+    }
+
+    #[test]
+    fn a_gpu_failure_mid_work_is_retried_once_on_the_cpu() {
+        // The engine fails on the GPU: that call is redone on the CPU, and from then on both
+        // models load on the CPU.
+        let (mut t, loads) = flaky(true, false);
+        assert_eq!(t.decode(&[0.0; 160], None).unwrap(), [said()]);
+        assert_eq!(t.decode(&[0.0; 160], None).unwrap(), [said()]);
+        assert_eq!(t.turns(&[0.0; 160]).unwrap(), [TURN]);
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("engine", true), ("engine", false), ("diarizer", false)]
+        );
+
+        // The same for the diarizer.
+        let (mut t, loads) = flaky(true, false);
+        assert_eq!(t.turns(&[0.0; 160]).unwrap(), [TURN]);
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("diarizer", true), ("diarizer", false)]
+        );
+
+        // A failure on the CPU is an error, not retried.
+        let (mut t, loads) = flaky(false, true);
+        assert_eq!(
+            t.decode(&[0.0; 160], None).unwrap_err().code,
+            "speech_failed"
+        );
+        assert_eq!(*loads.lock().unwrap(), [("engine", true)]);
+
+        // Retried once only.
+        let (mut t, loads) = flaky(true, true);
+        assert!(t.decode(&[0.0; 160], None).is_err());
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("engine", true), ("engine", false)]
+        );
+    }
+
+    #[test]
+    fn idle_time_counts_from_the_end_of_a_call() {
+        let mut t = Transcriber::new(
+            Box::new(|_| {
+                Ok(Box::new(FakeEngine {
+                    rtf: 0.5,
+                    ..FakeEngine::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(|_| Ok(Box::new(FakeDiarizer::default()) as Box<dyn Diarizer>)),
+        );
+        let started = Instant::now();
+        // 0.1 s of audio at RTF 0.5: the call takes 50 ms.
+        t.decode(&[0.0; 1_600], None).unwrap();
+        let idle = Duration::from_secs(models::UNLOAD_AFTER_S);
+        assert!(!t.unload_idle(started + idle + Duration::from_millis(20)));
+        assert!(t.unload_idle(Instant::now() + idle));
     }
 }

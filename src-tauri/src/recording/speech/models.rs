@@ -4,7 +4,9 @@
 //! a checked one. Both models are CC-BY-4.0 (NVIDIA); Settings and THIRD-PARTY-NOTICES credit them.
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A loaded model is unloaded after this long (s) unused.
 pub const UNLOAD_AFTER_S: u64 = 120;
@@ -119,6 +121,14 @@ async fn fetch(dir: &Path, m: &Model, mut on_progress: impl FnMut(u64, u64)) -> 
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     let done_path = dir.join(m.file);
+    // One download per file at a time: a second waits, then finds it ready.
+    let one = {
+        static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+            OnceLock::new();
+        let mut files = FILES.get_or_init(Default::default).lock().unwrap();
+        files.entry(done_path.clone()).or_default().clone()
+    };
+    let _one = one.lock().await;
     if state(dir, m) == State::Ready {
         on_progress(m.bytes, m.bytes);
         return Ok(done_path);
@@ -200,12 +210,12 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// An HTTP server on 127.0.0.1 that serves `body`, honouring `Range: bytes=N-`. Returns its URL
-    /// and the Range headers it was sent.
+    /// and the requests it was sent: each one's Range, or `whole`.
     async fn stub(body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/model.gguf", listener.local_addr().unwrap());
-        let ranges = Arc::new(Mutex::new(Vec::new()));
-        let seen = ranges.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 let mut head = Vec::new();
@@ -214,11 +224,11 @@ mod tests {
                     head.push(byte[0]);
                 }
                 let head = String::from_utf8_lossy(&head).to_lowercase();
-                let from = head.lines().find_map(|l| {
-                    let r = l.strip_prefix("range: bytes=")?;
-                    seen.lock().unwrap().push(format!("bytes={r}"));
-                    r.trim_end_matches('-').parse::<usize>().ok()
-                });
+                let range = head.lines().find_map(|l| l.strip_prefix("range: bytes="));
+                seen.lock()
+                    .unwrap()
+                    .push(range.map_or("whole".into(), |r| format!("bytes={r}")));
+                let from = range.and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
                 let (status, part) = match from {
                     Some(n) => ("206 Partial Content", &body[n..]),
                     None => ("200 OK", &body[..]),
@@ -231,7 +241,7 @@ mod tests {
                 let _ = sock.write_all(part).await;
             }
         });
-        (url, ranges)
+        (url, requests)
     }
 
     fn model(url: String, body: &[u8], sha256: Option<&str>) -> Model {
@@ -252,7 +262,7 @@ mod tests {
     #[tokio::test]
     async fn download_checks_sha256_and_resumes() {
         let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        let (url, ranges) = stub(body.clone()).await;
+        let (url, requests) = stub(body.clone()).await;
         let dir = tempfile::tempdir().unwrap();
 
         // A download that stopped at 40 000 bytes picks up there.
@@ -263,7 +273,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&got).unwrap(), body);
-        assert_eq!(*ranges.lock().unwrap(), ["bytes=40000-"]);
+        assert_eq!(*requests.lock().unwrap(), ["bytes=40000-"]);
         assert_eq!(progress.first(), Some(&(40_000, 100_000)));
         assert_eq!(progress.last(), Some(&(100_000, 100_000)));
         assert!(!dir.path().join("test.gguf.part").exists());
@@ -279,6 +289,22 @@ mod tests {
         assert!(!dir.path().join("bad.gguf").exists());
         assert!(!dir.path().join("bad.gguf.part").exists());
         assert_eq!(state(dir.path(), &bad), State::Missing);
+    }
+
+    #[tokio::test]
+    async fn two_downloads_of_one_model_fetch_it_once() {
+        let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, requests) = stub(body.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let m = model(url, &body, None);
+        let (a, b) = tokio::join!(
+            fetch(dir.path(), &m, |_, _| {}),
+            fetch(dir.path(), &m, |_, _| {})
+        );
+        assert_eq!(a.unwrap(), dir.path().join("test.gguf"));
+        assert_eq!(b.unwrap(), dir.path().join("test.gguf"));
+        assert_eq!(std::fs::read(dir.path().join("test.gguf")).unwrap(), body);
+        assert_eq!(*requests.lock().unwrap(), ["whole"]);
     }
 
     #[test]

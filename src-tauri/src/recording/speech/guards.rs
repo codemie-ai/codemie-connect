@@ -7,6 +7,8 @@ use super::Piece;
 pub const ECHO_OVERLAP: f64 = 0.6;
 /// ...when the two are at most this far apart (s).
 pub const ECHO_WINDOW_S: f64 = 4.0;
+/// A me-piece shorter than this is never taken for echo.
+pub const ECHO_MIN_WORDS: usize = 3;
 /// A hinted decode's length may be 0.6–1.8 times the plain one's...
 pub const HINT_RATIO: (f64, f64) = (0.6, 1.8);
 /// ...and at most this many characters longer.
@@ -30,7 +32,7 @@ const HALLUCINATIONS: &[&str] = &[
     "дякую за увагу",
     "підписуйтесь на канал",
 ];
-/// Subtitle credits anywhere in a sentence.
+/// Subtitle credits, at the start of a sentence (said mid-sentence they are real speech).
 const CREDITS: &[&str] = &[
     "subtitles by",
     "subtitled by",
@@ -64,23 +66,23 @@ pub fn is_hallucination(text: &str) -> bool {
     let line = w.join(" ");
     w.iter().all(|w| FILLERS.contains(&w.as_str()))
         || HALLUCINATIONS.contains(&line.as_str())
-        || CREDITS.iter().any(|c| line.contains(c))
+        || CREDITS.iter().any(|c| line.starts_with(c))
 }
 
 /// True for a list of words rather than speech ("Jira, Azure, Kubernetes, Terraform, Slack"): at
-/// least 5 items between commas or semicolons, nearly all of one or two words.
+/// least 5 items between commas or semicolons, every one of one or two words.
 pub fn is_word_list(text: &str) -> bool {
     let items: Vec<usize> = text
         .split([',', ';', '\n'])
         .map(|i| words(i).len())
         .filter(|&n| n > 0)
         .collect();
-    let short = items.iter().filter(|&&n| n <= 2).count();
-    items.len() >= 5 && short * 5 >= items.len() * 4
+    items.len() >= 5 && items.iter().all(|&n| n <= 2)
 }
 
-/// The me-pieces that aren't echo: a piece is dropped when at least [`ECHO_OVERLAP`] of its words
-/// were said on the remote track within [`ECHO_WINDOW_S`] of it.
+/// The me-pieces that aren't echo: a piece of at least [`ECHO_MIN_WORDS`] words is dropped when at
+/// least [`ECHO_OVERLAP`] of them were said on the remote track within [`ECHO_WINDOW_S`] of it.
+/// Shorter replies ("Yes.", "Okay, sure.") repeat the other side too often to tell.
 pub fn drop_echo(me: Vec<Piece>, remote: &[Piece]) -> Vec<Piece> {
     me.into_iter()
         .filter(|p| {
@@ -101,7 +103,7 @@ pub fn drop_echo(me: Vec<Piece>, remote: &[Piece]) -> Vec<Piece> {
                     None => false,
                 })
                 .count();
-            mine.is_empty() || (repeated as f64) < ECHO_OVERLAP * mine.len() as f64
+            mine.len() < ECHO_MIN_WORDS || (repeated as f64) < ECHO_OVERLAP * mine.len() as f64
         })
         .collect()
 }
@@ -185,6 +187,7 @@ mod tests {
             "Спасибо за просмотр.",
             "Дякую за перегляд!",
             "Субтитры сделал DimaTorzok",
+            "Редактор субтитров А. Синецкая",
             "Um.",
             "Uh, hmm...",
             "Э-э.",
@@ -198,6 +201,8 @@ mod tests {
             "Yes.",
             "Okay.",
             "Добре, домовились.",
+            "Can you send the subtitles by Friday?",
+            "Нам нужен редактор субтитров.",
         ] {
             assert!(!is_hallucination(real), "{real}");
         }
@@ -213,6 +218,9 @@ mod tests {
             "We moved the service to Kubernetes, then to Azure, and it worked."
         ));
         assert!(!is_word_list("Yes, no, maybe."));
+        assert!(!is_word_list(
+            "We use Jira, Confluence, Slack, Teams, and Outlook."
+        ));
         assert!(!is_word_list("Let us meet on Thursday at ten."));
     }
 
@@ -225,6 +233,7 @@ mod tests {
                 "The build dropped frames whenever the share started.",
             ),
             piece(30.0, 32.0, "Let us look at it on Thursday."),
+            piece(40.0, 41.5, "Yes, Friday works. You?"),
         ];
         let me = vec![
             // The remote line again, 0.2 s later: echo.
@@ -243,6 +252,8 @@ mod tests {
             piece(30.1, 32.0, "I can do Friday instead."),
             // Half the words echo: under 60%, kept.
             piece(31.0, 33.0, "on Thursday I am away from the office"),
+            // A short reply with a word the remote just said: too short to tell, kept.
+            piece(41.8, 42.1, "Yes."),
         ];
         let kept: Vec<String> = drop_echo(me, &remote).into_iter().map(|p| p.text).collect();
         assert_eq!(
@@ -251,6 +262,7 @@ mod tests {
                 "the build dropped frames whenever the share started",
                 "I can do Friday instead.",
                 "on Thursday I am away from the office",
+                "Yes.",
             ]
         );
     }

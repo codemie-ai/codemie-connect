@@ -12,13 +12,12 @@
 //!
 //! The glossary hint isn't passed: 0.3.1 ignores speech contexts on Parakeet TDT ("boosting
 //! requires the Flashlight decoder"), so a hinted decode would only repeat the plain one.
-use super::{lower_priority, Diarizer, Engine, Piece, Turn, RATE};
+use super::{lower_priority, note_cpu, Diarizer, Engine, Piece, Turn, RATE};
 use crate::workspace::models::{Result, WorkspaceError};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 #[cfg(target_os = "macos")]
@@ -272,47 +271,37 @@ fn c_path(p: &Path) -> Result<CString> {
         .map_err(|_| WorkspaceError::new("speech_failed", "The model path has a NUL byte."))
 }
 
-/// Logs once per process that a model runs on the CPU because the GPU refused it.
-fn note_cpu(what: &str, why: &str) {
-    static NOTED: AtomicBool = AtomicBool::new(false);
-    if !NOTED.swap(true, Ordering::Relaxed) {
-        crate::commands::logger::write_line(
-            &format!("Recording: the {what} runs on the CPU (slower): the GPU refused it: {why}"),
-            "stderr",
-        );
-    }
-}
-
-/// Creates on the GPU when [`gpu_first`], else or on failure once on the CPU. Returns the handle
-/// and whether it is on the GPU.
+/// Creates on the GPU when allowed and [`gpu_first`], else or on failure once on the CPU. Returns
+/// the handle, released with `destroy`, and whether it is on the GPU.
 fn create_either(
     api: &Api,
     what: &str,
+    gpu: bool,
+    destroy: unsafe extern "C" fn(Handle),
     mut create: impl FnMut(i32, &mut Handle) -> i32,
-) -> Result<(Handle, bool)> {
-    let mut handle = null_mut();
-    if gpu_first() {
+) -> Result<(Owned, bool)> {
+    if gpu && gpu_first() {
+        let mut handle = null_mut();
         let status = create(0, &mut handle);
+        let owned = Owned(handle, destroy);
         if status == 0 && !handle.is_null() {
-            return Ok((handle, true));
+            return Ok((owned, true));
         }
-        note_cpu(
-            what,
-            &api.check(status, "start")
-                .err()
-                .map(|e| e.message)
-                .unwrap_or_default(),
-        );
+        let why = api.check(status, "start").err().map(|e| e.message);
+        drop(owned);
+        note_cpu(what, &why.unwrap_or_default());
     }
+    let mut handle = null_mut();
     let status = create(-1, &mut handle);
+    let owned = Owned(handle, destroy);
     api.check(status, &format!("load the {what}"))?;
-    Ok((handle, false))
+    Ok((owned, false))
 }
 
 /// Parakeet TDT 0.6B v3 (q8_0 GGUF).
 pub struct NemoEngine {
     api: &'static Api,
-    recognizer: Handle,
+    recognizer: Owned,
     gpu: bool,
 }
 
@@ -321,44 +310,53 @@ unsafe impl Send for NemoEngine {}
 
 impl NemoEngine {
     /// Loads the model (on a speech thread: it lowers this thread's priority) and, on the GPU,
-    /// decodes a second of silence so the first real decode doesn't wait for shaders.
-    pub fn load(model: &Path) -> Result<NemoEngine> {
+    /// decodes a second of silence so the first real decode doesn't wait for shaders. If that
+    /// decode fails, the model is loaded on the CPU instead.
+    pub fn load(model: &Path, gpu: bool) -> Result<NemoEngine> {
         lower_priority();
         let api = api()?;
         let path = c_path(model)?;
-        let (recognizer, gpu) = create_either(api, "speech model", |gpu, out| {
-            let backend = BackendConfig {
-                size: size_of::<BackendConfig>(),
+        let build = |gpu| -> Result<NemoEngine> {
+            let (recognizer, gpu) =
+                create_either(api, "speech model", gpu, api.destroy, |gpu, out| {
+                    let backend = BackendConfig {
+                        size: size_of::<BackendConfig>(),
+                        gpu,
+                    };
+                    let model = ModelConfig {
+                        size: size_of::<ModelConfig>(),
+                        path: path.as_ptr(),
+                        name: null(),
+                    };
+                    let config = RecognizerConfig {
+                        size: size_of::<RecognizerConfig>(),
+                        backend: &backend,
+                        model: &model,
+                        streaming: null(),
+                        decoder: null(),
+                        vad: null(),
+                        endpointing: null(),
+                        postproc: null(),
+                        diar: null(),
+                        batching: null(),
+                        salm: null(),
+                    };
+                    // SAFETY: the config and the strings it points at outlive the call.
+                    unsafe { (api.create)(&config, out) }
+                })?;
+            Ok(NemoEngine {
+                api,
+                recognizer,
                 gpu,
-            };
-            let model = ModelConfig {
-                size: size_of::<ModelConfig>(),
-                path: path.as_ptr(),
-                name: null(),
-            };
-            let config = RecognizerConfig {
-                size: size_of::<RecognizerConfig>(),
-                backend: &backend,
-                model: &model,
-                streaming: null(),
-                decoder: null(),
-                vad: null(),
-                endpointing: null(),
-                postproc: null(),
-                diar: null(),
-                batching: null(),
-                salm: null(),
-            };
-            // SAFETY: the config and the strings it points at outlive the call.
-            unsafe { (api.create)(&config, out) }
-        })?;
-        let mut engine = NemoEngine {
-            api,
-            recognizer,
-            gpu,
+            })
         };
-        if gpu {
-            engine.decode(&vec![0.0; RATE as usize], None)?;
+        let mut engine = build(gpu)?;
+        if engine.gpu {
+            if let Err(e) = engine.decode(&vec![0.0; RATE as usize], None) {
+                drop(engine);
+                note_cpu("speech model", &e.message);
+                engine = build(false)?;
+            }
         }
         Ok(engine)
     }
@@ -381,7 +379,7 @@ impl Engine for NemoEngine {
         // SAFETY: the options and the samples outlive the call.
         let status = unsafe {
             (api.recognize)(
-                self.recognizer,
+                self.recognizer.0,
                 &options,
                 pcm16k.as_ptr(),
                 pcm16k.len(),
@@ -389,8 +387,8 @@ impl Engine for NemoEngine {
                 &mut result,
             )
         };
-        api.check(status, "decode")?;
         let result = Owned(result, api.result_destroy);
+        api.check(status, "decode")?;
         // SAFETY: the accessors read the result, which lives until `result` drops.
         unsafe {
             let r = result.0;
@@ -429,13 +427,6 @@ impl Engine for NemoEngine {
 
     fn gpu(&self) -> bool {
         self.gpu
-    }
-}
-
-impl Drop for NemoEngine {
-    fn drop(&mut self) {
-        // SAFETY: the recognizer was created by this library and is destroyed once.
-        unsafe { (self.api.destroy)(self.recognizer) }
     }
 }
 
@@ -480,7 +471,7 @@ impl Drop for Owned {
 /// Streaming Sortformer 4spk v2 (q8_0 GGUF): at most 4 remote voices; more merge.
 pub struct NemoDiarizer {
     api: &'static Api,
-    model: Handle,
+    model: Owned,
     gpu: bool,
 }
 
@@ -488,27 +479,28 @@ pub struct NemoDiarizer {
 unsafe impl Send for NemoDiarizer {}
 
 impl NemoDiarizer {
-    pub fn load(model: &Path) -> Result<NemoDiarizer> {
+    pub fn load(model: &Path, gpu: bool) -> Result<NemoDiarizer> {
         lower_priority();
         let api = api()?;
         let path = c_path(model)?;
-        let (model, gpu) = create_either(api, "speaker model", |gpu, out| {
-            let config = DiarModelConfig {
-                size: size_of::<DiarModelConfig>(),
-                model_path: path.as_ptr(),
-                gpu,
-                preset: null(),
-                chunk_frames: 0,
-                right_context_frames: 0,
-                // 0 is a real value here; below 0 keeps the preset's.
-                left_context_frames: -1,
-                fifo_frames: 0,
-                spkcache_frames: 0,
-                update_period_frames: 0,
-            };
-            // SAFETY: the config and the path outlive the call.
-            unsafe { (api.diar_create)(&config, out) }
-        })?;
+        let (model, gpu) =
+            create_either(api, "speaker model", gpu, api.diar_destroy, |gpu, out| {
+                let config = DiarModelConfig {
+                    size: size_of::<DiarModelConfig>(),
+                    model_path: path.as_ptr(),
+                    gpu,
+                    preset: null(),
+                    chunk_frames: 0,
+                    right_context_frames: 0,
+                    // 0 is a real value here; below 0 keeps the preset's.
+                    left_context_frames: -1,
+                    fifo_frames: 0,
+                    spkcache_frames: 0,
+                    update_period_frames: 0,
+                };
+                // SAFETY: the config and the path outlive the call.
+                unsafe { (api.diar_create)(&config, out) }
+            })?;
         Ok(NemoDiarizer { api, model, gpu })
     }
 }
@@ -519,11 +511,9 @@ impl Diarizer for NemoDiarizer {
         let api = self.api;
         let mut stream = null_mut();
         // SAFETY: the model outlives the stream, which `Owned` closes.
-        api.check(
-            unsafe { (api.diar_open)(self.model, &mut stream) },
-            "start speakers",
-        )?;
+        let status = unsafe { (api.diar_open)(self.model.0, &mut stream) };
         let stream = Owned(stream, api.diar_close);
+        api.check(status, "start speakers")?;
         for chunk in remote.chunks(RATE as usize * 10) {
             // SAFETY: the samples outlive the call.
             let status =
@@ -557,13 +547,6 @@ impl Diarizer for NemoDiarizer {
 
     fn gpu(&self) -> bool {
         self.gpu
-    }
-}
-
-impl Drop for NemoDiarizer {
-    fn drop(&mut self) {
-        // SAFETY: the model was created by this library and is destroyed once.
-        unsafe { (self.api.diar_destroy)(self.model) }
     }
 }
 
@@ -638,13 +621,12 @@ mod tests {
             let pcm = read_wav(&fixture.join(format!("{track}.wav")));
             let reference =
                 std::fs::read_to_string(fixture.join(format!("ref_{track}.txt"))).unwrap();
-            let engine = t.engine().unwrap();
-            println!("{track}: gpu {}", engine.gpu());
+            println!("{track}: gpu {}", t.engine().unwrap().gpu());
             let started = std::time::Instant::now();
             let mut said = Vec::new();
             for (k, u) in vad::utterances(&pcm, RATE).into_iter().enumerate() {
                 let at = u.start as f64 / f64::from(RATE);
-                for p in engine.decode(&pcm[u], None).unwrap() {
+                for p in t.decode(&pcm[u], None).unwrap() {
                     if k < 2 {
                         println!(
                             "  {:.2}-{:.2} [{:?}] {}",
@@ -674,9 +656,8 @@ mod tests {
         // The diarizer replaces the engine in memory and finds both remote voices.
         let remote = read_wav(&fixture.join("remote.wav"));
         let started = std::time::Instant::now();
-        let diarizer = t.diarizer().unwrap();
-        let gpu = diarizer.gpu();
-        let turns = diarizer.turns(&remote).unwrap();
+        let turns = t.turns(&remote).unwrap();
+        let gpu = t.diarizer().unwrap().gpu();
         let voices: std::collections::BTreeSet<u8> = turns.iter().map(|t| t.voice).collect();
         println!(
             "diarizer: gpu {gpu}, {} turns, voices {voices:?}, {:.1}s",
