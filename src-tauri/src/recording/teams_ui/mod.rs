@@ -808,6 +808,21 @@ impl ReaderLoop {
         self.wiring.muted.set(None);
         self.wiring.sharing.store(false, SeqCst);
         self.wiring.held.store(false, SeqCst);
+        // The window's title and the call timer, kept for later naming.
+        let facts = lock(&self.wiring.call).clone();
+        if facts.title.is_some() || facts.timer.is_some() {
+            let line = json!({ "title": facts.title, "timerS": facts.timer_s(now) });
+            let path = self.folder.join("call.json");
+            if let Err(e) = std::fs::write(&path, format!("{line}\n")) {
+                self.note(
+                    "files",
+                    &format!(
+                        "Recording: the Teams reader couldn't write {}: {e}",
+                        path.display()
+                    ),
+                );
+            }
+        }
         if self.ring.is_none() && !self.samples.is_empty() {
             self.note(
                 "ring",

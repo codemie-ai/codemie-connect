@@ -54,7 +54,6 @@ impl Watcher {
             }
             None => {}
         }
-        recorder.refine_call();
     }
 }
 
