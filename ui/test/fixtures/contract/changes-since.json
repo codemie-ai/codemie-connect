@@ -35,6 +35,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [
         {
           "attempts": 0,
@@ -406,6 +407,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [],
       "meetingsRoot": {
         "isDefault": true,
@@ -746,6 +748,7 @@
       "syncError": null,
       "userId": "me-1"
     },
+    "features": [],
     "jobs": [
       {
         "attempts": 0,

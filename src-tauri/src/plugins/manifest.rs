@@ -131,6 +131,16 @@ pub struct AgentDef {
     pub prefix: Option<String>,
 }
 
+/// Connect's own part of a manifest, which Echo doesn't read: the Connect it needs and the Connect
+/// features it turns on (`plugins::features`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ConnectBlock {
+    #[serde(default)]
+    pub min: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub id: String,
@@ -152,6 +162,7 @@ pub struct Manifest {
     pub skills: Vec<String>,
     pub agent: Option<AgentDef>,
     pub icon: Option<String>,
+    pub connect: Option<ConnectBlock>,
 }
 
 /// The file as written; every field Echo defines, checked afterwards.
@@ -186,6 +197,8 @@ struct Raw {
     agent: Option<AgentDef>,
     #[serde(default)]
     icon: Option<String>,
+    #[serde(default)]
+    connect: Option<ConnectBlock>,
 }
 
 /// A range as manifests write it: `>=1.1`, or a bare `1.1` meaning the same; anything else is a
@@ -333,6 +346,7 @@ pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
         skills: raw.skills,
         agent: raw.agent,
         icon: raw.icon,
+        connect: raw.connect,
     })
 }
 

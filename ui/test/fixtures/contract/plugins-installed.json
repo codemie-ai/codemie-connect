@@ -21,6 +21,7 @@
     "signin": [],
     "source": "https://github.com/acme-corp/connect-plugins#stable",
     "summary": "A morning digest of your team's updates on Today",
+    "turnsOn": [],
     "update": "1.1.0",
     "version": "1.0.0",
     "widgets": []

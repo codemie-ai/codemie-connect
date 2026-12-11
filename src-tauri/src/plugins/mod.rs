@@ -11,6 +11,7 @@ pub mod caller;
 pub mod capabilities;
 pub mod commands;
 pub mod extras;
+pub mod features;
 pub mod git;
 pub mod host;
 pub mod install;

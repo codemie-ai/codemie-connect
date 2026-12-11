@@ -18,7 +18,7 @@ Two suites run in CI: `node:test` files in `ui/test/` (pure UI modules, controll
 | `ui/test/tools/` | replays a captured setup transcript into fixtures | `ui/test/tools/replay-capture.mjs::FIXTURE_DIR` |
 | `src-tauri/src/ (mod tests)` | unit tests next to the code, `test_core` for workspace tests | `src-tauri/src/workspace/mod.rs::test_core` |
 | `src-tauri/src/testing.rs` | doubles for the integration tests (test-support feature) | `src-tauri/src/testing.rs::claude_profile` |
-| `src-tauri/tests/` | integration tests: bundle resources, the published Echo plugins, an external private marketplace | `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR` |
+| `src-tauri/tests/` | integration tests: bundle resources, the published Echo plugins, Connect's own plugins, an external private marketplace | `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR` |
 
 ## Key abstractions
 
@@ -40,7 +40,7 @@ src-tauri/src/commands/
 src-tauri/src/workspace/meetings/
   tests.rs, notes_tests.rs   test modules declared in meetings/mod.rs
 src-tauri/tests/
-  bundle_resources.rs, echo_plugins.rs, private_marketplace.rs   integration tests (test-support feature)
+  bundle_resources.rs, echo_plugins.rs, codemie_plugins.rs, private_marketplace.rs   integration tests (test-support feature)
 
 ui/test/
   engine.test.mjs   Engine orchestration (step sequencing, gates, fatal logic)
@@ -160,6 +160,7 @@ Approval gate tests (`ignore()` / `approve()`) use a `setTimeout` shim to yield 
 
 ### Rules
 - R1. Point `CONNECT_ECHO_PLUGINS_DIR` at an echo-plugins checkout to run `tests/echo_plugins.rs` for real; when the folder is missing, its tests print `skipped:` and pass. Evidence: `src-tauri/tests/echo_plugins.rs::CONNECT_ECHO_PLUGINS_DIR`
+- R1a. Point `CONNECT_CODEMIE_PLUGINS_DIR` at a codemie-connect-plugins checkout to run `tests/codemie_plugins.rs` (Meeting Recorder installed from it turns `recording` on); when it is unset, it prints `skipped:` and passes. Evidence: `src-tauri/tests/codemie_plugins.rs::meeting_recorder_turns_recording_on`
 - R2. Point `CONNECT_PRIVATE_MARKETPLACE_DIR` at any external marketplace checkout to run `tests/private_marketplace.rs` (optional `CONNECT_PRIVATE_MARKETPLACE_ENV` loads a `KEY=value` fake-CLI environment file for `status`/`check` script runs; optional `CONNECT_PRIVATE_MARKETPLACE_KNOWN` lists `plugin:widget` refusals from known upstream plugin bugs); when `CONNECT_PRIVATE_MARKETPLACE_DIR` is unset, it prints `skipped:` and passes. Evidence: `src-tauri/tests/private_marketplace.rs::private_marketplace_plugins_install_load_tick_and_check`
 
 ---

@@ -312,6 +312,7 @@ impl Core {
         };
         let settings = self.repo()?.settings()?;
         delta["meetingsRoot"] = json!(self.shown_meetings_root(&settings.meetings));
+        delta["features"] = json!(self.features());
         delta["authPending"] = self.auth_attempt.lock().await.is_some().into();
         delta["authError"] = json!(self.auth_error.lock().await.clone());
         Ok(delta)
@@ -534,6 +535,7 @@ mod tests {
             "connection",
             "available",
             "noteTemplates",
+            "features",
             "authPending",
             "scope",
         ] {
@@ -1057,6 +1059,7 @@ mod tests {
             "meetingsRoot",
             "meetingsWatch",
             "noteTemplates",
+            "features",
         ] {
             snap[field] = delta[field].clone();
         }

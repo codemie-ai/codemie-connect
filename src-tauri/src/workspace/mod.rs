@@ -542,6 +542,18 @@ impl Core {
             .get()
             .map_or(0, |caller| caller.active_scripts())
     }
+    /// Whether a plugin turned Connect feature `id` on (`plugins::features`): the one gate every
+    /// part of such a feature asks.
+    pub fn feature_active(&self, id: &str) -> bool {
+        self.features().contains(id)
+    }
+    /// The Connect features plugins turn on, for the window's snapshot.
+    pub(crate) fn features(&self) -> std::collections::BTreeSet<String> {
+        self.plugin_caller
+            .get()
+            .map(|caller| caller.features())
+            .unwrap_or_default()
+    }
     fn kill_graph_reads(&self) {
         if let Ok(mut children) = self.graph_children.lock() {
             for (_, mut child) in children.drain() {
@@ -1005,6 +1017,7 @@ impl Core {
             let (mut snapshot, scope) = self.repo()?.snapshot_scoped()?;
             snapshot.meetings_root = self.shown_meetings_root(&snapshot.settings.meetings);
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
+            snapshot.features = self.features().into_iter().collect();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );

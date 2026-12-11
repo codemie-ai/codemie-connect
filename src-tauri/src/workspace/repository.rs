@@ -738,6 +738,7 @@ impl Repository {
                 note_templates: Vec::new(),
                 // Read in the same scope as the records: the account the workspace may see.
                 meetings_watch: super::meetings::watch::shown(self, scope.visible.as_ref()),
+                features: Vec::new(),
             },
             hash,
         ))

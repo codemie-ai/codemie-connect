@@ -190,8 +190,9 @@ fn or_words(w: &[String]) -> String {
     }
 }
 
-/// The sheet for a manifest, one line per `uses` key: Blocking, Unsupported, Partial, then
-/// Supported, each alphabetical. An unknown key, or a value that can't be read, refuses it all.
+/// The sheet for a manifest: a line per Connect feature it turns on (`features`), then one per
+/// `uses` key: Blocking, Unsupported, Partial, then Supported, each alphabetical. An unknown
+/// key, or a value that can't be read, refuses it all.
 pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
     let mut lines = m
         .uses
@@ -225,7 +226,17 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
         Support::Supported => 3,
     };
     lines.sort_by(|a, b| (rank(&a.support), &a.key).cmp(&(rank(&b.support), &b.key)));
-    Ok(lines)
+    // Before them, the "Turns on" block: each Connect feature it turns on, in Connect's words.
+    let mut out: Vec<SheetLine> = super::features::turns_on(m)
+        .into_iter()
+        .map(|f| SheetLine {
+            key: super::features::sheet_key(f.id),
+            text: format!("{}: {}", f.label, f.sheet.join(" ")),
+            support: Support::Supported,
+        })
+        .collect();
+    out.extend(lines);
+    Ok(out)
 }
 
 /// A list of plain words from the manifest: at most `max` of them, each `ok` and not longer than

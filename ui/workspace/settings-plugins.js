@@ -35,19 +35,26 @@ export function orderSheet(lines = []) {
 const isKnowledgeLater = o => /Knowledge engine/i.test(String(o?.reason || ''));
 const shortCommit = c => (typeof c === 'string' ? c.slice(0, 7) : '');
 
-/** A permission sheet, every line with its support marker. With `consent`, each line has a box
- *  to tick; `fresh` names the lines that are new since the user last agreed. */
+/** A sheet line for a Connect feature the plugin turns on (native `plugins::features`), not a
+ *  `uses` key. */
+const isFeature = l => String(l?.key ?? '').startsWith('feature:');
+
+/** A permission sheet, every line with its support marker: first the "Turns on" block (the
+ *  Connect features it turns on), then what it asks for. With `consent`, each line has a box to
+ *  tick; `fresh` names the lines that are new since the user last agreed. */
 export function sheetList(lines, { consent = false, fresh = [], id = 'plugin-sheet' } = {}) {
   if (!lines?.length) return `<p class="ws-muted ws-hint" id="${e(id)}">It asks for no permissions.</p>`;
-  return `<ol class="ws-sheet" id="${e(id)}">${orderSheet(lines).map(l => {
+  const line = (l, kicker = '') => {
     const status = statusOf(l);
     const [label, tone, ico] = SUPPORT[status];
     const limit = typeof l.support?.limit === 'string' ? l.support.limit : '';
     const box = consent
       ? `<label class="ws-check ws-sheet-tick"><input type="checkbox" name="agree" value="${e(l.key)}" aria-label="Agree: ${e(l.text)}"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span></label>`
       : '';
-    return `<li class="ws-sheet-line ws-sheet-${status}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy"><span>${e(l.text)}</span>${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
-  }).join('')}</ol>`;
+    return `<li class="ws-sheet-line ws-sheet-${status}${kicker ? ' ws-sheet-turns-on' : ''}" data-key="${e(l.key)}">${box}<div class="ws-sheet-copy">${kicker ? `<small class="ws-sheet-kicker">${e(kicker)}</small>` : ''}<span>${e(l.text)}</span>${limit ? `<small>${e(limit)}</small>` : ''}</div><span class="ws-sheet-marks">${fresh.includes(l.key) ? badge('New', 'info') : ''}${badge(label, tone, ico)}</span></li>`;
+  };
+  const turnsOn = lines.filter(isFeature).map((l, i) => line(l, i ? '' : 'Turns on'));
+  return `<ol class="ws-sheet" id="${e(id)}">${turnsOn.join('')}${orderSheet(lines.filter(l => !isFeature(l))).map(l => line(l)).join('')}</ol>`;
 }
 
 /** The keys to send when every line of `lines` is ticked; null while one isn't. */
@@ -105,6 +112,14 @@ function stateBadges(p, status) {
   return out.join('');
 }
 
+/** "Turns on: Meeting recording · Set up": the Connect features it turns on, each with Set up
+ *  while it is on. */
+function turnsOnLine(p) {
+  if (!p.turnsOn?.length) return '';
+  const features = p.turnsOn.map(f => `${e(f.label)}${p.enabled ? ` · <button type="button" class="ws-link" data-action="plugin-feature-setup" data-feature="${e(f.id)}">Set up</button>` : ''}`);
+  return `<p class="ws-plugin-turns-on">Turns on: ${features.join(', ')}</p>`;
+}
+
 function installedRow(p, status, busy) {
   return `<div class="ws-row ws-plugin-row" data-plugin-id="${e(p.id)}">
     <span class="ws-plugin-icon" aria-hidden="true">${icon('puzzle')}</span>
@@ -114,6 +129,7 @@ function installedRow(p, status, busy) {
       ${toggle({ action: 'plugin-enable', checked: p.enabled, attrs: { 'data-plugin-id': p.id, 'aria-label': `${p.name} on`, disabled: !!p.problem || !!busy[`enable:${p.id}`] } })}
       ${button('', { action: 'plugin-open', iconName: 'chevron-right', variant: 'ghost', title: `${p.name}: details`, attrs: { 'data-plugin-id': p.id } })}
     </div>
+    ${turnsOnLine(p)}
   </div>`;
 }
 
@@ -371,7 +387,7 @@ export function pluginsPage(ui, path, { status = () => null, sections = [] } = {
  * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
  * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, setUpFeature = () => {} }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -667,6 +683,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
         case 'plugin-remove': remove(id); return true;
         case 'plugin-signin': await signIn(id, el.dataset.host, true); return true;
         case 'plugin-signout': await signIn(id, el.dataset.host, false); return true;
+        case 'plugin-feature-setup': setUpFeature(el.dataset.feature); return true;
         case 'plugin-setting-toggle':
           try {
             await saveSetting('set_setting', id, el.dataset.key, el.checked, 'Setting saved.');

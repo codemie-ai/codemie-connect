@@ -3424,7 +3424,8 @@ async function boot() {
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
-  await listen('plugins:reloaded', () => { if (!recovering) pluginsUi.loadInstalled().catch(() => {}); });
+  // The snapshot is read again too, so its `features` follow a plugin turned on or off.
+  await listen('plugins:reloaded', () => { if (!recovering) { pluginsUi.loadInstalled().catch(() => {}); scheduleRefresh(); } });
   await listen('workspace:quit-request', async () => {
     if (state.updateBusy) return toast('The update is in progress. Keep Connect open until it finishes.');
     if (legacyModule) await legacyModule.leaveLegacyTools();

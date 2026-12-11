@@ -372,6 +372,9 @@ pub struct Snapshot {
     /// The active account's `meetings-watch` cursor (`watchedAt`, `waiting`, `gaps`): what the
     /// Meetings page's catch-up line shows. Filled by `Core` for the window's snapshot.
     pub meetings_watch: Option<super::meetings::watch::Watch>,
+    /// The Connect features plugins turn on (`plugins::features`), ids only. Filled by `Core` for
+    /// the window's snapshot; empty elsewhere.
+    pub features: Vec<String>,
 }
 
 pub fn required<'a>(data: &'a Value, key: &str, max: usize) -> Result<&'a str> {

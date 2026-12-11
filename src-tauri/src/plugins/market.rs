@@ -6,8 +6,9 @@
 //! - a local folder (its full path), read where it is;
 //! - an `https://` git address (`#ref` picks a branch or tag) or GitHub's `owner/repo[@ref]`,
 //!   cloned with `git clone --depth 1` (`git`) into `<data root>/plugins/markets/<name>-<hash8>/`;
-//! - the built-in `onetest` (`onetest-ai/echo-plugins`), listed from the start and fetched only
-//!   when the user asks.
+//! - the built-in `onetest` (`onetest-ai/echo-plugins`) and `codemie`
+//!   (`codemie-ai/codemie-connect-plugins`), listed from the start and fetched only when the user
+//!   asks.
 //!
 //! Connect reaches the network only when the user adds or refreshes a git marketplace. Every
 //! other address (http, ssh, git, file) is refused, here and again by git's own protocol
@@ -46,6 +47,9 @@ pub fn parse_source(text: &str) -> Result<Source> {
     }
     if t == super::registry::BUILT_IN_NAME {
         return Ok(Source::built_in());
+    }
+    if t == super::registry::CODEMIE_NAME {
+        return Ok(Source::codemie());
     }
     if Path::new(t).is_absolute() {
         return Ok(Source::Local {
@@ -638,6 +642,7 @@ mod tests {
                 gh("https://gitlab.example.com/team/plugins", Some("stable")),
             ),
             ("onetest", Source::built_in()),
+            ("codemie", Source::codemie()),
             (LOCAL, Source::Local { path: LOCAL.into() }),
         ] {
             assert_eq!(parse_source(text).unwrap(), want, "{text}");
@@ -645,6 +650,13 @@ mod tests {
         assert_eq!(
             Source::built_in(),
             gh("https://github.com/onetest-ai/echo-plugins", None)
+        );
+        assert_eq!(
+            Source::codemie(),
+            gh(
+                "https://github.com/codemie-ai/codemie-connect-plugins",
+                None
+            )
         );
         for bad in [
             "http://github.com/acme/plugins",
@@ -718,7 +730,7 @@ mod tests {
                 .iter()
                 .map(|m| m.name.as_str())
                 .collect::<Vec<_>>(),
-            ["onetest", "acme"]
+            ["onetest", "codemie", "acme"]
         );
 
         // The same source again, and the built-in one, are already there; refused sources never
@@ -727,6 +739,8 @@ mod tests {
             "acme-corp/connect-plugins@stable",
             "onetest",
             "onetest-ai/echo-plugins",
+            "codemie",
+            "codemie-ai/codemie-connect-plugins",
         ] {
             assert_eq!(
                 add(&env.paths, &git, again).unwrap_err().code,
@@ -774,6 +788,7 @@ mod tests {
         remove(&env.paths, "acme").unwrap();
         assert!(!clone.exists());
         assert_eq!(remove(&env.paths, "onetest").unwrap_err().code, "invalid");
+        assert_eq!(remove(&env.paths, "codemie").unwrap_err().code, "invalid");
         assert_eq!(remove(&env.paths, "acme").unwrap_err().code, "not_found");
 
         // A folder: its full path, with a catalog; removing it never touches the folder.
@@ -815,7 +830,7 @@ mod tests {
         );
         assert_eq!(testkit::count(&env.paths.tmp()), 0);
         assert_eq!(testkit::count(&env.paths.markets()), 0);
-        assert_eq!(Registry::load(&env.paths).unwrap().markets.len(), 1);
+        assert_eq!(Registry::load(&env.paths).unwrap().markets.len(), 2);
     }
 
     #[test]
