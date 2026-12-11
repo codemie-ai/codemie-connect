@@ -964,3 +964,32 @@ fn contract_fixture_meeting_alert_recording_state() {
     let view = rec.core.popup_view(T + 3).unwrap();
     crate::plugins::testkit::contract_fixture("meeting-alert-recording-state.json", &view);
 }
+
+#[test]
+fn waiting_card_goes_when_the_arm_does() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({})));
+    rec.put(event("b", T, json!({"title": "Design review"})));
+    rec.core.meeting_alerts_round(T);
+    let (a, b) = (format!("a@{T}"), format!("b@{T}"));
+    rec.act(&a, "join_record", T).unwrap();
+    assert_eq!(rec.card(&a).unwrap().phase, Phase::Waiting);
+    // The arm is still there: the card stays through the rounds.
+    rec.core.meeting_alerts_round(T + 30);
+    assert_eq!(rec.card(&a).unwrap().phase, Phase::Waiting);
+    // Cancelled somewhere else than the card (the top bar, the tray): the card goes.
+    rec.recorder.cancel();
+    rec.core.meeting_alerts_round(T + 31);
+    assert!(rec.card(&a).is_none());
+    // Other cards stay.
+    assert_eq!(rec.card(&b).unwrap().phase, Phase::Offer);
+    // An arm that ran out goes the same way.
+    rec.act(&b, "join_record", T + 40).unwrap();
+    assert_eq!(rec.card(&b).unwrap().phase, Phase::Waiting);
+    rec.core.meeting_alerts_round(rec.at(T + 3 * 3600));
+    assert!(rec.card(&b).is_none());
+    assert!(matches!(
+        rec.recorder.state(),
+        RecorderState::Idle { call: None }
+    ));
+}

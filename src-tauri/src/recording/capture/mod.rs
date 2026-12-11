@@ -583,7 +583,6 @@ impl Session {
     }
 
     /// "The remote track has speech now", for the Teams window reader.
-    #[allow(dead_code)] // The auto-stop on a quiet call (a later task).
     pub fn voice(&self) -> Arc<AtomicBool> {
         self.voice.clone()
     }

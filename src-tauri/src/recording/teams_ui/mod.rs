@@ -390,6 +390,10 @@ pub struct ReaderLoop {
     samples: VecDeque<(f64, Vec<Tile>)>,
     since_try: usize,
     people: Vec<String>,
+    /// Follow Teams' mute (`follow_mute`).
+    follow_mute: bool,
+    /// Read the tiles and the people (`read_names`).
+    read_names: bool,
 }
 
 impl ReaderLoop {
@@ -434,7 +438,16 @@ impl ReaderLoop {
             samples: VecDeque::new(),
             since_try: 0,
             people: Vec::new(),
+            follow_mute: true,
+            read_names: true,
         }
+    }
+
+    /// Which reads run: Teams' mute (`follow_mute`), the speaking tiles and the people
+    /// (`read_names`). The window, the share hold-off, the title and the timer are read either way.
+    pub fn reading(mut self, follow_mute: bool, read_names: bool) -> ReaderLoop {
+        (self.follow_mute, self.read_names) = (follow_mute, read_names);
+        self
     }
 
     /// Runs the reader on its own low-priority thread until `wiring.stop` is set.
@@ -442,7 +455,7 @@ impl ReaderLoop {
         std::thread::Builder::new()
             .name("teams-ui".into())
             .spawn(move || {
-                lower_priority();
+                super::capture::priority::lower_current_thread();
                 while !self.stopping() {
                     let now = (self.clock)();
                     self.step(now);
@@ -554,19 +567,21 @@ impl ReaderLoop {
                     "Recording: Teams' share tray seemed up for minutes; its window is read again.",
                 );
             }
-            match self.ui.muted() {
-                Some(muted) => {
-                    self.seen(MUTE);
-                    let at = (self.clock)();
-                    self.mute_until = muted.then(|| at + Duration::from_secs(MUTE_FAIL_OPEN_S));
-                    self.wiring.muted.set(self.mute_until);
+            if self.follow_mute {
+                match self.ui.muted() {
+                    Some(muted) => {
+                        self.seen(MUTE);
+                        let at = (self.clock)();
+                        self.mute_until = muted.then(|| at + Duration::from_secs(MUTE_FAIL_OPEN_S));
+                        self.wiring.muted.set(self.mute_until);
+                    }
+                    None => self.lost(MUTE),
                 }
-                None => self.lost(MUTE),
             }
         }
         let probe = self.voice_from.is_none() && self.probe_at.is_some_and(|at| now >= at);
         let voiced = self.voice_from.is_some() && now >= self.next_tiles;
-        if self.located && (probe || voiced) && !self.stopping() {
+        if self.read_names && self.located && (probe || voiced) && !self.stopping() {
             did.tiles = true;
             self.probe_at = None;
             match self.ui.speaking() {
@@ -583,12 +598,14 @@ impl ReaderLoop {
             let begun = (self.clock)();
             if people {
                 did.people = true;
-                match self.ui.people() {
-                    Some(names) => {
-                        self.seen(PEOPLE);
-                        self.joined(names);
+                if self.read_names {
+                    match self.ui.people() {
+                        Some(names) => {
+                            self.seen(PEOPLE);
+                            self.joined(names);
+                        }
+                        None => self.lost(PEOPLE),
                     }
-                    None => self.lost(PEOPLE),
                 }
             }
             self.read_timer();
@@ -863,24 +880,6 @@ fn muted_from_label(label: &str) -> Option<bool> {
         Some(false)
     } else {
         None
-    }
-}
-
-/// The reader yields to the person's work (and to Teams): utility QoS on macOS, below normal on
-/// Windows.
-fn lower_priority() {
-    #[cfg(target_os = "macos")]
-    // SAFETY: sets this thread's own QoS class.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(windows)]
-    // SAFETY: lowers this thread's own priority.
-    unsafe {
-        use ::windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-        };
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 

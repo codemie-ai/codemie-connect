@@ -223,6 +223,8 @@ pub struct Alerts {
     /// What meeting cards offer to record (Settings › Recording "Calendar meetings"); `None`
     /// while the `recording` feature is off.
     recording: Option<RecordOffer>,
+    /// The recorder has no arm and records nothing: a Waiting card has nothing to wait for.
+    arm_gone: bool,
 }
 
 /// Whether a calendar event gets a popup at all: a Teams meeting (one with a Teams join link)
@@ -349,6 +351,9 @@ impl Alerts {
                 }
                 if let Phase::Recording { since } = a.phase {
                     return (now < since + RECORDING_CARD_S).then(|| a.clone());
+                }
+                if a.phase == Phase::Waiting && self.arm_gone {
+                    return None;
                 }
                 if a.kind == AlertKind::Call {
                     let unanswered = now < graph::timestamp(&a.start) + CALL_OFFER_S;
@@ -624,6 +629,7 @@ impl Core {
         let account = calendar.as_ref().map_or("", |(c, _)| c.id.as_str());
         let mut alerts = self.alerts();
         alerts.recording = recording;
+        alerts.arm_gone = on && matches!(self.recorder_state(), RecorderState::Idle { .. });
         alerts.step(now, lead, &due_events, account, |a| {
             current_event(&r, calendar.as_ref(), a)
         });

@@ -28,6 +28,10 @@ pub mod teams_ui;
 pub mod voices;
 pub mod watch;
 
+/// Where a recorder gets the Teams window reader (a test gives a fake one). Without a platform
+/// reader, or in tests, there is none.
+pub type UiMaker = Box<dyn Fn() -> Option<Box<dyn teams_ui::TeamsUi>> + Send + Sync>;
+
 pub use arms::{Arm, ArmBy, Arms};
 pub use matching::{meeting_for_call, Match};
 pub use settings::RecordingSettings;
@@ -38,6 +42,7 @@ use settings::{Live, When};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 /// A Teams call. Times are Unix seconds.
@@ -219,6 +224,14 @@ struct Part {
     by: ArmBy,
 }
 
+/// The Teams window reader of the part being recorded.
+struct Reading {
+    wiring: teams_ui::Wiring,
+    handle: JoinHandle<()>,
+    /// The title and whether a timer were last matched on ([`Recorder::refine_call`]).
+    tried: Option<(String, bool)>,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     /// The Teams call on now.
@@ -250,6 +263,10 @@ pub struct Recorder {
     reader_mute: Arc<AtomicBool>,
     /// What the session's mic follows: `manual_mute || reader_mute` ([`Recorder::sync_mute`]).
     mic_mute: Arc<AtomicBool>,
+    /// Makes the Teams window reader of a part.
+    ui: Mutex<UiMaker>,
+    /// The part's window reader, while it runs (stopped before the session's files are closed).
+    reader: Mutex<Option<Reading>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -274,7 +291,23 @@ impl Recorder {
             manual_mute: AtomicBool::new(false),
             reader_mute: Arc::default(),
             mic_mute: Arc::default(),
+            ui: Mutex::new(Box::new(
+                || {
+                    if cfg!(test) {
+                        None
+                    } else {
+                        teams_ui::system()
+                    }
+                },
+            )),
+            reader: Mutex::new(None),
         })
+    }
+
+    /// Tests: the window reader parts get.
+    #[cfg(test)]
+    pub(crate) fn set_teams_ui(&self, ui: UiMaker) {
+        *lock(&self.ui) = ui;
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -501,9 +534,113 @@ impl Recorder {
     /// Brings the mic's mute up to `manual || reader`: on each watcher tick (250 ms) and at once
     /// when the person mutes.
     pub fn sync_mute(&self) {
-        let muted =
-            self.manual_mute.load(Ordering::SeqCst) || self.reader_mute.load(Ordering::SeqCst);
+        self.sync_mute_at(Instant::now());
+    }
+
+    /// [`Self::sync_mute`] at `now`: the window reader's answer holds only
+    /// [`teams_ui::MUTE_FAIL_OPEN_S`] seconds, so a reader that stalls lets the mic through.
+    fn sync_mute_at(&self, now: Instant) {
+        let reading = lock(&self.reader)
+            .as_ref()
+            .is_some_and(|r| r.wiring.muted.at(now));
+        let muted = self.manual_mute.load(Ordering::SeqCst)
+            || self.reader_mute.load(Ordering::SeqCst)
+            || reading;
         self.mic_mute.store(muted, Ordering::SeqCst);
+    }
+
+    /// Starts the window reader of the part in `work` when a setting asks for it, the feature is
+    /// on and this computer has one. Its voice flag is the session's remote-track flag.
+    fn start_reader(
+        &self,
+        work: &std::path::Path,
+        voice: Arc<AtomicBool>,
+        t0: Instant,
+        s: &RecordingSettings,
+    ) {
+        if !(s.follow_mute || s.read_names) || !self.sink.active() {
+            return;
+        }
+        let Some(ui) = (lock(&self.ui))() else {
+            return;
+        };
+        let wiring = teams_ui::Wiring {
+            voice,
+            ..Default::default()
+        };
+        let reader = teams_ui::ReaderLoop::new(ui, work.to_path_buf(), t0, wiring.clone())
+            .reading(s.follow_mute, s.read_names);
+        match reader.start() {
+            Ok(handle) => {
+                *lock(&self.reader) = Some(Reading {
+                    wiring,
+                    handle,
+                    tried: None,
+                });
+            }
+            Err(e) => capture::note(&format!("the Teams reader didn't start: {e}")),
+        }
+    }
+
+    /// Stops the window reader and waits for it (about a second at most): its files are written
+    /// before the session's are finished. The mic stays as it was until the session is closed.
+    fn stop_reader(&self) {
+        let Some(reading) = lock(&self.reader).take() else {
+            return;
+        };
+        reading.wiring.stop.store(true, Ordering::SeqCst);
+        if reading.handle.join().is_err() {
+            capture::note("the Teams reader stopped with an error");
+        }
+    }
+
+    /// What the window reader saw of the call (its title and timer) goes to the matching again:
+    /// when it names another meeting than the call matched at its start, the call (as the
+    /// snapshot and later parts see it) is that meeting. The part being recorded stays in the
+    /// meeting it started in; there is no re-attribution.
+    pub fn refine_call(&self) {
+        let facts = {
+            let reader = lock(&self.reader);
+            let Some(r) = reader.as_ref() else {
+                return;
+            };
+            let facts = lock(&r.wiring.call).clone();
+            facts
+        };
+        let Some(title) = facts.title.clone() else {
+            return;
+        };
+        let _turn = self.turn();
+        let key = (title.clone(), facts.timer.is_some());
+        match lock(&self.reader).as_mut() {
+            Some(r) if r.tried.as_ref() != Some(&key) => r.tried = Some(key),
+            _ => return,
+        }
+        let now = self.now();
+        let began = facts.timer_s(Instant::now()).map(|s| now - i64::from(s));
+        let (call, joined) = {
+            let inner = lock(&self.inner);
+            let by = inner.part.as_ref().map(|p| p.by);
+            (inner.call.clone(), by == Some(ArmBy::JoinRecord))
+        };
+        // Join & record's call is its meeting's, whatever the window says.
+        let Some(mut call) = call.filter(|_| !joined) else {
+            return;
+        };
+        let events = self.sink.events_now(call.started);
+        match meeting_for_call(call.started, &events, Some(&title), began) {
+            Match::Meeting(id) if call.meeting_id.as_ref() != Some(&id) => {
+                call.title = events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(|e| e.data["title"].as_str())
+                    .map(String::from);
+                call.meeting_id = Some(id);
+            }
+            _ if call.title.is_none() => call.title = Some(title),
+            _ => return,
+        }
+        lock(&self.inner).call = Some(call);
     }
 
     /// Drops the arm waiting for a call.
@@ -618,8 +755,10 @@ impl Recorder {
         let failed = self.capture.get().and_then(|c| {
             let work = capture::work_dir(&c.root, &stamp);
             let mute = self.mic_mute.clone();
-            match (c.open)().and_then(|s| capture::Session::start(&work, s, mute, Instant::now())) {
+            let t0 = Instant::now();
+            match (c.open)().and_then(|src| capture::Session::start(&work, src, mute, t0)) {
                 Ok(session) => {
+                    self.start_reader(&work, session.voice(), t0, s);
                     *lock(&self.session) = Some(session);
                     None
                 }
@@ -646,6 +785,7 @@ impl Recorder {
         let Some(part) = lock(&self.inner).part.take() else {
             return false;
         };
+        self.stop_reader();
         let session = lock(&self.session).take();
         if let Some(session) = session {
             for t in session.stop(reason).tracks {
@@ -658,6 +798,8 @@ impl Recorder {
                 }
             }
         }
+        // The reader is gone and the files closed: the mic follows the manual mute alone.
+        self.sync_mute();
         self.sink.emit(RecorderEvent::Stopped {
             stamp: part.stamp,
             meeting_id: part.meeting_id,
@@ -1327,5 +1469,357 @@ mod tests {
             );
             rig.clock.fetch_add(2_000, Ordering::SeqCst);
         }
+    }
+    /// What a scripted Teams window answers, and what was asked of it.
+    #[derive(Default)]
+    struct Script {
+        muted: AtomicBool,
+        /// After this many mute answers the window stops answering until the reader stops.
+        stall_after: std::sync::atomic::AtomicUsize,
+        title: Mutex<Option<String>>,
+        asked: Mutex<Vec<&'static str>>,
+        stop: Mutex<Option<Arc<AtomicBool>>>,
+    }
+
+    impl Script {
+        fn new() -> Arc<Script> {
+            let s = Script::default();
+            s.stall_after.store(usize::MAX, Ordering::SeqCst);
+            Arc::new(s)
+        }
+
+        fn asked(&self, what: &str) -> usize {
+            lock(&self.asked).iter().filter(|w| **w == what).count()
+        }
+    }
+
+    struct ScriptedUi {
+        script: Arc<Script>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+        answered: usize,
+    }
+
+    impl teams_ui::TeamsUi for ScriptedUi {
+        fn locate(&mut self) -> Option<teams_ui::CallWindow> {
+            lock(&self.script.asked).push("locate");
+            Some(teams_ui::CallWindow {
+                title: lock(&self.script.title).clone(),
+            })
+        }
+        fn muted(&mut self) -> Option<bool> {
+            lock(&self.script.asked).push("muted");
+            if self.answered >= self.script.stall_after.load(Ordering::SeqCst) {
+                let stop = lock(&self.script.stop).clone().unwrap();
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return None;
+            }
+            self.answered += 1;
+            Some(self.script.muted.load(Ordering::SeqCst))
+        }
+        fn speaking(&mut self) -> Option<Vec<teams_ui::Tile>> {
+            lock(&self.script.asked).push("speaking");
+            Some(vec![teams_ui::Tile {
+                name: "Ann Lee".into(),
+                classes: vec!["ring".into()],
+            }])
+        }
+        fn people(&mut self) -> Option<Vec<String>> {
+            lock(&self.script.asked).push("people");
+            Some(vec!["Ann Lee".into()])
+        }
+        fn timer_s(&mut self) -> Option<u32> {
+            None
+        }
+        fn sharing(&mut self) -> bool {
+            false
+        }
+        fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+            *lock(&self.script.stop) = Some(stop);
+        }
+    }
+
+    impl Drop for ScriptedUi {
+        fn drop(&mut self) {
+            lock(&self.order).push("reader");
+        }
+    }
+
+    /// A mic that gives nothing until the test opens it, and says when it is let go.
+    struct Gated {
+        inner: capture::fake::Fake,
+        open: Arc<AtomicBool>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl capture::Source for Gated {
+        fn poll(&mut self) -> capture::SourceHealth {
+            self.inner.poll()
+        }
+        fn drain(&mut self, out: &mut Vec<capture::Chunk>) {
+            if self.open.load(Ordering::SeqCst) {
+                self.inner.drain(out);
+            }
+        }
+        fn reopen(&mut self) -> capture::Result<()> {
+            self.inner.reopen()
+        }
+    }
+
+    impl Drop for Gated {
+        fn drop(&mut self) {
+            lock(&self.order).push("mic");
+        }
+    }
+
+    /// A rig whose parts are captured from fake sources (the mic held until `open`) and whose
+    /// Teams windows are `scripts`, one per part.
+    struct Reading {
+        rig: Rig,
+        dir: tempfile::TempDir,
+        scripts: Arc<Mutex<Vec<Arc<Script>>>>,
+        open: Arc<AtomicBool>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+        seen: Arc<Mutex<Vec<Arc<capture::fake::Seen>>>>,
+    }
+
+    impl Reading {
+        /// `make` gives each part's script.
+        fn new(rig: Rig, make: impl Fn() -> Arc<Script> + Send + Sync + 'static) -> Reading {
+            use capture::fake::{sine, Fake};
+            let dir = tempfile::tempdir().unwrap();
+            let scripts: Arc<Mutex<Vec<Arc<Script>>>> = Arc::default();
+            let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+            let open = Arc::new(AtomicBool::new(true));
+            let seen: Arc<Mutex<Vec<Arc<capture::fake::Seen>>>> = Arc::default();
+            let (o, ord, sn) = (open.clone(), order.clone(), seen.clone());
+            rig.rec.set_capture(Capture {
+                root: dir.path().into(),
+                open: Box::new(move || {
+                    let mic = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                    let remote = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                    lock(&sn).extend([mic.seen.clone(), remote.seen.clone()]);
+                    Ok(capture::Sources {
+                        mic: Box::new(Gated {
+                            inner: mic,
+                            open: o.clone(),
+                            order: ord.clone(),
+                        }),
+                        remote: Box::new(remote),
+                    })
+                }),
+            });
+            let (sc, ord) = (scripts.clone(), order.clone());
+            rig.rec.set_teams_ui(Box::new(move || {
+                let script = make();
+                lock(&sc).push(script.clone());
+                Some(Box::new(ScriptedUi {
+                    script,
+                    order: ord.clone(),
+                    answered: 0,
+                }))
+            }));
+            Reading {
+                rig,
+                dir,
+                scripts,
+                open,
+                order,
+                seen,
+            }
+        }
+
+        /// Records the call on now; answers the part's folder.
+        fn record(&self) -> std::path::PathBuf {
+            self.rig.rec.record_now(None).unwrap();
+            let RecorderState::Recording { stamp, .. } = self.rig.rec.state() else {
+                panic!("not recording: {:?}", self.rig.rec.state());
+            };
+            capture::work_dir(self.dir.path(), &stamp)
+        }
+
+        fn script(&self, part: usize) -> Arc<Script> {
+            lock(&self.scripts)[part].clone()
+        }
+
+        /// Stops the part once its tracks drained; answers the mic's samples.
+        fn stop(&self, work: &std::path::Path) -> Vec<i16> {
+            capture::fake::until(|| {
+                lock(&self.seen)
+                    .iter()
+                    .all(|s| s.done.load(Ordering::SeqCst))
+            });
+            self.rig.rec.stop();
+            hound::WavReader::open(work.join("mic.wav"))
+                .unwrap()
+                .samples::<i16>()
+                .map(|s| s.unwrap())
+                .collect()
+        }
+
+        fn rig_mut(&mut self) -> &mut Rig {
+            &mut self.rig
+        }
+    }
+
+    /// A rig in a call (feature on), settings changed by `change`.
+    fn in_call(change: impl FnOnce(&mut RecordingSettings)) -> Rig {
+        let mut rig = Rig::at(TEN - 2);
+        rig.settings(change);
+        rig.run(1, false);
+        rig.run(2, true);
+        rig
+    }
+
+    #[test]
+    fn reader_starts_with_a_part_only_when_a_setting_is_on() {
+        use capture::fake::until;
+        // Both off: no reader is even made.
+        let mut r = Reading::new(
+            in_call(|s| (s.follow_mute, s.read_names) = (false, false)),
+            Script::new,
+        );
+        let work = r.record();
+        assert!(lock(&r.scripts).is_empty(), "no reader");
+        r.stop(&work);
+        // Follow mute only: mute is read, nobody is named.
+        r.rig_mut()
+            .settings(|s| (s.follow_mute, s.read_names) = (true, false));
+        let work = r.record();
+        let script = r.script(0);
+        until(|| script.asked("muted") > 0);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        r.stop(&work);
+        assert_eq!((script.asked("people"), script.asked("speaking")), (0, 0));
+        assert!(!work.join("people.json").exists());
+        assert!(!work.join("speaking.jsonl").exists());
+        // Read names only: names are read, mute is left alone.
+        r.rig_mut().clock.fetch_add(2_000, Ordering::SeqCst);
+        r.rig_mut()
+            .settings(|s| (s.follow_mute, s.read_names) = (false, true));
+        let work = r.record();
+        let script = r.script(1);
+        until(|| work.join("people.json").exists());
+        r.stop(&work);
+        assert_eq!(script.asked("muted"), 0);
+        // The files stay in the part's work folder.
+        assert!(work.starts_with(r.dir.path().join("recordings")));
+        // Feature off: nothing is made.
+        let before = lock(&r.scripts).len();
+        r.rig.sink.on.store(false, Ordering::SeqCst);
+        r.rig.rec.start_reader(
+            &work,
+            Arc::default(),
+            Instant::now(),
+            &RecordingSettings::default(),
+        );
+        assert_eq!(lock(&r.scripts).len(), before);
+        assert!(lock(&r.rig.rec.reader).is_none());
+    }
+
+    #[test]
+    fn reader_stops_before_the_part_closes() {
+        let r = Reading::new(in_call(|_| {}), Script::new);
+        let work = r.record();
+        r.script(0).muted.store(true, Ordering::SeqCst);
+        capture::fake::until(|| r.script(0).asked("muted") > 0);
+        r.stop(&work);
+        // The reader was let go before the mic's source was; its mute span was closed on stop.
+        assert_eq!(*lock(&r.order), ["reader", "mic"]);
+        let mute = std::fs::read_to_string(work.join("mute.jsonl")).unwrap();
+        assert_eq!(mute.lines().count(), 1, "{mute}");
+        // Nothing holds the mic muted now.
+        assert!(!r.rig.rec.mic_mute.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn reader_mute_zeroes_the_mic_and_fails_open() {
+        use capture::fake::until;
+        let r = Reading::new(in_call(|_| {}), || {
+            let s = Script::new();
+            s.muted.store(true, Ordering::SeqCst);
+            s
+        });
+        let rec = r.rig.rec.clone();
+        // Teams shows the person muted: the mic is zeros.
+        r.open.store(false, Ordering::SeqCst);
+        let work = r.record();
+        until(|| {
+            rec.sync_mute();
+            rec.mic_mute.load(Ordering::SeqCst)
+        });
+        r.open.store(true, Ordering::SeqCst);
+        let mic = r.stop(&work);
+        assert!(mic.len() >= 7_000, "{}", mic.len());
+        assert!(mic.iter().all(|v| *v == 0));
+        // The window answers muted once, then stalls: after 5 s the mic is let through.
+        r.rig.clock.fetch_add(2_000, Ordering::SeqCst);
+        lock(&r.seen).clear();
+        r.open.store(false, Ordering::SeqCst);
+        let work = r.record();
+        let script = r.script(1);
+        script.stall_after.store(1, Ordering::SeqCst);
+        until(|| {
+            rec.sync_mute();
+            rec.mic_mute.load(Ordering::SeqCst)
+        });
+        let muted_at = Instant::now();
+        // Still muted a little before the 5 s are up...
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+        rec.sync_mute();
+        assert!(rec.mic_mute.load(Ordering::SeqCst), "held for 5 s");
+        until(|| {
+            rec.sync_mute();
+            !rec.mic_mute.load(Ordering::SeqCst)
+        });
+        assert!(muted_at.elapsed() >= std::time::Duration::from_secs(3));
+        r.open.store(true, Ordering::SeqCst);
+        let mic = r.stop(&work);
+        assert!(mic.iter().any(|v| *v != 0), "the mic is let through");
+    }
+
+    #[test]
+    fn call_window_title_reaches_matching() {
+        use capture::fake::until;
+        // Two meetings near the call's start: without the window, the nearer one is taken.
+        let rig = Rig::at(TEN + 58);
+        *lock(&rig.sink.events) = vec![
+            event("plan", "Planning", TEN, 30),
+            event("retro", "Retro", TEN + 300, 30),
+        ];
+        rig.settings(|s| s.calendar = When::Always);
+        let r = Reading::new(rig, || {
+            let s = Script::new();
+            *lock(&s.title) = Some("Retro | Microsoft Teams".into());
+            s
+        });
+        let mut r = r;
+        r.rig_mut().run(1, false);
+        r.rig_mut().run(2, true);
+        assert!(matches!(
+            r.rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == "plan"
+        ));
+        let call = || lock(&r.rig.rec.inner).call.clone().unwrap();
+        assert_eq!(call().meeting_id.as_deref(), Some("plan"));
+        // The window reader finds the title: the call is the Retro now.
+        until(|| {
+            r.rig.rec.refine_call();
+            call().meeting_id.as_deref() == Some("retro")
+        });
+        assert_eq!(call().title.as_deref(), Some("Retro"));
+        // The part stays where it started; the next one is the Retro's.
+        assert!(matches!(
+            r.rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == "plan"
+        ));
+        r.rig.rec.stop();
+        r.rig.clock.fetch_add(2_000, Ordering::SeqCst);
+        r.rig.rec.record_now(None).unwrap();
+        assert!(matches!(
+            r.rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == "retro"
+        ));
     }
 }
