@@ -1402,7 +1402,7 @@ impl Core {
             return Err(crate::recording::setup::off());
         }
         let tested = if req.op == Operation::RecordingTest {
-            Some(crate::recording::setup::test_now(self).await?)
+            Some(crate::recording::setup::test_now(self, req.operation_id.as_deref()).await?)
         } else {
             None
         };

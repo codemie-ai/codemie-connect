@@ -56,7 +56,7 @@ import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js
 import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
-import { setupSheet } from './view-recording-setup.js';
+import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
@@ -220,8 +220,6 @@ let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
 let heldRender = false;
-// Settings › Recording's status is read once a Settings page shows (then on its own buttons).
-let recordingAsked = false;
 
 /** Holds renders while a layout drag is on (`on`) and lets one go (`!on`). Holds are counted
  *  across Today, the page sections and the menu edges, so letting one go doesn't let renders
@@ -504,10 +502,7 @@ async function render() {
     recordingPlugin: (state.installedPlugins || []).find(p => (p.turnsOn || []).some(f => f.id === 'recording')),
   };
   // Settings › Recording and Health read the setup status once they are shown.
-  if (recordingUi?.on() && !state.recording.status && !recordingAsked && state.route === 'settings') {
-    recordingAsked = true;
-    recordingUi.load().then(() => render()).catch(fail);
-  }
+  if (recordingUi?.on() && state.route === 'settings' && ['meetings-recording', 'cm-health'].includes(state.settingsTab)) refreshRecording();
   if (state.route === 'inbox') ensureSelection(s);
   // A Reply all choice belongs to the message it was made for.
   if (state.replyAllChoice && state.replyAllChoice.id !== state.selectedMessage) state.replyAllChoice = null;
@@ -647,7 +642,23 @@ const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
 /** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
 function recordingSheet() {
   const sh = state.recording?.setup;
-  return sh?.open && snap()?.features?.includes('recording') ? setupSheet(sh, state.recording.status, snap()) : '';
+  return sh?.open && snap()?.features?.includes('recording') ? setupSheet(sh, state.recording.status, snap(), state.recording.error) : '';
+}
+
+/** Reads the recording setup status again (at most every 5 s) and redraws when it was read. */
+function refreshRecording() {
+  recordingUi?.refresh().then(read => { if (read && ready && !modalOpen()) render().catch(fail); }).catch(() => {});
+}
+
+/** A download's bytes, in place: the Settings row and the setup sheet's. */
+function patchRecordingProgress(models) {
+  for (const m of models) {
+    const p = modelProgress(m);
+    for (const el of document.querySelectorAll(`[data-model-bar="${CSS.escape(m.id)}"]`)) el.style.width = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-pct="${CSS.escape(m.id)}"]`)) el.textContent = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-bytes="${CSS.escape(m.id)}"]`)) el.textContent = progressText(m);
+  }
+  return true;
 }
 
 // ⌃` shows or hides the terminal (VS Code's key), from anywhere in the window.
@@ -828,12 +839,9 @@ const pluginsUi = createPluginsController({
   // Meeting Recorder removed: the next install sets recording up again, and the speech models
   // go when the person ticked it.
   featureRemoved: async (feature, { removeModels }) => {
-    if (feature !== 'recording' || !recordingUi) return;
-    recordingUi.forgetSetUp(recordingPrefs);
-    if (!removeModels) return;
-    for (const id of ['parakeet-tdt-0.6b-v3', 'sortformer-4spk-v2']) await store.query('recording_model_remove', { id }).catch(() => null);
-    toast('The speech models are removed.', 'success');
+    if (feature === 'recording') await recordingUi?.featureRemoved({ removeModels });
   },
+  speechModelsSize: () => recordingUi?.modelsSize() || '',
 });
 
 const boardUi = createPluginBoardController({
@@ -1894,7 +1902,11 @@ const recordingUi = store && createRecordingController({
   state, snap, mutate, query: (op, data) => store.query(op, data), render, toast, route,
   openSettings: () => route('settings', 'meetings-recording'),
   openMeeting: id => meetingsUi.open(id),
+  prefs: recordingPrefs,
+  patch: patchRecordingProgress,
 });
+// Back in the window (after allowing a permission in System Settings, say): read the status again.
+window.addEventListener('focus', () => { if (recordingUi?.on()) refreshRecording(); });
 // The recording clock moves each second without redrawing the page.
 setInterval(() => {
   const rec = snap()?.recorder;
@@ -3437,10 +3449,7 @@ async function boot() {
     // Meeting Recorder turned recording on for the first time: Set up recording opens, once.
     recordingUi?.maybeSetUp(result.snapshot, recordingPrefs);
     // A recording started: its permissions say whether Teams' audio is heard (the amber problem).
-    if (result.snapshot.recorder?.state === 'recording' && !state.recording.status && !recordingAsked) {
-      recordingAsked = true;
-      recordingUi?.load().then(() => render()).catch(() => {});
-    }
+    if (result.snapshot.recorder?.state === 'recording' && !state.recording.status) refreshRecording();
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.

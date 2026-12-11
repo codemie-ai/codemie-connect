@@ -14,7 +14,7 @@ import {
   SECTION_LABELS, fieldError, mdEditor, ruleTestResult, sortedRules, subCard, templateEditor, tplIcon,
 } from './settings-meetings-editors.js';
 import { FILE_MANAGER, THIS_COMPUTER } from './platform.js';
-import { modelProgress } from './view-recording-setup.js';
+import { modelProgress, sizeOf } from './view-recording-setup.js';
 
 /** The page's view state: the template being edited (`{id, isNew, draft}`), refusals by field,
  *  the glossary and tag texts as read (and typed), Write/Preview, the rule tester, and the
@@ -445,13 +445,13 @@ export function recordingPanel(s, ctx = {}) {
   const models = (status?.models || []).map(m => {
     const [ico, name, what, recommended] = NAMES[m.id] || ['wave', m.id, '', false];
     const p = modelProgress(m);
-    const gb = m.bytes >= 1e9 ? `${(m.bytes / 1e9).toFixed(1)} GB` : `${(m.bytes / 1e9).toFixed(1)} GB`;
+    const gb = sizeOf(m.bytes);
     const action = p.ready ? button('Remove', { action: 'rec-model-remove', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })
-      : p.running ? `<span class="cm-status">${spinner('Downloading')}<span><b>${p.pct}%</b></span></span>`
+      : p.running ? `<span class="cm-status">${spinner('Downloading')}<span><b data-model-pct="${e(m.id)}">${p.pct}%</b></span></span>`
         : button(p.done > 0 ? 'Resume' : `Download · ${gb}`, { action: 'rec-model-download', size: 'sm', iconName: 'download', attrs: { 'data-id': m.id } });
     return `<div class="rec-model">
       <span class="rec-model-icon">${icon(ico)}</span>
-      <div class="rec-model-copy"><strong>${e(name)} ${p.ready ? badge('In use', 'success') : ''}${recommended ? badge('Recommended', 'purple') : ''}</strong><small>${e(what)} · Download size ${e(gb)}</small>${p.running ? `<div class="cm-progress"><span style="width:${p.pct}%"></span></div>` : ''}${p.error ? `<small class="ws-error-text">${e(p.error)}</small>` : ''}</div>
+      <div class="rec-model-copy"><strong>${e(name)} ${p.ready ? badge('In use', 'success') : ''}${recommended ? badge('Recommended', 'purple') : ''}</strong><small>${e(what)} · Download size ${e(gb)}</small>${p.running ? `<div class="cm-progress"><span data-model-bar="${e(m.id)}" style="width:${p.pct}%"></span></div>` : ''}${p.error ? `<small class="ws-error-text">${e(p.error)}</small>` : ''}</div>
       <div class="ws-actions">${action}</div>
     </div>`;
   }).join('');

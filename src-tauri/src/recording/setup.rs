@@ -261,9 +261,21 @@ pub fn probe(engine: &mut dyn super::speech::Engine) -> Result<(String, f32, boo
     Ok((String::new(), rtf, capable))
 }
 
+/// The last Try it's measurement by operation id: a retry of the same write after a sync moved
+/// the revision saves it without measuring again.
+static LAST_TEST: Mutex<Option<(String, Measured)>> = Mutex::new(None);
+
+/// Try it's answer: the text heard, the real-time factor and whether it keeps up live.
+type Measured = (String, f32, bool);
+
 /// `recording_test`, before the mutation lock: loads the speech model and runs the probe off the
-/// async runtime (a few seconds).
-pub async fn test_now(core: &Core) -> Result<(String, f32, bool)> {
+/// async runtime (a few seconds). `operation_id`: the write's id, whose retry reuses the result.
+pub async fn test_now(core: &Core, operation_id: Option<&str>) -> Result<Measured> {
+    if let Some(id) = operation_id {
+        if let Some((_, out)) = lock_last_test().as_ref().filter(|(op, _)| op == id) {
+            return Ok(out.clone());
+        }
+    }
     // The speed test would compete with a call's own transcription.
     if matches!(
         core.recorder().map(|r| r.state()),
@@ -275,7 +287,7 @@ pub async fn test_now(core: &Core) -> Result<(String, f32, bool)> {
         ));
     }
     let dir = models_dir(core);
-    tauri::async_runtime::spawn_blocking(move || {
+    let out = tauri::async_runtime::spawn_blocking(move || {
         #[cfg(test)]
         {
             let _ = dir;
@@ -289,7 +301,15 @@ pub async fn test_now(core: &Core) -> Result<(String, f32, bool)> {
         }
     })
     .await
-    .map_err(|e| WorkspaceError::new("speech_failed", format!("The test stopped: {e}")))?
+    .map_err(|e| WorkspaceError::new("speech_failed", format!("The test stopped: {e}")))??;
+    if let Some(id) = operation_id {
+        *lock_last_test() = Some((id.to_string(), out.clone()));
+    }
+    Ok(out)
+}
+
+fn lock_last_test() -> std::sync::MutexGuard<'static, Option<(String, Measured)>> {
+    LAST_TEST.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The recording settings with `data`'s fields laid over them; unknown fields and values are
@@ -373,10 +393,12 @@ pub fn act(core: &Core, recorder: &super::Recorder, data: &Value) -> Result<Valu
         "join_record" => {
             let id =
                 meeting.ok_or_else(|| WorkspaceError::new("validation", "Choose a meeting."))?;
-            if let Some(url) = join_url(core, &id) {
-                crate::workspace::graph::open_url(&url)?;
-            }
-            recorder.join_record(id)?;
+            join_then_arm(
+                || recorder.check_ready(),
+                join_url(core, &id),
+                crate::workspace::graph::open_url,
+                || recorder.join_record(id.clone()),
+            )?;
         }
         "stop" => recorder.stop(),
         "cancel" => recorder.cancel(),
@@ -384,6 +406,21 @@ pub fn act(core: &Core, recorder: &super::Recorder, data: &Value) -> Result<Valu
         _ => return Err(WorkspaceError::new("validation", "Choose what to do.")),
     }
     Ok(json!({"recorder": recorder.state()}))
+}
+
+/// Join & record's order, as the meeting popup's: the recorder must be able to arm, then Teams
+/// opens, then the recording arms. Teams that doesn't open arms nothing.
+fn join_then_arm(
+    ready: impl FnOnce() -> Result<()>,
+    url: Option<String>,
+    open: impl FnOnce(&str) -> Result<()>,
+    arm: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    ready()?;
+    if let Some(url) = url {
+        open(&url)?;
+    }
+    arm()
 }
 
 /// The Teams link of calendar meeting `id`, when it has one.
@@ -463,16 +500,9 @@ mod tests {
 
     fn mutation(core: &Core, op: Operation, data: Value) -> Request {
         let mut r = request(op, data);
-        r.operation_id = Some(format!("op-{}", rand_id()));
+        r.operation_id = Some(uuid::Uuid::new_v4().to_string());
         r.expected_revision = Some(core.repo().unwrap().revision().unwrap());
         r
-    }
-
-    fn rand_id() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
     }
 
     fn ready() -> Vec<crate::ai::profiles::AiProfile> {
@@ -611,7 +641,7 @@ mod tests {
         assert_eq!(saved["saved"], true);
         let settings = core.repo().unwrap().settings().unwrap().meetings.recording;
         assert!(settings.keep_audio);
-        let (text, rtf, capable) = test_now(&core).await.unwrap();
+        let (text, rtf, capable) = test_now(&core, None).await.unwrap();
         let out = save_test(&core, true, (text, rtf, capable)).unwrap();
         assert_eq!(out["liveCapable"], true);
         assert!(out["rtf"].as_f64().unwrap() <= f64::from(super::super::live::CAPABLE_RTF));
@@ -625,6 +655,106 @@ mod tests {
                 .live_capable,
             Some(true)
         );
+    }
+
+    /// Turns meeting recording on, as Meeting Recorder does.
+    struct RecordingOn;
+    impl crate::workspace::plugin_data::PluginCaller for RecordingOn {
+        fn call_plugin(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+        ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+            Box::pin(async { Err("no plugins here".to_string()) })
+        }
+        fn features(&self) -> std::collections::BTreeSet<String> {
+            ["recording".to_string()].into()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sync_during_try_it_still_saves_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        core.set_plugin_caller(Arc::new(RecordingOn));
+        let sent = core.repo().unwrap().revision().unwrap();
+        let op = uuid::Uuid::new_v4().to_string();
+        let try_it = |revision: i64| Request {
+            expected_revision: Some(revision),
+            operation_id: Some(op.clone()),
+            ..request(Operation::RecordingTest, json!({}))
+        };
+        // A sync writes while the probe runs: the revision moves past the one Try it was sent on.
+        core.request(mutation(
+            &core,
+            Operation::RecordingSettingsSave,
+            json!({"keepAudio": true}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            core.request(try_it(sent)).await.unwrap_err().code,
+            "stale_view"
+        );
+        // The window sends the same write again on the new revision: saved, not measured again.
+        let now = core.repo().unwrap().revision().unwrap();
+        let out = core.request(try_it(now)).await.unwrap();
+        assert_eq!(out["liveCapable"], true);
+        let saved = core.repo().unwrap().settings().unwrap().meetings.recording;
+        assert_eq!(saved.live_capable, Some(true));
+        assert!(saved.keep_audio, "the sync's own write stays");
+        assert!(lock_last_test().as_ref().is_some_and(|(id, _)| *id == op));
+    }
+
+    #[test]
+    fn join_and_record_opens_teams_only_when_it_can_arm_and_arms_only_when_teams_opened() {
+        let opened = std::cell::Cell::new(false);
+        let armed = std::cell::Cell::new(false);
+        let busy = || Err(WorkspaceError::new("recording_busy", "Recording already."));
+        let url = || Some("https://teams.microsoft.com/l/meetup-join/x".to_string());
+        // The recorder can't arm: Teams stays closed.
+        let e = join_then_arm(
+            busy,
+            url(),
+            |_| {
+                opened.set(true);
+                Ok(())
+            },
+            || {
+                armed.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(e.unwrap_err().code, "recording_busy");
+        assert!(!opened.get() && !armed.get());
+        // Teams doesn't open: nothing arms.
+        let e = join_then_arm(
+            || Ok(()),
+            url(),
+            |_| Err(WorkspaceError::new("open_failed", "No browser.")),
+            || {
+                armed.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(e.unwrap_err().code, "open_failed");
+        assert!(!armed.get());
+        // Both: Teams opens, then the recording arms.
+        join_then_arm(
+            || Ok(()),
+            url(),
+            |_| {
+                opened.set(true);
+                Ok(())
+            },
+            || {
+                armed.set(opened.get());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(armed.get());
     }
 
     #[tokio::test]

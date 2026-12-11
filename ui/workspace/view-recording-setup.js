@@ -8,7 +8,7 @@ import { badge, button, spinner } from './ui.js';
 
 export const STEPS = [
   ['perms', 'Permissions', 'Microphone and Teams audio'],
-  ['model', 'Speech model', 'Parakeet v3 · about 0.8 GB'],
+  ['model', 'Speech model', 'Parakeet v3'],
   ['test', 'Try it', 'A short speed test'],
   ['keep', 'Keep Connect running', 'So it catches calls'],
   ['done', 'Summary', 'Your defaults'],
@@ -18,8 +18,15 @@ const words = platform => (platform === 'windows'
   ? { computer: 'this PC', system: 'Windows', menuBar: 'system tray' }
   : { computer: 'this Mac', system: 'macOS', menuBar: 'menu bar' });
 
-const MB = n => Math.round(Number(n || 0) / 1e6);
-const size = bytes => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${MB(bytes)} MB`);
+const MIB = 1024 ** 2;
+const MB = n => Math.round(Number(n || 0) / MIB);
+/** A download's size as the prototype writes it: "0.7 GB", "140 MB". */
+export const sizeOf = bytes => (bytes >= 512 * MIB ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${MB(bytes)} MB`);
+/** All the speech models together, from the status ("0.8 GB"), or '' before it is read. */
+const totalOf = status => {
+  const models = status?.models || [];
+  return models.length ? sizeOf(models.reduce((n, m) => n + Number(m.bytes || 0), 0)) : '';
+};
 const pctOf = (done, total) => (total ? Math.min(100, Math.floor((done / total) * 100)) : 0);
 
 /** What a model shows: its bytes so far, whether it downloads, is done or stopped. */
@@ -29,6 +36,12 @@ export function modelProgress(m) {
   const ready = m.state?.state === 'ready';
   return { ready, running: !!d?.running, done: ready ? m.bytes : done, total: m.bytes, pct: ready ? 100 : pctOf(done, m.bytes), error: d?.error || null };
 }
+
+/** "357 of 681 MB" while a model downloads. */
+export const progressText = m => {
+  const p = modelProgress(m);
+  return `${MB(p.done)} of ${MB(p.total)} MB`;
+};
 
 /** A permission's row: allowed, not confirmed (Teams' audio on a Mac until sound is heard) or a
  *  button that asks. */
@@ -43,7 +56,19 @@ function permRow(p, title, text, iconName, { optional = false, platform } = {}) 
 
 const byId = (status, id) => (status?.permissions || []).find(p => p.id === id);
 
-function permsView(sh, status, w) {
+function permsView(sh, status, w, s, error) {
+  if (!status) {
+    const body = error
+      ? `<div class="cm-problem cm-problem-warn"><strong>${icon('alert')}${e(error)}</strong><p>${button('Check again', { action: 'rec-perm-check', iconName: 'refresh' })}</p></div>`
+      : `<div class="cm-benefits"><div class="cm-benefit rec-sheet-reading"><span class="cm-status">${spinner('Reading')}<span>Reading the permissions…</span></span></div></div>`;
+    return {
+      title: 'Let Connect hear your calls',
+      text: `Connect records only the calls you choose. ${w.system} asks once for each permission.`,
+      body,
+      left: button('Not now', { action: 'rec-setup-close', variant: 'ghost' }),
+      right: button('Continue', { action: 'rec-setup-next', variant: 'primary', iconRight: 'arrow', disabled: true }),
+    };
+  }
   const win = status?.platform === 'windows';
   const mic = byId(status, 'microphone');
   const body = win
@@ -67,16 +92,16 @@ function modelView(sh, status, w) {
   const models = status?.models || [];
   const row = (m, iconName, name, what) => {
     const p = modelProgress(m);
-    const side = p.ready ? `${icon('check-circle')}${size(m.bytes)}`
-      : p.running ? `${MB(p.done)} of ${MB(p.total)} MB`
-        : button(p.done > 0 ? 'Resume' : `Download · ${size(m.bytes)}`, { action: 'rec-model-download', size: 'sm', iconName: 'download', attrs: { 'data-id': m.id } });
-    return `<div class="rec-dl-row"><span class="rec-dl-icon">${icon(iconName)}</span><div class="rec-dl-copy"><strong>${e(name)}</strong><span>${e(what)}</span><div class="cm-progress"><span style="width:${p.pct}%"></span></div>${p.error ? `<small class="ws-error-text">${e(p.error)}</small>` : ''}</div><span class="rec-dl-size">${side}</span></div>`;
+    const side = p.ready ? `${icon('check-circle')}${sizeOf(m.bytes)}`
+      : p.running ? `<span data-model-bytes="${e(m.id)}">${progressText(m)}</span>`
+        : button(p.done > 0 ? 'Resume' : `Download · ${sizeOf(m.bytes)}`, { action: 'rec-model-download', size: 'sm', iconName: 'download', attrs: { 'data-id': m.id } });
+    return `<div class="rec-dl-row"><span class="rec-dl-icon">${icon(iconName)}</span><div class="rec-dl-copy"><strong>${e(name)}</strong><span>${e(what)}</span><div class="cm-progress"><span data-model-bar="${e(m.id)}" style="width:${p.pct}%"></span></div>${p.error ? `<small class="ws-error-text">${e(p.error)}</small>` : ''}</div><span class="rec-dl-size">${side}</span></div>`;
   };
   const [speech, speakers] = [models.find(m => m.id.startsWith('parakeet')), models.find(m => m.id.startsWith('sortformer'))];
   const done = models.length > 0 && models.every(m => m.state?.state === 'ready');
   return {
     title: 'Download the speech model',
-    text: `Transcription runs on ${w.computer}. The models download once, about 0.8 GB.`,
+    text: `Transcription runs on ${w.computer}. The models download once${totalOf(status) ? `, about ${totalOf(status)}` : ''}.`,
     body: `<div class="rec-dl">${speech ? row(speech, 'wave', 'Parakeet TDT 0.6B v3', 'Speech to text · 25 languages') : ''}${speakers ? row(speakers, 'users', 'Speaker separation', 'Tells the voices apart') : ''}</div>
       <p class="rec-attrib">Parakeet TDT 0.6B v3 and Streaming Sortformer by NVIDIA, CC-BY-4.0. Stored in Connect’s data folder; remove them any time in Settings › Recording.</p>`,
     left: button('Back', { action: 'rec-setup-go', variant: 'ghost', attrs: { 'data-step': '0' } }),
@@ -149,14 +174,14 @@ const VIEWS = { perms: permsView, model: modelView, test: testView, keep: keepVi
 function railAnswer(id, sh, status) {
   return {
     perms: status?.platform === 'windows' ? 'Microphone allowed' : byId(status, 'accessibility')?.state === 'granted' ? 'All three allowed' : 'Microphone allowed',
-    model: 'Downloaded · 0.8 GB',
+    model: `Downloaded · ${totalOf(status)}`,
     test: sh.test?.state === 'done' ? `${sh.test.liveCapable ? 'Live' : 'After the call'} · ${Number(sh.test.rtf || 0).toFixed(2)}× real time` : 'Skipped',
     keep: sh.keep.background ? (sh.keep.launchAtLogin ? 'Background · at login' : 'In the background') : 'Only while open',
   }[id];
 }
 
 /** The sheet, or '' while it is closed. */
-export function setupSheet(sh, status, s) {
+export function setupSheet(sh, status, s, error = null) {
   if (!sh?.open) return '';
   const w = words(status?.platform);
   const old = status && status.supported === false;
@@ -165,13 +190,14 @@ export function setupSheet(sh, status, s) {
   const rail = STEPS.map(([id, title, sub], i) => {
     const st = old ? (i === 0 ? 'current' : 'todo') : i === step ? 'current' : i < step ? 'done' : 'todo';
     const jump = st === 'done' && current !== 'done';
-    return `<button type="button" class="cm-rail-step" data-state="${st}" ${jump ? `data-action="rec-setup-go" data-step="${i}"` : 'tabindex="-1"'}><span class="cm-rail-num">${st === 'done' ? icon('check') : i + 1}</span><span class="cm-rail-copy"><strong>${e(title)}</strong><span>${e(st === 'done' ? railAnswer(id, sh, status) || sub : sub)}</span></span></button>`;
+    const hint = id === 'model' && totalOf(status) ? `${sub} · about ${totalOf(status)}` : sub;
+    return `<button type="button" class="cm-rail-step" data-state="${st}" ${jump ? `data-action="rec-setup-go" data-step="${i}"` : 'tabindex="-1"'}><span class="cm-rail-num">${st === 'done' ? icon('check') : i + 1}</span><span class="cm-rail-copy"><strong>${e(title)}</strong><span>${e(st === 'done' ? railAnswer(id, sh, status) || hint : hint)}</span></span></button>`;
   }).join('');
   const view = old ? {
     title: `Recording needs a newer ${w.system}`,
     body: `<div class="cm-problem cm-problem-warn"><strong>${icon('alert')}${e(status.note || 'Recording needs macOS 14.2 or later.')}</strong><p>Teams’ audio can be recorded only on newer systems, so recording stays off. Everything else in Connect works as before.</p></div>`,
     right: button('Close', { action: 'rec-setup-close', variant: 'primary' }),
-  } : VIEWS[current](sh, status, w, s);
+  } : VIEWS[current](sh, status, w, s, error);
   const eyebrow = `Step ${old ? 1 : step + 1} of ${STEPS.length}`;
   return `<div class="cm-sheet-panel" role="dialog" aria-modal="true" aria-label="Set up recording" tabindex="-1" data-step-key="rec:${current}">
     <aside class="cm-rail">

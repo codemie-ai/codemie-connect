@@ -482,6 +482,12 @@ impl Recorder {
         Ok(())
     }
 
+    /// Whether a recording can be armed now (not quitting, the feature on, nothing recording):
+    /// Join & record checks it before it opens Teams.
+    pub fn check_ready(&self) -> Result<()> {
+        self.ready()
+    }
+
     /// Join & record: records `meeting_id`'s call, now when it is on, else when it starts.
     pub fn join_record(&self, meeting_id: String) -> Result<()> {
         let _turn = self.turn();

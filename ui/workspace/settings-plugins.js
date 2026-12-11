@@ -76,7 +76,7 @@ export function consentBody(lines, { fresh = [], intro } = {}) {
 export function removeBody(name, { speechModels = false } = {}) {
   return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
     <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on ${THIS_COMPUTER}.</small></span></label>${speechModels ? `
-    <label class="ws-check"><input type="checkbox" name="removeModels"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also remove the speech models (0.8 GB)</span><small>Meeting recording downloaded them into Connect’s data folder.</small></span></label>` : ''}`;
+    <label class="ws-check"><input type="checkbox" name="removeModels"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also remove the speech models${typeof speechModels === 'string' ? ` (${e(speechModels)})` : ''}</span><small>Meeting recording downloaded them into Connect’s data folder.</small></span></label>` : ''}`;
 }
 
 export function marketBody() {
@@ -388,7 +388,7 @@ export function pluginsPage(ui, path, { status = () => null, sections = [] } = {
  * frames, the sidebar, Today); `navigate(path)` opens a plugin path (`{id, section}` or null);
  * `settingSaved(id, key)` tells the plugin's frame which setting the user saved.
  */
-export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, setUpFeature = () => {}, featureRemoved = () => {} }) {
+export function createPluginsController({ request, render, openModal, toast, installedChanged = () => {}, navigate = () => {}, settingSaved = () => {}, setUpFeature = () => {}, featureRemoved = () => {}, speechModelsSize = () => '' }) {
   const ui = {
     status: 'idle', error: '', unreadable: null, reset: null,
     installed: [], markets: [], catalogs: {}, offer: null, inspect: {}, busy: {},
@@ -558,7 +558,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
     const recording = (p.turnsOn || []).some(f => f.id === 'recording');
     openModal({
       title: `Remove ${p.name}?`, size: 'sm', submit: 'Remove', variant: 'danger', guard: true, initialFocus: 'cancel',
-      body: removeBody(p.name, { speechModels: recording }),
+      body: removeBody(p.name, { speechModels: recording && (speechModelsSize() || true) }),
       onSubmit: async f => {
         const deleteData = f.has('deleteData');
         await request('remove', { id, deleteData });

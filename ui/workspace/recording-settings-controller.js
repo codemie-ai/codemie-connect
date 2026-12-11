@@ -3,17 +3,23 @@
 // setup status is read with `query`. Nothing here records by itself: Record, Join & record and
 // the setup's test run only on a click.
 import { featureOn } from './selectors.js';
+import { sizeOf } from './view-recording-setup.js';
 
 const SETUP_SHOWN = 'codemie.recording.setup';
 const STEPS = ['perms', 'model', 'test', 'keep', 'done'];
 
 export const newRecordingView = () => ({
-  // The setup status native read last (`recording_setup_status`).
+  // The setup status native read last (`recording_setup_status`), and why the last read failed.
   status: null,
+  error: null,
   muted: false,
   lines: [],
   setup: { open: false, step: 0, test: { state: 'idle' }, keep: { background: true, launchAtLogin: true } },
 });
+
+/** The status is read again when Health or Settings › Recording shows, or the window comes back,
+ *  at most this often. */
+const FRESH_MS = 5000;
 
 const NUMBERS = new Set(['waitTeamsMin']);
 
@@ -25,50 +31,120 @@ function valueOf(key, el) {
   return el.value;
 }
 
-export function createRecordingController({ state, snap, mutate, query, render, toast, route, openSettings = () => route('settings', 'meetings-recording'), openMeeting = id => route('meetings', id) }) {
+/** What a download's row shows besides its bytes: a change here redraws, bytes alone patch. */
+const downloadShape = status => JSON.stringify((status?.models || []).map(m => [m.id, m.state?.state, !!m.download?.running, m.download?.error || null]));
+
+/**
+ * `prefs`: `{get, set}` for the once-only setup flag. `patch(models)`: updates the download
+ * progress shown in place, true when that covered it (else the page redraws). `now`: ms.
+ */
+export function createRecordingController({ state, snap, mutate, query, render, toast, route, openSettings = () => route('settings', 'meetings-recording'), openMeeting = id => route('meetings', id), prefs = null, patch = () => false, now = Date.now }) {
   if (!state.recording) state.recording = newRecordingView();
   const v = () => state.recording;
   let polling = null;
+  let lastRead = 0;
+  let failedAt = 0;
+  let reading = null;
 
-  /** Reads the setup status, and again each second while a model downloads. */
+  /** Reads the setup status; while a model downloads, again each second (also after a failed
+   *  read). */
   async function load() {
-    v().status = await query('recording_setup_status', {});
-    const running = (v().status?.models || []).some(m => m.download?.running);
-    if (running && !polling) {
-      polling = setTimeout(async () => {
-        polling = null;
-        try { await load(); await render(); } catch { /* the next open reads it again */ }
-      }, 1000);
+    try {
+      const next = await query('recording_setup_status', {});
+      Object.assign(v(), { status: next, error: null });
+      lastRead = now();
+      failedAt = 0;
+      return next;
+    } catch (err) {
+      v().error = err?.message || String(err);
+      lastRead = 0;
+      failedAt = now();
+      throw err;
+    } finally {
+      poll();
     }
-    return v().status;
+  }
+
+  function poll() {
+    if (polling || !(v().status?.models || []).some(m => m.download?.running)) return;
+    polling = setTimeout(async () => {
+      polling = null;
+      const before = downloadShape(v().status);
+      try {
+        await load();
+      } catch {
+        return;
+      }
+      if (downloadShape(v().status) === before && patch(v().status.models)) return;
+      await render();
+    }, 1000);
+  }
+
+  /** Reads the status again unless it was read in the last 5 s; after a failed read, again a
+   *  second later. True when it read it. */
+  function refresh() {
+    if (reading) return reading.then(() => false);
+    if ((lastRead && now() - lastRead < FRESH_MS) || (failedAt && now() - failedAt < 1000)) return Promise.resolve(false);
+    const shown = v().error;
+    reading = load().then(() => true, async () => {
+      if (v().error !== shown) await render();
+      return false;
+    }).finally(() => { reading = null; });
+    return reading;
   }
 
   async function act(action, data = {}) {
     await mutate('recording_act', { action, ...data });
   }
 
-  /** Opens Set up recording at its first step. */
+  /** Opens Set up recording at its first step (Plugins' Set up, Settings' Set up again). It
+   *  counts as the once: the first-time opening doesn't start it over. */
   async function setUp() {
-    const s = snap();
-    v().setup = { ...newRecordingView().setup, open: true, keep: { background: true, launchAtLogin: true } };
+    prefs?.set(SETUP_SHOWN, '1');
     // Both ticked (decision 12), whatever General says now.
-    if (s?.settings) v().setup.keep = { background: true, launchAtLogin: true };
+    v().setup = { ...newRecordingView().setup, open: true, keep: { background: true, launchAtLogin: true } };
     await load().catch(() => null);
     await render();
   }
 
   /** The sheet opens once, when `features` first contains `recording`. */
-  function maybeSetUp(s, prefs) {
-    if (!s?.features?.includes('recording') || prefs.get(SETUP_SHOWN)) return false;
-    prefs.set(SETUP_SHOWN, '1');
+  function maybeSetUp(s, p = prefs) {
+    if (!p || !s?.features?.includes('recording') || p.get(SETUP_SHOWN)) return false;
+    p.set(SETUP_SHOWN, '1');
     v().setup = { ...newRecordingView().setup, open: true };
-    load().then(render).catch(() => {});
+    load().catch(() => null).then(render);
     return true;
   }
 
   /** The plugin went: the next install opens the sheet again. */
-  function forgetSetUp(prefs) {
-    prefs.set(SETUP_SHOWN, '');
+  function forgetSetUp(p = prefs) {
+    p?.set(SETUP_SHOWN, '');
+  }
+
+  /** Meeting Recorder was removed: setup opens again next time, and the speech models go when
+   *  the person ticked it, each that the status lists. */
+  async function featureRemoved({ removeModels = false } = {}, p = prefs) {
+    forgetSetUp(p);
+    if (!removeModels) return;
+    const status = v().status || await load().catch(() => null);
+    const ids = (status?.models || []).map(m => m.id);
+    const failed = [];
+    for (const id of ids) {
+      try {
+        await query('recording_model_remove', { id });
+      } catch (err) {
+        failed.push(err?.message || String(err));
+      }
+    }
+    if (!ids.length) toast(`Connect couldn’t remove the speech models: ${v().error || 'it couldn’t read which are there.'}`, 'error');
+    else if (failed.length) toast(`Connect couldn’t remove the speech models: ${failed[0]}`, 'error');
+    else toast('The speech models are removed.', 'success');
+  }
+
+  /** The speech models' download size together ("0.8 GB"), or '' before the status is read. */
+  function modelsSize() {
+    const models = v().status?.models || [];
+    return models.length ? sizeOf(models.reduce((n, m) => n + Number(m.bytes || 0), 0)) : '';
   }
 
   async function runTest() {
@@ -113,11 +189,12 @@ export function createRecordingController({ state, snap, mutate, query, render, 
       }
       case 'rec-keep-running': return mutate('settings_update', { background: true });
       case 'rec-perm': {
+        if (!d.perm) return undefined;
         const out = await query('recording_permission_request', { id: d.perm });
         if (v().status && out?.permissions) v().status.permissions = out.permissions;
         return render();
       }
-      case 'rec-perm-check': await load(); return render();
+      case 'rec-perm-check': await load().catch(() => null); return render();
       case 'rec-model-download':
         await mutate('recording_model_download', { id: d.id });
         await load();
@@ -139,5 +216,5 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     }
   }
 
-  return { handle, load, setUp, maybeSetUp, forgetSetUp, on: () => featureOn({ snapshot: snap() }, 'recording') };
+  return { handle, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, on: () => featureOn({ snapshot: snap() }, 'recording') };
 }
