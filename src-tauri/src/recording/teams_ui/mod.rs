@@ -5,31 +5,36 @@
 //!
 //! - Cached elements: the call window, the mute button and the tiles are found once
 //!   ([`TeamsUi::locate`]) and re-read in place. The window is searched again only when a cached
-//!   element dies, at most every [`FULL_READ_MIN_S`].
+//!   element dies (misses [`MISSES_DEAD`] reads in a row), at most every [`FULL_READ_MIN_S`]; the
+//!   platform caps one search near a second.
 //! - Reads only when they matter: mute every [`MUTE_EVERY_MS`]; tiles every
 //!   [`SPEAKING_EVERY_MS`] only while the remote track has speech; people and the call timer on
-//!   start, then every [`PEOPLE_EVERY_S`].
+//!   start, then every [`PEOPLE_EVERY_S`]. The timer counts only once it is seen ticking.
 //! - Each round of reads is timed ([`Budget`]): over [`BUDGET_SHARE`] of wall time in a minute
-//!   stretches every interval until it fits.
+//!   stretches every interval until it fits; mute reads stay within [`MUTE_EVERY_MAX`].
 //! - Share hold-off: Teams' share tray or picker, or the call window leaving the tree, pauses
 //!   every read for [`HOLD_OFF_S`] (reads landing on Teams then can make the share fail).
-//! - Fails open: mute unread for [`MUTE_FAIL_OPEN_S`] lets the mic through; a missing element is
-//!   logged once and done without.
+//! - Fails open by time alone: a mute answer holds for [`MUTE_FAIL_OPEN_S`] ([`Muted`]), so a
+//!   reader that is slow, blocked or stopped lets the mic through. A missing element is logged
+//!   once and done without.
 //! - Times are monotonic ([`Instant`]); the files carry seconds since the part's start.
 //!
 //! Wiring contract (the recording session starts it when `follow_mute || read_names`):
 //! 1. `let wiring = Wiring::default();` share `wiring.voice` with the capture writer's voice
-//!    detector (set while the remote track has speech), and OR `wiring.muted` with the manual
-//!    mute into the session's `mute` flag.
+//!    detector (set while the remote track has speech). The capture zeros the mic while
+//!    `wiring.muted.at(Instant::now())` or the manual mute is on, checked per chunk: it turns
+//!    false by itself [`MUTE_FAIL_OPEN_S`] after the last muted answer.
 //! 2. `ReaderLoop::new(ui, part_folder, t0, wiring.clone()).start()`, with `ui` from [`system`]
 //!    and `t0` the session's start: its own thread at low priority, writing `speaking.jsonl`
 //!    (`{t, names}`), `people.json` (`["name", …]`) and `mute.jsonl` (`{from, to}`) into the part
 //!    folder.
 //! 3. `wiring.call` holds the window's title and Teams' call timer for
-//!    `matching::meeting_for_call` (`began` = now − [`CallFacts::timer_s`]); `wiring.sharing` is
-//!    set while it holds off (the live transcript's `PauseWhy::Sharing`).
-//! 4. When the part ends, set `wiring.stop` and join the handle: it closes an open mute span and
-//!    clears `muted` and `sharing`.
+//!    `matching::meeting_for_call` (`began` = now − [`CallFacts::timer_s`]). `wiring.sharing` is
+//!    set while Teams' share tray or picker holds the reads off (the live transcript's
+//!    `PauseWhy::Sharing`); `wiring.held` while any hold-off lasts (a hidden call window too).
+//! 4. When the part ends, set `wiring.stop` and join the handle (about a second at most: a
+//!    platform call is capped, and the reader checks `stop` between calls). It closes an open
+//!    mute span and clears `muted`, `sharing` and `held`.
 #![allow(dead_code)] // Started with a recording session by a later task.
 #[cfg(test)]
 pub mod fake;
@@ -63,11 +68,19 @@ pub const PEOPLE_EVERY_S: u64 = 60;
 pub const FULL_READ_MIN_S: u64 = 30;
 /// Every read pauses this long (s) for Teams' share tray or picker, or a call window gone.
 pub const HOLD_OFF_S: u64 = 30;
-/// Mute unread this long (s) counts as unmuted.
+/// A mute answer holds this long (s); unread longer, the mic counts as unmuted.
 pub const MUTE_FAIL_OPEN_S: u64 = 5;
 
 /// How often the loop wakes: the voice flag's edges and the stop flag are seen within it.
 const TICK: Duration = Duration::from_millis(100);
+/// Mute reads stay this close whatever the budget, so a healthy reader's answers never lapse.
+const MUTE_EVERY_MAX: Duration = Duration::from_secs(3);
+/// The most the budget stretches the intervals.
+const FACTOR_MAX: f64 = 10.0;
+/// An element that answered is dead after this many misses in a row (one is a hiccup).
+const MISSES_DEAD: u8 = 2;
+/// The call timer counts once a second read this much after the first shows it ticking.
+const TIMER_CHECK: Duration = Duration::from_secs(3);
 /// While the ring isn't known, the tiles are read once this long after the speech stops: the
 /// silences it must be off in (reads come only with speech otherwise, and F1 needs both).
 const QUIET_PROBE: Duration = Duration::from_millis(1_500);
@@ -81,6 +94,11 @@ const CALIBRATION_KEEP: usize = 600;
 const MUTE_ID: &str = "microphone-button";
 /// How English Teams labels the user's own tile ("Myself video, Ann Lee, …").
 const SELF_TILE: &str = "Myself video";
+/// The platforms' notes ([`TeamsUi::notes`]).
+const ENGLISH_MUTE: &str =
+    "Recording: Teams' mute is followed by its English label (no language-neutral state found).";
+const SEARCH_CUT: &str =
+    "Recording: a search of Teams' window ran out of time; what it missed is searched again later.";
 
 /// Teams' call window, when found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +115,8 @@ pub struct Tile {
 }
 
 /// Teams' call window as the platform reads it, from the reader's thread only. `locate` finds
-/// the window and caches its elements (the one whole-window search); the rest re-read cached
-/// elements and answer `None` when theirs is missing, dead or unreadable.
+/// the window and caches its elements (the one whole-window search, capped near a second); the
+/// rest re-read cached elements and answer `None` when theirs is missing, dead or unreadable.
 pub trait TeamsUi: Send {
     fn locate(&mut self) -> Option<CallWindow>;
     /// Teams shows the microphone muted.
@@ -111,6 +129,13 @@ pub trait TeamsUi: Send {
     fn timer_s(&mut self) -> Option<u32>;
     /// Teams' share tray or picker is up.
     fn sharing(&mut self) -> bool;
+    /// What the platform did without, or a less certain way, since asked: the reader logs each
+    /// line once a call.
+    fn notes(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
+    /// The reader's stop flag: a long call (a search) ends early once it is set.
+    fn stop_with(&mut self, _stop: Arc<AtomicBool>) {}
 }
 
 /// This computer's Teams window reader, where there is one.
@@ -123,10 +148,11 @@ pub fn system() -> Option<Box<dyn TeamsUi>> {
     return None;
 }
 
-/// The reader's time in Teams, measured per round of reads. Every interval stretches by one
-/// factor so that the rounds' cost at the base intervals (each round's time × the factor its gap
-/// was set with) fits [`BUDGET_SHARE`] of [`BUDGET_WINDOW_S`]: 30 ms rounds every 500 ms (6%)
-/// end up 1.5 s apart.
+/// The reader's time in Teams. Every interval stretches by one factor (at most [`FACTOR_MAX`])
+/// so the reads' cost fits [`BUDGET_SHARE`] of the last [`BUDGET_WINDOW_S`]. A periodic round
+/// counts at its cost at the base intervals (its time × the factor its gap was set with): 30 ms
+/// rounds every 500 ms (6%) end up 1.5 s apart. A one-off read (a search, people) counts at its
+/// real cost and waits until it alone fits ([`Budget::after`]).
 #[derive(Debug)]
 pub struct Budget {
     rounds: VecDeque<(Instant, f64)>,
@@ -143,11 +169,19 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// A round of reads took `took`, ending at `now`.
+    /// A periodic round of reads took `took`, ending at `now`.
     pub fn spent(&mut self, took: Duration, now: Instant) {
+        self.add(took.as_secs_f64() * self.factor, now);
+    }
+
+    /// A one-off read took `took`, ending at `now`.
+    pub fn spent_once(&mut self, took: Duration, now: Instant) {
+        self.add(took.as_secs_f64(), now);
+    }
+
+    fn add(&mut self, cost: f64, now: Instant) {
         let window = Duration::from_secs(BUDGET_WINDOW_S);
-        self.rounds
-            .push_back((now, took.as_secs_f64() * self.factor));
+        self.rounds.push_back((now, cost));
         while self
             .rounds
             .front()
@@ -156,12 +190,34 @@ impl Budget {
             self.rounds.pop_front();
         }
         let demand = self.rounds.iter().map(|(_, s)| s).sum::<f64>() / BUDGET_WINDOW_S as f64;
-        self.factor = (demand / BUDGET_SHARE).max(1.0);
+        self.factor = (demand / BUDGET_SHARE).clamp(1.0, FACTOR_MAX);
     }
 
     /// `base`, stretched to fit the budget.
     pub fn stretch(&self, base: Duration) -> Duration {
         base.mul_f64(self.factor)
+    }
+
+    /// The wait before a one-off read that took `took` runs again: `base` stretched, and long
+    /// enough for it alone to fit.
+    pub fn after(&self, base: Duration, took: Duration) -> Duration {
+        self.stretch(base).max(took.div_f64(BUDGET_SHARE))
+    }
+}
+
+/// Teams shows the microphone muted: each answer holds for [`MUTE_FAIL_OPEN_S`], so the mic is
+/// let through by time alone when the reader is slow, blocked or stopped.
+#[derive(Debug, Default)]
+pub struct Muted(Mutex<Option<Instant>>);
+
+impl Muted {
+    /// Whether the mic counts as muted at `now`.
+    pub fn at(&self, now: Instant) -> bool {
+        lock(&self.0).is_some_and(|until| now < until)
+    }
+
+    fn set(&self, until: Option<Instant>) {
+        *lock(&self.0) = until;
     }
 }
 
@@ -170,7 +226,7 @@ impl Budget {
 pub struct CallFacts {
     /// The call window's title.
     pub title: Option<String>,
-    /// Teams' call timer (seconds) and when it was read.
+    /// Teams' call timer (seconds) and when it was read; only once seen ticking.
     pub timer: Option<(u32, Instant)>,
 }
 
@@ -187,11 +243,13 @@ impl CallFacts {
 pub struct Wiring {
     /// In: the remote track has speech now.
     pub voice: Arc<AtomicBool>,
-    /// Out: Teams shows the microphone muted (false when unknown).
-    pub muted: Arc<AtomicBool>,
-    /// Out: the reader holds off for Teams' share tray or picker, or a call window gone.
+    /// Out: Teams shows the microphone muted ([`Muted::at`]).
+    pub muted: Arc<Muted>,
+    /// Out: the reader holds off for Teams' share tray or picker.
     pub sharing: Arc<AtomicBool>,
-    /// In: stops the reader (within a tick, or a read's timeout).
+    /// Out: the reader holds off (for a share, or a call window gone).
+    pub held: Arc<AtomicBool>,
+    /// In: stops the reader (within about a second).
     pub stop: Arc<AtomicBool>,
     /// Out: the call window's title and Teams' call timer.
     pub call: Arc<Mutex<CallFacts>>,
@@ -215,12 +273,13 @@ const MISSING: [(&str, &str); 3] = [
 ];
 
 /// The reads one round made.
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 struct Did {
-    locate: bool,
     mute: bool,
     tiles: bool,
     people: bool,
+    /// The time spent in one-off reads (a search, people and the timer).
+    once: Duration,
 }
 
 /// The reader of one recorded part (see the module's wiring contract).
@@ -241,15 +300,21 @@ pub struct ReaderLoop {
     /// A call window was found (so its leaving holds the reads off).
     had_window: bool,
     last_locate: Option<Instant>,
+    locate_took: Duration,
+    people_took: Duration,
     hold_until: Option<Instant>,
-    /// Which elements answered since the last `locate`: their `None` then means they died.
+    /// Which elements answered since the last `locate` (their `None` then is a miss), and their
+    /// misses in a row.
     answered: [bool; 3],
+    misses: [u8; 3],
     next_mute: Instant,
     next_tiles: Instant,
     next_people: Instant,
-    /// The last mute answer and when; `mute_ok` while it's followed (read fine, no hold-off).
-    mute: Option<(bool, Instant)>,
-    mute_ok: bool,
+    next_timer: Option<Instant>,
+    /// The last timer reading, to see it tick.
+    timer_seen: Option<(u32, Instant)>,
+    /// Until when the last muted answer holds (as published in `wiring.muted`).
+    mute_until: Option<Instant>,
     mute_from: Option<f64>,
     voice_from: Option<f64>,
     /// Voiced spans, kept until the ring is known.
@@ -265,11 +330,12 @@ pub struct ReaderLoop {
 impl ReaderLoop {
     /// The reader of the part in `folder` that started at `started`.
     pub fn new(
-        ui: Box<dyn TeamsUi>,
+        mut ui: Box<dyn TeamsUi>,
         folder: PathBuf,
         started: Instant,
         wiring: Wiring,
     ) -> ReaderLoop {
+        ui.stop_with(wiring.stop.clone());
         ReaderLoop {
             ui,
             folder,
@@ -283,13 +349,17 @@ impl ReaderLoop {
             relocate: false,
             had_window: false,
             last_locate: None,
+            locate_took: Duration::ZERO,
+            people_took: Duration::ZERO,
             hold_until: None,
             answered: [false; 3],
+            misses: [0; 3],
             next_mute: started,
             next_tiles: started,
             next_people: started,
-            mute: None,
-            mute_ok: false,
+            next_timer: None,
+            timer_seen: None,
+            mute_until: None,
             mute_from: None,
             voice_from: None,
             spans: Vec::new(),
@@ -307,7 +377,7 @@ impl ReaderLoop {
             .name("teams-ui".into())
             .spawn(move || {
                 lower_priority();
-                while !self.wiring.stop.load(SeqCst) {
+                while !self.stopping() {
                     let now = (self.clock)();
                     self.step(now);
                     let after = (self.clock)();
@@ -320,6 +390,10 @@ impl ReaderLoop {
             })
     }
 
+    fn stopping(&self) -> bool {
+        self.wiring.stop.load(SeqCst)
+    }
+
     /// One tick at `now`: the voice flag, then the reads that are due (none while held off).
     fn step(&mut self, now: Instant) {
         let t = self.secs(now);
@@ -327,115 +401,150 @@ impl ReaderLoop {
         let held = self.hold_until.is_some_and(|until| now < until);
         if !held && self.hold_until.take().is_some() {
             self.wiring.sharing.store(false, SeqCst);
+            self.wiring.held.store(false, SeqCst);
         }
         if !held {
             let begun = (self.clock)();
             let did = self.round(now, t);
-            if did != Did::default() {
-                let end = (self.clock)();
-                self.budget.spent(end.saturating_duration_since(begun), end);
-                let next = |base: Duration| now + self.budget.stretch(base);
-                if did.mute {
-                    self.next_mute = next(Duration::from_millis(MUTE_EVERY_MS));
-                }
-                if did.tiles {
-                    self.next_tiles = next(Duration::from_millis(SPEAKING_EVERY_MS));
-                }
-                if did.people {
-                    self.next_people = next(Duration::from_secs(PEOPLE_EVERY_S));
-                }
+            let end = (self.clock)();
+            if did.mute || did.tiles {
+                let periodic = end
+                    .saturating_duration_since(begun)
+                    .saturating_sub(did.once);
+                self.budget.spent(periodic, end);
             }
+            if !did.once.is_zero() {
+                self.budget.spent_once(did.once, end);
+            }
+            if did.mute {
+                let every = self.budget.stretch(Duration::from_millis(MUTE_EVERY_MS));
+                self.next_mute = now + every.min(MUTE_EVERY_MAX);
+            }
+            if did.tiles {
+                self.next_tiles = now
+                    + self
+                        .budget
+                        .stretch(Duration::from_millis(SPEAKING_EVERY_MS));
+            }
+            if did.people {
+                let base = Duration::from_secs(PEOPLE_EVERY_S);
+                self.next_people = now + self.budget.after(base, self.people_took);
+            }
+        }
+        for line in self.ui.notes() {
+            self.note(line, line);
         }
         self.settle_mute(now, t);
     }
 
-    /// The reads due at `now`.
+    /// The reads due at `now`, checking `stop` between calls.
     fn round(&mut self, now: Instant, t: f64) -> Did {
         let mut did = Did::default();
         if !self.located || self.relocate {
-            let full_read = self.budget.stretch(Duration::from_secs(FULL_READ_MIN_S));
+            let wait = self
+                .budget
+                .after(Duration::from_secs(FULL_READ_MIN_S), self.locate_took);
             if self
                 .last_locate
-                .is_none_or(|at| now.duration_since(at) >= full_read)
+                .is_none_or(|at| now.duration_since(at) >= wait)
             {
-                did.locate = true;
                 self.last_locate = Some(now);
                 self.relocate = false;
-                let Some(window) = self.ui.locate() else {
+                let begun = (self.clock)();
+                let window = self.ui.locate();
+                self.locate_took = (self.clock)().saturating_duration_since(begun);
+                did.once = self.locate_took;
+                let Some(window) = window else {
                     self.located = false;
-                    self.mute_ok = false;
                     self.note(
                         "window",
                         "Recording: Teams' call window wasn't found (no Accessibility permission, or Teams changed); recording without its mute, speakers and people.",
                     );
                     if self.had_window {
-                        self.hold_off(now);
+                        self.hold_off(now, false);
                     }
                     return did;
                 };
                 self.located = true;
                 self.had_window = true;
-                self.answered = [false; 3];
+                (self.answered, self.misses) = ([false; 3], [0; 3]);
                 (self.next_mute, self.next_tiles, self.next_people) = (now, now, now);
                 lock(&self.wiring.call).title = window.title;
             } else if !self.located {
                 return did;
             }
         }
-        if now >= self.next_mute {
+        if now >= self.next_mute && !self.stopping() {
             did.mute = true;
             if self.ui.sharing() {
-                self.hold_off(now);
+                self.hold_off(now, true);
                 return did;
             }
             match self.ui.muted() {
                 Some(muted) => {
-                    self.answered[MUTE] = true;
-                    self.mute = Some((muted, now));
-                    self.mute_ok = true;
+                    self.seen(MUTE);
+                    let at = (self.clock)();
+                    self.mute_until = muted.then(|| at + Duration::from_secs(MUTE_FAIL_OPEN_S));
+                    self.wiring.muted.set(self.mute_until);
                 }
-                None => {
-                    self.mute_ok = false;
-                    self.lost(MUTE);
-                }
+                None => self.lost(MUTE),
             }
         }
         let probe = self.voice_from.is_none() && self.probe_at.is_some_and(|at| now >= at);
-        if self.located && (probe || (self.voice_from.is_some() && now >= self.next_tiles)) {
+        let voiced = self.voice_from.is_some() && now >= self.next_tiles;
+        if self.located && (probe || voiced) && !self.stopping() {
             did.tiles = true;
             self.probe_at = None;
             match self.ui.speaking() {
                 Some(tiles) => {
-                    self.answered[TILES] = true;
+                    self.seen(TILES);
                     self.lit(t, tiles);
                 }
                 None => self.lost(TILES),
             }
         }
-        if self.located && now >= self.next_people {
-            did.people = true;
-            match self.ui.people() {
-                Some(names) => {
-                    self.answered[PEOPLE] = true;
-                    self.joined(names);
+        let people = now >= self.next_people;
+        let timer = self.next_timer.is_some_and(|at| now >= at);
+        if self.located && (people || timer) && !self.stopping() {
+            let begun = (self.clock)();
+            if people {
+                did.people = true;
+                match self.ui.people() {
+                    Some(names) => {
+                        self.seen(PEOPLE);
+                        self.joined(names);
+                    }
+                    None => self.lost(PEOPLE),
                 }
-                None => self.lost(PEOPLE),
             }
-            if let Some(s) = self.ui.timer_s() {
-                lock(&self.wiring.call).timer = Some((s, now));
+            self.read_timer();
+            let took = (self.clock)().saturating_duration_since(begun);
+            if people {
+                self.people_took = took;
             }
+            did.once += took;
         }
         did
     }
 
-    /// An element read `None`: never found since the last search (said once), or died (search
-    /// again; a dead mute button means the window went, so nothing is read until then).
+    fn seen(&mut self, which: usize) {
+        self.answered[which] = true;
+        self.misses[which] = 0;
+    }
+
+    /// An element read `None`: never found since the last search (said once), or missed. Missed
+    /// [`MISSES_DEAD`] times in a row it died: search again (a dead mute button means the window
+    /// went, so nothing is read until then).
     fn lost(&mut self, which: usize) {
         if !self.answered[which] {
             let (key, line) = MISSING[which];
             return self.note(key, line);
         }
-        self.answered[which] = false;
+        self.misses[which] += 1;
+        if self.misses[which] < MISSES_DEAD {
+            return;
+        }
+        (self.answered[which], self.misses[which]) = (false, 0);
         if which == MUTE {
             self.located = false;
         } else {
@@ -443,10 +552,31 @@ impl ReaderLoop {
         }
     }
 
-    fn hold_off(&mut self, now: Instant) {
+    /// The call timer, trusted once it ticks: a second read [`TIMER_CHECK`] after the first must
+    /// have moved with the clock (a chat's "14:05" doesn't).
+    fn read_timer(&mut self) {
+        let Some(s) = self.ui.timer_s() else {
+            return;
+        };
+        let at = (self.clock)();
+        let ticking = self.timer_seen.is_some_and(|(before, then)| {
+            let expected = f64::from(before) + at.duration_since(then).as_secs_f64();
+            s > before && (f64::from(s) - expected).abs() <= 2.0
+        });
+        if ticking {
+            lock(&self.wiring.call).timer = Some((s, at));
+        }
+        self.next_timer = (self.timer_seen.is_none() && !ticking).then(|| at + TIMER_CHECK);
+        self.timer_seen = Some((s, at));
+    }
+
+    /// Every read pauses for [`HOLD_OFF_S`]; `sharing` when Teams' share tray or picker is why.
+    fn hold_off(&mut self, now: Instant, sharing: bool) {
         self.hold_until = Some(now + Duration::from_secs(HOLD_OFF_S));
-        self.mute_ok = false;
-        self.wiring.sharing.store(true, SeqCst);
+        self.wiring.held.store(true, SeqCst);
+        if sharing {
+            self.wiring.sharing.store(true, SeqCst);
+        }
     }
 
     /// The voice flag's edges: spans while the ring is learned, and a quiet probe after each.
@@ -467,23 +597,27 @@ impl ReaderLoop {
         }
     }
 
-    /// The mute flag: the last answer while followed, or for [`MUTE_FAIL_OPEN_S`] after it.
+    /// `mute.jsonl`: a span opens with a muted answer and closes with an unmuted one, or when the
+    /// last muted answer ran out.
     fn settle_mute(&mut self, now: Instant, t: f64) {
-        let fresh = Duration::from_secs(MUTE_FAIL_OPEN_S);
-        let on =
-            matches!(self.mute, Some((true, at)) if self.mute_ok || now.duration_since(at) < fresh);
-        self.set_mute(on, t);
+        if self.mute_until.is_some_and(|until| now < until) {
+            if self.mute_from.is_none() {
+                self.mute_from = Some(t);
+            }
+        } else {
+            self.close_mute(now, t);
+        }
     }
 
-    fn set_mute(&mut self, on: bool, t: f64) {
-        if self.wiring.muted.swap(on, SeqCst) == on {
+    fn close_mute(&mut self, now: Instant, t: f64) {
+        let Some(from) = self.mute_from.take() else {
             return;
-        }
-        if on {
-            self.mute_from = Some(t);
-        } else if let Some(from) = self.mute_from.take() {
-            self.append("mute.jsonl", &[json!({ "from": from, "to": t })]);
-        }
+        };
+        let to = match self.mute_until {
+            Some(until) if until < now => self.secs(until),
+            _ => t,
+        };
+        self.append("mute.jsonl", &[json!({ "from": from, "to": to })]);
     }
 
     /// A tile read: a `speaking.jsonl` line once the ring is known, else kept to learn it.
@@ -578,8 +712,11 @@ impl ReaderLoop {
     /// The reader stops at `now`: an open mute span ends, the flags clear.
     fn finish(&mut self, now: Instant) {
         let t = self.secs(now);
-        self.set_mute(false, t);
+        self.close_mute(now, t);
+        self.mute_until = None;
+        self.wiring.muted.set(None);
         self.wiring.sharing.store(false, SeqCst);
+        self.wiring.held.store(false, SeqCst);
         if self.ring.is_none() && !self.samples.is_empty() {
             self.note(
                 "ring",
@@ -689,8 +826,11 @@ mod tests {
     }
 
     fn run(ui: FakeUi, clock: &FakeClock) -> Run {
+        run_wired(ui, clock, Wiring::default())
+    }
+
+    fn run_wired(ui: FakeUi, clock: &FakeClock, wiring: Wiring) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let wiring = Wiring::default();
         let logs = Arc::new(Mutex::new(Vec::new()));
         let calls = ui.calls.clone();
         let mut reader = ReaderLoop::new(
@@ -734,7 +874,7 @@ mod tests {
         }
 
         fn muted(&self) -> bool {
-            self.wiring.muted.load(SeqCst)
+            self.wiring.muted.at(self.clock.now())
         }
 
         fn sharing(&self) -> bool {
@@ -856,6 +996,7 @@ mod tests {
         assert!(r.muted());
         r.until(20.0, |_| true);
         assert!(r.sharing());
+        assert!(r.wiring.held.load(SeqCst));
         assert!(!r.muted(), "mute unread for 5 s fails open");
         r.until(60.0, |_| true);
         assert!(!r.sharing());
@@ -883,6 +1024,12 @@ mod tests {
         assert!(r.muted());
         r.until(16.0, quiet);
         assert!(!r.muted(), "fails open within 5 s");
+        r.until(31.0, quiet);
+        assert!(
+            r.wiring.held.load(SeqCst),
+            "the call window went: every read holds off"
+        );
+        assert!(!r.sharing(), "but that's no share");
         r.until(300.0, quiet);
         assert!(!r.muted());
         assert_eq!(
@@ -892,7 +1039,8 @@ mod tests {
             r.logs.lock().unwrap()
         );
         assert!(times(&r.calls, "locate").len() <= 12);
-        assert!(times(&r.calls, "muted").iter().all(|t| *t < 10.2));
+        // Two misses in a row: the mute button died with the window.
+        assert!(times(&r.calls, "muted").iter().all(|t| *t < 10.7));
 
         // Never found at all: the mic stays as is, one line in the log.
         let clock = FakeClock::new();
@@ -909,6 +1057,169 @@ mod tests {
         );
         assert_eq!(times(&r.calls, "muted").len(), 0);
         assert!(times(&r.calls, "locate").len() <= 11);
+    }
+
+    /// Whether the capture sees the mic muted at `now`.
+    fn mute_on(wiring: &Wiring, now: Instant) -> bool {
+        wiring.muted.at(now)
+    }
+
+    #[test]
+    fn a_blocked_search_lets_the_mic_through_after_5s() {
+        // Muted in Teams throughout. The tiles die at 20 s; the search for them (at 30 s) blocks
+        // for 20 s, while the capture keeps checking the mute every second.
+        let clock = FakeClock::new();
+        let wiring = Wiring::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (w, c, s) = (wiring.clone(), clock.clone(), seen.clone());
+        let mut ui = FakeUi::new(&clock);
+        ui.muted = Box::new(|_| Some(true));
+        ui.speaking = Box::new(|t| (t < 20.0).then(Vec::new));
+        ui.locate = Box::new(move |t| {
+            for _ in 0..(if t > 1.0 { 20 } else { 0 }) {
+                c.advance(Duration::from_secs(1));
+                s.lock().unwrap().push((c.secs(), mute_on(&w, c.now())));
+            }
+            Some(CallWindow { title: None })
+        });
+        let mut r = run_wired(ui, &clock, wiring);
+        r.until(60.0, |_| true);
+        let muted = times(&r.calls, "muted");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 20, "one blocked search");
+        let last = muted
+            .iter()
+            .rev()
+            .find(|t| **t < seen[0].0)
+            .copied()
+            .unwrap();
+        for (t, on) in &seen {
+            assert_eq!(
+                *on,
+                *t < last + 5.0,
+                "at {t} (last mute read {last}): {seen:?}"
+            );
+        }
+        assert!(
+            mute_on(&r.wiring, r.clock.now()),
+            "read again after the search"
+        );
+    }
+
+    #[test]
+    fn stop_ends_a_blocked_search_within_a_second() {
+        // A search that would take 20 s, on the reader's own thread; the platform ends it early
+        // once the stop flag the reader gave it is set.
+        #[derive(Default)]
+        struct Slow(Option<Arc<AtomicBool>>);
+        impl TeamsUi for Slow {
+            fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+                self.0 = Some(stop);
+            }
+            fn locate(&mut self) -> Option<CallWindow> {
+                let begun = Instant::now();
+                let stopped = || self.0.as_ref().is_some_and(|s| s.load(SeqCst));
+                while begun.elapsed() < Duration::from_secs(20) && !stopped() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Some(CallWindow { title: None })
+            }
+            fn muted(&mut self) -> Option<bool> {
+                panic!("read after stop")
+            }
+            fn speaking(&mut self) -> Option<Vec<Tile>> {
+                None
+            }
+            fn people(&mut self) -> Option<Vec<String>> {
+                panic!("read after stop")
+            }
+            fn timer_s(&mut self) -> Option<u32> {
+                None
+            }
+            fn sharing(&mut self) -> bool {
+                panic!("read after stop")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wiring = Wiring::default();
+        let mut reader = ReaderLoop::new(
+            Box::<Slow>::default(),
+            dir.path().to_path_buf(),
+            Instant::now(),
+            wiring.clone(),
+        );
+        reader.log = Box::new(|_| {});
+        let handle = reader.start().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        wiring.stop.store(true, SeqCst);
+        handle.join().expect("no read after stop");
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
+    #[test]
+    fn slow_searches_for_a_missing_window_keep_mute_reads_close() {
+        // Each search takes 2 s; the call window is missing for 12 min, then back.
+        let clock = FakeClock::new();
+        let mut ui = FakeUi::new(&clock);
+        ui.cost = Box::new(|name| Duration::from_millis(if name == "locate" { 2_000 } else { 1 }));
+        ui.locate = Box::new(|t| (t >= 720.0).then_some(CallWindow { title: None }));
+        ui.muted = Box::new(|_| Some(true));
+        let mut r = run(ui, &clock);
+        r.until(960.0, quiet);
+        let searches = times(&r.calls, "locate");
+        assert!(searches.len() as f64 * 2.0 <= 0.025 * 960.0, "{searches:?}");
+        let back = *searches.last().unwrap();
+        assert!((720.0..830.0).contains(&back), "{searches:?}");
+        let reads: Vec<f64> = times(&r.calls, "muted")
+            .into_iter()
+            .filter(|t| *t > back)
+            .collect();
+        assert!(reads.len() > 20, "{reads:?}");
+        assert!(
+            reads
+                .windows(2)
+                .all(|w| w[1] - w[0] < MUTE_FAIL_OPEN_S as f64 - 1.0),
+            "{reads:?}"
+        );
+        assert!(mute_on(&r.wiring, r.clock.now()));
+    }
+
+    #[test]
+    fn a_mute_label_that_never_reads_is_said_once_and_fails_open() {
+        // The window is found, but the mute button's label isn't one the reader knows (Teams in
+        // another language): every mute read answers nothing.
+        let clock = FakeClock::new();
+        let mut ui = FakeUi::new(&clock);
+        ui.muted = Box::new(|_| None);
+        let mut r = run(ui, &clock);
+        r.until(120.0, quiet);
+        assert!(!mute_on(&r.wiring, r.clock.now()));
+        let logs = r.logs.lock().unwrap().clone();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(logs[0].contains("mute button"), "{logs:?}");
+        assert_eq!(
+            times(&r.calls, "locate").len(),
+            1,
+            "never found is not dead"
+        );
+        assert!(r.lines("mute.jsonl").is_empty());
+    }
+
+    #[test]
+    fn a_timer_that_does_not_tick_is_not_trusted() {
+        // The first text reading like a timer is a chat's "14:05": it never moves.
+        let clock = FakeClock::new();
+        let mut ui = FakeUi::new(&clock);
+        ui.timer_s = Box::new(|_| Some(14 * 60 + 5));
+        let mut r = run(ui, &clock);
+        r.until(150.0, quiet);
+        assert!(r.wiring.call.lock().unwrap().timer.is_none());
+        assert!(times(&r.calls, "timer_s").len() <= 5);
     }
 
     #[test]

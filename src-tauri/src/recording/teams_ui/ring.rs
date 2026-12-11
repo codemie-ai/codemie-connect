@@ -11,6 +11,8 @@ pub const EXCLUSIVE_MIN: f64 = 0.6;
 pub const SPEECH_MIN_S: u64 = 15;
 /// No pick when the runner-up's F1 is this share of the best's, or more.
 pub const RUNNER_UP_ABSTAIN: f64 = 0.9;
+/// The ring is off in the silences: on in at most this share of the reads without speech.
+pub const QUIET_ON_MAX: f64 = 0.5;
 
 /// The ring class, from tile reads (`(t, tiles)`) and the spans `[from, to)` the remote track had
 /// speech in (seconds on one clock); `None` while it can't tell.
@@ -18,8 +20,10 @@ pub const RUNNER_UP_ABSTAIN: f64 = 0.9;
 /// Per class, each read says which tiles carry it. A ring candidate must follow the speech (F1
 /// of "on some tile" against "voiced" ≥ [`F1_MIN`]) and light one tile at a time (≥
 /// [`EXCLUSIVE_MIN`] of its showings, counted where two or more tiles show): a layout class or
-/// "video on" is on many. Classes that always light the same tiles are one signal (the first name
-/// stands for it); a rival signal within [`RUNNER_UP_ABSTAIN`] of the best means no pick.
+/// "video on" is on many. It must move: a class on the same tiles in every read (the user's own
+/// tile's) or on in most reads without speech (over [`QUIET_ON_MAX`]) is no ring. Classes that
+/// always light the same tiles are one signal (the first name stands for it); a rival signal
+/// within [`RUNNER_UP_ABSTAIN`] of the best means no pick.
 pub fn calibrate(
     tiles_over_time: &[(f64, Vec<Tile>)],
     voiced_spans: &[(f64, f64)],
@@ -46,7 +50,12 @@ pub fn calibrate(
         .iter()
         .filter_map(|(class, on)| {
             let (mut tp, mut fp, mut missed, mut shown, mut alone) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            let mut quiet = (0u32, 0u32);
             for (s, &tiles) in on.iter().enumerate() {
+                if !voiced[s] {
+                    quiet.0 += 1;
+                    quiet.1 += u32::from(tiles != 0);
+                }
                 match (tiles != 0, voiced[s]) {
                     (true, true) => tp += 1,
                     (true, false) => fp += 1,
@@ -64,7 +73,20 @@ pub fn calibrate(
             } else {
                 f64::from(alone) / f64::from(shown)
             };
-            (f1 >= F1_MIN && exclusive >= EXCLUSIVE_MIN).then_some((f1, *class, on))
+            // Who carries it, by name (Teams reorders the tiles).
+            let names = |s: usize| {
+                let tiles = &tiles_over_time[s].1;
+                let mut names: Vec<&str> = (0..tiles.len().min(64))
+                    .filter(|i| on[s] >> i & 1 == 1)
+                    .map(|i| tiles[i].name.as_str())
+                    .collect();
+                names.sort_unstable();
+                names
+            };
+            let moves = (1..n).any(|s| names(s) != names(0));
+            let quiet_off = f64::from(quiet.1) <= QUIET_ON_MAX * f64::from(quiet.0);
+            (f1 >= F1_MIN && exclusive >= EXCLUSIVE_MIN && moves && quiet_off)
+                .then_some((f1, *class, on))
         })
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
@@ -189,5 +211,43 @@ mod tests {
             c
         });
         assert_eq!(calibrate(&reads, &spans).as_deref(), Some("x9a"));
+    }
+
+    #[test]
+    fn a_class_always_on_one_tile_is_no_ring() {
+        // Read as the reader reads: every 0.5 s while the remote track has speech (bursts of 2 and
+        // 3 s, 4 s apart), and once 1.5 s after each. Teams lights the talker's tile ("ring") 0.7 s
+        // late; "self-mirror" is always on the user's own tile, alone.
+        let names = ["Me", "Ann", "Bo", "Cy"];
+        let (mut reads, mut spans, mut a) = (Reads::new(), Vec::new(), 0.0);
+        for burst in 0..12 {
+            let b = a + if burst % 2 == 0 { 2.0 } else { 3.0 };
+            spans.push((a, b));
+            let talker = 1 + burst % 3;
+            let mut at: Vec<f64> = (0..)
+                .map(|i| a + i as f64 * 0.5)
+                .take_while(|t| *t < b)
+                .collect();
+            at.push(b + 1.5);
+            for t in at {
+                let tiles = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let mut classes = vec!["tile"];
+                        if i == 0 {
+                            classes.push("self-mirror");
+                        }
+                        if i == talker && (a + 0.7..b + 0.7).contains(&t) {
+                            classes.push("ring");
+                        }
+                        tile(name, &classes)
+                    })
+                    .collect();
+                reads.push((t, tiles));
+            }
+            a = b + 4.0;
+        }
+        assert_eq!(calibrate(&reads, &spans).as_deref(), Some("ring"));
     }
 }

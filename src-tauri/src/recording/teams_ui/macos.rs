@@ -2,17 +2,26 @@
 //! app's elements needs the Accessibility permission; without it nothing is found and the reader
 //! goes on without (it never prompts). Teams' web view gives each element's HTML id
 //! (`AXDOMIdentifier`) and classes (`AXDOMClassList`); `AXManualAccessibility` turns the tree on in
-//! a Chromium-based build. One AX call waits at most [`AX_TIMEOUT_S`] for Teams.
-use super::{muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, MUTE_ID};
-use crate::commands::logger::write_line;
+//! a Chromium-based build. One AX call waits at most [`AX_TIMEOUT_S`] for Teams, and one search
+//! at most [`SEARCH_FOR`] (it ends early when the reader stops).
+use super::{
+    muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, ENGLISH_MUTE, MUTE_ID,
+    SEARCH_CUT,
+};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr::null;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type Ref = *const c_void;
 
 /// How long one AX call may wait for Teams (set for all of Connect's AX calls).
 const AX_TIMEOUT_S: f32 = 0.25;
+/// A search (all of `locate`'s, or a people read) stops after this long with what it found; what
+/// it missed is searched again later.
+const SEARCH_FOR: Duration = Duration::from_secs(1);
 /// A window search reads at most this many elements...
 const SEARCH_MAX: usize = 6_000;
 /// ...this deep.
@@ -234,16 +243,25 @@ struct TileEls {
 struct Found {
     /// How many elements answered (none: the root is gone).
     read: usize,
+    /// It stopped at its time or the reader's stop, before reading all.
+    cut: bool,
     mute: Option<Cf>,
     timer: Option<Cf>,
     tiles: Vec<TileEls>,
     stage: Option<Cf>,
 }
 
-/// Reads `root`'s tree breadth-first, one AX call per element and at most `max`: the mute button
-/// and the call timer (with `controls`), and the tiles (menu items labelled with a name), each
-/// with its nearest elements inside.
-fn search(keys: &Keys, root: &Cf, max: usize, controls: bool) -> Found {
+/// Reads `root`'s tree breadth-first, one AX call per element and at most `max`, until `until` or
+/// `stop`: the mute button and the call timer (with `controls`), and the tiles (menu items
+/// labelled with a name), each with its nearest elements inside.
+fn search(
+    keys: &Keys,
+    root: &Cf,
+    max: usize,
+    controls: bool,
+    until: Instant,
+    stop: &AtomicBool,
+) -> Found {
     let mut found = Found::default();
     // Each element read and its parent's index (for the tiles' stage).
     let mut nodes: Vec<(Cf, usize)> = Vec::new();
@@ -251,6 +269,10 @@ fn search(keys: &Keys, root: &Cf, max: usize, controls: bool) -> Found {
     // (element, parent, depth, (its tile, depth below the tile)).
     let mut queue = VecDeque::from([(root.clone(), usize::MAX, 0, None::<(usize, u8)>)]);
     while let Some((el, parent, depth, mut tile)) = queue.pop_front() {
+        if Instant::now() >= until || stop.load(Relaxed) {
+            found.cut = true;
+            break;
+        }
         let Some(answer) = copy_many(&el, &keys.node) else {
             continue;
         };
@@ -388,6 +410,8 @@ struct Call {
     /// Teams' focused element at the last look, and whether it was in a dialog.
     focused: Option<Cf>,
     in_dialog: bool,
+    /// The tiles are as `locate` just found them: the next people read needs no search.
+    fresh: bool,
 }
 
 /// Teams' window on this Mac.
@@ -395,8 +419,9 @@ pub struct MacUi {
     keys: Option<Keys>,
     app: Option<(i32, Cf)>,
     call: Option<Call>,
-    said_untrusted: bool,
-    said_label: bool,
+    /// For the reader to log (once a call).
+    notes: Vec<&'static str>,
+    stop: Arc<AtomicBool>,
 }
 
 // SAFETY: Core Foundation objects are reference-counted thread-safely and AX calls may be made
@@ -415,8 +440,8 @@ impl Default for MacUi {
             keys: Keys::new(),
             app: None,
             call: None,
-            said_untrusted: false,
-            said_label: false,
+            notes: Vec::new(),
+            stop: Arc::default(),
         }
     }
 }
@@ -426,13 +451,9 @@ impl TeamsUi for MacUi {
         self.call = None;
         // SAFETY: a plain query of this process's Accessibility permission (no prompt).
         if unsafe { AXIsProcessTrusted() } == 0 {
-            if !self.said_untrusted {
-                self.said_untrusted = true;
-                write_line(
-                    "Recording: Connect has no Accessibility permission, so Teams' window isn't read.",
-                    "info",
-                );
-            }
+            self.notes.push(
+                "Recording: Connect has no Accessibility permission, so Teams' window isn't read.",
+            );
             return None;
         }
         let keys = self.keys.as_ref()?;
@@ -449,8 +470,12 @@ impl TeamsUi for MacUi {
             .into_iter()
             .filter_map(Cf::retain)
             .collect();
+        let until = Instant::now() + SEARCH_FOR;
         for window in &windows {
-            let found = search(keys, window, SEARCH_MAX, true);
+            let found = search(keys, window, SEARCH_MAX, true, until, &self.stop);
+            if found.cut {
+                self.notes.push(SEARCH_CUT);
+            }
             let Some(mute) = found.mute else {
                 continue;
             };
@@ -462,6 +487,7 @@ impl TeamsUi for MacUi {
             self.call = Some(Call {
                 mute,
                 timer: found.timer,
+                fresh: !found.cut && !found.tiles.is_empty(),
                 tiles: found.tiles,
                 stage: found.stage.unwrap_or_else(|| window.clone()),
                 windows: windows.len(),
@@ -479,12 +505,8 @@ impl TeamsUi for MacUi {
         let muted = items(values.0)
             .into_iter()
             .find_map(|r| text(r).and_then(|label| muted_from_label(&label)));
-        if muted.is_some() && !self.said_label {
-            self.said_label = true;
-            write_line(
-                "Recording: Teams' mute is followed by its English label (no language-neutral state found).",
-                "info",
-            );
+        if muted.is_some() {
+            self.notes.push(ENGLISH_MUTE);
         }
         muted
     }
@@ -519,12 +541,21 @@ impl TeamsUi for MacUi {
     fn people(&mut self) -> Option<Vec<String>> {
         let keys = self.keys.as_ref()?;
         let call = self.call.as_mut()?;
-        let found = search(keys, &call.stage, STAGE_MAX, false);
+        if std::mem::take(&mut call.fresh) {
+            return Some(call.tiles.iter().map(|t| t.name.clone()).collect());
+        }
+        let until = Instant::now() + SEARCH_FOR;
+        let found = search(keys, &call.stage, STAGE_MAX, false, until, &self.stop);
         if found.read == 0 {
             return None;
         }
-        call.tiles = found.tiles;
-        Some(call.tiles.iter().map(|t| t.name.clone()).collect())
+        let names = found.tiles.iter().map(|t| t.name.clone()).collect();
+        if found.cut {
+            self.notes.push(SEARCH_CUT);
+        } else {
+            call.tiles = found.tiles;
+        }
+        Some(names)
     }
 
     fn timer_s(&mut self) -> Option<u32> {
@@ -563,6 +594,14 @@ impl TeamsUi for MacUi {
             call.focused = Some(focused);
         }
         call.in_dialog
+    }
+
+    fn notes(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.notes)
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 }
 
@@ -615,14 +654,15 @@ mod tests {
             .filter_map(Cf::retain)
         {
             let at = Instant::now();
-            let found = search(keys, &w, SEARCH_MAX, true);
+            let found = search(keys, &w, SEARCH_MAX, true, at + SEARCH_FOR, &ui.stop);
             let took = at.elapsed();
             let at = Instant::now();
             let title = copy(&w, &keys.title).ok().flatten().and_then(|t| text(t.0));
             let reread = at.elapsed();
             println!(
-                "window {title:?}: search {took:?} over {} elements (mute {}, timer {}, {} tiles); title re-read {reread:?}",
+                "window {title:?}: search {took:?} over {} elements (cut {}, mute {}, timer {}, {} tiles); title re-read {reread:?}",
                 found.read,
+                found.cut,
                 found.mute.is_some(),
                 found.timer.is_some(),
                 found.tiles.len()

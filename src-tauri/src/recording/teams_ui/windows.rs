@@ -2,9 +2,16 @@
 //! its AutomationId and its classes as its ClassName. Elements are found with one search each
 //! (Teams' provider walks its own tree) and re-read through a cache request: one cross-process
 //! call per element. COM is joined once per thread (multithreaded apartment), never per query.
-use super::{muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, MUTE_ID};
-use crate::commands::logger::write_line;
-use windows::core::Result;
+//! One call waits at most [`TRANSACTION_TIMEOUT_MS`] for Teams; `locate` stops looking after
+//! [`SEARCH_FOR`], or when the reader stops.
+use super::{
+    muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, ENGLISH_MUTE, MUTE_ID,
+    SEARCH_CUT,
+};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::core::{Interface, Result};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -14,19 +21,28 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition,
-    IUIAutomationElement, IUIAutomationElementArray, TreeScope_Children, TreeScope_Descendants,
-    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
-    UIA_ControlTypePropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-    UIA_ProcessIdPropertyId, UIA_TextControlTypeId, UIA_PROPERTY_ID,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+    IUIAutomationCondition, IUIAutomationElement, IUIAutomationElementArray,
+    IUIAutomationTreeWalker, TreeScope, TreeScope_Children, TreeScope_Descendants,
+    TreeScope_Element, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_IsDialogPropertyId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_TextControlTypeId, UIA_PROPERTY_ID,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// Teams' executables (new Teams, classic Teams), lowercase.
 const TEAMS: [&str; 2] = ["ms-teams.exe", "teams.exe"];
-/// Per tile, the classes read: the tile and the elements inside it, this deep...
-const TILE_DEPTH: usize = 3;
+/// Per tile, the classes read: the tile and its children (the cache request holds no deeper)...
+const TILE_DEPTH: usize = 1;
 /// ...and this many.
 const TILE_ELEMENTS: usize = 6;
+/// How long UI Automation waits for Teams to connect, and to answer one call (ms).
+const CONNECTION_TIMEOUT_MS: u32 = 250;
+const TRANSACTION_TIMEOUT_MS: u32 = 500;
+/// `locate` looks this long at most; what it missed is found later.
+const SEARCH_FOR: Duration = Duration::from_secs(1);
+/// The focused element and this many ancestors are looked at for a dialog.
+const DIALOG_DEPTH: usize = 8;
 
 /// This thread's place in the multithreaded apartment, joined on first use and left when the
 /// thread ends (after the reader, and its UI Automation objects, are gone).
@@ -57,8 +73,11 @@ struct Uia {
     auto: IUIAutomation,
     /// An element's name.
     names: IUIAutomationCacheRequest,
-    /// The class names of an element and everything inside it.
+    /// The class names of an element and its children.
     classes: IUIAutomationCacheRequest,
+    /// Whether an element is a dialog (Windows 10 1809 and later).
+    dialog: Option<IUIAutomationCacheRequest>,
+    walker: IUIAutomationTreeWalker,
 }
 
 impl Uia {
@@ -66,15 +85,27 @@ impl Uia {
         // SAFETY: COM calls on a thread that joined the multithreaded apartment.
         unsafe {
             let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            // A busy or hung Teams: calls give up rather than hold the reader (Windows 8.1+).
+            if let Ok(auto2) = auto.cast::<IUIAutomation2>() {
+                let _ = auto2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
+                let _ = auto2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
+            }
             let names = auto.CreateCacheRequest()?;
             names.AddProperty(UIA_NamePropertyId)?;
             let classes = auto.CreateCacheRequest()?;
             classes.AddProperty(UIA_ClassNamePropertyId)?;
-            classes.SetTreeScope(TreeScope_Subtree)?;
+            classes.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))?;
+            let dialog = auto.CreateCacheRequest()?;
+            let dialog = dialog
+                .AddProperty(UIA_IsDialogPropertyId)
+                .is_ok()
+                .then_some(dialog);
             Ok(Uia {
+                walker: auto.ControlViewWalker()?,
                 auto,
                 names,
                 classes,
+                dialog,
             })
         }
     }
@@ -135,6 +166,35 @@ impl Uia {
         elements(&all)
             .into_iter()
             .find(|el| cached_name(el).is_some_and(|n| timer_text_s(&n).is_some()))
+    }
+
+    /// Whether `el` (fetched with `dialog`) or one of its nearest ancestors below a top-level
+    /// window is a dialog.
+    fn in_dialog(&self, dialog: &IUIAutomationCacheRequest, mut el: IUIAutomationElement) -> bool {
+        // SAFETY: as in `new`; `el` and its parents are fetched with `dialog`.
+        unsafe {
+            let Ok(root) = self.auto.GetRootElement() else {
+                return false;
+            };
+            for _ in 0..DIALOG_DEPTH {
+                let is = el.GetCachedPropertyValue(UIA_IsDialogPropertyId);
+                if is.is_ok_and(|v| bool::try_from(&v) == Ok(true)) {
+                    return true;
+                }
+                let Ok(parent) = self.walker.GetParentElementBuildCache(&el, dialog) else {
+                    return false;
+                };
+                if self
+                    .auto
+                    .CompareElements(&parent, &root)
+                    .is_ok_and(|top| top.as_bool())
+                {
+                    return false;
+                }
+                el = parent;
+            }
+        }
+        false
     }
 }
 
@@ -216,6 +276,11 @@ struct Call {
     pids: Vec<u32>,
     /// How many windows Teams had at the last look (a new one: a share starting).
     windows: usize,
+    /// Teams' focused element at the last look, and whether it was in a dialog.
+    focused: Option<IUIAutomationElement>,
+    in_dialog: bool,
+    /// The tiles are as `locate` just found them: the next people read needs no search.
+    fresh: bool,
 }
 
 /// Teams' window on this PC.
@@ -223,7 +288,9 @@ struct Call {
 pub struct WinUi {
     uia: Option<Uia>,
     call: Option<Call>,
-    said_label: bool,
+    /// For the reader to log (once a call).
+    notes: Vec<&'static str>,
+    stop: Arc<AtomicBool>,
 }
 
 // SAFETY: the UI Automation objects are made on first use by the thread that calls (the
@@ -248,6 +315,9 @@ impl TeamsUi for WinUi {
         if !self.ready() {
             return None;
         }
+        let until = Instant::now() + SEARCH_FOR;
+        let stop = &self.stop;
+        let over = || Instant::now() >= until || stop.load(Relaxed);
         let uia = self.uia.as_ref()?;
         let pids = teams_pids();
         let windows = uia.windows(&pids);
@@ -255,6 +325,10 @@ impl TeamsUi for WinUi {
             .equals(UIA_AutomationIdPropertyId, VARIANT::from(MUTE_ID))
             .ok()?;
         for window in &windows {
+            if over() {
+                self.notes.push(SEARCH_CUT);
+                return None;
+            }
             // SAFETY: as in `Uia::new`.
             let found =
                 unsafe { window.FindFirstBuildCache(TreeScope_Descendants, &mute_id, &uia.names) };
@@ -262,13 +336,22 @@ impl TeamsUi for WinUi {
                 continue;
             };
             let title = cached_name(window).filter(|t| !t.is_empty());
+            // The timer and the tiles while there's time (people reads find the tiles later).
+            let timer = if over() { None } else { uia.timer(window) };
+            let tiles = if over() { None } else { uia.tiles(window) };
+            if tiles.is_none() {
+                self.notes.push(SEARCH_CUT);
+            }
             self.call = Some(Call {
                 window: window.clone(),
                 mute,
-                timer: uia.timer(window),
-                tiles: uia.tiles(window).unwrap_or_default(),
+                timer,
+                fresh: tiles.as_ref().is_some_and(|t| !t.is_empty()),
+                tiles: tiles.unwrap_or_default(),
                 pids,
                 windows: windows.len(),
+                focused: None,
+                in_dialog: false,
             });
             return Some(CallWindow { title });
         }
@@ -280,12 +363,8 @@ impl TeamsUi for WinUi {
         // SAFETY: as in `Uia::new`.
         let fresh = unsafe { call.mute.BuildUpdatedCache(&uia.names) }.ok()?;
         let muted = muted_from_label(&cached_name(&fresh)?);
-        if muted.is_some() && !self.said_label {
-            self.said_label = true;
-            write_line(
-                "Recording: Teams' mute is followed by its English label (no language-neutral state found).",
-                "info",
-            );
+        if muted.is_some() {
+            self.notes.push(ENGLISH_MUTE);
         }
         muted
     }
@@ -311,7 +390,9 @@ impl TeamsUi for WinUi {
 
     fn people(&mut self) -> Option<Vec<String>> {
         let (uia, call) = (self.uia.as_ref()?, self.call.as_mut()?);
-        call.tiles = uia.tiles(&call.window)?;
+        if !std::mem::take(&mut call.fresh) {
+            call.tiles = uia.tiles(&call.window)?;
+        }
         Some(call.tiles.iter().map(|(name, _)| name.clone()).collect())
     }
 
@@ -331,6 +412,39 @@ impl TeamsUi for WinUi {
         let n = uia.windows(&call.pids).len();
         let more = n > call.windows;
         call.windows = n;
-        more
+        if more {
+            return true;
+        }
+        // The focus in a dialog in Teams' window (the share tray); its ancestors are read only
+        // when it moves, and not at all while another app is in front.
+        let mut front = 0u32;
+        // SAFETY: plain queries of the foreground window and its process.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut front)) };
+        let Some(dialog) = uia.dialog.as_ref().filter(|_| call.pids.contains(&front)) else {
+            (call.focused, call.in_dialog) = (None, false);
+            return false;
+        };
+        // SAFETY: as in `Uia::new`.
+        let Ok(focused) = (unsafe { uia.auto.GetFocusedElementBuildCache(dialog) }) else {
+            (call.focused, call.in_dialog) = (None, false);
+            return false;
+        };
+        let same = call.focused.as_ref().is_some_and(|before| {
+            // SAFETY: as in `Uia::new`.
+            unsafe { uia.auto.CompareElements(before, &focused) }.is_ok_and(|same| same.as_bool())
+        });
+        if !same {
+            call.in_dialog = uia.in_dialog(dialog, focused.clone());
+            call.focused = Some(focused);
+        }
+        call.in_dialog
+    }
+
+    fn notes(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.notes)
+    }
+
+    fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = stop;
     }
 }
