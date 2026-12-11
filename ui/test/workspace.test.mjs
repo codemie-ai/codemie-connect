@@ -909,6 +909,10 @@ test('widgets honour their options', t => {
   const items = [...PRESETS.Default, { id: 'timer', x: 0, y: 22, w: 4, h: 3 }];
   const before = today(s, ctx());
   assert.match(tileOf(before, 'brief'), /class="ws-next"[^]*?class="ws-people"|class="ws-people"[^]*?class="ws-next"/);
+  // Up next counts everyone invited but rooms, past the 50 attendees the calendar keeps.
+  const crowd = structuredClone(s);
+  for (const r of crowd.records) if (r.kind === 'event') r.data.peopleCount = 117;
+  assert.match(tileOf(today(crowd, ctx()), 'brief'), /class="ws-people"[^]*?117 attendees/);
   assert.match(tileOf(before, 'calendar'), /ws-tl-free/);
   assert.match(tileOf(before, 'commitments'), /data-form="commitment-add"/);
   assert.match(tileOf(before, 'focus'), /class="ws-focus"/);

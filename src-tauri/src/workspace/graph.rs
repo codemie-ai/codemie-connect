@@ -1878,7 +1878,8 @@ fn normalize_event(cid: &str, source: &str, v: Value) -> Record {
     let start = v["start"]["dateTime"].as_str().unwrap_or("");
     let end = v["end"]["dateTime"].as_str().unwrap_or("");
     let all_attendees = v["attendees"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // Large meetings keep the first 50 people; attendeeCount carries the full size.
+    // Large meetings keep the first 50 people; attendeeCount carries the full size and
+    // peopleCount the people among them all, rooms left out.
     let attendees: Vec<Value> = all_attendees
         .iter()
         .take(50)
@@ -1891,7 +1892,7 @@ fn normalize_event(cid: &str, source: &str, v: Value) -> Record {
         source,
         "event",
         &v,
-        json!({"title":v["subject"],"start":if start.ends_with('Z'){start.to_string()}else{format!("{start}Z")},"end":if end.ends_with('Z'){end.to_string()}else{format!("{end}Z")},"originalTimeZone":v["originalStartTimeZone"],"allDay":v["isAllDay"],"cancelled":v["isCancelled"],"location":v["location"]["displayName"],"organizer":v["organizer"]["emailAddress"],"attendees":attendees,"attendeeCount":all_attendees.len(),"showAs":v["showAs"],"response":v["responseStatus"]["response"],"isOnlineMeeting":v["isOnlineMeeting"]==true,"onlineProvider":v["onlineMeetingProvider"],"categories":v["categories"].as_array().cloned().unwrap_or_default(),"importance":v["importance"],"isOrganizer":v["isOrganizer"]==true,"private":v["sensitivity"]=="private","url":v["webLink"],"joinUrl":v["onlineMeeting"]["joinUrl"],"preview":v["bodyPreview"],"calendarId":source.trim_start_matches("calendar:"),"seriesId":v["seriesMasterId"]}),
+        json!({"title":v["subject"],"start":if start.ends_with('Z'){start.to_string()}else{format!("{start}Z")},"end":if end.ends_with('Z'){end.to_string()}else{format!("{end}Z")},"originalTimeZone":v["originalStartTimeZone"],"allDay":v["isAllDay"],"cancelled":v["isCancelled"],"location":v["location"]["displayName"],"organizer":v["organizer"]["emailAddress"],"attendees":attendees,"attendeeCount":all_attendees.len(),"peopleCount":all_attendees.iter().filter(|a|a["type"]!="resource").count(),"showAs":v["showAs"],"response":v["responseStatus"]["response"],"isOnlineMeeting":v["isOnlineMeeting"]==true,"onlineProvider":v["onlineMeetingProvider"],"categories":v["categories"].as_array().cloned().unwrap_or_default(),"importance":v["importance"],"isOrganizer":v["isOrganizer"]==true,"private":v["sensitivity"]=="private","url":v["webLink"],"joinUrl":v["onlineMeeting"]["joinUrl"],"preview":v["bodyPreview"],"calendarId":source.trim_start_matches("calendar:"),"seriesId":v["seriesMasterId"]}),
     );
     if v["isAllDay"] == true {
         let original = v["originalStartTimeZone"].as_str().unwrap_or("UTC");
@@ -2713,6 +2714,18 @@ mod tests {
         );
         assert_eq!(event.data["showAs"], "busy");
         assert_eq!(event.data["response"], "organizer");
+        // A big meeting keeps 50 attendees; the people among them all are counted, rooms left out.
+        let crowd: Vec<Value> = (0..60)
+            .map(|i| json!({"type": if i % 10 == 0 {"resource"} else {"required"}, "emailAddress":{"name":format!("P{i}"),"address":format!("p{i}@example.test")}}))
+            .collect();
+        let big = normalize_event(
+            "a",
+            "calendar:primary",
+            json!({"id":"big","subject":"All hands","start":{"dateTime":"2026-11-16T10:00:00"},"end":{"dateTime":"2026-11-16T11:00:00"},"attendees":crowd}),
+        );
+        assert_eq!(big.data["attendees"].as_array().unwrap().len(), 50);
+        assert_eq!(big.data["attendeeCount"], 60);
+        assert_eq!(big.data["peopleCount"], 54);
         assert_eq!(event.data["isOnlineMeeting"], true);
         assert_eq!(event.data["onlineProvider"], "teamsForBusiness");
         assert_eq!(event.data["categories"], json!(["Blue"]));

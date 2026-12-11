@@ -283,10 +283,12 @@ function eventMeta(ev, zone, withDate = false) {
 function people(ev) {
   const d = ev.data;
   const attendees = (d.attendees || []).filter(a => a.type !== 'resource');
+  // The calendar keeps the first 50 attendees and counts the people among all of them.
+  const count = d.peopleCount ?? attendees.length;
   const organizer = d.organizer?.name || d.organizer?.address;
-  if (!organizer && !attendees.length) return '';
+  if (!organizer && !count) return '';
   const faces = attendees.slice(0, 4).map(a => avatar({ name: a.name || a.address, size: 24, seed: a.address })).join('');
-  const label = [d.isOrganizer ? 'You organize' : organizer ? `Organized by ${organizer}` : '', attendees.length ? `${attendees.length} attendee${attendees.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  const label = [d.isOrganizer ? 'You organize' : organizer ? `Organized by ${organizer}` : '', count ? `${count} attendee${count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   return `<div class="ws-people">${faces ? `<span class="ws-face-stack">${faces}</span>` : ''}<span>${e(label)}</span></div>`;
 }
 

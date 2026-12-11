@@ -114,6 +114,8 @@ pub enum Operation {
     JobRetry,
     NotificationPermission,
     NotificationTest,
+    /// Settings › Notifications › Preview: a sample meeting in the meeting popup.
+    MeetingAlertPreview,
     OpenSource,
     Export,
     AiStatus,
@@ -240,6 +242,12 @@ pub struct Settings {
     pub sync_every_min: i64,
     pub notifications: bool,
     pub notification_preview: bool,
+    /// The meeting popup (`meeting_alert`): a window with Join over other apps as a calendar
+    /// meeting starts. Off by default: Teams shows its own reminder; its own window, so OS
+    /// notification settings don't apply.
+    pub meeting_popup: bool,
+    /// How many minutes before the start the popup appears (`meeting_alert::LEAD_MIN`).
+    pub meeting_popup_min: i64,
     pub quiet_start: String,
     pub quiet_end: String,
     pub client_id: String,
@@ -264,6 +272,8 @@ impl Default for Settings {
             sync_every_min: 1,
             notifications: false,
             notification_preview: false,
+            meeting_popup: false,
+            meeting_popup_min: 0,
             quiet_start: "22:00".into(),
             quiet_end: "08:00".into(),
             client_id: "3d7688c6-f449-4d04-8b0d-57d94818e922".into(),

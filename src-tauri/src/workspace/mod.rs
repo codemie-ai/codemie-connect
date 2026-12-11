@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod graph;
 pub mod inbox;
 pub(crate) mod markdown;
+pub mod meeting_alert;
 pub mod meetings;
 pub mod models;
 mod paths;
@@ -163,6 +164,8 @@ pub struct Core {
     plugin_caller: std::sync::OnceLock<Arc<dyn plugin_data::PluginCaller>>,
     /// The meetings plugins were told of (`meeting_soon`), with their start.
     meetings_told: Mutex<std::collections::HashMap<String, i64>>,
+    /// The meeting popup's state: occurrences shown and the ones its window lists.
+    pub(crate) meeting_popup: meeting_alert::Popup,
     /// Held by one writer of meeting records and transcript files at a time
     /// (`Core::meeting_lock`).
     meeting_writes: Mutex<()>,
@@ -335,6 +338,7 @@ impl Core {
             events: std::sync::OnceLock::new(),
             plugin_caller: std::sync::OnceLock::new(),
             meetings_told: Default::default(),
+            meeting_popup: Default::default(),
             meeting_writes: Default::default(),
             home,
             twin_burst_pause_ms: AtomicU64::new(burst_pause_ms),
@@ -719,6 +723,9 @@ impl Core {
         if ticks.is_multiple_of(30) {
             self.announce_meetings(now());
         }
+        if ticks.is_multiple_of(meeting_alert::ROUND_TICKS) {
+            self.meeting_alerts_round(now());
+        }
         *ticks += 1;
         // Views keep their own clocks; this only nudges an idle window to pick up
         // background changes that did not emit an event of their own.
@@ -1097,6 +1104,10 @@ impl Core {
             };
             graph::open_url(required(&record.data, field, 8192)?)?;
             return Ok(json!({"opened":true}));
+        }
+        // Shows a sample in the meeting popup: nothing stored changes.
+        if req.op == Operation::MeetingAlertPreview {
+            return self.popup_preview(now());
         }
         if req.op == Operation::Export {
             let snap = self.repo()?.snapshot()?;
@@ -1587,6 +1598,7 @@ impl Core {
         self.repo()?
             .finish_operation(req.operation_id.as_deref().unwrap_or(""), &response)?;
         self.refresh_incidents()?;
+        self.meeting_alerts_after_change(now());
         self.emit("workspace:changed");
         Ok(response)
     }
@@ -1663,6 +1675,17 @@ impl Core {
         }
         if let Some(v) = data["notificationPreview"].as_bool() {
             s.notification_preview = v;
+        }
+        if let Some(v) = data["meetingPopup"].as_bool() {
+            s.meeting_popup = v;
+        }
+        if let Some(min) = data.get("meetingPopupMin") {
+            s.meeting_popup_min = min
+                .as_i64()
+                .filter(|m| meeting_alert::LEAD_MIN.contains(m))
+                .ok_or_else(|| {
+                    WorkspaceError::new("validation", "Choose when the meeting popup appears.")
+                })?;
         }
         for (key, target) in [
             ("quietStart", &mut s.quiet_start),

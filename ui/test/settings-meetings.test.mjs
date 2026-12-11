@@ -590,3 +590,16 @@ test('Restore the example writes native’s example, with the signed-in person u
   assert.deepEqual(calls.mutate.at(-1), ['meeting_text_save', { name: 'glossary', text: '## Me\n**Olena**' }]);
   assert.equal(v().texts.glossary.text, '## Me\n**Olena**');
 });
+
+test('the meeting popup settings save when the popup shows and send a sample', async () => {
+  const { ctl, calls } = harness({ tab: 'notifications' });
+  await ctl.handle('meetings-settings-popup-lead', control({ action: 'meetings-settings-popup-lead' }, { value: '5' }));
+  assert.deepEqual(calls.mutate, [['settings_update', { meetingPopupMin: 5 }]]);
+  await ctl.handle('meetings-settings-popup-preview', control({ action: 'meetings-settings-popup-preview' }));
+  assert.deepEqual(calls.query, [['meeting_alert_preview', undefined]]);
+  assert.match(calls.toasts.at(-1).message, /top-right corner/);
+  // A popup that can't open says so, and nothing claims it showed.
+  const broken = harness({ tab: 'notifications', answers: { meeting_alert_preview: failure('io', 'The meeting popup didn’t open.') } });
+  await assert.rejects(broken.ctl.handle('meetings-settings-popup-preview', control()), /didn’t open/);
+  assert.deepEqual(broken.calls.toasts, []);
+});

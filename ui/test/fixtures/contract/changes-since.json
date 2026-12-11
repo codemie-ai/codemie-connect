@@ -301,6 +301,8 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "meetingPopup": false,
+        "meetingPopupMin": 0,
         "meetings": {
           "askSpeakers": true,
           "autoNotes": "rules",
@@ -641,6 +643,8 @@
         "criticalRepeat": true,
         "focusUntil": null,
         "launchAtLogin": false,
+        "meetingPopup": false,
+        "meetingPopupMin": 0,
         "meetings": {
           "askSpeakers": true,
           "autoNotes": "rules",
@@ -1008,6 +1012,8 @@
       "criticalRepeat": true,
       "focusUntil": null,
       "launchAtLogin": false,
+      "meetingPopup": false,
+      "meetingPopupMin": 0,
       "meetings": {
         "askSpeakers": true,
         "autoNotes": "rules",

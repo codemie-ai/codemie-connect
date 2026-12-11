@@ -65,7 +65,7 @@ const TAB_DESCRIPTIONS = {
   ai: 'Choose which Claude drafts and summarizes for you, and what it costs.',
   microsoft: 'Your calendar, Outlook and Teams — connected with one sign-in.',
   appearance: 'Choose how CodeMie Connect looks on your desktop.',
-  notifications: 'Desktop reminders, critical alerts and quiet hours.',
+  notifications: 'Desktop reminders, the meeting popup, critical alerts and quiet hours.',
   queues: 'Critical keywords and scheduled reminders.',
   privacy: 'What is stored on this device and how to remove it.',
   activity: 'Background work: synchronization, reminders and drafts.',
@@ -276,6 +276,24 @@ function appearancePanel(s) {
 
 // ---------------------------------------------------------------- Notifications
 
+/** When the meeting popup appears (src-tauri meeting_alert.rs `LEAD_MIN`), in minutes before. */
+export const MEETING_POPUP_LEAD = [[0, 'When it starts (default)'], [1, '1 minute before'], [2, '2 minutes before'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before']];
+
+/** The meeting popup: on/off, when it appears and a sample. It is Connect's own window, so OS
+ *  notification permission and Focus don't decide it. */
+function meetingPopupCard(s) {
+  const on = s.settings.meetingPopup === true;
+  const lead = s.settings.meetingPopupMin ?? 0;
+  const hint = s.settings.background ? '' : `<p class="ws-muted ws-hint">Closing Connect’s window quits it. Turn on Keep running in the ${MENU_BAR} in General to get the popup with the window closed.</p>`;
+  return card({
+    title: 'Meeting popup', iconName: 'video',
+    actions: button('Preview', { action: 'meetings-settings-popup-preview', variant: 'ghost', iconName: 'eye' }),
+    body: `${settingRow({ title: 'Show a popup when a meeting starts', text: `A small window over your other apps with Join and Close, for Teams meetings you haven’t declined. It shows while Connect runs, also in the ${MENU_BAR} with its window closed.`, control: toggle({ action: 'setting-toggle', checked: on, attrs: { 'data-key': 'meetingPopup', 'aria-label': 'Show a popup when a meeting starts' } }) })}
+      ${settingRow({ title: 'Show it', text: 'How long before the meeting starts.', control: select(MEETING_POPUP_LEAD, lead, { 'data-action': 'meetings-settings-popup-lead', 'aria-label': 'When the meeting popup appears', disabled: !on }) })}
+      ${hint}`,
+  });
+}
+
 function notificationsPanel(s) {
   const permission = { granted: ['Allowed', 'success'], os_managed: [`Managed by ${OS_NAME}`, 'success'], denied: ['Blocked', 'error'], not_requested: ['Not requested', 'neutral'] }[s.settings.notificationPermission] || ['Unknown', 'neutral'];
   return card({
@@ -291,7 +309,7 @@ function notificationsPanel(s) {
         ${button('Save', { type: 'submit' })}
       </form>
       <p class="ws-muted ws-hint">Critical alerts can bypass Connect’s quiet hours, never ${OS_NAME} Focus.</p>`,
-  });
+  }) + meetingPopupCard(s);
 }
 
 // ---------------------------------------------------------------- Rules & schedules
