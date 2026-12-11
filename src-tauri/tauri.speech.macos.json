@@ -1,0 +1,23 @@
+{
+  "bundle": {
+    "macOS": {
+      "frameworks": [
+        "../assets/macos/speech/libnemo_speech_asr_c.2.dylib",
+        "../assets/macos/speech/libnemo_speech_asr.dylib",
+        "../assets/macos/speech/libnemo_speech_speechlm.dylib",
+        "../assets/macos/speech/libnemo_speech_text_normalization.dylib",
+        "../assets/macos/speech/libllama.0.dylib",
+        "../assets/macos/speech/libllama-common.0.dylib",
+        "../assets/macos/speech/libggml.0.dylib",
+        "../assets/macos/speech/libggml-base.0.dylib",
+        "../assets/macos/speech/libggml-cpu.0.dylib",
+        "../assets/macos/speech/libggml-blas.0.dylib",
+        "../assets/macos/speech/libggml-metal.0.dylib"
+      ]
+    },
+    "resources": {
+      "../assets/macos/speech/licenses": "licenses/nemo-speech",
+      "../THIRD-PARTY-NOTICES": "licenses/THIRD-PARTY-NOTICES"
+    }
+  }
+}

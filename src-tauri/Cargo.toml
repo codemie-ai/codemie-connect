@@ -81,6 +81,12 @@ dom_query = { version = "0.28.0", default-features = false }
 # callbacks copy into.
 hound = "3.5"
 ringbuf = "0.4"
+# Meeting recording's speech engine (recording/speech/nemo.rs): NeMo-Speech.cpp's C ABI, loaded at
+# first use from the libraries bundled with the app, so a missing library turns off only
+# transcription.
+libloading = "0.8"
+# Offline echo cancellation of the mic track (recording/speech/aec.rs): a Rust port of WebRTC AEC3.
+aec3 = "0.5"
 
 # The data-folder picker (DESIGN 8). Used directly rather than through tauri-plugin-dialog, whose
 # window script replaces window.alert/confirm (ruling R23).

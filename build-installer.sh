@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-installer.sh
-# Stages the Node runtime + CodeMie CLI tree, verifies every artifact, then
+# Stages the Node runtime + CodeMie CLI tree and the speech runtime, verifies every artifact, then
 # builds the macOS .app and DMG via Tauri. The app bundles only the shim: on
 # first launch it downloads Node.js from nodejs.org and installs the CLI from
 # npm with the lock file staged here (assets/codemie-cli/package-lock.json),
@@ -55,6 +55,7 @@ if [ "$SKIP_STAGE" = 1 ]; then
 else
   step "[1/5] Staging runtime and CLI tree"
   "$ROOT/scripts/stage-runtime.sh" || fail "scripts/stage-runtime.sh failed"
+  "$ROOT/scripts/stage-speech.sh" || fail "scripts/stage-speech.sh failed"
 fi
 
 # ── 2. Pre-build assertions ─────────────────────────────────────────────────
@@ -92,6 +93,10 @@ MF_CLI="$(node -e "process.stdout.write(require(process.argv[1]).cliVersion)" "$
 [ "$MF_CLI" = "$CLI_VERSION" ] || fail "staging manifest reports CLI $MF_CLI but runtime.json pins $CLI_VERSION"
 echo "    CLI $MF_CLI: $(node -e "const m=require(process.argv[1]);process.stdout.write(m.fileCount+' files, '+Math.round(m.byteSize/1048576)+' MB')" "$MANIFEST")"
 
+SPEECH="$ROOT/assets/macos/speech"
+[ -s "$SPEECH/libnemo_speech_asr_c.2.dylib" ] || fail "missing speech runtime: $SPEECH (run scripts/stage-speech.sh)"
+echo "    speech runtime: NeMo-Speech.cpp $(cat "$SPEECH/VERSION")"
+
 # ── 3. Smoke-test the staged tree ───────────────────────────────────────────
 step "[3/5] Smoke-testing the staged CLI"
 # Non-empty stdout is the real assertion. dist/index.js would exit 0 silently.
@@ -104,7 +109,8 @@ echo "    codemie --version -> $SMOKE"
 # ── 4. Build ────────────────────────────────────────────────────────────────
 step "[4/5] Building .app and DMG via Tauri"
 # `app` keeps the .app on disk (tauri-bundler deletes it when only dmg is requested).
-(cd "$ROOT/src-tauri" && CI=true cargo tauri build --bundles app dmg) || fail "cargo tauri build failed"
+# tauri.speech.macos.json adds the speech libraries to Contents/Frameworks (signed with the app).
+(cd "$ROOT/src-tauri" && CI=true cargo tauri build --bundles app dmg --config tauri.speech.macos.json) || fail "cargo tauri build failed"
 
 # ── 5. Post-build assertions ────────────────────────────────────────────────
 step "[5/5] Verifying the produced bundle"
@@ -116,6 +122,9 @@ step "[5/5] Verifying the produced bundle"
 for n in $(node -e "process.stdout.write(Object.keys(require(process.argv[1]).packages['node_modules/@codemieai/code'].bin).join(' '))" "$CLI_DIR/package-lock.json"); do
   [ -x "$RES/bin/$n" ] || fail "bundle is missing the $n command: $RES/bin/$n"
 done
+[ -f "$APP/Contents/Frameworks/libnemo_speech_asr_c.2.dylib" ] || fail "bundle is missing the speech runtime in Contents/Frameworks"
+[ -f "$RES/licenses/nemo-speech/NOTICE" ] || fail "bundle is missing NeMo-Speech.cpp's NOTICE"
+[ -f "$RES/licenses/THIRD-PARTY-NOTICES" ] || fail "bundle is missing THIRD-PARTY-NOTICES"
 [ ! -e "$RES/node" ] || fail "Node is bundled again: $RES/node (it is downloaded on first launch)"
 [ ! -e "$RES/cli" ] || fail "the CLI is bundled again: $RES/cli (it is installed on first launch)"
 
