@@ -248,11 +248,12 @@ impl crate::recording::RecorderSink for Core {
 
     fn emit(&self, e: crate::recording::RecorderEvent) {
         use crate::recording::RecorderEvent as E;
+        let mut title = String::new();
         match &e {
             E::CallStarted(call) => self.tell_call_started(&call.stamp),
             E::CallEnded { stamp, recording } => self.tell_call_ended(stamp, *recording),
             E::Started { stamp, meeting_id } => {
-                let title = self
+                title = self
                     .recording_part_started(meeting_id, stamp, now())
                     .unwrap_or_else(|e| {
                         log::warn!("recording: part {stamp} wasn't listed: {}", e.message);
@@ -272,9 +273,11 @@ impl crate::recording::RecorderSink for Core {
                 }
                 self.tell_recording_stopped(stamp, at - since, reason.as_str());
             }
-            // The popup offers the call, and speech and capture report, in later tasks.
+            // Speech and capture report in later tasks.
             E::Offer(_) | E::Transcribed { .. } | E::Problem { .. } => {}
         }
+        // The popup offers the call and shows the recording at once.
+        self.popup_heard(&e, &title);
         Core::emit(self, "workspace:changed");
     }
 

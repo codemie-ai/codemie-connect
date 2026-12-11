@@ -40,7 +40,7 @@ pub(crate) mod transcripts;
 pub(crate) mod vtt;
 pub(crate) mod watch;
 
-pub(crate) use adhoc::adhoc_id;
+pub(crate) use adhoc::{adhoc_id, adhoc_title};
 pub(crate) use record::remember_removed_line;
 pub(crate) use round::meetings_round_at;
 

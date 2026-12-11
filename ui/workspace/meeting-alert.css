@@ -33,3 +33,30 @@ html,body{background:var(--ws-card);color:var(--ws-text)}
 .ma-actions .ws-btn-magic{min-width:104px}
 @keyframes ma-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 60%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
 @media (prefers-reduced-motion:reduce){.ma-when-now .ma-dot{animation:none}}
+/* Recording cards (spec §4), while a plugin turns recording on: the faces move up beside the
+   title so three buttons fit 372 px. */
+.ma :focus-visible{outline:2px solid var(--ws-focus);outline-offset:2px}
+.ma-title-row{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.ma-title-row .ma-title{flex:1 1 auto;min-width:0}
+.ma-title-row .ma-people{margin:-1px 0 0 auto;flex-shrink:0}
+.ma-when-call{color:var(--ws-green)}
+.ma-when-rec{color:var(--ws-red)}
+.ma-when-rec .ma-dot{animation:ma-rec-blink 1.6s ease-in-out infinite}
+.ma-tick{font-variant-numeric:tabular-nums}
+/* A short note at the left of the buttons (Waiting, Recording). */
+.ma-note{display:inline-flex;align-items:center;gap:7px;margin-right:auto;min-width:0;color:var(--ws-muted);font-size:12px;line-height:16px}
+.ma-note>span{min-width:0}
+.ma-armed{width:8px;height:8px;flex-shrink:0;border-radius:50%;background:var(--ws-green);box-shadow:0 0 0 3px color-mix(in srgb,var(--ws-green) 22%,transparent)}
+/* A line between the details and the buttons (Always, the call's question). */
+.ma-line{display:flex;align-items:center;flex-wrap:wrap;gap:2px 7px;min-width:0;margin:0;color:var(--ws-muted);font-size:12px;line-height:18px}
+.ma-line .ws-icon{width:14px;height:14px;flex-shrink:0}
+.ma-line-sep{color:var(--ws-faint)}
+.ma-ask{margin:0;color:var(--ws-text);font-size:13px;line-height:18px}
+.ma-link{padding:0;border:0;background:none;color:var(--ws-link);font:inherit;font-weight:600;cursor:pointer;border-radius:3px}
+.ma-link:hover{text-decoration:underline;text-underline-offset:2px}
+/* Close as quiet text, so Join & record stays the one obvious choice. */
+.ma-actions .ma-quiet{padding:0 10px;border-color:transparent;background:transparent;color:var(--ws-muted)}
+.ma-actions .ma-quiet:hover{border-color:transparent;background:color-mix(in srgb,var(--ws-text) 8%,transparent);color:var(--ws-text)}
+.ma-actions .ws-btn-magic .ma-rec-ico{width:14px;height:14px}
+@keyframes ma-rec-blink{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.ma-when-rec .ma-dot{animation:none}}
