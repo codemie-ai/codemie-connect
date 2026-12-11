@@ -1,7 +1,6 @@
 //! Naming the recording's remote voices (spec §8). Per voice the first answer wins: a name the
 //! person picked, the Teams transcript's votes, the Teams window's speaking-ring votes, the other
 //! person of a 1:1 call, then "Speaker N". The mic track is always the person ([`NameFrom::Me`]).
-#![allow(dead_code)] // The final pass (plan task 7b) names the voices.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

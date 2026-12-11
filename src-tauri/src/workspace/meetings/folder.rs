@@ -155,6 +155,22 @@ fn ensure_root(root: &Path, root_is_default: bool) -> Result<()> {
     Err(unwritable(root))
 }
 
+/// Makes a new folder `root/name` (or `name-2`, …) for a meeting that has none yet, with its
+/// `meeting.json`, so a later save from Teams writes into it.
+pub(crate) fn make_meeting_folder(
+    root: &Path,
+    root_is_default: bool,
+    name: &str,
+    meeting_json: &str,
+) -> Result<PathBuf> {
+    ensure_root(root, root_is_default)?;
+    let dir = unique_dir(root, name);
+    fs::create_dir(&dir)
+        .and_then(|_| write_file(&dir.join("meeting.json"), meeting_json.as_bytes()))
+        .map_err(|_| unwritable(root))?;
+    Ok(dir)
+}
+
 /// Writes a meeting's transcript files into `root/name`. A folder of that name (or `name-2`, …)
 /// whose `meeting.json` names the same event is the meeting's own and is written into, so saving
 /// again never makes `-2`; other files in it are left alone. Otherwise the files go into

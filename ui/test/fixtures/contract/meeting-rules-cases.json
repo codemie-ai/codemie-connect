@@ -373,6 +373,7 @@
         "keepAudio": false,
         "languages": [],
         "live": "adaptive",
+        "liveCapable": null,
         "otherCalls": "ask",
         "readNames": true,
         "remindTell": true,

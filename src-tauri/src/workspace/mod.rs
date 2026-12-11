@@ -273,8 +273,34 @@ impl crate::recording::RecorderSink for Core {
                 }
                 self.tell_recording_stopped(stamp, at - since, reason.as_str());
             }
-            // Speech and capture report in later tasks.
-            E::Offer(_) | E::Transcribed { .. } | E::Problem { .. } => {}
+            E::Problem {
+                stamp,
+                meeting_id,
+                track,
+                reason,
+            } => {
+                if let Err(e) = self.recording_part_problem(meeting_id, stamp, track, reason) {
+                    log::warn!(
+                        "recording: part {stamp}'s problem wasn't saved: {}",
+                        e.message
+                    );
+                }
+            }
+            E::Transcribed {
+                stamp,
+                meeting_id,
+                ok,
+                error,
+            } => {
+                if let Err(e) = self.recording_part_transcribed(meeting_id, stamp, error.clone()) {
+                    log::warn!(
+                        "recording: part {stamp}'s transcript wasn't noted: {}",
+                        e.message
+                    );
+                }
+                self.tell_recording_transcribed(stamp, *ok);
+            }
+            E::Offer(_) | E::Changed => {}
         }
         // The popup offers the call and shows the recording at once.
         self.popup_heard(&e, &title);
@@ -296,6 +322,39 @@ impl crate::recording::RecorderSink for Core {
                 );
                 meetings::adhoc_id(stamp)
             })
+    }
+
+    fn meeting_dir(&self, meeting_id: &str) -> Result<std::path::PathBuf> {
+        self.recording_folder(meeting_id)
+    }
+
+    /// The signed-in account's display name, else "Me".
+    fn my_name(&self) -> String {
+        let name = || -> Result<String> {
+            let r = self.repo()?;
+            let cid = r
+                .settings()?
+                .active_connection
+                .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
+            Ok(r.connection(&cid)?.display_name)
+        };
+        name()
+            .ok()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "Me".into())
+    }
+
+    fn set_live_capable(&self, capable: bool) {
+        let save = || -> Result<()> {
+            let mut r = self.repo()?;
+            let mut s = r.settings()?;
+            s.meetings.recording.live_capable = Some(capable);
+            r.settings_update(&s)
+        };
+        match save() {
+            Ok(()) => Core::emit(self, "workspace:changed"),
+            Err(e) => log::warn!("recording: the live probe wasn't saved: {}", e.message),
+        }
     }
 }
 

@@ -1,0 +1,866 @@
+//! The final pass of a recorded part (spec §7, §11): after the call, on this computer, from the
+//! part's work folder (`<data>/recordings/<stamp>/`) to text files in its meeting's folder
+//! (`<meeting>/recording/<stamp>/`). Audio never goes to the meeting folder.
+//!
+//! The steps, each before the next holds memory: echo is taken out of the mic (the cleaned mic is
+//! written to a temporary WAV in the work folder, so neither track stays in memory), both tracks
+//! are cut into utterances, the utterances the live pass didn't reach are decoded one by one,
+//! read from the WAVs on disk, then the engine goes and the diarizer finds the remote voices,
+//! which are named ([`name_voices`]). The WAVs are deleted unless kept, and the work folder's
+//! `meta.json` says so, so [`capture::recover`] never hands the part out again.
+use super::capture::{self, Audio, SessionMeta, TrackWriter, TRANSCRIBE_ERROR};
+use super::speech::{aec, guards, models, vad, Piece, Transcriber, Turn, RATE};
+use super::voices::{name_voices, NameFrom, NamingInput};
+use crate::workspace::meetings::folder::write_file;
+use crate::workspace::models::{Result, WorkspaceError};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+/// The live pass's text, one line per utterance (`live.jsonl` in the work folder).
+pub const LIVE: &str = "live.jsonl";
+/// The mic with the echo taken out, while the pass runs (removed after it).
+const MIC_AEC: &str = "mic.aec.wav";
+/// Audio left of an utterance after the part live already covered, below which it is skipped.
+const MIN_REST_S: f64 = vad::MIN_S;
+
+/// Which track a line was said on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Track {
+    Me,
+    Remote,
+}
+
+impl Track {
+    fn file(self) -> &'static str {
+        match self {
+            Track::Me => "mic.wav",
+            Track::Remote => "remote.wav",
+        }
+    }
+}
+
+/// A line of the recording's transcript (`segments.json`). Times are Unix ms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecSegment {
+    #[serde(rename = "start")]
+    pub start_ms: i64,
+    #[serde(rename = "end")]
+    pub end_ms: i64,
+    pub track: Track,
+    /// The remote voice (from 1); `None` on the mic, or when the diarizer found nobody.
+    pub voice: Option<u8>,
+    pub name: String,
+    pub name_from: NameFrom,
+    pub text: String,
+    pub lang: Option<String>,
+}
+
+/// One utterance the live pass decoded (a `live.jsonl` line). Times are seconds from the part's
+/// start; `to` is how far the track was covered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveLine {
+    pub track: Track,
+    pub from: f64,
+    pub to: f64,
+    pub pieces: Vec<Piece>,
+}
+
+/// How the pass runs.
+pub struct Pass<'a> {
+    pub keep_audio: bool,
+    /// Echo cancellation for speakers (Settings).
+    pub aec: bool,
+    /// Called before each utterance with the share done (decoded seconds over all seconds), and
+    /// once more before the speakers are found: it returns when the pass may go on (the speech
+    /// thread waits there while a call records, and runs the live pass with the same models).
+    pub yield_to: &'a mut dyn FnMut(f32, &mut Transcriber),
+}
+
+/// A part's audio is gone or empty.
+fn no_audio() -> WorkspaceError {
+    WorkspaceError::new("no_audio", "Nothing was captured in this part of the call.")
+}
+
+fn io_failed(e: impl std::fmt::Display) -> WorkspaceError {
+    WorkspaceError::new(
+        "transcribe_failed",
+        format!("The recording couldn't be read: {e}"),
+    )
+}
+
+/// Whether a decoded line is kept: hallucinations and word lists are dropped.
+pub fn keep(p: &Piece) -> bool {
+    !p.text.trim().is_empty()
+        && !guards::is_hallucination(&p.text)
+        && !guards::is_word_list(&p.text)
+}
+
+/// The whole of the WAV at `path`, as f32.
+pub(crate) fn read_all(path: &Path) -> Result<Vec<f32>> {
+    read_range(path, 0..usize::MAX)
+}
+
+/// Samples `range` of the WAV at `path` (cut to what it has), as f32.
+pub(crate) fn read_range(path: &Path, range: Range<usize>) -> Result<Vec<f32>> {
+    let mut r = hound::WavReader::open(path).map_err(io_failed)?;
+    let len = r.duration() as usize;
+    let (from, to) = (range.start.min(len), range.end.min(len));
+    r.seek(from as u32).map_err(io_failed)?;
+    r.samples::<i16>()
+        .take(to - from)
+        .map(|s| s.map(|v| f32::from(v) / 32768.0).map_err(io_failed))
+        .collect()
+}
+
+/// The live pass's lines of part `work`.
+pub fn read_live(work: &Path) -> Vec<LiveLine> {
+    fs::read_to_string(work.join(LIVE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// `speaking.jsonl`: `(t, names)` per tile read, seconds from the part's start.
+fn read_speaking(work: &Path) -> Vec<(f64, Vec<String>)> {
+    fs::read_to_string(work.join("speaking.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|v| {
+            let names = v["names"]
+                .as_array()?
+                .iter()
+                .filter_map(|n| n.as_str().map(String::from))
+                .collect();
+            Some((v["t"].as_f64()?, names))
+        })
+        .collect()
+}
+
+/// Per voice, how often Teams lit each name's tile (alone) while that voice spoke.
+pub fn ring_votes(
+    speaking: &[(f64, Vec<String>)],
+    turns: &[Turn],
+) -> BTreeMap<u8, BTreeMap<String, usize>> {
+    let mut votes: BTreeMap<u8, BTreeMap<String, usize>> = BTreeMap::new();
+    for (t, names) in speaking {
+        let [name] = &names[..] else {
+            continue;
+        };
+        if let Some(turn) = turns.iter().find(|x| x.start <= *t && *t < x.end) {
+            *votes
+                .entry(turn.voice)
+                .or_default()
+                .entry(name.clone())
+                .or_default() += 1;
+        }
+    }
+    votes
+}
+
+/// The other person, when `people.json` lists exactly one besides `me`.
+fn one_to_one(work: &Path, me: &str) -> Option<String> {
+    let people: Vec<String> =
+        serde_json::from_str(&fs::read_to_string(work.join("people.json")).ok()?).ok()?;
+    let others: Vec<&String> = people
+        .iter()
+        .filter(|p| !p.trim().eq_ignore_ascii_case(me.trim()))
+        .collect();
+    match others[..] {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// The voice that spoke most of `p`.
+fn voice_of(p: &Piece, turns: &[Turn]) -> Option<u8> {
+    let mut by: BTreeMap<u8, f64> = BTreeMap::new();
+    for t in turns {
+        let overlap = p.end.min(t.end) - p.start.max(t.start);
+        if overlap > 0.0 {
+            *by.entry(t.voice).or_default() += overlap;
+        }
+    }
+    by.into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(v, _)| v)
+}
+
+fn has_audio(path: &Path) -> bool {
+    capture::samples_in(path) > 0
+}
+
+/// Writes `pcm` as the work folder's temporary cleaned mic.
+fn write_wav(path: &Path, pcm: &[f32]) -> io::Result<()> {
+    let _ = fs::remove_file(path);
+    let mut w = TrackWriter::create(path)?;
+    w.write(pcm)?;
+    w.finish()
+}
+
+/// The final pass of part `work` into `meeting_dir/recording/<stamp>/`, naming the voices from
+/// `naming` (its `voices` and `ring_votes` are filled here, from the diarizer and
+/// `speaking.jsonl`; `one_to_one` from `people.json` when not given).
+pub fn finish(
+    work: &Path,
+    meeting_dir: &Path,
+    tx: &mut Transcriber,
+    naming: &NamingInput,
+    pass: &mut Pass,
+) -> Result<Vec<RecSegment>> {
+    let meta = capture::read_meta(work).ok_or_else(no_audio)?;
+    let stamp = work
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(no_audio)?;
+    let (mic, remote) = (work.join(Track::Me.file()), work.join(Track::Remote.file()));
+    let (has_mic, has_remote) = (has_audio(&mic), has_audio(&remote));
+    if !has_mic && !has_remote {
+        return Err(no_audio());
+    }
+    // Whole tracks are read below only while no model is loaded (the live pass may have left
+    // the engine in memory).
+    tx.unload();
+    // Echo: both tracks in memory only here.
+    let mut mic_src = mic.clone();
+    let mut cleaned = false;
+    if pass.aec && has_mic && has_remote {
+        let out = aec::cancel(&read_all(&mic)?, &read_all(&remote)?);
+        if let Some(clean) = out {
+            mic_src = work.join(MIC_AEC);
+            write_wav(&mic_src, &clean).map_err(io_failed)?;
+            cleaned = true;
+        }
+    }
+    // Utterances, each track read once and let go; what live covered is reused.
+    let live = read_live(work);
+    let mut pieces: Vec<(Track, Piece)> = Vec::new();
+    let mut todo: Vec<(Track, &Path, Range<usize>)> = Vec::new();
+    let (mut done, mut total) = (0usize, 0usize);
+    for (track, src, has) in [
+        (Track::Me, mic_src.as_path(), has_mic),
+        (Track::Remote, remote.as_path(), has_remote),
+    ] {
+        if !has {
+            continue;
+        }
+        // The echo canceller changed the mic: what live heard of it is stale.
+        let reused: Vec<&LiveLine> = live
+            .iter()
+            .filter(|l| l.track == track && !(track == Track::Me && cleaned))
+            .collect();
+        let covered = reused.iter().map(|l| l.to).fold(0.0, f64::max);
+        let covered = (covered * f64::from(RATE)) as usize;
+        pieces.extend(
+            reused
+                .iter()
+                .flat_map(|l| l.pieces.iter().cloned())
+                .map(|p| (track, p)),
+        );
+        let min_rest = (MIN_REST_S * f64::from(RATE)) as usize;
+        for r in vad::utterances(&read_all(src)?, RATE) {
+            total += r.len();
+            let from = r.start.max(covered);
+            if r.end < from + min_rest {
+                done += r.len();
+                continue;
+            }
+            done += from - r.start;
+            todo.push((track, src, from..r.end));
+        }
+    }
+    let share = |done: usize| {
+        if total == 0 {
+            1.0
+        } else {
+            done as f32 / total as f32
+        }
+    };
+    for (track, src, range) in todo {
+        (pass.yield_to)(share(done), tx);
+        let pcm = read_range(src, range.clone())?;
+        let off = range.start as f64 / f64::from(RATE);
+        for mut p in tx.decode(&pcm, None)? {
+            p.start += off;
+            p.end += off;
+            pieces.push((track, p));
+        }
+        done += range.len();
+    }
+    (pass.yield_to)(share(done), tx);
+    pieces.retain(|(_, p)| keep(p));
+    let (me, theirs): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|(t, _)| *t == Track::Me);
+    let theirs: Vec<Piece> = theirs.into_iter().map(|(_, p)| p).collect();
+    let me = guards::drop_echo(me.into_iter().map(|(_, p)| p).collect(), &theirs);
+    // Speakers: the engine is unloaded before the diarizer loads (the transcriber's rule).
+    let turns = if theirs.is_empty() {
+        Vec::new()
+    } else {
+        tx.turns(&read_all(&remote)?)?
+    };
+    let speaking = read_speaking(work);
+    let input = NamingInput {
+        voices: turns.iter().map(|t| t.voice).collect(),
+        ring_votes: ring_votes(&speaking, &turns),
+        one_to_one: naming
+            .one_to_one
+            .clone()
+            .or_else(|| one_to_one(work, &naming.me)),
+        ..naming.clone()
+    };
+    let names = name_voices(&input);
+    let ms = |s: f64| meta.start + (s * 1000.0).round() as i64;
+    let mut segments: Vec<RecSegment> = me
+        .into_iter()
+        .map(|p| RecSegment {
+            start_ms: ms(p.start),
+            end_ms: ms(p.end),
+            track: Track::Me,
+            voice: None,
+            name: naming.me.clone(),
+            name_from: NameFrom::Me,
+            text: p.text,
+            lang: p.lang,
+        })
+        .collect();
+    for p in theirs {
+        let voice = voice_of(&p, &turns);
+        let (name, name_from) = match voice.and_then(|v| names.get(&v)) {
+            Some((n, from)) => (n.clone(), *from),
+            None => match &input.one_to_one {
+                Some(n) => (n.clone(), NameFrom::OneToOne),
+                None => ("Speaker".to_string(), NameFrom::Unknown),
+            },
+        };
+        segments.push(RecSegment {
+            start_ms: ms(p.start),
+            end_ms: ms(p.end),
+            track: Track::Remote,
+            voice,
+            name,
+            name_from,
+            text: p.text,
+            lang: p.lang,
+        });
+    }
+    segments.sort_by_key(|s| (s.start_ms, s.end_ms));
+    // Text only into the meeting folder.
+    let out = out_dir(meeting_dir, &stamp);
+    let unwritable = |e: io::Error| {
+        WorkspaceError::new(
+            "folder_unwritable",
+            format!(
+                "Connect can’t write the recording’s transcript to {}: {e}",
+                out.display()
+            ),
+        )
+    };
+    fs::create_dir_all(&out).map_err(unwritable)?;
+    let pretty = |v: &serde_json::Value| serde_json::to_vec_pretty(v).unwrap_or_default();
+    write_file(
+        &out.join("segments.json"),
+        &pretty(&serde_json::to_value(&segments).unwrap_or_default()),
+    )
+    .map_err(unwritable)?;
+    let speakers: Vec<serde_json::Value> = names
+        .iter()
+        .map(|(v, (name, from))| {
+            json!({"voice": v, "name": name, "nameFrom": from,
+                "ringVotes": input.ring_votes.get(v).cloned().unwrap_or_default()})
+        })
+        .collect();
+    write_file(
+        &out.join("speakers.json"),
+        &pretty(&json!({"me": naming.me, "voices": speakers})),
+    )
+    .map_err(unwritable)?;
+    // The audio goes (unless kept) once the text is written; the work folder says so.
+    let _ = fs::remove_file(work.join(MIC_AEC));
+    let audio = if pass.keep_audio {
+        Audio::Kept
+    } else {
+        for t in [Track::Me, Track::Remote] {
+            let _ = fs::remove_file(work.join(t.file()));
+        }
+        Audio::Deleted
+    };
+    let closed = SessionMeta { audio, ..meta };
+    if let Err(e) = capture::write_meta(work, &closed) {
+        return Err(io_failed(e));
+    }
+    write_file(
+        &out.join("meta.json"),
+        &pretty(&json!({
+            "start": closed.start, "end": closed.end, "reason": closed.reason,
+            "tracks": closed.tracks, "engine": "nemo-speech.cpp", "model": models::PARAKEET,
+            "diarizer": models::SORTFORMER, "echoCancelled": cleaned, "audio": closed.audio,
+            "work": work,
+        })),
+    )
+    .map_err(unwritable)?;
+    Ok(segments)
+}
+
+/// [`finish`], with a failure written to the part's `transcribe.error` (`code: message`), so it
+/// is never tried again by itself.
+pub fn transcribe_part(
+    work: &Path,
+    meeting_dir: &Path,
+    tx: &mut Transcriber,
+    naming: &NamingInput,
+    pass: &mut Pass,
+) -> Result<Vec<RecSegment>> {
+    let out = finish(work, meeting_dir, tx, naming, pass);
+    if let Err(e) = &out {
+        fail(work, e);
+    }
+    out
+}
+
+/// Writes part `work`'s `transcribe.error` (`code: message`), which keeps it from being tried
+/// again by itself.
+pub fn fail(work: &Path, e: &WorkspaceError) {
+    let _ = fs::remove_file(work.join(MIC_AEC));
+    let text = format!("{}: {}\n", e.code, e.message);
+    if let Err(w) = fs::write(work.join(TRANSCRIBE_ERROR), text) {
+        capture::note(&format!("{}'s error wasn't written: {w}", work.display()));
+    }
+}
+
+/// Whether part `work` still waits for its transcript: audio present and no error written.
+pub fn waiting(work: &Path) -> bool {
+    capture::read_meta(work).is_some_and(|m| m.audio == Audio::Present)
+        && !work.join(TRANSCRIBE_ERROR).exists()
+}
+
+/// The meeting folder's text files of part `stamp`.
+pub fn out_dir(meeting_dir: &Path, stamp: &str) -> PathBuf {
+    meeting_dir.join("recording").join(stamp)
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    //! Parts written by hand and a transcriber over scripted models that log what they do.
+    use super::*;
+    use crate::recording::speech::{Diarizer, Engine};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The part's `t0`, Unix ms.
+    pub const START_MS: i64 = 1_800_007_200_000;
+
+    /// Speech-like audio: noise in 200 ms syllables with 100 ms gaps.
+    pub fn talk(secs: f64) -> Vec<f32> {
+        let mut x = 0x2545_f491_u32;
+        (0..(secs * f64::from(RATE)) as usize)
+            .map(|i| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if (i % (RATE as usize * 3 / 10)) < RATE as usize / 5 {
+                    ((x >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.6
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    pub fn quiet(secs: f64) -> Vec<f32> {
+        vec![0.0; (secs * f64::from(RATE)) as usize]
+    }
+
+    /// `n` utterances of `on` seconds, each after `off` seconds of silence, and `off` after.
+    pub fn utterances(n: usize, on: f64, off: f64) -> Vec<f32> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.extend(quiet(off));
+            out.extend(talk(on));
+        }
+        out.extend(quiet(off));
+        out
+    }
+
+    /// A stopped part `stamp` under `home` with these tracks (an empty one isn't written).
+    pub fn part(home: &Path, stamp: &str, mic: &[f32], remote: &[f32]) -> PathBuf {
+        let work = capture::work_dir(home, stamp);
+        fs::create_dir_all(&work).unwrap();
+        let mut tracks = Vec::new();
+        for (name, pcm) in [("mic", mic), ("remote", remote)] {
+            if !pcm.is_empty() {
+                write_wav(&work.join(format!("{name}.wav")), pcm).unwrap();
+            }
+            tracks.push(capture::TrackStats {
+                name: name.into(),
+                samples: pcm.len() as u64,
+                ..Default::default()
+            });
+        }
+        let len = mic.len().max(remote.len()) as i64 * 1000 / i64::from(RATE);
+        capture::write_meta(
+            &work,
+            &SessionMeta {
+                start: START_MS,
+                end: Some(START_MS + len),
+                reason: Some("call_ended".into()),
+                tracks,
+                audio: Audio::Present,
+            },
+        )
+        .unwrap();
+        work
+    }
+
+    pub type Log = Arc<Mutex<Vec<String>>>;
+
+    fn push(log: &Log, what: &str) {
+        log.lock().unwrap().push(what.into());
+    }
+
+    /// What the scripted models do.
+    #[derive(Default)]
+    pub struct Script {
+        /// What each decode returns, in order (times from the utterance's start).
+        pub pieces: Mutex<VecDeque<Vec<Piece>>>,
+        pub turns: Vec<Turn>,
+        /// Every decode fails.
+        pub fail: bool,
+        /// Wall time per decode.
+        pub delay: Duration,
+    }
+
+    struct ScriptEngine(Arc<Script>, Log);
+    impl Engine for ScriptEngine {
+        fn decode(&mut self, _pcm: &[f32], _hint: Option<&str>) -> Result<Vec<Piece>> {
+            push(&self.1, "decode");
+            std::thread::sleep(self.0.delay);
+            if self.0.fail {
+                return Err(WorkspaceError::new("speech_failed", "The model crashed."));
+            }
+            Ok(self
+                .0
+                .pieces
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default())
+        }
+    }
+    impl Drop for ScriptEngine {
+        fn drop(&mut self) {
+            push(&self.1, "engine-");
+        }
+    }
+
+    struct ScriptDiarizer(Arc<Script>, Log);
+    impl Diarizer for ScriptDiarizer {
+        fn turns(&mut self, _remote: &[f32]) -> Result<Vec<Turn>> {
+            push(&self.1, "turns");
+            Ok(self.0.turns.clone())
+        }
+    }
+    impl Drop for ScriptDiarizer {
+        fn drop(&mut self) {
+            push(&self.1, "diarizer-");
+        }
+    }
+
+    /// A transcriber over `script`, logging loads (`engine+`, `diarizer+`), drops and calls.
+    pub fn transcriber(script: &Arc<Script>, log: &Log) -> Transcriber {
+        let (s, l) = (script.clone(), log.clone());
+        let (s2, l2) = (script.clone(), log.clone());
+        Transcriber::new(
+            Box::new(move |_gpu| {
+                push(&l, "engine+");
+                Ok(Box::new(ScriptEngine(s.clone(), l.clone())) as Box<dyn Engine>)
+            }),
+            Box::new(move |_gpu| {
+                push(&l2, "diarizer+");
+                Ok(Box::new(ScriptDiarizer(s2.clone(), l2.clone())) as Box<dyn Diarizer>)
+            }),
+        )
+    }
+
+    pub fn said(text: &str) -> Vec<Piece> {
+        vec![Piece {
+            start: 0.3,
+            end: 1.5,
+            text: text.into(),
+            lang: None,
+        }]
+    }
+
+    pub fn count(log: &Log, what: &str) -> usize {
+        log.lock().unwrap().iter().filter(|w| *w == what).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+    use std::sync::Arc;
+
+    fn naming() -> NamingInput {
+        NamingInput {
+            me: "Taylor Morgan".into(),
+            ..Default::default()
+        }
+    }
+
+    fn run(
+        work: &Path,
+        meeting: &Path,
+        tx: &mut Transcriber,
+        keep_audio: bool,
+    ) -> Result<Vec<RecSegment>> {
+        let mut go = |_: f32, _: &mut Transcriber| {};
+        transcribe_part(
+            work,
+            meeting,
+            tx,
+            &naming(),
+            &mut Pass {
+                keep_audio,
+                aec: true,
+                yield_to: &mut go,
+            },
+        )
+    }
+
+    /// Every file under `dir`, recursively.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(files(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn final_pass_reuses_live_pieces() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        // Three remote utterances (at 1, 4 and 7 s); the mic said nothing.
+        let remote = utterances(3, 2.0, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &[], &remote);
+        let live: Vec<String> = [(0.8, 3.2, "One."), (3.8, 6.2, "Two."), (6.8, 9.2, "Three.")]
+            .iter()
+            .map(|(from, to, text)| {
+                serde_json::to_string(&LiveLine {
+                    track: Track::Remote,
+                    from: *from,
+                    to: *to,
+                    pieces: vec![Piece {
+                        start: from + 0.2,
+                        end: to - 0.2,
+                        text: (*text).into(),
+                        lang: None,
+                    }],
+                })
+                .unwrap()
+            })
+            .collect();
+        fs::write(work.join(LIVE), live.join("\n")).unwrap();
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
+        assert_eq!(count(&log, "decode"), 0, "live covered the remote track");
+        let text: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, ["One.", "Two.", "Three."]);
+        assert!(segments.iter().all(|s| s.track == Track::Remote));
+        assert_eq!(segments[0].start_ms, START_MS + 1000);
+        // Live reached only the first utterance: the other two are decoded.
+        let work = part(home.path(), "2027-01-15_110000", &[], &remote);
+        fs::write(work.join(LIVE), &live[0]).unwrap();
+        let script = Arc::new(Script::default());
+        *script.pieces.lock().unwrap() = [said("Zwei."), said("Drei.")].into();
+        let log = Log::default();
+        let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
+        assert_eq!(count(&log, "decode"), 2);
+        let text: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, ["One.", "Zwei.", "Drei."]);
+    }
+
+    #[test]
+    fn audio_deleted_after_transcript_unless_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let speech = utterances(2, 1.5, 1.0);
+        for (stamp, keep) in [("2027-01-15_100000", false), ("2027-01-15_110000", true)] {
+            let work = part(home.path(), stamp, &speech, &speech);
+            let (script, log) = (Arc::new(Script::default()), Log::default());
+            run(&work, &meeting, &mut transcriber(&script, &log), keep).unwrap();
+            for t in ["mic.wav", "remote.wav"] {
+                assert_eq!(work.join(t).exists(), keep, "{stamp} {t}");
+            }
+            assert!(!work.join(MIC_AEC).exists());
+            let want = if keep { Audio::Kept } else { Audio::Deleted };
+            assert_eq!(capture::read_meta(&work).unwrap().audio, want);
+            let meta: serde_json::Value = serde_json::from_slice(
+                &fs::read(out_dir(&meeting, stamp).join("meta.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(meta["audio"], if keep { "kept" } else { "deleted" });
+            assert!(!waiting(&work));
+        }
+        // Neither is handed out again at the next start.
+        assert_eq!(capture::recover(home.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn no_audio_is_ever_written_to_the_meeting_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        // The mic hears the remote's echo, so the echo canceller writes a cleaned mic.
+        let remote = utterances(4, 2.0, 1.0);
+        let mut mic = quiet(0.12);
+        mic.extend(remote.iter().map(|x| x * 0.4));
+        mic.truncate(remote.len());
+        let work = part(home.path(), "2027-01-15_100000", &mic, &remote);
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        *script.pieces.lock().unwrap() = (0..8).map(|i| said(&format!("Line {i} here."))).collect();
+        run(&work, &meeting, &mut transcriber(&script, &log), true).unwrap();
+        let out = out_dir(&meeting, "2027-01-15_100000");
+        let names: Vec<String> = files(&meeting)
+            .iter()
+            .map(|p| p.strip_prefix(&out).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["meta.json", "segments.json", "speakers.json"]);
+        for f in files(&meeting) {
+            let head = fs::read(&f).unwrap();
+            assert!(!head.starts_with(b"RIFF"), "{}", f.display());
+        }
+        // Kept audio stays in the work folder only.
+        assert!(work.join("mic.wav").exists() && work.join("remote.wav").exists());
+    }
+
+    #[test]
+    fn engine_unloaded_before_diarizer_in_the_final_pass() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let speech = utterances(2, 1.5, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &[], &speech);
+        let script = Arc::new(Script {
+            pieces: std::sync::Mutex::new([said("Hello there."), said("Bye now.")].into()),
+            turns: vec![
+                Turn {
+                    start: 0.0,
+                    end: 3.0,
+                    voice: 1,
+                },
+                Turn {
+                    start: 3.0,
+                    end: 9.0,
+                    voice: 2,
+                },
+            ],
+            ..Default::default()
+        });
+        let log = Log::default();
+        fs::write(
+            work.join("speaking.jsonl"),
+            "{\"t\":1.5,\"names\":[\"Ann Lee\"]}\n{\"t\":2.0,\"names\":[\"Ann Lee\"]}\n",
+        )
+        .unwrap();
+        let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
+        let log = log.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            [
+                "engine+",
+                "decode",
+                "decode",
+                "engine-",
+                "diarizer+",
+                "turns",
+                // The transcriber goes at the end of the statement above.
+                "diarizer-"
+            ],
+            "the engine goes before the diarizer comes"
+        );
+        assert_eq!(
+            (segments[0].voice, segments[0].name.as_str()),
+            (Some(1), "Ann Lee")
+        );
+        assert_eq!(segments[0].name_from, NameFrom::TeamsWindow);
+        assert_eq!(
+            (segments[1].voice, segments[1].name.as_str()),
+            (Some(2), "Speaker 2")
+        );
+    }
+
+    /// The whole final pass on the real models, timed. Run by hand, as
+    /// `speech::nemo`'s `real_model_transcribes_fixture` (same variables), with
+    /// `cargo test real_model_final_pass -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs NeMo-Speech.cpp and the models; run by hand"]
+    fn real_model_final_pass() {
+        let var = |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+        let (models_dir, fixture) = (var("SPEECH_TEST_MODELS"), var("SPEECH_TEST_FIXTURE"));
+        let home = tempfile::tempdir().unwrap();
+        let track = |name: &str| read_all(&fixture.join(format!("{name}.wav"))).unwrap();
+        let (mic, remote) = (track("mic"), track("remote"));
+        let work = part(home.path(), "2027-01-15_100000", &mic, &remote);
+        let meeting = home.path().join("meeting");
+        let mut tx = Transcriber::nemo(&models_dir);
+        let started = std::time::Instant::now();
+        let segments = run(&work, &meeting, &mut tx, false).unwrap();
+        let wall = started.elapsed().as_secs_f64();
+        let audio = mic.len().max(remote.len()) as f64 / f64::from(RATE);
+        // SAFETY: getrusage fills the struct it is given.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let voices: std::collections::BTreeSet<_> =
+            segments.iter().filter_map(|s| s.voice).collect();
+        println!(
+            "final pass: {} segments ({} me), voices {voices:?}, {wall:.1} s for {audio:.1} s of call \
+             (RTF {:.4}), peak RSS {} MB",
+            segments.len(),
+            segments.iter().filter(|s| s.track == Track::Me).count(),
+            wall / audio,
+            u.ru_maxrss / (1024 * 1024)
+        );
+        for s in segments.iter().take(4) {
+            println!("  {:?} {} [{:?}]: {}", s.track, s.name, s.name_from, s.text);
+        }
+        assert!(!segments.is_empty());
+    }
+
+    #[test]
+    fn a_failed_pass_writes_its_error_and_keeps_the_audio() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let speech = utterances(1, 1.5, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &speech, &speech);
+        let script = Arc::new(Script {
+            fail: true,
+            ..Default::default()
+        });
+        let err = run(
+            &work,
+            &meeting,
+            &mut transcriber(&script, &Log::default()),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "speech_failed");
+        let written = fs::read_to_string(work.join(TRANSCRIBE_ERROR)).unwrap();
+        assert!(written.starts_with("speech_failed: "), "{written}");
+        assert!(work.join("mic.wav").exists() && work.join("remote.wav").exists());
+        assert!(!waiting(&work));
+        assert_eq!(capture::recover(home.path()), Vec::<PathBuf>::new());
+    }
+}

@@ -18,6 +18,7 @@
 pub mod arms;
 pub mod capture;
 pub mod detect;
+pub mod finish;
 pub mod live;
 pub mod matching;
 #[allow(dead_code)] // Settings › Recording and Health show it (a later task).
@@ -25,6 +26,7 @@ pub mod permissions;
 pub mod settings;
 pub mod speech;
 pub mod teams_ui;
+mod transcribe;
 pub mod voices;
 pub mod watch;
 
@@ -41,7 +43,7 @@ use serde::Serialize;
 use settings::{Live, When};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -72,7 +74,6 @@ pub enum PauseWhy {
 #[serde(tag = "mode", content = "why", rename_all = "camelCase")]
 pub enum LiveState {
     Live,
-    #[allow(dead_code)] // Paused by capture and speech (later tasks).
     Paused(PauseWhy),
     After,
 }
@@ -98,7 +99,7 @@ pub enum RecorderState {
         since: i64,
         live: LiveState,
     },
-    #[allow(dead_code)] // Speech (a later task).
+    /// A part's final pass: `progress` is decoded seconds over all seconds (0..=1).
     Transcribing {
         stamp: String,
         meeting_id: String,
@@ -152,17 +153,23 @@ pub enum RecorderEvent {
         since: i64,
         at: i64,
     },
-    #[allow(dead_code)] // Speech (a later task).
+    /// Part `stamp`'s final pass ended; `error` (code, message) when it failed.
     Transcribed {
         stamp: String,
+        meeting_id: String,
         ok: bool,
+        error: Option<(String, String)>,
     },
     /// A track of part `stamp` (`mic`, `remote`, or `both`) wasn't captured, for `reason`.
     Problem {
         stamp: String,
+        meeting_id: String,
         track: String,
         reason: String,
     },
+    /// The state changed by itself (a pass's progress, the live transcript paused): the window
+    /// reads it again.
+    Changed,
     /// A Teams call started (plugins' `call_started`).
     CallStarted(CallInfo),
     /// It ended (`call_ended`); `recording`: a part of it was being recorded when it ended.
@@ -191,6 +198,13 @@ pub trait RecorderSink: Send + Sync {
         people: &[String],
         start: i64,
     ) -> String;
+    /// Meeting `meeting_id`'s folder, made now when it has none: a part's transcript goes in
+    /// its `recording/<stamp>/`.
+    fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf>;
+    /// The person's name as Connect knows it: the mic track's speaker.
+    fn my_name(&self) -> String;
+    /// Saves whether this computer keeps up with the live transcript (Settings' `liveCapable`).
+    fn set_live_capable(&self, capable: bool);
 }
 
 /// `YYYY-MM-DD_HHMMSS` of `at` (Unix seconds) in local time.
@@ -244,6 +258,8 @@ struct Inner {
 }
 
 pub struct Recorder {
+    /// Itself, for the speech thread it starts.
+    me: Weak<Recorder>,
     sink: Arc<dyn RecorderSink>,
     arms: Arms,
     clock: Clock,
@@ -265,6 +281,28 @@ pub struct Recorder {
     ui: Mutex<UiMaker>,
     /// The part's window reader, while it runs (stopped before the session's files are closed).
     reader: Mutex<Option<Reading>>,
+    /// The speech thread's queue and the pass under way.
+    speech: transcribe::Speech,
+}
+
+/// The part is closing while it lives: the mic's mute is held, and let go again on drop (a
+/// panic included).
+struct Closing<'a>(&'a Recorder);
+
+impl<'a> Closing<'a> {
+    fn hold(rec: &'a Recorder) -> Closing<'a> {
+        // Hold the mic's mute as it is (Teams' included) until the files are closed.
+        rec.sync_mute();
+        rec.closing.store(true, Ordering::SeqCst);
+        Closing(rec)
+    }
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.closing.store(false, Ordering::SeqCst);
+        self.0.sync_mute();
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,7 +315,8 @@ impl Recorder {
     }
 
     pub fn with_clock(sink: Arc<dyn RecorderSink>, clock: Clock) -> Arc<Recorder> {
-        Arc::new(Recorder {
+        Arc::new_cyclic(|me| Recorder {
+            me: me.clone(),
             sink,
             arms: Arms::default(),
             clock,
@@ -299,6 +338,7 @@ impl Recorder {
                 },
             )),
             reader: Mutex::new(None),
+            speech: transcribe::Speech::default(),
         })
     }
 
@@ -343,6 +383,13 @@ impl Recorder {
         }
         if let Some(arm) = self.arms.peek(self.now()) {
             return RecorderState::Armed(arm);
+        }
+        if let Some((stamp, meeting_id, progress)) = self.speech.current() {
+            return RecorderState::Transcribing {
+                stamp,
+                meeting_id,
+                progress,
+            };
         }
         RecorderState::Idle {
             call: lock(&self.inner).call.clone(),
@@ -707,17 +754,21 @@ impl Recorder {
         });
         self.sink.emit(RecorderEvent::Started {
             stamp: stamp.clone(),
-            meeting_id,
+            meeting_id: meeting_id.clone(),
         });
         if let Some(reason) = failed {
             capture::note(&format!("part {stamp} wasn't captured: {reason}"));
             self.sink.emit(RecorderEvent::Problem {
                 stamp,
+                meeting_id,
                 track: "both".into(),
                 reason,
             });
             self.close(StopReason::Failed, at);
+            return;
         }
+        // The live transcript, when it may run.
+        self.poke_speech();
     }
 
     /// Ends the part being recorded, if any, at `at`; says whether one was.
@@ -725,32 +776,35 @@ impl Recorder {
         let Some(part) = lock(&self.inner).part.take() else {
             return false;
         };
-        // Hold the mic's mute as it is (Teams' included) until the files are closed.
-        self.sync_mute();
-        self.closing.store(true, Ordering::SeqCst);
-        self.stop_reader();
-        let session = lock(&self.session).take();
-        if let Some(session) = session {
-            for t in session.stop(reason).tracks {
-                if let Some(reason) = t.error {
-                    self.sink.emit(RecorderEvent::Problem {
-                        stamp: part.stamp.clone(),
-                        track: t.name,
-                        reason,
-                    });
-                }
+        let captured = {
+            let _closing = Closing::hold(self);
+            self.stop_reader();
+            let session = lock(&self.session).take();
+            session.map(|session| session.stop(reason))
+        };
+        // The reader is gone and the files closed: the mic follows the manual mute alone.
+        for t in captured.iter().flat_map(|m| m.tracks.iter()) {
+            if let Some(why) = &t.error {
+                self.sink.emit(RecorderEvent::Problem {
+                    stamp: part.stamp.clone(),
+                    meeting_id: part.meeting_id.clone(),
+                    track: t.name.clone(),
+                    reason: why.clone(),
+                });
             }
         }
-        // The reader is gone and the files closed: the mic follows the manual mute alone.
-        self.closing.store(false, Ordering::SeqCst);
-        self.sync_mute();
         self.sink.emit(RecorderEvent::Stopped {
-            stamp: part.stamp,
-            meeting_id: part.meeting_id,
+            stamp: part.stamp.clone(),
+            meeting_id: part.meeting_id.clone(),
             reason,
             since: part.since,
             at: at.max(part.since),
         });
+        // Its final pass: whatever tracks were captured.
+        // (Not while Connect quits: the next start's recovery queues it.)
+        if captured.is_some() && reason != StopReason::Failed && !self.quitting() {
+            self.transcribe(part.stamp, part.meeting_id);
+        }
         true
     }
 }
@@ -774,6 +828,8 @@ pub(crate) mod testkit {
         pub events: Mutex<Vec<Record>>,
         pub emitted: Mutex<Vec<RecorderEvent>>,
         pub adhoc: Mutex<Vec<String>>,
+        /// Where meetings' folders are made (`<root>/<id>`); none: `meeting_dir` fails.
+        pub meetings: Mutex<Option<PathBuf>>,
     }
 
     impl RecorderSink for FakeSink {
@@ -803,6 +859,18 @@ pub(crate) mod testkit {
         fn ensure_adhoc(&self, stamp: &str, _: Option<&str>, _: &[String], _: i64) -> String {
             lock(&self.adhoc).push(stamp.into());
             format!("call:{stamp}")
+        }
+        fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf> {
+            let root = lock(&self.meetings)
+                .clone()
+                .ok_or_else(|| WorkspaceError::new("folder_unwritable", "No meetings folder."))?;
+            Ok(root.join(meeting_id.replace(':', "_")))
+        }
+        fn my_name(&self) -> String {
+            "Taylor Morgan".into()
+        }
+        fn set_live_capable(&self, capable: bool) {
+            lock(&self.settings).live_capable = Some(capable);
         }
     }
 
@@ -1772,5 +1840,194 @@ mod tests {
             !rec.mic_mute.load(Ordering::SeqCst),
             "free again once closed"
         );
+    }
+
+    /// A rig in a call (live after the call) whose parts are captured from fake sources into
+    /// `dir`, with meetings' folders under `dir/meetings` and speech from `script`.
+    fn speaking(
+        script: &Arc<finish::testkit::Script>,
+        log: &finish::testkit::Log,
+    ) -> (Rig, tempfile::TempDir) {
+        use capture::fake::{sine, Fake};
+        let dir = tempfile::tempdir().unwrap();
+        let rig = in_call(|s| s.live = Live::After);
+        rig.rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| {
+                Ok(capture::Sources {
+                    mic: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
+                    remote: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
+                })
+            }),
+        });
+        *lock(&rig.sink.meetings) = Some(dir.path().join("meetings"));
+        let (s, l) = (script.clone(), log.clone());
+        rig.rec
+            .set_transcriber(Box::new(move || finish::testkit::transcriber(&s, &l)));
+        (rig, dir)
+    }
+
+    /// The parts told transcribed so far, and whether each pass worked.
+    fn transcribed(rig: &Rig) -> Vec<(String, bool)> {
+        lock(&rig.sink.emitted)
+            .iter()
+            .filter_map(|e| match e {
+                RecorderEvent::Transcribed { stamp, ok, .. } => Some((stamp.clone(), *ok)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn final_pass_yields_to_a_new_recording() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, said, utterances, Log, Script};
+        let script = Arc::new(Script {
+            delay: std::time::Duration::from_millis(150),
+            ..Default::default()
+        });
+        *script.pieces.lock().unwrap() =
+            (0..6).map(|i| said(&format!("Line number {i}."))).collect();
+        let log = Log::default();
+        let (rig, dir) = speaking(&script, &log);
+        part(
+            dir.path(),
+            "2027-01-15_090000",
+            &[],
+            &utterances(6, 1.0, 1.0),
+        );
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| count(&log, "decode") >= 1);
+        assert!(
+            matches!(rig.rec.state(), RecorderState::Transcribing { ref stamp, .. } if stamp == "2027-01-15_090000"),
+            "{:?}",
+            rig.rec.state()
+        );
+        // A call records: the pass waits between utterances.
+        rig.rec.record_now(None).unwrap();
+        assert!(matches!(rig.rec.state(), RecorderState::Recording { .. }));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let paused = count(&log, "decode");
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        assert_eq!(
+            count(&log, "decode"),
+            paused,
+            "nothing decoded while a call records"
+        );
+        assert!(paused < 6, "{paused}");
+        let (_, _, progress) = rig.rec.speech.current().unwrap();
+        assert!(progress < 1.0, "{progress}");
+        assert!(transcribed(&rig).is_empty());
+        // The recording stops: the pass goes on and ends; the new part's pass follows.
+        rig.rec.stop();
+        until(|| transcribed(&rig).len() == 2);
+        let first = &transcribed(&rig)[0];
+        assert_eq!(first, &("2027-01-15_090000".to_string(), true));
+        assert!(count(&log, "decode") >= 6);
+        let segments = dir
+            .path()
+            .join("meetings/sync/recording/2027-01-15_090000/segments.json");
+        let segments: Vec<finish::RecSegment> =
+            serde_json::from_slice(&std::fs::read(segments).unwrap()).unwrap();
+        assert_eq!(segments.len(), 6);
+    }
+
+    #[test]
+    fn failure_writes_transcribe_error_and_is_not_retried() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, utterances, Log, Script};
+        let script = Arc::new(Script {
+            fail: true,
+            ..Default::default()
+        });
+        let log = Log::default();
+        let (rig, dir) = speaking(&script, &log);
+        let speech = utterances(2, 1.0, 1.0);
+        let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| !transcribed(&rig).is_empty());
+        assert_eq!(
+            transcribed(&rig),
+            [("2027-01-15_090000".to_string(), false)]
+        );
+        let error = lock(&rig.sink.emitted).iter().find_map(|e| match e {
+            RecorderEvent::Transcribed { error, .. } => error.clone(),
+            _ => None,
+        });
+        assert_eq!(error.unwrap().0, "speech_failed");
+        let written = std::fs::read_to_string(work.join(capture::TRANSCRIBE_ERROR)).unwrap();
+        assert!(written.starts_with("speech_failed: "), "{written}");
+        // The audio stays for Retry; nothing tries again by itself.
+        assert!(work.join("mic.wav").exists());
+        let decodes = count(&log, "decode");
+        assert_eq!(capture::recover(dir.path()), Vec::<PathBuf>::new());
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(count(&log, "decode"), decodes);
+        assert_eq!(transcribed(&rig).len(), 1);
+        assert!(matches!(rig.rec.state(), RecorderState::Idle { .. }));
+    }
+
+    #[test]
+    fn transcribed_event_emitted_once_per_part() {
+        use capture::fake::until;
+        use finish::testkit::{part, utterances, Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let (rig, dir) = speaking(&script, &log);
+        let speech = utterances(1, 1.0, 1.0);
+        for stamp in ["2027-01-15_080000", "2027-01-15_090000"] {
+            part(dir.path(), stamp, &speech, &speech);
+        }
+        for stamp in [
+            "2027-01-15_080000",
+            "2027-01-15_080000",
+            "2027-01-15_090000",
+            "2027-01-15_080000",
+        ] {
+            rig.rec.transcribe(stamp.into(), "sync".into());
+        }
+        until(|| transcribed(&rig).len() >= 2);
+        // A part recorded and stopped here is transcribed too, once.
+        rig.rec.record_now(None).unwrap();
+        let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
+            panic!("not recording: {:?}", rig.rec.state());
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rig.rec.stop();
+        until(|| transcribed(&rig).len() >= 3);
+        rig.rec.transcribe(stamp.clone(), "sync".into());
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(
+            transcribed(&rig),
+            [
+                ("2027-01-15_080000".to_string(), true),
+                ("2027-01-15_090000".to_string(), true),
+                (stamp, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_flag_cleared_after_a_panic() {
+        let (_, rec, _) = recorder(TEN * 1000);
+        rec.set_manual_mute(true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _closing = Closing::hold(&rec);
+            assert!(rec.closing.load(Ordering::SeqCst));
+            panic!("session.stop panicked");
+        }));
+        assert!(caught.is_err());
+        assert!(
+            !rec.closing.load(Ordering::SeqCst),
+            "the closing flag is let go"
+        );
+        // The mic follows the person's mute again.
+        rec.set_manual_mute(false);
+        assert!(!rec.mic_mute.load(Ordering::SeqCst));
     }
 }

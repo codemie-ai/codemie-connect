@@ -4,9 +4,11 @@
 //! the recorder starts is listed in its meeting's `recordings`: `recording` while it goes, then
 //! `transcribing` (or `failed`). Writers hold the meeting lock, then the repository.
 use super::model::*;
-use super::record::{self, not_found, rfc3339, storage};
+use super::record::{self, local_time, not_found, rfc3339, storage};
+use super::{folder, folder_files};
 use crate::recording::{capture, StopReason};
 use crate::workspace::{models::*, Core};
+use std::path::PathBuf;
 
 /// The meeting record id of ad-hoc call `stamp`.
 pub(crate) fn adhoc_id(stamp: &str) -> String {
@@ -171,6 +173,98 @@ impl Core {
         Ok(closed)
     }
 
+    /// A track of part `stamp` of meeting `meeting_id` wasn't captured, for `reason`.
+    pub(crate) fn recording_part_problem(
+        &self,
+        meeting_id: &str,
+        stamp: &str,
+        track: &str,
+        reason: &str,
+    ) -> Result<()> {
+        self.change_recorded(meeting_id, |m| {
+            if let Some(part) = m.recordings.iter_mut().rev().find(|p| p.stamp == stamp) {
+                part.problems.push(TrackProblem {
+                    track: track.into(),
+                    reason: reason.into(),
+                });
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Part `stamp`'s final pass ended: `ready`, or `failed` with `error` (code, message), which
+    /// stays until the person tries again.
+    pub(crate) fn recording_part_transcribed(
+        &self,
+        meeting_id: &str,
+        stamp: &str,
+        error: Option<(String, String)>,
+    ) -> Result<()> {
+        self.change_recorded(meeting_id, |m| {
+            if let Some(part) = m.recordings.iter_mut().rev().find(|p| p.stamp == stamp) {
+                part.state = if error.is_some() {
+                    PartState::Failed
+                } else {
+                    PartState::Ready
+                };
+                part.error = error.map(|(code, message)| ErrorInfo { code, message });
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Meeting `meeting_id`'s folder, made now (with its `meeting.json`) when it has none:
+    /// recorded parts write their text into `recording/<stamp>/` there.
+    pub(crate) fn recording_folder(&self, meeting_id: &str) -> Result<PathBuf> {
+        let s = self.repo()?.settings()?;
+        let (root, is_default) = self.meetings_root(&s.meetings)?;
+        let mut made = None;
+        self.change_recorded(meeting_id, |m| {
+            let own = m
+                .folder
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|d| d.is_dir());
+            made = Some(match own {
+                Some(dir) => Ok(dir),
+                None => {
+                    let name = folder::folder_name(
+                        local_time(&m.start, &s.time_zone),
+                        &m.title,
+                        &s.meetings.folder_pattern,
+                    );
+                    let json = folder_files::meeting_json(m, None);
+                    folder::make_meeting_folder(&root, is_default, &name, &json).inspect(|dir| {
+                        m.folder = Some(dir.to_string_lossy().into_owned());
+                    })
+                }
+            });
+        })?;
+        made.unwrap_or_else(|| Err(not_found()))
+    }
+
+    /// Of the parts [`capture::recover`] found (`parts`, their work folders), those a meeting
+    /// lists as `transcribing`: `(stamp, meeting id)`, for the speech thread.
+    pub(crate) fn parts_to_transcribe(&self, parts: &[PathBuf]) -> Result<Vec<(String, String)>> {
+        let stamps: Vec<String> = parts
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        let r = self.repo()?;
+        let mut out = Vec::new();
+        for stored in r.records_of_kind(KIND)? {
+            let Ok(m) = record::parse(&stored) else {
+                continue;
+            };
+            for part in &m.recordings {
+                if part.state == PartState::Transcribing && stamps.contains(&part.stamp) {
+                    out.push((part.stamp.clone(), stored.id.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
     /// meeting's of the active account (made from its event when it has none yet).
     fn change_recorded(
@@ -267,6 +361,85 @@ mod tests {
         assert_eq!(m.recordings[0].end, Some(at + 600));
         assert_eq!(m.recordings[0].state, PartState::Transcribing);
         assert_eq!(m.end, rfc3339(at + 600));
+    }
+
+    /// Core, as the recorder's sink: a track that wasn't captured is written on its part, the
+    /// meeting gets a folder for the part's text (once), a recovered part listed `transcribing`
+    /// is handed back, and the final pass leaves the part failed with its error, or ready.
+    #[test]
+    fn track_problem_is_written_on_the_part() {
+        use crate::recording::{capture, RecorderEvent, RecorderSink};
+        let e = env();
+        let at = graph::timestamp(START);
+        let stamp = "2026-11-04_140000".to_string();
+        let id = e.core.ensure_adhoc_meeting(&stamp, None, &[], at).unwrap();
+        let tell = |ev: RecorderEvent| RecorderSink::emit(&*e.core, ev);
+        tell(RecorderEvent::Started {
+            stamp: stamp.clone(),
+            meeting_id: id.clone(),
+        });
+        tell(RecorderEvent::Problem {
+            stamp: stamp.clone(),
+            meeting_id: id.clone(),
+            track: "mic".into(),
+            reason: "the microphone went away".into(),
+        });
+        tell(RecorderEvent::Stopped {
+            stamp: stamp.clone(),
+            meeting_id: id.clone(),
+            reason: StopReason::CallEnded,
+            since: at,
+            at: at + 600,
+        });
+        let part = |core: &Core| {
+            let r = core.repo().unwrap();
+            let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
+            m.recordings[0].clone()
+        };
+        let p = part(&e.core);
+        assert_eq!(
+            p.problems,
+            [TrackProblem {
+                track: "mic".into(),
+                reason: "the microphone went away".into()
+            }]
+        );
+        assert_eq!(p.state, PartState::Transcribing);
+        // The text's folder: made once, with a meeting.json naming the meeting.
+        let dir = e.core.recording_folder(&id).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(folder::folder_event(&dir).as_deref(), Some(id.as_str()));
+        assert_eq!(e.core.recording_folder(&id).unwrap(), dir);
+        // At the next start, recovery hands the part back.
+        let work = capture::work_dir(&e.core.paths.data, &stamp);
+        let other = capture::work_dir(&e.core.paths.data, "2026-11-04_150000");
+        assert_eq!(
+            e.core.parts_to_transcribe(&[work.clone(), other]).unwrap(),
+            [(stamp.clone(), id.clone())]
+        );
+        // A failed pass: the part says why.
+        tell(RecorderEvent::Transcribed {
+            stamp: stamp.clone(),
+            meeting_id: id.clone(),
+            ok: false,
+            error: Some((
+                "speech_unavailable".into(),
+                "The speech models aren't downloaded.".into(),
+            )),
+        });
+        let p = part(&e.core);
+        assert_eq!(p.state, PartState::Failed);
+        assert_eq!(p.error.unwrap().code, "speech_unavailable");
+        assert!(e.core.parts_to_transcribe(&[work]).unwrap().is_empty());
+        // Tried again and done: ready.
+        tell(RecorderEvent::Transcribed {
+            stamp: stamp.clone(),
+            meeting_id: id.clone(),
+            ok: true,
+            error: None,
+        });
+        let p = part(&e.core);
+        assert_eq!((p.state, p.error), (PartState::Ready, None));
     }
 
     /// After a crash, parts still listed `recording` are closed where their audio ends (from the

@@ -504,6 +504,17 @@ impl Core {
         }
     }
 
+    /// A recorded part's final pass ended (`transcribed`), its call named by its stamp as in
+    /// `recording_started`.
+    pub(crate) fn tell_recording_transcribed(&self, stamp: &str, ok: bool) {
+        if self.heard("transcribed") {
+            self.tell(
+                "transcribed",
+                json!({"call": stamp, "stamp": stamp, "ok": ok}),
+            );
+        }
+    }
+
     /// A Teams call started (`call_started`), keyed by its stamp, as Echo tells it.
     pub(crate) fn tell_call_started(&self, stamp: &str) {
         if self.heard("call_started") {

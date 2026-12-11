@@ -213,6 +213,11 @@ pub fn run() {
                     root: core.paths.data.clone(),
                     open: Box::new(recording::capture::system_sources),
                 });
+                // Speech on this computer, from the models downloaded into the data folder.
+                let models = recording::speech::models::models_dir(&core.paths.data);
+                recorder.set_transcriber(Box::new(move || {
+                    recording::speech::Transcriber::nemo(&models)
+                }));
                 // Before the watcher: a crash's parts are repaired and closed first.
                 let (watched, at_start) = (recorder.clone(), core.clone());
                 let spawned = std::thread::Builder::new()
@@ -226,6 +231,16 @@ pub fn run() {
                                 parts.len()
                             ),
                             Err(e) => log::warn!("recording: parts left open weren't closed: {e:?}"),
+                        }
+                        // Their final passes queue on the speech thread (which waits while the
+                        // feature is off).
+                        match at_start.parts_to_transcribe(&parts) {
+                            Ok(found) => {
+                                for (stamp, meeting_id) in found {
+                                    watched.transcribe(stamp, meeting_id);
+                                }
+                            }
+                            Err(e) => log::warn!("recording: parts weren't queued: {e:?}"),
                         }
                         recording::watch::start(watched, recording::detect::system());
                     });

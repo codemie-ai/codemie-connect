@@ -252,6 +252,18 @@ pub struct RecordingPart {
     pub end: Option<i64>,
     pub state: PartState,
     pub error: Option<ErrorInfo>,
+    /// Tracks that weren't captured (`mic`, `remote`, or `both`) and why: the meeting says
+    /// "Your microphone wasn't captured" or "Teams audio wasn't captured".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<TrackProblem>,
+}
+
+/// A track of a recorded part that wasn't captured, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackProblem {
+    pub track: String,
+    pub reason: String,
 }
 
 /// The gap a caught-up meeting fell in (`from`, `to`) and when the catch-up queued it (`at`),

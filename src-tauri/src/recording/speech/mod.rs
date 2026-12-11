@@ -165,6 +165,11 @@ impl Transcriber {
         Ok(self.diarizer.as_deref_mut().expect("loaded above"))
     }
 
+    /// Unloads both models now (the final pass, before it holds whole tracks in memory).
+    pub fn unload(&mut self) {
+        (self.engine, self.diarizer) = (None, None);
+    }
+
     /// Unloads whatever has gone unused for [`models::UNLOAD_AFTER_S`] at `now`. True when
     /// something was unloaded.
     pub fn unload_idle(&mut self, now: Instant) -> bool {
