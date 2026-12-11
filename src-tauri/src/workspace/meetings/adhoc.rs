@@ -5,7 +5,7 @@
 //! `transcribing` (or `failed`). Writers hold the meeting lock, then the repository.
 use super::model::*;
 use super::record::{self, not_found, rfc3339, storage};
-use crate::recording::StopReason;
+use crate::recording::{capture, StopReason};
 use crate::workspace::{models::*, Core};
 
 /// The meeting record id of ad-hoc call `stamp`.
@@ -114,6 +114,57 @@ impl Core {
         Ok(())
     }
 
+    /// Parts a crash or force quit left `recording`: closed where their audio ends (the part's
+    /// `meta.json`, closed by [`capture::recover`]), then transcribed, or failed when no audio
+    /// was captured. Run once at start, before the recorder. Answers how many were closed.
+    pub(crate) fn close_left_parts(&self) -> Result<usize> {
+        let _folders = self.meeting_lock();
+        let mut r = self.repo()?;
+        let mut closed = 0;
+        for mut stored in r.records_of_kind(KIND)? {
+            let Ok(mut m) = record::parse(&stored) else {
+                continue;
+            };
+            let mut end = None;
+            for part in m.recordings.iter_mut() {
+                if part.state != PartState::Recording {
+                    continue;
+                }
+                let work = capture::work_dir(&self.paths.data, &part.stamp);
+                let at = capture::read_meta(&work)
+                    .and_then(|meta| meta.end)
+                    .map_or(part.start, |ms| (ms / 1000).max(part.start));
+                part.end = Some(at);
+                let audio = capture::TRACKS
+                    .iter()
+                    .any(|t| work.join(format!("{t}.wav")).exists());
+                part.state = if audio {
+                    PartState::Transcribing
+                } else {
+                    part.error = Some(ErrorInfo {
+                        code: "recording_failed".into(),
+                        message: "Connect quit before this part was captured.".into(),
+                    });
+                    PartState::Failed
+                };
+                end = end.max(Some(at));
+                closed += 1;
+            }
+            let Some(end) = end else {
+                continue;
+            };
+            if m.adhoc.is_some() {
+                m.end = rfc3339(end);
+                m.state = MeetingState::Pending;
+            }
+            stored.data = serde_json::to_value(&m).map_err(storage)?;
+            stored.revision = crate::workspace::models::id();
+            stored.updated_at = now();
+            r.put_record(&stored)?;
+        }
+        Ok(closed)
+    }
+
     /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
     /// meeting's of the active account (made from its event when it has none yet).
     fn change_recorded(
@@ -210,6 +261,55 @@ mod tests {
         assert_eq!(m.recordings[0].end, Some(at + 600));
         assert_eq!(m.recordings[0].state, PartState::Transcribing);
         assert_eq!(m.end, rfc3339(at + 600));
+    }
+
+    /// After a crash, parts still listed `recording` are closed where their audio ends (from the
+    /// folder `capture::recover` closed) and transcribed; one with no audio fails.
+    #[test]
+    fn parts_a_crash_left_recording_are_closed_at_start() {
+        use crate::recording::capture;
+        let e = env();
+        put(
+            &e.core,
+            event("m-rec", "Weekly sync", START, END, json!({})),
+        );
+        let at = graph::timestamp(START);
+        let adhoc = e
+            .core
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .unwrap();
+        e.core
+            .recording_part_started(&adhoc, "2026-11-04_140000", at)
+            .unwrap();
+        e.core
+            .recording_part_started("m-rec", "2026-11-04_140500", at + 300)
+            .unwrap();
+        // The ad-hoc part has audio and a closed meta.json; the calendar part has none.
+        let work = capture::work_dir(&e.core.paths.data, "2026-11-04_140000");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut w = capture::TrackWriter::create(&work.join("mic.wav")).unwrap();
+        w.write(&[0.1; 1600]).unwrap();
+        w.finish().unwrap();
+        let meta = capture::SessionMeta {
+            start: at * 1000,
+            end: Some((at + 900) * 1000),
+            reason: Some("quit".into()),
+            ..Default::default()
+        };
+        std::fs::write(work.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        assert_eq!(e.core.close_left_parts().unwrap(), 2);
+        let r = e.core.repo().unwrap();
+        let m = record::parse(&r.record(KIND, &adhoc, None, Some("personal")).unwrap()).unwrap();
+        assert_eq!(m.recordings[0].state, PartState::Transcribing);
+        assert_eq!(m.recordings[0].end, Some(at + 900));
+        assert_eq!(m.end, rfc3339(at + 900));
+        let m = record::parse(&r.record(KIND, "m-rec", Some(ACCT), None).unwrap()).unwrap();
+        assert_eq!(m.recordings[0].state, PartState::Failed);
+        assert_eq!(m.recordings[0].end, Some(at + 300));
+        drop(r);
+        // Once.
+        assert_eq!(e.core.close_left_parts().unwrap(), 0);
     }
 
     /// An arm written 20 minutes before its meeting gets the meeting's times from Core, though the

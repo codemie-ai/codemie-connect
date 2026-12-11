@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
-    eCapture, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+    eCapture, AudioSessionStateActive, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
     IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -86,33 +87,76 @@ thread_local! {
     static COM: Com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
 }
 
-/// Whether an active capture session belongs to a process in `tree`.
-fn capturing(tree: &HashSet<u32>) -> windows::core::Result<bool> {
+/// Joins this thread to COM's multithreaded apartment, once (left when the thread ends).
+pub fn com() {
     COM.with(|_| ());
-    // SAFETY: COM calls on this thread's apartment, joined above.
+}
+
+/// The endpoints of `flow` with an audio session of a process in `tree`, by endpoint id, and
+/// whether that session is active.
+fn sessions(flow: EDataFlow, tree: &HashSet<u32>) -> windows::core::Result<Vec<(String, bool)>> {
+    com();
+    let mut found = Vec::new();
+    // SAFETY: COM calls on this thread's apartment, joined above; the id string COM allocates is
+    // copied, then freed.
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let endpoints = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+        let endpoints = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..endpoints.GetCount()? {
-            let manager: IAudioSessionManager2 = endpoints.Item(i)?.Activate(CLSCTX_ALL, None)?;
-            let sessions = manager.GetSessionEnumerator()?;
-            for j in 0..sessions.GetCount()? {
-                let session = sessions.GetSession(j)?;
-                if session.GetState()? != AudioSessionStateActive {
-                    continue;
-                }
-                let Ok(session) = session.cast::<IAudioSessionControl2>() else {
+            let endpoint = endpoints.Item(i)?;
+            let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None)?;
+            let list = manager.GetSessionEnumerator()?;
+            for j in 0..list.GetCount()? {
+                let session = list.GetSession(j)?;
+                let Ok(control) = session.cast::<IAudioSessionControl2>() else {
                     continue;
                 };
-                if session.GetProcessId().is_ok_and(|pid| tree.contains(&pid)) {
-                    return Ok(true);
+                if !control.GetProcessId().is_ok_and(|pid| tree.contains(&pid)) {
+                    continue;
+                }
+                let active = session.GetState()? == AudioSessionStateActive;
+                let raw = endpoint.GetId()?;
+                let id = raw.to_string();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                if let Ok(id) = id {
+                    found.push((id, active));
                 }
             }
         }
-        Ok(false)
     }
+    Ok(found)
 }
 
+/// Whether an active capture session belongs to a process in `tree`.
+fn capturing(tree: &HashSet<u32>) -> windows::core::Result<bool> {
+    Ok(sessions(eCapture, tree)?.iter().any(|(_, active)| *active))
+}
+
+/// The endpoint of `flow` Teams uses (`eCapture`: its mic, `eRender`: where it plays), by id: one
+/// with an active session of Teams', else any with a session of Teams'.
+pub fn teams_endpoint(flow: EDataFlow) -> Option<String> {
+    let tree = {
+        let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = guard.get_or_insert_with(Shared::default);
+        let now = Instant::now();
+        if s.listed.is_none_or(|at| now.duration_since(at) >= TREE_FOR) {
+            s.tree = teams_tree();
+            s.listed = Some(now);
+        }
+        s.tree.clone()
+    };
+    if tree.is_empty() {
+        return None;
+    }
+    let found = sessions(flow, &tree).ok()?;
+    found
+        .iter()
+        .find(|(_, active)| *active)
+        .or(found.first())
+        .map(|(id, _)| id.clone())
+}
+
+#[derive(Default)]
 struct Shared {
     tree: HashSet<u32>,
     listed: Option<Instant>,
@@ -124,11 +168,7 @@ static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 /// Whether a process of Teams' captures audio now (kept [`ANSWER_FOR`] for every caller).
 pub fn teams_mic() -> bool {
     let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-    let s = guard.get_or_insert_with(|| Shared {
-        tree: HashSet::new(),
-        listed: None,
-        answer: None,
-    });
+    let s = guard.get_or_insert_with(Shared::default);
     let now = Instant::now();
     if let Some((at, held)) = s.answer {
         if now.duration_since(at) < ANSWER_FOR {

@@ -209,7 +209,29 @@ pub fn run() {
                 // The meeting recorder watches Teams calls; idle unless a plugin turns it on.
                 let recorder = recording::Recorder::new(core.clone());
                 core.set_recorder(&recorder);
-                recording::watch::start(recorder.clone(), recording::detect::system());
+                recorder.set_capture(recording::Capture {
+                    root: core.paths.data.clone(),
+                    open: Box::new(recording::capture::system_sources),
+                });
+                // Before the watcher: a crash's parts are repaired and closed first.
+                let (watched, at_start) = (recorder.clone(), core.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("recorder-recover".into())
+                    .spawn(move || {
+                        recording::capture::priority::lower_current_thread();
+                        let parts = recording::capture::recover(&at_start.paths.data);
+                        match at_start.close_left_parts() {
+                            Ok(n) => log::info!(
+                                "recording: {} part(s) to transcribe, {n} left open by a crash",
+                                parts.len()
+                            ),
+                            Err(e) => log::warn!("recording: parts left open weren't closed: {e:?}"),
+                        }
+                        recording::watch::start(watched, recording::detect::system());
+                    });
+                if let Err(e) = spawned {
+                    log::warn!("recording: the recorder didn't start: {e}");
+                }
                 app.manage(recorder);
             }
             commands::status_smoke::arm(app.handle());

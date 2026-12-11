@@ -77,16 +77,31 @@ rquickjs = "0.14"
 # `ctx.web.read` (plugins/services/web_page.rs): an HTML5 parse of a page (html5ever). The version
 # tauri-utils already locks; its own Markdown output is off, Connect writes the contract's.
 dom_query = { version = "0.28.0", default-features = false }
+# Meeting recording's capture (recording/capture): WAV tracks, and the lock-free buffer audio
+# callbacks copy into.
+hound = "3.5"
+ringbuf = "0.4"
 
 # The data-folder picker (DESIGN 8). Used directly rather than through tauri-plugin-dialog, whose
 # window script replaces window.alert/confirm (ruling R23).
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 rfd = { version = "0.17", default-features = false }
+# Meeting recording: the microphone, and on Windows the loopback of Teams' output device.
+cpal = "0.18"
 
 # The meeting popup's window (workspace/meeting_alert.rs): its title-bar buttons hidden, shown over
 # full-screen apps.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSControl", "NSButton", "NSWindow"] }
+# Meeting recording: the Core Audio process tap on Teams (recording/capture/tap_macos.rs) and the
+# microphone permission (recording/permissions.rs).
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSUUID", "NSValue"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFString"] }
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

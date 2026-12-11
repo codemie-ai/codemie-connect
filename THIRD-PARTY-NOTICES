@@ -9,3 +9,54 @@ Copyright (c) Microsoft Corporation.
 License: MIT OR Apache-2.0
 Source: https://github.com/microsoft/windows-rs
 Used for: detecting a Teams call from the capture sessions of Teams' processes (WASAPI).
+
+--------------------------------------------------------------------------------
+cpal (Rust crate) 0.18, macOS and Windows builds
+Copyright (c) the CPAL contributors (RustAudio).
+License: Apache-2.0
+Source: https://github.com/RustAudio/cpal
+Used for: recording the microphone, and on Windows the loopback of Teams' output device.
+
+--------------------------------------------------------------------------------
+dasp_sample (Rust crate) 0.11, macOS and Windows builds (through cpal)
+Copyright (c) mitchmindtree.
+License: MIT OR Apache-2.0
+Source: https://github.com/rustaudio/sample
+Used for: audio sample conversions inside cpal.
+
+--------------------------------------------------------------------------------
+hound (Rust crate) 3.5
+Copyright (c) Ruud van Asseldonk.
+License: Apache-2.0
+Source: https://github.com/ruuda/hound
+Used for: writing the recorded tracks as WAV files.
+
+--------------------------------------------------------------------------------
+ringbuf (Rust crate) 0.4
+Copyright (c) 2019 Alexey Gerasev.
+License: MIT OR Apache-2.0
+Source: https://github.com/agerasev/ringbuf
+Used for: the lock-free buffers the audio callbacks copy into.
+
+--------------------------------------------------------------------------------
+coreaudio-rs (Rust crate) 0.14, macOS builds only (through cpal)
+Copyright (c) 2015 mitchmindtree and yupferris.
+License: MIT OR Apache-2.0
+Source: https://github.com/RustAudio/coreaudio-rs
+Used for: Core Audio access inside cpal.
+
+--------------------------------------------------------------------------------
+mach2 (Rust crate) 0.6, macOS builds only (through cpal)
+Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi.
+License: BSD-2-Clause OR MIT OR Apache-2.0
+Source: https://github.com/JohnTitor/mach2
+Used for: Mach time calls inside cpal.
+
+--------------------------------------------------------------------------------
+objc2-core-audio, objc2-core-audio-types, objc2-audio-toolbox, objc2-av-foundation (Rust crates)
+0.3, macOS builds only
+Copyright (c) Mads Marquart and the objc2 contributors.
+License: Zlib OR Apache-2.0 OR MIT
+Source: https://github.com/madsmtm/objc2
+Used for: the Core Audio process tap on Teams' audio, the microphone permission, and Core Audio
+access inside cpal.

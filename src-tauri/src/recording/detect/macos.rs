@@ -160,6 +160,25 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     answer: None,
 });
 
+/// Lists Teams' process objects again once the list is [`LIST_FOR`] old.
+fn list(s: &mut Shared, now: Instant) {
+    if s.listed.is_none_or(|at| now.duration_since(at) >= LIST_FOR) {
+        s.teams = process_objects()
+            .into_iter()
+            .filter(|&id| bundle_id(id).is_some_and(|b| is_teams(&b)))
+            .collect();
+        s.teams.sort_unstable();
+        s.listed = Some(now);
+    }
+}
+
+/// Teams' Core Audio process objects, sorted (the list shared with [`teams_mic`]).
+pub fn teams_objects() -> Vec<u32> {
+    let mut s = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    list(&mut s, Instant::now());
+    s.teams.clone()
+}
+
 /// Whether one of Teams' processes runs audio input now (kept [`ANSWER_FOR`] for every caller).
 pub fn teams_mic() -> bool {
     let mut s = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -169,13 +188,7 @@ pub fn teams_mic() -> bool {
             return held;
         }
     }
-    if s.listed.is_none_or(|at| now.duration_since(at) >= LIST_FOR) {
-        s.teams = process_objects()
-            .into_iter()
-            .filter(|&id| bundle_id(id).is_some_and(|b| is_teams(&b)))
-            .collect();
-        s.listed = Some(now);
-    }
+    list(&mut s, now);
     let held = s
         .teams
         .iter()

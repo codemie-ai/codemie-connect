@@ -100,3 +100,46 @@ fn windows_bundle_ships_only_the_shims_and_the_runtime_key() {
         "the Windows bundle ships a shim per CLI command and the runtime key; Node and the CLI are downloaded"
     );
 }
+
+/// The plist value after `<key>{key}</key>` in `plist`, when it is a `<string>`.
+fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let rest = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let rest = rest.trim_start().strip_prefix("<string>")?;
+    rest.split("</string>").next()
+}
+
+/// Meeting recording asks macOS for the microphone and for System Audio Recording (Teams' audio,
+/// macOS 14.2+); without these usage strings macOS refuses both, with no prompt. Tauri merges
+/// `Info.plist` beside `tauri.conf.json` into the bundle's.
+#[test]
+fn info_plist_has_microphone_and_audio_capture_strings() {
+    let plist = std::fs::read_to_string("Info.plist").expect("read src-tauri/Info.plist");
+    for key in [
+        "NSMicrophoneUsageDescription",
+        "NSAudioCaptureUsageDescription",
+    ] {
+        let text = plist_string(&plist, key).unwrap_or_else(|| panic!("Info.plist has no {key}"));
+        assert!(
+            text.contains("CodeMie Connect"),
+            "{key} should say who asks and why: {text:?}"
+        );
+    }
+}
+
+/// The hardened runtime blocks the microphone unless the app is signed with this entitlement.
+#[test]
+fn entitlements_allow_audio_input() {
+    let conf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string("tauri.conf.json").unwrap()).unwrap();
+    let file = conf["bundle"]["macOS"]["entitlements"]
+        .as_str()
+        .expect("bundle.macOS.entitlements names the entitlements file");
+    let plist = std::fs::read_to_string(file).expect("read the entitlements file");
+    let after = plist
+        .split("<key>com.apple.security.device.audio-input</key>")
+        .nth(1)
+        .expect("the audio-input entitlement");
+    assert!(after.trim_start().starts_with("<true/>"));
+    // Connect's minimum macOS stays 10.15: recording checks for 14.2 at run time.
+    assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "10.15");
+}

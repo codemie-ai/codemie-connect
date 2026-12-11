@@ -16,8 +16,11 @@
 //! repository). `Core` reads the state ([`Recorder::state`]) without the turn and never calls the
 //! recorder while holding its own locks.
 pub mod arms;
+pub mod capture;
 pub mod detect;
 pub mod matching;
+#[allow(dead_code)] // Settings › Recording and Health show it (a later task).
+pub mod permissions;
 pub mod settings;
 pub mod watch;
 
@@ -28,8 +31,10 @@ pub use settings::RecordingSettings;
 use crate::workspace::models::{Record, Result, WorkspaceError};
 use serde::Serialize;
 use settings::{Live, When};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Instant;
 
 /// A Teams call. Times are Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -104,7 +109,7 @@ pub enum StopReason {
     CallEnded,
     ComputerSlept,
     Quit,
-    #[allow(dead_code)] // Capture (a later task).
+    /// Capture couldn't start.
     Failed,
 }
 
@@ -143,7 +148,7 @@ pub enum RecorderEvent {
         stamp: String,
         ok: bool,
     },
-    #[allow(dead_code)] // Capture (a later task).
+    /// A track of part `stamp` (`mic`, `remote`, or `both`) wasn't captured, for `reason`.
     Problem {
         stamp: String,
         track: String,
@@ -188,6 +193,13 @@ pub fn stamp(at: i64) -> String {
         .to_string()
 }
 
+/// Where parts are captured: `<root>/recordings/<stamp>/`, from the sources `open` gives (the
+/// app's: the microphone Teams uses and Teams' audio).
+pub struct Capture {
+    pub root: PathBuf,
+    pub open: Box<dyn Fn() -> capture::Result<capture::Sources> + Send + Sync>,
+}
+
 /// Unix milliseconds now.
 pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
@@ -222,6 +234,16 @@ pub struct Recorder {
     turn: Mutex<()>,
     inner: Mutex<Inner>,
     quitting: AtomicBool,
+    /// Set once by the app; without it parts are listed but nothing is captured.
+    capture: OnceLock<Capture>,
+    /// The part being captured.
+    session: Mutex<Option<capture::Session>>,
+    /// "Mute recording of my mic" (the top bar).
+    manual_mute: AtomicBool,
+    /// Teams shows the person muted, as the window reader sees it.
+    reader_mute: Arc<AtomicBool>,
+    /// What the session's mic follows: `manual_mute || reader_mute` ([`Recorder::sync_mute`]).
+    mic_mute: Arc<AtomicBool>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -241,6 +263,11 @@ impl Recorder {
             turn: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             quitting: AtomicBool::new(false),
+            capture: OnceLock::new(),
+            session: Mutex::new(None),
+            manual_mute: AtomicBool::new(false),
+            reader_mute: Arc::default(),
+            mic_mute: Arc::default(),
         })
     }
 
@@ -443,6 +470,35 @@ impl Recorder {
         self.close(StopReason::User, self.now());
     }
 
+    /// Where parts are captured, set once when the app starts.
+    pub fn set_capture(&self, capture: Capture) {
+        if self.capture.set(capture).is_err() {
+            log::warn!("recording: capture was set already");
+        }
+    }
+
+    /// "Mute recording of my mic": the mic track writes zeros while it's on (or while Teams
+    /// shows the person muted).
+    #[allow(dead_code)] // The top bar (a later task).
+    pub fn set_manual_mute(&self, on: bool) {
+        self.manual_mute.store(on, Ordering::SeqCst);
+        self.sync_mute();
+    }
+
+    /// The flag the Teams window reader sets while Teams shows the person muted.
+    #[allow(dead_code)] // The window reader (a later task).
+    pub fn reader_mute(&self) -> Arc<AtomicBool> {
+        self.reader_mute.clone()
+    }
+
+    /// Brings the mic's mute up to `manual || reader`: on each watcher tick (250 ms) and at once
+    /// when the person mutes.
+    pub fn sync_mute(&self) {
+        let muted =
+            self.manual_mute.load(Ordering::SeqCst) || self.reader_mute.load(Ordering::SeqCst);
+        self.mic_mute.store(muted, Ordering::SeqCst);
+    }
+
     /// Drops the arm waiting for a call.
     #[allow(dead_code)] // The top bar (a later task).
     pub fn cancel(&self) {
@@ -535,7 +591,30 @@ impl Recorder {
             inner.part = Some(part);
             inner.last_start = Some(at);
         }
-        self.sink.emit(RecorderEvent::Started { stamp, meeting_id });
+        let failed = self.capture.get().and_then(|c| {
+            let work = capture::work_dir(&c.root, &stamp);
+            let mute = self.mic_mute.clone();
+            match (c.open)().and_then(|s| capture::Session::start(&work, s, mute, Instant::now())) {
+                Ok(session) => {
+                    *lock(&self.session) = Some(session);
+                    None
+                }
+                Err(e) => Some(e),
+            }
+        });
+        self.sink.emit(RecorderEvent::Started {
+            stamp: stamp.clone(),
+            meeting_id,
+        });
+        if let Some(reason) = failed {
+            capture::note(&format!("part {stamp} wasn't captured: {reason}"));
+            self.sink.emit(RecorderEvent::Problem {
+                stamp,
+                track: "both".into(),
+                reason,
+            });
+            self.close(StopReason::Failed, at);
+        }
     }
 
     /// Ends the part being recorded, if any, at `at`; says whether one was.
@@ -543,6 +622,18 @@ impl Recorder {
         let Some(part) = lock(&self.inner).part.take() else {
             return false;
         };
+        let session = lock(&self.session).take();
+        if let Some(session) = session {
+            for t in session.stop(reason).tracks {
+                if let Some(reason) = t.error {
+                    self.sink.emit(RecorderEvent::Problem {
+                        stamp: part.stamp.clone(),
+                        track: t.name,
+                        reason,
+                    });
+                }
+            }
+        }
         self.sink.emit(RecorderEvent::Stopped {
             stamp: part.stamp,
             meeting_id: part.meeting_id,
@@ -1159,5 +1250,58 @@ mod tests {
             .unwrap()
             .timestamp();
         assert_eq!(stamp(t), "2027-01-15_140509");
+    }
+
+    /// "Mute recording of my mic" (the top bar) or Teams showing the person muted (the window
+    /// reader's flag, synced on each watcher tick) zeros the mic track; with neither it records.
+    #[test]
+    fn manual_mute_or_reader_mute_zeros_the_mic() {
+        use capture::fake::{sine, until, Fake, Seen};
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::at(TEN - 2);
+        let seen: Arc<Mutex<Vec<Arc<Seen>>>> = Arc::default();
+        let opened = seen.clone();
+        rig.rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(move || {
+                let mic = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                let remote = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                lock(&opened).extend([mic.seen.clone(), remote.seen.clone()]);
+                Ok(capture::Sources {
+                    mic: Box::new(mic),
+                    remote: Box::new(remote),
+                })
+            }),
+        });
+        rig.run(1, false);
+        rig.run(2, true);
+        for (manual, reader, muted) in [
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            rig.rec.set_manual_mute(manual);
+            rig.rec.reader_mute().store(reader, Ordering::SeqCst);
+            rig.rec.sync_mute();
+            rig.rec.record_now(None).unwrap();
+            let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
+                panic!("not recording: {:?}", rig.rec.state());
+            };
+            until(|| lock(&seen).iter().all(|s| s.done.load(Ordering::SeqCst)));
+            rig.rec.stop();
+            let mic: Vec<i16> =
+                hound::WavReader::open(capture::work_dir(dir.path(), &stamp).join("mic.wav"))
+                    .unwrap()
+                    .samples::<i16>()
+                    .map(|s| s.unwrap())
+                    .collect();
+            assert!(mic.len() >= 7_000, "{}", mic.len());
+            assert_eq!(
+                mic.iter().all(|v| *v == 0),
+                muted,
+                "manual {manual}, reader {reader}"
+            );
+            rig.clock.fetch_add(2_000, Ordering::SeqCst);
+        }
     }
 }

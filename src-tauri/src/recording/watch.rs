@@ -62,7 +62,7 @@ pub fn start(recorder: Arc<Recorder>, detector: Box<dyn CallDetector>) {
     let spawned = std::thread::Builder::new()
         .name("recorder-watch".into())
         .spawn(move || {
-            lower_priority();
+            super::capture::priority::lower_current_thread();
             let mut watcher = Watcher::new(detector);
             let mut worked: Option<i64> = None;
             loop {
@@ -70,6 +70,7 @@ pub fn start(recorder: Arc<Recorder>, detector: Box<dyn CallDetector>) {
                 if recorder.quitting() {
                     break;
                 }
+                recorder.sync_mute();
                 let awake = awake_ms();
                 if worked.is_some_and(|w| awake - w < WORK_MS) {
                     continue;
@@ -105,22 +106,5 @@ fn awake_ms() -> i64 {
         BASE.get_or_init(std::time::Instant::now)
             .elapsed()
             .as_millis() as i64
-    }
-}
-
-/// The watcher yields to the person's work: utility QoS on macOS, below normal on Windows.
-fn lower_priority() {
-    #[cfg(target_os = "macos")]
-    // SAFETY: sets this thread's own QoS class.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(windows)]
-    // SAFETY: lowers this thread's own priority.
-    unsafe {
-        use windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-        };
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }

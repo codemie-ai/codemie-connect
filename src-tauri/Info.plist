@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>CodeMie Connect records your microphone in the Teams calls you choose to record, and transcribes them on this computer.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>CodeMie Connect records the sound of Teams in the calls you choose to record, and transcribes them on this computer. Other apps aren't recorded.</string>
+</dict>
+</plist>
