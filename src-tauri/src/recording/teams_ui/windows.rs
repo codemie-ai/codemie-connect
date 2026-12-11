@@ -5,8 +5,8 @@
 //! One call waits at most [`TRANSACTION_TIMEOUT_MS`] for Teams; `locate` stops looking after
 //! [`SEARCH_FOR`], or when the reader stops.
 use super::{
-    muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, ENGLISH_MUTE, MUTE_ID,
-    SEARCH_CUT,
+    muted_from_label, tile_name, timer_text_s, CallWindow, Look, TeamsUi, Tile, Turns,
+    ENGLISH_MUTE, MUTE_ID, SEARCH_CUT,
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -291,6 +291,8 @@ pub struct WinUi {
     /// For the reader to log (once a call).
     notes: Vec<&'static str>,
     stop: Arc<AtomicBool>,
+    /// Which window `locate` searches first (one call each: nothing to go on with).
+    turns: Turns<IUIAutomationElement, ()>,
 }
 
 // SAFETY: the UI Automation objects are made on first use by the thread that calls (the
@@ -324,38 +326,59 @@ impl TeamsUi for WinUi {
         let mute_id = uia
             .equals(UIA_AutomationIdPropertyId, VARIANT::from(MUTE_ID))
             .ok()?;
-        for window in &windows {
-            if over() {
+        // One second for all the windows, each first in its turn.
+        let mut cut = false;
+        let found = self.turns.find(
+            &windows,
+            |_, _| false,
+            |_| (),
+            |window, ()| {
+                if over() {
+                    cut = true;
+                    return Look::NotHere;
+                }
+                // SAFETY: as in `Uia::new`.
+                let found = unsafe {
+                    window.FindFirstBuildCache(TreeScope_Descendants, &mute_id, &uia.names)
+                };
+                found.map_or(Look::NotHere, |mute| Look::Found((window.clone(), mute)))
+            },
+        );
+        let Some((window, mute)) = found else {
+            if cut {
                 self.notes.push(SEARCH_CUT);
-                return None;
             }
-            // SAFETY: as in `Uia::new`.
-            let found =
-                unsafe { window.FindFirstBuildCache(TreeScope_Descendants, &mute_id, &uia.names) };
-            let Ok(mute) = found else {
-                continue;
-            };
-            let title = cached_name(window).filter(|t| !t.is_empty());
-            // The timer and the tiles while there's time (people reads find the tiles later).
-            let timer = if over() { None } else { uia.timer(window) };
-            let tiles = if over() { None } else { uia.tiles(window) };
-            if tiles.is_none() {
-                self.notes.push(SEARCH_CUT);
-            }
-            self.call = Some(Call {
-                window: window.clone(),
-                mute,
-                timer,
-                fresh: tiles.as_ref().is_some_and(|t| !t.is_empty()),
-                tiles: tiles.unwrap_or_default(),
-                pids,
-                windows: windows.len(),
-                focused: None,
-                in_dialog: false,
-            });
-            return Some(CallWindow { title });
+            return None;
+        };
+        let title = cached_name(&window).filter(|t| !t.is_empty());
+        // The timer and the tiles while there's time (people reads find the tiles later).
+        let timer = if over() {
+            cut = true;
+            None
+        } else {
+            uia.timer(&window)
+        };
+        let tiles = if over() {
+            cut = true;
+            None
+        } else {
+            uia.tiles(&window)
+        };
+        if cut {
+            self.notes.push(SEARCH_CUT);
         }
-        None
+        self.call = Some(Call {
+            window,
+            mute,
+            timer,
+            fresh: tiles.as_ref().is_some_and(|t| !t.is_empty()),
+            tiles: tiles.unwrap_or_default(),
+            pids,
+            windows: windows.len(),
+            focused: None,
+            in_dialog: false,
+        });
+        Some(CallWindow { title })
     }
 
     fn muted(&mut self) -> Option<bool> {

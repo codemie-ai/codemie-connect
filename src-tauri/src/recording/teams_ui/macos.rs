@@ -5,8 +5,8 @@
 //! a Chromium-based build. One AX call waits at most [`AX_TIMEOUT_S`] for Teams, and one search
 //! at most [`SEARCH_FOR`] (it ends early when the reader stops).
 use super::{
-    muted_from_label, tile_name, timer_text_s, CallWindow, TeamsUi, Tile, ENGLISH_MUTE, MUTE_ID,
-    SEARCH_CUT,
+    muted_from_label, tile_name, timer_text_s, CallWindow, Look, TeamsUi, Tile, Turns,
+    ENGLISH_MUTE, MUTE_ID, SEARCH_CUT,
 };
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};
@@ -251,9 +251,111 @@ struct Found {
     stage: Option<Cf>,
 }
 
-/// Reads `root`'s tree breadth-first, one AX call per element and at most `max`, until `until` or
-/// `stop`: the mute button and the call timer (with `controls`), and the tiles (menu items
-/// labelled with a name), each with its nearest elements inside.
+/// An element to read: (element, its parent's index, depth, (its tile, depth below the tile)).
+type Next = (Cf, usize, usize, Option<(usize, u8)>);
+
+/// A breadth-first read of a tree, one AX call per element, that can stop at a time and go on
+/// where it stopped.
+struct Search {
+    found: Found,
+    /// Each element read and its parent's index (for the tiles' stage).
+    nodes: Vec<(Cf, usize)>,
+    tile_at: Vec<usize>,
+    queue: VecDeque<Next>,
+}
+
+impl Search {
+    fn new(root: &Cf) -> Search {
+        Search {
+            found: Found::default(),
+            nodes: Vec::new(),
+            tile_at: Vec::new(),
+            queue: VecDeque::from([(root.clone(), usize::MAX, 0, None)]),
+        }
+    }
+
+    /// Reads on, at most `max` elements in all, until the tree is read (`true`), `until` or
+    /// `stop`: the mute button and the call timer (with `controls`), and the tiles (menu items
+    /// labelled with a name), each with its nearest elements inside.
+    fn run(
+        &mut self,
+        keys: &Keys,
+        max: usize,
+        controls: bool,
+        until: Instant,
+        stop: &AtomicBool,
+    ) -> bool {
+        let (found, nodes, queue) = (&mut self.found, &mut self.nodes, &mut self.queue);
+        while !queue.is_empty() {
+            if Instant::now() >= until || stop.load(Relaxed) {
+                return false;
+            }
+            let Some((el, parent, depth, mut tile)) = queue.pop_front() else {
+                break;
+            };
+            let Some(answer) = copy_many(&el, &keys.node) else {
+                continue;
+            };
+            let values = items(answer.0);
+            let get = |i: usize| values.get(i).copied().unwrap_or(null());
+            let role = text(get(ROLE));
+            let at = nodes.len();
+            if controls {
+                if found.mute.is_none() && text(get(ID)).as_deref() == Some(MUTE_ID) {
+                    found.mute = Some(el.clone());
+                }
+                if found.timer.is_none()
+                    && role.as_deref() == Some("AXStaticText")
+                    && text(get(VALUE)).is_some_and(|v| timer_text_s(&v).is_some())
+                {
+                    found.timer = Some(el.clone());
+                }
+            }
+            if tile.is_none() && role.as_deref() == Some("AXMenuItem") {
+                let label = [TITLE, DESCRIPTION, VALUE]
+                    .iter()
+                    .find_map(|&i| text(get(i)).filter(|s| !s.trim().is_empty()));
+                if let Some(name) = label.as_deref().and_then(tile_name) {
+                    found.tiles.push(TileEls {
+                        name,
+                        els: Vec::new(),
+                    });
+                    self.tile_at.push(at);
+                    tile = Some((found.tiles.len() - 1, 0));
+                }
+            }
+            if let Some((i, below)) = tile {
+                let els = &mut found.tiles[i].els;
+                if below <= TILE_DEPTH && els.len() < TILE_ELEMENTS {
+                    els.push(el.clone());
+                }
+            }
+            if depth < DEPTH_MAX {
+                let inside = tile.map(|(i, below)| (i, below.saturating_add(1)));
+                for child in items(get(CHILDREN)).into_iter().filter_map(Cf::retain) {
+                    if nodes.len() + queue.len() + 1 >= max {
+                        break;
+                    }
+                    queue.push_back((child, at, depth + 1, inside));
+                }
+            }
+            nodes.push((el, parent));
+        }
+        true
+    }
+
+    /// What was found so far.
+    fn found(&mut self, cut: bool) -> Found {
+        Found {
+            read: self.nodes.len(),
+            cut,
+            stage: stage(&self.tile_at, &self.nodes),
+            ..std::mem::take(&mut self.found)
+        }
+    }
+}
+
+/// Reads `root`'s tree (see [`Search::run`]) in one go.
 fn search(
     keys: &Keys,
     root: &Cf,
@@ -262,68 +364,9 @@ fn search(
     until: Instant,
     stop: &AtomicBool,
 ) -> Found {
-    let mut found = Found::default();
-    // Each element read and its parent's index (for the tiles' stage).
-    let mut nodes: Vec<(Cf, usize)> = Vec::new();
-    let mut tile_at: Vec<usize> = Vec::new();
-    // (element, parent, depth, (its tile, depth below the tile)).
-    let mut queue = VecDeque::from([(root.clone(), usize::MAX, 0, None::<(usize, u8)>)]);
-    while let Some((el, parent, depth, mut tile)) = queue.pop_front() {
-        if Instant::now() >= until || stop.load(Relaxed) {
-            found.cut = true;
-            break;
-        }
-        let Some(answer) = copy_many(&el, &keys.node) else {
-            continue;
-        };
-        let values = items(answer.0);
-        let get = |i: usize| values.get(i).copied().unwrap_or(null());
-        let role = text(get(ROLE));
-        let at = nodes.len();
-        if controls {
-            if found.mute.is_none() && text(get(ID)).as_deref() == Some(MUTE_ID) {
-                found.mute = Some(el.clone());
-            }
-            if found.timer.is_none()
-                && role.as_deref() == Some("AXStaticText")
-                && text(get(VALUE)).is_some_and(|v| timer_text_s(&v).is_some())
-            {
-                found.timer = Some(el.clone());
-            }
-        }
-        if tile.is_none() && role.as_deref() == Some("AXMenuItem") {
-            let label = [TITLE, DESCRIPTION, VALUE]
-                .iter()
-                .find_map(|&i| text(get(i)).filter(|s| !s.trim().is_empty()));
-            if let Some(name) = label.as_deref().and_then(tile_name) {
-                found.tiles.push(TileEls {
-                    name,
-                    els: Vec::new(),
-                });
-                tile_at.push(at);
-                tile = Some((found.tiles.len() - 1, 0));
-            }
-        }
-        if let Some((i, below)) = tile {
-            let els = &mut found.tiles[i].els;
-            if below <= TILE_DEPTH && els.len() < TILE_ELEMENTS {
-                els.push(el.clone());
-            }
-        }
-        if depth < DEPTH_MAX {
-            let inside = tile.map(|(i, below)| (i, below.saturating_add(1)));
-            for child in items(get(CHILDREN)).into_iter().filter_map(Cf::retain) {
-                if nodes.len() + queue.len() + 1 >= max {
-                    break;
-                }
-                queue.push_back((child, at, depth + 1, inside));
-            }
-        }
-        nodes.push((el, parent));
-    }
-    found.read = nodes.len();
-    found.stage = stage(&tile_at, &nodes);
-    found
+    let mut search = Search::new(root);
+    let done = search.run(keys, max, controls, until, stop);
+    search.found(!done)
 }
 
 /// The tiles' nearest common ancestor; for one tile, its grandparent (where another would show).
@@ -422,6 +465,8 @@ pub struct MacUi {
     /// For the reader to log (once a call).
     notes: Vec<&'static str>,
     stop: Arc<AtomicBool>,
+    /// Which window `locate` searches first, and the searches it cut short.
+    turns: Turns<Cf, Search>,
 }
 
 // SAFETY: Core Foundation objects are reference-counted thread-safely and AX calls may be made
@@ -442,6 +487,7 @@ impl Default for MacUi {
             call: None,
             notes: Vec::new(),
             stop: Arc::default(),
+            turns: Turns::default(),
         }
     }
 }
@@ -470,33 +516,43 @@ impl TeamsUi for MacUi {
             .into_iter()
             .filter_map(Cf::retain)
             .collect();
+        // One second for all the windows, each first in its turn; a cut search goes on later.
         let until = Instant::now() + SEARCH_FOR;
-        for window in &windows {
-            let found = search(keys, window, SEARCH_MAX, true, until, &self.stop);
-            if found.cut {
-                self.notes.push(SEARCH_CUT);
-            }
-            let Some(mute) = found.mute else {
-                continue;
-            };
-            let title = copy(window, &keys.title)
-                .ok()
-                .flatten()
-                .and_then(|t| text(t.0))
-                .filter(|t| !t.is_empty());
-            self.call = Some(Call {
-                mute,
-                timer: found.timer,
-                fresh: !found.cut && !found.tiles.is_empty(),
-                tiles: found.tiles,
-                stage: found.stage.unwrap_or_else(|| window.clone()),
-                windows: windows.len(),
-                focused: None,
-                in_dialog: false,
-            });
-            return Some(CallWindow { title });
-        }
-        None
+        let (stop, notes) = (&self.stop, &mut self.notes);
+        let (window, found) = self.turns.find(
+            &windows,
+            // SAFETY: both are live AX elements; CFEqual compares them without asking Teams.
+            |a, b| unsafe { CFEqual(a.0, b.0) } != 0,
+            Search::new,
+            |window, search| {
+                let done = search.run(keys, SEARCH_MAX, true, until, stop);
+                if !done {
+                    notes.push(SEARCH_CUT);
+                }
+                match (search.found.mute.is_some(), done) {
+                    (true, _) => Look::Found((window.clone(), search.found(!done))),
+                    (false, true) => Look::NotHere,
+                    (false, false) => Look::Paused,
+                }
+            },
+        )?;
+        let mute = found.mute?;
+        let title = copy(&window, &keys.title)
+            .ok()
+            .flatten()
+            .and_then(|t| text(t.0))
+            .filter(|t| !t.is_empty());
+        self.call = Some(Call {
+            mute,
+            timer: found.timer,
+            fresh: !found.cut && !found.tiles.is_empty(),
+            tiles: found.tiles,
+            stage: found.stage.unwrap_or_else(|| window.clone()),
+            windows: windows.len(),
+            focused: None,
+            in_dialog: false,
+        });
+        Some(CallWindow { title })
     }
 
     fn muted(&mut self) -> Option<bool> {

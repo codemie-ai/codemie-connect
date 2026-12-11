@@ -6,14 +6,15 @@
 //! - Cached elements: the call window, the mute button and the tiles are found once
 //!   ([`TeamsUi::locate`]) and re-read in place. The window is searched again only when a cached
 //!   element dies (misses [`MISSES_DEAD`] reads in a row), at most every [`FULL_READ_MIN_S`]; the
-//!   platform caps one search near a second.
+//!   platform caps one search near a second, taking Teams' windows in turn ([`Turns`]).
 //! - Reads only when they matter: mute every [`MUTE_EVERY_MS`]; tiles every
 //!   [`SPEAKING_EVERY_MS`] only while the remote track has speech; people and the call timer on
 //!   start, then every [`PEOPLE_EVERY_S`]. The timer counts only once it is seen ticking.
 //! - Each round of reads is timed ([`Budget`]): over [`BUDGET_SHARE`] of wall time in a minute
 //!   stretches every interval until it fits; mute reads stay within [`MUTE_EVERY_MAX`].
 //! - Share hold-off: Teams' share tray or picker, or the call window leaving the tree, pauses
-//!   every read for [`HOLD_OFF_S`] (reads landing on Teams then can make the share fail).
+//!   every read for [`HOLD_OFF_S`] (reads landing on Teams then can make the share fail); a tray
+//!   still up after [`SHARE_HOLDS_MAX`] of them in a row is taken for something else.
 //! - Fails open by time alone: a mute answer holds for [`MUTE_FAIL_OPEN_S`] ([`Muted`]), so a
 //!   reader that is slow, blocked or stopped lets the mic through. A missing element is logged
 //!   once and done without.
@@ -73,6 +74,9 @@ pub const MUTE_FAIL_OPEN_S: u64 = 5;
 
 /// How often the loop wakes: the voice flag's edges and the stop flag are seen within it.
 const TICK: Duration = Duration::from_millis(100);
+/// A share tray up this many hold-offs in a row is taken for something else (a flyout holding
+/// the focus that says it's a dialog): the reads go on.
+const SHARE_HOLDS_MAX: u8 = 4;
 /// Mute reads stay this close whatever the budget, so a healthy reader's answers never lapse.
 const MUTE_EVERY_MAX: Duration = Duration::from_secs(3);
 /// The most the budget stretches the intervals.
@@ -221,6 +225,65 @@ impl Muted {
     }
 }
 
+/// A window's search, as the platform's `locate` runs it ([`Turns::find`]).
+enum Look<T> {
+    /// The call window: what was found in it.
+    Found(T),
+    /// Searched through: not the call window.
+    NotHere,
+    /// Out of time: the search goes on from there next time.
+    Paused,
+}
+
+/// The order `locate` searches Teams' windows in, within one time limit: one window later each
+/// time, so a window that takes all the time can't starve the rest, and a window's search cut
+/// short goes on where it stopped. `W` is a window, `S` its search.
+struct Turns<W, S> {
+    next: usize,
+    paused: Vec<(W, S)>,
+}
+
+impl<W, S> Default for Turns<W, S> {
+    fn default() -> Self {
+        Turns {
+            next: 0,
+            paused: Vec::new(),
+        }
+    }
+}
+
+impl<W: Clone, S> Turns<W, S> {
+    /// `look`s through `windows` until one is the call window; each gets its paused search, or
+    /// a new one from `start`. `same` tells whether two handles are one window.
+    fn find<T>(
+        &mut self,
+        windows: &[W],
+        same: impl Fn(&W, &W) -> bool,
+        start: impl Fn(&W) -> S,
+        mut look: impl FnMut(&W, &mut S) -> Look<T>,
+    ) -> Option<T> {
+        let first = self.next % windows.len().max(1);
+        self.next = self.next.wrapping_add(1);
+        // Searches of windows that went are dropped with this.
+        let mut paused = std::mem::take(&mut self.paused);
+        for window in windows[first..].iter().chain(&windows[..first]) {
+            let mut search = match paused.iter().position(|(w, _)| same(w, window)) {
+                Some(i) => paused.swap_remove(i).1,
+                None => start(window),
+            };
+            match look(window, &mut search) {
+                Look::Found(t) => {
+                    self.paused.clear();
+                    return Some(t);
+                }
+                Look::NotHere => {}
+                Look::Paused => self.paused.push((window.clone(), search)),
+            }
+        }
+        None
+    }
+}
+
 /// What the reader saw of the call, for matching it to a meeting.
 #[derive(Debug, Clone, Default)]
 pub struct CallFacts {
@@ -303,6 +366,8 @@ pub struct ReaderLoop {
     locate_took: Duration,
     people_took: Duration,
     hold_until: Option<Instant>,
+    /// Share hold-offs in a row (the tray seen again as each ended).
+    shares: u8,
     /// Which elements answered since the last `locate` (their `None` then is a miss), and their
     /// misses in a row.
     answered: [bool; 3],
@@ -352,6 +417,7 @@ impl ReaderLoop {
             locate_took: Duration::ZERO,
             people_took: Duration::ZERO,
             hold_until: None,
+            shares: 0,
             answered: [false; 3],
             misses: [0; 3],
             next_mute: started,
@@ -476,9 +542,17 @@ impl ReaderLoop {
         }
         if now >= self.next_mute && !self.stopping() {
             did.mute = true;
-            if self.ui.sharing() {
+            if !self.ui.sharing() {
+                self.shares = 0;
+            } else if self.shares < SHARE_HOLDS_MAX {
+                self.shares += 1;
                 self.hold_off(now, true);
                 return did;
+            } else {
+                self.note(
+                    "share",
+                    "Recording: Teams' share tray seemed up for minutes; its window is read again.",
+                );
             }
             match self.ui.muted() {
                 Some(muted) => {
@@ -1208,6 +1282,70 @@ mod tests {
             "never found is not dead"
         );
         assert!(r.lines("mute.jsonl").is_empty());
+    }
+
+    #[test]
+    fn every_window_gets_its_turn_and_a_cut_search_goes_on() {
+        // A window: how many elements its search reads (1 ms each), and which is the mute button.
+        // Each `locate` has a second; returns which `locate` found the mute button.
+        fn found_by(windows: &[(usize, Option<usize>)], tries: usize) -> Option<usize> {
+            let mut turns = Turns::<usize, usize>::default();
+            let ids: Vec<usize> = (0..windows.len()).collect();
+            (1..=tries).find(|_| {
+                let mut left = 1_000;
+                let found = turns.find(
+                    &ids,
+                    |a, b| a == b,
+                    |_| 0,
+                    |&w, read| {
+                        let (size, mute) = windows[w];
+                        while *read < size {
+                            if left == 0 {
+                                return Look::Paused;
+                            }
+                            left -= 1;
+                            if Some(*read) == mute {
+                                return Look::Found(w);
+                            }
+                            *read += 1;
+                        }
+                        Look::NotHere
+                    },
+                );
+                found.is_some()
+            })
+        }
+        // Teams' main window takes 5 s to search; the call window comes second.
+        assert_eq!(found_by(&[(5_000, None), (400, Some(300))], 5), Some(2));
+        assert_eq!(
+            found_by(&[(400, None), (5_000, None), (400, Some(300))], 5),
+            Some(3)
+        );
+        // The mute button 2.5 s into the call window's search.
+        assert_eq!(found_by(&[(4_000, Some(2_500))], 5), Some(3));
+    }
+
+    #[test]
+    fn a_share_tray_that_never_closes_holds_off_four_times_at_most() {
+        // A flyout keeps the focus and says it's a dialog from 10 s on.
+        let clock = FakeClock::new();
+        let mut ui = FakeUi::new(&clock);
+        ui.sharing = Box::new(|t| t >= 10.0);
+        ui.muted = Box::new(|_| Some(true));
+        let mut r = run(ui, &clock);
+        r.until(200.0, quiet);
+        let held = r.calls_between(10.1, 129.9);
+        assert!(held.iter().all(|(n, _)| *n == "sharing"), "{held:?}");
+        assert_eq!(held.len(), 3, "{held:?}");
+        assert!(times(&r.calls, "muted").iter().any(|t| *t > 130.0));
+        assert!(r.muted());
+        assert!(!r.sharing() && !r.wiring.held.load(SeqCst));
+        assert_eq!(
+            r.logs.lock().unwrap().len(),
+            1,
+            "{:?}",
+            r.logs.lock().unwrap()
+        );
     }
 
     #[test]
