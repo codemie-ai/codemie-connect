@@ -22,6 +22,7 @@ pub mod matching;
 #[allow(dead_code)] // Settings › Recording and Health show it (a later task).
 pub mod permissions;
 pub mod settings;
+pub mod teams_ui;
 pub mod watch;
 
 pub use arms::{Arm, ArmBy, Arms};
