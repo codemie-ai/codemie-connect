@@ -11,7 +11,9 @@
 //!   tried again by itself. The live probe runs after a pass, when it was never run and no call
 //!   records.
 //!
-//! Nothing runs while the `recording` feature is off: queued passes wait.
+//! Nothing runs while the `recording` feature is off: queued passes wait, and a pass under way
+//! waits with its models let go. No final pass starts while a call records. A pass that panics
+//! fails its part (`speech_failed`) and the thread goes on.
 use super::capture;
 use super::finish::{self, Pass};
 use super::live::{self, CpuIdle, LivePolicy, LiveRun};
@@ -19,9 +21,11 @@ use super::settings::Live;
 use super::speech::{self, Transcriber};
 use super::voices::NamingInput;
 use super::{lock, LiveState, PauseWhy, Recorder, RecorderEvent};
+use crate::workspace::models::WorkspaceError;
 use std::collections::VecDeque;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// Makes the transcriber (the app's: NeMo-Speech.cpp over the downloaded models).
@@ -108,10 +112,12 @@ impl Recorder {
         self.speech.wake.notify_all();
     }
 
-    /// The next job when the feature is on; else waits a while for one (or a poke).
+    /// The next job when the feature is on and no call records; else waits a while for one (or
+    /// a poke).
     fn next_job(&self) -> Option<Job> {
+        let free = self.sink.active() && !self.quitting() && !self.recording();
         let mut q = lock(&self.speech.queue);
-        if self.sink.active() && !self.quitting() {
+        if free {
             if let Some(job) = q.jobs.pop_front() {
                 return Some(job);
             }
@@ -177,8 +183,16 @@ impl Recorder {
             return false;
         };
         cpu.sample();
+        // One sample says nothing yet: the state stays as it is until a second.
+        let Some(idle) = cpu.idle() else {
+            return true;
+        };
         let sharing = self.sharing();
-        if !policy.run_now(cpu.idle(), sharing) {
+        let paused = lock(&self.inner)
+            .part
+            .as_ref()
+            .is_some_and(|p| p.live == LiveState::Paused(PauseWhy::Busy));
+        if live::too_busy(idle, paused) || !policy.run_now(idle, sharing) {
             let why = if sharing {
                 PauseWhy::Sharing
             } else {
@@ -219,6 +233,37 @@ impl Recorder {
         }
     }
 
+    /// A final pass that panicked: its part fails (`speech_failed`) like any failed pass,
+    /// unless its text was written already.
+    fn pass_crashed(&self, job: Job) {
+        capture::note(&format!("part {}'s pass panicked", job.stamp));
+        // The pass told its end already: the panic came after it (the probe's).
+        if lock(&self.speech.current).take().is_none() {
+            return;
+        }
+        let work = self
+            .capture
+            .get()
+            .map(|c| capture::work_dir(&c.root, &job.stamp));
+        let done = work.as_deref().and_then(finish::outcome) == Some(Ok(()));
+        let error = (!done).then(|| {
+            let e = WorkspaceError::new(
+                "speech_failed",
+                "The transcription stopped unexpectedly. Try again.",
+            );
+            if let Some(w) = &work {
+                finish::fail(w, &e);
+            }
+            (e.code, e.message)
+        });
+        self.sink.emit(RecorderEvent::Transcribed {
+            stamp: job.stamp,
+            meeting_id: job.meeting_id,
+            ok: done,
+            error,
+        });
+    }
+
     /// Part `job`'s final pass, if it still waits for one.
     fn final_pass(
         &self,
@@ -243,7 +288,12 @@ impl Recorder {
         };
         let mut yield_to = |share: f32, tx: &mut Transcriber| {
             self.set_progress(share);
-            while self.recording() && !self.quitting() {
+            // A call records, or the feature was turned off: wait (with no model in memory
+            // while off).
+            while (self.recording() || !self.sink.active()) && !self.quitting() {
+                if !self.sink.active() {
+                    tx.unload();
+                }
                 if !self.live_tick(tx, run, cpu) {
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
@@ -282,8 +332,10 @@ impl Recorder {
             ok: out.is_ok(),
             error: out.err().map(|e| (e.code, e.message)),
         });
-        // First use: is this computer live-capable? Never while a call records.
-        if s.live == Live::Adaptive && s.live_capable.is_none() && !self.recording() {
+        // First use: is this computer live-capable? Only while the feature is on and no call is
+        // on (recorded or not: the probe counts the whole process's CPU).
+        let calm = self.sink.active() && lock(&self.inner).call.is_none() && !self.recording();
+        if s.live == Live::Adaptive && s.live_capable.is_none() && calm {
             let stored = live::probe_and_store(tx, |v| self.sink.set_live_capable(v));
             if let Err(e) = stored {
                 capture::note(&format!("the live probe didn't run: {}", e.message));
@@ -292,9 +344,21 @@ impl Recorder {
     }
 }
 
+/// The speech thread's end, a panic's included: the next poke starts another.
+struct Ended(Weak<Recorder>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        if let Some(rec) = self.0.upgrade() {
+            lock(&rec.speech.queue).started = false;
+        }
+    }
+}
+
 /// The speech thread: live while a part records, else the queued final passes, else it waits
 /// (the models unload after two minutes unused).
-fn run(me: std::sync::Weak<Recorder>) {
+fn run(me: Weak<Recorder>) {
+    let _ended = Ended(me.clone());
     speech::lower_priority();
     let mut tx: Option<Transcriber> = None;
     let mut live: Option<LiveRun> = None;
@@ -306,15 +370,25 @@ fn run(me: std::sync::Weak<Recorder>) {
         let Some(make) = rec.speech.make.get() else {
             return;
         };
-        let tx = tx.get_or_insert_with(make);
-        if rec.live_tick(tx, &mut live, &mut cpu) {
+        let t = tx.get_or_insert_with(make);
+        if rec.live_tick(t, &mut live, &mut cpu) {
             drop(rec);
             std::thread::sleep(LIVE_EVERY);
             continue;
         }
         if let Some(job) = rec.next_job() {
-            rec.final_pass(job, tx, &mut live, &mut cpu);
+            let again = job.clone();
+            let pass = panic::catch_unwind(AssertUnwindSafe(|| {
+                rec.final_pass(job, t, &mut live, &mut cpu);
+            }));
+            if pass.is_err() {
+                // The models may be in any state: a new transcriber for what comes next.
+                tx = None;
+                live = None;
+                rec.pass_crashed(again);
+                continue;
+            }
         }
-        tx.unload_idle(Instant::now());
+        t.unload_idle(Instant::now());
     }
 }

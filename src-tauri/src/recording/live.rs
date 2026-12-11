@@ -2,20 +2,24 @@
 //! backend, or when [`probe`] shows decoding fast enough; even then the live pass runs only with
 //! [`IDLE_MIN`] of the CPU idle and while Teams isn't sharing the screen, and catches up later.
 //!
-//! [`LiveRun`] is the live pass of one part: on the speech thread, it decodes the remote track's
-//! utterances as they end and appends them to `live.jsonl`, which the final pass reuses. The
-//! mic is left to the final pass (its echo is taken out after the call).
+//! [`LiveRun`] is the live pass of one part: on the speech thread, it decodes both tracks'
+//! utterances as they end and appends them to `live.jsonl`, which the final pass reuses (the
+//! mic's only when the echo canceller left it as it was).
 use super::finish::{self, LiveLine, Track};
 use super::settings::{Live, RecordingSettings};
-use super::speech::{vad, Engine, Transcriber, RATE};
-use crate::workspace::models::Result;
+use super::speech::{guards, vad, Engine, Piece, Transcriber, RATE};
+use crate::workspace::models::{Result, WorkspaceError};
 use std::collections::VecDeque;
-use std::io::Write;
+use std::fs::OpenOptions;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The share of CPU that must have been idle over the last 10 s.
 pub const IDLE_MIN: f32 = 0.30;
+/// Once paused for a busy CPU, the share that must be idle before live goes on, so it doesn't
+/// flip at [`IDLE_MIN`].
+pub const IDLE_RESUME: f32 = 0.40;
 /// The probe's real-time factor at most, counted as if on 2 threads.
 pub const CAPABLE_RTF: f32 = 0.15;
 /// Seconds of audio the probe decodes.
@@ -58,6 +62,12 @@ impl LivePolicy {
     }
 }
 
+/// Whether the CPU is too busy for live: under [`IDLE_MIN`] idle, or under [`IDLE_RESUME`] when
+/// live is paused for it already.
+pub fn too_busy(idle: f32, paused_busy: bool) -> bool {
+    idle < if paused_busy { IDLE_RESUME } else { IDLE_MIN }
+}
+
 /// Decides whether this computer keeps up with the live transcript (probing it when it must) and
 /// hands the answer to `store` (Settings' `liveCapable`). Run it only while no call records: the
 /// probe counts the whole process's CPU time, the capture threads' included.
@@ -70,44 +80,86 @@ pub fn probe_and_store(tx: &mut Transcriber, store: impl FnOnce(bool)) -> Result
 /// Audio a live step reads at most: after a pause it catches up a minute at a time.
 const WINDOW_S: f64 = 60.0;
 
-/// The live pass of one part: the remote track's utterances, decoded as they end.
+/// The tracks live decodes, the remote first so the mic's echo of it can be told.
+const LIVE_TRACKS: [Track; 2] = [Track::Remote, Track::Me];
+
+/// The live pass of one part: both tracks' utterances, decoded as they end.
 pub struct LiveRun {
     pub work: PathBuf,
-    /// Samples of the remote track covered so far.
-    done: usize,
+    /// Samples covered so far, per track of [`LIVE_TRACKS`].
+    done: [usize; 2],
 }
 
 impl LiveRun {
     /// Goes on from what `live.jsonl` already covers.
     pub fn new(work: &Path) -> LiveRun {
-        let to = finish::read_live(work)
-            .iter()
-            .filter(|l| l.track == Track::Remote)
-            .map(|l| l.to)
-            .fold(0.0, f64::max);
+        let live = finish::read_live(work);
+        let done = LIVE_TRACKS.map(|t| {
+            let to = live
+                .iter()
+                .filter(|l| l.track == t)
+                .map(|l| l.to)
+                .fold(0.0, f64::max);
+            (to * f64::from(RATE)) as usize
+        });
         LiveRun {
             work: work.to_path_buf(),
-            done: (to * f64::from(RATE)) as usize,
+            done,
         }
     }
 
-    /// Decodes the utterances that ended (0.8 s of silence after them) since the last step and
-    /// appends them to `live.jsonl`. Answers how many.
+    /// Decodes the utterances that ended (0.8 s of silence after them) since the last step on
+    /// both tracks and appends them to `live.jsonl`; mic pieces that repeat what the remote
+    /// said (echo) are dropped. Answers how many lines.
     pub fn step(&mut self, tx: &mut Transcriber) -> Result<usize> {
+        let mut lines = Vec::new();
+        for (i, track) in LIVE_TRACKS.into_iter().enumerate() {
+            lines.extend(self.track_step(tx, i, track)?);
+        }
+        if lines.is_empty() {
+            return Ok(0);
+        }
+        if lines.iter().any(|l| l.track == Track::Me) {
+            let mut heard: Vec<Piece> = finish::read_live(&self.work)
+                .into_iter()
+                .chain(lines.iter().cloned())
+                .filter(|l| l.track == Track::Remote)
+                .flat_map(|l| l.pieces)
+                .collect();
+            heard.sort_by(|a, b| a.start.total_cmp(&b.start));
+            for l in lines.iter_mut().filter(|l| l.track == Track::Me) {
+                l.pieces = guards::drop_echo(std::mem::take(&mut l.pieces), &heard);
+            }
+        }
+        append_lines(&self.work.join(finish::LIVE), &lines).map_err(|e| {
+            WorkspaceError::new(
+                "transcribe_failed",
+                format!("The live transcript wasn't written: {e}"),
+            )
+        })?;
+        Ok(lines.len())
+    }
+
+    /// One track's step: its ended utterances, and how far it is covered.
+    fn track_step(
+        &mut self,
+        tx: &mut Transcriber,
+        i: usize,
+        track: Track,
+    ) -> Result<Vec<LiveLine>> {
         let rate = f64::from(RATE);
         let window = (WINDOW_S * rate) as usize;
+        let done = self.done[i];
         // The writer brings the header up to date every 5 s; a torn read is tried again later.
-        let Ok(pcm) =
-            finish::read_range(&self.work.join("remote.wav"), self.done..self.done + window)
-        else {
-            return Ok(0);
+        let Ok(pcm) = finish::read_range(&self.work.join(track.file()), done..done + window) else {
+            return Ok(Vec::new());
         };
         let silence = (vad::SILENCE_S * rate) as usize;
         let cuts = vad::utterances(&pcm, RATE);
         let mut lines = Vec::new();
         let mut covered = 0;
         for r in cuts.iter().filter(|r| r.end + silence <= pcm.len()) {
-            let off = (self.done + r.start) as f64 / rate;
+            let off = (done + r.start) as f64 / rate;
             let mut pieces = tx.decode(&pcm[r.clone()], None)?;
             for p in &mut pieces {
                 p.start += off;
@@ -115,37 +167,47 @@ impl LiveRun {
             }
             pieces.retain(finish::keep);
             lines.push(LiveLine {
-                track: Track::Remote,
+                track,
                 from: off,
-                to: (self.done + r.end) as f64 / rate,
+                to: (done + r.end) as f64 / rate,
                 pieces,
             });
             covered = r.end;
         }
-        if cuts.is_empty() && pcm.len() > 2 * silence {
-            covered = pcm.len() - silence;
+        match cuts.first() {
+            // Quiet: all but the last moment, which may start an utterance.
+            None if pcm.len() > 2 * silence => covered = pcm.len() - silence,
+            // A full window whose only utterance runs to its end (a catch-up after a long
+            // quiet stretch): go on from where it starts, so the next window holds it.
+            Some(first) if lines.is_empty() => covered = first.start,
+            _ => {}
         }
-        if !lines.is_empty() {
-            let text: String = lines
-                .iter()
-                .filter_map(|l| serde_json::to_string(l).ok())
-                .map(|l| l + "\n")
-                .collect();
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.work.join(finish::LIVE))
-                .and_then(|mut f| f.write_all(text.as_bytes()))
-                .map_err(|e| {
-                    crate::workspace::models::WorkspaceError::new(
-                        "transcribe_failed",
-                        format!("The live transcript wasn't written: {e}"),
-                    )
-                })?;
-        }
-        self.done += covered;
-        Ok(lines.len())
+        self.done[i] += covered;
+        Ok(lines)
     }
+}
+
+/// Appends `lines` to the `live.jsonl` at `path`, first ending a line a crash left torn.
+fn append_lines(path: &Path, lines: &[LiveLine]) -> io::Result<()> {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut text = String::new();
+    if f.metadata()?.len() > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            text.push('\n');
+        }
+    }
+    for l in lines {
+        text += &serde_json::to_string(l)?;
+        text.push('\n');
+    }
+    f.write_all(text.as_bytes())
 }
 
 /// How long the CPU's idle share is measured over.
@@ -160,10 +222,12 @@ pub struct CpuIdle {
 
 impl CpuIdle {
     pub fn sample(&mut self) {
-        let now = Instant::now();
-        let Some((idle, total)) = cpu_ticks() else {
-            return;
-        };
+        if let Some((idle, total)) = cpu_ticks() {
+            self.push(Instant::now(), idle, total);
+        }
+    }
+
+    fn push(&mut self, now: Instant, idle: u64, total: u64) {
         self.samples.push_back((now, idle, total));
         while self.samples.len() > 2
             && self
@@ -175,16 +239,17 @@ impl CpuIdle {
         }
     }
 
-    /// The idle share between the oldest and newest sample; 0 until there are two.
-    pub fn idle(&self) -> f32 {
-        let (Some(a), Some(b)) = (self.samples.front(), self.samples.back()) else {
-            return 0.0;
-        };
+    /// The idle share between the oldest and newest sample; none until there are two.
+    pub fn idle(&self) -> Option<f32> {
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let (a, b) = (self.samples.front()?, self.samples.back()?);
         let total = b.2.saturating_sub(a.2);
         if total == 0 {
-            return 0.0;
+            return Some(0.0);
         }
-        b.1.saturating_sub(a.1) as f32 / total as f32
+        Some(b.1.saturating_sub(a.1) as f32 / total as f32)
     }
 }
 
@@ -383,5 +448,93 @@ mod tests {
         assert!(LivePolicy::of(&s).unwrap().capable);
         s.live = Live::After;
         assert_eq!(LivePolicy::of(&s), None);
+    }
+
+    /// A catch-up window of long quiet and then talk running to its end: live moves on to where
+    /// the talk starts, and decodes it in the next window (it once read the same window forever).
+    #[test]
+    fn live_moves_on_after_a_quiet_catch_up() {
+        use crate::recording::finish::testkit::{
+            part, quiet, said, talk, transcriber, Log, Script,
+        };
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let mut remote = quiet(40.0);
+        remote.extend(talk(30.0));
+        let work = part(home.path(), "2027-01-15_100000", &[], &remote);
+        let script = Arc::new(Script::default());
+        *script.pieces.lock().unwrap() = [said("First half."), said("Second half.")].into();
+        let mut tx = transcriber(&script, &Log::default());
+        let mut run = LiveRun::new(&work);
+        assert_eq!(
+            run.step(&mut tx).unwrap(),
+            0,
+            "the talk hasn't ended in this window"
+        );
+        let first = run.done[0];
+        assert!(first >= 39 * RATE as usize, "the quiet is passed: {first}");
+        assert_eq!(run.step(&mut tx).unwrap(), 1, "the talk's first 25 s");
+        assert!(run.done[0] > first);
+    }
+
+    /// Live decodes the mic too; the mic's echo of what the remote said is dropped, and a line
+    /// a crash left torn doesn't swallow the next one.
+    #[test]
+    fn live_decodes_the_mic_and_drops_its_echo() {
+        use crate::recording::finish::testkit::{
+            count, part, said, transcriber, utterances, Log, Script,
+        };
+        use crate::recording::finish::{transcribe_part, Pass};
+        use crate::recording::voices::NamingInput;
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let speech = utterances(1, 1.5, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &speech, &speech);
+        std::fs::write(work.join(finish::LIVE), "{\"track\":\"remote\",\"fr").unwrap();
+        let script = Arc::new(Script::default());
+        *script.pieces.lock().unwrap() =
+            [said("We ship it on Friday."), said("We ship it on Friday.")].into();
+        let log = Log::default();
+        let mut tx = transcriber(&script, &log);
+        assert_eq!(LiveRun::new(&work).step(&mut tx).unwrap(), 2);
+        let live = finish::read_live(&work);
+        let tracks: Vec<Track> = live.iter().map(|l| l.track).collect();
+        assert_eq!(tracks, [Track::Remote, Track::Me]);
+        assert_eq!(live[0].pieces.len(), 1);
+        assert!(live[1].pieces.is_empty(), "the mic's echo is dropped");
+        // The echo canceller found no echo to take out (too little talk): the final pass
+        // reuses both tracks' live lines.
+        let mut go = |_: f32, _: &mut Transcriber| {};
+        let segments = transcribe_part(
+            &work,
+            &home.path().join("meeting"),
+            &mut tx,
+            &NamingInput::default(),
+            &mut Pass {
+                keep_audio: false,
+                aec: true,
+                yield_to: &mut go,
+            },
+        )
+        .unwrap();
+        assert_eq!(count(&log, "decode"), 2, "nothing decoded again");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].track, Track::Remote);
+    }
+
+    /// One CPU sample decides nothing; once paused for a busy CPU, live waits for 40 % idle,
+    /// not 30 %, so it doesn't flip at the line.
+    #[test]
+    fn live_waits_for_two_cpu_samples_and_resumes_above_the_pause_line() {
+        let mut cpu = CpuIdle::default();
+        let t0 = Instant::now();
+        cpu.push(t0, 0, 0);
+        assert_eq!(cpu.idle(), None, "one sample");
+        cpu.push(t0 + Duration::from_secs(2), 35, 100);
+        assert_eq!(cpu.idle(), Some(0.35));
+        assert!(!too_busy(0.35, false), "running: stays on at 35 %");
+        assert!(too_busy(0.35, true), "paused: stays paused at 35 %");
+        assert!(!too_busy(0.41, true));
+        assert!(too_busy(0.29, false));
     }
 }

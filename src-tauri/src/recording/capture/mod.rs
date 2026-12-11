@@ -158,6 +158,9 @@ pub struct TrackStats {
     pub restarts: u32,
     /// What went wrong with it, as the meeting shows ("Your microphone wasn't captured: …").
     pub error: Option<String>,
+    /// Why its device didn't open the last time it was tried; cleared once it opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_error: Option<String>,
 }
 
 /// Where the part's audio is: still in the work folder until transcribed, then kept or deleted.
@@ -328,9 +331,13 @@ impl Track {
             lock(&self.shared.out).stats.restarts += 1;
             note(&format!("the {} track restarts: {why}", self.name()));
         }
-        if let Err(e) = self.source.reopen() {
-            note(&format!("the {} track didn't open: {e}", self.name()));
-            self.supervisor.failed(Instant::now());
+        match self.source.reopen() {
+            Ok(()) => lock(&self.shared.out).stats.open_error = None,
+            Err(e) => {
+                note(&format!("the {} track didn't open: {e}", self.name()));
+                lock(&self.shared.out).stats.open_error = Some(e);
+                self.supervisor.failed(Instant::now());
+            }
         }
         true
     }
@@ -803,6 +810,10 @@ fn recover_part(dir: &Path) -> bool {
                 dir.display()
             ));
         }
+    }
+    // A pass that wrote its text and said so but stopped before the audio went.
+    if meta.audio != Audio::Present {
+        super::finish::remove_audio(dir, meta.audio == Audio::Kept);
     }
     longest > 0 && meta.audio == Audio::Present && !dir.join(TRANSCRIBE_ERROR).exists()
 }

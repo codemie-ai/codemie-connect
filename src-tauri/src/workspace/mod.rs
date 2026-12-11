@@ -328,7 +328,7 @@ impl crate::recording::RecorderSink for Core {
         self.recording_folder(meeting_id)
     }
 
-    /// The signed-in account's display name, else "Me".
+    /// The signed-in account's display name; empty when none is known.
     fn my_name(&self) -> String {
         let name = || -> Result<String> {
             let r = self.repo()?;
@@ -338,10 +338,7 @@ impl crate::recording::RecorderSink for Core {
                 .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
             Ok(r.connection(&cid)?.display_name)
         };
-        name()
-            .ok()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "Me".into())
+        name().unwrap_or_default()
     }
 
     fn set_live_capable(&self, capable: bool) {

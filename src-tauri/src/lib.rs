@@ -236,6 +236,10 @@ pub fn run() {
                         // feature is off).
                         match at_start.parts_to_transcribe(&parts) {
                             Ok(found) => {
+                                // The rest still `transcribing` (a pass stopped late) settle.
+                                if let Err(e) = at_start.settle_parts(&found) {
+                                    log::warn!("recording: parts weren't settled: {e:?}");
+                                }
                                 for (stamp, meeting_id) in found {
                                     watched.transcribe(stamp, meeting_id);
                                 }

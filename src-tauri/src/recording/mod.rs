@@ -201,7 +201,7 @@ pub trait RecorderSink: Send + Sync {
     /// Meeting `meeting_id`'s folder, made now when it has none: a part's transcript goes in
     /// its `recording/<stamp>/`.
     fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf>;
-    /// The person's name as Connect knows it: the mic track's speaker.
+    /// The person's name as Connect knows it (the mic track's speaker); empty when unknown.
     fn my_name(&self) -> String;
     /// Saves whether this computer keeps up with the live transcript (Settings' `liveCapable`).
     fn set_live_capable(&self, capable: bool);
@@ -783,13 +783,24 @@ impl Recorder {
             session.map(|session| session.stop(reason))
         };
         // The reader is gone and the files closed: the mic follows the manual mute alone.
+        // A track that failed, whose device never opened (no System Audio Recording permission,
+        // a microphone that won't open) or that holds nothing is a problem the meeting shows.
         for t in captured.iter().flat_map(|m| m.tracks.iter()) {
-            if let Some(why) = &t.error {
+            let why = t
+                .error
+                .clone()
+                .or_else(|| {
+                    t.open_error
+                        .as_ref()
+                        .map(|e| format!("its device didn't open: {e}"))
+                })
+                .or_else(|| (t.samples == 0).then(|| "nothing was captured".to_string()));
+            if let Some(reason) = why {
                 self.sink.emit(RecorderEvent::Problem {
                     stamp: part.stamp.clone(),
                     meeting_id: part.meeting_id.clone(),
                     track: t.name.clone(),
-                    reason: why.clone(),
+                    reason,
                 });
             }
         }
@@ -2029,5 +2040,168 @@ mod tests {
         // The mic follows the person's mute again.
         rec.set_manual_mute(false);
         assert!(!rec.mic_mute.load(Ordering::SeqCst));
+    }
+
+    /// A device that never opens (System Audio Recording not allowed).
+    struct Closed;
+
+    impl capture::Source for Closed {
+        fn poll(&mut self) -> capture::SourceHealth {
+            capture::SourceHealth::Reopen
+        }
+        fn drain(&mut self, _: &mut Vec<capture::Chunk>) {}
+        fn reopen(&mut self) -> capture::Result<()> {
+            Err("System Audio Recording isn't allowed".into())
+        }
+    }
+
+    /// The problems told so far: track and reason.
+    fn problems(rig: &Rig) -> Vec<(String, String)> {
+        lock(&rig.sink.emitted)
+            .iter()
+            .filter_map(|e| match e {
+                RecorderEvent::Problem { track, reason, .. } => {
+                    Some((track.clone(), reason.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_track_that_never_opened_is_a_problem_on_its_part() {
+        use capture::fake::{sine, Fake};
+        let dir = tempfile::tempdir().unwrap();
+        let rig = in_call(|s| s.live = Live::After);
+        rig.rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| {
+                Ok(capture::Sources {
+                    mic: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
+                    remote: Box::new(Closed),
+                })
+            }),
+        });
+        rig.rec.record_now(None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rig.rec.stop();
+        let problems = problems(&rig);
+        assert_eq!(
+            problems,
+            [(
+                "remote".to_string(),
+                "its device didn't open: System Audio Recording isn't allowed".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn final_pass_waits_while_the_feature_is_off() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, said, utterances, Log, Script};
+        let script = Arc::new(Script {
+            delay: std::time::Duration::from_millis(150),
+            ..Default::default()
+        });
+        *script.pieces.lock().unwrap() =
+            (0..6).map(|i| said(&format!("Line number {i}."))).collect();
+        let log = Log::default();
+        let (rig, dir) = speaking(&script, &log);
+        part(
+            dir.path(),
+            "2027-01-15_090000",
+            &[],
+            &utterances(6, 1.0, 1.0),
+        );
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| count(&log, "decode") >= 1);
+        // The feature goes off: the pass waits, its model let go.
+        rig.sink.on.store(false, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let paused = count(&log, "decode");
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        assert_eq!(count(&log, "decode"), paused, "nothing decoded while off");
+        assert!(paused < 6, "{paused}");
+        assert_eq!(count(&log, "engine-"), 1, "the model is let go");
+        assert!(transcribed(&rig).is_empty());
+        // On again: it goes on and ends.
+        rig.sink.on.store(true, Ordering::SeqCst);
+        until(|| transcribed(&rig).len() == 1);
+        assert_eq!(transcribed(&rig), [("2027-01-15_090000".to_string(), true)]);
+    }
+
+    #[test]
+    fn no_final_pass_starts_while_a_call_records() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, utterances, Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let (rig, dir) = speaking(&script, &log);
+        let speech = utterances(1, 1.0, 1.0);
+        part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        rig.rec.record_now(None).unwrap();
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(rig.rec.speech.current().is_none(), "not started");
+        assert_eq!(count(&log, "decode"), 0);
+        rig.rec.stop();
+        until(|| transcribed(&rig).len() == 2);
+        assert_eq!(transcribed(&rig)[0].0, "2027-01-15_090000");
+    }
+
+    /// The probe counts the whole process's CPU, so it waits until no call is on (recorded or
+    /// not), and runs after a pass once the call ended.
+    #[test]
+    fn the_live_probe_waits_until_no_call_is_on() {
+        use capture::fake::until;
+        use finish::testkit::{part, utterances, Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let (rig, dir) = speaking(&script, &log);
+        rig.settings(|s| {
+            s.live = Live::Adaptive;
+            s.live_capable = None;
+        });
+        let speech = utterances(1, 1.0, 1.0);
+        for stamp in ["2027-01-15_080000", "2027-01-15_090000"] {
+            part(dir.path(), stamp, &speech, &speech);
+        }
+        rig.rec
+            .transcribe("2027-01-15_080000".into(), "sync".into());
+        until(|| transcribed(&rig).len() == 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(lock(&rig.sink.settings).live_capable, None, "a call is on");
+        rig.rec.call_ended(rig.now());
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| lock(&rig.sink.settings).live_capable.is_some());
+    }
+
+    #[test]
+    fn a_panic_in_a_pass_fails_its_part_and_the_thread_goes_on() {
+        use capture::fake::until;
+        use finish::testkit::{part, utterances, Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        script
+            .panic_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (rig, dir) = speaking(&script, &log);
+        let speech = utterances(1, 1.0, 1.0);
+        let first = part(dir.path(), "2027-01-15_080000", &speech, &speech);
+        part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        for stamp in ["2027-01-15_080000", "2027-01-15_090000"] {
+            rig.rec.transcribe(stamp.into(), "sync".into());
+        }
+        until(|| transcribed(&rig).len() == 2);
+        assert_eq!(
+            transcribed(&rig),
+            [
+                ("2027-01-15_080000".to_string(), false),
+                ("2027-01-15_090000".to_string(), true)
+            ]
+        );
+        let written = std::fs::read_to_string(first.join(capture::TRANSCRIBE_ERROR)).unwrap();
+        assert!(written.starts_with("speech_failed: "), "{written}");
+        assert!(rig.rec.speech.current().is_none());
     }
 }

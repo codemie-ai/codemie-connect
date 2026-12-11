@@ -6,7 +6,7 @@
 use super::model::*;
 use super::record::{self, local_time, not_found, rfc3339, storage};
 use super::{folder, folder_files};
-use crate::recording::{capture, StopReason};
+use crate::recording::{capture, finish, StopReason};
 use crate::workspace::{models::*, Core};
 use std::path::PathBuf;
 
@@ -265,6 +265,36 @@ impl Core {
         Ok(out)
     }
 
+    /// At start, after [`capture::recover`]: the parts still `transcribing` that aren't queued
+    /// again (`queued`) take the state their work folder says, `ready` when the pass wrote its
+    /// text and `failed` with its error, so none waits for ever. Answers how many changed.
+    pub(crate) fn settle_parts(&self, queued: &[(String, String)]) -> Result<usize> {
+        let mut settled = Vec::new();
+        {
+            let r = self.repo()?;
+            for stored in r.records_of_kind(KIND)? {
+                let Ok(m) = record::parse(&stored) else {
+                    continue;
+                };
+                for part in &m.recordings {
+                    if part.state != PartState::Transcribing
+                        || queued.iter().any(|(stamp, _)| *stamp == part.stamp)
+                    {
+                        continue;
+                    }
+                    let work = capture::work_dir(&self.paths.data, &part.stamp);
+                    if let Some(out) = finish::outcome(&work) {
+                        settled.push((stored.id.clone(), part.stamp.clone(), out.err()));
+                    }
+                }
+            }
+        }
+        for (id, stamp, error) in &settled {
+            self.recording_part_transcribed(id, stamp, error.clone())?;
+        }
+        Ok(settled.len())
+    }
+
     /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
     /// meeting's of the active account (made from its event when it has none yet).
     fn change_recorded(
@@ -440,6 +470,78 @@ mod tests {
         });
         let p = part(&e.core);
         assert_eq!((p.state, p.error), (PartState::Ready, None));
+    }
+
+    /// At start, parts left `transcribing` that recovery doesn't queue settle from their work
+    /// folders: ready when the pass wrote its text, failed with the error it wrote.
+    #[test]
+    fn parts_left_transcribing_settle_from_their_work_folders() {
+        use crate::recording::capture::{self, Audio, SessionMeta, TRANSCRIBE_ERROR};
+        use crate::recording::{RecorderEvent, RecorderSink};
+        let e = env();
+        let at = graph::timestamp(START);
+        let stamps = [
+            "2026-11-04_140000",
+            "2026-11-04_141000",
+            "2026-11-04_142000",
+        ];
+        let id = e
+            .core
+            .ensure_adhoc_meeting(stamps[0], None, &[], at)
+            .unwrap();
+        for (i, stamp) in stamps.iter().enumerate() {
+            let since = at + i as i64 * 600;
+            RecorderSink::emit(
+                &*e.core,
+                RecorderEvent::Started {
+                    stamp: stamp.to_string(),
+                    meeting_id: id.clone(),
+                },
+            );
+            RecorderSink::emit(
+                &*e.core,
+                RecorderEvent::Stopped {
+                    stamp: stamp.to_string(),
+                    meeting_id: id.clone(),
+                    reason: StopReason::CallEnded,
+                    since,
+                    at: since + 300,
+                },
+            );
+        }
+        let work = |s: &str| capture::work_dir(&e.core.paths.data, s);
+        let meta = |audio| SessionMeta {
+            start: at * 1000,
+            end: Some(at * 1000 + 300_000),
+            audio,
+            ..Default::default()
+        };
+        // The first wrote its text and deleted its audio; the second failed; the third is
+        // queued again by recovery.
+        for s in stamps {
+            std::fs::create_dir_all(work(s)).unwrap();
+        }
+        capture::write_meta(&work(stamps[0]), &meta(Audio::Deleted)).unwrap();
+        capture::write_meta(&work(stamps[1]), &meta(Audio::Present)).unwrap();
+        std::fs::write(
+            work(stamps[1]).join(TRANSCRIBE_ERROR),
+            "speech_unavailable: The speech models aren't downloaded.\n",
+        )
+        .unwrap();
+        let queued = vec![(stamps[2].to_string(), id.clone())];
+        assert_eq!(e.core.settle_parts(&queued).unwrap(), 2);
+        let r = e.core.repo().unwrap();
+        let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
+        let states: Vec<PartState> = m.recordings.iter().map(|p| p.state).collect();
+        assert_eq!(
+            states,
+            [PartState::Ready, PartState::Failed, PartState::Transcribing]
+        );
+        let error = m.recordings[1].error.clone().unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("speech_unavailable", "The speech models aren't downloaded.")
+        );
     }
 
     /// After a crash, parts still listed `recording` are closed where their audio ends (from the

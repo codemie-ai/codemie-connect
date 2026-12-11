@@ -6,12 +6,13 @@
 //! written to a temporary WAV in the work folder, so neither track stays in memory), both tracks
 //! are cut into utterances, the utterances the live pass didn't reach are decoded one by one,
 //! read from the WAVs on disk, then the engine goes and the diarizer finds the remote voices,
-//! which are named ([`name_voices`]). The WAVs are deleted unless kept, and the work folder's
-//! `meta.json` says so, so [`capture::recover`] never hands the part out again.
+//! which are named ([`name_voices`]). Then, in this order so a crash at any step leaves the part
+//! either to transcribe again or done: the text is written (synced), the work folder's
+//! `meta.json` says the audio is kept or deleted (so [`capture::recover`] never hands the part
+//! out again, and removes audio left under `deleted`), and the WAVs go unless kept.
 use super::capture::{self, Audio, SessionMeta, TrackWriter, TRANSCRIBE_ERROR};
 use super::speech::{aec, guards, models, vad, Piece, Transcriber, Turn, RATE};
 use super::voices::{name_voices, NameFrom, NamingInput};
-use crate::workspace::meetings::folder::write_file;
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,7 +38,7 @@ pub enum Track {
 }
 
 impl Track {
-    fn file(self) -> &'static str {
+    pub(crate) fn file(self) -> &'static str {
         match self {
             Track::Me => "mic.wav",
             Track::Remote => "remote.wav",
@@ -104,6 +105,8 @@ pub fn keep(p: &Piece) -> bool {
 
 /// The whole of the WAV at `path`, as f32.
 pub(crate) fn read_all(path: &Path) -> Result<Vec<f32>> {
+    #[cfg(test)]
+    testkit::noted("read");
     read_range(path, 0..usize::MAX)
 }
 
@@ -166,17 +169,43 @@ pub fn ring_votes(
     votes
 }
 
-/// The other person, when `people.json` lists exactly one besides `me`.
-fn one_to_one(work: &Path, me: &str) -> Option<String> {
+/// The other person of a one-to-one call, from `people.json` (everyone Teams showed, the
+/// person included). With `me` (the person's own name) known: the one left once it is taken
+/// out. Unknown (empty): a call of two is one-to-one, and the other is the one of the two whose
+/// tile lit (alone) more while the remote track spoke (`theirs`); a tie names no one.
+fn one_to_one(
+    work: &Path,
+    me: &str,
+    speaking: &[(f64, Vec<String>)],
+    theirs: &[Piece],
+) -> Option<String> {
     let people: Vec<String> =
         serde_json::from_str(&fs::read_to_string(work.join("people.json")).ok()?).ok()?;
-    let others: Vec<&String> = people
-        .iter()
-        .filter(|p| !p.trim().eq_ignore_ascii_case(me.trim()))
-        .collect();
-    match others[..] {
-        [one] => Some(one.clone()),
-        _ => None,
+    let me = me.trim();
+    if !me.is_empty() {
+        let others: Vec<&String> = people
+            .iter()
+            .filter(|p| !p.trim().eq_ignore_ascii_case(me))
+            .collect();
+        return match others[..] {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
+    }
+    let [a, b] = &people[..] else {
+        return None;
+    };
+    let lit = |name: &String| {
+        speaking
+            .iter()
+            .filter(|(_, names)| matches!(&names[..], [n] if n == name))
+            .filter(|(t, _)| theirs.iter().any(|p| p.start <= *t && *t < p.end))
+            .count()
+    };
+    match lit(a).cmp(&lit(b)) {
+        std::cmp::Ordering::Greater => Some(a.clone()),
+        std::cmp::Ordering::Less => Some(b.clone()),
+        std::cmp::Ordering::Equal => None,
     }
 }
 
@@ -226,6 +255,8 @@ pub fn finish(
     if !has_mic && !has_remote {
         return Err(no_audio());
     }
+    // Never while a call records: wait for it first.
+    (pass.yield_to)(0.0, tx);
     // Whole tracks are read below only while no model is loaded (the live pass may have left
     // the engine in memory).
     tx.unload();
@@ -240,8 +271,10 @@ pub fn finish(
             cleaned = true;
         }
     }
-    // Utterances, each track read once and let go; what live covered is reused.
+    // Utterances, each track read once and let go. What live decoded is reused inside the spans
+    // it covered; the rest is decoded.
     let live = read_live(work);
+    let min_rest = (MIN_REST_S * f64::from(RATE)) as usize;
     let mut pieces: Vec<(Track, Piece)> = Vec::new();
     let mut todo: Vec<(Track, &Path, Range<usize>)> = Vec::new();
     let (mut done, mut total) = (0usize, 0usize);
@@ -257,24 +290,23 @@ pub fn finish(
             .iter()
             .filter(|l| l.track == track && !(track == Track::Me && cleaned))
             .collect();
-        let covered = reused.iter().map(|l| l.to).fold(0.0, f64::max);
-        let covered = (covered * f64::from(RATE)) as usize;
+        let spans = covered(&reused);
         pieces.extend(
             reused
                 .iter()
                 .flat_map(|l| l.pieces.iter().cloned())
                 .map(|p| (track, p)),
         );
-        let min_rest = (MIN_REST_S * f64::from(RATE)) as usize;
         for r in vad::utterances(&read_all(src)?, RATE) {
             total += r.len();
-            let from = r.start.max(covered);
-            if r.end < from + min_rest {
-                done += r.len();
-                continue;
+            let mut left = 0;
+            for gap in uncovered(&r, &spans) {
+                if gap.len() >= min_rest {
+                    left += gap.len();
+                    todo.push((track, src, gap));
+                }
             }
-            done += from - r.start;
-            todo.push((track, src, from..r.end));
+            done += r.len() - left;
         }
     }
     let share = |done: usize| {
@@ -297,14 +329,28 @@ pub fn finish(
     }
     (pass.yield_to)(share(done), tx);
     pieces.retain(|(_, p)| keep(p));
+    pieces.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
     let (me, theirs): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|(t, _)| *t == Track::Me);
     let theirs: Vec<Piece> = theirs.into_iter().map(|(_, p)| p).collect();
     let me = guards::drop_echo(me.into_iter().map(|(_, p)| p).collect(), &theirs);
-    // Speakers: the engine is unloaded before the diarizer loads (the transcriber's rule).
+    // Speakers: the engine goes before the whole remote track is read. A diarizer that fails
+    // leaves the voices unnamed, not the text lost.
+    let mut voices_error = None;
     let turns = if theirs.is_empty() {
         Vec::new()
     } else {
-        tx.turns(&read_all(&remote)?)?
+        tx.unload();
+        match tx.turns(&read_all(&remote)?) {
+            Ok(turns) => turns,
+            Err(e) => {
+                capture::note(&format!(
+                    "{stamp}'s voices weren't told apart: {}",
+                    e.message
+                ));
+                voices_error = Some(format!("{}: {}", e.code, e.message));
+                Vec::new()
+            }
+        }
     };
     let speaking = read_speaking(work);
     let input = NamingInput {
@@ -313,10 +359,15 @@ pub fn finish(
         one_to_one: naming
             .one_to_one
             .clone()
-            .or_else(|| one_to_one(work, &naming.me)),
+            .or_else(|| one_to_one(work, &naming.me, &speaking, &theirs)),
         ..naming.clone()
     };
     let names = name_voices(&input);
+    let me_name = if naming.me.trim().is_empty() {
+        "Me".to_string()
+    } else {
+        naming.me.clone()
+    };
     let ms = |s: f64| meta.start + (s * 1000.0).round() as i64;
     let mut segments: Vec<RecSegment> = me
         .into_iter()
@@ -325,7 +376,7 @@ pub fn finish(
             end_ms: ms(p.end),
             track: Track::Me,
             voice: None,
-            name: naming.me.clone(),
+            name: me_name.clone(),
             name_from: NameFrom::Me,
             text: p.text,
             lang: p.lang,
@@ -352,7 +403,15 @@ pub fn finish(
         });
     }
     segments.sort_by_key(|s| (s.start_ms, s.end_ms));
-    // Text only into the meeting folder.
+    // In this order, so a crash at any step leaves the part either still to transcribe (audio
+    // present) or done (text on disk): the text, synced; then the work folder's `audio`; then
+    // the audio goes. Recovery removes audio left under `deleted`.
+    let audio = if pass.keep_audio {
+        Audio::Kept
+    } else {
+        Audio::Deleted
+    };
+    let closed = SessionMeta { audio, ..meta };
     let out = out_dir(meeting_dir, &stamp);
     let unwritable = |e: io::Error| {
         WorkspaceError::new(
@@ -365,7 +424,7 @@ pub fn finish(
     };
     fs::create_dir_all(&out).map_err(unwritable)?;
     let pretty = |v: &serde_json::Value| serde_json::to_vec_pretty(v).unwrap_or_default();
-    write_file(
+    write_synced(
         &out.join("segments.json"),
         &pretty(&serde_json::to_value(&segments).unwrap_or_default()),
     )
@@ -377,36 +436,105 @@ pub fn finish(
                 "ringVotes": input.ring_votes.get(v).cloned().unwrap_or_default()})
         })
         .collect();
-    write_file(
+    write_synced(
         &out.join("speakers.json"),
-        &pretty(&json!({"me": naming.me, "voices": speakers})),
+        &pretty(&json!({"me": me_name, "voices": speakers})),
     )
     .map_err(unwritable)?;
-    // The audio goes (unless kept) once the text is written; the work folder says so.
-    let _ = fs::remove_file(work.join(MIC_AEC));
-    let audio = if pass.keep_audio {
-        Audio::Kept
-    } else {
-        for t in [Track::Me, Track::Remote] {
-            let _ = fs::remove_file(work.join(t.file()));
-        }
-        Audio::Deleted
-    };
-    let closed = SessionMeta { audio, ..meta };
-    if let Err(e) = capture::write_meta(work, &closed) {
-        return Err(io_failed(e));
-    }
-    write_file(
+    write_synced(
         &out.join("meta.json"),
         &pretty(&json!({
             "start": closed.start, "end": closed.end, "reason": closed.reason,
             "tracks": closed.tracks, "engine": "nemo-speech.cpp", "model": models::PARAKEET,
-            "diarizer": models::SORTFORMER, "echoCancelled": cleaned, "audio": closed.audio,
-            "work": work,
+            "diarizer": models::SORTFORMER, "voicesError": voices_error,
+            "echoCancelled": cleaned, "audio": closed.audio, "work": work,
         })),
     )
     .map_err(unwritable)?;
+    crash_point("text");
+    capture::write_meta(work, &closed).map_err(io_failed)?;
+    crash_point("meta");
+    remove_audio(work, pass.keep_audio);
     Ok(segments)
+}
+
+/// Removes the cleaned mic, and the WAVs unless they are kept.
+pub fn remove_audio(work: &Path, keep: bool) {
+    let _ = fs::remove_file(work.join(MIC_AEC));
+    if !keep {
+        for t in [Track::Me, Track::Remote] {
+            let _ = fs::remove_file(work.join(t.file()));
+        }
+    }
+}
+
+/// The sample spans `lines` covered, merged and in order.
+fn covered(lines: &[&LiveLine]) -> Vec<Range<usize>> {
+    let rate = f64::from(RATE);
+    let mut spans: Vec<Range<usize>> = lines
+        .iter()
+        .map(|l| (l.from * rate).floor() as usize..(l.to * rate).ceil() as usize)
+        .filter(|r| r.end > r.start)
+        .collect();
+    spans.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for r in spans {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// The parts of `r` outside `spans` (merged, in order).
+fn uncovered(r: &Range<usize>, spans: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = r.start;
+    for s in spans.iter().filter(|s| s.end > r.start && s.start < r.end) {
+        if s.start > at {
+            out.push(at..s.start);
+        }
+        at = at.max(s.end);
+    }
+    if at < r.end {
+        out.push(at..r.end);
+    }
+    out
+}
+
+/// Writes `bytes` to `path` through a temporary file that is synced to disk before it takes
+/// the name.
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?
+        .to_string_lossy()
+        .to_string();
+    let tmp = path.with_file_name(format!("{name}.tmp"));
+    let written = fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
+        .and_then(|_| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the step a pass "crashes" at.
+    pub(crate) static CRASH_AT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Tests stop a pass here to stand for a crash or a quit.
+fn crash_point(_at: &'static str) {
+    #[cfg(test)]
+    if CRASH_AT.with(std::cell::Cell::get) == Some(_at) {
+        panic!("crashed at {_at}");
+    }
 }
 
 /// [`finish`], with a failure written to the part's `transcribe.error` (`code: message`), so it
@@ -433,6 +561,29 @@ pub fn fail(work: &Path, e: &WorkspaceError) {
     if let Err(w) = fs::write(work.join(TRANSCRIBE_ERROR), text) {
         capture::note(&format!("{}'s error wasn't written: {w}", work.display()));
     }
+}
+
+/// How part `work`'s pass ended, from its work folder: done (`audio` kept or deleted: the text
+/// was written first), failed (`transcribe.error`'s code and message; or no audio to
+/// transcribe), or `None` while it still waits with its audio.
+pub fn outcome(work: &Path) -> Option<std::result::Result<(), (String, String)>> {
+    let meta = capture::read_meta(work);
+    if meta.as_ref().is_some_and(|m| m.audio != Audio::Present) {
+        return Some(Ok(()));
+    }
+    if let Ok(text) = fs::read_to_string(work.join(TRANSCRIBE_ERROR)) {
+        let text = text.trim();
+        let (code, message) = text.split_once(": ").unwrap_or(("transcribe_failed", text));
+        return Some(Err((code.into(), message.into())));
+    }
+    let audio = [Track::Me, Track::Remote]
+        .iter()
+        .any(|t| has_audio(&work.join(t.file())));
+    if meta.is_some() && audio {
+        return None;
+    }
+    let e = no_audio();
+    Some(Err((e.code, e.message)))
 }
 
 /// Whether part `work` still waits for its transcript: audio present and no error written.
@@ -524,6 +675,24 @@ pub(crate) mod testkit {
         log.lock().unwrap().push(what.into());
     }
 
+    thread_local! {
+        /// Where this thread's whole-track reads are logged, when a test watches them.
+        static READS: std::cell::RefCell<Option<Log>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Logs this thread's whole-track reads (`read`) into `log` too.
+    pub fn watch_reads(log: &Log) {
+        READS.with(|r| *r.borrow_mut() = Some(log.clone()));
+    }
+
+    pub(super) fn noted(what: &str) {
+        READS.with(|r| {
+            if let Some(log) = r.borrow().as_ref() {
+                push(log, what);
+            }
+        });
+    }
+
     /// What the scripted models do.
     #[derive(Default)]
     pub struct Script {
@@ -534,12 +703,23 @@ pub(crate) mod testkit {
         pub fail: bool,
         /// Wall time per decode.
         pub delay: Duration,
+        /// The diarizer fails.
+        pub turns_fail: bool,
+        /// The next decode panics (once).
+        pub panic_once: std::sync::atomic::AtomicBool,
     }
 
     struct ScriptEngine(Arc<Script>, Log);
     impl Engine for ScriptEngine {
         fn decode(&mut self, _pcm: &[f32], _hint: Option<&str>) -> Result<Vec<Piece>> {
             push(&self.1, "decode");
+            if self
+                .0
+                .panic_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                panic!("the engine crashed");
+            }
             std::thread::sleep(self.0.delay);
             if self.0.fail {
                 return Err(WorkspaceError::new("speech_failed", "The model crashed."));
@@ -563,6 +743,12 @@ pub(crate) mod testkit {
     impl Diarizer for ScriptDiarizer {
         fn turns(&mut self, _remote: &[f32]) -> Result<Vec<Turn>> {
             push(&self.1, "turns");
+            if self.0.turns_fail {
+                return Err(WorkspaceError::new(
+                    "speech_failed",
+                    "The diarizer crashed.",
+                ));
+            }
             Ok(self.0.turns.clone())
         }
     }
@@ -770,6 +956,7 @@ mod tests {
             ..Default::default()
         });
         let log = Log::default();
+        watch_reads(&log);
         fs::write(
             work.join("speaking.jsonl"),
             "{\"t\":1.5,\"names\":[\"Ann Lee\"]}\n{\"t\":2.0,\"names\":[\"Ann Lee\"]}\n",
@@ -777,13 +964,16 @@ mod tests {
         .unwrap();
         let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
         let log = log.lock().unwrap().clone();
+        // Whole tracks are read only while no model is in memory.
         assert_eq!(
             log,
             [
+                "read",
                 "engine+",
                 "decode",
                 "decode",
                 "engine-",
+                "read",
                 "diarizer+",
                 "turns",
                 // The transcriber goes at the end of the statement above.
@@ -862,5 +1052,171 @@ mod tests {
         assert!(work.join("mic.wav").exists() && work.join("remote.wav").exists());
         assert!(!waiting(&work));
         assert_eq!(capture::recover(home.path()), Vec::<PathBuf>::new());
+    }
+
+    /// Live lines are reused only inside the spans they cover: an utterance live missed between
+    /// two it decoded (it was paused) is decoded by the final pass.
+    #[test]
+    fn final_pass_decodes_what_live_skipped_between_its_lines() {
+        let home = tempfile::tempdir().unwrap();
+        let remote = utterances(3, 1.5, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &[], &remote);
+        let cuts = vad::utterances(&remote, RATE);
+        assert_eq!(cuts.len(), 3);
+        let rate = f64::from(RATE);
+        let line = |r: &Range<usize>, text: &str| {
+            let from = r.start as f64 / rate;
+            let line = LiveLine {
+                track: Track::Remote,
+                from,
+                to: r.end as f64 / rate,
+                pieces: vec![Piece {
+                    start: from + 0.3,
+                    end: from + 1.5,
+                    text: text.into(),
+                    lang: None,
+                }],
+            };
+            serde_json::to_string(&line).unwrap() + "\n"
+        };
+        fs::write(
+            work.join(LIVE),
+            line(&cuts[0], "One here.") + &line(&cuts[2], "Three here."),
+        )
+        .unwrap();
+        let script = Arc::new(Script::default());
+        *script.pieces.lock().unwrap() = [said("Two here.")].into();
+        let log = Log::default();
+        let segments = run(
+            &work,
+            &home.path().join("meeting"),
+            &mut transcriber(&script, &log),
+            false,
+        )
+        .unwrap();
+        assert_eq!(count(&log, "decode"), 1, "only the one live missed");
+        let text: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, ["One here.", "Two here.", "Three here."]);
+    }
+
+    /// A crash or quit between the pass's last steps (text written; work folder's `audio`
+    /// written) ends, at the next start, either done or transcribed once more: never waiting
+    /// for ever, never "no audio" beside its text.
+    #[test]
+    fn a_crash_at_any_step_ends_ready_or_transcribed_once() {
+        for at in ["text", "meta"] {
+            for keep in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let meeting = home.path().join("meeting");
+                let stamp = "2027-01-15_100000";
+                let speech = utterances(1, 1.0, 1.0);
+                let work = part(home.path(), stamp, &speech, &speech);
+                let script = Arc::new(Script::default());
+                *script.pieces.lock().unwrap() = (0..4).map(|_| said("Hello there.")).collect();
+                let log = Log::default();
+                let mut tx = transcriber(&script, &log);
+                CRASH_AT.with(|c| c.set(Some(at)));
+                let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&work, &meeting, &mut tx, keep)
+                }));
+                CRASH_AT.with(|c| c.set(None));
+                assert!(crashed.is_err(), "{at}");
+                // The next start.
+                let queued = capture::recover(home.path());
+                match outcome(&work) {
+                    None => {
+                        assert_eq!(queued, std::slice::from_ref(&work), "{at}");
+                        run(&work, &meeting, &mut tx, keep).unwrap();
+                        assert_eq!(outcome(&work), Some(Ok(())), "{at}");
+                        assert_eq!(count(&log, "decode"), 4, "once more: {at}");
+                    }
+                    Some(out) => {
+                        assert_eq!(out, Ok(()), "{at} keep={keep}");
+                        assert!(queued.is_empty(), "{at}");
+                    }
+                }
+                assert!(out_dir(&meeting, stamp).join("segments.json").exists());
+                assert!(out_dir(&meeting, stamp).join("meta.json").exists());
+                assert_eq!(work.join("mic.wav").exists(), keep, "{at} keep={keep}");
+                assert_eq!(work.join("remote.wav").exists(), keep, "{at} keep={keep}");
+            }
+        }
+    }
+
+    /// A diarizer that fails leaves the voices unnamed (the one-to-one's other person, else
+    /// "Speaker"), not the text lost; `meta.json` says why.
+    #[test]
+    fn a_failed_diarizer_keeps_the_text_with_unnamed_voices() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let work = part(
+            home.path(),
+            "2027-01-15_100000",
+            &[],
+            &utterances(2, 1.0, 1.0),
+        );
+        let script = Arc::new(Script {
+            turns_fail: true,
+            ..Default::default()
+        });
+        *script.pieces.lock().unwrap() = [said("Hello there."), said("Bye now.")].into();
+        let segments = run(
+            &work,
+            &meeting,
+            &mut transcriber(&script, &Log::default()),
+            false,
+        )
+        .unwrap();
+        let names: Vec<(&str, NameFrom)> = segments
+            .iter()
+            .map(|s| (s.name.as_str(), s.name_from))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Speaker", NameFrom::Unknown),
+                ("Speaker", NameFrom::Unknown)
+            ]
+        );
+        let meta: serde_json::Value = serde_json::from_slice(
+            &fs::read(out_dir(&meeting, "2027-01-15_100000").join("meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["voicesError"], "speech_failed: The diarizer crashed.");
+        assert_eq!(outcome(&work), Some(Ok(())));
+    }
+
+    /// The one-to-one's other person: with the person's own name known, the one left in
+    /// `people.json`; unknown, a call of two still is one-to-one, the other being whose tile lit
+    /// while the remote spoke.
+    #[test]
+    fn one_to_one_without_my_name_counts_the_people() {
+        let home = tempfile::tempdir().unwrap();
+        let work = part(
+            home.path(),
+            "2027-01-15_100000",
+            &[],
+            &utterances(1, 1.0, 1.0),
+        );
+        fs::write(work.join("people.json"), r#"["Taylor Morgan","Ann Lee"]"#).unwrap();
+        let theirs = said("Hello there.");
+        let speaking = vec![
+            (0.5, vec!["Ann Lee".to_string()]),
+            (1.0, vec!["Ann Lee".to_string()]),
+            (2.5, vec!["Taylor Morgan".to_string()]),
+        ];
+        let other = |me: &str| one_to_one(&work, me, &speaking, &theirs);
+        assert_eq!(other("Taylor Morgan").as_deref(), Some("Ann Lee"));
+        assert_eq!(
+            other("").as_deref(),
+            Some("Ann Lee"),
+            "count, then the tiles"
+        );
+        fs::write(
+            work.join("people.json"),
+            r#"["Taylor Morgan","Ann Lee","Bo Chen"]"#,
+        )
+        .unwrap();
+        assert_eq!(other(""), None, "three people");
     }
 }
