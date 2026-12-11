@@ -60,6 +60,10 @@ pub struct RecordingSettings {
     pub wait_teams_min: i64,
     /// Keep the audio files after transcription.
     pub keep_audio: bool,
+    /// Set up's Try it found this computer fast enough for the live transcript; `None`: not
+    /// tested yet.
+    #[serde(default)]
+    pub live_capable: Option<bool>,
 }
 
 impl Default for RecordingSettings {
@@ -76,6 +80,7 @@ impl Default for RecordingSettings {
             both: Both::Combined,
             wait_teams_min: 15,
             keep_audio: false,
+            live_capable: None,
         }
     }
 }
@@ -95,7 +100,8 @@ mod tests {
             serde_json::to_value(RecordingSettings::default()).unwrap(),
             json!({"calendar": "ask", "otherCalls": "ask", "remindTell": true, "followMute": true,
                 "readNames": true, "live": "adaptive", "languages": [], "aec": true,
-                "both": "combined", "waitTeamsMin": 15, "keepAudio": false})
+                "both": "combined", "waitTeamsMin": 15, "keepAudio": false,
+                "liveCapable": null})
         );
     }
 }

@@ -167,6 +167,16 @@ pub enum Operation {
     SkillContextSave,
     SkillRefFolderAdd,
     SkillLearnVoice,
+    /// Read-only: Set up recording's and Settings › Recording's state (`recording::setup`).
+    RecordingSetupStatus,
+    RecordingModelDownload,
+    RecordingModelRemove,
+    RecordingPermissionRequest,
+    /// The top bar's and tray's Record, Join & record, Stop, Cancel and Mute.
+    RecordingAct,
+    /// The 10-second Try it: saves `liveCapable`.
+    RecordingTest,
+    RecordingSettingsSave,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -678,7 +678,7 @@ impl Core {
     }
     /// `feature_active("recording")`, read again only after the plugins change: the watcher asks
     /// every second.
-    fn recording_on(&self) -> bool {
+    pub(crate) fn recording_on(&self) -> bool {
         let changes = self.recorder.plugins_changed.load(Ordering::SeqCst);
         let lock = || {
             self.recorder
@@ -706,12 +706,95 @@ impl Core {
         }
     }
     /// The meeting recorder, once the app started it.
-    #[allow(dead_code)] // The popup and the top bar (later tasks).
     pub(crate) fn recorder(&self) -> Option<Arc<crate::recording::Recorder>> {
         self.recorder
             .recorder
             .get()
             .and_then(std::sync::Weak::upgrade)
+    }
+    /// What the tray shows (`recording::tray`): the feature, the recorder, its meeting's title and
+    /// start, and the Teams meetings coming up.
+    pub(crate) fn tray_state(
+        &self,
+        upcoming: Vec<crate::recording::tray::Upcoming>,
+    ) -> crate::recording::tray::TrayState {
+        use crate::recording::RecorderState as R;
+        let recorder = self.recorder_state();
+        let (meeting, since) = match &recorder {
+            R::Recording {
+                meeting_id, since, ..
+            } => (Some(meeting_id.clone()), Some(*since)),
+            R::Transcribing { meeting_id, .. } => (Some(meeting_id.clone()), None),
+            _ => (None, None),
+        };
+        let title = meeting
+            .and_then(|id| {
+                let r = self.repo().ok()?;
+                ["meeting", "event"].iter().find_map(|kind| {
+                    r.records_of_kind(kind)
+                        .ok()?
+                        .into_iter()
+                        .find(|x| x.id == id)
+                        .and_then(|x| x.data["title"].as_str().map(String::from))
+                })
+            })
+            .unwrap_or_else(|| "Teams call".into());
+        let on = self.recording_on();
+        crate::recording::tray::TrayState {
+            on,
+            recorder,
+            title,
+            since: since.map(hh_mm).unwrap_or_default(),
+            upcoming: if on { upcoming } else { Vec::new() },
+        }
+    }
+    /// The next `n` Teams meetings today, from 4 minutes after their start: `(id, "10:00", title)`.
+    pub(crate) fn teams_coming_up(
+        &self,
+        at: i64,
+        n: usize,
+    ) -> Vec<crate::recording::tray::Upcoming> {
+        let Ok(r) = self.repo() else {
+            return Vec::new();
+        };
+        let today_end = chrono::DateTime::from_timestamp(at, 0)
+            .unwrap_or_default()
+            .with_timezone(&chrono::Local)
+            .date_naive()
+            .and_hms_opt(23, 59, 59)
+            .and_then(|t| t.and_local_timezone(chrono::Local).single())
+            .map_or(at + 86_400, |t| t.timestamp());
+        let mut out: Vec<(i64, String, String)> = r
+            .records_of_kind("event")
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                e.data["joinUrl"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("https://teams."))
+                    && e.data["cancelled"].as_bool() != Some(true)
+            })
+            .filter_map(|e| {
+                let start = chrono::DateTime::parse_from_rfc3339(e.data["start"].as_str()?)
+                    .ok()?
+                    .timestamp();
+                (start > at - 4 * 60 && start <= today_end).then(|| {
+                    (
+                        start,
+                        e.id.clone(),
+                        e.data["title"]
+                            .as_str()
+                            .unwrap_or("Teams meeting")
+                            .to_string(),
+                    )
+                })
+            })
+            .collect();
+        out.sort();
+        out.into_iter()
+            .take(n)
+            .map(|(start, id, title)| (id, hh_mm(start), title))
+            .collect()
     }
     /// What the recorder does, for the snapshot and plugins.
     pub(crate) fn recorder_state(&self) -> crate::recording::RecorderState {
@@ -1298,6 +1381,31 @@ impl Core {
                 json!({"version":1,"workspaces":snap.workspaces.iter().map(|w|json!({"id":w.id,"name":w.name,"layout":w.layout})).collect::<Vec<_>>(),"records":snap.records.into_iter().filter(|r|r.connection_id.is_none()&&matches!(r.kind.as_str(),"note"|"commitment"|"draft")).collect::<Vec<_>>()}),
             );
         }
+        // Meeting recording (`recording::setup`): the read-style ones answer here; Try it runs
+        // its probe before the mutation lock and saves inside it.
+        if matches!(
+            req.op,
+            Operation::RecordingSetupStatus
+                | Operation::RecordingModelDownload
+                | Operation::RecordingModelRemove
+                | Operation::RecordingPermissionRequest
+                | Operation::RecordingAct
+        ) {
+            return crate::recording::setup::request(self, &req, self.feature_active("recording"));
+        }
+        let recording_on = self.feature_active("recording");
+        if matches!(
+            req.op,
+            Operation::RecordingTest | Operation::RecordingSettingsSave
+        ) && !recording_on
+        {
+            return Err(crate::recording::setup::off());
+        }
+        let tested = if req.op == Operation::RecordingTest {
+            Some(crate::recording::setup::test_now(self).await?)
+        } else {
+            None
+        };
         // Detection may probe the CLIs for many seconds; it must finish before the
         // mutation lock is taken so it never blocks other writes.
         let detected = if req.op == Operation::AiSettingsSave {
@@ -1443,6 +1551,14 @@ impl Core {
                 r.settings_update(&s)?;
                 json!({"selected":true})
             }
+            Operation::RecordingSettingsSave => {
+                crate::recording::setup::settings_save(self, recording_on, &req.data)?
+            }
+            Operation::RecordingTest => crate::recording::setup::save_test(
+                self,
+                recording_on,
+                tested.clone().unwrap_or_default(),
+            )?,
             Operation::SettingsUpdate => {
                 // A new meetings folder brings the glossary and the tag list along.
                 let root = req.data["meetings"]
@@ -2907,42 +3023,31 @@ pub fn workspace_installer_busy(state: tauri::State<'_, WorkspaceState>, busy: b
     }
 }
 
+/// "10:02" of `at` (Unix seconds) in local time.
+fn hh_mm(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string()
+}
+
 pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use tauri::{
-        menu::{Menu, MenuItem},
-        tray::TrayIconBuilder,
+    use crate::recording::tray::{tray_menu, TrayState};
+    use tauri::tray::TrayIconBuilder;
+    // Connect's usual two items until meeting recording turns on (`recording::tray`).
+    let off = TrayState {
+        on: false,
+        recorder: Default::default(),
+        title: String::new(),
+        since: String::new(),
+        upcoming: Vec::new(),
     };
-    let show = MenuItem::with_id(app, "show", "Open CodeMie Connect", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit CodeMie Connect", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
-    let tray = TrayIconBuilder::new()
+    let menu = tray_menu_of(app.handle(), &tray_menu(&off))?;
+    let tray = TrayIconBuilder::with_id("main")
         .tooltip("CodeMie Connect")
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
-            }
-            "quit" => {
-                if let Some(state) = app.try_state::<WorkspaceState>() {
-                    if let Some(core) = &state.core {
-                        if !core.may_exit() {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                            core.emit("workspace:quit-request");
-                            return;
-                        }
-                        core.stop_background();
-                    }
-                }
-                app.exit(0);
-            }
-            _ => {}
-        });
+        .on_menu_event(|app, event| tray_menu_event(app, event.id.as_ref()));
     // The menu bar wants a monochrome template that AppKit tints for the light or dark
     // bar, like the system icons; the colour app icon stays for other platforms' trays.
     #[cfg(target_os = "macos")]
@@ -2955,7 +3060,158 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         None => tray,
     };
     tray.build(app)?;
+    follow_recording_in_tray(app.handle().clone());
     Ok(())
+}
+
+/// The tray's menu from `recording::tray`'s rows (`-` a separator).
+fn tray_menu_of(
+    app: &tauri::AppHandle,
+    items: &[crate::recording::tray::Item],
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new(app)?;
+    for (id, label, enabled) in items {
+        if id == "-" {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        } else {
+            menu.append(&MenuItem::with_id(app, id, label, *enabled, None::<&str>)?)?;
+        }
+    }
+    Ok(menu)
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
+    let core = app
+        .try_state::<WorkspaceState>()
+        .and_then(|s| s.core.clone());
+    match id {
+        "show" => show_main(app),
+        "quit" => {
+            if let Some(core) = &core {
+                if !core.may_exit() {
+                    show_main(app);
+                    core.emit("workspace:quit-request");
+                    return;
+                }
+                // Quit (saves the recording): the part closes and its files are finished first.
+                if let Some(recorder) = core.recorder() {
+                    recorder.quit();
+                }
+                core.stop_background();
+            }
+            app.exit(0);
+        }
+        _ => {
+            let Some(core) = core else { return };
+            let Some(recorder) = core.recorder() else {
+                return;
+            };
+            let data = match id {
+                "rec:stop" => json!({"action": "stop"}),
+                "rec:cancel" => json!({"action": "cancel"}),
+                "rec:record" => json!({"action": "record"}),
+                _ => match id.strip_prefix("rec:join:") {
+                    Some(meeting) => json!({"action": "join_record", "meetingId": meeting}),
+                    None => return,
+                },
+            };
+            if !core.feature_active("recording") {
+                return;
+            }
+            if let Err(e) = crate::recording::setup::act(&core, &recorder, &data) {
+                log::warn!("recording: the tray's {id} failed: {}", e.message);
+            }
+            core.emit("workspace:changed");
+        }
+    }
+}
+
+/// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
+/// them only when what they show changes.
+fn follow_recording_in_tray(app: tauri::AppHandle) {
+    use crate::recording::tray::{tray_icon, tray_menu, tray_tooltip};
+    let spawned = std::thread::Builder::new()
+        .name("tray-recording".into())
+        .spawn(move || {
+            let mut shown = None;
+            let mut upcoming = (0, Vec::new());
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(core) = app
+                    .try_state::<WorkspaceState>()
+                    .and_then(|s| s.core.clone())
+                else {
+                    continue;
+                };
+                if core.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let at = now();
+                // The calendar is read every 30 s at most.
+                if at - upcoming.0 >= 30 {
+                    upcoming = (at, core.teams_coming_up(at, 2));
+                }
+                let state = core.tray_state(upcoming.1.clone());
+                if shown.as_ref() == Some(&state) {
+                    continue;
+                }
+                let (items, icon, tip) =
+                    (tray_menu(&state), tray_icon(&state), tray_tooltip(&state));
+                shown = Some(state);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let Some(tray) = handle.tray_by_id("main") else {
+                        return;
+                    };
+                    if let Ok(menu) = tray_menu_of(&handle, &items) {
+                        let _ = tray.set_menu(Some(menu));
+                    }
+                    let _ = tray.set_tooltip(Some(&tip));
+                    set_tray_icon(&handle, &tray, icon);
+                });
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("recording: the tray doesn't follow the recorder: {e}");
+    }
+}
+
+/// Plain, or with a green (armed) or red (recording) dot.
+fn set_tray_icon(
+    app: &tauri::AppHandle,
+    tray: &tauri::tray::TrayIcon,
+    icon: crate::recording::tray::TrayIcon,
+) {
+    use crate::recording::tray::{dotted, TrayIcon};
+    #[cfg(target_os = "macos")]
+    let (base, template) = (tauri::include_image!("icons/tray-template.png"), true);
+    #[cfg(not(target_os = "macos"))]
+    let (base, template) = match app.default_window_icon() {
+        Some(i) => (i.clone(), false),
+        None => return,
+    };
+    let _ = app;
+    let rgb = match icon {
+        TrayIcon::Plain => {
+            let _ = tray.set_icon(Some(base));
+            let _ = tray.set_icon_as_template(template);
+            return;
+        }
+        TrayIcon::Armed => [0x34, 0xc7, 0x59],
+        TrayIcon::Recording => [0xff, 0x3b, 0x30],
+    };
+    let (w, h) = (base.width(), base.height());
+    let px = dotted(base.rgba(), w, h, rgb, template);
+    let _ = tray.set_icon(Some(tauri::image::Image::new_owned(px, w, h)));
+    let _ = tray.set_icon_as_template(false);
 }
 
 #[cfg(any(test, feature = "test-support"))]

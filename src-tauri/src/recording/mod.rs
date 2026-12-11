@@ -20,11 +20,13 @@ pub mod capture;
 pub mod detect;
 pub mod live;
 pub mod matching;
-#[allow(dead_code)] // Settings › Recording and Health show it (a later task).
+#[cfg_attr(test, allow(dead_code))] // Tests use setup's fake system.
 pub mod permissions;
 pub mod settings;
+pub mod setup;
 pub mod speech;
 pub mod teams_ui;
+pub mod tray;
 pub mod voices;
 pub mod watch;
 
@@ -463,7 +465,6 @@ impl Recorder {
     /// Record (popup, top bar, tray, meeting page): records the call on now, into `meeting` when
     /// given (else the meeting it records into, or a new ad-hoc one); with no call on, arms the
     /// next call, or `meeting`'s.
-    #[allow(dead_code)] // The popup and the top bar (later tasks).
     pub fn record_now(&self, meeting: Option<String>) -> Result<()> {
         let _turn = self.turn();
         self.ready()?;
@@ -482,7 +483,6 @@ impl Recorder {
     }
 
     /// Join & record: records `meeting_id`'s call, now when it is on, else when it starts.
-    #[allow(dead_code)] // The popup and the top bar (later tasks).
     pub fn join_record(&self, meeting_id: String) -> Result<()> {
         let _turn = self.turn();
         self.ready()?;
@@ -502,7 +502,6 @@ impl Recorder {
     }
 
     /// Stop: ends the part being recorded. Nothing starts again by itself until the call ends.
-    #[allow(dead_code)] // The popup and the top bar (later tasks).
     pub fn stop(&self) {
         let _turn = self.turn();
         self.close(StopReason::User, self.now());
@@ -517,7 +516,6 @@ impl Recorder {
 
     /// "Mute recording of my mic": the mic track writes zeros while it's on (or while Teams
     /// shows the person muted).
-    #[allow(dead_code)] // The top bar (a later task).
     pub fn set_manual_mute(&self, on: bool) {
         self.manual_mute.store(on, Ordering::SeqCst);
         self.sync_mute();
@@ -584,7 +582,6 @@ impl Recorder {
     }
 
     /// Drops the arm waiting for a call.
-    #[allow(dead_code)] // The top bar (a later task).
     pub fn cancel(&self) {
         let _turn = self.turn();
         self.arms.cancel();

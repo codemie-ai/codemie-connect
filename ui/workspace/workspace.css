@@ -3938,3 +3938,167 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .ws-tl-md>:last-child{margin-bottom:0}
 .ws-tl-md h2,.ws-tl-md h3,.ws-tl-md h4,.ws-tl-md h5,.ws-tl-md h6{font-size:13px;line-height:19px;margin:10px 0 2px;padding:0;border:0;letter-spacing:0}
 .ws-tl-items{display:grid;gap:6px;margin-top:12px}
+
+/* ---------------------------------------------------------------- Meeting recording (prototypes/meeting-recording) */
+@keyframes rec-pulse{50%{opacity:.4}}
+@keyframes rec-in{from{opacity:0;transform:translateY(4px);background:color-mix(in srgb,var(--ws-green) 10%,transparent)}}
+@keyframes rec-flash{0%,40%{background:color-mix(in srgb,var(--ws-amber) 16%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-amber) 50%,transparent)}100%{background:transparent;box-shadow:0 0 0 1px transparent}}
+@keyframes rec-level{from{height:3px}to{height:20px}}
+/* ---------------------------------------------------------------- the recorder in the top bar */
+.ws-topbar{position:relative}
+.rec-ctl,.rec-ctl-wrap{position:absolute;z-index:40;left:50%;top:50%;transform:translate(-50%,-50%);max-width:calc(100% - 700px);min-width:0}
+.rec-ctl-wrap{display:flex;align-items:center;gap:8px}
+.rec-ctl{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:1px solid var(--ws-border);border-radius:16px;background:var(--ws-card);color:var(--ws-text-2);font-size:12px;white-space:nowrap}
+.rec-ctl .ws-product{width:15px;height:15px}
+.rec-ctl-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rec-ctl-text b{color:var(--ws-text);font-weight:600;font-variant-numeric:tabular-nums}
+.rec-ctl .ws-btn-sm{border-radius:12px;padding:0 10px}
+.rec-record-btn .ws-icon{color:var(--ws-red)}
+.rec-ctl-armed{padding-left:14px}
+.rec-ctl-busy{padding:0 14px;cursor:pointer;font:inherit;font-size:12px}
+.rec-ctl-busy:hover{border-color:var(--ws-border-strong);background:var(--ws-hover)}
+.rec-ctl-busy .rec-wave{color:var(--ws-purple)}
+.rec-ctl-bar{flex:0 0 72px}
+
+.rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ws-faint);flex:none}
+.rec-dot-live{background:var(--ws-red);box-shadow:0 0 0 3px color-mix(in srgb,var(--ws-red) 22%,transparent);animation:rec-pulse 1.6s ease-in-out infinite}
+.rec-dot-armed,.rec-dot-green{background:var(--ws-green)}
+.rec-amber{color:var(--ws-amber)}
+
+/* The red pill: the time and title open the popover; Stop is its own button. */
+.rec-pill{display:inline-flex;align-items:stretch;height:32px;min-width:0;border:1px solid color-mix(in srgb,var(--ws-red) 55%,transparent);border-radius:16px;background:color-mix(in srgb,var(--ws-red) 13%,var(--ws-card));color:var(--ws-text)}
+.rec-pop{display:flex;min-width:0}
+.rec-pill-main{display:inline-flex;align-items:center;gap:8px;min-width:0;padding:0 8px 0 12px;border-radius:16px 0 0 16px;font-size:12px;font-weight:600;white-space:nowrap;list-style:none;cursor:pointer}
+.rec-pill-main::-webkit-details-marker{display:none}
+.rec-pill-main:hover,.rec-pop[open]>.rec-pill-main{background:color-mix(in srgb,var(--ws-red) 10%,transparent)}
+.rec-pill-main time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ws-red)}
+.rec-pill-title{min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.rec-pill-caret{width:12px!important;height:12px!important;color:var(--ws-muted)}
+.rec-pill-stop{display:inline-flex;align-items:center;gap:6px;padding:0 13px 0 10px;border:0;border-left:1px solid color-mix(in srgb,var(--ws-red) 35%,transparent);border-radius:0 16px 16px 0;background:none;font-size:12px;font-weight:600;color:var(--ws-text)}
+.rec-pill-stop:hover{background:color-mix(in srgb,var(--ws-red) 14%,transparent)}
+.rec-pill-stop .ws-icon{width:12px;height:12px;color:var(--ws-red)}
+.rec-pill-compact .rec-pill-main{padding-right:6px}
+
+/* The popover under the pill. */
+.rec-pop .rec-pop-panel{left:50%;right:auto;transform:translateX(-50%);top:calc(100% + 8px);width:360px;padding:12px;gap:8px;cursor:default}
+.rec-pop-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.rec-pop-head strong{font-size:13px;font-weight:600}
+.rec-pop-head small{font-size:11px;color:var(--ws-muted)}
+.rec-pop-status{display:flex;align-items:center;gap:8px;font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-pop-status .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-pop-status strong{font-weight:600;color:var(--ws-text)}
+.rec-pop-lines{display:grid;align-content:end;gap:8px;height:150px;overflow:auto;padding:10px 12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2)}
+.rec-pop-line{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;font-size:12px;line-height:17px}
+.rec-pop-who{color:var(--ws-muted);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-pop-line p{font-family:var(--font-sans);font-size:13px;line-height:18px;color:var(--ws-text-2)}
+.rec-pop-line:last-child p{color:var(--ws-text)}
+.rec-pop-note{font-size:12px;line-height:18px;color:var(--ws-muted)}
+.rec-pop-note .ws-btn{margin-left:4px}
+.rec-pop-mute{display:flex;align-items:center;gap:8px;padding:2px 2px;font-size:12px;color:var(--ws-text);cursor:pointer}
+.rec-pop-mute>span{flex:1}
+.rec-pop-mute>.ws-icon{width:15px;height:15px;color:var(--ws-muted)}
+.rec-pop-hint{font-size:11px;color:var(--ws-faint)}
+.rec-pop-actions{display:flex;align-items:center;gap:8px}
+
+/* Problem: amber, with the reason; opens Settings › Recording. */
+.rec-problem{display:inline-flex;align-items:center;gap:6px;height:32px;min-width:0;max-width:440px;padding:0 13px;border:1px solid color-mix(in srgb,var(--ws-amber) 50%,transparent);border-radius:16px;background:var(--ws-amber-bg);color:var(--ws-amber);font-size:12px;white-space:nowrap;cursor:pointer}
+.rec-problem>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rec-problem strong{font-weight:600}
+.rec-problem-why{color:var(--ws-text-2)}
+.rec-problem:hover{border-color:var(--ws-amber)}
+.rec-problem .ws-icon{width:14px;height:14px}
+.rec-problem-sm{height:24px;padding:0 9px;font-size:11px;border-radius:12px}
+.rec-problem-sm .ws-icon{width:12px;height:12px}
+@media (max-width:1320px){.rec-pill-title,.rec-problem-why{display:none}.rec-ctl-wrap{gap:6px}.rec-problem{padding:0 10px}.rec-pill-compact .rec-pill-stop{padding:0 10px 0 8px}}
+
+/* The mic button and its menu. */
+.rec-mic{position:relative}
+.rec-mic-dot{position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;box-shadow:0 0 0 2px var(--color-bg-header)}
+.rec-mic-dot-red{background:var(--ws-red)}
+.rec-mic-dot-green{background:var(--ws-green)}
+.rec-mic-panel{width:340px}
+.rec-mic-panel .ws-menu-label{padding:6px 10px 2px}
+.rec-menu-meeting{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;gap:10px;padding:6px 6px 6px 10px;border-radius:6px}
+.rec-menu-meeting:hover{background:var(--ws-hover)}
+.rec-menu-meeting .ws-product{width:14px;height:14px}
+.rec-menu-copy{display:grid;min-width:0}
+.rec-menu-copy strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-menu-copy small{font-size:11px;line-height:15px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* ---------------------------------------------------------------- Settings › Recording */
+.rec-perms{margin-top:2px;border-top:1px solid var(--ws-border);padding-top:6px}
+.rec-perms-head{display:flex;align-items:center;justify-content:space-between;padding:4px 0}
+.rec-perms .ws-setting-row:first-of-type{border-top:0}
+.rec-perm .ws-setting-icon{color:var(--ws-muted)}
+.rec-perm .ws-setting-control{flex-wrap:wrap;justify-content:flex-end;max-width:52%}
+.rec-perm p em{font-style:normal;color:var(--ws-text-2)}
+.rec-flash{animation:rec-flash 2.6s ease;border-radius:8px}
+.rec-bg-note{align-items:center;margin:4px 0 12px}
+.rec-bg-note>span{flex:1}
+.rec-bg-note .ws-btn{flex:none}
+.rec-info-note{align-items:center;margin:12px 0 0}
+.rec-info-note>span{flex:1}
+.rec-cost{display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:11.5px;line-height:17px;color:var(--ws-faint)}
+.rec-cost .ws-icon{width:13px;height:13px;margin-top:2px}
+.rec-models{display:grid;padding:2px 0 12px}
+.rec-models>.ws-field-label{padding-bottom:4px}
+.rec-model{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--ws-border)}
+.rec-model-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--ws-raised);color:var(--ws-text-2)}
+.rec-model-copy{display:grid;gap:2px;min-width:0}
+.rec-model-copy strong{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;font-weight:600}
+.rec-model-copy small{font-size:12px;color:var(--ws-muted)}
+.rec-model-copy .cm-progress{margin-top:6px;max-width:320px}
+.rec-attrib{padding-top:8px;font-size:11px;line-height:16px;color:var(--ws-faint)}
+.rec-path{font-family:var(--font-mono);font-size:11px;word-break:break-all;color:var(--ws-text-2)}
+.ws-setting-copy p code{font-family:var(--font-mono);font-size:11px}
+/* ---------------------------------------------------------------- the Set up recording sheet */
+.rec-sheet-perm{align-items:center}
+.rec-sheet-perm>div:nth-child(2){flex:1;min-width:0}
+.rec-sheet-perm strong{display:flex!important;align-items:center;gap:8px}
+.rec-sheet-perm-act{flex:none;margin-left:auto}
+.cm-benefit .ws-badge-success{color:var(--ws-green)}
+.cm-benefit .ws-badge-neutral{color:var(--ws-muted);font-size:10px;line-height:18px}
+.cm-benefit .cm-status span{font-size:12px}
+.cm-benefit em{font-style:normal;color:var(--ws-text-2)}
+.rec-sheet-note{margin-top:16px}
+.rec-dl{display:grid;gap:10px;max-width:600px}
+.rec-dl-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-dl-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--ws-raised)}
+.rec-dl-copy{display:grid;gap:2px;min-width:0}
+.rec-dl-copy strong{font-size:13px;font-weight:600}
+.rec-dl-copy>span{font-size:12px;color:var(--ws-muted)}
+.rec-dl-copy .cm-progress{margin-top:8px}
+.rec-dl-size{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;color:var(--ws-muted);white-space:nowrap}
+.rec-dl-size .ws-icon{width:14px;height:14px;color:var(--ws-green)}
+.rec-test{display:grid;gap:16px;max-width:580px}
+.rec-meters{display:grid;gap:10px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-meter{display:grid;grid-template-columns:150px minmax(0,1fr);align-items:center;gap:12px;font-size:12px;color:var(--ws-text-2)}
+.rec-meter>span{display:inline-flex;align-items:center;gap:6px}
+.rec-meter>span .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-meter-bars{display:flex;align-items:center;gap:3px;height:22px}
+.rec-meter-bars i{flex:1;height:3px;border-radius:2px;background:color-mix(in srgb,var(--ws-text) 14%,transparent)}
+.rec-meters-on .rec-meter-bars i{background:var(--ws-green);animation:rec-level .8s ease-in-out infinite alternate}
+.rec-meters-on .rec-meter-bars i:nth-child(3n){animation-duration:.55s}
+.rec-meters-on .rec-meter-bars i:nth-child(4n+1){animation-delay:-.35s}
+.rec-meters-on .rec-meter-bars i:nth-child(5n+2){animation-duration:1.1s}
+.rec-meters-on .rec-meter-b i{animation-delay:-.2s}
+.rec-test-go{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rec-test-text{display:grid;gap:10px;padding:14px 16px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-test-line{display:grid;grid-template-columns:84px minmax(0,1fr);gap:10px}
+.rec-test-who{font-size:12px;font-weight:600;color:var(--ws-muted)}
+.rec-test-line p{font-family:var(--font-sans);font-size:14px;line-height:20px}
+.rec-test-result{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-green) 40%,transparent);border-radius:10px;background:var(--ws-green-bg)}
+.rec-test-result>.ws-icon{width:18px;height:18px;margin-top:1px;color:var(--ws-green)}
+.rec-test-result>div{display:grid;gap:2px}
+.rec-test-result strong{font-size:13px;font-weight:600}
+.rec-test-result span{font-size:12px;line-height:18px;color:var(--ws-text-2)}
+.rec-keep-note{align-items:center;margin:12px 0 0}
+
+@media (prefers-reduced-motion:reduce){
+  .rec-dot-live,.rec-blink,.rec-listening .rec-dot,.rec-line-new,.rec-meters-on .rec-meter-bars i,.rec-flash{animation:none}
+}
+/* keep the recording pill whole; the problem chip gives way */
+.rec-pill{flex-shrink:0}
+.rec-problem{min-width:0;flex-shrink:1;overflow:hidden}
+.rec-problem-why{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-perm-note{display:flex!important;align-items:center;gap:6px;margin-top:4px;font-size:12px;color:var(--ws-muted)}
+.rec-perm-fix{margin-top:2px;font-size:12px;color:var(--ws-muted)}
