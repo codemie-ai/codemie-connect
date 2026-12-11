@@ -23,6 +23,15 @@ fn clock_time(at: i64, zone: &str) -> String {
         .to_string()
 }
 
+/// An ad-hoc call's title: the call window's, else "Teams call · 14:05" (its start in `zone`).
+pub(crate) fn adhoc_title(title: Option<&str>, start: i64, zone: &str) -> String {
+    title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("Teams call · {}", clock_time(start, zone)))
+}
+
 impl Core {
     /// The meeting record of ad-hoc call `stamp`, made once. Answers its id.
     pub(crate) fn ensure_adhoc_meeting(
@@ -39,11 +48,7 @@ impl Core {
         if r.record(KIND, &id, None, Some(&s.active_workspace)).is_ok() {
             return Ok(id);
         }
-        let title = title
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| format!("Teams call · {}", clock_time(start, &s.time_zone)));
+        let title = adhoc_title(title, start, &s.time_zone);
         let m = MeetingRecord {
             event_id: id.clone(),
             title,

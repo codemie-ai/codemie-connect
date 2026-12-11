@@ -224,6 +224,8 @@ struct Inner {
     part: Option<Part>,
     /// When the last part started: the next starts a second later at least, so its stamp differs.
     last_start: Option<i64>,
+    /// Don't record: the meeting whose next call the "Always" setting leaves ([`Recorder::skip`]).
+    skip: Option<String>,
 }
 
 pub struct Recorder {
@@ -365,6 +367,7 @@ impl Recorder {
         let settings = self.sink.settings();
         if armed.is_none() {
             let when = match (&call.meeting_id, settings.other_calls) {
+                (Some(id), _) if settings.calendar == When::Always && self.skipped(id) => When::Ask,
                 (Some(_), _) => settings.calendar,
                 (None, When::Always) => When::Ask,
                 (None, when) => when,
@@ -504,6 +507,23 @@ impl Recorder {
     pub fn cancel(&self) {
         let _turn = self.turn();
         self.arms.cancel();
+    }
+
+    /// Don't record (the popup's Always card): the "Always" setting leaves `meeting_id`'s next
+    /// call, which is offered instead.
+    pub fn skip(&self, meeting_id: String) {
+        let _turn = self.turn();
+        lock(&self.inner).skip = Some(meeting_id);
+    }
+
+    /// Whether Don't record was chosen for `meeting_id`'s call; it is then used up.
+    fn skipped(&self, meeting_id: &str) -> bool {
+        let mut inner = lock(&self.inner);
+        let skipped = inner.skip.as_deref() == Some(meeting_id);
+        if skipped {
+            inner.skip = None;
+        }
+        skipped
     }
 
     fn ready(&self) -> Result<()> {

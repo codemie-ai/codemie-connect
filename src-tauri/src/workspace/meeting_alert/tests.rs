@@ -531,3 +531,436 @@ fn join_on_a_meeting_that_changed_since_it_popped_up_opens_nothing() {
     }
     assert!(core.alerts().open().is_empty(), "both left the popup");
 }
+
+// ---- Recording (spec §4): the cards a plugin's `recording` feature adds.
+
+use crate::recording::settings::When;
+use crate::recording::{
+    stamp, ArmBy, CallInfo, Recorder, RecorderEvent, RecorderSink, RecorderState,
+};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Turns Connect's `recording` feature on, as the Meeting Recorder plugin does.
+struct RecordingOn;
+
+impl crate::workspace::plugin_data::PluginCaller for RecordingOn {
+    fn call_plugin(
+        &self,
+        _plugin: &str,
+        _command: &str,
+        _args: Value,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+        Box::pin(async { Err("not_found".into()) })
+    }
+
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        ["recording".to_string()].into()
+    }
+}
+
+/// A signed-in core with recording on, the reminder popup on or off, calendar meetings recorded as
+/// `calendar` says, and a recorder over it whose clock the test moves.
+struct Rec {
+    core: Arc<Core>,
+    recorder: Arc<Recorder>,
+    clock: Arc<AtomicI64>,
+    _dir: tempfile::TempDir,
+}
+
+impl Rec {
+    fn new(popup: bool, calendar: When) -> Rec {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        crate::testing::signed_in(&core);
+        core.set_plugin_caller(Arc::new(RecordingOn));
+        {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.meeting_popup = popup;
+            s.meetings.recording.calendar = calendar;
+            r.settings_update(&s).unwrap();
+        }
+        let clock = Arc::new(AtomicI64::new(T * 1000));
+        let ms = clock.clone();
+        let recorder =
+            Recorder::with_clock(core.clone(), Box::new(move || ms.load(Ordering::SeqCst)));
+        core.set_recorder(&recorder);
+        Rec {
+            core,
+            recorder,
+            clock,
+            _dir: dir,
+        }
+    }
+
+    /// Moves the recorder's clock to `t` (Unix seconds); answers `t`.
+    fn at(&self, t: i64) -> i64 {
+        self.clock.store(t * 1000, Ordering::SeqCst);
+        t
+    }
+
+    fn put(&self, e: Record) {
+        self.core.repo().unwrap().put_record(&e).unwrap();
+    }
+
+    fn card(&self, key: &str) -> Option<Alert> {
+        self.core.alerts().find(key).cloned()
+    }
+
+    fn act(&self, key: &str, action: &str, now: i64) -> Result<Value> {
+        self.core.popup_act(key, action, self.at(now))
+    }
+
+    fn opened(&self) -> Vec<String> {
+        self.core
+            .meeting_popup
+            .opener
+            .lock()
+            .unwrap()
+            .opened
+            .clone()
+    }
+
+    /// What the recorder says, as it says it to `Core`.
+    fn hear(&self, e: RecorderEvent) {
+        RecorderSink::emit(&*self.core, e);
+    }
+}
+
+const LINK: &str = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0";
+
+fn adhoc(started: i64, title: Option<&str>, people: &[&str]) -> CallInfo {
+    CallInfo {
+        stamp: stamp(started),
+        started,
+        title: title.map(String::from),
+        people: people.iter().map(|p| p.to_string()).collect(),
+        meeting_id: None,
+    }
+}
+
+#[test]
+fn meeting_card_offers_join_record_when_feature_on() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({})));
+    rec.core.meeting_alerts_round(T);
+    let view = rec.core.popup_view(T).unwrap();
+    let a = &view["alerts"][0];
+    assert_eq!(a["key"], format!("a@{T}"));
+    assert_eq!(a["record"], "ask", "Close · Join · Join & record");
+    // A calendar meeting, not in its call, nothing armed: those stay out of the card.
+    for k in ["kind", "inCall", "phase"] {
+        assert!(a.get(k).is_none(), "{k}: {a}");
+    }
+    assert_eq!(view["remindTell"], true);
+}
+
+#[test]
+fn card_is_unchanged_when_feature_off() {
+    let dir = tempfile::tempdir().unwrap();
+    // The reminder popup off (the default) and calendar meetings on Ask (the default): without
+    // the feature nothing pops up at the start.
+    let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+    crate::testing::signed_in(&core);
+    core.repo()
+        .unwrap()
+        .put_record(&event("a", T, json!({})))
+        .unwrap();
+    core.meeting_alerts_round(T);
+    assert!(core.alerts().open().is_empty());
+    // On: today's card, with today's fields only (Close and Join).
+    let dir = tempfile::tempdir().unwrap();
+    let core = signed_in_core(dir.path());
+    core.repo()
+        .unwrap()
+        .put_record(&event("a", T, json!({})))
+        .unwrap();
+    core.meeting_alerts_round(T);
+    let view = core.popup_view(T).unwrap();
+    let fields: Vec<&str> = view["alerts"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "attendees",
+            "attendeesPartial",
+            "end",
+            "key",
+            "organizer",
+            "people",
+            "preview",
+            "start",
+            "title"
+        ]
+    );
+    assert!(view.get("remindTell").is_none());
+    let key = format!("a@{T}");
+    for action in [
+        "join_record",
+        "record",
+        "not_now",
+        "cancel",
+        "stop",
+        "dont_record",
+    ] {
+        let e = core.popup_act(&key, action, T).unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            ("validation", "Choose Join or Close.")
+        );
+    }
+    // An offer the recorder might still make finds no card to show.
+    RecorderSink::emit(&*core, RecorderEvent::Offer(adhoc(T, None, &[])));
+    assert_eq!(core.alerts().open().len(), 1);
+}
+
+#[test]
+fn in_call_meeting_offers_record() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({})));
+    rec.core.meeting_alerts_round(T);
+    let key = format!("a@{T}");
+    // Join (today's) opens Teams and closes the card...
+    rec.act(&key, "join", T).unwrap();
+    assert_eq!(rec.opened(), [LINK]);
+    assert!(rec.card(&key).is_none());
+    // ...Teams takes the mic: the call is the meeting's, and its card comes back with Record.
+    rec.recorder.call_started(rec.at(T + 20));
+    let a = rec.card(&key).expect("in its call");
+    assert!(a.in_call);
+    assert_eq!(a.phase, Phase::Offer);
+    assert!(!rec.recorder.recording(), "Ask: only offered");
+    // Record records the call into the meeting.
+    rec.act(&key, "record", T + 25).unwrap();
+    assert!(rec.recorder.recording());
+    assert_eq!(
+        rec.card(&key).unwrap().phase,
+        Phase::Recording { since: T + 25 }
+    );
+    // Stop ends the recording and its card.
+    rec.act(&key, "stop", T + 27).unwrap();
+    assert!(!rec.recorder.recording());
+    assert!(rec.card(&key).is_none());
+    // Leaving the call takes an in-call card with it.
+    rec.recorder.call_ended(rec.at(T + 60));
+    rec.put(event("b", T + 3600, json!({})));
+    rec.recorder.call_started(rec.at(T + 3600));
+    let b = format!("b@{}", T + 3600);
+    assert!(rec.card(&b).unwrap().in_call);
+    rec.recorder.call_ended(rec.at(T + 3700));
+    assert!(rec.card(&b).is_none());
+}
+
+#[test]
+fn always_meeting_says_recorded_when_you_join() {
+    let rec = Rec::new(true, When::Always);
+    rec.put(event("a", T, json!({})));
+    rec.put(event("b", T + 3600, json!({})));
+    rec.core.meeting_alerts_round(T);
+    let a = format!("a@{T}");
+    assert_eq!(rec.card(&a).unwrap().record, RecordOffer::Always);
+    let view = rec.core.popup_view(T).unwrap();
+    assert_eq!(view["alerts"][0]["record"], "always");
+    // Join opens Teams; the call records by itself and the card says so.
+    rec.act(&a, "join", T).unwrap();
+    rec.recorder.call_started(rec.at(T + 15));
+    assert!(rec.recorder.recording());
+    assert_eq!(
+        rec.card(&a).unwrap().phase,
+        Phase::Recording { since: T + 15 }
+    );
+    rec.recorder.call_ended(rec.at(T + 600));
+    // Don't record: this meeting's call is offered instead of recorded, and the card offers
+    // Join & record.
+    let b = format!("b@{}", T + 3600);
+    rec.core.meeting_alerts_round(T + 3600);
+    rec.act(&b, "dont_record", T + 3600).unwrap();
+    assert_eq!(rec.card(&b).unwrap().record, RecordOffer::Ask);
+    rec.recorder.call_started(rec.at(T + 3610));
+    assert!(!rec.recorder.recording());
+    assert!(rec.card(&b).unwrap().in_call);
+}
+
+#[test]
+fn ask_shows_at_start_even_when_reminder_popup_is_off() {
+    for (calendar, shows) in [
+        (When::Ask, true),
+        (When::Always, false),
+        (When::Manual, false),
+    ] {
+        let rec = Rec::new(false, calendar);
+        rec.put(event("a", T, json!({})));
+        rec.core.meeting_alerts_round(T - 60);
+        assert!(rec.core.alerts().open().is_empty(), "{calendar:?}");
+        rec.core.meeting_alerts_round(T);
+        let open = rec.core.alerts().open().to_vec();
+        assert_eq!(open.len(), usize::from(shows), "{calendar:?}");
+        if shows {
+            assert_eq!(open[0].record, RecordOffer::Ask);
+        }
+    }
+}
+
+#[test]
+fn adhoc_offer_appears_once_per_call() {
+    let rec = Rec::new(true, When::Ask);
+    rec.recorder.call_started(rec.at(T));
+    let key = format!("call:{}", stamp(T));
+    let c = rec.card(&key).expect("offered");
+    assert_eq!(c.kind, AlertKind::Call);
+    assert_eq!(
+        c.title, "Teams call · 10:00",
+        "no window title: the time, in the workspace's zone"
+    );
+    assert!(c.people.is_empty());
+    let view = rec.core.popup_view(T + 1).unwrap();
+    assert_eq!(view["alerts"][0]["kind"], "call");
+    assert_eq!(view["alerts"][0]["inCall"], true);
+    // Not now: gone, and the same call isn't offered again.
+    rec.act(&key, "not_now", T + 3).unwrap();
+    assert!(rec.card(&key).is_none());
+    rec.hear(RecorderEvent::Offer(adhoc(T, None, &[])));
+    assert!(rec.card(&key).is_none());
+    // The next call is: with the title and people the window shows.
+    rec.recorder.call_ended(rec.at(T + 60));
+    rec.hear(RecorderEvent::Offer(adhoc(
+        T + 120,
+        Some("Call with Anna Koval"),
+        &["Anna Koval"],
+    )));
+    let next = rec
+        .card(&format!("call:{}", stamp(T + 120)))
+        .expect("the next call");
+    assert_eq!(next.title, "Call with Anna Koval");
+    assert_eq!(next.people[0].name, "Anna Koval");
+}
+
+#[test]
+fn adhoc_offer_hides_after_120s() {
+    assert_eq!(CALL_OFFER_S, 120);
+    let rec = Rec::new(false, When::Ask);
+    rec.recorder.call_started(rec.at(T));
+    let key = format!("call:{}", stamp(T));
+    rec.core.meeting_alerts_round(T + CALL_OFFER_S - 1);
+    assert!(
+        rec.card(&key).is_some(),
+        "the reminder popup off doesn't take it"
+    );
+    rec.core.meeting_alerts_round(T + CALL_OFFER_S);
+    assert!(rec.card(&key).is_none());
+    // The call ending takes it at once.
+    rec.recorder.call_ended(rec.at(T + 200));
+    rec.recorder.call_started(rec.at(T + 300));
+    let next = format!("call:{}", stamp(T + 300));
+    assert!(rec.card(&next).is_some());
+    rec.recorder.call_ended(rec.at(T + 310));
+    assert!(rec.card(&next).is_none());
+}
+
+#[test]
+fn join_record_opens_teams_and_arms_then_waits() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({})));
+    rec.core.meeting_alerts_round(T);
+    let key = format!("a@{T}");
+    // Teams doesn't open: nothing is armed, and the error shows as Join's does.
+    rec.core.meeting_popup.opener.lock().unwrap().fail = true;
+    let e = rec.act(&key, "join_record", T).unwrap_err();
+    assert_eq!(e.code, "io");
+    assert_eq!(rec.recorder.state(), RecorderState::Idle { call: None });
+    assert_eq!(rec.card(&key).unwrap().phase, Phase::Offer);
+    // It opens: armed for this meeting, and the card waits.
+    rec.core.meeting_popup.opener.lock().unwrap().fail = false;
+    let view = rec.act(&key, "join_record", T).unwrap();
+    assert_eq!(rec.opened(), [LINK]);
+    match rec.recorder.state() {
+        RecorderState::Armed(arm) => {
+            assert_eq!(
+                (arm.meeting_id.as_deref(), arm.by),
+                (Some("a"), ArmBy::JoinRecord)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(view["alerts"][0]["phase"], json!({"state": "waiting"}));
+    // Cancel drops the arm; the card offers Join & record again.
+    rec.act(&key, "cancel", T + 5).unwrap();
+    assert_eq!(rec.recorder.state(), RecorderState::Idle { call: None });
+    assert_eq!(rec.card(&key).unwrap().phase, Phase::Offer);
+    // Join & record again, and Teams takes the mic: it records, and the card says so.
+    rec.act(&key, "join_record", T + 10).unwrap();
+    rec.recorder.call_started(rec.at(T + 20));
+    assert!(rec.recorder.recording());
+    assert_eq!(
+        rec.card(&key).unwrap().phase,
+        Phase::Recording { since: T + 20 }
+    );
+}
+
+#[test]
+fn recording_card_hides_after_5s() {
+    assert_eq!(RECORDING_CARD_S, 5);
+    let rec = Rec::new(false, When::Ask);
+    rec.recorder.call_started(rec.at(T));
+    let key = format!("call:{}", stamp(T));
+    rec.act(&key, "record", T + 3).unwrap();
+    assert!(rec.recorder.recording());
+    let view = rec.core.popup_view(T + 4).unwrap();
+    assert_eq!(
+        view["alerts"][0]["phase"],
+        json!({"state": "recording", "since": T + 3})
+    );
+    rec.core.meeting_alerts_round(T + 3 + RECORDING_CARD_S - 1);
+    assert!(rec.card(&key).is_some());
+    rec.core.meeting_alerts_round(T + 3 + RECORDING_CARD_S);
+    assert!(rec.card(&key).is_none());
+    assert!(
+        rec.recorder.recording(),
+        "the card hides; the recording goes on"
+    );
+}
+
+#[test]
+fn not_now_never_records() {
+    let rec = Rec::new(true, When::Ask);
+    rec.recorder.call_started(rec.at(T));
+    let key = format!("call:{}", stamp(T));
+    rec.act(&key, "not_now", T + 2).unwrap();
+    assert!(rec.card(&key).is_none());
+    for t in [T + 5, T + 60, T + 600] {
+        rec.core.meeting_alerts_round(t);
+        assert!(!rec.recorder.recording());
+        assert!(rec.card(&key).is_none());
+    }
+    assert!(matches!(
+        rec.recorder.state(),
+        RecorderState::Idle { call: Some(_) }
+    ));
+}
+
+/// The cards with recording on, as the popup window reads them (`meeting_alert_state`).
+#[test]
+fn contract_fixture_meeting_alert_recording_state() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({"title": "Weekly team sync"})));
+    rec.put(event("b", T, json!({"title": "Design review"})));
+    rec.put(event("c", T, json!({"title": "Client onboarding"})));
+    rec.core.meeting_alerts_round(T);
+    // b waits for its call; you're in c's; a Teams call nobody planned is offered.
+    rec.act(&format!("b@{T}"), "join_record", T).unwrap();
+    rec.hear(RecorderEvent::Offer(CallInfo {
+        meeting_id: Some("c".into()),
+        ..adhoc(T + 1, Some("Client onboarding"), &[])
+    }));
+    // A stamp of its own: `stamp` reads the machine's time zone.
+    rec.hear(RecorderEvent::Offer(CallInfo {
+        stamp: "2026-12-10_100002".into(),
+        ..adhoc(T + 2, Some("Call with Anna Koval"), &["Anna Koval"])
+    }));
+    let view = rec.core.popup_view(T + 3).unwrap();
+    crate::plugins::testkit::contract_fixture("meeting-alert-recording-state.json", &view);
+}
