@@ -112,7 +112,15 @@ pub(super) fn store(
 /// A task found on `line` of a meeting's transcript was deleted: the meeting remembers the
 /// line (`removedLines`), so notes made again don't bring the task back. Undo saves the task
 /// itself again. Callers hold [`Core::meeting_lock`].
-pub(crate) fn remember_removed_line(r: &mut Repository, meeting_id: &str, line: u64) -> Result<()> {
+/// A Teams line is remembered as before; any task's title is remembered too (`removedTitles`),
+/// so no other source brings it back.
+pub(crate) fn remember_removed(
+    r: &mut Repository,
+    meeting_id: &str,
+    line: u64,
+    source: &str,
+    title: &str,
+) -> Result<()> {
     let Some(cid) = r.settings()?.active_connection else {
         return Ok(());
     };
@@ -120,11 +128,19 @@ pub(crate) fn remember_removed_line(r: &mut Repository, meeting_id: &str, line: 
         return Ok(());
     };
     let mut m = parse(&record)?;
-    if m.removed_lines.contains(&line) {
+    let title = title.trim();
+    let new_title = !title.is_empty() && !m.removed_titles.iter().any(|t| t == title);
+    let new_line = source == "teams" && !m.removed_lines.contains(&line);
+    if !new_line && !new_title {
         return Ok(());
     }
-    m.removed_lines.push(line);
-    m.removed_lines.sort_unstable();
+    if new_line {
+        m.removed_lines.push(line);
+        m.removed_lines.sort_unstable();
+    }
+    if new_title {
+        m.removed_titles.push(title.to_string());
+    }
     record.data = serde_json::to_value(&m).map_err(storage)?;
     record.revision = id();
     record.updated_at = now();

@@ -368,7 +368,10 @@ pub(crate) fn meetings_round_at(core: &Core, now: i64) -> Result<()> {
     let auto = AutoNotes::read(&r, &c, &jobs)?;
     let mut waiting: Vec<(&String, &MeetingRecord)> = meetings
         .iter()
-        .filter(|(_, (_, m))| m.state == MeetingState::Downloaded)
+        .filter(|(_, (_, m))| {
+            m.state == MeetingState::Downloaded
+                || (super::sources::has_ready(m) && m.docs.is_empty())
+        })
         .map(|(id, (_, m))| (id, m))
         .collect();
     waiting.sort_by(|a, b| b.1.end.cmp(&a.1.end).then_with(|| a.0.cmp(b.0)));

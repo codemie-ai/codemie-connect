@@ -1,0 +1,205 @@
+// A meeting's sources (docs/superpowers/specs/2026-12-11-meeting-recording-design.md §8–§10):
+// the transcript source switch, the speakers bar and "Who's this?", the notes source chip and
+// Remake from, the late Teams banner, task source chips and evidence, recording parts in Files,
+// and the list's source marks, live row and header chip. Views and the controller over fakes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMeetingsController } from '../workspace/meetings-controller.js';
+import { newMeetingsView } from '../workspace/meetings-model.js';
+import { meetings } from '../workspace/view-meetings.js';
+import { newTasksView } from '../workspace/tasks-model.js';
+import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
+
+const NOW = Date.UTC(2026, 11, 9, 12, 0);
+const HOUR = 3_600_000;
+const START = NOW - 2 * HOUR;
+const STAMP = '2026-12-09_100000';
+const iso = ms => new Date(ms).toISOString();
+const ev = (id, data = {}) => ({
+  id, kind: 'event', connectionId: 'c', source: 'calendar:cal-1',
+  data: { title: 'Weekly sync', start: iso(START), end: iso(START + HOUR / 2), joinUrl: `https://teams.microsoft.com/l/${id}`, isOnlineMeeting: true, attendees: [{ name: 'Anna Koval', address: 'anna@example.test' }, { name: 'Marek Novak', address: 'marek@example.test' }], allDay: false, cancelled: false, response: 'accepted', ...data },
+});
+const part = (extra = {}) => ({ stamp: STAMP, start: Math.floor(START / 1000), end: Math.floor(START / 1000) + 1800, state: 'ready', ...extra });
+const doc = (source = 'recording') => ({ id: 'meeting-notes', template: 'meeting-notes', name: 'Meeting notes', file: 'notes.md', version: 1, rev: 1, versions: [], createdAt: Math.floor(NOW / 1000), updatedAt: Math.floor(NOW / 1000), auto: true, edited: false, ...(source ? { source } : {}) });
+const meetingRec = (data = {}) => ({
+  id: 'sync', kind: 'meeting', connectionId: 'c', source: 'calendar:cal-1', revision: 'r1',
+  data: { eventId: 'sync', title: 'Weekly sync', start: iso(START), end: iso(START + HOUR / 2), state: 'ready', transcriptIds: ['t1'], external: 'x', transcriptStart: iso(START + 6 * 60_000), folder: '/m/2026-12-09_100000-weekly-sync', docs: [doc()], main: 'meeting-notes', recordings: [part()], ...data },
+});
+const task = (id, data = {}) => ({ id, kind: 'commitment', workspaceId: 'personal', source: 'local', data: { text: 'Send the deck to Anna', status: 'todo', meetingId: 'sync', line: 0, quote: 'I will send the deck.', quoteAt: 10, speaker: 'Anna Koval', ...data } });
+
+function snapshot({ feature = true, records = [], recorder = null } = {}) {
+  const s = withMeetings(buildSnapshot(NOW, { photo: false, zone: 'UTC' }), NOW);
+  s.records = [...s.records, ev('sync'), ...records];
+  s.features = feature ? ['recording'] : [];
+  if (recorder) s.recorder = recorder;
+  return s;
+}
+
+const recSeg = (at, voice, name, text, nameFrom = 'unknown') => ({ start: START + at * 1000, end: START + at * 1000 + 4000, track: voice ? 'remote' : 'me', voice, name, nameFrom, text, lang: 'en' });
+const TRANSCRIPT = {
+  segments: [{ voice: 'Anna Koval', speaker: 'remote', name: 'Anna Koval', address: 'anna@example.test', start: 2, end: 6, text: 'Welcome back.' }],
+  recording: [{
+    stamp: STAMP,
+    segments: [recSeg(30, null, 'Taylor Morgan', 'Shall we start?', 'me'), recSeg(40, 2, 'Speaker 2', 'Before Teams started.'), recSeg(370, 1, 'Anna Koval', 'Welcome back.', 'teamsTranscript')],
+    speakers: { me: 'Taylor Morgan', voices: [{ voice: 1, name: 'Anna Koval', nameFrom: 'teamsTranscript' }, { voice: 2, name: 'Speaker 2', nameFrom: 'unknown' }] },
+  }],
+  combined: [
+    { at: START + 30_000, end: START + 34_000, name: 'Taylor Morgan', text: 'Shall we start?', from: 'recording' },
+    { at: START + 40_000, end: START + 44_000, name: 'Speaker 2', text: 'Before Teams started.', from: 'recording' },
+    { at: START + 362_000, end: START + 366_000, name: 'Anna Koval', text: 'Welcome back.', from: 'teams' },
+  ],
+  teamsStart: START + 6 * 60_000,
+};
+const reads = transcript => () => ({ transcript, files: { files: [] }, docs: { 'meeting-notes': { text: '# Notes' } } });
+const page = (s, view = {}, transcript = TRANSCRIPT) => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'sync', ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads(transcript), dock: { layouts: {}, locked: false } });
+
+function harness(s) {
+  const calls = { mutate: [] };
+  const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
+  const ctl = createMeetingsController({
+    state, snap: () => s,
+    store: { query: async () => null },
+    mutate: async (op, data) => { calls.mutate.push([op, data]); return { saved: true }; },
+    render: async () => {}, now: () => NOW,
+  });
+  return { ctl, calls, state };
+}
+const control = (dataset = {}) => ({ dataset, closest: () => null });
+
+test('source switch shows only with both sources', () => {
+  const both = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript' });
+  assert.match(both, /data-action="meeting-tr-source"/);
+  for (const label of ['Best of both', 'Teams', 'Recording']) assert.ok(both.includes(`>${label}<`), label);
+  // Teams alone: no switch.
+  const teams = page(snapshot({ records: [meetingRec({ recordings: [] })] }), { tab: 'transcript' }, { segments: TRANSCRIPT.segments });
+  assert.doesNotMatch(teams, /meeting-tr-source/);
+  // The recording alone: its chip, no switch.
+  const alone = page(snapshot({ records: [meetingRec({ transcriptIds: [], external: null })] }), { tab: 'transcript' }, { segments: [], recording: TRANSCRIPT.recording });
+  assert.doesNotMatch(alone, /meeting-tr-source/);
+  assert.match(alone, /rec-src-only/);
+  assert.ok(alone.includes('Before Teams started.'));
+});
+
+test('best of both marks recording stretches', () => {
+  const html = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript', trSource: 'best' });
+  assert.match(html, /class="rec-divider"/);
+  assert.ok(html.includes('From your recording'), html.match(/rec-divider[^]*?<\/div>/)?.[0]);
+  assert.match(html, /rec-line-rec/);
+  // The Teams view is as Teams wrote it.
+  const teams = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript', trSource: 'teams' });
+  assert.doesNotMatch(teams, /rec-divider/);
+  assert.ok(teams.includes('Welcome back.'));
+});
+
+test('who\'s this renames every line of the voice via mutate', async () => {
+  const html = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript', trSource: 'recording' });
+  assert.ok(html.includes('Who’s this?'));
+  assert.match(html, /data-action="meeting-voice-name" data-id="sync" data-stamp="2026-12-09_100000" data-voice="2"/);
+  // Names found and how.
+  assert.ok(html.includes('from Teams transcript'));
+  const h = harness(snapshot({ records: [meetingRec()] }));
+  await h.ctl.handle('meeting-voice-name', control({ id: 'sync', stamp: STAMP, voice: '2', name: 'Marek Novak' }));
+  assert.deepEqual(h.calls.mutate, [['meeting_voice_name', { meetingId: 'sync', stamp: STAMP, voice: 2, name: 'Marek Novak' }]]);
+});
+
+test('notes chip names the source', () => {
+  const rec = page(snapshot({ records: [meetingRec()] }), { tab: 'notes' });
+  assert.ok(rec.includes('Made from: <strong>Your recording</strong>'), rec.match(/rec-madefrom[^]*?<\/span>/)?.[0]);
+  const both = page(snapshot({ records: [meetingRec({ docs: [{ ...doc('combined'), sourceNote: 'Teams + 6 min of your recording' }] })] }), { tab: 'notes' });
+  assert.ok(both.includes('Made from: <strong>Best of both</strong> · Teams + 6 min of your recording'));
+});
+
+test('remake menu lists available sources', () => {
+  const both = page(snapshot({ records: [meetingRec()] }), { tab: 'notes' });
+  assert.ok(both.includes('Remake from'));
+  for (const from of ['combined', 'teams', 'recording']) assert.match(both, new RegExp(`data-action="meeting-remake" data-id="sync" data-from="${from}"(?! disabled)`));
+  const alone = page(snapshot({ records: [meetingRec({ transcriptIds: [], external: null })] }), { tab: 'notes' }, { segments: [], recording: TRANSCRIPT.recording });
+  assert.match(alone, /data-from="teams" disabled/);
+  assert.match(alone, /data-from="combined" disabled/);
+});
+
+test('banner offers remake with both', async () => {
+  const html = page(snapshot({ records: [meetingRec({ teamsAfterNotes: true })] }), { tab: 'notes' });
+  assert.ok(html.includes('The Teams transcript is here'));
+  assert.match(html, /data-action="meeting-remake" data-id="sync" data-from="combined"[^>]*>[^]*?Remake notes with both/);
+  assert.match(html, /data-action="meeting-teams-later"/);
+  assert.doesNotMatch(page(snapshot({ records: [meetingRec()] }), { tab: 'notes' }), /The Teams transcript is here/);
+  const h = harness(snapshot({ records: [meetingRec({ teamsAfterNotes: true })] }));
+  await h.ctl.handle('meeting-teams-later', control({ id: 'sync' }));
+  assert.deepEqual(h.calls.mutate, [['meeting_set', { meetingId: 'sync', teamsAfterNotes: false }]]);
+  await h.ctl.handle('meeting-remake', control({ id: 'sync', from: 'combined' }));
+  assert.equal(h.calls.mutate[1][0], 'meeting_notes');
+  assert.equal(h.calls.mutate[1][1].source, 'combined');
+});
+
+test('task shows source chip and evidence', () => {
+  const records = [meetingRec(), task('t1', { source: 'recording', evidence: [{ source: 'teams', at: 372, quote: 'Send Anna the deck.' }] })];
+  const html = page(snapshot({ records }), { tab: 'tasks' });
+  assert.match(html, /rec-src-chip rec-src-recording/);
+  assert.ok(html.includes('Also heard in the Teams transcript at'));
+  assert.ok(html.includes('1 matched task already on your board — not added again.'));
+  // A task from before recordings is a Teams task.
+  const old = page(snapshot({ records: [meetingRec(), task('t2')] }), { tab: 'tasks' });
+  assert.match(old, /rec-src-chip rec-src-teams/);
+  assert.doesNotMatch(old, /matched task/);
+});
+
+test('list row shows source icons and Ad-hoc tag', () => {
+  const adhoc = { id: 'call:2026-12-09_110000', kind: 'meeting', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'r', data: { eventId: 'call:2026-12-09_110000', title: 'Call with Anna Koval', start: iso(NOW - HOUR), end: iso(NOW - HOUR / 2), state: 'pending', adhoc: { people: ['Anna Koval'] }, recordings: [part({ stamp: '2026-12-09_110000' })] } };
+  const html = page(snapshot({ records: [meetingRec(), adhoc] }));
+  assert.match(html, /class="rec-src-marks" title="Teams transcript and your recording"/);
+  assert.ok(html.includes('Ad-hoc call'));
+});
+
+test('live row and header chip while recording', () => {
+  const recorder = { state: 'recording', stamp: STAMP, meetingId: 'sync', since: Math.floor((NOW - 754_000) / 1000), live: { mode: 'live' } };
+  const html = page(snapshot({ records: [meetingRec({ recordings: [part({ state: 'recording', end: null })] })], recorder }));
+  assert.ok(html.includes('Recording now'));
+  assert.match(html, /class="rec-head-chip"/);
+  assert.ok(html.includes('Recording <time data-rec-clock>12:34</time>'));
+});
+
+test('files tab lists recording parts and whether audio was kept', () => {
+  const html = page(snapshot({ records: [meetingRec()] }), { tab: 'files' });
+  assert.ok(html.includes('Recording · part 1'));
+  assert.ok(html.includes(`recording/${STAMP}/`));
+  assert.ok(html.includes('Audio deleted after transcription'));
+  const s = snapshot({ records: [meetingRec()] });
+  s.settings.meetings.recording = { ...(s.settings.meetings.recording || {}), keepAudio: true };
+  assert.ok(page(s, { tab: 'files' }).includes('mic.wav · remote.wav'));
+  // A part being transcribed shows how far it is.
+  const busy = snapshot({ records: [meetingRec({ recordings: [part({ state: 'transcribing' })] })], recorder: { state: 'transcribing', stamp: STAMP, meetingId: 'sync', progress: 0.62 } });
+  assert.ok(page(busy, { tab: 'files' }).includes('Transcribing your recording · 62%'));
+});
+
+test('problem_part_shows_its_reason', () => {
+  const problem = part({ problems: [{ track: 'remote', reason: 'Connect has no permission to record system audio.' }] });
+  const html = page(snapshot({ records: [meetingRec({ recordings: [problem] })] }), { tab: 'files' });
+  assert.ok(html.includes('Teams audio wasn’t captured'));
+  assert.ok(html.includes('Connect has no permission to record system audio.'));
+  const mic = page(snapshot({ records: [meetingRec({ recordings: [part({ problems: [{ track: 'mic', reason: 'The microphone is off.' }] })] })] }), { tab: 'transcript' });
+  assert.ok(mic.includes('Your microphone wasn’t captured'));
+  const failed = part({ state: 'failed', error: { code: 'speech_failed', message: 'The speech engine stopped.' } });
+  const f = page(snapshot({ records: [meetingRec({ recordings: [failed] })] }), { tab: 'files' });
+  assert.ok(f.includes('The speech engine stopped.'));
+  assert.match(f, /data-action="meeting-rec-retry" data-id="sync" data-stamp="2026-12-09_100000"/);
+});
+
+test('retry_clears_the_error_and_transcribes_again', async () => {
+  const h = harness(snapshot({ records: [meetingRec({ recordings: [part({ state: 'failed', error: { code: 'speech_failed', message: 'x' } })] })] }));
+  await h.ctl.handle('meeting-rec-retry', control({ id: 'sync', stamp: STAMP }));
+  assert.deepEqual(h.calls.mutate, [['meeting_recording_retry', { meetingId: 'sync', stamp: STAMP }]]);
+});
+
+test('feature_off_meeting_view_unchanged', () => {
+  const plain = meetingRec({ recordings: undefined, docs: [doc(null)] });
+  delete plain.data.recordings;
+  const recorded = meetingRec({ teamsAfterNotes: true, recordings: [part({ problems: [{ track: 'remote', reason: 'x' }] })] });
+  const records = extra => [extra, task('t1', { source: 'recording', evidence: [{ source: 'teams', at: 3, quote: 'q' }] })];
+  const plainTask = task('t1');
+  for (const tab of ['notes', 'transcript', 'tasks', 'files']) {
+    const off = page(snapshot({ feature: false, records: records(recorded) }), { tab }, { segments: TRANSCRIPT.segments, recording: TRANSCRIPT.recording, combined: TRANSCRIPT.combined });
+    const today = page(snapshot({ feature: false, records: [plain, plainTask] }), { tab }, { segments: TRANSCRIPT.segments });
+    assert.equal(off, today, tab);
+  }
+});

@@ -17,6 +17,7 @@
 //! `transcripts`, `glossary`, `rules`, `templates` and `notes` are the pure parts. `adhoc` holds
 //! recorded calls: ad-hoc calls' meetings and the parts recorded on a meeting.
 mod adhoc;
+pub(crate) mod dedupe;
 mod docs;
 pub(crate) mod folder;
 mod folder_files;
@@ -33,6 +34,7 @@ mod record;
 mod round;
 pub(crate) mod rules;
 mod save;
+pub(crate) mod sources;
 pub(crate) mod templates;
 #[cfg(test)]
 mod tests;
@@ -41,7 +43,7 @@ pub(crate) mod vtt;
 pub(crate) mod watch;
 
 pub(crate) use adhoc::{adhoc_id, adhoc_title};
-pub(crate) use record::remember_removed_line;
+pub(crate) use record::remember_removed;
 pub(crate) use round::meetings_round_at;
 
 use self::model::{MeAlias, MeetingSettings};

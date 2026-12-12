@@ -523,12 +523,14 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics, source }) {
     if (!templateId) throw new Error('Choose a note template.');
     const knExtra = {};
     if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
     if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
     if (typeof knowledgeCompileTopics === 'boolean') knExtra.knowledgeCompileTopics = knowledgeCompileTopics;
+    // Remake from: the transcript the notes are made from (a recorded meeting only).
+    if (source) knExtra.source = source;
     return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...knExtra }));
   }
 
@@ -999,6 +1001,28 @@ export function createMeetingsController({
       }
       case 'meeting-download': return guarded(id, () => download(id));
       case 'meeting-import': return importDialog(el.dataset?.id || null);
+      // A recorded meeting's sources (only drawn while the recording feature is on).
+      case 'meeting-tr-source':
+        view.trSource = el.dataset.src || 'best';
+        view.speaker = '';
+        return render();
+      case 'meeting-voice-name':
+        return guarded(id, () => mutate('meeting_voice_name', { meetingId: id, stamp: el.dataset.stamp, voice: Number(el.dataset.voice), name: el.dataset.name || '' }));
+      case 'meeting-remake':
+        return guarded(id, async () => {
+          const m = item(id);
+          if (!m) throw missing();
+          const r = record(id)?.data || {};
+          const templateId = docOf(id, r.main)?.template || resolveTemplate(m.ev, m.rec, snap()).id;
+          await makeNotes(id, { templateId, source: el.dataset.from });
+          toast(`Making the notes of “${m.title}” again`, 'success');
+        });
+      case 'meeting-teams-later': return guarded(id, () => mutate('meeting_set', { meetingId: id, teamsAfterNotes: false }));
+      case 'meeting-rec-retry':
+        return guarded(id, async () => {
+          await mutate('meeting_recording_retry', { meetingId: id, stamp: el.dataset.stamp });
+          toast('Transcribing your recording again', 'success');
+        });
       case 'meeting-auto': {
         const on = !!el.checked;
         const m = item(id);

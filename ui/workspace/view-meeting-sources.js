@@ -1,0 +1,224 @@
+// A meeting's sources in the meeting tabs (spec 2026-12-11-meeting-recording-design.md §8–§10,
+// prototypes/meeting-recording states 8 and 12–13): the transcript source switch, the speakers
+// bar with "Who's this?", Best of both's recording stretches, the notes source chip and Remake
+// from, the "Teams transcript is here" banner, task source chips and evidence, recording parts in
+// Files, and the list's source marks, live row and header chip. Pure; everything here shows only
+// while the recording feature is on (`featureOn(state, 'recording')`), so without it a meeting
+// renders exactly as before.
+import { escapeHtml as e } from './store.js';
+import { icon, teamsGlyph } from './icons.js';
+import { avatar, button, emptyState, segmented } from './ui.js';
+import { formatTime } from './format.js';
+import { peopleOf } from './meetings-model.js';
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const SOURCES = { teams: 'Teams transcript', recording: 'Your recording', combined: 'Best of both' };
+const HOW = { me: 'you', picked: 'picked by you', teamsTranscript: 'from Teams transcript', teamsWindow: 'from the Teams window', oneToOne: '1:1' };
+const TRACK = { mic: 'Your microphone wasn’t captured', remote: 'Teams audio wasn’t captured', both: 'Nothing was captured' };
+
+/** What the meeting has recorded, or null while the feature is off or nothing was recorded. */
+export function recOf(p, mc) {
+  if (!p.s?.features?.includes('recording')) return null;
+  const parts = Array.isArray(mc.r.recordings) ? mc.r.recordings : [];
+  const t = mc.data.transcript || {};
+  const ready = parts.some(x => x.state === 'ready');
+  const recLines = (Array.isArray(t.recording) ? t.recording : []).flatMap(x => (x.segments || []).map(seg => ({ ...seg, stamp: x.stamp })));
+  const teams = (Array.isArray(mc.r.transcriptIds) && mc.r.transcriptIds.length > 0) || !!mc.r.imported;
+  const sources = [teams && 'teams', ready && 'recording'].filter(Boolean);
+  const recorder = p.s.recorder?.meetingId === mc.m.id ? p.s.recorder : null;
+  return { parts, ready, recLines, speakers: t.recording || [], combined: Array.isArray(t.combined) ? t.combined : null, sources, teams, recorder };
+}
+
+const sourceGlyph = id => (id === 'combined' ? icon('merge') : id === 'teams' ? teamsGlyph : icon('mic'));
+
+// ---------------------------------------------------------------- parts: problems, failures, progress
+
+/** One note per part that needs saying: a track not captured (with why), a failed pass (with its
+ *  error and Retry), or a pass running (with how far it is). */
+export function partNotes(rec, mc) {
+  return rec.parts.map((x, i) => {
+    const n = rec.parts.length > 1 ? ` (part ${i + 1})` : '';
+    const problems = (x.problems || []).map(pr => `<div class="rec-part-note" role="status">${icon('alert')}<span><strong>${e(TRACK[pr.track] || TRACK.both)}${e(n)}</strong> · ${e(pr.reason)}</span></div>`).join('');
+    if (x.state === 'failed') {
+      return `${problems}<div class="rec-part-note" role="alert">${icon('alert')}<span><strong>The recording wasn’t transcribed${e(n)}</strong> · ${e(x.error?.message || 'Connect couldn’t transcribe this part.')}</span>${button('Retry', { action: 'meeting-rec-retry', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-stamp': x.stamp } })}</div>`;
+    }
+    if (x.state === 'transcribing') {
+      const pct = rec.recorder?.state === 'transcribing' && rec.recorder.stamp === x.stamp ? Math.round(Number(rec.recorder.progress || 0) * 100) : null;
+      return `${problems}<div class="rec-part-note rec-part-busy" role="status">${icon('wave')}<span><strong>Transcribing your recording${pct === null ? '' : ` · ${pct}%`}</strong>${e(n)} · on this computer</span></div>`;
+    }
+    return problems;
+  }).join('');
+}
+
+// ---------------------------------------------------------------- Transcript
+
+/** The speakers bar of a recording view: each voice with how it was named; an unnamed one is
+ *  "Who's this?", a picker of the meeting's people that names every line of that voice. */
+function speakersBar(p, mc, rec, lines) {
+  const voices = new Map();
+  for (const l of lines) {
+    const key = l.voice == null ? `me:${l.name}` : `${l.stamp}:${l.voice}`;
+    const v = voices.get(key) || { key, l, chars: 0 };
+    v.chars += String(l.text || '').length;
+    voices.set(key, v);
+  }
+  const total = [...voices.values()].reduce((n, v) => n + v.chars, 0) || 1;
+  const people = peopleOf(p.s, mc.d).filter(x => x.name);
+  const chip = ({ key, l, chars }) => {
+    const share = Math.round((chars / total) * 100);
+    if (l.nameFrom === 'unknown' && l.voice != null) {
+      const spoke = lines.filter(x => x.stamp === l.stamp && x.voice === l.voice);
+      const items = people.map(x => `<button type="button" class="ws-menu-item rec-who-item" data-action="meeting-voice-name" data-id="${e(mc.m.id)}" data-stamp="${e(l.stamp)}" data-voice="${e(l.voice)}" data-name="${e(x.name)}">${avatar({ name: x.name, size: 22 })}<span class="rec-who-copy"><strong>${e(x.name)}</strong><small>Invited</small></span></button>`).join('');
+      return `<details class="ws-menu rec-who" data-menu="who-${e(mc.m.id)}-${e(key)}"><summary class="ws-mtg-spk rec-spk rec-spk-unknown" title="${e(`${l.name} · not named yet · ${share}% of the talking`)}"><span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span><span>${e(l.name)}</span><small class="rec-how rec-how-ask">Who’s this?</small></summary>
+        <div class="ws-menu-panel rec-who-panel"><div class="ws-menu-label">Who’s ${e(l.name)}?</div><p class="rec-who-hint">Spoke ${plural(spoke.length, 'time')}. Every line of this voice gets the name.</p>${items || '<p class="rec-who-hint">Nobody was invited.</p>'}</div></details>`;
+    }
+    const on = p.v.speaker === key;
+    return `<button type="button" class="ws-mtg-spk rec-spk${on ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="${e(key)}" aria-pressed="${on}" title="${e(`${l.name} · ${HOW[l.nameFrom] || ''} · ${share}% of the talking`)}">${avatar({ name: l.name, size: 18 })}<span>${e(l.nameFrom === 'me' ? 'You' : String(l.name).split(/\s+/)[0])}</span>${HOW[l.nameFrom] ? `<small class="rec-how">${e(HOW[l.nameFrom])}</small>` : ''}<i style="--w:${share}%"></i></button>`;
+  };
+  const sorted = [...voices.values()].sort((a, b) => (a.l.voice == null ? -1 : b.l.voice == null ? 1 : b.chars - a.chars));
+  return `<div class="ws-mtg-speakers rec-speakers" role="group" aria-label="Speakers and how each was named"><button type="button" class="ws-mtg-spk${!p.v.speaker ? ' ws-mtg-on' : ''}" data-action="meeting-speaker-filter" data-key="" aria-pressed="${!p.v.speaker}">Everyone</button>${sorted.map(chip).join('')}</div>`;
+}
+
+/** The view the transcript shows: `best`, `teams` or `recording`. */
+export function trView(p, rec) {
+  if (rec.sources.length < 2) return rec.sources.includes('teams') ? 'teams' : 'recording';
+  return ['best', 'teams', 'recording'].includes(p.v.trSource) ? p.v.trSource : 'best';
+}
+
+/** The source switch: Best of both · Teams · Recording with both, the recording's chip alone. */
+export function sourceSwitch(p, mc, rec, view) {
+  if (rec.sources.length > 1) {
+    const hint = { best: 'Teams’ transcript, and your recording where Teams has nothing', teams: 'As Teams wrote it', recording: 'Transcribed on this computer · the whole call' }[view];
+    return `<div class="rec-src-switch">${segmented([['best', 'Best of both'], ['teams', 'Teams'], ['recording', 'Recording']], view, 'meeting-tr-source', 'src', 'Transcript source')}<span class="ws-muted ws-hint">${e(hint)}</span></div>`;
+  }
+  if (rec.sources[0] === 'recording') {
+    const why = mc.r.adhoc ? 'An ad-hoc call: Teams keeps no transcript of these' : 'Teams has no transcript of this meeting, so the recording is the only one';
+    return `<div class="rec-src-switch"><span class="rec-src-only">${icon('mic')}Your recording</span><span class="ws-muted ws-hint">${e(why)}</span></div>`;
+  }
+  return '';
+}
+
+/** The recording's lines (`recording`) or Best of both's (`best`), with the speakers bar; Best of
+ *  both marks where the recording fills in. */
+export function recTranscript(p, mc, rec, view) {
+  const q = String(p.v.tq || '').trim().toLowerCase();
+  const recLines = rec.recLines;
+  const lines = view === 'best' && rec.combined
+    ? rec.combined.map(x => ({ start: x.at, name: x.name, text: x.text, from: x.from, voice: null, nameFrom: x.from === 'teams' ? 'teamsTranscript' : null }))
+    : recLines.map(x => ({ ...x, from: 'recording' }));
+  const keyOf = l => (l.voice == null ? `me:${l.name}` : `${l.stamp}:${l.voice}`);
+  const shown = lines.filter(l => (!p.v.speaker || keyOf(l) === p.v.speaker || (view === 'best' && l.name === p.v.speaker)) && (!q || String(l.text || '').toLowerCase().includes(q)));
+  let rows = '';
+  let inRec = false;
+  let prev = null;
+  for (const l of shown) {
+    if (view === 'best' && l.from === 'recording' && !inRec) {
+      const why = rec.combined && l.start < (rec.combined.find(x => x.from === 'teams')?.at ?? Infinity) ? 'before Teams transcription started' : 'where Teams has nothing';
+      rows += `<div class="rec-divider" role="separator">${icon('mic')}<span>From your recording · ${why}</span></div>`;
+      inRec = true; prev = null;
+    } else if (view === 'best' && l.from === 'teams' && inRec) {
+      rows += `<div class="rec-divider rec-divider-teams" role="separator">${teamsGlyph}<span>Teams transcript</span></div>`;
+      inRec = false; prev = null;
+    }
+    const same = prev && prev.name === l.name;
+    prev = l;
+    rows += `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${view === 'best' && l.from === 'recording' ? ' rec-line-rec' : ''}">
+      <span class="ws-mtg-line-time">${e(formatTime(Number(l.start) || 0, p.zone))}</span>
+      <span class="ws-mtg-line-face">${same ? '' : avatar({ name: l.name, size: 28 })}</span>
+      <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(l.name)}</strong>`}<p>${e(l.text)}</p></div>
+    </div>`;
+  }
+  const fromRec = lines.filter(l => l.from === 'recording').length;
+  const info = `${plural(lines.length, 'line')}${view === 'best' ? ` · ${plural(fromRec, 'line')} from your recording` : ''}${q ? ` · ${plural(shown.length, 'match', 'matches')}` : ''}`;
+  return `<div class="ws-mtg-tr-toolbar">
+      <label class="ws-search">${icon('search')}<input id="meeting-transcript-search" type="search" placeholder="Find in transcript" value="${e(p.v.tq || '')}" aria-label="Find in transcript" autocomplete="off"></label>
+      ${speakersBar(p, mc, rec, recLines)}
+    </div>
+    <p class="ws-mtg-tr-info ws-muted">${info}</p>
+    <div class="ws-card ws-mtg-lines">${rows || emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' })}</div>`;
+}
+
+// ---------------------------------------------------------------- Notes
+
+/** "The Teams transcript is here": notes made from the recording alone, Teams' came after. */
+export function teamsBanner(mc, rec) {
+  if (!mc.r.teamsAfterNotes || mc.run?.kind === 'meeting_notes') return '';
+  return `<div class="ws-banner rec-banner-teams" role="status">${teamsGlyph}<div><strong>The Teams transcript is here</strong><p>These notes were made from your recording, as Teams had no transcript in time. Remake them with both for Teams’ names and the parts your recording heard first.</p></div><div class="ws-actions">${button('Not now', { action: 'meeting-teams-later', variant: 'ghost', size: 'sm', attrs: { 'data-id': mc.m.id } })}${button('Remake notes with both', { action: 'meeting-remake', variant: 'magic', iconName: 'sparkles', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-from': 'combined' } })}</div></div>`;
+}
+
+/** "Made from: Best of both · Teams + 6 min of your recording" and Remake from ▾. */
+export function madeFrom(mc, rec, doc) {
+  const from = doc?.source || (rec.teams ? 'teams' : 'recording');
+  const extra = doc?.sourceNote || (mc.r.adhoc && from === 'recording' ? 'Ad-hoc call · no Teams transcript' : '');
+  const has = id => (id === 'combined' ? rec.sources.length > 1 : rec.sources.includes(id));
+  const item = (id, sub) => `<button type="button" class="ws-menu-item rec-remake-item${from === id ? ' ws-mtg-menu-on' : ''}" data-action="meeting-remake" data-id="${e(mc.m.id)}" data-from="${id}"${has(id) ? '' : ' disabled'}>${sourceGlyph(id)}<span class="rec-remake-copy"><strong>${e(SOURCES[id])}</strong><small>${e(has(id) ? sub : id === 'recording' ? 'Not recorded' : 'No Teams transcript for this meeting')}</small></span>${from === id ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
+  const remake = `<details class="ws-menu ws-menu-right rec-remake" data-menu="remake-${e(mc.m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-sm" title="Make these notes again from another transcript">Remake from${icon('chevron-down')}</summary><div class="ws-menu-panel rec-remake-panel"><div class="ws-menu-label">Make the notes again from</div>
+    ${item('combined', 'Teams, with your recording where Teams has nothing')}
+    ${item('teams', 'Only what Teams transcribed')}
+    ${item('recording', 'The whole call, transcribed on this computer')}
+    <p class="rec-remake-hint ws-hint ws-muted">A new version; the current one stays in the version list.</p></div></details>`;
+  return `<div class="rec-madefrom"><span class="rec-madefrom-chip" title="The transcript these notes were made from">${sourceGlyph(from)}<span>Made from: <strong>${e(SOURCES[from])}</strong>${extra ? ` · ${e(extra)}` : ''}</span></span>${remake}</div>`;
+}
+
+// ---------------------------------------------------------------- Tasks
+
+const CHIP = {
+  teams: [teamsGlyph, 'Teams', 'Found in the Teams transcript'],
+  recording: [icon('mic'), 'Recording', 'Found in your recording'],
+  combined: [icon('merge'), 'Both', 'Found in Best of both: the Teams transcript and your recording'],
+};
+/** The chip of where a task was found (a task from before recordings is a Teams task). */
+export const taskSourceChip = t => {
+  const [glyph, label, title] = CHIP[t.data.source] || CHIP.teams;
+  return `<span class="ws-mtg-chip rec-src-chip rec-src-${e(t.data.source || 'teams')}" title="${e(title)}">${glyph}<span>${label}</span></span>`;
+};
+const HEARD = { teams: 'the Teams transcript', recording: 'your recording', combined: 'Best of both' };
+/** Where a task was heard again: "Also heard in your recording at 0:12". */
+export const taskEvidence = t => (Array.isArray(t.data.evidence) ? t.data.evidence : []).map(x => {
+  const at = Math.max(0, Math.floor(Number(x.at) || 0));
+  return `<p class="rec-evidence">${icon('quote')}<span>Also heard in ${e(HEARD[x.source] || 'the transcript')} at ${Math.floor(at / 60)}:${String(at % 60).padStart(2, '0')}: “${e(x.quote)}”</span></p>`;
+}).join('');
+/** "1 matched task already on your board — not added again." */
+export function matchedLine(tasks) {
+  const n = tasks.filter(t => Array.isArray(t.data.evidence) && t.data.evidence.length).length;
+  return n ? `<div class="rec-matched">${icon('check-circle')}<span>${plural(n, 'matched task')} already on your board — not added again.</span></div>` : '';
+}
+
+// ---------------------------------------------------------------- Files
+
+/** Each recorded part: its text files in `recording/<stamp>/`, and whether its audio was kept. */
+export function recFiles(p, mc, rec) {
+  const keep = !!p.s.settings?.meetings?.recording?.keepAudio;
+  const what = [['segments.json', 'Your recording’s transcript: who said what, and when'], ['speakers.json', 'The voices, their names and how each was found'], ['meta.json', 'Devices, tracks, speech model; audio deleted or kept']];
+  const fileRow = (name, sub) => `<div class="ws-mtg-file"><span class="ws-mtg-file-icon">${icon('file-code')}</span><div class="ws-mtg-file-copy"><strong>${e(name)}</strong><small>${e(sub)}</small></div><span class="ws-mtg-file-size"></span><span class="ws-mtg-file-act"></span></div>`;
+  return rec.parts.map((x, i) => {
+    const busy = x.state === 'recording' || x.state === 'transcribing';
+    const rows = x.state === 'ready' ? what.map(([n, sub]) => fileRow(n, sub)).join('') : fileRow(`recording/${x.stamp}/`, busy ? 'Written when the call ends: text only' : 'Nothing written');
+    const audio = busy
+      ? `<div class="rec-audio-row">${icon('wave')}<div><strong>Audio · 2 tracks</strong><small>${x.state === 'recording' ? 'Recording now' : 'Being transcribed'} · in Connect’s data folder, not here</small></div></div>`
+      : keep
+        ? `<div class="rec-audio-row">${icon('wave')}<div><strong>mic.wav · remote.wav</strong><small>In Connect’s data folder · kept (Keep audio files is on)</small></div></div>`
+        : `<div class="rec-audio-row rec-audio-gone">${icon('wave')}<div><strong>Audio deleted after transcription</strong><small>Keep audio files is off</small></div></div>`;
+    return `<div class="rec-files-group"><h4>${icon('mic')}Recording · part ${i + 1}</h4><code class="ws-mtg-path">recording/${e(x.stamp)}/</code></div><div class="ws-mtg-files">${rows}</div>${audio}`;
+  }).join('') + (rec.parts.length ? `<p class="ws-hint ws-muted">${icon('shield')} Only text is saved with the meeting. Audio stays in Connect’s data folder on this computer — never in this folder, which may sync to OneDrive or iCloud.</p>` : '');
+}
+
+// ---------------------------------------------------------------- the list and the header
+
+/** The row's source marks: Teams transcript, recording, or both. */
+export function sourceMarks(rec) {
+  if (!rec || !rec.sources.length || (rec.sources.length === 1 && rec.sources[0] === 'teams' && !rec.parts.length)) return '';
+  const title = rec.sources.length > 1 ? 'Teams transcript and your recording' : rec.sources[0] === 'teams' ? 'Teams transcript' : 'Your recording';
+  return `<span class="rec-src-marks" title="${title}" aria-label="${title}">${rec.sources.includes('teams') ? teamsGlyph : ''}${rec.sources.includes('recording') ? icon('mic') : ''}</span>`;
+}
+
+/** Whether the recorder records this meeting now. */
+export const recordingNow = rec => rec?.recorder?.state === 'recording';
+
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+/** The header's "● Recording 12:34 · Stop" chip while the meeting records. */
+export function headChip(p, rec) {
+  if (!recordingNow(rec)) return '';
+  const secs = Math.max(0, Math.floor(p.now / 1000) - Number(rec.recorder.since || 0));
+  return `<span class="rec-head-chip" role="group" aria-label="Recording"><span class="rec-dot rec-dot-live"></span><span>Recording <time data-rec-clock>${clock(secs)}</time></span><button type="button" class="rec-head-stop" data-action="rec-stop" title="Stop recording">Stop</button></span>`;
+}

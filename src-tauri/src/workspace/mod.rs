@@ -289,16 +289,15 @@ impl crate::recording::RecorderSink for Core {
             E::Transcribed {
                 stamp,
                 meeting_id,
-                ok,
                 error,
+                ..
             } => {
-                if let Err(e) = self.recording_part_transcribed(meeting_id, stamp, error.clone()) {
+                if let Err(e) = self.recording_transcribed(meeting_id, stamp, error.clone()) {
                     log::warn!(
                         "recording: part {stamp}'s transcript wasn't noted: {}",
                         e.message
                     );
                 }
-                self.tell_recording_transcribed(stamp, *ok);
             }
             E::Offer(_) | E::Changed => {}
         }
@@ -1815,9 +1814,11 @@ impl Core {
             | Operation::MeetingDownload
             | Operation::MeetingImport
             | Operation::MeetingSpeakers => self.meeting_op(&req)?,
-            Operation::MeetingNotes | Operation::MeetingSet | Operation::MeetingDoc => {
-                self.notes_op(&req)?
-            }
+            Operation::MeetingNotes
+            | Operation::MeetingSet
+            | Operation::MeetingDoc
+            | Operation::MeetingVoiceName
+            | Operation::MeetingRecordingRetry => self.notes_op(&req)?,
             Operation::TemplateSave
             | Operation::TemplateDelete
             | Operation::MeetingRuleSave

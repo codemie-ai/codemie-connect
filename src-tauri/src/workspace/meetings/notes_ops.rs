@@ -8,6 +8,7 @@ use super::notes::WISHES_MAX;
 use super::notes_job::{folder_name, steps_for};
 use super::record::*;
 use super::rules::{self, Rule};
+use super::sources::{self, Source};
 use super::templates::{self, Template};
 use crate::ai::stream::{AiError, ErrorClass};
 use crate::workspace::{ai::chosen_profile, graph, models::*, new_job, Core};
@@ -31,6 +32,8 @@ impl Core {
             Operation::MeetingNotes => self.queue_notes(req),
             Operation::MeetingSet => self.meeting_set(req),
             Operation::MeetingDoc => self.meeting_doc(req),
+            Operation::MeetingVoiceName => self.meeting_voice_name(req),
+            Operation::MeetingRecordingRetry => self.meeting_recording_retry(req),
             _ => Err(invalid("Unsupported operation.")),
         }
     }
@@ -104,10 +107,19 @@ impl Core {
         let in_teams = m.state == MeetingState::Available
             && m.external.as_deref().is_some_and(|e| !e.is_empty())
             && !m.transcript_ids.is_empty();
-        if !saved(m.state) && !in_teams {
+        let recorded = sources::has_ready(&m);
+        if !saved(m.state) && !in_teams && !recorded {
             return Err(no_transcript());
         }
-        if saved(m.state)
+        let source = match req.data.get("source") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .and_then(Source::parse)
+                    .ok_or_else(|| invalid("Choose Teams, your recording or Best of both."))?,
+            ),
+        };
+        if (saved(m.state) || recorded)
             && !m
                 .folder
                 .as_deref()
@@ -116,7 +128,7 @@ impl Core {
         {
             return Err(folder_missing());
         }
-        if in_teams && !saved(m.state) && !graph::transcripts_permitted(&t.c) {
+        if in_teams && !saved(m.state) && !recorded && !graph::transcripts_permitted(&t.c) {
             return Err(transcripts_off());
         }
         let mut r = self.repo()?;
@@ -180,7 +192,7 @@ impl Core {
         let policy = r.policy(Some(&t.w.id), Some(&t.c.id))?;
         let extract = find_tasks && template.extract_tasks;
         let steps = steps_for(
-            !saved(m.state),
+            in_teams && !saved(m.state),
             &template.name,
             extract,
             folder_name(&m).as_deref(),
@@ -196,6 +208,9 @@ impl Core {
         }
         if let Some(ct) = knowledge_compile_topics {
             payload["knowledgeCompileTopics"] = json!(ct);
+        }
+        if let Some(source) = source {
+            payload["source"] = source.as_str().into();
         }
         let job = new_job(
             "meeting_notes",
@@ -246,8 +261,85 @@ impl Core {
             m.knowledge_vault =
                 valid_knowledge_vault(v, "knowledgeVault", "Choose a Knowledge vault.")?;
         }
+        if let Some(v) = req.data.get("teamsAfterNotes") {
+            // "Not now" on the Teams transcript is here banner.
+            if v != false {
+                return Err(invalid("The banner can only be dismissed."));
+            }
+            m.teams_after_notes = false;
+        }
         store(&mut r, &t.c, &source, &m)?;
         Ok(json!({"saved": true}))
+    }
+
+    /// `meeting_voice_name {meetingId, stamp, voice, name}`: "Who's this?" names every line of a
+    /// recorded voice in this meeting (`picked by you`); an empty name takes the choice back.
+    /// The part's `speakers.json` and `segments.json` and `transcript.md` are written again.
+    fn meeting_voice_name(&self, req: &Request) -> Result<Value> {
+        let t = self.target(req)?;
+        let stamp = required(&req.data, "stamp", 200)?.to_string();
+        let voice = req.data["voice"]
+            .as_u64()
+            .filter(|v| (1..=255).contains(v))
+            .ok_or_else(|| invalid("Choose a voice."))?;
+        let name = req.data["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| n.chars().count() <= 200 && !n.contains('\0'))
+            .ok_or_else(|| invalid("Choose who this is."))?
+            .to_string();
+        let mut r = self.repo()?;
+        let (mut m, event, source) = self.current(&r, &t.c, &t.id)?;
+        if !m.recordings.iter().any(|p| p.stamp == stamp) {
+            return Err(invalid("That part isn’t recorded in this meeting."));
+        }
+        let dir = m
+            .folder
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir())
+            .ok_or_else(folder_missing)?;
+        let key = format!("{stamp}:{voice}");
+        if name.is_empty() {
+            m.voice_names.remove(&key);
+        } else {
+            m.voice_names.insert(key, name);
+        }
+        let teams = sources::teams_segments(&dir);
+        sources::rename_voices(&dir, &m, &teams);
+        let zone = r.settings()?.time_zone;
+        let header = super::folder_files::header_lines(&m, event.as_ref(), &zone);
+        sources::write_best(&dir, &m, &header);
+        store(&mut r, &t.c, &source, &m)?;
+        Ok(json!({"saved": true}))
+    }
+
+    /// `meeting_recording_retry {meetingId, stamp}`: Retry on a failed part: its error goes (the
+    /// work folder's `transcribe.error` too) and the recorder transcribes it again.
+    fn meeting_recording_retry(&self, req: &Request) -> Result<Value> {
+        let t = self.target(req)?;
+        let stamp = required(&req.data, "stamp", 200)?.to_string();
+        let mut r = self.repo()?;
+        let (mut m, _, source) = self.current(&r, &t.c, &t.id)?;
+        let part = m
+            .recordings
+            .iter_mut()
+            .find(|p| p.stamp == stamp && p.state == PartState::Failed)
+            .ok_or_else(|| invalid("This part isn’t waiting to be tried again."))?;
+        let work = crate::recording::capture::work_dir(&self.paths.data, &stamp);
+        match std::fs::remove_file(work.join(crate::recording::capture::TRANSCRIBE_ERROR)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(invalid("Connect can’t clear this part’s error.")),
+        }
+        part.state = PartState::Transcribing;
+        part.error = None;
+        store(&mut r, &t.c, &source, &m)?;
+        drop(r);
+        if let Some(recorder) = self.recorder() {
+            recorder.transcribe(stamp, t.id.clone());
+        }
+        Ok(json!({"queued": true}))
     }
 
     /// `meeting_doc {meetingId, docId, action, version?, text?, baseVersion?, baseRev?}`: `main`
