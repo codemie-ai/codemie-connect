@@ -40,8 +40,11 @@ restage: ## Re-download Node and reinstall the CLI tree from scratch
 
 ## ---- Run ---------------------------------------------------------------
 
-dev: | $(NODE_BIN) ## Run the app locally with hot reload (cargo tauri dev)
-	cd $(TAURI_DIR) && $(CARGO) tauri dev
+dev: | $(NODE_BIN) ## Run the app locally with hot reload (cargo tauri dev), with the speech runtime
+	@# Apple Silicon only, like the speech runtime; offline, the app still runs without transcription.
+	@if [ "$$(uname -sm)" = "Darwin arm64" ]; then \
+	  scripts/stage-speech.sh || echo "[dev] no speech runtime: transcription is off in this run"; fi
+	cd $(TAURI_DIR) && CODEMIE_SPEECH_LIB_DIR="$(CURDIR)/assets/macos/speech" $(CARGO) tauri dev
 
 run: dev ## Alias for dev
 

@@ -145,7 +145,7 @@ struct Api {
 
 /// The bound library, loaded on the first call.
 fn api() -> Result<&'static Api> {
-    static API: OnceLock<std::result::Result<Api, String>> = OnceLock::new();
+    static API: OnceLock<std::result::Result<Api, Unloaded>> = OnceLock::new();
     API.get_or_init(|| {
         let loaded = load();
         if let Err(why) = &loaded {
@@ -160,9 +160,50 @@ fn api() -> Result<&'static Api> {
     .map_err(|why| {
         WorkspaceError::new(
             "speech_unavailable",
-            format!("Transcription on this computer isn't available: {why}. Reinstall Connect to restore it."),
+            unavailable(why, cfg!(debug_assertions)),
         )
     })
+}
+
+/// Why the speech library isn't loaded.
+#[derive(Debug)]
+enum Unloaded {
+    /// No copy of it where Connect looks: this build doesn't include it.
+    Missing,
+    /// A copy is there but doesn't load or lacks a symbol: the install is damaged.
+    Broken(String),
+}
+
+impl From<String> for Unloaded {
+    fn from(why: String) -> Self {
+        Unloaded::Broken(why)
+    }
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unloaded::Missing => write!(f, "{LIBRARY} isn't in this build"),
+            Unloaded::Broken(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What the person reads when transcription is off for want of the library: only a damaged
+/// install is mended by reinstalling. `dev`: a debug build, which can load it from a folder.
+fn unavailable(why: &Unloaded, dev: bool) -> String {
+    match why {
+        Unloaded::Missing if dev => format!(
+            "This development build has no speech runtime ({LIBRARY}). `make dev` fetches it; \
+             or run scripts/stage-speech.sh and set CODEMIE_SPEECH_LIB_DIR to assets/macos/speech."
+        ),
+        Unloaded::Missing => "This copy of Connect was built without on-device transcription. \
+             Install Connect from its installer to get it."
+            .to_string(),
+        Unloaded::Broken(why) => format!(
+            "Transcription on this computer isn't available: {why}. Reinstall Connect to restore it."
+        ),
+    }
 }
 
 /// Where the library may be: next to the app, and in debug builds `CODEMIE_SPEECH_LIB_DIR`.
@@ -184,12 +225,12 @@ fn library_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn load() -> std::result::Result<Api, String> {
+fn load() -> std::result::Result<Api, Unloaded> {
     let path = library_dirs()
         .into_iter()
         .map(|d| d.join(LIBRARY))
         .find(|p| p.is_file())
-        .ok_or_else(|| format!("{LIBRARY} isn't installed with Connect"))?;
+        .ok_or(Unloaded::Missing)?;
     // SAFETY: loads NeMo-Speech.cpp, whose initializers only set up its own state.
     let library = unsafe { open(&path) }.map_err(|e| format!("{}: {e}", path.display()))?;
     // SAFETY: each symbol is bound to its asr.h / diar.h signature.
@@ -554,6 +595,26 @@ impl Diarizer for NemoDiarizer {
 mod tests {
     use super::*;
     use crate::recording::speech::{models, vad, Transcriber};
+
+    #[test]
+    fn only_a_damaged_install_asks_for_a_reinstall() {
+        let shipped_without = unavailable(&Unloaded::Missing, false);
+        assert!(
+            shipped_without.contains("built without"),
+            "{shipped_without}"
+        );
+        assert!(!shipped_without.contains("Reinstall"), "{shipped_without}");
+        let dev = unavailable(&Unloaded::Missing, true);
+        assert!(
+            dev.contains("make dev") && !dev.contains("Reinstall"),
+            "{dev}"
+        );
+        let broken = unavailable(&Unloaded::Broken("no symbol x".into()), false);
+        assert!(
+            broken.contains("no symbol x") && broken.contains("Reinstall Connect"),
+            "{broken}"
+        );
+    }
 
     #[test]
     fn words_group_into_sentences() {
