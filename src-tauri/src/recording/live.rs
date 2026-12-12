@@ -27,7 +27,7 @@ pub const PROBE_S: usize = 10;
 /// The spec's live budget is 2 threads; NeMo-Speech.cpp 0.3.1 can't be told, so the probe counts
 /// CPU time over this many threads instead.
 const PROBE_THREADS: f64 = 2.0;
-const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+pub const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivePolicy {

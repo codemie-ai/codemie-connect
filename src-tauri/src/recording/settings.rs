@@ -62,6 +62,7 @@ pub struct RecordingSettings {
     pub keep_audio: bool,
     /// Whether this computer keeps up with the live transcript, as [`super::live::probe_and_store`]
     /// found; `None` until it was tried.
+    #[serde(default)]
     pub live_capable: Option<bool>,
 }
 

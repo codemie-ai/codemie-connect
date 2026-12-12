@@ -54,6 +54,9 @@ import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
+import { createRecordingController } from './recording-settings-controller.js';
+import { clockOf, recorderView } from './recorder-model.js';
+import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
@@ -161,6 +164,8 @@ const codemie = createCodemieController({
   canRender: () => ready && !recovering && !modalOpen(),
   editing: () => editing() && !!document.activeElement?.closest('.ws-settings-content,#cm-sheet-host'),
   claudeReady: () => claudeProfileReady(),
+  // Health lists meeting recording's missing permissions while a plugin turns recording on.
+  recordingHealth: () => (snap()?.features?.includes('recording') ? state.recording?.status : null),
   // A CodeMie change that alone moves the update items (an agent update found, the CLI version)
   // redraws the bell, Decisions and the Settings dot on any page.
   updatesMoved: () => drawnUpdates !== null && updatesSignature(updatesNow()) !== drawnUpdates,
@@ -299,8 +304,16 @@ const shellMarkup = () => {
     settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
     sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
     meetingsHidden: state.meetings.hidden,
+    // Meeting recording, only while a plugin turns it on: the centre control and the mic menu.
+    recorder: recordingShown(),
   });
 };
+
+/** The top bar's recorder, or null with recording off (the top bar as before). */
+function recordingShown() {
+  const v = recorderView({ snapshot: snap(), recording: state.recording });
+  return v.kind === 'hidden' ? null : v;
+}
 
 /** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
  *  the CodeMie state. */
@@ -486,7 +499,10 @@ async function render() {
     layout: layoutContext(),
     codemieCard: codemie.todayCard(),
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
+    recordingPlugin: (state.installedPlugins || []).find(p => (p.turnsOn || []).some(f => f.id === 'recording')),
   };
+  // Settings › Recording and Health read the setup status once they are shown.
+  if (recordingUi?.on() && state.route === 'settings' && ['meetings-recording', 'cm-health'].includes(state.settingsTab)) refreshRecording();
   if (state.route === 'inbox') ensureSelection(s);
   // A Reply all choice belongs to the message it was made for.
   if (state.replyAllChoice && state.replyAllChoice.id !== state.selectedMessage) state.replyAllChoice = null;
@@ -585,7 +601,7 @@ function showFocusLine() {
 // content is replaced while it stays open, and it is removed when it closes.
 function renderSheet() {
   let host = document.getElementById('cm-sheet-host');
-  const html = codemie.sheet();
+  const html = codemie.sheet() || recordingSheet();
   // Plugin frames lie in their own layer over the page: the sheet keeps them out of reach too.
   const pluginLayer = document.querySelector('.ws-plugin-layer');
   if (!html) {
@@ -622,6 +638,28 @@ function renderSheet() {
 }
 
 const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
+
+/** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
+function recordingSheet() {
+  const sh = state.recording?.setup;
+  return sh?.open && snap()?.features?.includes('recording') ? setupSheet(sh, state.recording.status, snap(), state.recording.error) : '';
+}
+
+/** Reads the recording setup status again (at most every 5 s) and redraws when it was read. */
+function refreshRecording() {
+  recordingUi?.refresh().then(read => { if (read && ready && !modalOpen()) render().catch(fail); }).catch(() => {});
+}
+
+/** A download's bytes, in place: the Settings row and the setup sheet's. */
+function patchRecordingProgress(models) {
+  for (const m of models) {
+    const p = modelProgress(m);
+    for (const el of document.querySelectorAll(`[data-model-bar="${CSS.escape(m.id)}"]`)) el.style.width = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-pct="${CSS.escape(m.id)}"]`)) el.textContent = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-bytes="${CSS.escape(m.id)}"]`)) el.textContent = progressText(m);
+  }
+  return true;
+}
 
 // ⌃` shows or hides the terminal (VS Code's key), from anywhere in the window.
 document.addEventListener('keydown', ev => {
@@ -797,6 +835,13 @@ const pluginsUi = createPluginsController({
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
+  setUpFeature: feature => { if (feature === 'recording') recordingUi?.setUp().catch(fail); },
+  // Meeting Recorder removed: the next install sets recording up again, and the speech models
+  // go when the person ticked it.
+  featureRemoved: async (feature, { removeModels }) => {
+    if (feature === 'recording') await recordingUi?.featureRemoved({ removeModels });
+  },
+  speechModelsSize: () => recordingUi?.modelsSize() || '',
 });
 
 const boardUi = createPluginBoardController({
@@ -1850,6 +1895,26 @@ const meetingsUi = store && createMeetingsController({
   dock: dockFor('meetings'),
 });
 
+// ---------------------------------------------------------------- meeting recording
+
+const recordingPrefs = { get: key => localPref(key, ''), set: setLocalPref };
+const recordingUi = store && createRecordingController({
+  state, snap, mutate, query: (op, data) => store.query(op, data), render, toast, route,
+  openSettings: () => route('settings', 'meetings-recording'),
+  openMeeting: id => meetingsUi.open(id),
+  prefs: recordingPrefs,
+  patch: patchRecordingProgress,
+});
+// Back in the window (after allowing a permission in System Settings, say): read the status again.
+window.addEventListener('focus', () => { if (recordingUi?.on()) refreshRecording(); });
+// The recording clock moves each second without redrawing the page.
+setInterval(() => {
+  const rec = snap()?.recorder;
+  if (rec?.state !== 'recording') return;
+  const text = clockOf(Date.now() / 1000 - rec.since);
+  for (const el of document.querySelectorAll('[data-rec-clock]')) if (el.textContent !== text) el.textContent = text;
+}, 1000);
+
 // ---------------------------------------------------------------- Settings › Meetings
 
 const meetingsSettingsUi = store && createMeetingsSettingsController({
@@ -2147,6 +2212,11 @@ async function handle(action, el, ev) {
     return tasksUi.openDrawer(el.dataset.id);
   }
   if (action.startsWith('meetings-settings-')) return meetingsSettingsUi.handle(action, el);
+  if (action.startsWith('rec-')) {
+    // A menu's button closes its menu; the popover's mute switch leaves it open.
+    if (el.tagName === 'BUTTON') el.closest?.('details[open]')?.removeAttribute('open');
+    return recordingUi?.handle(action, el);
+  }
   if (action.startsWith('meeting-') || action.startsWith('doc-')) {
     // From the calendar's event card, a step that opens a dialog or the page closes the card first.
     const card = el.closest?.('.ws-event-modal');
@@ -2644,7 +2714,7 @@ document.addEventListener('change', async ev => {
   const inApp = !!el.closest?.('#workspace-app');
   try {
     if (el.closest?.('#workspace-app,.ws-modal,#cm-sheet-host') && await codemie.change(el)) return;
-    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && el.closest('#workspace-app,.ws-modal')) {
+    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && (el.closest('#workspace-app,.ws-modal') || (el.dataset.action.startsWith('rec-') && el.closest('#cm-sheet-host')))) {
       await handle(el.dataset.action, el);
     } else if (el.dataset?.change && inApp) {
       // Fields that save when they change (the task drawer's title, due date and notes).
@@ -3376,6 +3446,10 @@ async function boot() {
       }
     }
     settleSends(result.snapshot);
+    // Meeting Recorder turned recording on for the first time: Set up recording opens, once.
+    recordingUi?.maybeSetUp(result.snapshot, recordingPrefs);
+    // A recording started: its permissions say whether Teams' audio is heard (the amber problem).
+    if (result.snapshot.recorder?.state === 'recording' && !state.recording.status) refreshRecording();
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.
@@ -3393,6 +3467,7 @@ async function boot() {
   });
   state.calendarDate = todayDate();
   ready = true;
+  recordingUi?.maybeSetUp(snap(), recordingPrefs);
   // CodeMie reads the CLI in the background; the workspace does not wait for it. The marketplace
   // smoke runs on its own data root and tests plugins only: it runs no CodeMie CLI command.
   // The status smoke says whether the first-launch sheet would open: the prefs before boot decide.
