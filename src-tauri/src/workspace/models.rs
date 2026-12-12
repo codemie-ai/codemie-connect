@@ -105,6 +105,8 @@ pub enum Operation {
     SyncRequest,
     CalendarWindow,
     InboxDecision,
+    /// Inbox › Mark all as done: archive or restore many messages in one write.
+    InboxBulkDecision,
     DraftSave,
     ActionPrepare,
     ActionConfirm,

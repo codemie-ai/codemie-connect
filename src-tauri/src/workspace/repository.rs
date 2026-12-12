@@ -797,6 +797,16 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Writes `records` in one transaction with one revision bump.
+    pub fn put_records(&mut self, records: &[Record]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in records {
+            put_record(&tx, r)?;
+        }
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Writes bookkeeping a view never shows (automation state) without a revision bump.
     pub fn put_record_unversioned(&mut self, record: &Record) -> Result<()> {
         let tx = self.db.transaction()?;
