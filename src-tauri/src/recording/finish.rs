@@ -10,7 +10,7 @@
 //! either to transcribe again or done: the text is written (synced), the work folder's
 //! `meta.json` says the audio is kept or deleted (so [`capture::recover`] never hands the part
 //! out again, and removes audio left under `deleted`), and the WAVs go unless kept.
-use super::capture::{self, Audio, SessionMeta, TrackWriter, TRANSCRIBE_ERROR};
+use super::capture::{self, write_synced, Audio, SessionMeta, TrackWriter, TRANSCRIBE_ERROR};
 use super::speech::{aec, guards, models, vad, Piece, Transcriber, Turn, RATE};
 use super::voices::{name_voices, NameFrom, NamingInput};
 use crate::workspace::models::{Result, WorkspaceError};
@@ -26,6 +26,11 @@ use std::path::{Path, PathBuf};
 pub const LIVE: &str = "live.jsonl";
 /// The mic with the echo taken out, while the pass runs (removed after it).
 const MIC_AEC: &str = "mic.aec.wav";
+/// A final pass under way: how many were started on the part and never ended (Connect crashed,
+/// was killed or ran out of memory). Removed when a pass ends, ok or failed.
+pub const ATTEMPT: &str = "transcribe.attempt";
+/// Passes that never ended after which a part isn't tried again by itself.
+pub const MAX_ATTEMPTS: u32 = 2;
 /// Audio left of an utterance after the part live already covered, below which it is skipped.
 const MIN_REST_S: f64 = vad::MIN_S;
 
@@ -170,9 +175,10 @@ pub fn ring_votes(
 }
 
 /// The other person of a one-to-one call, from `people.json` (everyone Teams showed, the
-/// person included). With `me` (the person's own name) known: the one left once it is taken
-/// out. Unknown (empty): a call of two is one-to-one, and the other is the one of the two whose
-/// tile lit (alone) more while the remote track spoke (`theirs`); a tie names no one.
+/// person included). With `me` (the person's own name) among them: the one left once it is
+/// taken out. Unknown (empty), or written otherwise there ("Morgan, Taylor"): a call of two is
+/// one-to-one, and the other is the one of the two whose tile lit (alone) more while the remote
+/// track spoke (`theirs`); a tie names no one.
 fn one_to_one(
     work: &Path,
     me: &str,
@@ -182,11 +188,9 @@ fn one_to_one(
     let people: Vec<String> =
         serde_json::from_str(&fs::read_to_string(work.join("people.json")).ok()?).ok()?;
     let me = me.trim();
-    if !me.is_empty() {
-        let others: Vec<&String> = people
-            .iter()
-            .filter(|p| !p.trim().eq_ignore_ascii_case(me))
-            .collect();
+    let mine = |p: &String| p.trim().eq_ignore_ascii_case(me);
+    if !me.is_empty() && people.iter().any(mine) {
+        let others: Vec<&String> = people.iter().filter(|p| !mine(p)).collect();
         return match others[..] {
             [one] => Some(one.clone()),
             _ => None,
@@ -503,25 +507,6 @@ fn uncovered(r: &Range<usize>, spans: &[Range<usize>]) -> Vec<Range<usize>> {
     out
 }
 
-/// Writes `bytes` to `path` through a temporary file that is synced to disk before it takes
-/// the name.
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("no file name"))?
-        .to_string_lossy()
-        .to_string();
-    let tmp = path.with_file_name(format!("{name}.tmp"));
-    let written = fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
-        .and_then(|_| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
-}
-
 #[cfg(test)]
 thread_local! {
     /// Tests: the step a pass "crashes" at.
@@ -546,9 +531,15 @@ pub fn transcribe_part(
     naming: &NamingInput,
     pass: &mut Pass,
 ) -> Result<Vec<RecSegment>> {
+    if let Err(e) = begin_attempt(work) {
+        let e = io_failed(e);
+        fail(work, &e);
+        return Err(e);
+    }
     let out = finish(work, meeting_dir, tx, naming, pass);
-    if let Err(e) = &out {
-        fail(work, e);
+    match &out {
+        Ok(_) => end_attempt(work),
+        Err(e) => fail(work, e),
     }
     out
 }
@@ -558,9 +549,57 @@ pub fn transcribe_part(
 pub fn fail(work: &Path, e: &WorkspaceError) {
     let _ = fs::remove_file(work.join(MIC_AEC));
     let text = format!("{}: {}\n", e.code, e.message);
-    if let Err(w) = fs::write(work.join(TRANSCRIBE_ERROR), text) {
+    if let Err(w) = write_synced(&work.join(TRANSCRIBE_ERROR), text.as_bytes()) {
         capture::note(&format!("{}'s error wasn't written: {w}", work.display()));
     }
+    end_attempt(work);
+}
+
+/// The passes started on part `work` that never ended.
+pub fn attempts(work: &Path) -> u32 {
+    fs::read_to_string(work.join(ATTEMPT))
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A pass starts on part `work`: counted on disk before anything else, so one that takes Connect
+/// down with it (where a panic aborts, or a kill) is known at the next start.
+fn begin_attempt(work: &Path) -> io::Result<()> {
+    write_synced(
+        &work.join(ATTEMPT),
+        format!("{}\n", attempts(work) + 1).as_bytes(),
+    )
+}
+
+/// The pass on part `work` ended (or Retry starts over): no attempt is under way.
+pub fn end_attempt(work: &Path) {
+    let _ = fs::remove_file(work.join(ATTEMPT));
+}
+
+/// Connect quits during the pass on part `work`: a quit isn't a crash, so the attempt doesn't
+/// count.
+pub fn undo_attempt(work: &Path) {
+    match attempts(work) {
+        0 => {}
+        1 => end_attempt(work),
+        n => {
+            if let Err(e) = write_synced(&work.join(ATTEMPT), format!("{}\n", n - 1).as_bytes()) {
+                capture::note(&format!(
+                    "{}'s attempts weren't written: {e}",
+                    work.display()
+                ));
+            }
+        }
+    }
+}
+
+/// The error of a part whose passes stopped Connect [`MAX_ATTEMPTS`] times.
+pub fn crashed() -> WorkspaceError {
+    WorkspaceError::new(
+        "speech_failed",
+        "Transcription stopped Connect; try again from the meeting.",
+    )
 }
 
 /// How part `work`'s pass ended, from its work folder: done (`audio` kept or deleted: the text
@@ -1218,5 +1257,69 @@ mod tests {
         )
         .unwrap();
         assert_eq!(other(""), None, "three people");
+        // The person's name written otherwise in the roster: the people are counted.
+        fs::write(work.join("people.json"), r#"["Morgan, Taylor","Ann Lee"]"#).unwrap();
+        assert_eq!(other("Taylor Morgan").as_deref(), Some("Ann Lee"));
+    }
+
+    /// A pass that takes Connect down (a panic where panics abort, a kill, out of memory) leaves
+    /// its attempt counted: the part is tried once more at the next start, and after a second
+    /// such pass it fails, its audio kept for Retry. A pass that ends clears the count.
+    #[test]
+    fn passes_that_never_ended_are_retried_once_then_given_up() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let speech = utterances(1, 1.0, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &speech, &speech);
+        let script = Arc::new(Script::default());
+        let mut tx = transcriber(&script, &Log::default());
+        let crash = |tx: &mut Transcriber| {
+            CRASH_AT.with(|c| c.set(Some("text")));
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(&work, &meeting, tx, false)
+            }));
+            CRASH_AT.with(|c| c.set(None));
+            assert!(out.is_err());
+        };
+        crash(&mut tx);
+        assert_eq!(attempts(&work), 1);
+        assert_eq!(
+            capture::recover(home.path()),
+            std::slice::from_ref(&work),
+            "once more"
+        );
+        crash(&mut tx);
+        assert_eq!(attempts(&work), 2);
+        assert!(capture::recover(home.path()).is_empty(), "given up");
+        let error = fs::read_to_string(work.join(TRANSCRIBE_ERROR)).unwrap();
+        assert_eq!(
+            error.trim(),
+            "speech_failed: Transcription stopped Connect; try again from the meeting."
+        );
+        assert!(work.join("mic.wav").exists() && work.join("remote.wav").exists());
+        assert_eq!(attempts(&work), 0);
+        // Ended passes, ok or failed, leave no count; a quit takes its attempt back.
+        fs::remove_file(work.join(TRANSCRIBE_ERROR)).unwrap();
+        run(&work, &meeting, &mut tx, true).unwrap();
+        assert_eq!(attempts(&work), 0);
+        let failing = part(home.path(), "2027-01-15_110000", &speech, &speech);
+        let broken = Arc::new(Script {
+            fail: true,
+            ..Default::default()
+        });
+        assert!(run(
+            &failing,
+            &meeting,
+            &mut transcriber(&broken, &Log::default()),
+            false
+        )
+        .is_err());
+        assert_eq!(attempts(&failing), 0);
+        begin_attempt(&failing).unwrap();
+        begin_attempt(&failing).unwrap();
+        undo_attempt(&failing);
+        assert_eq!(attempts(&failing), 1);
+        undo_attempt(&failing);
+        assert!(!failing.join(ATTEMPT).exists());
     }
 }

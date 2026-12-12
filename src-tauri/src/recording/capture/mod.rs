@@ -196,9 +196,41 @@ pub fn work_dir(data_root: &Path, stamp: &str) -> PathBuf {
 const META: &str = "meta.json";
 
 pub(crate) fn write_meta(dir: &Path, meta: &SessionMeta) -> io::Result<()> {
-    let tmp = dir.join("meta.json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(meta)?)?;
-    fs::rename(tmp, dir.join(META))
+    write_synced(&dir.join(META), &serde_json::to_vec_pretty(meta)?)
+}
+
+/// Writes `bytes` to `path` through a temporary file that is synced to disk before it takes the
+/// name; then the folder is synced, so the new name is on disk too.
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?
+        .to_string_lossy()
+        .to_string();
+    let tmp = path.with_file_name(format!("{name}.tmp"));
+    let written = fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()))
+        .and_then(|_| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    path.parent().map_or(Ok(()), sync_dir)
+}
+
+/// Syncs folder `dir`'s entries (a rename in it) to disk. Windows has no such call (NTFS logs
+/// the rename itself).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 pub(crate) fn read_meta(dir: &Path) -> Option<SessionMeta> {
@@ -814,8 +846,16 @@ fn recover_part(dir: &Path) -> bool {
     // A pass that wrote its text and said so but stopped before the audio went.
     if meta.audio != Audio::Present {
         super::finish::remove_audio(dir, meta.audio == Audio::Kept);
+        super::finish::end_attempt(dir);
     }
-    longest > 0 && meta.audio == Audio::Present && !dir.join(TRANSCRIBE_ERROR).exists()
+    let waits = longest > 0 && meta.audio == Audio::Present && !dir.join(TRANSCRIBE_ERROR).exists();
+    // Its passes stopped Connect (a panic, a kill, out of memory) twice: it isn't tried again
+    // by itself, and its audio stays for Retry.
+    if waits && super::finish::attempts(dir) >= super::finish::MAX_ATTEMPTS {
+        super::finish::fail(dir, &super::finish::crashed());
+        return false;
+    }
+    waits
 }
 
 /// The microphone Teams uses and Teams' audio, on this computer.

@@ -305,6 +305,23 @@ impl Drop for Closing<'_> {
     }
 }
 
+/// What the meeting shows about track `t`, if anything: it failed, or it holds nothing (its
+/// device never opened: no System Audio Recording permission, a microphone that won't open). A
+/// reopen that failed on a track that did capture isn't one: Teams' processes change as a call
+/// ends, and the last reopen may fail on a good track.
+fn track_problem(t: &capture::TrackStats) -> Option<String> {
+    if let Some(e) = &t.error {
+        return Some(e.clone());
+    }
+    if t.samples > 0 {
+        return None;
+    }
+    Some(match &t.open_error {
+        Some(e) => format!("its device didn't open: {e}"),
+        None => "nothing was captured".into(),
+    })
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -494,6 +511,7 @@ impl Recorder {
         self.quitting.store(true, Ordering::SeqCst);
         let _turn = self.turn();
         self.close(StopReason::Quit, self.now());
+        self.quit_speech();
     }
 
     /// The feature is off and nothing records: the call is forgotten and the arm dropped.
@@ -783,19 +801,8 @@ impl Recorder {
             session.map(|session| session.stop(reason))
         };
         // The reader is gone and the files closed: the mic follows the manual mute alone.
-        // A track that failed, whose device never opened (no System Audio Recording permission,
-        // a microphone that won't open) or that holds nothing is a problem the meeting shows.
         for t in captured.iter().flat_map(|m| m.tracks.iter()) {
-            let why = t
-                .error
-                .clone()
-                .or_else(|| {
-                    t.open_error
-                        .as_ref()
-                        .map(|e| format!("its device didn't open: {e}"))
-                })
-                .or_else(|| (t.samples == 0).then(|| "nothing was captured".to_string()));
-            if let Some(reason) = why {
+            if let Some(reason) = track_problem(t) {
                 self.sink.emit(RecorderEvent::Problem {
                     stamp: part.stamp.clone(),
                     meeting_id: part.meeting_id.clone(),
@@ -2203,5 +2210,61 @@ mod tests {
         let written = std::fs::read_to_string(first.join(capture::TRANSCRIBE_ERROR)).unwrap();
         assert!(written.starts_with("speech_failed: "), "{written}");
         assert!(rig.rec.speech.current().is_none());
+    }
+
+    /// Only a track that holds nothing reports its device not opening: a good track whose last
+    /// reopen failed as the call ended isn't a problem.
+    #[test]
+    fn a_failed_reopen_on_a_track_that_captured_is_no_problem() {
+        let t = |samples, error: Option<&str>, open: Option<&str>| capture::TrackStats {
+            name: "remote".into(),
+            samples,
+            error: error.map(String::from),
+            open_error: open.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(
+            track_problem(&t(48_000, None, Some("Teams went away"))),
+            None
+        );
+        assert_eq!(track_problem(&t(48_000, None, None)), None);
+        assert_eq!(
+            track_problem(&t(0, None, Some("not allowed"))).as_deref(),
+            Some("its device didn't open: not allowed")
+        );
+        assert_eq!(
+            track_problem(&t(0, None, None)).as_deref(),
+            Some("nothing was captured")
+        );
+        assert_eq!(
+            track_problem(&t(48_000, Some("couldn't write the audio: full"), None)).as_deref(),
+            Some("couldn't write the audio: full")
+        );
+    }
+
+    /// Retry clears the part's error and its count of passes that never ended, and transcribes
+    /// it.
+    #[test]
+    fn retry_clears_the_error_and_the_attempts() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, utterances, Log, Script};
+        let script = Arc::new(Script {
+            delay: std::time::Duration::from_millis(300),
+            ..Default::default()
+        });
+        let log = Log::default();
+        let (rig, dir) = speaking(&script, &log);
+        let speech = utterances(1, 1.0, 1.0);
+        let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        std::fs::write(work.join(finish::ATTEMPT), "2\n").unwrap();
+        finish::fail(&work, &finish::crashed());
+        std::fs::write(work.join(finish::ATTEMPT), "2\n").unwrap();
+        rig.rec.retry("2027-01-15_090000".into(), "sync".into());
+        until(|| count(&log, "decode") >= 1);
+        assert_eq!(finish::attempts(&work), 1, "counted from zero again");
+        until(|| transcribed(&rig).len() == 1);
+        assert_eq!(transcribed(&rig), [("2027-01-15_090000".to_string(), true)]);
+        assert!(!work.join(capture::TRANSCRIBE_ERROR).exists());
+        assert!(!work.join(finish::ATTEMPT).exists());
     }
 }

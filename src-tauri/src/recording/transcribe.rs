@@ -92,6 +92,34 @@ impl Recorder {
         self.poke_speech();
     }
 
+    /// Retry (the meeting's): part `stamp`'s error and its count of passes that never ended are
+    /// cleared, and its pass queued. A part queued or under way already is left as it is.
+    #[cfg_attr(not(test), allow(dead_code))] // The meeting's Retry (plan task 9).
+    pub fn retry(&self, stamp: String, meeting_id: String) {
+        let running = lock(&self.speech.current)
+            .as_ref()
+            .is_some_and(|c| c.0 == stamp);
+        let queued = lock(&self.speech.queue)
+            .jobs
+            .iter()
+            .any(|j| j.stamp == stamp);
+        if let (false, false, Some(c)) = (running, queued, self.capture.get()) {
+            let work = capture::work_dir(&c.root, &stamp);
+            let _ = std::fs::remove_file(work.join(capture::TRANSCRIBE_ERROR));
+            finish::end_attempt(&work);
+        }
+        self.transcribe(stamp, meeting_id);
+    }
+
+    /// Connect quits: the pass under way, cut off by the quit, doesn't count as one that took
+    /// Connect down.
+    pub(super) fn quit_speech(&self) {
+        let current = lock(&self.speech.current).clone();
+        if let (Some((stamp, _, _)), Some(c)) = (current, self.capture.get()) {
+            finish::undo_attempt(&capture::work_dir(&c.root, &stamp));
+        }
+    }
+
     /// Wakes the speech thread (started now if it isn't): a job came, or a part started.
     pub(super) fn poke_speech(&self) {
         if self.speech.make.get().is_none() {
