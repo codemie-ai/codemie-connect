@@ -56,8 +56,12 @@ struct Queue {
 pub(super) struct Speech {
     queue: Mutex<Queue>,
     wake: Condvar,
-    /// The pass under way: stamp, meeting and progress.
+    /// The pass under way: stamp, meeting and progress. Set when its job is taken from the
+    /// queue, under the queue's lock, so a part is always either queued or under way.
     current: Mutex<Option<(String, String, f32)>>,
+    /// The part whose pass is counted in its `transcribe.attempt` now. A quit takes the count
+    /// back under this lock, and a pass counts itself under it only while Connect isn't quitting.
+    attempt: Mutex<Option<String>>,
     make: OnceLock<TxMaker>,
 }
 
@@ -96,17 +100,19 @@ impl Recorder {
     /// cleared, and its pass queued. A part queued or under way already is left as it is.
     #[cfg_attr(not(test), allow(dead_code))] // The meeting's Retry (plan task 9).
     pub fn retry(&self, stamp: String, meeting_id: String) {
-        let running = lock(&self.speech.current)
-            .as_ref()
-            .is_some_and(|c| c.0 == stamp);
-        let queued = lock(&self.speech.queue)
-            .jobs
-            .iter()
-            .any(|j| j.stamp == stamp);
-        if let (false, false, Some(c)) = (running, queued, self.capture.get()) {
-            let work = capture::work_dir(&c.root, &stamp);
-            let _ = std::fs::remove_file(work.join(capture::TRANSCRIBE_ERROR));
-            finish::end_attempt(&work);
+        {
+            // Under the queue's lock: the speech thread takes a job and marks it under way
+            // under it too, so the part can't start between the look and the clearing.
+            let q = lock(&self.speech.queue);
+            let running = lock(&self.speech.current)
+                .as_ref()
+                .is_some_and(|c| c.0 == stamp);
+            let queued = q.jobs.iter().any(|j| j.stamp == stamp);
+            if let (false, false, Some(c)) = (running, queued, self.capture.get()) {
+                let work = capture::work_dir(&c.root, &stamp);
+                let _ = std::fs::remove_file(work.join(capture::TRANSCRIBE_ERROR));
+                finish::end_attempt(&work);
+            }
         }
         self.transcribe(stamp, meeting_id);
     }
@@ -114,8 +120,8 @@ impl Recorder {
     /// Connect quits: the pass under way, cut off by the quit, doesn't count as one that took
     /// Connect down.
     pub(super) fn quit_speech(&self) {
-        let current = lock(&self.speech.current).clone();
-        if let (Some((stamp, _, _)), Some(c)) = (current, self.capture.get()) {
+        let mut attempt = lock(&self.speech.attempt);
+        if let (Some(stamp), Some(c)) = (attempt.take(), self.capture.get()) {
             finish::undo_attempt(&capture::work_dir(&c.root, &stamp));
         }
     }
@@ -147,6 +153,8 @@ impl Recorder {
         let mut q = lock(&self.speech.queue);
         if free {
             if let Some(job) = q.jobs.pop_front() {
+                *lock(&self.speech.current) =
+                    Some((job.stamp.clone(), job.meeting_id.clone(), 0.0));
                 return Some(job);
             }
         }
@@ -265,6 +273,7 @@ impl Recorder {
     /// unless its text was written already.
     fn pass_crashed(&self, job: Job) {
         capture::note(&format!("part {}'s pass panicked", job.stamp));
+        *lock(&self.speech.attempt) = None;
         // The pass told its end already: the panic came after it (the probe's).
         if lock(&self.speech.current).take().is_none() {
             return;
@@ -300,14 +309,28 @@ impl Recorder {
         run: &mut Option<LiveRun>,
         cpu: &mut CpuIdle,
     ) {
-        let Some(root) = self.capture.get().map(|c| c.root.clone()) else {
+        let work = self
+            .capture
+            .get()
+            .map(|c| capture::work_dir(&c.root, &job.stamp))
+            .filter(|w| finish::waiting(w));
+        let Some(work) = work else {
+            *lock(&self.speech.current) = None;
             return;
         };
-        let work = capture::work_dir(&root, &job.stamp);
-        if !finish::waiting(&work) {
-            return;
-        }
-        *lock(&self.speech.current) = Some((job.stamp.clone(), job.meeting_id.clone(), 0.0));
+        // Counted before it starts, unless Connect quits (then it doesn't start).
+        let begun = {
+            let mut attempt = lock(&self.speech.attempt);
+            if self.quitting() {
+                *lock(&self.speech.current) = None;
+                return;
+            }
+            let begun = finish::begin_attempt(&work);
+            if begun.is_ok() {
+                *attempt = Some(job.stamp.clone());
+            }
+            begun
+        };
         self.sink.emit(RecorderEvent::Changed);
         let s = self.sink.settings();
         let naming = NamingInput {
@@ -329,7 +352,7 @@ impl Recorder {
                 std::thread::sleep(LIVE_EVERY);
             }
         };
-        let out = match self.sink.meeting_dir(&job.meeting_id) {
+        let out = match begun.and_then(|()| self.sink.meeting_dir(&job.meeting_id)) {
             Ok(dir) => finish::transcribe_part(
                 &work,
                 &dir,
@@ -347,6 +370,7 @@ impl Recorder {
                 Err(e)
             }
         };
+        *lock(&self.speech.attempt) = None;
         *lock(&self.speech.current) = None;
         if let Err(e) = &out {
             capture::note(&format!(
@@ -418,5 +442,62 @@ fn run(me: Weak<Recorder>) {
             }
         }
         t.unload_idle(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testkit::recorder;
+    use super::super::{finish, Capture};
+    use super::*;
+    use crate::recording::finish::testkit::{part, transcriber, utterances, Log, Script};
+    use std::sync::Arc;
+
+    /// A recorder whose parts live under `dir`, with no speech thread (the test takes the jobs).
+    fn idle(dir: &std::path::Path) -> Arc<Recorder> {
+        let (_, rec, _) = recorder(1_800_007_200_000);
+        rec.set_capture(Capture {
+            root: dir.into(),
+            open: Box::new(|| Err("no devices in this test".into())),
+        });
+        rec
+    }
+
+    /// A job taken from the queue is under way at once: Retry in between neither queues it again
+    /// nor clears the count of the pass about to start.
+    #[test]
+    fn a_job_taken_is_under_way_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = idle(dir.path());
+        let speech = utterances(1, 1.0, 1.0);
+        let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        std::fs::write(work.join(finish::ATTEMPT), "1\n").unwrap();
+        rec.transcribe("2027-01-15_090000".into(), "sync".into());
+        let job = rec.next_job().unwrap();
+        assert_eq!(job.stamp, "2027-01-15_090000");
+        rec.retry("2027-01-15_090000".into(), "sync".into());
+        assert!(lock(&rec.speech.queue).jobs.is_empty(), "not queued again");
+        assert_eq!(finish::attempts(&work), 1, "the count stays");
+    }
+
+    /// A quit between taking a job and counting its pass: the pass doesn't start and the count a
+    /// crash left stays as it was.
+    #[test]
+    fn a_quit_before_a_pass_counts_leaves_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = idle(dir.path());
+        let speech = utterances(1, 1.0, 1.0);
+        let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        std::fs::write(work.join(finish::ATTEMPT), "1\n").unwrap();
+        rec.transcribe("2027-01-15_090000".into(), "sync".into());
+        let job = rec.next_job().unwrap();
+        rec.quit();
+        assert_eq!(finish::attempts(&work), 1, "the quit took nothing back");
+        let log = Log::default();
+        let mut tx = transcriber(&Arc::new(Script::default()), &log);
+        rec.final_pass(job, &mut tx, &mut None, &mut CpuIdle::default());
+        assert_eq!(finish::attempts(&work), 1, "the pass didn't start");
+        assert!(log.lock().unwrap().is_empty());
+        assert!(rec.speech.current().is_none());
     }
 }

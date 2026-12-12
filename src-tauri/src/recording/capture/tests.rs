@@ -520,3 +520,17 @@ fn a_remote_track_with_sound_confirms_system_audio() {
     run.session.stop(StopReason::User);
     assert_eq!(probed(), Some(Probe::Granted));
 }
+
+/// A file system that refuses to sync folders (FUSE, network mounts) doesn't fail the write: the
+/// file is written and named already.
+#[test]
+fn a_folder_that_cant_be_synced_still_takes_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.json");
+    DIR_SYNC_FAILS.with(|f| f.set(true));
+    let written = write_synced(&path, b"{}");
+    DIR_SYNC_FAILS.with(|f| f.set(false));
+    written.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+    assert!(!dir.path().join("meta.json.tmp").exists());
+}

@@ -216,12 +216,33 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     written?;
-    path.parent().map_or(Ok(()), sync_dir)
+    // Best effort: some file systems (FUSE, network mounts) refuse to sync a folder, and the
+    // file itself is written and named already.
+    if let Some(Err(e)) = path.parent().map(sync_dir) {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::SeqCst) {
+            note(&format!("folders aren't synced here: {e}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: folder syncs fail, as on a file system that refuses them.
+    pub(crate) static DIR_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Syncs folder `dir`'s entries (a rename in it) to disk. Windows has no such call (NTFS logs
 /// the rename itself).
 fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if DIR_SYNC_FAILS.with(std::cell::Cell::get) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folders can't be synced",
+        ));
+    }
     #[cfg(unix)]
     {
         fs::File::open(dir)?.sync_all()

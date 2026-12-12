@@ -523,7 +523,8 @@ fn crash_point(_at: &'static str) {
 }
 
 /// [`finish`], with a failure written to the part's `transcribe.error` (`code: message`), so it
-/// is never tried again by itself.
+/// is never tried again by itself. The pass ends here, ok or failed: its attempt
+/// ([`begin_attempt`]) is cleared.
 pub fn transcribe_part(
     work: &Path,
     meeting_dir: &Path,
@@ -531,11 +532,6 @@ pub fn transcribe_part(
     naming: &NamingInput,
     pass: &mut Pass,
 ) -> Result<Vec<RecSegment>> {
-    if let Err(e) = begin_attempt(work) {
-        let e = io_failed(e);
-        fail(work, &e);
-        return Err(e);
-    }
     let out = finish(work, meeting_dir, tx, naming, pass);
     match &out {
         Ok(_) => end_attempt(work),
@@ -564,12 +560,14 @@ pub fn attempts(work: &Path) -> u32 {
 }
 
 /// A pass starts on part `work`: counted on disk before anything else, so one that takes Connect
-/// down with it (where a panic aborts, or a kill) is known at the next start.
-fn begin_attempt(work: &Path) -> io::Result<()> {
+/// down with it (where a panic aborts, or a kill) is known at the next start. The speech thread
+/// counts it before [`transcribe_part`].
+pub fn begin_attempt(work: &Path) -> Result<()> {
     write_synced(
         &work.join(ATTEMPT),
         format!("{}\n", attempts(work) + 1).as_bytes(),
     )
+    .map_err(io_failed)
 }
 
 /// The pass on part `work` ended (or Retry starts over): no attempt is under way.
@@ -847,6 +845,8 @@ mod tests {
         keep_audio: bool,
     ) -> Result<Vec<RecSegment>> {
         let mut go = |_: f32, _: &mut Transcriber| {};
+        // As the speech thread does: counted first.
+        begin_attempt(work)?;
         transcribe_part(
             work,
             meeting,
