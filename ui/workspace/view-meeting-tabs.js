@@ -629,14 +629,21 @@ export function tasksTab(p, mc, { alone = false } = {}) {
   // A recorded meeting: where each task was found, and where it was heard again.
   const rec = mc.rec?.parts.length ? mc.rec : null;
   const quote = t => {
-    const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
+    // A task's line and quote time are in the transcript its notes were made from.
+    const src = t.data.source || 'teams';
+    const seg = src === 'teams' && Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
     const text = seg?.text || t.data.quote;
     if (!text) return '<small class="ws-muted">Added by you</small>';
     const who = seg?.name || t.data.speaker || '';
     const first = who.includes(',') ? who.split(',')[1].trim().split(/\s+/)[0] : who.split(/\s+/)[0];
-    const at = seg ? formatTime(transcriptBase(mc) + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) ? formatTime(transcriptBase(mc) + t.data.quoteAt * 1000, p.zone) : '';
+    const lines = src === 'recording' ? mc.rec?.recLines : src === 'combined' ? mc.rec?.combined : null;
+    const base = src === 'teams' ? transcriptBase(mc) : Number(lines?.[0]?.[src === 'combined' ? 'at' : 'start']);
+    const at = seg ? formatTime(base + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) && Number.isFinite(base) ? formatTime(base + t.data.quoteAt * 1000, p.zone) : '';
     const short = text.length > 140 ? `${text.slice(0, 138)}…` : text;
-    return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
+    // With recording off only Teams' transcript shows: a recording task's line isn't in it.
+    const line = src === 'teams' || mc.rec ? t.data.line ?? '' : '';
+    const goto = mc.rec ? ` data-src="${src === 'combined' ? 'best' : e(src)}"` : '';
+    return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(line)}"${goto} title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
   };
   const row = t => {
     const status = taskStatus(t);

@@ -588,7 +588,7 @@ async fn fetch_and_write(
     m.state = after_save(&m);
     m.error = None;
     m.save_error = None;
-    if super::sources::has_ready(&m) {
+    if super::sources::has_ready(&m) && core.feature_active("recording") {
         // Teams' transcript joins the recording: voices named again, transcript.md is Best of
         // both, and notes made from the recording alone offer a remake (never automatic).
         if let Some(dir) = m

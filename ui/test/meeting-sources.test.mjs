@@ -9,6 +9,11 @@ import { newMeetingsView } from '../workspace/meetings-model.js';
 import { meetings } from '../workspace/view-meetings.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
+import { readFileSync } from 'node:fs';
+import { formatTime } from '../workspace/format.js';
+
+// A recorded meeting as native writes it (meeting_tests: contract_fixtures_match_a_recorded_meeting).
+const RECORDED = JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-recorded.json', import.meta.url), 'utf8'));
 
 const NOW = Date.UTC(2026, 11, 9, 12, 0);
 const HOUR = 3_600_000;
@@ -197,9 +202,83 @@ test('feature_off_meeting_view_unchanged', () => {
   const recorded = meetingRec({ teamsAfterNotes: true, recordings: [part({ problems: [{ track: 'remote', reason: 'x' }] })] });
   const records = extra => [extra, task('t1', { source: 'recording', evidence: [{ source: 'teams', at: 3, quote: 'q' }] })];
   const plainTask = task('t1');
+  // A task found in a recording quotes its own words, not Teams' line of the same number.
+  const quoteOf = html => html.match(/<button type="button" class="ws-mtg-quote"[^]*?<\/button>/)?.[0] || '';
   for (const tab of ['notes', 'transcript', 'tasks', 'files']) {
     const off = page(snapshot({ feature: false, records: records(recorded) }), { tab }, { segments: TRANSCRIPT.segments, recording: TRANSCRIPT.recording, combined: TRANSCRIPT.combined });
     const today = page(snapshot({ feature: false, records: [plain, plainTask] }), { tab }, { segments: TRANSCRIPT.segments });
-    assert.equal(off, today, tab);
+    assert.equal(off.replace(quoteOf(off), ''), today.replace(quoteOf(today), ''), tab);
+    if (tab === 'tasks') {
+      assert.ok(quoteOf(off).includes('I will send the deck.'), quoteOf(off));
+      assert.doesNotMatch(quoteOf(off), /data-src|<em>/);
+      assert.ok(quoteOf(today).includes('Welcome back.'));
+      assert.doesNotMatch(quoteOf(today), /data-src/);
+    }
   }
+});
+
+// ---------------------------------------------------------------- the native shapes (fixture)
+
+/** The fixture's meeting as the `sync` meeting of these tests, with its tasks. */
+function recorded(extra = {}) {
+  const r = RECORDED.record;
+  const rec = meetingRec({ ...r.data, eventId: 'sync', start: iso(START), end: iso(START + HOUR / 2), ...extra });
+  const tasks = RECORDED.tasks.map(t => ({ ...t, data: { ...t.data, meetingId: 'sync' } }));
+  return [rec, ...tasks];
+}
+
+test('fixture: a recording task quotes the recording, not the Teams line of the same number', () => {
+  const html = page(snapshot({ records: recorded() }), { tab: 'tasks' }, RECORDED.transcript);
+  const quote = html.match(/<button type="button" class="ws-mtg-quote"[^]*?<\/button>/)?.[0] || '';
+  const t = RECORDED.tasks[0].data;
+  assert.equal(t.source, 'recording');
+  assert.ok(quote.includes(t.quote), quote);
+  assert.ok(!quote.includes(RECORDED.transcript.segments[t.line].text), quote);
+  assert.match(quote, /data-src="recording"/);
+  // Its time is on the recording's clock: the recording's first line plus quoteAt.
+  const first = RECORDED.transcript.recording[0].segments[0].start;
+  assert.ok(quote.includes(`<em>${formatTime(first + t.quoteAt * 1000, 'UTC')}</em>`), quote);
+  // A Teams task keeps Teams' line.
+  const teams = page(snapshot({ records: recorded().map(x => (x.kind === 'meeting' ? x : { ...x, data: { ...x.data, source: undefined } })) }), { tab: 'tasks' }, RECORDED.transcript);
+  const tq = teams.match(/<button type="button" class="ws-mtg-quote"[^]*?<\/button>/)?.[0] || '';
+  assert.ok(tq.includes(RECORDED.transcript.segments[0].text), tq);
+  assert.match(tq, /data-src="teams"/);
+});
+
+test('fixture: show in the transcript switches to the task\'s source and marks its line', async () => {
+  const h = harness(snapshot({ records: recorded() }));
+  h.state.meetings.trSource = 'teams';
+  await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '0', src: 'recording' }));
+  assert.equal(h.state.meetings.trSource, 'recording');
+  assert.equal(h.state.meetings.focusLine, 0);
+  const html = page(snapshot({ records: recorded() }), { tab: 'transcript', trSource: 'recording', focusLine: 0 }, RECORDED.transcript);
+  assert.match(html, /class="ws-mtg-line[^"]*ws-mtg-focus" id="meeting-line-0"/);
+  await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '2', src: 'best' }));
+  assert.equal(h.state.meetings.trSource, 'best');
+});
+
+test('fixture: the transcript reads recording, combined and teamsStart', () => {
+  const t = RECORDED.transcript;
+  assert.ok(Array.isArray(t.recording) && Array.isArray(t.combined) && Number.isInteger(t.teamsStart));
+  const html = page(snapshot({ records: recorded() }), { tab: 'transcript', trSource: 'best' }, t);
+  assert.ok(html.includes('From your recording'));
+  for (const line of t.combined) assert.ok(html.includes(line.text.replace(/'/g, '&#39;')), line.text);
+  const notes = page(snapshot({ records: recorded() }), { tab: 'notes' }, t);
+  assert.ok(notes.includes(`Made from: <strong>Best of both</strong> · ${RECORDED.record.data.docs[0].sourceNote}`), notes.match(/rec-madefrom[^]*?<\/span>/)?.[0]);
+});
+
+test('best of both: a voice chip finds its recording lines', () => {
+  const html = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript', trSource: 'best', speaker: `${STAMP}:2` });
+  assert.ok(html.includes('Before Teams started.'), 'voice 2 is shown');
+  assert.ok(!html.includes('Shall we start?'), 'other speakers are not');
+});
+
+test('remake from uses the template of the document on screen', async () => {
+  const docs = [doc('teams'), { ...doc('teams'), id: 'summary', template: 'short-summary', name: 'Short summary', file: 'summary.md' }];
+  const h = harness(snapshot({ records: [meetingRec({ docs, main: 'meeting-notes' })] }));
+  h.state.meetings.docView = { sync: 'summary' };
+  await h.ctl.handle('meeting-remake', control({ id: 'sync', from: 'recording' }));
+  const made = h.calls.mutate.find(([op]) => op === 'meeting_notes');
+  assert.equal(made[1].templateId, 'short-summary');
+  assert.equal(made[1].source, 'recording');
 });

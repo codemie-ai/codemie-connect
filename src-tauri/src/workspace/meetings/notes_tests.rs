@@ -2408,9 +2408,59 @@ async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() 
 
 const STAMP: &str = "2026-11-04_140000";
 
-/// Records part `STAMP` of meeting `id` (ready): one line before Teams started, one that Teams
-/// heard too. Answers the meeting folder.
+/// Meeting Recorder turns the recording feature on.
+struct RecordingOn;
+impl crate::workspace::plugin_data::PluginCaller for RecordingOn {
+    fn call_plugin(
+        &self,
+        _plugin: &str,
+        _command: &str,
+        _args: Value,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+        Box::pin(async { Ok(json!({})) })
+    }
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        ["recording".to_string()].into()
+    }
+}
+
+fn recording_on(core: &Core) {
+    if !core.feature_active("recording") {
+        core.set_plugin_caller(Arc::new(RecordingOn));
+    }
+}
+
+/// The meeting's own switch: notes by themselves, however long ago it ended.
+async fn auto_on(e: &Env, id: &str) {
+    op(
+        &e.core,
+        Operation::MeetingSet,
+        json!({"meetingId": id, "auto": true}),
+    )
+    .await
+    .unwrap();
+}
+
+/// Notes by themselves for every meeting, at once, short ones too.
+async fn auto_all(e: &Env) {
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": false}}),
+    )
+    .await
+    .unwrap();
+}
+
+/// Records part `STAMP` of meeting `id` (ready) with recording on: one line before Teams
+/// started, one that Teams heard too. Answers the meeting folder.
 fn record_part(e: &Env, id: &str) -> PathBuf {
+    recording_on(&e.core);
+    record_part_as_is(e, id)
+}
+
+/// [`record_part`] without turning recording on.
+fn record_part_as_is(e: &Env, id: &str) -> PathBuf {
     let start = graph::timestamp(START);
     let dir = e.core.recording_folder(id).unwrap();
     e.core.recording_part_started(id, STAMP, start).unwrap();
@@ -2564,6 +2614,7 @@ async fn auto_notes_wait_for_teams_then_use_combined() {
     let n = notes_env(vec![outcome("# Both", json!([]))]);
     let e = &n.e;
     put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
     record_part(e, "m1");
     let m = meeting(&e.core, "m1");
     let until = m.wait_teams_until.expect("waits for Teams");
@@ -2598,6 +2649,7 @@ async fn auto_notes_after_wait_use_recording() {
     let n = notes_env(vec![outcome("# Recorded", json!([]))]);
     let e = &n.e;
     put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
     record_part(e, "m1");
     assert!(notes_jobs(&e.core).is_empty());
     end_wait(&e.core, "m1");
@@ -2621,6 +2673,7 @@ async fn late_teams_transcript_sets_the_banner_not_a_rerun() {
     let n = notes_env(vec![outcome("# Recorded", json!([]))]);
     let e = &n.e;
     put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
     record_part(e, "m1");
     end_wait(&e.core, "m1");
     e.core.auto_notes_after_save(&connection(&e.core), "m1");
@@ -2687,6 +2740,7 @@ async fn transcript_md_is_the_best_available_source_and_transcribed_fires_on_cha
 async fn retry_clears_the_error_and_transcribes_again() {
     let n = notes_env(Vec::new());
     let e = &n.e;
+    recording_on(&e.core);
     put(&e.core, event("m1", SYNC, START, END, json!({})));
     let start = graph::timestamp(START);
     e.core.recording_folder("m1").unwrap();
@@ -2726,4 +2780,433 @@ async fn retry_clears_the_error_and_transcribes_again() {
     .await
     .unwrap_err();
     assert_eq!(refused.code, "validation");
+}
+
+// ---------------------------------------------------------------- fix round 1 (Task 8)
+
+fn adhoc_meeting(core: &Core, id: &str) -> MeetingRecord {
+    let r = core.repo().unwrap();
+    serde_json::from_value(r.record(KIND, id, None, Some("personal")).unwrap().data).unwrap()
+}
+
+fn new_call(e: &Env) -> String {
+    e.core
+        .ensure_adhoc_meeting(
+            STAMP,
+            Some("Call with Anna Koval"),
+            &[],
+            graph::timestamp(START),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn adhoc_call_reads_its_transcript_and_makes_notes_from_the_recording() {
+    let n = notes_env(vec![outcome(
+        "# Call",
+        json!([task_line("Book the venue", 0, "")]),
+    )]);
+    let e = &n.e;
+    let id = new_call(e);
+    record_part(e, &id);
+    let read = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": id, "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["recording"][0]["segments"].as_array().unwrap().len(),
+        2,
+        "{read}"
+    );
+    make_notes(e, &id, "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs[0].state, "succeeded", "{:?}", jobs[0]);
+    let m = adhoc_meeting(&e.core, &id);
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+    let stored = e
+        .core
+        .repo()
+        .unwrap()
+        .record(KIND, &id, None, Some("personal"))
+        .unwrap();
+    assert_eq!(
+        (stored.connection_id, stored.source.as_str()),
+        (None, "local")
+    );
+    let tasks = tasks_of(&e.core, &id);
+    assert_eq!(tasks.len(), 1);
+    // A deleted task of the call is remembered on the call.
+    op(&e.core, Operation::TaskDelete, json!({"id": tasks[0].id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        adhoc_meeting(&e.core, &id).removed_titles,
+        vec!["Book the venue"]
+    );
+}
+
+#[tokio::test]
+async fn adhoc_call_gets_automatic_notes_without_waiting_for_teams() {
+    let n = notes_env(vec![outcome("# Call", json!([]))]);
+    let e = &n.e;
+    let id = new_call(e);
+    auto_on(e, &id).await;
+    record_part(e, &id);
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1, "queued at once");
+    assert_eq!(jobs[0].payload["source"], "recording");
+    run_jobs(&e.core).await;
+    assert_eq!(notes_jobs(&e.core)[0].state, "succeeded");
+    assert_eq!(adhoc_meeting(&e.core, &id).docs.len(), 1);
+}
+
+/// A downloaded, recorded meeting whose Teams notes made a task on Teams line 0 that the person
+/// deleted, and whose recording notes made `recorded` (a recording task) on line 0.
+async fn deleted_teams_task_and_recording_task(e: &Env, n: &Notes) {
+    downloaded(e, "m1").await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Book the venue", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let deleted = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": deleted[0].id}))
+        .await
+        .unwrap();
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Prepare the agenda", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 1);
+}
+
+#[tokio::test]
+async fn a_recording_task_on_the_same_line_does_not_bring_a_deleted_teams_task_back() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    deleted_teams_task_and_recording_task(e, &n).await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams again", "tasks": [task_line("Order the catering", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let titles: Vec<String> = tasks_of(&e.core, "m1")
+        .iter()
+        .map(|t| t.data["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Prepare the agenda"]);
+    let log = text(&folder_of(&e.core, "m1").join("run.log"));
+    assert!(
+        log.lines()
+            .last()
+            .unwrap()
+            .contains("1 task you deleted before"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_title_deleted_from_the_recording_is_not_added_by_teams() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Book the venue", 0, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let made = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": made[0].id}))
+        .await
+        .unwrap();
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Book the venue", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert!(tasks_of(&e.core, "m1").is_empty());
+}
+
+#[tokio::test]
+async fn run_log_counts_lines_of_its_own_transcript() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    record_part(e, "m1");
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Recording", "tasks": [task_line("Prepare the agenda", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Teams", "tasks": [task_line("Order the catering", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({"source": "teams"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 2);
+    let log = text(&folder_of(&e.core, "m1").join("run.log"));
+    let last = log
+        .lines()
+        .rfind(|l| l.contains("Tasks:"))
+        .unwrap()
+        .to_string();
+    assert!(!last.contains("already on the board"), "{last}");
+}
+
+#[tokio::test]
+async fn a_teams_only_meeting_dedupes_by_line_as_before() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    downloaded(e, "m1").await;
+    n.runner.push_json(
+        json!({"notesMarkdown": "# One", "tasks": [task_line("Send the deck to Anna", 1, "")]}),
+    );
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    // Another template finds it again on another line: a second task, as always.
+    n.runner.push_json(
+        json!({"notesMarkdown": "# Two", "tasks": [task_line("Send deck to Anna", 3, "")]}),
+    );
+    make_notes(e, "m1", "short-summary", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(tasks_of(&e.core, "m1").len(), 2);
+    let input = &n.runner.calls()[1].input;
+    assert!(input.get("board").is_none(), "{input}");
+}
+
+#[tokio::test]
+async fn recorded_meeting_without_the_feature_gets_no_notes_from_its_recording() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    auto_on(e, "m1").await;
+    record_part_as_is(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    assert!(notes_jobs(&e.core).is_empty());
+}
+
+#[tokio::test]
+async fn a_short_recorded_call_gets_no_automatic_notes() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": true}}),
+    )
+    .await
+    .unwrap();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    assert!(notes_jobs(&e.core).is_empty(), "11 seconds of talk");
+}
+
+#[tokio::test]
+async fn recorded_meeting_follows_the_rules_for_automatic_notes() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    // Make notes automatically: only by rules, and none matches.
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    e.core.auto_notes_after_save(&connection(&e.core), "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    assert!(notes_jobs(&e.core).is_empty());
+}
+
+#[tokio::test]
+async fn the_round_finds_teams_after_notes_from_the_recording() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    auto_all(e).await;
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.state, MeetingState::Ready);
+    assert_eq!(m.docs[0].source.as_deref(), Some("recording"));
+    // Teams' transcript arrives later; the round looks for it by itself.
+    teams(&e.graph, &super::record::rfc3339(at - 36 * 60), VTT);
+    meetings_round_at(&e.core, at + 30 * 60).unwrap();
+    run_jobs_ahead(&e.core, 31 * 60).await;
+    let m = meeting(&e.core, "m1");
+    assert!(m.teams_after_notes, "{m:?}");
+    assert_eq!(n.runner.calls().len(), 1, "no remake by itself");
+}
+
+#[test]
+fn deleted_titles_are_capped() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    {
+        let mut r = e.core.repo().unwrap();
+        let c = r.connection(ACCT).unwrap();
+        let (m, _, source) = e.core.current(&r, &c, "m1").unwrap();
+        super::record::store(&mut r, &c, &source, &m).unwrap();
+        for i in 0..(super::record::REMOVED_TITLES_MAX + 5) {
+            super::record::remember_removed(&mut r, "m1", 0, "recording", &format!("Task {i}"))
+                .unwrap();
+        }
+    }
+    let m = meeting(&e.core, "m1");
+    assert_eq!(m.removed_titles.len(), super::record::REMOVED_TITLES_MAX);
+    assert_eq!(m.removed_titles[0], "Task 5");
+}
+
+/// The shapes a recorded meeting adds (Task 8), for the window's tests and the browser mock:
+/// its record after Teams came late (`teamsAfterNotes`, `removedTitles`, `voiceNames`), after
+/// notes from Best of both (docs with `source`, `sourceNote`), its `meeting_read` transcript
+/// (`recording[]`, `combined[]`, `teamsStart`) and its tasks (`source`, `evidence`).
+#[tokio::test]
+async fn contract_fixtures_match_a_recorded_meeting() {
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    n.runner
+        .push_json(json!({"notesMarkdown": "# Sync", "tasks": [
+        task_line("Send the deck to Anna", 0, ""), task_line("Book the venue", 1, "")]}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let made = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": made[1].id}))
+        .await
+        .unwrap();
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    op(
+        &e.core,
+        Operation::MeetingVoiceName,
+        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Anna Koval"}),
+    )
+    .await
+    .unwrap();
+    let home = e.core.home.clone().unwrap();
+    let data = e.core.paths.data.clone();
+    let pin = |mut v: Value| {
+        v["revision"] = "rev".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        let d = &mut v["data"];
+        for key in ["checkedAt", "createdAt", "updatedAt"] {
+            if d[key].is_i64() {
+                d[key] = 1_795_000_400.into();
+            }
+        }
+        for doc in d["docs"].as_array_mut().into_iter().flatten() {
+            doc["createdAt"] = 1_795_000_450.into();
+            doc["updatedAt"] = 1_795_000_450.into();
+            for v in doc["versions"].as_array_mut().into_iter().flatten() {
+                v["at"] = 1_795_000_450.into();
+                v["file"] = "notes-history/2026-11-04_1530-meeting-notes.md".into();
+            }
+        }
+        if d["order"].is_number() {
+            d["order"] = 1_795_000_400.into();
+        }
+        for h in d["history"].as_array_mut().into_iter().flatten() {
+            h["at"] = 1_795_000_450.into();
+        }
+        crate::plugins::testkit::pin_paths(
+            &mut v,
+            &[
+                (home.as_path(), "/Users/taylor"),
+                (data.as_path(), "/Users/taylor/Work"),
+            ],
+        );
+        v
+    };
+    let stored = |id: &str| {
+        serde_json::to_value(
+            e.core
+                .repo()
+                .unwrap()
+                .record(KIND, id, Some(ACCT), None)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let after_teams = pin(stored("m1"));
+    assert_eq!(after_teams["data"]["teamsAfterNotes"], true);
+    assert_eq!(
+        after_teams["data"]["removedTitles"],
+        json!(["Book the venue"])
+    );
+    assert_eq!(
+        after_teams["data"]["voiceNames"][format!("{STAMP}:1")],
+        "Anna Koval"
+    );
+    // Best of both: the task is found again and kept once, with the new quote as evidence.
+    n.runner
+        .push_json(json!({"notesMarkdown": "# Sync, both", "tasks": [
+        task_line("Send the deck to Anna", 2, &made[0].id)]}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "combined"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let record = pin(stored("m1"));
+    assert_eq!(record["data"]["docs"][0]["source"], "combined");
+    let transcript = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": "m1", "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert!(transcript["combined"].is_array() && transcript["teamsStart"].is_i64());
+    let tasks: Vec<Value> = tasks_of(&e.core, "m1")
+        .into_iter()
+        .map(|t| pin(serde_json::to_value(t).unwrap()))
+        .collect();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0]["data"]["evidence"].is_array(), "{:#}", tasks[0]);
+    crate::plugins::testkit::contract_fixture(
+        "meeting-recorded.json",
+        &json!({"recordAfterTeams": after_teams, "record": record,
+            "transcript": transcript, "tasks": tasks}),
+    );
 }

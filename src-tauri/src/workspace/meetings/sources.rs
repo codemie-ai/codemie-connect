@@ -58,11 +58,18 @@ pub struct Line {
     pub from: Source,
 }
 
-/// Lower-case words of three letters or more.
+/// Words every conversation is full of: they line up anything with anything.
+const FILLERS: &[&str] = &[
+    "the", "and", "you", "yeah", "yes", "okay", "that", "this", "with", "for", "are", "was",
+    "have", "not", "but", "just", "what", "can", "all", "now", "will", "it's", "i'm", "так", "это",
+    "що", "але", "как", "там", "вот",
+];
+
+/// Lower-case words of three letters or more, fillers left out.
 fn words(text: &str) -> BTreeSet<String> {
     text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3)
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| w.chars().count() >= 3 && !FILLERS.contains(w))
         .map(String::from)
         .collect()
 }
@@ -87,8 +94,9 @@ pub fn offset_s(teams: &[Segment], rec: &[RecSegment], teams_start: i64) -> Opti
             if delta.abs() > WINDOW_S * 1000 {
                 continue;
             }
+            // One shared word is chance; two or more is the same thing said.
             let n = tw.intersection(rw).count();
-            if n > 0 {
+            if n >= 2 {
                 let v = votes.entry(delta.div_euclid(1000)).or_default();
                 v.0 += n;
                 v.1 += n as f64 * delta as f64;
@@ -102,7 +110,15 @@ pub fn offset_s(teams: &[Segment], rec: &[RecSegment], teams_start: i64) -> Opti
     };
     let best = votes.keys().copied().max_by_key(|&s| around(s).0)?;
     let (n, weighted) = around(best);
-    (n >= MIN_WORDS).then(|| weighted / n as f64 / 1000.0)
+    // The peak must clearly beat every shift outside it (by half again), or the transcripts
+    // don't line up: the same small talk matches at every shift.
+    let runner_up = votes
+        .keys()
+        .filter(|&&s| (s - best).abs() > 4)
+        .map(|&s| around(s).0)
+        .max()
+        .unwrap_or(0);
+    (n >= MIN_WORDS && n * 2 > runner_up * 3).then(|| weighted / n as f64 / 1000.0)
 }
 
 /// Teams' segments on the recording's clock.
@@ -486,6 +502,19 @@ mod tests {
             .collect();
         let off = offset_s(&teams, &recs, T0).expect("an offset");
         assert!((off - 7.0).abs() < 0.5, "{off}");
+    }
+
+    #[test]
+    fn no_offset_without_real_overlap() {
+        // Small talk only: the same fillers everywhere, no sentence said in both.
+        let chatter = |i: usize| format!("yeah okay you know the thing and that is it number {i}");
+        let teams: Vec<Segment> = (0..30)
+            .map(|i| seg(i as f64 * 5.0, "Anna", &chatter(i)))
+            .collect();
+        let recs: Vec<RecSegment> = (0..30)
+            .map(|i| rec(T0 + i as i64 * 5_000 + 2_000, Some(1), &chatter(i + 100)))
+            .collect();
+        assert_eq!(offset_s(&teams, &recs, T0), None);
     }
 
     #[test]

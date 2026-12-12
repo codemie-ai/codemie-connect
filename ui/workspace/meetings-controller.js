@@ -873,8 +873,10 @@ export function createMeetingsController({
     return `Hi ${first}, could you send me the transcript of “${m?.title || 'our meeting'}”${when ? ` (${when})` : ''}? In Teams: open the meeting › Recap › Transcript › Download (.vtt). My company’s Teams can’t read yours. Thanks!${me ? ` — ${me}` : ''}`;
   }
 
-  async function gotoLine(id, ref, line) {
+  async function gotoLine(id, ref, line, src = null) {
     const view = v();
+    // A task found in the recording or Best of both shows in that transcript.
+    if (src) view.trSource = src;
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
@@ -1013,7 +1015,8 @@ export function createMeetingsController({
           const m = item(id);
           if (!m) throw missing();
           const r = record(id)?.data || {};
-          const templateId = docOf(id, r.main)?.template || resolveTemplate(m.ev, m.rec, snap()).id;
+          // The document on screen is the one made again.
+          const templateId = (docOf(id, v().docView[id]) || docOf(id, r.main))?.template || resolveTemplate(m.ev, m.rec, snap()).id;
           await makeNotes(id, { templateId, source: el.dataset.from });
           toast(`Making the notes of “${m.title}” again`, 'success');
         });
@@ -1074,7 +1077,7 @@ export function createMeetingsController({
         el.closest?.('details.ws-menu')?.removeAttribute('open');
         view.speaker = el.dataset.key || '';
         return render();
-      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null);
+      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null, el.dataset.src || null);
       case 'meeting-cancel':
         try {
           const kind = (snap().jobs || []).find(j => j.id === el.dataset.id)?.kind;

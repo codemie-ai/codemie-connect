@@ -272,10 +272,23 @@ impl Core {
         Ok(json!({"saved": true}))
     }
 
+    /// Recorded meetings' own operations need the recording feature (Meeting Recorder on).
+    fn recording_needed(&self) -> Result<()> {
+        if self.feature_active("recording") {
+            Ok(())
+        } else {
+            Err(WorkspaceError::new(
+                "feature_off",
+                "Turn on Meeting Recorder to change recordings.",
+            ))
+        }
+    }
+
     /// `meeting_voice_name {meetingId, stamp, voice, name}`: "Who's this?" names every line of a
     /// recorded voice in this meeting (`picked by you`); an empty name takes the choice back.
     /// The part's `speakers.json` and `segments.json` and `transcript.md` are written again.
     fn meeting_voice_name(&self, req: &Request) -> Result<Value> {
+        self.recording_needed()?;
         let t = self.target(req)?;
         let stamp = required(&req.data, "stamp", 200)?.to_string();
         let voice = req.data["voice"]
@@ -317,6 +330,7 @@ impl Core {
     /// `meeting_recording_retry {meetingId, stamp}`: Retry on a failed part: its error goes (the
     /// work folder's `transcribe.error` too) and the recorder transcribes it again.
     fn meeting_recording_retry(&self, req: &Request) -> Result<Value> {
+        self.recording_needed()?;
         let t = self.target(req)?;
         let stamp = required(&req.data, "stamp", 200)?.to_string();
         let mut r = self.repo()?;

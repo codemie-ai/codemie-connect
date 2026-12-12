@@ -99,14 +99,36 @@ pub(super) fn parse(record: &Record) -> Result<MeetingRecord> {
     Ok(m)
 }
 
-/// Writes the meeting record beside its event (`source` is the event's `calendar:` source).
+/// The most deleted titles a meeting remembers; the oldest go first.
+pub(super) const REMOVED_TITLES_MAX: usize = 200;
+
+/// Whether `id` is an ad-hoc call's meeting (`call:<stamp>`): a local record of the active
+/// workspace, with no event and no account.
+pub(super) fn is_adhoc(id: &str) -> bool {
+    id.starts_with("call:")
+}
+
+/// Meeting `id`'s stored record: an ad-hoc call's in the active workspace, else the active
+/// account's (`c`).
+pub(super) fn stored(r: &Repository, c: Option<&Connection>, id: &str) -> Option<Record> {
+    if is_adhoc(id) {
+        let ws = r.settings().ok()?.active_workspace;
+        r.record(KIND, id, None, Some(&ws)).ok()
+    } else {
+        r.record(KIND, id, Some(&c?.id), None).ok()
+    }
+}
+
+/// Writes the meeting record beside its event (`source` is the event's `calendar:` source); an
+/// ad-hoc call's stays a local record of the active workspace.
 pub(super) fn store(
     r: &mut Repository,
     c: &Connection,
     source: &str,
     m: &MeetingRecord,
 ) -> Result<()> {
-    r.put_record(&record_of(c, source, m)?)
+    let record = record_of(r, c, source, m)?;
+    r.put_record(&record)
 }
 
 /// A task found on `line` of a meeting's transcript was deleted: the meeting remembers the
@@ -121,10 +143,11 @@ pub(crate) fn remember_removed(
     source: &str,
     title: &str,
 ) -> Result<()> {
-    let Some(cid) = r.settings()?.active_connection else {
-        return Ok(());
-    };
-    let Ok(mut record) = r.record(KIND, meeting_id, Some(&cid), None) else {
+    let c = r
+        .settings()?
+        .active_connection
+        .and_then(|cid| r.connection(&cid).ok());
+    let Some(mut record) = stored(r, c.as_ref(), meeting_id) else {
         return Ok(());
     };
     let mut m = parse(&record)?;
@@ -140,6 +163,8 @@ pub(crate) fn remember_removed(
     }
     if new_title {
         m.removed_titles.push(title.to_string());
+        let over = m.removed_titles.len().saturating_sub(REMOVED_TITLES_MAX);
+        m.removed_titles.drain(..over);
     }
     record.data = serde_json::to_value(&m).map_err(storage)?;
     record.revision = id();
@@ -147,14 +172,25 @@ pub(crate) fn remember_removed(
     r.put_record(&record)
 }
 
-/// The record [`store`] writes: the meeting beside its event, a new revision.
-pub(super) fn record_of(c: &Connection, source: &str, m: &MeetingRecord) -> Result<Record> {
+/// The record [`store`] writes: the meeting beside its event (an ad-hoc call's in the active
+/// workspace), a new revision.
+pub(super) fn record_of(
+    r: &Repository,
+    c: &Connection,
+    source: &str,
+    m: &MeetingRecord,
+) -> Result<Record> {
+    let adhoc = is_adhoc(&m.event_id);
     Ok(Record {
         id: m.event_id.clone(),
         kind: KIND.into(),
-        connection_id: Some(c.id.clone()),
-        workspace_id: None,
-        source: source.into(),
+        connection_id: (!adhoc).then(|| c.id.clone()),
+        workspace_id: if adhoc {
+            Some(r.settings()?.active_workspace)
+        } else {
+            None
+        },
+        source: if adhoc { "local".into() } else { source.into() },
         revision: id(),
         updated_at: now(),
         data: serde_json::to_value(m).map_err(storage)?,
@@ -276,7 +312,7 @@ impl Core {
             .record("event", &id, Some(&c.id), None)
             .ok()
             .filter(visible);
-        let stored = r.record(KIND, &id, Some(&c.id), None).ok().filter(visible);
+        let stored = stored(&r, Some(&c), &id).filter(visible);
         if event.is_none() && stored.is_none() {
             return Err(not_found());
         }
@@ -300,7 +336,7 @@ impl Core {
         id: &str,
     ) -> Result<(MeetingRecord, Option<Record>, String)> {
         let event = r.record("event", id, Some(&c.id), None).ok();
-        let stored = r.record(KIND, id, Some(&c.id), None).ok();
+        let stored = stored(r, Some(c), id);
         let source = stored
             .as_ref()
             .or(event.as_ref())

@@ -241,7 +241,7 @@ impl Core {
     fn recording_sources_changed(&self, meeting_id: &str) -> Result<()> {
         let s = self.repo()?.settings()?;
         let wait = s.meetings.recording.wait_teams_min;
-        let m = self.change_recorded(meeting_id, |m| {
+        self.change_recorded(meeting_id, |m| {
             let Some(dir) = m
                 .folder
                 .as_deref()
@@ -257,11 +257,10 @@ impl Core {
                 m.wait_teams_until = Some(now() + wait * 60);
             }
         })?;
-        if m.adhoc.is_none() {
-            if let Some(cid) = s.active_connection {
-                let c = self.repo()?.connection(&cid)?;
-                self.auto_notes_after_save(&c, meeting_id);
-            }
+        // An ad-hoc call waits for no Teams transcript: its notes may be made now.
+        if let Some(cid) = s.active_connection {
+            let c = self.repo()?.connection(&cid)?;
+            self.auto_notes_after_save(&c, meeting_id);
         }
         Ok(())
     }

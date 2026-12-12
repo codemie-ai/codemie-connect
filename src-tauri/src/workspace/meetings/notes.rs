@@ -88,6 +88,9 @@ pub struct NotesRequest<'a> {
     pub source: Source,
     /// The meeting's tasks on the board (stored bodies).
     pub board: &'a [Value],
+    /// The meeting was recorded (and recording is on): the board and deleted titles go in. A
+    /// Teams-only meeting's input is as before.
+    pub recorded: bool,
 }
 
 /// The run's input: the template with its variables filled in, the meeting, the task rules and
@@ -184,7 +187,7 @@ pub fn notes_input(req: &NotesRequest) -> (Value, bool) {
         // Names in a recording's lines may be "Speaker 2": voices nobody named yet.
         input["source"] = req.source.as_str().into();
     }
-    if req.find_tasks && !req.board.is_empty() {
+    if req.recorded && req.find_tasks && !req.board.is_empty() {
         let board: Vec<Value> = req
             .board
             .iter()
@@ -195,7 +198,7 @@ pub fn notes_input(req: &NotesRequest) -> (Value, bool) {
             .collect();
         input["board"] = board.into();
     }
-    if req.find_tasks && !m.removed_titles.is_empty() {
+    if req.recorded && req.find_tasks && !m.removed_titles.is_empty() {
         input["deletedTasks"] = json!(m.removed_titles);
     }
     // A template that already holds them doesn't get them twice.
@@ -571,6 +574,9 @@ pub struct TaskContext<'a> {
     pub source: Source,
     /// Titles of tasks the person deleted from this meeting.
     pub removed_titles: &'a [String],
+    /// The meeting was recorded (and recording is on): the board and deleted titles guard its
+    /// tasks across sources. A Teams-only meeting dedupes by line alone, as before.
+    pub recorded: bool,
 }
 
 /// What a run's tasks came to: the new ones (`task_save` bodies) and the board tasks found
@@ -645,24 +651,38 @@ pub fn tasks_from(out: &NotesOutput, ctx: &TaskContext, existing: &[Value]) -> F
         };
         let evidence = json!({"source": ctx.source.as_str(), "at": said.start.max(0.0),
             "quote": cap_chars(said.text.trim(), QUOTE_MAX)});
-        let named = t
-            .same_as
+        let resolved = t
+            .owner
             .as_deref()
-            .and_then(|id| board.iter().find(|b| b["id"] == id));
-        if let Some(old) = named.or_else(|| board.iter().find(|b| dedupe::same(t, b))) {
-            let id = old["id"].as_str().unwrap_or_default().to_string();
-            if !found.matched.iter().any(|(m, _)| *m == id) {
-                found.matched.push((id, evidence));
+            .map(|o| vtt::resolve_voice(o, ctx.people, ctx.me));
+        if ctx.recorded {
+            // An alias ("Marek", "TM") is compared as the address it resolves to; an owner
+            // resolved to nobody counts as missing.
+            let address = resolved.as_ref().and_then(|(_, _, a)| a.as_deref());
+            let named = t
+                .same_as
+                .as_deref()
+                .and_then(|id| board.iter().find(|b| b["id"] == id));
+            let guarded = || {
+                board
+                    .iter()
+                    .find(|b| dedupe::same(&t.title, address, t.due.as_deref(), b))
+            };
+            if let Some(old) = named.or_else(guarded) {
+                let id = old["id"].as_str().unwrap_or_default().to_string();
+                if !found.matched.iter().any(|(m, _)| *m == id) {
+                    found.matched.push((id, evidence));
+                }
+                continue;
             }
-            continue;
         }
         lines.insert(t.line as u64);
-        if ctx.source != Source::Teams && dedupe::removed(&t.title, &removed) {
+        if ctx.recorded && dedupe::removed(&t.title, &removed) {
             continue;
         }
-        let (owner, name, confidence) = match &t.owner {
-            None => (None, None, t.confidence.as_str()),
-            Some(o) => match vtt::resolve_voice(o, ctx.people, ctx.me) {
+        let (owner, name, confidence) = match (&t.owner, resolved) {
+            (None, _) | (_, None) => (None, None, t.confidence.as_str()),
+            (Some(o), Some(r)) => match r {
                 (_, name, Some(address)) => (Some(address), Some(name), t.confidence.as_str()),
                 // Someone who wasn't at the meeting: nobody, and the person checks.
                 _ if ctx.settings.only_attendees => (None, None, "low"),
@@ -796,6 +816,7 @@ mod tests {
             find_tasks: true,
             source: Source::Teams,
             board: &[],
+            recorded: false,
         }
     }
 
@@ -905,6 +926,7 @@ mod tests {
         ];
         let req = NotesRequest {
             board: &board,
+            recorded: true,
             ..request(&m, &segs, &people, &me, &s, "")
         };
         let (input, _) = notes_input(&req);
@@ -1294,6 +1316,7 @@ mod tests {
             settings: &s,
             source: Source::Teams,
             removed_titles: &[],
+            recorded: false,
         };
         let task = |title: &str, owner: Option<&str>, line: usize, confidence: &str| NoteTask {
             title: title.into(),
@@ -1374,5 +1397,43 @@ mod tests {
         // A run tried again finds every task there already.
         let again: Vec<Value> = found.iter().chain(&existing).cloned().collect();
         assert!(tasks_from(&out, &ctx, &again).new.is_empty());
+    }
+
+    #[test]
+    fn an_alias_owner_still_matches_the_board_task() {
+        let segs = vec![segment("Marek Novak", None, 30.0, "I'll send the deck.")];
+        let (people, me) = (people(), me());
+        let s = MeetingSettings::default();
+        let ctx = TaskContext {
+            meeting_id: MEETING,
+            template_name: "Meeting notes",
+            segments: &segs,
+            people: &people,
+            me: &me,
+            settings: &s,
+            source: Source::Recording,
+            removed_titles: &[],
+            recorded: true,
+        };
+        let board = vec![json!({"id": "notes-1", "meetingId": MEETING, "line": 4,
+            "text": "Send the deck to Anna", "owner": "marek.novak@example.test",
+            "ownerName": "Marek Novak"})];
+        let task = |owner: &str| NoteTask {
+            title: "Send the deck to Anna".into(),
+            owner: Some(owner.into()),
+            due: None,
+            line: 0,
+            confidence: "high".into(),
+            same_as: None,
+        };
+        for alias in ["Marek", "marek.novak@example.test", "Speaker 2"] {
+            let out = NotesOutput {
+                notes_markdown: "x".into(),
+                tasks: vec![task(alias)],
+            };
+            let found = tasks_from(&out, &ctx, &board);
+            assert!(found.new.is_empty(), "{alias}: {found:?}");
+            assert_eq!(found.matched.len(), 1, "{alias}");
+        }
     }
 }

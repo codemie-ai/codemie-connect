@@ -103,9 +103,14 @@ export function sourceSwitch(p, mc, rec, view) {
 export function recTranscript(p, mc, rec, view) {
   const q = String(p.v.tq || '').trim().toLowerCase();
   const recLines = rec.recLines;
-  const lines = view === 'best' && rec.combined
-    ? rec.combined.map(x => ({ start: x.at, name: x.name, text: x.text, from: x.from, voice: null, nameFrom: x.from === 'teams' ? 'teamsTranscript' : null }))
-    : recLines.map(x => ({ ...x, from: 'recording' }));
+  // Best of both's recording lines keep their voice, so a voice's chip finds them too.
+  const heard = new Map(recLines.map(x => [`${x.start}|${x.text}`, x]));
+  const lines = (view === 'best' && rec.combined
+    ? rec.combined.map(x => {
+      const r = x.from === 'recording' ? heard.get(`${x.at}|${x.text}`) : null;
+      return { start: x.at, name: x.name, text: x.text, from: x.from, voice: r ? r.voice : null, stamp: r?.stamp, nameFrom: r ? r.nameFrom : x.from === 'teams' ? 'teamsTranscript' : null };
+    })
+    : recLines.map(x => ({ ...x, from: 'recording' }))).map((l, i) => ({ ...l, i }));
   const keyOf = l => (l.voice == null ? `me:${l.name}` : `${l.stamp}:${l.voice}`);
   const shown = lines.filter(l => (!p.v.speaker || keyOf(l) === p.v.speaker || (view === 'best' && l.name === p.v.speaker)) && (!q || String(l.text || '').toLowerCase().includes(q)));
   let rows = '';
@@ -122,7 +127,7 @@ export function recTranscript(p, mc, rec, view) {
     }
     const same = prev && prev.name === l.name;
     prev = l;
-    rows += `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${view === 'best' && l.from === 'recording' ? ' rec-line-rec' : ''}">
+    rows += `<div class="ws-mtg-line${same ? ' ws-mtg-cont' : ''}${view === 'best' && l.from === 'recording' ? ' rec-line-rec' : ''}${p.v.focusLine === l.i ? ' ws-mtg-focus' : ''}" id="meeting-line-${l.i}" data-line="${l.i}">
       <span class="ws-mtg-line-time">${e(formatTime(Number(l.start) || 0, p.zone))}</span>
       <span class="ws-mtg-line-face">${same ? '' : avatar({ name: l.name, size: 28 })}</span>
       <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(l.name)}</strong>`}<p>${e(l.text)}</p></div>
