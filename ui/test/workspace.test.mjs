@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1005,6 +1005,65 @@ test('Inbox draws its two sections in the saved order', () => {
   assert.ok(html.indexOf('class="ws-reader"') < html.indexOf('class="ws-inbox-items"'));
   assert.match(html, /ws-dock-grip/);
   assert.doesNotMatch(inbox(s, { ...ctx(), dock: { layouts: { inbox: swapped }, locked: true } }), /ws-dock-grip/, 'locked: no grips');
+});
+
+// ---------------------------------------------------------------- Inbox › Mark all as done
+
+/** A snapshot whose messages are only these: three mail rows and a three-message chat in Needs
+ *  reply, one snoozed and one archived reply, and one message in each other lane. */
+function markAllSnapshot() {
+  const now = Date.now() / 1000;
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const msg = (id, lane, at, extra = {}) => ({
+    id, kind: 'message', source: extra.channel === 'chat' ? `chat:${extra.conversationId}` : 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: `Subject ${id}`, text: 'Hello', from: 'Ann Lee', at: now - 1000 + at, lane, lifecycle: 'open', conversationId: `conv-${id}`, ...extra },
+  });
+  const chat = { channel: 'chat', conversationId: 'chat:g' };
+  s.records = s.records.filter(r => r.kind !== 'message').concat([
+    msg('r1', 'reply', 100), msg('r2', 'reply', 90, { title: 'Budget review' }), msg('r3', 'reply', 85),
+    msg('c1', 'reply', 80, chat), msg('c2', 'reply', 70, chat), msg('c3', 'reply', 60, chat),
+    msg('r-snoozed', 'reply', 50, { snoozedUntil: now + 3600 }), msg('r-archived', 'reply', 40, { lifecycle: 'archived' }),
+    msg('w1', 'waiting', 30), msg('f1', 'fyi', 20), msg('l1', 'low', 10), msg('k1', 'critical', 5),
+  ]);
+  return s;
+}
+const listOf = (s, state) => inboxSections(s, ctx(state))['inbox-list'];
+const badgeOf = (html, lane) => Number(html.match(new RegExp(`data-lane="${lane}"[^>]*>[^<]*<span class="ws-count">(\\d+)<`))?.[1] || 0);
+
+test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI and Low', () => {
+  const s = markAllSnapshot();
+  for (const [lane, n] of [['reply', 4], ['waiting', 1], ['fyi', 1], ['low', 1]]) {
+    const html = listOf(s, { lane });
+    assert.equal(badgeOf(html, lane), n, `${lane} badge`);
+    assert.match(html, new RegExp(`data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done \\(${n}\\)`), lane);
+  }
+  // "Show archived" lists archived rows: N follows the badge there too.
+  const archived = listOf(s, { lane: 'reply', showArchived: true });
+  assert.equal(badgeOf(archived, 'reply'), 1);
+  assert.match(archived, /Mark all as done \(1\)/);
+});
+
+test('Mark all as done is absent on Critical, Decisions and an empty tab', () => {
+  const s = markAllSnapshot();
+  for (const lane of ['critical', 'decisions']) assert.doesNotMatch(listOf(s, { lane }), /inbox-mark-all|Mark all as done/, lane);
+  s.records = s.records.filter(r => r.id !== 'l1');
+  assert.doesNotMatch(listOf(s, { lane: 'low' }), /inbox-mark-all|Mark all as done/, 'no rows, no control');
+  assert.doesNotMatch(listOf(s, { lane: 'reply', search: 'nothing matches this' }), /inbox-mark-all/, 'search leaves nothing');
+});
+
+test('markAllIds covers every shown message of the tab, not just the drawn rows', () => {
+  const s = markAllSnapshot();
+  const ids = state => markAllIds(s, ctx(state).state).sort();
+  assert.deepEqual(ids({ lane: 'reply' }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'every message behind the collapsed chat row');
+  assert.deepEqual(ids({ lane: 'reply', inboxLimit: 1 }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'beyond Show more');
+  assert.deepEqual(ids({ lane: 'reply', search: 'budget' }), ['r2'], 'search filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'chat' }), ['c1', 'c2', 'c3'], 'channel filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'mail' }), ['r1', 'r2', 'r3']);
+  assert.deepEqual(ids({ lane: 'reply', showSnoozed: true }), ['c1', 'c2', 'c3', 'r-snoozed', 'r1', 'r2', 'r3'], 'snoozed only when shown');
+  assert.deepEqual(ids({ lane: 'reply', showArchived: true }), [], 'archived rows are left alone');
+  assert.deepEqual(ids({ lane: 'waiting' }), ['w1']);
+  assert.deepEqual(ids({ lane: 'critical' }), []);
+  assert.deepEqual(ids({ lane: 'decisions' }), []);
 });
 
 test("Calendar's sidebar toggle collapses the Calendars section", async () => {

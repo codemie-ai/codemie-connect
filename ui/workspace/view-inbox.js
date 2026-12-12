@@ -28,6 +28,21 @@ export function filteredMessages(s, state) {
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
 }
 
+/** The tab's messages under the current filters, one entry per message (chats not collapsed). */
+export function laneMessages(s, state, lane) {
+  return inLane(filteredMessages(s, state), lane);
+}
+const inLane = (messages, lane) => messages.filter(m => m.data.lane === lane);
+
+/** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
+const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
+
+/** Ids "Mark all as done" archives: every message the tab shows that is not archived yet. */
+export function markAllIds(s, state) {
+  if (!MARK_ALL_LANES.includes(state.lane)) return [];
+  return laneMessages(s, state, state.lane).filter(m => m.data.lifecycle !== 'archived').map(m => m.id);
+}
+
 /** Inbox's sections (spec "Page sections"): the messages, pinned to Today as "Needs your reply"
  *  (the `inbox` widget), and the message being read. */
 export const INBOX_DOCK = {
@@ -55,8 +70,10 @@ export function inboxSections(s, ctx) {
   const pending = decisions(s);
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
-  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(base.filter(m => m.data.lane === key)).items.length]));
-  const collapsed = collapseChats(state.lane === 'decisions' ? [] : base.filter(m => m.data.lane === state.lane));
+  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
+  const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
+  const markAll = MARK_ALL_LANES.includes(state.lane) && counts[state.lane] > 0
+    ? `<div class="ws-inbox-bulk">${button(`Mark all as done (${counts[state.lane]})`, { action: 'inbox-mark-all', iconName: 'check', variant: 'ghost', size: 'sm', title: 'Archive every message in this tab in Connect' })}</div>` : '';
   const items = collapsed.items;
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
@@ -83,6 +100,7 @@ export function inboxSections(s, ctx) {
             <hr>${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
           </div></details>
         </div>
+        ${markAll}
       </header>
       ${banners}
       ${list}

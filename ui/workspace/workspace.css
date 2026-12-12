@@ -1013,6 +1013,7 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-lane .ws-count{margin-left:0}
 .ws-lane-critical .ws-count{background:var(--ws-red);color:#fff}
 .ws-inbox-filters{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ws-inbox-bulk{display:flex;justify-content:flex-end}
 .ws-inbox-items{flex:1;min-height:0;overflow:auto;padding:6px}
 .ws-inbox-empty{flex:1;display:grid;place-items:center;padding:24px}
 .ws-inbox-row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text);min-width:0}
