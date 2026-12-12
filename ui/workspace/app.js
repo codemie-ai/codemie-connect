@@ -1307,13 +1307,17 @@ function placeDraftPopover() {
   const t = trigger.getBoundingClientRect();
   const margin = 12;
   const gap = 6;
-  const height = pop.offsetHeight;
+  // Its full height even while a cap from an earlier placement makes it scroll.
+  const height = Math.max(pop.offsetHeight, pop.scrollHeight + 2);
   const below = innerHeight - t.bottom - gap - margin;
   const above = t.top - gap - margin;
-  const top = below >= height || below >= above ? t.bottom + gap : t.top - gap - Math.min(height, above);
-  pop.style.top = `${Math.max(margin, Math.min(top, innerHeight - margin - Math.min(height, innerHeight - 2 * margin)))}px`;
+  // Where neither side fits it, the popover takes the roomier side and scrolls inside.
+  const under = below >= height || below >= above;
+  const room = Math.max(0, under ? below : above);
+  const top = under ? t.bottom + gap : t.top - gap - Math.min(height, room);
+  pop.style.top = `${Math.max(margin, top)}px`;
   pop.style.left = `${Math.max(margin, Math.min(t.right - pop.offsetWidth, innerWidth - margin - pop.offsetWidth))}px`;
-  pop.style.maxHeight = `${innerHeight - 2 * margin}px`;
+  pop.style.maxHeight = `${room}px`;
 }
 
 async function openDraftPopover(m) {

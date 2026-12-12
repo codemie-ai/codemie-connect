@@ -153,7 +153,8 @@ function reader(s, m, zone, state = {}) {
   const d = m.data;
   const isChat = d.channel === 'chat';
   const fullThread = conversation(s, m);
-  const thread = fullThread.slice(-12);
+  // The reader's own copy, newest first under the reply box; `conversation()` stays oldest first.
+  const thread = fullThread.slice(-12).reverse();
   const unavailable = d.unavailable || d.deleted;
   const recipients = (d.to || []).map(r => r.emailAddress?.name || r.emailAddress?.address).filter(Boolean);
   const laneOptions = LANES.filter(([k]) => k !== 'decisions');
@@ -178,11 +179,11 @@ function reader(s, m, zone, state = {}) {
     ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
     ${d.reason ? `<p class="ws-inline-note">${icon('info')}<span><strong>Why it's here:</strong> ${e(d.reason)}</span></p>` : ''}
     ${summarySection(s, m, zone, state)}
+    ${replyForm(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
       <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
     </div>`).join('')}</div>
-    ${replyForm(s, m, zone, state)}
   </article>`;
 }
 

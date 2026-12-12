@@ -1066,6 +1066,26 @@ test('markAllIds covers every shown message of the tab, not just the drawn rows'
   assert.deepEqual(ids({ lane: 'decisions' }), []);
 });
 
+test('the reader shows the newest twelve messages newest first, under the reply box', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Date.now() / 1000;
+  const n = i => String(i).padStart(2, '0');
+  const thread = Array.from({ length: 14 }, (_, k) => ({
+    id: `t${n(k + 1)}`, kind: 'message', source: 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: 'Long thread', text: `body-${n(k + 1)}`, from: 'Ann Lee', at: now - 1000 + k, lane: 'reply', lifecycle: 'open', conversationId: 'conv-long' },
+  }));
+  s.records = s.records.filter(r => r.kind !== 'message').concat(thread);
+  const html = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 't14' }))['inbox-reader'];
+  const bodies = [...html.matchAll(/class="ws-bubble-body">body-(\d+)</g)].map(m => m[1]);
+  assert.equal(bodies.length, 12);
+  assert.equal(bodies[0], '14', 'newest first');
+  assert.equal(bodies[11], '03', 'the 12th is the third oldest');
+  assert.ok(!bodies.includes('01') && !bodies.includes('02'), 'the oldest two stay out');
+  assert.ok(html.indexOf('data-form="reply"') > 0 && html.indexOf('data-form="reply"') < html.indexOf('class="ws-thread"'), 'reply box above the thread');
+  // The conversation itself keeps its oldest-first order.
+  assert.deepEqual(conversation(s, thread[13]).map(m => m.id).slice(0, 2), ['t01', 't02']);
+});
+
 test("Calendar's sidebar toggle collapses the Calendars section", async () => {
   assert.deepEqual(CALENDAR_DOCK.initial, [['cal-side'], ['cal-main']]);
   assert.deepEqual(Object.entries(CALENDAR_DOCK.tabs).map(([id, t]) => [id, t.title, t.min, t.w, t.pin]), [['cal-side', 'Calendars', 220, 260, undefined], ['cal-main', 'Calendar', 480, 1000, 'calendar']]);
