@@ -15,7 +15,7 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
+import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   replySkillReady, withSkillOption,
@@ -2329,6 +2329,12 @@ async function handle(action, el, ev) {
       const restore = m?.data.lifecycle === 'archived';
       await decideRow(id, { action: restore ? 'restore' : 'archive' });
       return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
+    }
+    // Every message the tab shows, archived in one write; Undo restores exactly what changed.
+    case 'inbox-mark-all': {
+      const r = await mutate('inbox_bulk_decision', { ids: markAllIds(snap(), state), action: 'archive' });
+      if (!r.changed.length) return toast('Nothing to mark done.', 'info');
+      return toast(`Marked ${r.changed.length} done.`, 'success', { label: 'Undo', run: () => mutate('inbox_bulk_decision', { ids: r.changed, action: 'restore' }) });
     }
     case 'message-snooze': {
       const until = snoozeUntil(el.dataset.preset);

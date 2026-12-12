@@ -373,6 +373,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
     },
+    // Same skip rules as native: unknown ids, a Critical archive, and an unchanged lifecycle.
+    inbox_bulk_decision: d => {
+      const changed = [];
+      const skipped = [];
+      const target = d.action === 'archive' ? 'archived' : 'open';
+      for (const id of new Set(d.ids)) {
+        const m = find('message', id);
+        if (!m) skipped.push({ id, code: 'not_found' });
+        else if (d.action === 'archive' && m.data.lane === 'critical') skipped.push({ id, code: 'review_required' });
+        else if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
+        else { m.data.lifecycle = target; changed.push(id); }
+      }
+      return { changed, skipped };
+    },
     graph_connect: d => {
       calls.push(['graph_connect', d]);
       authPending = true;
@@ -2014,6 +2028,31 @@ for (const theme of ['dark', 'light']) {
     await page.click('.ws-lane[data-lane=fyi]');
     await page.locator('.ws-inbox-row:has-text("onerror")').click();
     assert(await page.evaluate(() => window.__xss === undefined && !document.querySelector('.ws-read img[src=x]')), 'script ran');
+  });
+
+  await check(`${theme}: Mark all as done empties the tab and Undo brings back exactly those`, async () => {
+    const lifecycle = id => page.evaluate(i => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'message' && r.id === i)?.data.lifecycle, id);
+    const rows = () => page.locator('.ws-inbox-row').evaluateAll(els => els.map(el => el.dataset.id).sort());
+    await page.click('.ws-segmented button[data-channel=all]');
+    await page.click('.ws-lane[data-lane=fyi]');
+    // Archived beforehand: not part of mark-all, and Undo leaves it archived.
+    await page.evaluate(() => window.__workspace.store.mutate('inbox_decision', { id: 'm-fyi-2', action: 'archive' }));
+    await page.waitForSelector('.ws-inbox-row[data-id="m-fyi-2"]', { state: 'detached', timeout: 3000 });
+    const before = await rows();
+    assert(before.length > 1, `fyi rows ${before}`);
+    const control = page.locator('[data-action="inbox-mark-all"]');
+    assert(await control.innerText() === `Mark all as done (${before.length})`, `control says ${await control.innerText()}`);
+    await control.click();
+    await page.waitForSelector(`.ws-toast:has-text("Marked ${before.length} done.") .ws-toast-action:has-text("Undo")`, { timeout: 3000 });
+    await page.waitForSelector('.ws-inbox-row', { state: 'detached', timeout: 3000 });
+    assert(await control.count() === 0, 'the control stays on an empty tab');
+    await page.click(`.ws-toast:has-text("Marked ${before.length} done.") .ws-toast-action`);
+    await page.waitForFunction(n => document.querySelectorAll('.ws-inbox-row').length === n, before.length, { timeout: 3000 });
+    assert(JSON.stringify(await rows()) === JSON.stringify(before), `Undo brought back ${await rows()}`);
+    assert(await lifecycle('m-fyi-2') === 'archived', 'Undo restored a message archived before');
+    await shot(page, `${theme}-inbox-mark-all`);
+    await page.evaluate(() => window.__workspace.store.mutate('inbox_decision', { id: 'm-fyi-2', action: 'restore' }));
+    await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
   });
 
   await check(`${theme}: Settings shows profile, automatic sources and toggles`, async () => {
