@@ -11,7 +11,7 @@ use windows::core::Interface;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
     eCapture, AudioSessionStateActive, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -103,38 +103,54 @@ pub fn com() {
 }
 
 /// Every audio session on the active endpoints of `flow`: its endpoint's id, its process's id,
-/// and whether it is active.
+/// and whether it is active. An endpoint or session that can't be read (one unplugged as it's
+/// asked, say) is skipped, so the others still answer.
 fn all_sessions(flow: EDataFlow) -> windows::core::Result<Vec<(String, u32, bool)>> {
     com();
     let mut found = Vec::new();
-    // SAFETY: COM calls on this thread's apartment, joined above; the id string COM allocates is
-    // copied, then freed.
+    // SAFETY: COM calls on this thread's apartment, joined above.
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoints = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..endpoints.GetCount()? {
-            let endpoint = endpoints.Item(i)?;
-            let raw = endpoint.GetId()?;
-            let id = raw.to_string();
-            CoTaskMemFree(Some(raw.0 as *const _));
-            let Ok(id) = id else {
-                continue;
-            };
-            let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None)?;
-            let list = manager.GetSessionEnumerator()?;
-            for j in 0..list.GetCount()? {
-                let session = list.GetSession(j)?;
-                let Ok(control) = session.cast::<IAudioSessionControl2>() else {
-                    continue;
-                };
-                let (Ok(pid), Ok(state)) = (control.GetProcessId(), session.GetState()) else {
-                    continue;
-                };
-                found.push((id.clone(), pid, state == AudioSessionStateActive));
+            if let Ok(endpoint) = endpoints.Item(i) {
+                let _ = endpoint_sessions(&endpoint, &mut found);
             }
         }
     }
     Ok(found)
+}
+
+/// [`all_sessions`] of one endpoint, added to `found`; called on a thread in COM's apartment.
+fn endpoint_sessions(
+    endpoint: &IMMDevice,
+    found: &mut Vec<(String, u32, bool)>,
+) -> windows::core::Result<()> {
+    // SAFETY: COM calls on the caller's apartment; the id string COM allocates is copied, then
+    // freed.
+    unsafe {
+        let raw = endpoint.GetId()?;
+        let id = raw.to_string();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        let Ok(id) = id else {
+            return Ok(());
+        };
+        let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None)?;
+        let list = manager.GetSessionEnumerator()?;
+        for j in 0..list.GetCount()? {
+            let Ok(session) = list.GetSession(j) else {
+                continue;
+            };
+            let Ok(control) = session.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let (Ok(pid), Ok(state)) = (control.GetProcessId(), session.GetState()) else {
+                continue;
+            };
+            found.push((id.clone(), pid, state == AudioSessionStateActive));
+        }
+    }
+    Ok(())
 }
 
 /// The endpoints of `flow` with an audio session of a process in `tree`, by endpoint id, and

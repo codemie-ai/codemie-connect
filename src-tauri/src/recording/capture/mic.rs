@@ -2,11 +2,11 @@
 //!
 //! The mic follows the input device **Teams uses**: the one its processes do input with on macOS
 //! (virtual devices ignored), its capture session's endpoint on Windows. With no Teams mic found
-//! for [`MIC_FALLBACK_S`] it records the default input. Once Teams lets the mic go (you left the
-//! call), it writes silence, so the room is never recorded.
+//! for [`MIC_FALLBACK_S`] it records the default input. While Teams doesn't hold the mic (you left
+//! the call), it writes silence, so the room is never recorded.
 //!
-//! For Record now's any call ([`Mic::any`]) there is no Teams to follow: it records the default
-//! input at once, and writes silence while no app other than Connect holds a microphone.
+//! For Record now's any call ([`Mic::any`]) there is no Teams to follow: it follows the default
+//! input, and writes silence while no app other than Connect holds a microphone.
 use super::{note, now_us, Chunk, Result, Source, SourceHealth, MIC_FALLBACK_S};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -402,11 +402,45 @@ fn teams_input() -> (Option<String>, bool) {
     }
 }
 
+/// The default input's platform id.
+fn default_input() -> Option<String> {
+    let d = cpal::default_host().default_input_device()?;
+    Some(d.id().ok()?.id().to_string())
+}
+
 /// Which input to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Want {
-    Teams(String),
+    /// This one, by platform id.
+    Device(String),
     Default,
+}
+
+/// One health check of the mic, from what it sees: `follow`, the input to record now (Teams'
+/// device; in an any call the default input); whether a call app `held` a microphone; whether an
+/// input is `open`, and which (`opened`); and whether, with nothing to follow, the default input
+/// may be opened (`fallback`). Answers whether to write silence, what to want open, and whether
+/// to reopen for it.
+fn step(
+    follow: Option<String>,
+    held: bool,
+    open: bool,
+    opened: Option<&str>,
+    fallback: bool,
+) -> (bool, Option<Want>, bool) {
+    let want = match follow {
+        Some(id) => Some(Want::Device(id)),
+        // Teams let go, or its device can't be told: what's open stays.
+        None if open => None,
+        None if fallback => Some(Want::Default),
+        None => None,
+    };
+    let reopen = match &want {
+        Some(Want::Device(id)) => opened != Some(id.as_str()),
+        Some(Want::Default) => !open,
+        None => false,
+    };
+    (!held, want, reopen)
 }
 
 pub struct Mic {
@@ -416,11 +450,12 @@ pub struct Mic {
     /// What the last health check wants open.
     want: Option<Want>,
     since: Instant,
-    /// Teams let the mic go: silence is written.
+    /// No call app holds the mic: silence is written.
     released: bool,
     /// Why the last open failed.
     failed: Option<String>,
-    /// Record now's any call: the default input, silent while no other app holds a microphone.
+    /// Record now's any call: the default input followed, silent while no other app holds a
+    /// microphone.
     any: bool,
 }
 
@@ -463,27 +498,25 @@ impl Source for Mic {
         if let Some(why) = &self.failed {
             return SourceHealth::Restart(format!("the microphone failed: {why}"));
         }
-        let (teams, held) = if self.any {
-            (None, !crate::recording::detect::mic_apps().is_empty())
+        let (follow, held) = if self.any {
+            (
+                default_input(),
+                !crate::recording::detect::mic_apps().is_empty(),
+            )
         } else {
             teams_input()
         };
-        self.released = self.input.is_some() && !held;
-        self.want = match teams {
-            Some(id) => Some(Want::Teams(id)),
-            // Teams let go, or its device can't be told: what's open stays.
-            None if self.input.is_some() => None,
-            None if self.any || self.since.elapsed() >= Duration::from_secs(MIC_FALLBACK_S) => {
-                Some(Want::Default)
-            }
-            None => None,
-        };
-        let change = match &self.want {
-            Some(Want::Teams(id)) => self.opened.as_deref() != Some(id.as_str()),
-            Some(Want::Default) => self.input.is_none(),
-            None => false,
-        };
-        if change {
+        let fallback = self.any || self.since.elapsed() >= Duration::from_secs(MIC_FALLBACK_S);
+        let (released, want, reopen) = step(
+            follow,
+            held,
+            self.input.is_some(),
+            self.opened.as_deref(),
+            fallback,
+        );
+        self.released = released;
+        self.want = want;
+        if reopen {
             SourceHealth::Reopen
         } else {
             SourceHealth::Ok
@@ -505,7 +538,7 @@ impl Source for Mic {
             return Ok(());
         };
         let found = match &want {
-            Want::Teams(id) => device(id),
+            Want::Device(id) => device(id),
             Want::Default => cpal::default_host().default_input_device(),
         };
         let opened = found
@@ -631,6 +664,52 @@ mod tests {
         assert_eq!(during, before, "unchanged while open");
         assert_eq!(after, before, "unchanged after");
         assert!(samples > 0, "it captured");
+    }
+
+    /// The mic writes silence whenever no call app holds a microphone, from the first sample after
+    /// an open; an any call follows the default input to a new device; Teams mode keeps what's
+    /// open once Teams' device can't be told.
+    #[test]
+    fn the_mic_is_silent_until_a_call_app_holds_it_and_follows_its_device() {
+        let dev = |id: &str| Some(Want::Device(id.into()));
+        // An any call before anyone joins: opens the default input, silent at once (not only from
+        // the check after it opens).
+        assert_eq!(
+            step(Some("built-in".into()), false, false, None, true),
+            (true, dev("built-in"), true)
+        );
+        // A call app takes the mic: recorded; nothing to reopen.
+        assert_eq!(
+            step(Some("built-in".into()), true, true, Some("built-in"), true),
+            (false, dev("built-in"), false)
+        );
+        // A headset becomes the default input mid-call: the mic moves to it.
+        assert_eq!(
+            step(Some("headset".into()), true, true, Some("built-in"), true),
+            (false, dev("headset"), true)
+        );
+        // The call app lets go: silence again, what's open stays.
+        assert_eq!(
+            step(Some("headset".into()), false, true, Some("headset"), true),
+            (true, dev("headset"), false)
+        );
+        // Teams mode: Teams' device, held.
+        assert_eq!(
+            step(Some("usb".into()), true, true, Some("usb"), false),
+            (false, dev("usb"), false)
+        );
+        // Teams mode before the fallback: nothing known, nothing opened yet.
+        assert_eq!(step(None, true, false, None, false), (false, None, false));
+        // ...after it: the default input; silent while Teams doesn't hold a mic.
+        assert_eq!(
+            step(None, false, false, None, true),
+            (true, Some(Want::Default), true)
+        );
+        // Teams let go and its device can't be told: what's open stays, silent.
+        assert_eq!(
+            step(None, false, true, Some("usb"), true),
+            (true, None, false)
+        );
     }
 
     /// Overruns (which loopback reports at every discontinuity) are counted, never a restart; a

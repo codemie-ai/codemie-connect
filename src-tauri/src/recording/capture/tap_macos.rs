@@ -731,11 +731,15 @@ impl Source for SystemTap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recording::detect::macos::process_pid;
+    use crate::recording::capture::mic::Input;
+    use crate::recording::detect::macos::{mic_apps, mic_holders, process_pid, running_input};
+    use cpal::traits::HostTrait;
     use std::time::{Duration, Instant};
 
-    /// The global tap hears another process play: a 1 kHz tone through `afplay`. Needs System
-    /// Audio Recording for the test binary (or its terminal); without it the tap hears silence.
+    /// The global tap hears another process play: a 1 kHz tone through `afplay`. Meanwhile this
+    /// process records the default input, as Connect does, and the mic probe never counts it.
+    /// Needs System Audio Recording and Microphone access for the test binary (or its terminal);
+    /// without the first the tap hears silence.
     /// `cargo test --lib recording::capture::tap_macos::tests::system_tap_hears_another_process -- --ignored --exact`
     #[test]
     #[ignore = "plays a tone and taps this Mac's audio"]
@@ -759,13 +763,18 @@ mod tests {
         assert_eq!(tap.poll(), SourceHealth::Reopen, "the first check opens it");
         tap.reopen().expect("the global tap opens");
         assert_eq!(tap.poll(), SourceHealth::Ok);
+        let device = cpal::default_host()
+            .default_input_device()
+            .expect("an input device");
+        let _mic = Input::open(&device, false, "the microphone").expect("the default input opens");
+        let own = process_object(std::process::id()).expect("this process has a process object");
         let mut player = std::process::Command::new("afplay")
             .arg(&tone)
             .spawn()
             .expect("afplay starts");
         let deadline = Instant::now() + Duration::from_secs(3);
-        let (mut peak, mut out, mut pid) = (0.0f32, Vec::new(), None);
-        while (peak < 0.05 || pid.is_none()) && Instant::now() < deadline {
+        let (mut peak, mut out, mut pid, mut own_input) = (0.0f32, Vec::new(), None, false);
+        while (peak < 0.05 || pid.is_none() || !own_input) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
             tap.drain(&mut out);
             for c in out.drain(..) {
@@ -774,10 +783,18 @@ mod tests {
             // Once it plays, afplay's process object reads back its pid: the pid the any-call
             // mic probe and the tap's exclusion of Connect go by.
             pid = process_object(player.id()).and_then(process_pid);
+            own_input = running_input(own);
         }
+        // This process runs audio input, as Connect does while it records: never counted.
+        let (holders, apps) = (mic_holders(), mic_apps());
         let _ = player.kill();
         let _ = player.wait();
         assert!(peak >= 0.05, "heard only {peak} within 3 s");
         assert_eq!(pid, Some(player.id() as i32));
+        assert!(own_input, "this process runs audio input");
+        assert!(!holders.contains(&own), "{holders:?} lists this process");
+        if holders.is_empty() {
+            assert!(apps.is_empty(), "no other app holds a mic, yet: {apps:?}");
+        }
     }
 }

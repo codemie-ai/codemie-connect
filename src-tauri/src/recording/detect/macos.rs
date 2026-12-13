@@ -213,7 +213,7 @@ fn list(s: &mut Shared, now: Instant) {
     }
 }
 
-fn running_input(id: u32) -> bool {
+pub(crate) fn running_input(id: u32) -> bool {
     get::<u32>(id, PROCESS_RUNNING_INPUT).is_some_and(|v| v != 0)
 }
 
@@ -249,16 +249,34 @@ pub fn mic_apps() -> Vec<Option<String>> {
             return apps.clone();
         }
     }
-    list(&mut s, now);
-    let own = std::process::id() as i32;
-    let holders = s
-        .objects
-        .iter()
-        .filter(|&&(id, _)| running_input(id) && process_pid(id) != Some(own))
-        .map(|(_, bundle)| bundle.clone().unwrap_or_default());
-    let apps = super::apps(holders);
+    let apps = super::apps(holders(&mut s, now).into_iter().map(|(_, bundle)| bundle));
     s.apps = Some((now, apps.clone()));
     apps
+}
+
+/// The process objects running audio input now, with their bundle ids, Connect's own left out:
+/// by its process object and by pid, so a pid that can't be read can't count Connect.
+fn holders(s: &mut Shared, now: Instant) -> Vec<(u32, String)> {
+    list(s, now);
+    let own = std::process::id();
+    let own_object = process_object(own);
+    s.objects
+        .iter()
+        .filter(|&&(id, _)| {
+            running_input(id) && Some(id) != own_object && process_pid(id) != Some(own as i32)
+        })
+        .map(|(id, bundle)| (*id, bundle.clone().unwrap_or_default()))
+        .collect()
+}
+
+/// The process objects [`mic_apps`] counts now (tests).
+#[cfg(test)]
+pub(crate) fn mic_holders() -> Vec<u32> {
+    let mut s = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    holders(&mut s, Instant::now())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// The detector the watcher uses: the shared query above.

@@ -904,8 +904,9 @@ pub fn system_sources() -> Result<Sources> {
     }
 }
 
-/// Record now's sources for any call: the microphone and what the computer plays, Connect left
-/// out (a global tap on macOS, the default output's loopback on Windows).
+/// Record now's sources for any call: the microphone and what the computer plays. On macOS a
+/// global tap that leaves Connect's own process out; on Windows the default output's loopback,
+/// Connect's own output included (it plays none).
 pub fn any_sources() -> Result<Sources> {
     #[cfg(target_os = "macos")]
     {
