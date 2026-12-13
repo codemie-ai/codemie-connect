@@ -129,11 +129,14 @@ pub enum RecorderState {
         since: i64,
         live: LiveState,
     },
-    /// A part's final pass: `progress` is decoded seconds over all seconds (0..=1).
+    /// A part's final pass: `progress` is decoded seconds over all seconds (0..=1). `call`: a
+    /// Teams call on now, as in `Idle` (Record then records it).
     Transcribing {
         stamp: String,
         meeting_id: String,
         progress: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call: Option<CallInfo>,
     },
 }
 
@@ -504,6 +507,7 @@ impl Recorder {
                 stamp,
                 meeting_id,
                 progress,
+                call: lock(&self.inner).call.clone(),
             };
         }
         RecorderState::Idle {
@@ -1759,6 +1763,17 @@ mod tests {
             stamp: stamp(TEN),
             meeting_id: "sync".into(),
             progress: 0.62,
+            call: None,
+        });
+        // An earlier part transcribing while a Teams call is on.
+        let RecorderState::Idle { call: Some(call) } = &states[2] else {
+            panic!("not in a call: {:?}", states[2]);
+        };
+        states.push(RecorderState::Transcribing {
+            stamp: stamp(TEN),
+            meeting_id: "sync".into(),
+            progress: 0.62,
+            call: Some(call.clone()),
         });
         rig.sink.on.store(false, Ordering::SeqCst);
         rig.rec.stop();
@@ -2298,6 +2313,50 @@ mod tests {
         let segments: Vec<finish::RecSegment> =
             serde_json::from_slice(&std::fs::read(segments).unwrap()).unwrap();
         assert_eq!(segments.len(), 6);
+    }
+
+    /// A pass transcribing while a Teams call is on carries the call, as idle does: the top bar's
+    /// menu then offers Record this call, as the tray does, not Record next Teams call.
+    #[test]
+    fn transcribing_during_a_teams_call_carries_the_call() {
+        use capture::fake::until;
+        use finish::testkit::{count, part, said, utterances, Log, Script};
+        let script = Arc::new(Script {
+            delay: std::time::Duration::from_millis(150),
+            ..Default::default()
+        });
+        *script.pieces.lock().unwrap() =
+            (0..6).map(|i| said(&format!("Line number {i}."))).collect();
+        let log = Log::default();
+        let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
+        part(
+            dir.path(),
+            "2027-01-15_090000",
+            &[],
+            &utterances(6, 1.0, 1.0),
+        );
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| count(&log, "decode") >= 1);
+        assert!(
+            matches!(
+                rig.rec.state(),
+                RecorderState::Transcribing { call: None, .. }
+            ),
+            "{:?}",
+            rig.rec.state()
+        );
+        rig.rec.call_started(rig.now());
+        let call = lock(&rig.rec.inner).call.clone();
+        assert!(call.is_some());
+        let RecorderState::Transcribing { call: told, .. } = rig.rec.state() else {
+            panic!("not transcribing: {:?}", rig.rec.state());
+        };
+        assert_eq!(told, call, "the call on now");
+        // The call ends: the pass goes on and ends.
+        rig.rec.call_ended(rig.now());
+        until(|| transcribed(&rig).len() == 1);
     }
 
     #[test]

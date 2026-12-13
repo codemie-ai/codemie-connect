@@ -268,6 +268,7 @@ mod tests {
                 stamp: "2026-12-11_100200".into(),
                 meeting_id: "ev-0".into(),
                 progress: 0.5,
+                call: None,
             },
         ));
         assert_eq!(transcribing[1..3], both);
@@ -295,6 +296,7 @@ mod tests {
                     stamp: "2026-12-11_100200".into(),
                     meeting_id: "ev-0".into(),
                     progress: 0.5,
+                    call: None,
                 },
             )
         };

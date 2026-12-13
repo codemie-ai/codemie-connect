@@ -1,6 +1,7 @@
 // The recorder in the top bar (spec §10): the pure model and its markup.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { recorderView } from '../workspace/recorder-model.js';
 import { recorderControl, micMenu } from '../workspace/view-recorder.js';
 
@@ -82,6 +83,28 @@ test('the labelled Record button shows whenever nothing records or waits: soon, 
     assert.match(summaryOf(menu), /<span>Record<\/span>/, v.kind);
     assert.match(panelOf(menu), /data-action="rec-record-any"/, v.kind);
   }
+});
+
+/** The recorder's states as native writes them (`recording::tests::contract_fixture_recorder_states`). */
+const NATIVE = JSON.parse(readFileSync(new URL('./fixtures/contract/recorder-states.json', import.meta.url), 'utf8'));
+
+test('during a Teams call the menu offers Record this call, not Record next Teams call, as the tray does', () => {
+  const inCall = NATIVE.filter(r => r.call);
+  assert.deepEqual(inCall.map(r => r.state), ['idle', 'transcribing'], 'native: idle in a call, and a part transcribing in one');
+  const [call, busy] = inCall.map(recorder => recorderView(state({ recorder }), NOW));
+  assert.deepEqual([call.kind, busy.kind], ['call', 'transcribing']);
+  for (const v of [call, busy]) {
+    const menu = micMenu(v);
+    const panel = panelOf(menu);
+    assert.match(panel, /data-action="rec-record"[^>]*>[^]*Record this call/, v.kind);
+    assert.doesNotMatch(menu, /Record next Teams call/, v.kind);
+    assert.match(panel, /data-action="rec-record-any"[^>]*>[^]*Record now/, `${v.kind}: Record now records that call`);
+    assert.doesNotMatch(summaryOf(menu), /next Teams call/, v.kind);
+  }
+  // With no call on, transcribing keeps Record next Teams call.
+  const free = micMenu(recorderView(state({ recorder: NATIVE.find(r => r.state === 'transcribing' && !r.call) }), NOW));
+  assert.match(panelOf(free), /data-action="rec-record"[^>]*>[^]*Record next Teams call/);
+  assert.doesNotMatch(free, /Record this call/);
 });
 
 test('soon shows 3 min before to 4 min after', () => {

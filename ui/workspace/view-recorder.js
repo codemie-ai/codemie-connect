@@ -75,7 +75,7 @@ export function micMenu(v) {
   const labelled = canRecordNow(v);
   let summary;
   if (labelled) {
-    summary = `<summary class="ws-btn rec-mic rec-mic-label" title="Record now or the next Teams call">${recDot('rec-dot-red')}<span>Record</span>${icon('chevron-down', 'rec-mic-caret')}</summary>`;
+    summary = `<summary class="ws-btn rec-mic rec-mic-label" title="${v.inCall ? 'Record this call' : 'Record now or the next Teams call'}">${recDot('rec-dot-red')}<span>Record</span>${icon('chevron-down', 'rec-mic-caret')}</summary>`;
   } else {
     const dot = live ? '<span class="rec-mic-dot rec-mic-dot-red" aria-hidden="true"></span>' : '<span class="rec-mic-dot rec-mic-dot-green" aria-hidden="true"></span>';
     const label = live ? 'Recording now' : 'Records the next Teams call';
@@ -91,7 +91,9 @@ export function micMenu(v) {
       return `<div class="rec-menu-meeting">${teamsGlyph}<span class="rec-menu-copy"><strong>${e(m.title)}</strong><small>${e(sub)}</small></span>${button('Join & record', { action: 'rec-join', size: 'sm', attrs: { 'data-id': m.id } })}</div>`;
     };
     const recordNow = `<button type="button" role="menuitem" class="ws-menu-item rec-menu-now" data-action="rec-record-any">${recDot('rec-dot-red')}<span class="rec-menu-copy"><strong>Record now</strong><small>Zoom, Google Meet or any call</small></span></button>`;
-    const first = armed ? menuItem('Cancel “Record next Teams call”', 'rec-cancel', 'close') : `${recordNow}${menuItem('Record next Teams call', 'rec-record', 'record-ring')}`;
+    // During a Teams call Record records it at once, as the tray's Record this call does.
+    const record = v.inCall ? menuItem('Record this call', 'rec-record', 'record-ring') : menuItem('Record next Teams call', 'rec-record', 'record-ring');
+    const first = armed ? menuItem('Cancel “Record next Teams call”', 'rec-cancel', 'close') : `${recordNow}${record}`;
     body = `${first}${v.upcoming.length ? `<hr><div class="ws-menu-label">Teams meetings today</div>${v.upcoming.slice(0, 4).map(row).join('')}` : ''}<hr>${settings}`;
   }
   const menu = `<details class="ws-menu ws-menu-right rec-mic-menu" data-menu="rec-mic">${summary}<div class="ws-menu-panel rec-mic-panel" role="menu">${body}</div></details>`;

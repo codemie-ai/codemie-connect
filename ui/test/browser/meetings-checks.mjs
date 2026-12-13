@@ -1094,6 +1094,13 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           await pg.evaluate(() => window.__recorder({ state: 'idle', call: { stamp: '2026-12-13_140000', started: Math.floor(Date.now() / 1000) - 60, title: 'Weekly product and engineering sync for the whole team', people: [] } }, null));
           await pg.waitForSelector('.ws-topbar > .rec-ctl');
           await shoot('record-button-call');
+          // In a Teams call the menu records it (Record this call, as the tray), never "next".
+          await pg.click('.rec-mic-label');
+          await pg.waitForSelector('.rec-mic-menu[open] .rec-mic-panel');
+          const inCall = await pg.locator('.rec-mic-menu[open] .rec-mic-panel > .ws-menu-item').allInnerTexts();
+          assert(inCall[0].includes('Record now') && inCall[1].includes('Record this call') && !inCall.some(t => t.includes('Record next Teams call')), JSON.stringify(inCall));
+          await pg.click('.rec-mic-label');
+          await pg.waitForSelector('.rec-mic-menu[open]', { state: 'detached' });
           for (const w of [1000, 1100, 1200, 1320, 1440]) {
             await pg.setViewportSize({ width: w, height: 900 });
             await pg.waitForTimeout(50);

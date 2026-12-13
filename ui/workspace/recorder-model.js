@@ -104,14 +104,15 @@ export function recorderView(state, now = Date.now()) {
   }
   if (rec.state === 'transcribing') {
     const pct = Math.max(0, Math.min(100, Math.floor(Number(rec.progress || 0) * 100)));
-    return { ...base, kind: 'transcribing', label: `Transcribing… ${pct}%`, pct, title: titleOf(s, rec.meetingId), meetingId: rec.meetingId, clock: '', actions: ['open'] };
+    // `inCall`: a Teams call is on meanwhile, so Record records it now.
+    return { ...base, kind: 'transcribing', label: `Transcribing… ${pct}%`, pct, title: titleOf(s, rec.meetingId), meetingId: rec.meetingId, inCall: !!rec.call, clock: '', actions: ['open'] };
   }
   if (rec.state === 'armed') {
     return { ...base, kind: 'armed', label: 'Records when the call starts', clock: '', meetingId: rec.meetingId || null, actions: ['cancel'] };
   }
   if (rec.call) {
     const title = rec.call.title ? String(rec.call.title) : '';
-    return { ...base, kind: 'call', label: title ? `Teams call · ${title}` : 'Teams call', clock: '', actions: ['record'] };
+    return { ...base, kind: 'call', label: title ? `Teams call · ${title}` : 'Teams call', inCall: true, clock: '', actions: ['record'] };
   }
   const soon = upcoming.find(m => m.start - now <= SOON_BEFORE_MS && now - m.start <= SOON_AFTER_MS);
   if (soon) return { ...base, kind: 'soon', label: soon.title, at: soon.at, meetingId: soon.id, clock: '', actions: ['join_record'] };

@@ -36,6 +36,19 @@
     "state": "transcribing"
   },
   {
+    "call": {
+      "meetingId": "sync",
+      "people": [],
+      "stamp": "2027-01-15_095801",
+      "started": 1800007081,
+      "title": "Weekly sync"
+    },
+    "meetingId": "sync",
+    "progress": 0.62,
+    "stamp": "2027-01-15_100000",
+    "state": "transcribing"
+  },
+  {
     "state": "idle"
   }
 ]
