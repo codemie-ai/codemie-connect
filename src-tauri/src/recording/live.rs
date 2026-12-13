@@ -2,9 +2,11 @@
 //! backend, or when [`probe`] shows decoding fast enough; even then the live pass runs only with
 //! [`IDLE_MIN`] of the CPU idle and while Teams isn't sharing the screen, and catches up later.
 //!
-//! [`LiveRun`] is the live pass of one part: on the speech thread, it decodes both tracks'
+//! [`LiveRun`] is the live pass of one part: on the speech thread, it decodes the tracks'
 //! utterances as they end and appends them to `live.jsonl`, which the final pass reuses (the
-//! mic's only when the echo canceller left it as it was).
+//! mic's only when the echo canceller left it as it was). The mic is decoded live only where it
+//! is cheap (a GPU engine, or a probe at most [`MIC_RTF`]); elsewhere it waits for the final pass,
+//! so live costs one track's decoding, not two.
 use super::finish::{self, LiveLine, Track};
 use super::settings::{Live, RecordingSettings};
 use super::speech::{guards, vad, Engine, Piece, Transcriber, RATE};
@@ -23,6 +25,9 @@ pub const IDLE_MIN: f32 = 0.30;
 pub const IDLE_RESUME: f32 = 0.40;
 /// The probe's real-time factor at most, counted as if on 2 threads.
 pub const CAPABLE_RTF: f32 = 0.15;
+/// The probe's real-time factor at most for live to decode the mic too, on an engine without a
+/// GPU: half of [`CAPABLE_RTF`], as live then decodes two tracks.
+pub const MIC_RTF: f32 = 0.075;
 /// Seconds of audio the probe decodes.
 pub const PROBE_S: usize = 10;
 /// The spec's live budget is 2 threads; NeMo-Speech.cpp 0.3.1 can't be told, so the probe counts
@@ -33,14 +38,26 @@ pub const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aar
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivePolicy {
     pub capable: bool,
+    /// Live decodes the mic too: the probe was at most [`MIC_RTF`] (or the engine on a GPU).
+    pub mic: bool,
 }
 
 impl LivePolicy {
-    /// Live-capable without a test on Apple Silicon or with a GPU backend; otherwise when
-    /// [`probe`] is at most [`CAPABLE_RTF`].
+    /// Live-capable, the mic too, without a test with a GPU backend; otherwise capable on Apple
+    /// Silicon or when [`probe`] is at most [`CAPABLE_RTF`], and the mic too when it is at most
+    /// [`MIC_RTF`].
     pub fn decide(engine: &mut dyn Engine) -> Result<LivePolicy> {
-        let capable = APPLE_SILICON || engine.gpu() || probe(engine)? <= CAPABLE_RTF;
-        Ok(LivePolicy { capable })
+        if engine.gpu() {
+            return Ok(LivePolicy {
+                capable: true,
+                mic: true,
+            });
+        }
+        let rtf = probe(engine)?;
+        Ok(LivePolicy {
+            capable: APPLE_SILICON || rtf <= CAPABLE_RTF,
+            mic: rtf <= MIC_RTF,
+        })
     }
 
     /// Whether the live pass runs now, given the idle share of the CPU over the last 10 s and
@@ -51,13 +68,16 @@ impl LivePolicy {
 
     /// What the settings allow: `None` when the transcript waits for the end of the call. On
     /// Adaptive this computer is capable on Apple Silicon or when [`probe_and_store`] found it
-    /// so; a computer not yet probed waits (the probe never runs during a call).
+    /// so; a computer not yet probed waits (the probe never runs during a call). The mic is
+    /// decoded live when the probe found it cheap ([`LiveRun`] also does on a GPU engine).
     pub fn of(s: &RecordingSettings) -> Option<LivePolicy> {
+        let mic = s.live_mic == Some(true);
         match s.live {
             Live::After => None,
-            Live::During => Some(LivePolicy { capable: true }),
+            Live::During => Some(LivePolicy { capable: true, mic }),
             Live::Adaptive => Some(LivePolicy {
                 capable: APPLE_SILICON || s.live_capable == Some(true),
+                mic,
             }),
         }
     }
@@ -69,13 +89,14 @@ pub fn too_busy(idle: f32, paused_busy: bool) -> bool {
     idle < if paused_busy { IDLE_RESUME } else { IDLE_MIN }
 }
 
-/// Decides whether this computer keeps up with the live transcript (probing it when it must) and
-/// hands the answer to `store` (Settings' `liveCapable`). Run it only while no call records: the
-/// probe counts the whole process's CPU time, the capture threads' included.
-pub fn probe_and_store(tx: &mut Transcriber, store: impl FnOnce(bool)) -> Result<bool> {
-    let capable = LivePolicy::decide(tx.engine()?)?.capable;
-    store(capable);
-    Ok(capable)
+/// Decides whether this computer keeps up with the live transcript, and with the mic's too
+/// (probing it when it must), and hands the answers to `store` (Settings' `liveCapable` and
+/// `liveMic`). Run it only while no call records: the probe counts the whole process's CPU time,
+/// the capture threads' included.
+pub fn probe_and_store(tx: &mut Transcriber, store: impl FnOnce(bool, bool)) -> Result<bool> {
+    let policy = LivePolicy::decide(tx.engine()?)?;
+    store(policy.capable, policy.mic);
+    Ok(policy.capable)
 }
 
 /// Audio a live step reads at most: after a pause it catches up a minute at a time.
@@ -84,9 +105,11 @@ const WINDOW_S: f64 = 60.0;
 /// The tracks live decodes, the remote first so the mic's echo of it can be told.
 const LIVE_TRACKS: [Track; 2] = [Track::Remote, Track::Me];
 
-/// The live pass of one part: both tracks' utterances, decoded as they end.
+/// The live pass of one part: the tracks' utterances, decoded as they end.
 pub struct LiveRun {
     pub work: PathBuf,
+    /// The mic is decoded too ([`LivePolicy::mic`]); without it, only on a GPU engine.
+    pub mic: bool,
     /// Samples covered so far, per track of [`LIVE_TRACKS`].
     done: [usize; 2],
     /// What the remote said so far (by start), to tell the mic's echo of it.
@@ -117,6 +140,7 @@ impl LiveRun {
         heard.sort_by(|a, b| a.start.total_cmp(&b.start));
         LiveRun {
             work: work.to_path_buf(),
+            mic: true,
             done,
             heard,
             said: live.iter().filter(|l| text_of(l).is_some()).count(),
@@ -125,7 +149,7 @@ impl LiveRun {
     }
 
     /// Decodes the utterances that ended (0.8 s of silence after them) since the last step on
-    /// both tracks and appends them to `live.jsonl`; mic pieces that repeat what the remote
+    /// the tracks and appends them to `live.jsonl`; mic pieces that repeat what the remote
     /// said (echo) are dropped. Answers the new lines with words, as the window shows them.
     pub fn step(&mut self, tx: &mut Transcriber) -> Result<Vec<Say>> {
         let mut lines = Vec::new();
@@ -171,6 +195,10 @@ impl LiveRun {
         i: usize,
         track: Track,
     ) -> Result<Vec<LiveLine>> {
+        // The mic waits for the final pass where decoding it live would double live's CPU.
+        if track == Track::Me && !self.mic && !tx.engine()?.gpu() {
+            return Ok(Vec::new());
+        }
         let rate = f64::from(RATE);
         let window = (WINDOW_S * rate) as usize;
         let done = self.done[i];
@@ -474,12 +502,19 @@ mod tests {
 
     #[test]
     fn live_runs_only_when_capable_idle_and_not_sharing() {
-        let capable = LivePolicy { capable: true };
+        let capable = LivePolicy {
+            capable: true,
+            mic: false,
+        };
         assert!(capable.run_now(0.5, false));
         assert!(capable.run_now(IDLE_MIN, false));
         assert!(!capable.run_now(0.29, false), "busy");
         assert!(!capable.run_now(0.9, true), "sharing");
-        assert!(!LivePolicy { capable: false }.run_now(1.0, false));
+        assert!(!LivePolicy {
+            capable: false,
+            mic: false,
+        }
+        .run_now(1.0, false));
 
         // A GPU engine is capable without a probe.
         let mut gpu = FakeEngine {
@@ -724,6 +759,79 @@ mod tests {
         assert_eq!(count(&log, "decode"), 2, "nothing decoded again");
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].track, Track::Remote);
+    }
+
+    /// The mic is decoded live only where it's cheap: on a GPU engine, or after a probe at most
+    /// [`MIC_RTF`]; elsewhere live covers the remote track and the mic waits for the final pass.
+    #[test]
+    fn live_decodes_the_mic_only_on_a_gpu_or_after_a_fast_probe() {
+        use crate::recording::finish::testkit::{part, said, utterances};
+        use crate::recording::speech::fake::FakeDiarizer;
+        use crate::recording::speech::Diarizer;
+        // A GPU engine: the mic too, with no probe.
+        let mut gpu = FakeEngine {
+            gpu: true,
+            ..FakeEngine::default()
+        };
+        assert_eq!(
+            LivePolicy::decide(&mut gpu).unwrap(),
+            LivePolicy {
+                capable: true,
+                mic: true
+            }
+        );
+        assert_eq!(gpu.decodes, 0);
+        // A fast CPU: the mic too.
+        assert!(LivePolicy::decide(&mut FakeEngine::default()).unwrap().mic);
+        // 0.1 s per second of audio keeps up with one track, not two.
+        let mut cpu = FakeEngine {
+            rtf: 0.1,
+            ..FakeEngine::default()
+        };
+        assert!(!LivePolicy::decide(&mut cpu).unwrap().mic);
+        // What was stored decides.
+        let mut s = RecordingSettings {
+            live_capable: Some(true),
+            ..RecordingSettings::default()
+        };
+        assert!(!LivePolicy::of(&s).unwrap().mic, "not probed fast");
+        s.live_mic = Some(true);
+        assert!(LivePolicy::of(&s).unwrap().mic);
+
+        // A step: the mic is decoded with `mic` or on a GPU engine, else left for later.
+        for (gpu, mic, tracks) in [
+            (false, false, vec![Track::Remote]),
+            (true, false, vec![Track::Remote, Track::Me]),
+            (false, true, vec![Track::Remote, Track::Me]),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let work = part(
+                home.path(),
+                "2027-01-15_100000",
+                &utterances(1, 1.5, 1.0),
+                &utterances(1, 1.5, 1.0),
+            );
+            let mut tx = Transcriber::new(
+                Box::new(move |_| {
+                    Ok(Box::new(FakeEngine {
+                        gpu,
+                        script: [said("Remote here."), said("Mic here.")].into(),
+                        ..FakeEngine::default()
+                    }) as Box<dyn Engine>)
+                }),
+                Box::new(|_| Ok(Box::new(FakeDiarizer::default()) as Box<dyn Diarizer>)),
+            );
+            let mut run = LiveRun::new(&work);
+            run.mic = mic;
+            run.step(&mut tx).unwrap();
+            let live: Vec<Track> = finish::read_live(&work).iter().map(|l| l.track).collect();
+            assert_eq!(live, tracks, "gpu {gpu}, mic {mic}");
+            assert_eq!(
+                run.done[1] > 0,
+                tracks.len() == 2,
+                "the mic covered only when decoded"
+            );
+        }
     }
 
     /// One CPU sample decides nothing; once paused for a busy CPU, live waits for 40 % idle,

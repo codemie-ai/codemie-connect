@@ -64,6 +64,10 @@ pub struct RecordingSettings {
     /// found; `None` until it was tried.
     #[serde(default)]
     pub live_capable: Option<bool>,
+    /// Whether the probe found decoding fast enough for live to decode the mic too (real-time
+    /// factor at most [`super::live::MIC_RTF`], or a GPU); `None` until it was tried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_mic: Option<bool>,
 }
 
 impl Default for RecordingSettings {
@@ -81,6 +85,7 @@ impl Default for RecordingSettings {
             wait_teams_min: 15,
             keep_audio: false,
             live_capable: None,
+            live_mic: None,
         }
     }
 }

@@ -261,6 +261,7 @@ impl Recorder {
             *run = Some(LiveRun::new(&work));
         }
         if let Some(r) = run.as_mut() {
+            r.mic = policy.mic;
             match r.step(tx) {
                 Ok(says) => self.tell_live(&work, says),
                 Err(e) => {
@@ -430,7 +431,7 @@ impl Recorder {
         // on (recorded or not: the probe counts the whole process's CPU).
         let calm = self.sink.active() && lock(&self.inner).call.is_none() && !self.recording();
         if s.live == Live::Adaptive && s.live_capable.is_none() && calm {
-            let stored = live::probe_and_store(tx, |v| self.sink.set_live_capable(v));
+            let stored = live::probe_and_store(tx, |v, mic| self.sink.set_live_capable(v, mic));
             if let Err(e) = stored {
                 capture::note(&format!("the live probe didn't run: {}", e.message));
             }

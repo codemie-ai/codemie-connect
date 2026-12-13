@@ -353,11 +353,12 @@ impl crate::recording::RecorderSink for Core {
         name().unwrap_or_default()
     }
 
-    fn set_live_capable(&self, capable: bool) {
+    fn set_live_capable(&self, capable: bool, mic: bool) {
         let save = || -> Result<()> {
             let mut r = self.repo()?;
             let mut s = r.settings()?;
             s.meetings.recording.live_capable = Some(capable);
+            s.meetings.recording.live_mic = Some(mic);
             r.settings_update(&s)
         };
         match save() {

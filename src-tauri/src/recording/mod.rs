@@ -211,8 +211,9 @@ pub trait RecorderSink: Send + Sync {
     fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf>;
     /// The person's name as Connect knows it (the mic track's speaker); empty when unknown.
     fn my_name(&self) -> String;
-    /// Saves whether this computer keeps up with the live transcript (Settings' `liveCapable`).
-    fn set_live_capable(&self, capable: bool);
+    /// Saves whether this computer keeps up with the live transcript, and with the mic's too
+    /// (Settings' `liveCapable` and `liveMic`).
+    fn set_live_capable(&self, capable: bool, mic: bool);
 }
 
 /// `YYYY-MM-DD_HHMMSS` of `at` (Unix seconds) in local time.
@@ -896,8 +897,10 @@ pub(crate) mod testkit {
         fn my_name(&self) -> String {
             "Taylor Morgan".into()
         }
-        fn set_live_capable(&self, capable: bool) {
-            lock(&self.settings).live_capable = Some(capable);
+        fn set_live_capable(&self, capable: bool, mic: bool) {
+            let mut s = lock(&self.settings);
+            s.live_capable = Some(capable);
+            s.live_mic = Some(mic);
         }
     }
 
