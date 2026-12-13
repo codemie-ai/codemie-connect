@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-13T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 10,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across UI and native layers: new InboxBulkDecision workspace operation (mod.rs + models.rs enum), repository write path, the UI store/app controller (mark-all action with Undo via mutate), and the Inbox view (bulk control plus newest-first reader ordering)." },
+    { "dimension": "file_change_estimate", "reason": "10 files changed (diffstat), 478 insertions across src-tauri/src/workspace, ui/workspace and ui/test, including one new contract fixture (inbox-bulk-decision.json)." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing single-message inbox decision; the bulk operation reuses inbox_source_check for per-id account/workspace ownership and validates action and ids, so the security aspect is covered. New elements are batching with per-id skip codes and Undo restore, plus contract fixture and e2e coverage - moderate, not novel. Calibrated against bundled M example epmcdme-10203 (new endpoint + service + repository, total 15); this change sits slightly higher due to the UI half." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
