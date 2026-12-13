@@ -204,6 +204,29 @@ fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
     out
 }
 
+/// Who a follow-up to the user's own Outlook message goes to: its To and its Cc, each address
+/// once and the user's own left out, so Microsoft never addresses the reply to the user.
+fn follow_up_recipients(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Value>) {
+    let me = me_email.trim();
+    let mut seen = std::collections::HashSet::new();
+    let mut pick = |key: &str| -> Vec<Value> {
+        message[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                recipient_email(entry).is_some_and(|addr| {
+                    !addr.eq_ignore_ascii_case(me) && seen.insert(addr.to_ascii_lowercase())
+                })
+            })
+            .cloned()
+            .collect()
+    };
+    let to = pick("toRecipients");
+    let cc = pick("ccRecipients");
+    (to, cc)
+}
+
 impl Core {
     pub(super) async fn prepare_action(&self, req: &Request) -> Result<Value> {
         let (w, c) = self.active_workspace(req, true)?;
@@ -302,13 +325,39 @@ impl Core {
                 let provider_id = required(&source.data, "providerId", 2000)?;
                 source_id = Some(rid.to_string());
                 source_revision = Some(source.revision.clone());
-                if kind == "mail_reply" {
-                    if source.data["channel"] != "mail" || source.data["isMine"] == true {
+                if kind == "mail_reply" && source.data["channel"] != "mail" {
+                    return Err(WorkspaceError::new(
+                        "validation",
+                        "Choose an Outlook message.",
+                    ));
+                }
+                if kind == "mail_reply" && source.data["isMine"] == true {
+                    // Your own message is followed up: Reply all, addressed to its To and Cc
+                    // without you, whatever Reply to sender or Reply all says.
+                    let msg_url = graph::endpoint(&format!(
+                        "/me/messages/{}?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+                        segment(provider_id)
+                    ));
+                    graph::validate_graph_url(&msg_url)?;
+                    let message = self.graph_reads.get(self, &c, &msg_url).await?;
+                    let (to, cc) = follow_up_recipients(&message, &c.email);
+                    if to.is_empty() && cc.is_empty() {
                         return Err(WorkspaceError::new(
                             "validation",
-                            "Choose an inbound Outlook message.",
+                            "This message has no other recipients to follow up with.",
                         ));
                     }
+                    let recipients: Vec<Value> = to.iter().chain(&cc).cloned().collect();
+                    for r in &recipients {
+                        address(r["emailAddress"]["address"].as_str().unwrap_or(""))?;
+                    }
+                    (
+                        "mail_send",
+                        mail_reply_endpoint(provider_id, true),
+                        json!({"comment":text,"message":{"toRecipients":to,"ccRecipients":cc}}),
+                        json!({"title":message["subject"],"recipients":recipients,"replyAll":true,"followUp":true,"body":text,"sourceId":rid,"providerRevision":message["changeKey"]}),
+                    )
+                } else if kind == "mail_reply" {
                     let reply_all_override = match req.data.get("replyAll") {
                         None | Some(Value::Null) => None,
                         Some(Value::Bool(b)) => Some(*b),
@@ -656,7 +705,10 @@ impl Core {
             ));
             graph::validate_graph_url(&fresh_url)?;
             let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
-            let recipients = if use_reply_all {
+            let recipients = if review["followUp"] == true {
+                let (to, cc) = follow_up_recipients(&fresh, &c.email);
+                to.into_iter().chain(cc).collect()
+            } else if use_reply_all {
                 reply_all_recipients(&fresh, &c.email)
             } else {
                 reply_recipients(&fresh)
@@ -1124,6 +1176,127 @@ mod tests {
         assert!(ended.data["providerId"].is_null());
         assert_eq!(core.sent_graph_posts().len(), 1, "nothing more was posted");
         assert_eq!(core.repo().unwrap().dispatching_actions().unwrap(), 0);
+    }
+
+    /// The user's own Outlook message is followed up: always Reply all, addressed to its To and
+    /// Cc without the user, never to the user.
+    #[tokio::test]
+    async fn a_reply_to_your_own_email_follows_up_with_its_recipients_minus_you() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_graph = Arc::new(crate::workspace::ai_jobs::FakeGraph::default());
+        let read = graph::endpoint(
+            "/me/messages/prov-own?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+        );
+        let only_me = graph::endpoint(
+            "/me/messages/prov-solo?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey",
+        );
+        let me = json!({"emailAddress": {"name": "Alex", "address": "Me@Example.test"}});
+        let casey = json!({"emailAddress": {"name": "Casey", "address": "casey@example.test"}});
+        let robin = json!({"emailAddress": {"name": "Robin", "address": "robin@example.test"}});
+        fake_graph.answer(
+            &read,
+            json!({"id": "prov-own", "subject": "Architecture sync",
+                "from": me, "replyTo": [],
+                "toRecipients": [casey, me], "ccRecipients": [robin, me], "changeKey": "ck-1"}),
+        );
+        fake_graph.answer(
+            &only_me,
+            json!({"id": "prov-solo", "subject": "Note to self", "from": me, "replyTo": [],
+                "toRecipients": [me], "ccRecipients": [], "changeKey": "ck-1"}),
+        );
+        let core = crate::workspace::test_core_with_graph(
+            dir.path(),
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            crate::workspace::ai::tests::ready(),
+            fake_graph.clone(),
+        );
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "me@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Mail.Send".into()],
+            enabled: vec!["mail".into(), "mail_send".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        {
+            let mut r = core.repo().unwrap();
+            r.save_connection(&c).unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = Some(c.id.clone());
+            r.settings_update(&s).unwrap();
+            r.auto_bind(&c.id).unwrap();
+            for (id, provider, to, cc) in [
+                ("own-1", "prov-own", json!([casey, me]), json!([robin, me])),
+                ("own-2", "prov-solo", json!([me]), json!([])),
+            ] {
+                r.put_record(&Record {
+                    id: id.into(),
+                    kind: "message".into(),
+                    connection_id: Some(c.id.clone()),
+                    workspace_id: None,
+                    source: "mail:sent".into(),
+                    revision: "rev-1".into(),
+                    updated_at: 100,
+                    data: json!({"providerId": provider, "channel": "mail", "isMine": true,
+                        "fromAddress": "me@example.test", "to": to, "cc": cc}),
+                })
+                .unwrap();
+            }
+        }
+        let prepare = |source: &str, extra: Value| {
+            let mut data = json!({"kind": "mail_reply", "sourceId": source, "body": "Any news?"});
+            if let Some(v) = extra.get("replyAll") {
+                data["replyAll"] = v.clone();
+            }
+            crate::workspace::ai::tests::mutation(&core, Operation::ActionPrepare, data)
+        };
+        // Even with Reply to sender chosen, a follow-up goes to everyone it went to but you.
+        let prepared = core
+            .request(prepare("own-1", json!({"replyAll": false})))
+            .await
+            .unwrap();
+        let action = stored(&core, &c, &prepared);
+        assert_eq!(
+            action.data["url"],
+            "https://graph.microsoft.com/v1.0/me/messages/prov-own/replyAll"
+        );
+        assert_eq!(
+            action.data["body"],
+            json!({"comment": "Any news?",
+                "message": {"toRecipients": [casey], "ccRecipients": [robin]}})
+        );
+        assert_eq!(action.data["review"]["recipients"], json!([casey, robin]));
+        assert_eq!(action.data["review"]["replyAll"], true);
+        assert_eq!(action.data["review"]["followUp"], true);
+
+        // Send checks the recipients again and posts the follow-up as reviewed.
+        let answer = core
+            .request(crate::workspace::ai::tests::mutation(
+                &core,
+                Operation::ActionConfirm,
+                json!({"actionId": prepared["actionId"], "nonce": prepared["nonce"]}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer["state"], "dispatching");
+        let sent = settled(&core, &c, &prepared).await;
+        assert_eq!(sent.data["state"], "accepted", "{}", sent.data["message"]);
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body["message"]["toRecipients"], json!([casey]));
+
+        // A message only you were on has nobody to follow up with.
+        let e = core.request(prepare("own-2", json!({}))).await.unwrap_err();
+        assert_eq!(e.code, "validation");
+        assert_eq!(
+            e.message,
+            "This message has no other recipients to follow up with."
+        );
     }
 
     #[tokio::test]

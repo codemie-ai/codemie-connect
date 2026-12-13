@@ -134,6 +134,7 @@ pub const DRAFT_SYSTEM_MAIL: &str = concat!(
     "Email style:\n",
     "- Write as the user, in the first person, in the language of the marked message unless <instructions> name another language.\n",
     "- Open with a greeting to the person you are writing to: the sender of the marked message, or for a follow-up the people it went to. Use the first name when the messages show it (in \"Last, First\" the first name follows the comma); otherwise use a neutral greeting.\n",
+    "- \"followUp\" (present only when the marked message is the user's own email): you write a follow-up to the people that email went to, named there, such as a reminder or a nudge for an answer. Greet them, never the user, and do not answer the user's own email.\n",
     "- After the greeting, start with the point.\n",
     "- Close with a short sign-off line, then the user's given name (\"me.givenName\") on its own line. No job title, company or contact details.\n",
     "- Plain text with blank lines between paragraphs. No subject line, no quoted earlier messages, no markdown.\n",
@@ -682,11 +683,41 @@ pub fn draft_context(
             .map(|s| slots::format_slot(s, tz))
             .collect();
     }
+    if Channel::of(source) == Some(Channel::Mail) && source.data["isMine"] == true {
+        ctx.input["followUp"] = follow_up_note(source, me).into();
+    }
     if let Some(text) = &opts.instructions {
         let text = sanitize_text(text, MAX_INSTRUCTIONS_CHARS);
         ctx.input["instructions"] = format!("<instructions>\n{text}\n</instructions>").into();
     }
     Ok(ctx)
+}
+
+/// What a draft on the user's own email is: a follow-up to its To and Cc, the user left out.
+fn follow_up_note(source: &Record, me: &Connection) -> String {
+    let names: Vec<&str> = ["to", "cc"]
+        .iter()
+        .flat_map(|key| source.data[*key].as_array().into_iter().flatten())
+        .map(|r| &r["emailAddress"])
+        .filter(|a| {
+            !a["address"]
+                .as_str()
+                .is_some_and(|x| x.trim().eq_ignore_ascii_case(me.email.trim()))
+        })
+        .filter_map(|a| {
+            a["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or(a["address"].as_str())
+        })
+        .take(10)
+        .collect();
+    let to = if names.is_empty() {
+        "its recipients".to_string()
+    } else {
+        sanitize_line(&names.join(", "), 500)
+    };
+    format!("The marked message is the user's own email. Write the user's follow-up to it, addressed to: {to}.")
 }
 
 /// The input for a summary of the conversation of `source` (its newest messages, unmarked).
@@ -1764,6 +1795,44 @@ mod tests {
         assert_eq!(summary.message_ids, vec!["m1", "m2", "m3", "m4"]);
         assert_eq!(summary.newest.id, "m4");
         assert!(!summary.input.to_string().contains("reply-to"));
+    }
+
+    #[test]
+    fn a_draft_on_the_users_own_email_is_a_follow_up_to_its_recipients() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, w, c) = repo(dir.path());
+        r.put_record(&mail("m1", BASE, "Can we review the Q3 budget?"))
+            .unwrap();
+        let mut own = mail("m2", BASE + 60, "Any news on this?");
+        own.data["isMine"] = true.into();
+        own.data["from"] = "Taylor Reed".into();
+        own.data["to"] = json!([
+            {"emailAddress": {"name": "Lee, Ann", "address": "ann@example.test"}},
+            {"emailAddress": {"name": "Taylor Reed", "address": c.email.clone()}}
+        ]);
+        own.data["cc"] = json!([{"emailAddress": {"address": "robin@example.test"}}]);
+        r.put_record(&own).unwrap();
+        let none = FullTexts::new();
+        let at = Reading {
+            now: BASE + 3600,
+            zone: "UTC",
+            texts: &none,
+        };
+        let opts = DraftOptions::default();
+        let ctx = draft_context(&r, &w, &own, &c, &opts, &at).unwrap();
+        let follow = ctx.input["followUp"].as_str().unwrap();
+        assert!(follow.contains("the user's own"), "{follow}");
+        assert!(follow.contains("follow-up"), "{follow}");
+        assert!(follow.contains("Lee, Ann, robin@example.test"), "{follow}");
+        assert!(
+            !follow.contains("Taylor Reed"),
+            "never addressed to the user: {follow}"
+        );
+        assert!(DRAFT_SYSTEM_MAIL.contains("\"followUp\""));
+        // An email someone else sent is answered: no follow-up note.
+        let inbound = r.record("message", "m1", Some("acct"), None).unwrap();
+        let ctx = draft_context(&r, &w, &inbound, &c, &opts, &at).unwrap();
+        assert!(ctx.input.get("followUp").is_none());
     }
 
     #[test]

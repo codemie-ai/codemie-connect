@@ -515,11 +515,7 @@ impl Core {
         }
         let channel = Channel::of(&source)
             .ok_or_else(|| invalid("Choose an Outlook message or a Teams chat."))?;
-        // Review & send cannot answer your own Outlook message; a Teams message of your own is
-        // followed up (DESIGN 6.4).
-        if what == AiJob::Draft && channel == Channel::Mail && source.data["isMine"] == true {
-            return Err(invalid("Choose a message someone sent you."));
-        }
+        // A message of your own, Outlook or Teams, is followed up rather than answered (DESIGN 6.4).
         let purpose = what.purpose(channel);
         if chosen_profile(&r.settings()?.ai, purpose).is_none() {
             return Err(AiError::new(ErrorClass::NeedsChoice).into());
@@ -2098,7 +2094,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn own_outlook_mail_cannot_be_drafted_but_own_teams_messages_can() {
+    async fn own_outlook_mail_and_own_teams_messages_are_followed_up() {
         let dir = tempfile::tempdir().unwrap();
         let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
         seed(&core);
@@ -2106,24 +2102,16 @@ mod tests {
         let mut mine = teams("t1", BASE, "Are we on for 10?");
         mine.data["isMine"] = true.into();
         put(&core, mine);
-        let e = core
+        // `m2` is the user's own email: a follow-up to the people it went to is drafted.
+        let queued = core
             .request(draft_request(&core, json!({"sourceId": "m2"})))
             .await
-            .unwrap_err();
-        assert_eq!(e.code, "validation");
-        assert_eq!(e.message, "Choose a message someone sent you.");
-        assert!(core.repo().unwrap().jobs().unwrap().is_empty());
-        // A summary of the same thread, and a follow-up in Teams, stay allowed.
-        core.request(mutation(
-            &core,
-            Operation::AiSummarize,
-            json!({"sourceId": "m2"}),
-        ))
-        .await
-        .unwrap();
+            .unwrap();
+        assert_eq!(queued["queued"], true);
         core.request(draft_request(&core, json!({"sourceId": "t1"})))
             .await
             .unwrap();
+        assert_eq!(core.repo().unwrap().jobs().unwrap().len(), 2);
     }
 
     // ---------------------------------------------------------------- the user's Reply skill (spec 5.2)
