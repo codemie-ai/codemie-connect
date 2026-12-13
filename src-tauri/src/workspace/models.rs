@@ -137,6 +137,8 @@ pub enum Operation {
     MeetingRead,
     MeetingNotes,
     MeetingSet,
+    MeetingVoiceName,
+    MeetingRecordingRetry,
     MeetingDoc,
     MeetingText,
     MeetingTextSave,

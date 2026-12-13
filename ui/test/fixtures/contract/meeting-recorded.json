@@ -1,0 +1,401 @@
+{
+  "adhocRecord": {
+    "connectionId": null,
+    "data": {
+      "adhoc": {
+        "people": []
+      },
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:10:00Z",
+      "error": null,
+      "eventId": "call:2026-11-04_140000",
+      "external": null,
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-call-with-anna-koval",
+      "history": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Call with Anna Koval",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "call:2026-11-04_140000",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
+  "record": {
+    "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+    "data": {
+      "auto": null,
+      "checkedAt": 1795000400,
+      "docs": [
+        {
+          "auto": false,
+          "createdAt": 1795000450,
+          "edited": false,
+          "file": "notes.md",
+          "id": "meeting-notes",
+          "model": "claude-sonnet-4-5",
+          "name": "Meeting notes",
+          "profile": "claude",
+          "rev": 2,
+          "source": "combined",
+          "sourceNote": "Teams + your recording",
+          "template": "meeting-notes",
+          "updatedAt": 1795000450,
+          "version": 2,
+          "versions": [
+            {
+              "at": 1795000450,
+              "auto": false,
+              "edited": false,
+              "file": "notes-history/2026-11-04_1530-meeting-notes.md",
+              "model": "claude-sonnet-4-5",
+              "profile": "claude",
+              "source": "recording",
+              "version": 1,
+              "wishes": null
+            }
+          ],
+          "wishes": null
+        }
+      ],
+      "end": "2026-11-04T14:30:00Z",
+      "error": null,
+      "eventId": "m1",
+      "external": "MSo1N2Y5ZGFj",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "history": null,
+      "imported": null,
+      "main": "meeting-notes",
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "removedTitles": [
+        "Book the venue"
+      ],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "ready",
+      "template": null,
+      "title": "Philips CodeMie conversations syncup",
+      "transcriptIds": [
+        "t1"
+      ],
+      "transcriptStart": "2026-11-04T14:04:26Z",
+      "voiceNames": {
+        "2026-11-04_140000:1": "Anna Koval"
+      }
+    },
+    "id": "m1",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "calendar:cal-1",
+    "updatedAt": 1795000500,
+    "workspaceId": null
+  },
+  "recordAfterTeams": {
+    "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+    "data": {
+      "auto": null,
+      "checkedAt": 1795000400,
+      "docs": [
+        {
+          "auto": false,
+          "createdAt": 1795000450,
+          "edited": false,
+          "file": "notes.md",
+          "id": "meeting-notes",
+          "model": "claude-sonnet-4-5",
+          "name": "Meeting notes",
+          "profile": "claude",
+          "rev": 1,
+          "source": "recording",
+          "template": "meeting-notes",
+          "updatedAt": 1795000450,
+          "version": 1,
+          "versions": [],
+          "wishes": null
+        }
+      ],
+      "end": "2026-11-04T14:30:00Z",
+      "error": null,
+      "eventId": "m1",
+      "external": "MSo1N2Y5ZGFj",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "history": null,
+      "imported": null,
+      "main": "meeting-notes",
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "removedTitles": [
+        "Book the venue"
+      ],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "ready",
+      "teamsAfterNotes": true,
+      "template": null,
+      "title": "Philips CodeMie conversations syncup",
+      "transcriptIds": [
+        "t1"
+      ],
+      "transcriptStart": "2026-11-04T14:04:26Z",
+      "voiceNames": {
+        "2026-11-04_140000:1": "Anna Koval"
+      }
+    },
+    "id": "m1",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "calendar:cal-1",
+    "updatedAt": 1795000500,
+    "workspaceId": null
+  },
+  "recordWaiting": {
+    "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+    "data": {
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:30:00Z",
+      "error": null,
+      "eventId": "m1",
+      "external": null,
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "history": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Philips CodeMie conversations syncup",
+      "transcriptIds": [],
+      "transcriptStart": null,
+      "waitTeamsUntil": 1795001300
+    },
+    "id": "m1",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "calendar:cal-1",
+    "updatedAt": 1795000500,
+    "workspaceId": null
+  },
+  "tasks": [
+    {
+      "connectionId": null,
+      "data": {
+        "archivedAt": null,
+        "confidence": "high",
+        "createdAt": 1795000400,
+        "docs": null,
+        "done": false,
+        "doneAt": null,
+        "due": null,
+        "evidence": [
+          {
+            "at": 261.0,
+            "quote": "Thanks. The demo is ready.",
+            "source": "combined"
+          }
+        ],
+        "history": [
+          {
+            "at": 1795000450,
+            "text": "Found in the notes (Meeting notes)"
+          }
+        ],
+        "line": 0,
+        "meetingId": "m1",
+        "order": 1795000400,
+        "owner": "taylor@example.test",
+        "ownerName": "Taylor Morgan",
+        "quote": "Please send the deck to Anna by Friday.",
+        "quoteAt": 0.0,
+        "restoredAt": null,
+        "source": "recording",
+        "speaker": "Speaker 1",
+        "status": "review",
+        "text": "Send the deck to Anna"
+      },
+      "id": "notes-4e7b97f831bce0e19800ae89",
+      "kind": "commitment",
+      "revision": "rev",
+      "source": "local",
+      "updatedAt": 1795000500,
+      "workspaceId": "personal"
+    }
+  ],
+  "transcript": {
+    "combined": [
+      {
+        "at": 1793800810000,
+        "end": 1793800818000,
+        "from": "recording",
+        "name": "Anna Koval",
+        "text": "Please send the deck to Anna by Friday."
+      },
+      {
+        "at": 1793801067000,
+        "end": 1793801070000,
+        "from": "teams",
+        "name": "Jeroen de Vries",
+        "text": "Welcome to the sync."
+      },
+      {
+        "at": 1793801071000,
+        "end": 1793801075000,
+        "from": "teams",
+        "name": "Marek Novak",
+        "text": "Thanks. The demo is ready."
+      },
+      {
+        "at": 1793801078000,
+        "end": 1793801081000,
+        "from": "teams",
+        "name": "Speaker 1",
+        "text": "Can I join late?"
+      },
+      {
+        "at": 1793801086000,
+        "end": 1793801090000,
+        "from": "teams",
+        "name": "Taylor Morgan",
+        "text": "I'll send the notes."
+      }
+    ],
+    "recording": [
+      {
+        "segments": [
+          {
+            "end": 1793800818000,
+            "lang": "en",
+            "name": "Anna Koval",
+            "nameFrom": "picked",
+            "start": 1793800810000,
+            "text": "Please send the deck to Anna by Friday.",
+            "track": "remote",
+            "voice": 1
+          },
+          {
+            "end": 1793801070000,
+            "lang": "en",
+            "name": "Anna Koval",
+            "nameFrom": "picked",
+            "start": 1793801067000,
+            "text": "Welcome to the sync.",
+            "track": "remote",
+            "voice": 1
+          }
+        ],
+        "speakers": {
+          "me": "Taylor Morgan",
+          "voices": [
+            {
+              "name": "Anna Koval",
+              "nameFrom": "picked",
+              "ringVotes": {},
+              "voice": 1
+            }
+          ]
+        },
+        "stamp": "2026-11-04_140000"
+      }
+    ],
+    "segments": [
+      {
+        "address": "jeroen@example.test",
+        "end": 4.0,
+        "name": "Jeroen de Vries",
+        "speaker": "remote",
+        "start": 1.0,
+        "text": "Welcome to the sync.",
+        "voice": "Jeroen de Vries"
+      },
+      {
+        "address": "marek.novak@example.test",
+        "end": 9.0,
+        "name": "Marek Novak",
+        "speaker": "remote",
+        "start": 5.0,
+        "text": "Thanks. The demo is ready.",
+        "voice": "Novak, Marek"
+      },
+      {
+        "address": null,
+        "end": 15.0,
+        "name": "Speaker 1",
+        "speaker": "remote",
+        "start": 12.0,
+        "text": "Can I join late?",
+        "voice": "@1"
+      },
+      {
+        "address": "taylor@example.test",
+        "end": 24.0,
+        "name": "Taylor Morgan",
+        "speaker": "me",
+        "start": 20.0,
+        "text": "I'll send the notes.",
+        "voice": "Taylor Morgan"
+      }
+    ],
+    "teamsStart": 1793801066000
+  }
+}

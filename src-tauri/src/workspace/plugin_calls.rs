@@ -223,6 +223,12 @@ fn revision(text: &str) -> String {
     crate::plugins::services::cas::sha_hex(text.as_bytes())[..16].to_string()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often plugins were told `transcribed` on this thread (tests).
+    pub(crate) static TRANSCRIBED_TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Core {
     /// The meetings the active workspace shows that have a saved folder, newest first.
     fn plugin_call_list(&self) -> Result<Vec<Call>> {
@@ -493,6 +499,8 @@ impl Core {
 
     /// Meeting `id`'s transcript was saved: plugins hear `transcribed`.
     pub(crate) fn tell_transcribed(&self, id: &str) {
+        #[cfg(test)]
+        TRANSCRIBED_TOLD.with(|n| n.set(n.get() + 1));
         if !self.heard("transcribed") {
             return;
         }
@@ -507,6 +515,8 @@ impl Core {
     /// A recorded part's final pass ended (`transcribed`), its call named by its stamp as in
     /// `recording_started`.
     pub(crate) fn tell_recording_transcribed(&self, stamp: &str, ok: bool) {
+        #[cfg(test)]
+        TRANSCRIBED_TOLD.with(|n| n.set(n.get() + 1));
         if self.heard("transcribed") {
             self.tell(
                 "transcribed",

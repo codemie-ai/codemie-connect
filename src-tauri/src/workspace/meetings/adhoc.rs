@@ -5,7 +5,7 @@
 //! `transcribing` (or `failed`). Writers hold the meeting lock, then the repository.
 use super::model::*;
 use super::record::{self, local_time, not_found, rfc3339, storage};
-use super::{folder, folder_files};
+use super::{folder, folder_files, sources};
 use crate::recording::{capture, finish, StopReason};
 use crate::workspace::{models::*, Core};
 use std::path::PathBuf;
@@ -210,6 +210,70 @@ impl Core {
                 part.error = error.map(|(code, message)| ErrorInfo { code, message });
             }
         })?;
+        Ok(())
+    }
+
+    /// Part `stamp`'s final pass ended ([`Core::recording_part_transcribed`]). A ready part
+    /// changes the meeting's sources: its voices are named again, `transcript.md` is written from
+    /// the best source, a calendar meeting without Teams' transcript waits for it
+    /// (`waitTeamsUntil`), and automatic notes are queued when due. Plugins hear `transcribed`.
+    pub(crate) fn recording_transcribed(
+        &self,
+        meeting_id: &str,
+        stamp: &str,
+        error: Option<(String, String)>,
+    ) -> Result<()> {
+        let ok = error.is_none();
+        let noted = self.recording_part_transcribed(meeting_id, stamp, error);
+        if ok && noted.is_ok() {
+            if let Err(e) = self.recording_sources_changed(meeting_id) {
+                log::warn!(
+                    "recording: part {stamp}'s sources weren't joined: {}",
+                    e.message
+                );
+            }
+        } else if noted.is_ok() {
+            // A failed part settles too: notes held for it come from the other parts.
+            if let Err(e) = self.recorded_auto_notes(meeting_id) {
+                log::warn!("recording: notes after part {stamp} failed: {}", e.message);
+            }
+        }
+        self.tell_recording_transcribed(stamp, ok);
+        noted
+    }
+
+    /// See [`Core::recording_transcribed`].
+    fn recording_sources_changed(&self, meeting_id: &str) -> Result<()> {
+        let s = self.repo()?.settings()?;
+        let wait = s.meetings.recording.wait_teams_min;
+        self.change_recorded(meeting_id, |m| {
+            let Some(dir) = m
+                .folder
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|d| d.is_dir())
+            else {
+                return;
+            };
+            let teams = sources::teams_segments(&dir);
+            sources::rename_voices(&dir, m, &teams);
+            sources::write_best(&dir, m, &folder_files::header_lines(m, None, &s.time_zone));
+            if teams.is_empty() && m.adhoc.is_none() && wait > 0 && m.wait_teams_until.is_none() {
+                m.wait_teams_until = Some(now() + wait * 60);
+            }
+        })?;
+        // An ad-hoc call waits for no Teams transcript: its notes may be made now.
+        self.recorded_auto_notes(meeting_id)
+    }
+
+    /// Automatic notes of a recorded meeting, when due (see [`Core::auto_notes_after_save`]).
+    fn recorded_auto_notes(&self, meeting_id: &str) -> Result<()> {
+        // The settings read lets go of the repository before the connection is read.
+        let active = self.repo()?.settings()?.active_connection;
+        if let Some(cid) = active {
+            let c = self.repo()?.connection(&cid)?;
+            self.auto_notes_after_save(&c, meeting_id);
+        }
         Ok(())
     }
 

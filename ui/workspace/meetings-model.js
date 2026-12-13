@@ -9,12 +9,13 @@ import { dayKey } from './format.js';
 
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
 
-/** A meeting's tabs: all four once it has a transcript (saved, being saved, or found in Teams),
- *  none before (its explainer card says why and what to do). Who was there is the header's popover. */
+/** A meeting's tabs: all four once it has a transcript (saved, being saved, found in Teams, or
+ *  recorded on this computer while recording is on), none before (its explainer card says why and
+ *  what to do). Who was there is the header's popover. */
 export function tabsOf(m) {
   if (!m) return [];
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
-  return saving || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+  return saving || m.recorded || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
 }
 
 /** Every state a meeting shows, with the label and tone of its status text. `downloading` and
@@ -92,6 +93,8 @@ export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } 
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.
   editing: null, docView: {}, compareWith: {}, version: {}, tq: '', speaker: '', peopleAll: null,
+  // A recorded meeting's transcript source: 'best' (Best of both), 'teams' or 'recording'.
+  trSource: '',
   // The Notes tab's Make notes form by meeting id ({templateId, wishes, findTasks, remember}, each
   // only once changed), so a background render shows what was chosen and typed.
   makeForm: {},
@@ -276,6 +279,8 @@ export const previewMeetingSet = (snapshot, data) => withMeeting(snapshot, data?
     if (data[key] === null || data[key] === '') delete d[key];
     else d[key] = data[key];
   }
+  // "Not now" on the late Teams transcript's banner (a recorded meeting).
+  if (data.teamsAfterNotes === false) delete d.teamsAfterNotes;
   return d;
 });
 
@@ -327,6 +332,7 @@ export function failedNotesJob(s, meetingId) {
  *  event left the calendar too), each `{id, ev, rec, title, start, end, ended, online, state, run}`. */
 export function meetingItems(s, now = Date.now()) {
   const on = transcriptsAllowed(s);
+  const recOn = !!s.features?.includes('recording');
   const waiting = s.connection && s.connection.status !== 'connected' ? 'signin' : 'off';
   const runs = runsOf(s);
   const records = new Map();
@@ -341,7 +347,11 @@ export function meetingItems(s, now = Date.now()) {
     const start = timeOf(d.start ?? r.start);
     const end = timeOf(d.end ?? r.end);
     const id = ev?.id || rec.id;
-    const state = meetingState(ev, rec, now, on);
+    // Transcribed from a recording on this computer (only while the recording feature is on): it
+    // has a transcript, so without notes it waits for them as a saved one does.
+    const recorded = recOn && Array.isArray(r.recordings) && r.recordings.some(x => x?.state === 'ready');
+    const stored = meetingState(ev, rec, now, on);
+    const state = recorded && ['pending', 'none'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
     return {
       id, ev, rec, title: d.title || r.title || 'Untitled meeting', start, end, ended: Number.isFinite(end) && end <= now,
@@ -355,6 +365,7 @@ export function meetingItems(s, now = Date.now()) {
       unchecked: on && neverChecked(d, rec ? r : null, state, end, now),
       // The gap it was caught up from (`{from, to, at}`, unix seconds), or null.
       missed: r.missed || null,
+      ...(recorded ? { recorded: true } : {}),
     };
   };
   const out = [];

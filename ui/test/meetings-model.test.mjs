@@ -499,3 +499,24 @@ test('catchUpLine counts only the meetings of the gaps it keeps', () => {
   const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
   assert.deepEqual([line.total, line.found, line.toDo], [1, 1, ['c']]);
 });
+
+test('a recorded meeting has tabs and waits for notes only while recording is on', () => {
+  const at = new Date(NOW - 2 * 3_600_000).toISOString();
+  const end = new Date(NOW - 3_600_000).toISOString();
+  const call = (data = {}) => ({ id: 'call:2026-11-18_132000', kind: 'meeting', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'r', data: { eventId: 'call:2026-11-18_132000', title: 'Call with Anna', start: at, end, state: 'pending', adhoc: { people: ['Anna'] }, recordings: [{ stamp: '2026-11-18_132000', start: 1, end: 2, state: 'ready' }], ...data } });
+  const itemOf = (s, rec) => meetingItems({ ...s, records: [...s.records, rec] }, NOW).find(m => m.id === rec.id);
+  const off = itemOf(snapshot(), call());
+  assert.equal(off.state, 'pending', 'feature off: as today');
+  assert.equal(off.recorded, undefined);
+  assert.deepEqual(tabsOf(off), []);
+  const on = itemOf({ ...snapshot(), features: ['recording'] }, call());
+  assert.equal(on.state, 'downloaded', 'a transcript without notes');
+  assert.equal(on.recorded, true);
+  assert.deepEqual(tabsOf(on), TABS);
+  // Still being transcribed: nothing to show yet.
+  const busy = itemOf({ ...snapshot(), features: ['recording'] }, call({ recordings: [{ stamp: 'x', start: 1, state: 'transcribing' }] }));
+  assert.equal(busy.state, 'pending');
+  assert.deepEqual(tabsOf(busy), []);
+  // With notes, its stored state stands.
+  assert.equal(itemOf({ ...snapshot(), features: ['recording'] }, call({ state: 'ready', docs: [{ id: 'meeting-notes' }] })).state, 'ready');
+});

@@ -28,7 +28,12 @@ impl Core {
         if !graph::transcripts_permitted(&t.c) {
             return Err(transcripts_off());
         }
-        let state = t.meeting.as_ref().map(|m| m.state);
+        // A meeting with only its recording's transcript can still look for Teams'.
+        let state = t
+            .meeting
+            .as_ref()
+            .filter(|m| !(m.transcript_ids.is_empty() && super::sources::has_ready(m)))
+            .map(|m| m.state);
         let title = t
             .meeting
             .as_ref()
@@ -80,7 +85,8 @@ impl Core {
         Ok(json!({"queued": true, "jobId": job.id}))
     }
 
-    /// `meeting_read {meetingId, part}`: `transcript` → `{segments}`, `files` →
+    /// `meeting_read {meetingId, part}`: `transcript` → `{segments}` (with a recorded part
+    /// ready, also `recording` and `combined`, see [`super::sources::transcript_read`]), `files` →
     /// `{files: [{name, size, modified}]}`, `file` (with `name`) → `{text}`, `doc` (with
     /// `docId`, and `version` for an earlier one) → `{text}`. Read-only.
     pub(in crate::workspace) fn meeting_read(&self, req: &Request) -> Result<Value> {
@@ -101,6 +107,9 @@ impl Core {
             return Err(folder_missing());
         }
         match part {
+            "transcript" if super::sources::has_ready(&meeting) => {
+                Ok(super::sources::transcript_read(&dir, &meeting))
+            }
             "transcript" => Ok(json!({"segments": read_segments(&dir)?})),
             "doc" => {
                 let doc = required(&req.data, "docId", 200)?;

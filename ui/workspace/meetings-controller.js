@@ -318,7 +318,7 @@ export function createMeetingsController({
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
    *  filter switches when it doesn't show the meeting, `tab` opens (the same meeting keeps its
    *  tab), `line` highlights a transcript line. */
-  async function open(id, tab = null, line = null) {
+  async function open(id, tab = null, line = null, src = null) {
     const m = item(id);
     if (!m) {
       toast('This meeting is no longer in your calendar.', 'error');
@@ -332,6 +332,7 @@ export function createMeetingsController({
       tab: TABS.includes(tab) ? tab : same ? view.tab : 'notes',
       focusLine: Number.isInteger(line) ? line : null,
     });
+    if (src) view.trSource = src;
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
     if (!same) view.peopleAll = null;
     // A meeting opened from elsewhere shows in the list: its day (or the card) unfolds.
@@ -523,12 +524,14 @@ export function createMeetingsController({
 
   /** Queues notes for one meeting; `batch` marks one of Make notes for all, which native claims
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
-  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics }) {
+  async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics, source }) {
     if (!templateId) throw new Error('Choose a note template.');
     const knExtra = {};
     if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
     if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
     if (typeof knowledgeCompileTopics === 'boolean') knExtra.knowledgeCompileTopics = knowledgeCompileTopics;
+    // Remake from: the transcript the notes are made from (a recorded meeting only).
+    if (source) knExtra.source = source;
     return withChoice(() => mutate('meeting_notes', { meetingId: id, templateId, wishes, findTasks, remember, ...(batch ? { batch: true } : {}), ...knExtra }));
   }
 
@@ -871,8 +874,10 @@ export function createMeetingsController({
     return `Hi ${first}, could you send me the transcript of “${m?.title || 'our meeting'}”${when ? ` (${when})` : ''}? In Teams: open the meeting › Recap › Transcript › Download (.vtt). My company’s Teams can’t read yours. Thanks!${me ? ` — ${me}` : ''}`;
   }
 
-  async function gotoLine(id, ref, line) {
+  async function gotoLine(id, ref, line, src = null) {
     const view = v();
+    // A task found in the recording or Best of both shows in that transcript.
+    if (src) view.trSource = src;
     let index = Number.isInteger(line) ? line : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
@@ -999,6 +1004,29 @@ export function createMeetingsController({
       }
       case 'meeting-download': return guarded(id, () => download(id));
       case 'meeting-import': return importDialog(el.dataset?.id || null);
+      // A recorded meeting's sources (only drawn while the recording feature is on).
+      case 'meeting-tr-source':
+        view.trSource = el.dataset.src || 'best';
+        view.speaker = '';
+        return render();
+      case 'meeting-voice-name':
+        return guarded(id, () => mutate('meeting_voice_name', { meetingId: id, stamp: el.dataset.stamp, voice: Number(el.dataset.voice), name: el.dataset.name || '' }));
+      case 'meeting-remake':
+        return guarded(id, async () => {
+          const m = item(id);
+          if (!m) throw missing();
+          const r = record(id)?.data || {};
+          // The document on screen is the one made again.
+          const templateId = (docOf(id, v().docView[id]) || docOf(id, r.main))?.template || resolveTemplate(m.ev, m.rec, snap()).id;
+          await makeNotes(id, { templateId, source: el.dataset.from });
+          toast(`Making the notes of “${m.title}” again`, 'success');
+        });
+      case 'meeting-teams-later': return guarded(id, () => mutate('meeting_set', { meetingId: id, teamsAfterNotes: false }));
+      case 'meeting-rec-retry':
+        return guarded(id, async () => {
+          await mutate('meeting_recording_retry', { meetingId: id, stamp: el.dataset.stamp });
+          toast('Transcribing your recording again', 'success');
+        });
       case 'meeting-auto': {
         const on = !!el.checked;
         const m = item(id);
@@ -1050,7 +1078,7 @@ export function createMeetingsController({
         el.closest?.('details.ws-menu')?.removeAttribute('open');
         view.speaker = el.dataset.key || '';
         return render();
-      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null);
+      case 'meeting-goto-line': return gotoLine(id, el.dataset.t || null, el.dataset.line !== undefined && el.dataset.line !== '' ? Number(el.dataset.line) : null, el.dataset.src || null);
       case 'meeting-cancel':
         try {
           const kind = (snap().jobs || []).find(j => j.id === el.dataset.id)?.kind;

@@ -282,6 +282,36 @@ pub(crate) fn task_save(
                 .ok_or_else(|| invalid("line", "Choose a line of the transcript."))?,
         };
     }
+    if has("source") {
+        body["source"] = match &data["source"] {
+            Value::Null => Value::Null,
+            v => v
+                .as_str()
+                .filter(|s| matches!(*s, "teams" | "recording" | "combined"))
+                .map(Value::from)
+                .ok_or_else(|| invalid("source", "Choose where the task was found."))?,
+        };
+    }
+    if has("evidence") {
+        // Where the task was heard again: `[{source, at, quote}]`, the newest 20.
+        let list = data["evidence"]
+            .as_array()
+            .ok_or_else(|| invalid("evidence", "Send the evidence as a list."))?;
+        let mut kept = Vec::new();
+        for e in list.iter().rev().take(20).rev() {
+            let source = e["source"]
+                .as_str()
+                .filter(|s| matches!(*s, "teams" | "recording" | "combined"))
+                .ok_or_else(|| invalid("evidence", "Choose where the task was heard."))?;
+            let at = e["at"]
+                .as_f64()
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .ok_or_else(|| invalid("evidence", "Choose a moment of the meeting."))?;
+            let quote = text(&e["quote"], "evidence", QUOTE_MAX, "The quote is too long.")?;
+            kept.push(json!({"source": source, "at": at, "quote": quote}));
+        }
+        body["evidence"] = kept.into();
+    }
     if has("quoteAt") {
         body["quoteAt"] = match &data["quoteAt"] {
             Value::Null => Value::Null,
@@ -469,8 +499,10 @@ pub(crate) fn task_delete(r: &mut Repository, workspace_id: &str, id: &str) -> R
     r.delete_local(KIND, id, workspace_id)?;
     if let Some(meeting) = task.data["meetingId"].as_str() {
         if let Some(line) = task.data["line"].as_u64() {
-            // Notes made again must not bring a deleted task back.
-            if let Err(e) = super::meetings::remember_removed_line(r, meeting, line) {
+            // Notes made again must not bring a deleted task back, from any source.
+            let source = task.data["source"].as_str().unwrap_or("teams");
+            let title = task.data["text"].as_str().unwrap_or("");
+            if let Err(e) = super::meetings::remember_removed(r, meeting, line, source, title) {
                 log::warn!("tasks: cannot remember a deleted task's line: {}", e.code);
             }
         }

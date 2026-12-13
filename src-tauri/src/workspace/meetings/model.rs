@@ -116,6 +116,13 @@ pub struct DocVersion {
     pub edited: bool,
     /// What the person asked the run to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// A document made from a transcript with one template. Running the same template again adds
@@ -149,6 +156,13 @@ pub struct Doc {
     pub edited: bool,
     /// What the person asked the current version to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// The meetings folder as the snapshot carries it (`meetingsRoot`): `settings.meetings.root`
@@ -222,6 +236,23 @@ pub struct MeetingRecord {
     /// The parts recorded on this computer, oldest first (`crate::recording`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recordings: Vec<RecordingPart>,
+    /// Automatic notes of a recorded meeting wait for a Teams transcript until then (Unix s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_teams_until: Option<i64>,
+    /// A Teams transcript came after notes were made from the recording alone: the meeting
+    /// offers "Remake notes with both" (never automatic).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_after_notes: bool,
+    /// Teams refused its transcript of a meeting with notes from the recording alone: the round
+    /// stops looking for it, as it stops at Blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_blocked: bool,
+    /// Titles of tasks the person deleted: no source brings them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_titles: Vec<String>,
+    /// Names the person picked for recorded voices, by `<stamp>:<voice>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_names: BTreeMap<String, String>,
 }
 
 /// What an ad-hoc call's meeting knows of the call: the people its window showed.
