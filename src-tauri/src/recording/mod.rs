@@ -172,6 +172,12 @@ pub enum RecorderEvent {
     /// The state changed by itself (a pass's progress, the live transcript paused): the window
     /// reads it again.
     Changed,
+    /// New lines of part `stamp`'s live transcript (text only): the window shows them at once.
+    Live {
+        stamp: String,
+        meeting_id: String,
+        lines: Vec<live::Say>,
+    },
     /// A Teams call started (plugins' `call_started`).
     CallStarted(CallInfo),
     /// It ended (`call_ended`); `recording`: a part of it was being recorded when it ended.
@@ -1395,6 +1401,47 @@ mod tests {
         assert!(
             matches!(&told[..], [RecorderEvent::CallStarted(_), RecorderEvent::Offer(c)] if c.meeting_id.is_none())
         );
+    }
+
+    /// The lines the live pass wrote are told to the window, text only, with the part they
+    /// belong to; with no part being recorded nothing is told.
+    #[test]
+    fn new_live_lines_are_told_to_the_window() {
+        let mut rig = Rig::at(TEN - 1);
+        rig.settings(|s| s.calendar = When::Always);
+        let work = tempfile::tempdir().unwrap();
+        let line = |track: &str, text: &str| {
+            format!(
+                r#"{{"track":"{track}","from":1.0,"to":3.0,"pieces":[{{"start":1.0,"end":3.0,"text":"{text}","lang":null}}]}}"#
+            )
+        };
+        std::fs::write(
+            work.path().join(finish::LIVE),
+            format!("{}\n{}\n", line("remote", "Before."), line("me", "Hello.")),
+        )
+        .unwrap();
+        rig.rec.tell_live(work.path(), 0);
+        assert!(rig.told().is_empty(), "no part, nothing told");
+        rig.run(1, true);
+        rig.told();
+        rig.rec.tell_live(work.path(), 1);
+        let told = rig.told();
+        let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
+            panic!("recording");
+        };
+        match &told[..] {
+            [RecorderEvent::Live {
+                stamp: s,
+                meeting_id,
+                lines,
+            }] => {
+                assert_eq!((s, meeting_id.as_str()), (&stamp, "sync"));
+                assert_eq!(lines.len(), 1);
+                assert_eq!((lines[0].n, lines[0].who.as_str()), (1, "You"));
+                assert_eq!(lines[0].text, "Hello.");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

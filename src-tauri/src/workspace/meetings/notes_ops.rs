@@ -340,18 +340,20 @@ impl Core {
             .iter_mut()
             .find(|p| p.stamp == stamp && p.state == PartState::Failed)
             .ok_or_else(|| invalid("This part isn’t waiting to be tried again."))?;
-        let work = crate::recording::capture::work_dir(&self.paths.data, &stamp);
-        match std::fs::remove_file(work.join(crate::recording::capture::TRANSCRIBE_ERROR)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(invalid("Connect can’t clear this part’s error.")),
-        }
         part.state = PartState::Transcribing;
         part.error = None;
         store(&mut r, &t.c, &source, &m)?;
         drop(r);
-        if let Some(recorder) = self.recorder() {
-            recorder.transcribe(stamp, t.id.clone());
+        match self.recorder() {
+            // The recorder clears the error and the crash count, and queues the pass.
+            Some(recorder) => recorder.retry(stamp, t.id.clone()),
+            // No recorder to do it: at least the error doesn't keep the part from being tried
+            // again at the next start.
+            None => {
+                let work = crate::recording::capture::work_dir(&self.paths.data, &stamp);
+                let _ =
+                    std::fs::remove_file(work.join(crate::recording::capture::TRANSCRIBE_ERROR));
+            }
         }
         Ok(json!({"queued": true}))
     }

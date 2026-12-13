@@ -135,3 +135,30 @@ test('problem opens Settings › Recording', () => {
   assert.match(html, /rec-pill-compact/);
   assert.match(html, /data-action="rec-stop"/, 'it still records the mic, and Stop stays');
 });
+
+// ---------------------------------------------------------------- live lines in the popover
+
+import { createRecordingController, newRecordingView } from '../workspace/recording-settings-controller.js';
+
+test('the popover shows the last three live lines as they come, a new part starts again', () => {
+  const st = { recording: newRecordingView() };
+  const ctl = createRecordingController({ state: st, snap: () => ({ features: ['recording'] }), mutate: async () => ({}), query: async () => ({}), render: async () => {}, toast: () => {}, route: () => {} });
+  const say = (n, who, text) => ({ n, who, text, at: n });
+  ctl.live({ meetingId: 'sync', stamp: 'a', lines: [say(0, 'You', 'one'), say(1, 'Anna', 'two')] });
+  ctl.live({ meetingId: 'sync', stamp: 'a', lines: [say(2, 'You', 'three'), say(3, 'Them', 'four')] });
+  assert.deepEqual(st.recording.lines.map(l => l.text), ['two', 'three', 'four']);
+  // The same lines again change nothing.
+  ctl.live({ meetingId: 'sync', stamp: 'a', lines: [say(3, 'Them', 'four')] });
+  assert.deepEqual(st.recording.lines.map(l => l.text), ['two', 'three', 'four']);
+  ctl.live({ meetingId: 'sync', stamp: 'b', lines: [say(0, 'You', 'again')] });
+  assert.deepEqual(st.recording.lines.map(l => l.text), ['again']);
+  const v = recorderView({ snapshot: { features: ['recording'], recorder: recording({ stamp: 'b' }), records: [], settings: {} }, recording: st.recording }, NOW);
+  assert.deepEqual(v.lines.map(l => l.who), ['You']);
+  assert.match(recorderControl(v), /again/);
+});
+
+test('with no live lines the popover listens, and says so when the transcript comes after', () => {
+  const listening = recorderView(state({ recorder: recording() }), NOW);
+  assert.match(recorderControl(listening), /Listening…/);
+  assert.doesNotMatch(recorderControl(recorderView(state({ recorder: recording({ live: { mode: 'after' } }), recording: { lines: [{ who: 'You', text: 'stale' }] } }), NOW)), /stale|Listening/);
+});

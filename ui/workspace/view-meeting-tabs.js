@@ -11,7 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 import { THIS_COMPUTER } from './platform.js';
-import { madeFrom, matchedLine, partNotes, recFiles, recOf, recTranscript, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
+import { madeFrom, matchedLine, partNotes, recFiles, livePanel, recOf, recordingNow, recTranscript, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -512,8 +512,10 @@ export function transcriptTab(p, mc) {
   // (or Best of both's) unless Teams' are picked.
   const rec = mc.rec?.parts.length ? mc.rec : null;
   const recView = rec?.ready ? trView(p, rec) : null;
-  const recTop = rec ? `${partNotes(rec, mc)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}` : '';
+  const recTop = rec ? `${partNotes(rec, mc)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
   if (recView && recView !== 'teams') return `<div class="ws-mtg-transcript">${recTop}${recTranscript(p, mc, rec, recView)}</div>`;
+  // Recording now, and nothing else to show yet: the live lines are the transcript.
+  if (rec && recordingNow(rec) && !mc.segments?.length) return `<div class="ws-mtg-transcript">${recTop}</div>`;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
   if (!mc.segments) return transcriptMissing(p, mc);
   const lines = mc.segments;

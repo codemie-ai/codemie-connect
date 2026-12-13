@@ -10,6 +10,8 @@ import { icon, teamsGlyph } from './icons.js';
 import { avatar, button, emptyState, segmented } from './ui.js';
 import { formatTime } from './format.js';
 import { peopleOf } from './meetings-model.js';
+import { clockOf, liveMode } from './recorder-model.js';
+import { THIS_COMPUTER } from './platform.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const SOURCES = { teams: 'Teams transcript', recording: 'Your recording', combined: 'Best of both' };
@@ -26,7 +28,9 @@ export function recOf(p, mc) {
   const teams = (Array.isArray(mc.r.transcriptIds) && mc.r.transcriptIds.length > 0) || !!mc.r.imported;
   const sources = [teams && 'teams', ready && 'recording'].filter(Boolean);
   const recorder = p.s.recorder?.meetingId === mc.m.id ? p.s.recorder : null;
-  return { parts, ready, recLines, speakers: t.recording || [], combined: Array.isArray(t.combined) ? t.combined : null, sources, teams, recorder };
+  // The live lines read for the part being recorded now (a read of an earlier part's isn't shown).
+  const liveLines = recorder && t.live?.stamp === recorder.stamp && Array.isArray(t.live.lines) ? t.live.lines : [];
+  return { parts, ready, recLines, speakers: t.recording || [], combined: Array.isArray(t.combined) ? t.combined : null, sources, teams, recorder, liveLines };
 }
 
 const sourceGlyph = id => (id === 'combined' ? icon('merge') : id === 'teams' ? teamsGlyph : icon('mic'));
@@ -143,6 +147,44 @@ export function recTranscript(p, mc, rec, view) {
     <div class="ws-card ws-mtg-lines">${rows || emptyState({ iconName: 'search', title: 'No lines match', text: 'Try another word or speaker.' })}</div>`;
 }
 
+// ---------------------------------------------------------------- live, while recording
+
+/** The live status line of the Transcript tab. */
+function liveStatus(p, rec) {
+  const mode = liveMode(rec.recorder, p.s.settings?.meetings?.recording);
+  if (mode === 'paused') {
+    const busy = rec.recorder.live?.why === 'busy';
+    return `<div class="rec-live-status rec-live-paused">${icon('pause')}<span><strong>${busy ? `Paused while ${e(THIS_COMPUTER)} is busy` : 'Paused while you share'}</strong> · catches up after</span></div>`;
+  }
+  if (mode === 'after') return `<div class="rec-live-status">${icon('wave')}<span><strong>Transcript after the call</strong> · recording your mic and Teams’ audio</span></div>`;
+  return `<div class="rec-live-status rec-live-on"><span class="rec-dot rec-dot-green" aria-hidden="true"></span><span><strong>Live</strong> · on ${e(THIS_COMPUTER)}</span></div>`;
+}
+
+/** The live lines as rows of the transcript, oldest first, or "Listening…" before the first;
+ *  `since` is the part's start (Unix s). */
+export function liveRows(lines, since, zone) {
+  if (!lines.length) return '<p class="ws-muted ws-hint rec-pad">Listening…</p>';
+  let prev = null;
+  return lines.map(l => {
+    const same = prev && prev.who === l.who;
+    prev = l;
+    return `<div class="ws-mtg-line rec-live-line${same ? ' ws-mtg-cont' : ''}" data-live-n="${e(l.n)}">
+      <span class="ws-mtg-line-time">${e(formatTime((Number(since) + Number(l.at || 0)) * 1000, zone))}</span>
+      <span class="ws-mtg-line-face">${same ? '' : avatar({ name: l.who, size: 28 })}</span>
+      <div class="ws-mtg-line-body">${same ? '' : `<strong>${e(l.who)}</strong>`}<p>${e(l.text)}</p></div>
+    </div>`;
+  }).join('');
+}
+
+/** While the recorder records this meeting: its status line and the lines said so far. Empty
+ *  otherwise. The transcript comes after the call when live is off or this computer is too slow. */
+export function livePanel(p, mc, rec) {
+  if (!recordingNow(rec)) return '';
+  const mode = liveMode(rec.recorder, p.s.settings?.meetings?.recording);
+  const lines = mode === 'after' ? '' : `<div class="ws-card ws-mtg-lines rec-live-lines" data-live-lines="${e(mc.m.id)}" aria-live="polite">${liveRows(rec.liveLines, rec.recorder.since, p.zone)}</div>`;
+  return `<div class="rec-live">${liveStatus(p, rec)}${lines}</div>`;
+}
+
 // ---------------------------------------------------------------- Notes
 
 /** "The Teams transcript is here": notes made from the recording alone, Teams' came after. */
@@ -220,10 +262,9 @@ export function sourceMarks(rec) {
 /** Whether the recorder records this meeting now. */
 export const recordingNow = rec => rec?.recorder?.state === 'recording';
 
-const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 /** The header's "● Recording 12:34 · Stop" chip while the meeting records. */
 export function headChip(p, rec) {
   if (!recordingNow(rec)) return '';
   const secs = Math.max(0, Math.floor(p.now / 1000) - Number(rec.recorder.since || 0));
-  return `<span class="rec-head-chip" role="group" aria-label="Recording"><span class="rec-dot rec-dot-live"></span><span>Recording <time data-rec-clock>${clock(secs)}</time></span><button type="button" class="rec-head-stop" data-action="rec-stop" title="Stop recording">Stop</button></span>`;
+  return `<span class="rec-head-chip" role="group" aria-label="Recording"><span class="rec-dot rec-dot-live"></span><span>Recording <time data-rec-clock>${clockOf(secs)}</time></span><button type="button" class="rec-head-stop" data-action="rec-stop" title="Stop recording">Stop</button></span>`;
 }

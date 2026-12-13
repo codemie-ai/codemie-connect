@@ -282,3 +282,103 @@ test('remake from uses the template of the document on screen', async () => {
   assert.equal(made[1].templateId, 'short-summary');
   assert.equal(made[1].source, 'recording');
 });
+
+// ---------------------------------------------------------------- Task 8+9: live lines, Stop, clock
+
+const SINCE = Math.floor(START / 1000);
+const live = (extra = {}) => ({ state: 'recording', stamp: '2026-12-09_120000', meetingId: 'sync', since: SINCE, live: { mode: 'live' }, ...extra });
+const liveRead = (lines, stamp = '2026-12-09_120000') => ({ segments: [], live: { stamp, lines } });
+const sayings = [
+  { n: 0, who: 'Anna Koval', text: 'Let us start with the rollout.', at: 12 },
+  { n: 1, who: 'You', text: 'Sounds good, I have the plan.', at: 20 },
+];
+const recording = (extra = {}) => meetingRec({ recordings: [part({ stamp: '2026-12-09_120000', state: 'recording', end: null })], transcriptIds: [], external: null, ...extra });
+const liveTab = (recorder, transcript, opts = {}) => page(snapshot({ records: [opts.record || recording()], recorder, feature: opts.feature }), { tab: 'transcript' }, transcript);
+
+test('the header chip counts hours and Stop is the top bar’s own action', () => {
+  const html = page(snapshot({ records: [recording()], recorder: live({ since: Math.floor((NOW - 3_725_000) / 1000) }) }));
+  assert.ok(html.includes('Recording <time data-rec-clock>1:02:05</time>'), 'as the top bar’s clock');
+  assert.match(html, /<button type="button" class="rec-head-stop" data-action="rec-stop"/);
+  // Only the meeting being recorded shows it.
+  const other = page(snapshot({ records: [recording()], recorder: live({ meetingId: 'elsewhere' }) }));
+  assert.doesNotMatch(other, /rec-head-chip/);
+  // The feature off: nothing of it.
+  assert.doesNotMatch(page(snapshot({ feature: false, records: [recording()], recorder: live() })), /rec-head-chip|rec-live/);
+});
+
+test('the Transcript tab shows the live lines under the status line, newest at the bottom', () => {
+  const html = liveTab(live(), liveRead(sayings));
+  const at = [html.indexOf('Live</strong> · on'), html.indexOf('Let us start'), html.indexOf('I have the plan')];
+  assert.ok(at.every(i => i > 0) && at[0] < at[1] && at[1] < at[2], `status, then the lines in order: ${at}`);
+  assert.match(html, /data-live-lines="sync"/);
+  assert.ok(html.includes('Anna Koval') && html.includes('>You<'));
+  assert.doesNotMatch(html, /\.wav/);
+  // Nothing said yet.
+  assert.ok(liveTab(live(), liveRead([])).includes('Listening'));
+  // Before the read answers, the status is there and the page doesn't say there is no transcript.
+  const early = liveTab(live(), undefined);
+  assert.ok(early.includes('Live</strong> · on'));
+});
+
+test('the live status follows the recorder: paused while sharing or busy, and after the call', () => {
+  const sharing = liveTab(live({ live: { mode: 'paused', why: 'sharing' } }), liveRead(sayings));
+  assert.ok(sharing.includes('Paused while you share'));
+  assert.ok(sharing.includes('Let us start'), 'what was said stays');
+  assert.ok(liveTab(live({ live: { mode: 'paused', why: 'busy' } }), liveRead(sayings)).includes('is busy'));
+  const after = liveTab(live({ live: { mode: 'after' } }), liveRead([]));
+  assert.ok(after.includes('Transcript after the call'));
+  assert.doesNotMatch(after, /Listening/);
+  // A computer the setup test found too slow says it too.
+  const s = snapshot({ records: [recording()], recorder: live() });
+  s.settings.meetings.recording = { liveCapable: false };
+  assert.ok(page(s, { tab: 'transcript' }, liveRead([])).includes('Transcript after the call'));
+});
+
+test('earlier parts that are transcribed render as before, with the live lines on top', () => {
+  const rec = recording({ recordings: [part({ stamp: STAMP }), part({ stamp: '2026-12-09_120000', state: 'recording', end: null })], transcriptIds: ['t1'], external: 'x' });
+  const html = liveTab(live(), { ...TRANSCRIPT, live: sayings.length ? { stamp: '2026-12-09_120000', lines: sayings } : null }, { record: rec });
+  assert.ok(html.includes('Let us start with the rollout.'));
+  assert.ok(html.includes('Before Teams started.'), 'the earlier part’s lines');
+  assert.match(html, /data-action="meeting-tr-source"/);
+  // Lines of another part (a stale read) aren’t shown.
+  const stale = liveTab(live(), liveRead(sayings, '2026-12-09_090000'));
+  assert.doesNotMatch(stale, /Let us start/);
+});
+
+test('with no recording here the tab has no live panel', () => {
+  const html = page(snapshot({ records: [meetingRec()] }), { tab: 'transcript' }, { ...TRANSCRIPT, live: { stamp: STAMP, lines: sayings } });
+  assert.doesNotMatch(html, /rec-live|Let us start/);
+});
+
+test('reading a recording meeting’s transcript keeps its live lines and its recorded parts', async () => {
+  const s = snapshot({ records: [recording()], recorder: live() });
+  const asked = [];
+  const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
+  const ctl = createMeetingsController({
+    state, snap: () => s,
+    store: { query: async (op, data) => { asked.push([op, data]); return data.part === 'transcript' ? { ...TRANSCRIPT, live: { stamp: '2026-12-09_120000', lines: [sayings[0]] } } : { files: [] }; } },
+    mutate: async () => ({}), render: async () => {}, now: () => NOW,
+  });
+  await ctl.load();
+  const t = ctl.data('sync').transcript;
+  assert.equal(t.live.lines.length, 1);
+  assert.ok(t.recording && t.combined, 'the sources arrive too');
+  assert.equal(asked.filter(a => a[1].part === 'transcript').length, 1);
+  await ctl.load();
+  assert.equal(asked.filter(a => a[1].part === 'transcript').length, 1, 'not read again');
+  // New lines are added once, whatever order they come in.
+  assert.deepEqual(ctl.liveHeard({ meetingId: 'sync', stamp: '2026-12-09_120000', lines: [sayings[0], sayings[1]] }).map(l => l.n), [0, 1]);
+  assert.deepEqual(ctl.liveHeard({ meetingId: 'sync', stamp: '2026-12-09_120000', lines: [sayings[1]] }).map(l => l.n), [0, 1]);
+  // A line of another meeting, or one not read yet, is dropped.
+  assert.equal(ctl.liveHeard({ meetingId: 'other', stamp: 'x', lines: sayings }), null);
+  // A line past a gap reads again.
+  ctl.liveHeard({ meetingId: 'sync', stamp: '2026-12-09_120000', lines: [{ n: 5, who: 'Them', text: 'Later.', at: 99 }] });
+  await ctl.load();
+  assert.equal(asked.filter(a => a[1].part === 'transcript').length, 2, 'a gap is read again');
+});
+
+test('the live read native answers draws as the Transcript tab’s live lines', () => {
+  const read = JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-live-read.json', import.meta.url), 'utf8'));
+  const html = liveTab(live({ stamp: read.live.stamp }), read);
+  assert.ok(html.includes('Hey.') && html.includes('>Them<'), html);
+});

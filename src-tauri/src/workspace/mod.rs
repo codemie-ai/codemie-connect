@@ -248,6 +248,19 @@ impl crate::recording::RecorderSink for Core {
 
     fn emit(&self, e: crate::recording::RecorderEvent) {
         use crate::recording::RecorderEvent as E;
+        // Live lines are text for the window alone: the snapshot doesn't change.
+        if let E::Live {
+            stamp,
+            meeting_id,
+            lines,
+        } = &e
+        {
+            self.emit_with(
+                "recording:live",
+                json!({"meetingId": meeting_id, "stamp": stamp, "lines": lines}),
+            );
+            return;
+        }
         let mut title = String::new();
         match &e {
             E::CallStarted(call) => self.tell_call_started(&call.stamp),
@@ -299,7 +312,7 @@ impl crate::recording::RecorderSink for Core {
                     );
                 }
             }
-            E::Offer(_) | E::Changed => {}
+            E::Offer(_) | E::Changed | E::Live { .. } => {}
         }
         // The popup offers the call and shows the recording at once.
         self.popup_heard(&e, &title);
@@ -915,8 +928,12 @@ impl Core {
         })
     }
     pub fn emit(&self, event: &str) {
+        self.emit_with(event, json!({"changed":true}));
+    }
+    /// An event with its own payload.
+    pub fn emit_with(&self, event: &str, payload: Value) {
         if let Some(app) = &self.app {
-            let _ = app.emit(event, json!({"changed":true}));
+            let _ = app.emit(event, payload);
         }
     }
     pub fn start(self: &Arc<Self>) {

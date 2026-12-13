@@ -3994,6 +3994,14 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-pop-line:last-child p{color:var(--ws-text)}
 .rec-pop-note{font-size:12px;line-height:18px;color:var(--ws-muted)}
 .rec-pop-note .ws-btn{margin-left:4px}
+/* The Transcript tab while the meeting records: the live status and the lines said so far. */
+.rec-live{margin:0 0 12px}
+.rec-live-status{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:8px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-live-status strong{color:var(--ws-text);font-weight:600}
+.rec-live-status>.ws-icon{width:14px;height:14px;color:var(--ws-muted)}
+.rec-live-paused>.ws-icon{color:var(--ws-blue)}
+.rec-live-lines{max-height:320px;overflow:auto}
+.rec-pad{padding:14px 18px}
 .rec-pop-mute{display:flex;align-items:center;gap:8px;padding:2px 2px;font-size:12px;color:var(--ws-text);cursor:pointer}
 .rec-pop-mute>span{flex:1}
 .rec-pop-mute>.ws-icon{width:15px;height:15px;color:var(--ws-muted)}

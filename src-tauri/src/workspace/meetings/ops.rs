@@ -7,7 +7,7 @@ use super::record::*;
 use crate::storage::commands::{reveal, Place};
 use crate::workspace::{graph, models::*, new_job, Core};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl Core {
     /// `meeting_check`, `meeting_download`, `meeting_import`, `meeting_speakers`.
@@ -98,19 +98,35 @@ impl Core {
         }
         let t = self.target(req)?;
         let meeting = t.meeting.ok_or_else(no_transcript)?;
-        let dir = meeting
-            .folder
-            .clone()
-            .map(PathBuf::from)
-            .ok_or_else(no_transcript)?;
+        // The part being recorded: its live lines come with the transcript.
+        let live = if part == "transcript" {
+            self.live_read(&meeting)
+        } else {
+            None
+        };
+        let dir = meeting.folder.clone().map(PathBuf::from);
+        if live.is_some() && !dir.as_deref().is_some_and(Path::is_dir) {
+            // A call that is recording has no folder until its first part is transcribed.
+            return Ok(json!({"segments": [], "live": live}));
+        }
+        let dir = dir.ok_or_else(no_transcript)?;
         if !dir.is_dir() {
             return Err(folder_missing());
         }
         match part {
-            "transcript" if super::sources::has_ready(&meeting) => {
-                Ok(super::sources::transcript_read(&dir, &meeting))
+            "transcript" => {
+                let mut out = if super::sources::has_ready(&meeting) {
+                    super::sources::transcript_read(&dir, &meeting)
+                } else if live.is_some() {
+                    json!({"segments": super::sources::teams_segments(&dir)})
+                } else {
+                    json!({"segments": read_segments(&dir)?})
+                };
+                if let Some(live) = live {
+                    out["live"] = live;
+                }
+                Ok(out)
             }
-            "transcript" => Ok(json!({"segments": read_segments(&dir)?})),
             "doc" => {
                 let doc = required(&req.data, "docId", 200)?;
                 let version = match &req.data["version"] {
@@ -165,6 +181,20 @@ impl Core {
                 Ok(json!({"text": String::from_utf8_lossy(&bytes)}))
             }
         }
+    }
+
+    /// The live lines of the meeting's part being recorded, with the part's stamp (text, who and
+    /// when only); none with the recording feature off or no part recording.
+    fn live_read(&self, meeting: &MeetingRecord) -> Option<Value> {
+        if !self.feature_active("recording") {
+            return None;
+        }
+        let part = meeting
+            .recordings
+            .iter()
+            .find(|p| p.state == PartState::Recording)?;
+        let work = crate::recording::capture::work_dir(&self.paths.data, &part.stamp);
+        Some(json!({"stamp": part.stamp, "lines": crate::recording::live::says(&work, 0)}))
     }
 
     /// `meetings_reveal {meetingId?}`: shows the meeting's folder, or the meetings root, in

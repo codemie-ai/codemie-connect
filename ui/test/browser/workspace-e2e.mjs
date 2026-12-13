@@ -326,8 +326,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       const removedJobs = [...jobsWas.keys()].filter(id => !jobsIs.has(id));
       const jobsAll = removedJobs.length > 0;
       const jobs = jobsAll ? now.snapshot.jobs : (now.snapshot.jobs || []).filter(j => jobsWas.get(j.id) !== JSON.stringify(j));
-      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates } = now.snapshot;
-      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, authPending: now.authPending, authError: now.authError };
+      const { settings, workspaces, connection, available, meetingsRoot, noteTemplates, features, recorder } = now.snapshot;
+      return { reset: false, revision: now.snapshot.revision, scope: now.scope, records, removed, replace: [], jobs, removedJobs, jobsAll, settings, workspaces, connection, available, meetingsRoot, noteTemplates, ...(features ? { features } : {}), ...(recorder ? { recorder } : {}), authPending: now.authPending, authError: now.authError };
     },
     settings_update: d => {
       calls.push(['settings_update', clone(d)]);
@@ -938,7 +938,8 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (!['transcript', 'files', 'file', 'doc'].includes(d.part)) fail('validation', 'Choose the transcript, the files, one file or a document.');
       const [, f] = readable(d.meetingId);
       calls.push(['meeting_read', { meetingId: d.meetingId, part: d.part, name: d.name, docId: d.docId, version: d.version }]);
-      if (d.part === 'transcript') return { segments: f.segments };
+      // While a part records (a check's `window.__liveRead[meetingId]`), the read carries its live lines.
+      if (d.part === 'transcript') return window.__liveRead?.[d.meetingId] ? { segments: f.segments, live: window.__liveRead[d.meetingId] } : { segments: f.segments };
       if (d.part === 'files') return { files: f.files };
       if (d.part === 'file') return f.texts[d.name] !== undefined ? { text: f.texts[d.name] } : fail('not_found', 'That file isn’t in the meeting folder.');
       const text = f.docs[d.version ? `${d.docId}@${d.version}` : d.docId];
@@ -964,6 +965,11 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         m.data.template = null;
       }
       return { queued: true, jobId: startNotes(m, { templateId: tpl.id, wishes: d.wishes, findTasks: d.findTasks, batch: d.batch }).id };
+    },
+    recording_act: d => {
+      calls.push(['recording_act', clone(d)]);
+      if (d.action === 'stop') { s.recorder = { state: 'idle' }; s.revision++; emit('workspace:changed'); }
+      return { done: true };
     },
     meeting_set: d => {
       calls.push(['meeting_set', clone(d)]);
@@ -1534,6 +1540,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
   window.__eventData = (id, data) => { const ev = s.records.find(r => r.kind === 'event' && r.id === id); Object.assign(ev.data, data); s.revision++; emit('workspace:changed'); };
   window.__setSummaryStale = value => { for (const r of s.records) if (r.kind === 'summary') r.data.stale = value; s.revision++; emit('workspace:changed'); };
   window.__bridgeCalls = calls;
+  // Meeting recording (a check's): the recorder as the snapshot carries it, the feature on, and a
+  // part being recorded in meeting `id`'s record; `recording_act` {stop} ends it.
+  window.__recorder = (recorder, id) => {
+    s.features = [...new Set([...(s.features || []), 'recording'])];
+    s.recorder = recorder;
+    const m = id && meetingRec(id);
+    if (m) {
+      const part = (m.data.recordings || []).find(p => p.stamp === recorder.stamp);
+      if (recorder.state === 'recording' && !part) m.data.recordings = [...(m.data.recordings || []), { stamp: recorder.stamp, start: recorder.since, state: 'recording' }];
+      touch(m);
+    }
+    s.revision++; emit('workspace:changed');
+  };
+  window.__liveRead = {};
   // What detection finds next time (Claude signed in or set up meanwhile).
   window.__setAiProfiles = profiles => { ai.profiles = profiles; };
   window.__TAURI__ = {

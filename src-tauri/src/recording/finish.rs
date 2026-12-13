@@ -137,7 +137,7 @@ pub fn read_live(work: &Path) -> Vec<LiveLine> {
 }
 
 /// `speaking.jsonl`: `(t, names)` per tile read, seconds from the part's start.
-fn read_speaking(work: &Path) -> Vec<(f64, Vec<String>)> {
+pub(super) fn read_speaking(work: &Path) -> Vec<(f64, Vec<String>)> {
     fs::read_to_string(work.join("speaking.jsonl"))
         .unwrap_or_default()
         .lines()

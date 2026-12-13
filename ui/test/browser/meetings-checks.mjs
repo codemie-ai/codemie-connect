@@ -23,6 +23,8 @@ const VTT = `WEBVTT
 export async function meetingChecks({ open, check, assert, shot, settled, OUT }) {
   const calls = async (page, op) => (await page.evaluate(() => window.__bridgeCalls)).filter(([o]) => o === op).map(([, d]) => d);
   const lastCall = async (page, op) => (await calls(page, op)).at(-1);
+  // RECORDING_ONLY=1 runs the recording checks alone.
+  if (process.env.RECORDING_ONLY) return recordingChecks();
   const noOverflow = async (page, what) => {
     const overflow = await page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth, ...[...document.querySelectorAll('.ws-main, .ws-mtg-list, .ws-mtg-detail, .ws-mtg-list-body, .ws-modal[open] .ws-modal-body, .ws-mtg-legend')].filter(el => el.clientWidth > 0 && getComputedStyle(el).visibility !== 'hidden').map(el => el.scrollWidth - el.clientWidth)));
     assert(overflow <= 0, `${what} overflows by ${overflow}px`);
@@ -844,5 +846,75 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       assert(errors.length === 0, errors.join('\n'));
     });
     await context.close().catch(() => {});
+  }
+
+  await recordingChecks();
+  // Meeting recording, once: the live lines in the meeting's Transcript tab and in the top bar's
+  // popover, the header chip's Stop and its clock. The recorder's state is the mock's
+  // (`window.__recorder`); the lines come as native sends them (`recording:live`).
+  async function recordingChecks() {
+
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.recording.setup': '1' } });
+    const text = (pg, selector) => pg.locator(selector).first().innerText();
+    const shots = process.env.RECORDING_SHOTS || OUT;
+    const snap = async name => { await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove())); await page.screenshot({ path: `${shots}/${name}.png` }); };
+    await check('recording: live lines in the Transcript tab and the popover, the chip’s Stop and its clock', async () => {
+      await page.waitForSelector('.ws-dock[data-page="meetings"]');
+      assert(await page.locator('.rec-head-chip, .rec-live').count() === 0, 'nothing of it before the recording');
+      const since = Math.floor(Date.now() / 1000) - 754;
+      const stamp = '2026-12-12_090000';
+      const lines = [
+        { n: 0, who: 'Hannah Lee', text: 'Thanks for joining. Let’s start with the partnership terms.', at: 12 },
+        { n: 1, who: 'You', text: 'Sounds good. I have the draft open.', at: 21 },
+        { n: 2, who: 'Hannah Lee', text: 'Then the pricing sheet comes first.', at: 30 },
+      ];
+      await page.evaluate(([since, stamp, lines]) => {
+        window.__liveRead['mtg-philips'] = { stamp, lines };
+        window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live: { mode: 'live' } }, 'mtg-philips');
+      }, [since, stamp, lines]);
+      await page.waitForSelector('.rec-head-chip');
+      await page.waitForSelector('[data-live-lines="mtg-philips"] .rec-live-line');
+      const shown = await page.locator('[data-live-lines="mtg-philips"] .rec-live-line .ws-mtg-line-body p').allInnerTexts();
+      assert(shown.length === 3 && shown[2].includes('pricing sheet'), JSON.stringify(shown));
+      assert((await text(page, '.rec-live-status')).includes('Live'), await text(page, '.rec-live-status'));
+      await snap('task-89-chip');
+      await snap('task-89-transcript-live');
+      // A new line arrives with no reload: in the tab and in the popover.
+      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n: 3, who: 'You', text: 'Agreed, I will send it Friday.', at: 41 }] }), [stamp]);
+      await page.waitForFunction(() => document.querySelectorAll('[data-live-lines] .rec-live-line').length === 4);
+      assert((await page.locator('[data-live-lines] .rec-live-line').last().innerText()).includes('send it Friday'), 'the newest is last');
+      await page.click('.rec-pop > summary');
+      await page.waitForSelector('.rec-pop[open] .rec-pop-line');
+      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n: 4, who: 'Hannah Lee', text: 'Good, then we are done.', at: 50 }, { n: 5, who: 'You', text: 'Thanks everyone.', at: 55 }] }), [stamp]);
+      await page.waitForFunction(() => document.querySelectorAll('.rec-pop[open] .rec-pop-line').length === 3);
+      const pop = await page.locator('.rec-pop[open] .rec-pop-line p').allInnerTexts();
+      assert(pop.length === 3 && pop[0].includes('send it Friday') && pop[2].includes('Thanks everyone'), JSON.stringify(pop));
+      assert(await page.locator('.rec-pop[open]').count() === 1, 'the popover stays open as lines arrive');
+      await snap('task-89-popover-live');
+      await page.click('.rec-pop > summary');
+      // The clock in the header ticks with the top bar's.
+      const clocks = () => page.evaluate(() => [...document.querySelectorAll('[data-rec-clock]')].map(e => e.textContent));
+      const before = await clocks();
+      assert(before.length === 2 && before[0] === before[1], JSON.stringify(before));
+      await page.waitForFunction(b => document.querySelector('[data-rec-clock]').textContent !== b, before[0]);
+      const after = await clocks();
+      assert(after[0] === after[1] && after[0] !== before[0], JSON.stringify([before, after]));
+      // Paused while sharing, then busy, then after the call.
+      for (const [live, words, name] of [[{ mode: 'paused', why: 'sharing' }, 'Paused while you share', 'task-89-transcript-paused'], [{ mode: 'paused', why: 'busy' }, 'is busy', null], [{ mode: 'after' }, 'Transcript after the call', null]]) {
+        await page.evaluate(([live, since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live }, 'mtg-philips'), [live, since, stamp]);
+        await page.waitForFunction(w => document.querySelector('.rec-live-status')?.textContent.includes(w), words);
+        if (name) await snap(name);
+      }
+      assert(await page.locator('[data-live-lines]').count() === 0, 'no lines when the transcript comes after the call');
+      // Stop in the header: the top bar's own action.
+      const stops = (await calls(page, 'recording_act')).length;
+      await page.click('.rec-head-chip [data-action="rec-stop"]');
+      await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'recording_act').length > n, stops);
+      assert((await lastCall(page, 'recording_act')).action === 'stop', JSON.stringify(await lastCall(page, 'recording_act')));
+      await page.waitForFunction(() => !document.querySelector('.rec-head-chip') && !document.querySelector('.rec-live'));
+      assert(errors.length === 0, errors.join('\n'));
+    });
+    await context.close().catch(() => {});
+  
   }
 }

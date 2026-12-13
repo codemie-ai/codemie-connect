@@ -13,7 +13,10 @@ export const newRecordingView = () => ({
   status: null,
   error: null,
   muted: false,
+  // The last live lines of the part being recorded (`liveStamp`), and the newest one's number.
   lines: [],
+  liveStamp: null,
+  liveLast: -1,
   setup: { open: false, step: 0, test: { state: 'idle' }, keep: { background: true, launchAtLogin: true } },
 });
 
@@ -91,6 +94,17 @@ export function createRecordingController({ state, snap, mutate, query, render, 
       return false;
     }).finally(() => { reading = null; });
     return reading;
+  }
+
+  /** New live lines (`recording:live`) for the popover: its last three. True when any were new. */
+  function live({ stamp, lines } = {}) {
+    if (!stamp || !Array.isArray(lines)) return false;
+    if (v().liveStamp !== stamp) Object.assign(v(), { lines: [], liveStamp: stamp, liveLast: -1 });
+    const fresh = lines.filter(l => Number.isInteger(l?.n) && l.n > v().liveLast);
+    if (!fresh.length) return false;
+    v().liveLast = fresh[fresh.length - 1].n;
+    v().lines = [...v().lines, ...fresh.map(({ who, text, at }) => ({ who, text, at }))].slice(-3);
+    return true;
   }
 
   async function act(action, data = {}) {
@@ -216,5 +230,5 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     }
   }
 
-  return { handle, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, on: () => featureOn({ snapshot: snap() }, 'recording') };
+  return { handle, live, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, on: () => featureOn({ snapshot: snap() }, 'recording') };
 }

@@ -58,6 +58,10 @@ export function problemOf(status) {
   return null;
 }
 
+/** The live transcript's mode while recording: `live`, `paused` or `after` (the transcript comes
+ *  when the call ends, as the recorder says or as this computer can't keep up). */
+export const liveMode = (recorder, settings) => (recorder?.live?.mode === 'paused' ? 'paused' : recorder?.live?.mode === 'after' || settings?.liveCapable === false ? 'after' : 'live');
+
 /**
  * What the top bar shows. `state`: `{snapshot, recording: {status, lines, muted}}`; `now` in ms.
  * Returns `{kind, label, clock, actions, …}` where `kind` is hidden | idle | soon | call | armed |
@@ -74,7 +78,7 @@ export function recorderView(state, now = Date.now()) {
   const base = { upcoming, muted: !!extra.muted, readNames: settings.readNames !== false, followMute: settings.followMute !== false };
   if (rec.state === 'recording') {
     const why = problemOf(extra.status);
-    const mode = rec.live?.mode === 'paused' ? 'paused' : rec.live?.mode === 'after' || settings.liveCapable === false ? 'after' : 'live';
+    const mode = liveMode(rec, settings);
     return {
       ...base,
       kind: why ? 'problem' : 'recording',
@@ -86,7 +90,8 @@ export function recorderView(state, now = Date.now()) {
       // Why the live transcript waits: "sharing" (a screen share) or "busy" (the computer).
       pausedWhy: mode === 'paused' ? rec.live?.why || 'sharing' : null,
       why,
-      lines: Array.isArray(extra.lines) ? extra.lines.slice(-3) : [],
+      // The last lines said, of this part (an earlier part's are not shown).
+      lines: Array.isArray(extra.lines) && (extra.liveStamp == null || extra.liveStamp === rec.stamp) ? extra.lines.slice(-3) : [],
       actions: ['stop'],
     };
   }

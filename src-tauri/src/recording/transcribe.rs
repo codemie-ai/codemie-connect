@@ -98,7 +98,6 @@ impl Recorder {
 
     /// Retry (the meeting's): part `stamp`'s error and its count of passes that never ended are
     /// cleared, and its pass queued. A part queued or under way already is left as it is.
-    #[cfg_attr(not(test), allow(dead_code))] // The meeting's Retry (plan task 9).
     pub fn retry(&self, stamp: String, meeting_id: String) {
         {
             // Under the queue's lock: the speech thread takes a job and marks it under way
@@ -115,6 +114,15 @@ impl Recorder {
             }
         }
         self.transcribe(stamp, meeting_id);
+    }
+
+    /// Whether part `stamp` waits in the queue.
+    #[cfg(test)]
+    pub(crate) fn is_queued(&self, stamp: &str) -> bool {
+        lock(&self.speech.queue)
+            .jobs
+            .iter()
+            .any(|j| j.stamp == stamp)
     }
 
     /// Connect quits: the pass under way, cut off by the quit, doesn't count as one that took
@@ -242,14 +250,36 @@ impl Recorder {
             *run = Some(LiveRun::new(&work));
         }
         if let Some(r) = run.as_mut() {
-            if let Err(e) = r.step(tx) {
-                capture::note(&format!("the live transcript stopped: {}", e.message));
-                self.set_live(LiveState::After);
-                *run = None;
-                return false;
+            let before = finish::read_live(&work).len();
+            match r.step(tx) {
+                Ok(0) => {}
+                Ok(_) => self.tell_live(&work, before),
+                Err(e) => {
+                    capture::note(&format!("the live transcript stopped: {}", e.message));
+                    self.set_live(LiveState::After);
+                    *run = None;
+                    return false;
+                }
             }
         }
         true
+    }
+
+    /// The lines the live pass wrote to part `work`'s `live.jsonl` from the `before`-th on go to
+    /// the window (text only).
+    pub(super) fn tell_live(&self, work: &std::path::Path, before: usize) {
+        let part = lock(&self.inner)
+            .part
+            .as_ref()
+            .map(|p| (p.stamp.clone(), p.meeting_id.clone()));
+        let lines = live::says(work, before);
+        if let (Some((stamp, meeting_id)), false) = (part, lines.is_empty()) {
+            self.sink.emit(RecorderEvent::Live {
+                stamp,
+                meeting_id,
+                lines,
+            });
+        }
     }
 
     /// The progress of the pass under way; the window hears it in [`PROGRESS_STEP`]s.

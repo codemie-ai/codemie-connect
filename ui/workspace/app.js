@@ -56,6 +56,8 @@ import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js
 import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
+import { popLines } from './view-recorder.js';
+import { liveRows } from './view-meeting-sources.js';
 import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
@@ -1905,6 +1907,26 @@ const recordingUi = store && createRecordingController({
   prefs: recordingPrefs,
   patch: patchRecordingProgress,
 });
+/** New live lines (`recording:live`): the popover's last three and the meeting's Transcript tab
+ *  change in place, without drawing the page again. */
+function liveHeard(payload) {
+  const lastThree = recordingUi?.live(payload);
+  const lines = meetingsUi?.liveHeard(payload);
+  const set = (el, html) => {
+    const stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.innerHTML = html;
+    if (stick) el.scrollTop = el.scrollHeight;
+  };
+  if (lastThree) {
+    const html = popLines(recorderView({ snapshot: snap(), recording: state.recording }));
+    for (const el of document.querySelectorAll('.rec-pop-lines')) set(el, html);
+  }
+  const rec = snap()?.recorder;
+  if (lines && rec?.state === 'recording' && rec.meetingId === payload.meetingId) {
+    const html = liveRows(lines, rec.since, snap().settings?.timeZone);
+    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) set(el, html);
+  }
+}
 // Back in the window (after allowing a permission in System Settings, say): read the status again.
 window.addEventListener('focus', () => { if (recordingUi?.on()) refreshRecording(); });
 // The recording clock moves each second without redrawing the page.
@@ -3498,6 +3520,7 @@ async function boot() {
     }, refreshDelay(Date.now() - lastRefresh));
   };
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
+  await listen('recording:live', event => liveHeard(event.payload || {}));
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
   // The snapshot is read again too, so its `features` follow a plugin turned on or off.

@@ -101,10 +101,35 @@ export function createMeetingsController({
       c.pending.delete(key);
     }
     if (cache.get(id) !== c) return false;
-    if (key === 'transcript') c.transcript = value?.error ? value : { segments: Array.isArray(value?.segments) ? value.segments : [] };
+    if (key === 'transcript') c.transcript = value?.error ? value : { ...value, segments: Array.isArray(value?.segments) ? value.segments : [] };
     else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
     else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
     return true;
+  }
+
+  /** The recorder, while it records meeting `id` with the feature on. */
+  const recordingHere = id => {
+    const r = snap()?.recorder;
+    return snap()?.features?.includes('recording') && r?.state === 'recording' && r.meetingId === id ? r : null;
+  };
+
+  /** New live lines (`recording:live`) join those read for the meeting. Answers all its live lines,
+   *  or null when none were read for it (the read brings them). Past a gap, it reads again. */
+  function liveHeard({ meetingId, stamp, lines } = {}) {
+    const c = cache.get(meetingId);
+    if (!c || c.rev !== revOf(meetingId) || !c.transcript || c.transcript.error || !Array.isArray(lines)) return null;
+    if (c.transcript.live?.stamp !== stamp) c.transcript.live = { stamp, lines: [] };
+    const have = c.transcript.live.lines;
+    const last = have.length ? have[have.length - 1].n : -1;
+    const fresh = lines.filter(l => Number.isInteger(l?.n) && l.n > last);
+    if (fresh.length && fresh[0].n > last + 1) {
+      // A line was missed (the read came before it): read again.
+      c.liveStamp = undefined;
+      c.transcript = undefined;
+      return null;
+    }
+    have.push(...fresh);
+    return have;
   }
 
   const glossary = () => glossaryRead.value;
@@ -281,7 +306,12 @@ export function createMeetingsController({
       || (kn.vaults.length > 0 && (kn.byMeeting[m.id] === undefined || kn.byRev[m.id] !== revKeyOf(m)))
     );
     const jobs = needsKn ? [loadKnowledge(m)] : [];
-    if (saved && c.transcript === undefined) jobs.push(read(id, 'transcript', { part: 'transcript' }));
+    // The part being recorded here: its live lines come with the transcript, once for the part.
+    const here = recordingHere(id);
+    if ((saved || here) && (c.transcript === undefined || (here && c.liveStamp !== here.stamp))) {
+      if (here) c.liveStamp = here.stamp;
+      jobs.push(read(id, 'transcript', { part: 'transcript' }));
+    }
     if (shown.includes('transcript')) jobs.push(loadGlossary());
     if (shown.includes('files') && rec.folder && c.files === undefined) jobs.push(read(id, 'files', { part: 'files' }));
     if (shown.includes('notes') && saved) {
@@ -1286,5 +1316,5 @@ export function createMeetingsController({
     return undefined;
   }
 
-  return { open, handle, input, submit, key, load, follow, data, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
+  return { open, handle, input, submit, key, load, follow, data, liveHeard, glossary, knowledge, forgetKnowledge, ensureSelection, makeNotesDialog, importDialog, problem, guarded, makeNotes, transcriptsOn, forgetGlossary, contextMenu };
 }

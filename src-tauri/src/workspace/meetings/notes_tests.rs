@@ -3344,3 +3344,130 @@ async fn teams_refusing_the_transcript_ends_the_look_without_an_error() {
         "no more looks"
     );
 }
+
+/// Retry on a part that was given up after crashes queues it again and starts its count over
+/// (`Recorder::transcribe`, which startup recovery uses, leaves the count).
+#[tokio::test]
+async fn retry_queues_the_part_and_resets_its_crash_count() {
+    let e = env();
+    downloaded(&e, "m1").await;
+    recording_on(&e.core);
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    record_part_as_is(&e, "m1");
+    e.core
+        .recording_part_transcribed(
+            "m1",
+            STAMP,
+            Some(("speech_failed".into(), "Stopped Connect.".into())),
+        )
+        .unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join(crate::recording::finish::ATTEMPT), "2\n").unwrap();
+    std::fs::write(
+        work.join(crate::recording::capture::TRANSCRIBE_ERROR),
+        "speech_failed: Stopped Connect.\n",
+    )
+    .unwrap();
+    op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap();
+    assert!(recorder.is_queued(STAMP), "queued again");
+    assert_eq!(crate::recording::finish::attempts(&work), 0, "count reset");
+    assert!(!work
+        .join(crate::recording::capture::TRANSCRIBE_ERROR)
+        .exists());
+    assert_eq!(
+        meeting(&e.core, "m1").recordings[0].state,
+        PartState::Transcribing
+    );
+}
+
+/// While a part is recorded the meeting's transcript read carries its live lines (text only,
+/// from the part's `live.jsonl`); an ad-hoc call with no folder yet has them too; nothing of it
+/// with the feature off or once the part stopped.
+#[tokio::test]
+async fn meeting_read_carries_the_live_lines_while_recording() {
+    let e = env();
+    let read = |id: &str| {
+        let core = e.core.clone();
+        let id = id.to_string();
+        async move {
+            core.request(super::tests::read(
+                Operation::MeetingRead,
+                json!({"meetingId": id, "part": "transcript"}),
+            ))
+            .await
+        }
+    };
+    downloaded(&e, "m1").await;
+    let start = graph::timestamp(START);
+    e.core.recording_part_started("m1", STAMP, start).unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(&work).unwrap();
+    let line = |track: &str, from: f64, text: &str| {
+        format!(
+            r#"{{"track":"{track}","from":{from},"to":{},"pieces":[{{"start":{from},"end":{from},"text":"{text}","lang":null}}]}}"#,
+            from + 2.0
+        )
+    };
+    std::fs::write(
+        work.join(crate::recording::finish::LIVE),
+        format!(
+            "{}\n{}\n",
+            line("remote", 1.0, "Hello."),
+            line("me", 4.0, "Hi.")
+        ),
+    )
+    .unwrap();
+    // The feature off: as before, no `live`.
+    assert!(read("m1").await.unwrap().get("live").is_none());
+    recording_on(&e.core);
+    let got = read("m1").await.unwrap();
+    assert_eq!(got["live"]["stamp"], STAMP);
+    let lines = got["live"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{got:#}");
+    assert_eq!(
+        lines[1],
+        json!({"n": 1, "who": "You", "text": "Hi.", "at": 4.0})
+    );
+    assert!(
+        got["segments"].is_array(),
+        "the Teams lines are still there"
+    );
+    // An ad-hoc call: no folder yet, and still its lines.
+    let call = e
+        .core
+        .ensure_adhoc_meeting("2026-11-04_150000", Some("Call"), &[], start)
+        .unwrap();
+    e.core
+        .recording_part_started(&call, "2026-11-04_150000", start)
+        .unwrap();
+    let w2 = crate::recording::capture::work_dir(&e.core.paths.data, "2026-11-04_150000");
+    std::fs::create_dir_all(&w2).unwrap();
+    std::fs::write(
+        w2.join(crate::recording::finish::LIVE),
+        format!("{}\n", line("remote", 2.0, "Hey.")),
+    )
+    .unwrap();
+    let adhoc = read(&call).await.unwrap();
+    assert_eq!(adhoc["segments"], json!([]));
+    assert_eq!(adhoc["live"]["lines"][0]["who"], "Them");
+    crate::plugins::testkit::contract_fixture("meeting-live-read.json", &adhoc);
+    // The part stopped: no live lines.
+    e.core
+        .recording_part_stopped("m1", STAMP, start + 60, crate::recording::StopReason::User)
+        .unwrap();
+    assert!(read("m1").await.unwrap().get("live").is_none());
+    let text = serde_json::to_string(&got).unwrap();
+    assert!(!text.contains(".wav"), "{text}");
+}

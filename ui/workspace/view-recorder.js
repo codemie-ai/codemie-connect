@@ -9,6 +9,11 @@ import { THIS_COMPUTER } from './platform.js';
 const recDot = (cls = '') => `<span class="rec-dot${cls ? ` ${cls}` : ''}" aria-hidden="true"></span>`;
 const menuItem = (label, action, iconName, attrs = '') => `<button type="button" role="menuitem" class="ws-menu-item" data-action="${action}"${attrs}>${icon(iconName)}<span>${e(label)}</span></button>`;
 
+/** The popover's last lines: who said what (nothing while the transcript comes after the call). */
+export const popLines = v => (v.kind !== 'problem' && v.live === 'after'
+  ? '<p class="rec-pop-note">Your mic and Teams’ audio are being recorded; the text comes a few minutes after the call ends.</p>'
+  : v.lines.map(l => `<div class="rec-pop-line"><span class="rec-pop-who">${e(l.who || '')}</span><p>${e(l.text || '')}</p></div>`).join('') || '<p class="rec-pop-note">Listening…</p>');
+
 /** The popover under the red pill: what it hears, mute, Open meeting, Stop. */
 function popover(v) {
   const mode = v.kind === 'problem' ? 'problem' : v.live;
@@ -18,13 +23,10 @@ function popover(v) {
     after: `${icon('wave')}<span><strong>Transcript after the call</strong> · ${e(THIS_COMPUTER)} transcribes when it ends</span>`,
     problem: `${icon('alert', 'rec-amber')}<span><strong>Only your mic is recorded</strong> · Teams audio isn’t captured</span>`,
   }[mode];
-  const lines = mode === 'after'
-    ? '<p class="rec-pop-note">Your mic and Teams’ audio are being recorded; the text comes a few minutes after the call ends.</p>'
-    : v.lines.map(l => `<div class="rec-pop-line"><span class="rec-pop-who">${e(l.who || '')}</span><p>${e(l.text || '')}</p></div>`).join('') || '<p class="rec-pop-note">Listening…</p>';
   const fix = v.why ? `<p class="rec-pop-note">${e(v.why)}. ${button('Fix in Settings', { action: 'rec-problem-open', variant: 'ghost', size: 'sm' })}</p>` : '';
   return `<div class="rec-pop-head"><strong>${e(v.label)}</strong><small>since ${e(v.since)}</small></div>
     <div class="rec-pop-status rec-pop-${mode}">${status}</div>
-    <div class="rec-pop-lines" aria-live="polite">${lines}</div>${fix}
+    <div class="rec-pop-lines" aria-live="polite">${popLines(v)}</div>${fix}
     <hr>
     <div class="rec-pop-mute">${icon(v.muted ? 'mic-off' : 'mic')}<span>Mute recording of my mic</span>${toggle({ action: 'rec-mute', checked: v.muted, attrs: { 'aria-label': 'Mute recording of my mic' } })}</div>
     ${v.followMute && v.readNames ? '' : '<p class="rec-pop-hint">Teams’ mute isn’t followed while the window reader is off.</p>'}

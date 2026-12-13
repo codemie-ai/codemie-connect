@@ -9,6 +9,7 @@ use super::finish::{self, LiveLine, Track};
 use super::settings::{Live, RecordingSettings};
 use super::speech::{guards, vad, Engine, Piece, Transcriber, RATE};
 use crate::workspace::models::{Result, WorkspaceError};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -185,6 +186,75 @@ impl LiveRun {
         self.done[i] += covered;
         Ok(lines)
     }
+}
+
+/// One line of the live transcript as the window shows it: who, what and when, never audio.
+/// `n` counts the lines with words from 0 (so a gap in `n` means a line was missed); `at` is
+/// seconds from the part's start.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Say {
+    pub n: usize,
+    pub who: String,
+    pub text: String,
+    pub at: f64,
+}
+
+/// The live lines of part `work` with words, from the `from`-th line of `live.jsonl` on: "You"
+/// on the mic; on the remote track the name Teams' window lit most while it was said
+/// (`speaking.jsonl`), else "Them".
+pub fn says(work: &Path, from: usize) -> Vec<Say> {
+    let lines = finish::read_live(work);
+    let speaking = if lines.iter().skip(from).any(|l| l.track == Track::Remote) {
+        finish::read_speaking(work)
+    } else {
+        Vec::new()
+    };
+    let mut n = 0;
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let text = l
+            .pieces
+            .iter()
+            .map(|p| p.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        n += 1;
+        if i < from {
+            continue;
+        }
+        let who = match l.track {
+            Track::Me => "You".to_string(),
+            Track::Remote => speaker(&speaking, l.from, l.to).unwrap_or_else(|| "Them".into()),
+        };
+        out.push(Say {
+            n: n - 1,
+            who,
+            text,
+            at: l.from,
+        });
+    }
+    out
+}
+
+/// The name Teams' window lit most between `from` and `to` seconds (a tile lit alone counts).
+fn speaker(speaking: &[(f64, Vec<String>)], from: f64, to: f64) -> Option<String> {
+    let mut votes: Vec<(&str, usize)> = Vec::new();
+    for (_, names) in speaking.iter().filter(|(t, _)| (from..=to).contains(t)) {
+        if let [name] = names.as_slice() {
+            match votes.iter_mut().find(|v| v.0 == name) {
+                Some(v) => v.1 += 1,
+                None => votes.push((name, 1)),
+            }
+        }
+    }
+    votes
+        .into_iter()
+        .max_by_key(|v| v.1)
+        .map(|v| v.0.to_string())
 }
 
 /// Appends `lines` to the `live.jsonl` at `path`, first ending a line a crash left torn.
@@ -395,6 +465,70 @@ mod tests {
         assert!(rtf > CAPABLE_RTF, "{rtf}");
         assert_eq!(slow.decodes, 2, "one warm-up, one timed");
         assert!(probe(&mut FakeEngine::default()).unwrap() <= CAPABLE_RTF);
+    }
+
+    /// The window's live lines: "You" for the mic, the lit name for the remote track (else
+    /// "Them"), words only, numbered by their place in `live.jsonl`.
+    #[test]
+    fn says_name_who_spoke_and_leave_audio_out() {
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("2027-01-15_100000");
+        std::fs::create_dir_all(&work).unwrap();
+        let line = |track: &str, from: f64, text: &str| {
+            let piece = if text.is_empty() {
+                "[]".to_string()
+            } else {
+                format!(r#"[{{"start":{from},"end":{from},"text":"{text}","lang":null}}]"#)
+            };
+            format!(
+                r#"{{"track":"{track}","from":{from},"to":{},"pieces":{piece}}}"#,
+                from + 2.0
+            )
+        };
+        std::fs::write(
+            work.join(finish::LIVE),
+            [
+                line("remote", 1.0, "Hello there."),
+                line("me", 4.0, "Hi."),
+                line("remote", 6.0, ""),
+                line("remote", 9.0, "Over to you."),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        // Nobody's name yet: "Them".
+        let all = says(&work, 0);
+        assert_eq!(
+            all.iter()
+                .map(|s| (s.n, s.who.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "Them"), (1, "You"), (2, "Them")]
+        );
+        std::fs::write(
+            work.join("speaking.jsonl"),
+            concat!(
+                r#"{"t":1.5,"names":["Anna Koval"]}"#,
+                "\n",
+                r#"{"t":2.0,"names":["Anna Koval"]}"#,
+                "\n",
+                r#"{"t":2.5,"names":["Ben Ross"]}"#,
+                "\n",
+                r#"{"t":9.5,"names":["Ben Ross","Anna Koval"]}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let named = says(&work, 0);
+        assert_eq!(named[0].who, "Anna Koval", "the name lit most");
+        assert_eq!(named[2].who, "Them", "two tiles lit say nothing");
+        assert_eq!(named[0].text, "Hello there.");
+        assert_eq!(named[1].at, 4.0);
+        // Only the lines from the `from`-th on.
+        let rest = says(&work, 3);
+        assert_eq!((rest.len(), rest[0].n), (1, 2), "numbered as in the whole");
+        let json = serde_json::to_string(&named).unwrap();
+        assert!(!json.contains("wav"), "{json}");
     }
 
     /// Live decodes the remote utterances that ended, once each; the final pass decodes only
