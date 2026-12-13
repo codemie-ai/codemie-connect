@@ -515,6 +515,63 @@ mod tests {
         assert_eq!(ids(e.core.calendar_now(at)), ["m-room", "m-teams"]);
     }
 
+    /// Record now joins only meetings with someone else in them: Focus time, Lunch and other
+    /// blocks of the person's own are never the call. A meeting someone else organizes counts,
+    /// as does one the person organizes with others invited; rooms aren't people. The Teams path
+    /// (`events_now`) keeps them all.
+    #[test]
+    fn calendar_now_leaves_out_blocks_with_nobody_else() {
+        use crate::recording::RecorderSink;
+        let e = env();
+        let me = json!({"name": "Taylor Morgan", "address": "taylor@example.test"});
+        let mine = |extra: Value| {
+            let mut v = json!({"isOrganizer": true, "organizer": me.clone(), "attendees": []});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        for (id, data) in [
+            ("m-focus", mine(json!({}))),
+            (
+                "m-lunch",
+                mine(
+                    json!({"attendees": [{"name": "Taylor Morgan", "address": "TAYLOR@example.test", "type": "required"}]}),
+                ),
+            ),
+            (
+                "m-room",
+                mine(
+                    json!({"attendees": [{"name": "Room 4", "address": "room4@example.test", "type": "resource"}]}),
+                ),
+            ),
+            (
+                "m-mine",
+                mine(
+                    json!({"attendees": [{"name": "Marek Novak", "address": "marek.novak@example.test", "type": "required"}]}),
+                ),
+            ),
+            // Someone else's 1:1 lists only the person: the organizer is the other one.
+            (
+                "m-theirs",
+                json!({"attendees": [{"name": "Taylor Morgan", "address": "taylor@example.test", "type": "required"}]}),
+            ),
+        ] {
+            put(&e.core, event(id, "Block", START, END, data));
+        }
+        let at = graph::timestamp(START);
+        let ids = |records: Vec<Record>| {
+            let mut ids: Vec<String> = records.into_iter().map(|r| r.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(e.core.calendar_now(at)), ["m-mine", "m-theirs"]);
+        assert_eq!(
+            ids(e.core.events_now(at)),
+            ["m-focus", "m-lunch", "m-mine", "m-room", "m-theirs"]
+        );
+    }
+
     /// Core, as the recorder's sink, saves a stopped part's end at the time the stop carries (a
     /// sleep's is when the computer was last awake, not when it woke).
     #[test]

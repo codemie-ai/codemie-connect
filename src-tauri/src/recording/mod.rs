@@ -226,8 +226,8 @@ pub trait RecorderSink: Send + Sync {
     /// The Teams meetings on the selected calendars a call at `now` may be: those starting in
     /// [`matching::window`].
     fn events_now(&self, now: i64) -> Vec<Record>;
-    /// Every meeting (Teams or not) on the selected calendars Record now at `now` may join: those
-    /// starting in [`matching::window`].
+    /// Every meeting (Teams or not) with someone other than the person in it, on the selected
+    /// calendars, Record now at `now` may join: those starting in [`matching::window`].
     fn calendar_now(&self, now: i64) -> Vec<Record>;
     /// The start and end (Unix seconds) of calendar meeting `id`, whenever it is.
     fn meeting_times(&self, id: &str) -> Option<(i64, i64)>;

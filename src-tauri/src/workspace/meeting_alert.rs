@@ -389,6 +389,26 @@ pub fn attended(event: &Record) -> bool {
     d["allDay"] != true && d["cancelled"] != true && !declined
 }
 
+/// Whether someone other than the person (`me`, their address) is in `event`: an attendee who
+/// isn't a room, or an organizer when the person isn't. Focus time, Lunch and other blocks of
+/// the person's own have nobody else.
+pub fn with_others(event: &Record, me: &str) -> bool {
+    let d = &event.data;
+    let other = |p: &Value| {
+        p["address"]
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|a| !a.is_empty() && !a.eq_ignore_ascii_case(me.trim()))
+    };
+    let organizer = d["isOrganizer"] != true && other(&d["organizer"]);
+    organizer
+        || d["attendees"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|a| a["type"] != "resource" && other(a))
+}
+
 /// Whether `event` is due a popup at `now`, `lead_min` minutes before it starts: from then until
 /// [`LATE`] after the start, and never once it has ended.
 pub fn due(event: &Record, now: i64, lead_min: i64) -> bool {

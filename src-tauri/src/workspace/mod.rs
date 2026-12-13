@@ -203,13 +203,16 @@ impl crate::recording::RecorderSink for Core {
     /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
     /// workspace shows, starting in `recording::matching::window(now)`.
     fn events_now(&self, now: i64) -> Vec<Record> {
-        self.calendar_starting(now, meeting_alert::alertable)
+        self.calendar_starting(now, |e, _| meeting_alert::alertable(e))
     }
 
-    /// Every meeting, Teams or not (not cancelled, declined or all-day), on the calendars the
-    /// active workspace shows, starting in `recording::matching::window(now)`.
+    /// Every meeting, Teams or not (not cancelled, declined or all-day), with someone other than
+    /// the person in it, on the calendars the active workspace shows, starting in
+    /// `recording::matching::window(now)`.
     fn calendar_now(&self, now: i64) -> Vec<Record> {
-        self.calendar_starting(now, meeting_alert::attended)
+        self.calendar_starting(now, |e, c| {
+            meeting_alert::attended(e) && meeting_alert::with_others(e, &c.email)
+        })
     }
 
     /// The event `id` of the account the active workspace shows, whenever it starts.
@@ -357,9 +360,14 @@ impl crate::recording::RecorderSink for Core {
 }
 
 impl Core {
-    /// The events `keep` takes on the calendars the active workspace shows, starting in
-    /// `recording::matching::window(now)`: what a call at `now` may be. Empty when unread.
-    fn calendar_starting(&self, now: i64, keep: fn(&Record) -> bool) -> Vec<Record> {
+    /// The events `keep` takes (with the account they are of) on the calendars the active
+    /// workspace shows, starting in `recording::matching::window(now)`: what a call at `now` may
+    /// be. Empty when unread.
+    fn calendar_starting(
+        &self,
+        now: i64,
+        keep: impl Fn(&Record, &Connection) -> bool,
+    ) -> Vec<Record> {
         let (from, to) = crate::recording::matching::window(now);
         let read = || -> Result<Vec<Record>> {
             let r = self.repo()?;
@@ -372,7 +380,7 @@ impl Core {
                 .filter(|e| {
                     repository::record_selected(e, &scope.active)
                         && repository::source_permitted(e, c)
-                        && keep(e)
+                        && keep(e, c)
                 })
                 .collect())
         };
