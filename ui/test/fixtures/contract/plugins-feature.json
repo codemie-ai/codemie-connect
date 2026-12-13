@@ -17,10 +17,10 @@
         "support": {
           "status": "supported"
         },
-        "text": "Meeting recording: records the Teams calls you choose (your microphone and Teams' audio), transcribes on this computer, keeps text only."
+        "text": "Meeting recording: records the calls you choose (your microphone and the call's sound), transcribes on this computer, keeps text only."
       }
     ],
-    "sheetHash": "5f5588d390ff47e9de3da0c770572294e6b499db7e73ccb5bb4902454dd74ee5",
+    "sheetHash": "2891c61982a2def93c247319271ca522ff3317db0dba0183b95a846476a3c5bb",
     "source": "/Users/taylor/Plugins/market",
     "summary": "Records the Teams calls you choose and turns them into transcripts, notes and tasks in CodeMie Connect. Audio and transcription stay on this computer.",
     "update": false,

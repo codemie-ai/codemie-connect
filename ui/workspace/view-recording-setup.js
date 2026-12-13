@@ -7,7 +7,7 @@ import { icon } from './icons.js';
 import { badge, button, spinner } from './ui.js';
 
 export const STEPS = [
-  ['perms', 'Permissions', 'Microphone and Teams audio'],
+  ['perms', 'Permissions', 'Microphone and call audio'],
   ['model', 'Speech model', 'Parakeet v3'],
   ['test', 'Try it', 'A short speed test'],
   ['keep', 'Keep Connect running', 'So it catches calls'],
@@ -43,7 +43,7 @@ export const progressText = m => {
   return `${MB(p.done)} of ${MB(p.total)} MB`;
 };
 
-/** A permission's row: allowed, not confirmed (Teams' audio on a Mac until sound is heard) or a
+/** A permission's row: allowed, not confirmed (call audio on a Mac until sound is heard) or a
  *  button that asks. */
 function permRow(p, title, text, iconName, { optional = false, platform } = {}) {
   const state = p?.state || 'not_asked';
@@ -73,9 +73,9 @@ function permsView(sh, status, w, s, error) {
   const mic = byId(status, 'microphone');
   const body = win
     ? `<div class="cm-benefits">${permRow(mic, 'Microphone', 'Windows asks once: <em>Let desktop apps access your microphone</em>.', 'mic', { platform: 'windows' })}
-        <div class="cm-benefit"><span class="cm-benefit-icon">${icon('speaker')}</span><div><strong>Teams audio</strong><span>Needs no permission. Connect records what this PC plays, so other sounds on it are recorded too. A headset keeps them out.</span></div></div></div>`
+        <div class="cm-benefit"><span class="cm-benefit-icon">${icon('speaker')}</span><div><strong>Call audio</strong><span>Needs no permission. Connect records what this PC plays, so other sounds on it are recorded too. A headset keeps them out.</span></div></div></div>`
     : `<div class="cm-benefits">${permRow(mic, 'Microphone', 'Your voice.', 'mic')}
-        ${permRow(byId(status, 'system_audio'), 'Teams audio', 'What others say in Teams. macOS calls it System Audio Recording.', 'speaker')}
+        ${permRow(byId(status, 'system_audio'), 'Call audio', 'What others say in your calls. macOS calls it System Audio Recording.', 'speaker')}
         ${permRow(byId(status, 'accessibility'), 'Accessibility', 'Follows Teams’ mute and names speakers from the Teams window.', 'hand', { optional: true })}</div>`;
   const ready = mic?.state === 'granted';
   return {
@@ -162,7 +162,7 @@ function doneView(sh, status, w, s) {
       ${row('merge', 'When both exist', { combined: 'Best of both', teamsFirst: 'Teams first', ask: 'Ask me' }[r.both || 'combined'])}
       ${row('drive', 'Audio', r.keepAudio ? 'Kept in Connect’s data folder' : 'Deleted after transcription')}
       ${row('monitor', 'Keep running', k.background ? `In the background${k.launchAtLogin ? ' · opens at login' : ''}` : `Only while the window is open${k.launchAtLogin ? ' · opens at login' : ''}`)}
-    </div><p class="cm-time-note">${icon('mic')}<span>Record from the mic button at the top right, or Join &amp; record when a meeting starts.</span></p></div>`,
+    </div><p class="cm-time-note">${icon('mic')}<span>Record any call from the Record button at the top right, or Join &amp; record when a Teams meeting starts.</span></p></div>`,
     left: button('Open Recording settings', { action: 'rec-setup-change', variant: 'ghost', iconName: 'settings' }),
     right: button('Done', { action: 'rec-setup-done', variant: 'primary' }),
   };
@@ -195,7 +195,7 @@ export function setupSheet(sh, status, s, error = null) {
   }).join('');
   const view = old ? {
     title: `Recording needs a newer ${w.system}`,
-    body: `<div class="cm-problem cm-problem-warn"><strong>${icon('alert')}${e(status.note || 'Recording needs macOS 14.2 or later.')}</strong><p>Teams’ audio can be recorded only on newer systems, so recording stays off. Everything else in Connect works as before.</p></div>`,
+    body: `<div class="cm-problem cm-problem-warn"><strong>${icon('alert')}${e(status.note || 'Recording needs macOS 14.2 or later.')}</strong><p>Call audio can be recorded only on newer systems, so recording stays off. Everything else in Connect works as before.</p></div>`,
     right: button('Close', { action: 'rec-setup-close', variant: 'primary' }),
   } : VIEWS[current](sh, status, w, s, error);
   const eyebrow = `Step ${old ? 1 : step + 1} of ${STEPS.length}`;

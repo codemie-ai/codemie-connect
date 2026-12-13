@@ -146,7 +146,8 @@ test('missing recording permissions show in Health with their fix', () => {
   };
   const html = healthPanel(cmState(), createRunLog(), { recording });
   assert.match(html, /Meeting recording/);
-  assert.match(html, /Teams audio/);
+  assert.match(html, /Call audio/);
+  assert.doesNotMatch(html, /Teams audio/, 'any call is recorded, not only Teams');
   assert.match(html, /Screen &amp; System Audio Recording/);
   assert.match(html, /data-action="settings-tab" data-tab="meetings-recording"/);
   assert.doesNotMatch(html.slice(html.indexOf('Meeting recording')), /Microphone<\/strong>[^]*?What to do/, 'an allowed microphone has nothing to fix');

@@ -35,10 +35,10 @@ function checkRow(row, cm) {
   return `<div class="cm-check" data-state="${state}">${icon(ico)}<div><strong>${e(row.label)}</strong>${row.detail ? `<span class="cm-check-note">· ${e(row.detail)}</span>` : ''}${fix}</div></div>`;
 }
 
-const REC_PERMS = { microphone: 'Microphone', system_audio: 'Teams audio', accessibility: 'Accessibility' };
+const REC_PERMS = { microphone: 'Microphone', system_audio: 'Call audio', accessibility: 'Accessibility' };
 
 /** Meeting recording's permissions that aren't allowed, each with its fix (`ui.recording`: the
- *  setup status while a plugin turns recording on). Teams' audio on a Mac that only sound can
+ *  setup status while a plugin turns recording on). Call audio on a Mac that only sound can
  *  confirm shows as not confirmed, never as fine. */
 function recordingCard(status) {
   const win = status?.platform === 'windows';

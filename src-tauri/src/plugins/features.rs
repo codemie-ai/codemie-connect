@@ -24,7 +24,7 @@ pub struct FeatureDef {
 pub const FEATURES: &[FeatureDef] = &[FeatureDef {
     id: "recording",
     label: "Meeting recording",
-    sheet: &["records the Teams calls you choose (your microphone and Teams' audio), transcribes on this computer, keeps text only."],
+    sheet: &["records the calls you choose (your microphone and the call's sound), transcribes on this computer, keeps text only."],
 }];
 
 /// Why `check` refuses a plugin.
@@ -282,7 +282,7 @@ mod tests {
             inspect["sheet"],
             json!([{
                 "key": "feature:recording",
-                "text": "Meeting recording: records the Teams calls you choose (your microphone and Teams' audio), transcribes on this computer, keeps text only.",
+                "text": "Meeting recording: records the calls you choose (your microphone and the call's sound), transcribes on this computer, keeps text only.",
                 "support": {"status": "supported"},
             }])
         );

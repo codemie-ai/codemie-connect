@@ -391,11 +391,11 @@ const recSwitch = (key, checked, label) => toggle({ action: 'rec-set', checked: 
 
 const PERMS = {
   microphone: ['mic', 'Microphone', 'Your voice.'],
-  system_audio: ['speaker', 'Teams audio', 'What others say in Teams. macOS calls it System Audio Recording.'],
+  system_audio: ['speaker', 'Call audio', 'What others say in your calls. macOS calls it System Audio Recording.'],
   accessibility: ['hand', 'Accessibility', 'Optional. Follows Teams’ mute and names speakers from the Teams window.'],
 };
 
-/** The permission rows: what each one is for, whether it's allowed, and its fix. Teams' audio
+/** The permission rows: what each one is for, whether it's allowed, and its fix. Call audio
  *  on a Mac is confirmed only by sound: until then it says so rather than "Allowed". */
 export function recordingPermRows(status) {
   const win = status?.platform === 'windows';

@@ -1,5 +1,5 @@
 //! What recording needs from the system (spec §12), for Settings › Recording and Health: the
-//! microphone, System Audio Recording (Teams' audio, macOS 14.2+) and Accessibility (the Teams
+//! microphone, System Audio Recording (the call's audio, macOS 14.2+) and Accessibility (the Teams
 //! window reader). [`report`] never asks the person anything; [`request`] may show the system's
 //! prompt. System Audio Recording has no status to read, and a refused tap still runs, giving
 //! digital silence: it is confirmed only by sound, from a 1.5 s probe tap ([`request`]) or from a
@@ -176,7 +176,7 @@ mod imp {
                     id,
                     "unknown",
                     Some(
-                        "Connect couldn't confirm it: the check heard nothing. If Teams isn't recorded, turn on CodeMie Connect in System Settings › Privacy & Security › Screen & System Audio Recording, under System Audio Recording Only.",
+                        "Connect couldn't confirm it: the check heard nothing. If calls aren't recorded, turn on CodeMie Connect in System Settings › Privacy & Security › Screen & System Audio Recording, under System Audio Recording Only.",
                     ),
                 ),
                 None => permission(

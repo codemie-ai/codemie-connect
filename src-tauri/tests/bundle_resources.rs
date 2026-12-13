@@ -108,9 +108,10 @@ fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     rest.split("</string>").next()
 }
 
-/// Meeting recording asks macOS for the microphone and for System Audio Recording (Teams' audio,
-/// macOS 14.2+); without these usage strings macOS refuses both, with no prompt. Tauri merges
-/// `Info.plist` beside `tauri.conf.json` into the bundle's.
+/// Meeting recording asks macOS for the microphone and for System Audio Recording (the call's
+/// audio, macOS 14.2+); without these usage strings macOS refuses both, with no prompt. Tauri
+/// merges `Info.plist` beside `tauri.conf.json` into the bundle's. Record now records calls in
+/// any app, so neither names Teams.
 #[test]
 fn info_plist_has_microphone_and_audio_capture_strings() {
     let plist = std::fs::read_to_string("Info.plist").expect("read src-tauri/Info.plist");
@@ -122,6 +123,10 @@ fn info_plist_has_microphone_and_audio_capture_strings() {
         assert!(
             text.contains("CodeMie Connect"),
             "{key} should say who asks and why: {text:?}"
+        );
+        assert!(
+            text.contains("in the calls you choose to record") && !text.contains("Teams"),
+            "{key} should speak of any call: {text:?}"
         );
     }
 }

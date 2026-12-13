@@ -28,7 +28,9 @@ test('every section and default of spec §10', () => {
   assert.match(html, /On · from Meeting Recorder 1\.0\.0/);
   assert.match(html, /Permissions/);
   assert.match(html, /Microphone/);
-  assert.match(html, /Teams audio/);
+  assert.match(html, /Call audio/);
+  assert.match(html, /What others say in your calls\. macOS calls it System Audio Recording\./);
+  assert.doesNotMatch(html, /Teams audio|What others say in Teams/);
   assert.match(html, /couldn’t confirm|Not confirmed/, 'System Audio Recording isn’t shown as allowed');
   assert.equal(selected(html, 'Calendar Teams meetings'), 'ask');
   assert.equal(selected(html, 'Other Teams calls'), 'ask');

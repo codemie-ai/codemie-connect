@@ -45,15 +45,28 @@ test('macOS lists three permissions, Windows one', () => {
   const view = { ...newRecordingView().setup, open: true, step: 0 };
   const mac = setupSheet(view, { ...STATUS, platform: 'macos' }, snapshot());
   assert.match(mac, /Microphone/);
-  assert.match(mac, /Teams audio/);
+  assert.match(mac, /Call audio/);
+  assert.match(mac, /What others say in your calls\. macOS calls it System Audio Recording\./);
+  assert.match(mac, /Microphone and call audio/, 'the rail');
+  assert.doesNotMatch(mac, /Teams audio|Teams’ audio/);
   assert.match(mac, /Accessibility/);
   assert.equal((mac.match(/rec-sheet-perm"/g) || []).length, 3);
   const win = setupSheet(view, { ...STATUS, platform: 'windows', permissions: [STATUS.permissions[0]] }, snapshot());
   assert.equal((win.match(/rec-sheet-perm"/g) || []).length, 1);
   assert.match(win, /Let desktop apps access your microphone/);
+  assert.match(win, /<strong>Call audio<\/strong><span>Needs no permission\. Connect records what this PC plays/);
   assert.doesNotMatch(win, /Accessibility/);
-  // Teams audio on a Mac: only sound confirms it, so it isn't shown as allowed.
+  // Call audio on a Mac: only sound confirms it, so it isn't shown as allowed.
   assert.match(mac, /data-perm="system_audio"[\s\S]*?Allow|Not confirmed/);
+});
+
+test('the summary says where to record any call, and an old Mac names no Teams', () => {
+  const done = setupSheet({ ...newRecordingView().setup, open: true, step: 4 }, { ...STATUS, platform: 'macos' }, snapshot());
+  assert.match(done, /Record any call from the Record button at the top right, or Join &amp; record when a Teams meeting starts\./);
+  assert.doesNotMatch(done, /mic button/);
+  const old = setupSheet({ ...newRecordingView().setup, open: true, step: 0 }, { ...STATUS, platform: 'macos', supported: false }, snapshot());
+  assert.match(old, /Call audio can be recorded only on newer systems/);
+  assert.doesNotMatch(old, /Teams/);
 });
 
 test('model download shows progress and resumes', async () => {
