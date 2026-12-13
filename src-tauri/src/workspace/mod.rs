@@ -3189,20 +3189,11 @@ fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
             let Some(recorder) = core.recorder() else {
                 return;
             };
-            let data = match id {
-                "rec:stop" => json!({"action": "stop"}),
-                "rec:cancel" => json!({"action": "cancel"}),
-                "rec:record" => json!({"action": "record"}),
-                _ => match id.strip_prefix("rec:join:") {
-                    Some(meeting) => json!({"action": "join_record", "meetingId": meeting}),
-                    None => return,
-                },
-            };
+            let Some(data) = tray_action(id) else { return };
             if !core.feature_active("recording") {
                 return;
             }
-            // The main thread: refused at once, not waited for, while the start's recovery runs.
-            if !recorder.recovery_done() {
+            if tray_refuses(&data, recorder.recovery_done()) {
                 let e = crate::recording::recovery_busy();
                 log::warn!("recording: the tray's {id} failed: {}", e.message);
                 return;
@@ -3213,6 +3204,23 @@ fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
             core.emit("workspace:changed");
         }
     }
+}
+
+/// The tray's recording item `id` as the action `setup::act` takes.
+fn tray_action(id: &str) -> Option<Value> {
+    Some(match id {
+        "rec:stop" => json!({"action": "stop"}),
+        "rec:cancel" => json!({"action": "cancel"}),
+        "rec:record" => json!({"action": "record"}),
+        _ => json!({"action": "join_record", "meetingId": id.strip_prefix("rec:join:")?}),
+    })
+}
+
+/// Whether the tray refuses `action` now. The main thread: refused at once, not waited for,
+/// while the start's recovery runs. Only what starts a recording waits for it; Stop and Cancel
+/// never needed it.
+fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
+    !recovery_done && matches!(action["action"].as_str(), Some("record" | "join_record"))
 }
 
 /// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
@@ -3379,6 +3387,29 @@ mod tests {
     use super::paths::tests::{custom_root, open_test, synthetic_credential};
     use super::*;
     use crate::workspace::ai::tests::{mutation, ready};
+
+    #[test]
+    fn the_tray_waits_for_recovery_only_to_start_a_recording() {
+        let action = |id| tray_action(id).unwrap();
+        assert_eq!(
+            action("rec:join:m1"),
+            json!({"action": "join_record", "meetingId": "m1"})
+        );
+        assert_eq!(tray_action("show"), None);
+        for (id, starts) in [
+            ("rec:record", true),
+            ("rec:join:m1", true),
+            ("rec:stop", false),
+            ("rec:cancel", false),
+        ] {
+            assert_eq!(
+                tray_refuses(&action(id), false),
+                starts,
+                "{id} during recovery"
+            );
+            assert!(!tray_refuses(&action(id), true), "{id} after recovery");
+        }
+    }
 
     #[test]
     fn background_sync_follows_the_setting_and_slows_when_hidden() {

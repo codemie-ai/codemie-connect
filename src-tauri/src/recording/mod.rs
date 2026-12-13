@@ -2293,23 +2293,27 @@ mod tests {
 
     /// A computer probed before the mic's rule existed (`liveCapable` stored, `liveMic` not) is
     /// probed again after a pass, so the rule applies to it too.
+    /// Adaptive and During both use the stored `liveMic`, so both probe for it after a pass
+    /// (a fast CPU-only computer gets the live mic without Try it).
     #[test]
     fn the_live_probe_runs_again_for_the_mic() {
         use capture::fake::until;
         use finish::testkit::{part, utterances, Log, Script};
-        let (script, log) = (Arc::new(Script::default()), Log::default());
-        let (rig, dir) = speaking(&script, &log);
-        rig.settings(|s| {
-            s.live = Live::Adaptive;
-            s.live_capable = Some(true);
-            s.live_mic = None;
-        });
-        rig.rec.call_ended(rig.now());
-        let speech = utterances(1, 1.0, 1.0);
-        part(dir.path(), "2027-01-15_090000", &speech, &speech);
-        rig.rec
-            .transcribe("2027-01-15_090000".into(), "sync".into());
-        until(|| lock(&rig.sink.settings).live_mic.is_some());
+        for live in [Live::Adaptive, Live::During] {
+            let (script, log) = (Arc::new(Script::default()), Log::default());
+            let (rig, dir) = speaking(&script, &log);
+            rig.settings(|s| {
+                s.live = live;
+                s.live_capable = Some(true);
+                s.live_mic = None;
+            });
+            rig.rec.call_ended(rig.now());
+            let speech = utterances(1, 1.0, 1.0);
+            part(dir.path(), "2027-01-15_090000", &speech, &speech);
+            rig.rec
+                .transcribe("2027-01-15_090000".into(), "sync".into());
+            until(|| lock(&rig.sink.settings).live_mic.is_some());
+        }
     }
 
     #[test]
