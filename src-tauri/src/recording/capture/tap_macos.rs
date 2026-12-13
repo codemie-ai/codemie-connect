@@ -12,8 +12,9 @@ use objc2_core_audio::{
     kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyDeviceUID,
     kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
     kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeAggregate,
-    kAudioDeviceTransportTypeVirtual, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioProcessPropertyDevices,
+    kAudioDeviceTransportTypeVirtual, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectSystemObject, kAudioProcessPropertyDevices,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
@@ -162,6 +163,156 @@ pub(crate) fn teams_input_device() -> Option<String> {
                 .is_empty()
         })
         .and_then(|d| get_string(d, kAudioDevicePropertyDeviceUID))
+}
+
+/// The HAL id of the device with UID `uid`.
+fn device_of_uid(uid: &str) -> Option<AudioObjectID> {
+    get_ids(
+        kAudioObjectSystemObject as AudioObjectID,
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+    )
+    .into_iter()
+    .find(|&d| get_string(d, kAudioDevicePropertyDeviceUID).as_deref() == Some(uid))
+}
+
+/// Device `uid`'s nominal sample rate.
+#[cfg(test)]
+pub(crate) fn nominal_rate(uid: &str) -> Option<f64> {
+    get(
+        device_of_uid(uid)?,
+        kAudioDevicePropertyNominalSampleRate,
+        kAudioObjectPropertyScopeGlobal,
+    )
+}
+
+/// What cpal 0.18's open reads of device `uid` before it writes (see [`super::mic::kept`]): the
+/// nominal rate, and the current and listed physical formats asked of the device object, global
+/// scope, as coreaudio-rs 0.14 asks them.
+pub(crate) fn device_formats(uid: &str) -> super::mic::kept::Formats {
+    use super::mic::kept::{Formats, Physical};
+    use objc2_core_audio::{
+        kAudioStreamPropertyAvailablePhysicalFormats, kAudioStreamPropertyPhysicalFormat,
+        AudioStreamRangedDescription,
+    };
+    let Some(device) = device_of_uid(uid) else {
+        return Formats::default();
+    };
+    let physical = |f: &AudioStreamBasicDescription, min: f64, max: f64| Physical {
+        linear_pcm: f.mFormatID == kAudioFormatLinearPCM,
+        flags: f.mFormatFlags,
+        rate: f.mSampleRate,
+        min,
+        max,
+        bits: f.mBitsPerChannel,
+        channels: f.mChannelsPerFrame,
+        bytes_per_packet: f.mBytesPerPacket,
+        frames_per_packet: f.mFramesPerPacket,
+        bytes_per_frame: f.mBytesPerFrame,
+    };
+    let global = kAudioObjectPropertyScopeGlobal;
+    Formats {
+        nominal: get(device, kAudioDevicePropertyNominalSampleRate, global),
+        current: get::<AudioStreamBasicDescription>(
+            device,
+            kAudioStreamPropertyPhysicalFormat,
+            global,
+        )
+        .map(|f| physical(&f, f.mSampleRate, f.mSampleRate)),
+        listed: get_vec::<AudioStreamRangedDescription>(
+            device,
+            kAudioStreamPropertyAvailablePhysicalFormats,
+            global,
+        )
+        .map(|l| {
+            l.iter()
+                .map(|r| {
+                    physical(
+                        &r.mFormat,
+                        r.mSampleRateRange.mMinimum,
+                        r.mSampleRateRange.mMaximum,
+                    )
+                })
+                .collect()
+        }),
+    }
+}
+
+/// An array property of object `id`; `None` when it can't be read.
+fn get_vec<T: Copy>(id: AudioObjectID, selector: u32, scope: u32) -> Option<Vec<T>> {
+    let addr = address(selector, scope);
+    let mut size = 0u32;
+    // SAFETY: Core Audio writes the property's byte size into `size`.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            id,
+            NonNull::from(&addr),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let n = size as usize / std::mem::size_of::<T>();
+    let mut out: Vec<std::mem::MaybeUninit<T>> = Vec::with_capacity(n);
+    let mut size = (n * std::mem::size_of::<T>()) as u32;
+    // SAFETY: `out` has room for `size` bytes; Core Audio says how many it wrote.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            id,
+            NonNull::from(&addr),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::new_unchecked(out.as_mut_ptr()).cast(),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let n = (size as usize / std::mem::size_of::<T>()).min(n);
+    // SAFETY: Core Audio filled the first `n` elements.
+    unsafe { out.set_len(n) };
+    Some(
+        out.into_iter()
+            .map(|v| unsafe { v.assume_init() })
+            .collect(),
+    )
+}
+
+/// Device `uid`'s physical formats: as cpal reads it on the device before it would write one
+/// (global scope), and its first input stream's. (rate, format, flags, bits, channels) each.
+#[cfg(test)]
+pub(crate) fn physical_formats(uid: &str) -> Vec<Option<(u32, u32, u32, u32, u32)>> {
+    let of = |id: AudioObjectID| {
+        get::<AudioStreamBasicDescription>(
+            id,
+            objc2_core_audio::kAudioStreamPropertyPhysicalFormat,
+            kAudioObjectPropertyScopeGlobal,
+        )
+        .map(|f| {
+            (
+                f.mSampleRate as u32,
+                f.mFormatID,
+                f.mFormatFlags,
+                f.mBitsPerChannel,
+                f.mChannelsPerFrame,
+            )
+        })
+    };
+    let Some(device) = device_of_uid(uid) else {
+        return Vec::new();
+    };
+    let stream = get_ids(
+        device,
+        kAudioDevicePropertyStreams,
+        kAudioObjectPropertyScopeInput,
+    )
+    .first()
+    .copied();
+    vec![of(device), stream.and_then(of)]
 }
 
 /// What the IO callback counts, read by the tap's owner.

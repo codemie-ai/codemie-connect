@@ -86,6 +86,9 @@ pub(super) struct Input {
 impl Input {
     /// Opens `device` at its default format; `loopback`: an output device, recorded as it plays
     /// (WASAPI loopback). `what` names it in the log.
+    ///
+    /// On macOS opening it writes nothing on the device, which Teams uses ([`kept::plan`]), or
+    /// it doesn't open.
     pub(super) fn open(device: &cpal::Device, loopback: bool, what: &str) -> Result<Input> {
         let supported = if loopback {
             device.default_output_config()
@@ -93,10 +96,27 @@ impl Input {
             device.default_input_config()
         }
         .map_err(|e| format!("{what} has no format: {e}"))?;
-        let channels = supported.channels().max(1) as usize;
-        let rate = supported.sample_rate();
-        let format = supported.sample_format();
-        let config = supported.config();
+        #[allow(unused_mut)]
+        let (mut rate, mut channels, mut format) = (
+            supported.sample_rate(),
+            supported.channels(),
+            supported.sample_format(),
+        );
+        #[cfg(target_os = "macos")]
+        if !loopback {
+            let id = device.id().map_err(|e| format!("{what} has no id: {e}"))?;
+            let formats = super::tap_macos::device_formats(id.id());
+            (rate, channels, format) =
+                kept::plan(&formats, (rate, channels, format)).ok_or_else(|| {
+                    format!("{what} isn't opened: it would change the format Teams uses")
+                })?;
+        }
+        let config = cpal::StreamConfig {
+            sample_rate: rate,
+            channels,
+            ..supported.config()
+        };
+        let channels = channels.max(1) as usize;
         let (mut prod, cons) = HeapRb::<f32>::new(rate as usize * channels * RING_S).split();
         let dropped = Arc::new(AtomicU64::new(0));
         let errors: Arc<StreamErrors> = Arc::default();
@@ -131,6 +151,16 @@ impl Input {
                 config,
                 move |data: &[i32], _: &cpal::InputCallbackInfo| {
                     let pushed = prod.push_iter(data.iter().map(|s| *s as f32 / 2_147_483_648.0));
+                    push(data.len(), pushed);
+                },
+                on_error,
+                None,
+            ),
+            cpal::SampleFormat::I24 => device.build_input_stream(
+                config,
+                move |data: &[cpal::I24], _: &cpal::InputCallbackInfo| {
+                    let pushed =
+                        prod.push_iter(data.iter().map(|s| s.inner() as f32 / 8_388_608.0));
                     push(data.len(), pushed);
                 },
                 on_error,
@@ -201,6 +231,133 @@ impl Input {
             rate: self.rate,
             samples,
         });
+    }
+}
+
+/// macOS: the format the mic is opened with so that opening it writes no device property (R39).
+#[cfg(target_os = "macos")]
+pub(super) mod kept {
+    use cpal::SampleFormat;
+
+    /// A physical format as cpal's open compares them (coreaudio-rs `asbds_are_equal`), with the
+    /// sample rates a listed one covers.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Physical {
+        pub linear_pcm: bool,
+        pub flags: u32,
+        pub rate: f64,
+        pub min: f64,
+        pub max: f64,
+        pub bits: u32,
+        pub channels: u32,
+        pub bytes_per_packet: u32,
+        pub frames_per_packet: u32,
+        pub bytes_per_frame: u32,
+    }
+
+    /// What cpal's open reads of a device before it writes, each `None` when the read fails: the
+    /// nominal rate, and the current and listed physical formats asked of the device object.
+    #[derive(Debug, Default)]
+    pub struct Formats {
+        pub nominal: Option<f64>,
+        pub current: Option<Physical>,
+        pub listed: Option<Vec<Physical>>,
+    }
+
+    const FLOAT: u32 = 1;
+    const SIGNED: u32 = 1 << 2;
+
+    /// Bits of the physical format cpal looks for, for the samples it is asked for; `None`: it
+    /// looks for none (and goes straight to the nominal rate).
+    fn bits(f: SampleFormat) -> Option<u32> {
+        match f {
+            SampleFormat::I8 => Some(8),
+            SampleFormat::I16 => Some(16),
+            SampleFormat::I24 => Some(24),
+            SampleFormat::I32 | SampleFormat::F32 => Some(32),
+            _ => None,
+        }
+    }
+
+    /// The listed format cpal 0.18 would set for (rate, channels, samples): the first that
+    /// matches, as coreaudio-rs 0.14 `find_matching_physical_format` picks it.
+    fn first_match(
+        listed: &[Physical],
+        rate: u32,
+        channels: u16,
+        f: SampleFormat,
+    ) -> Option<Physical> {
+        let bits = bits(f)?;
+        let float = f == SampleFormat::F32;
+        listed.iter().copied().find(|p| {
+            let (is_float, is_int) = (p.flags & FLOAT != 0, p.flags & SIGNED != 0);
+            p.linear_pcm
+                && !(is_float && is_int)
+                && if float { is_float } else { is_int }
+                && p.bits == bits
+                && u32::from(channels) <= p.channels
+                && (p.rate as usize == rate as usize
+                    || (p.min as usize..=p.max as usize).contains(&(rate as usize)))
+        })
+    }
+
+    fn same(a: &Physical, b: &Physical) -> bool {
+        a.rate as u32 == b.rate as u32
+            && a.linear_pcm == b.linear_pcm
+            && a.flags == b.flags
+            && a.bytes_per_packet == b.bytes_per_packet
+            && a.frames_per_packet == b.frames_per_packet
+            && a.bytes_per_frame == b.bytes_per_frame
+            && a.channels == b.channels
+            && a.bits == b.bits
+    }
+
+    /// Whether cpal's open with (rate, channels, samples) writes nothing on the device: it sets
+    /// the physical format to the first listed match when that differs from the current one (or
+    /// writes it when the current can't be read), and with no list or no match it sets the
+    /// nominal rate when that differs by 1 Hz or more.
+    fn writes_nothing(f: &Formats, (rate, channels, samples): (u32, u16, SampleFormat)) -> bool {
+        let matched = f
+            .listed
+            .as_deref()
+            .and_then(|l| first_match(l, rate, channels, samples));
+        match (matched, f.current) {
+            (Some(m), Some(c)) => same(&m, &c),
+            // The current format can't be read: the write step fails before writing, and the
+            // rate step follows; as with no match.
+            _ => rate_kept(f, rate),
+        }
+    }
+
+    /// The rate step writes nothing: the device's rate can't be read (the open fails there), or
+    /// it is the rate asked for.
+    fn rate_kept(f: &Formats, rate: u32) -> bool {
+        f.nominal.is_none_or(|n| (n - f64::from(rate)).abs() < 1.0)
+    }
+
+    /// The format to open the mic with (rate, channels, samples): the default one at the device's
+    /// nominal rate, else the device's current physical format, whichever cpal's open would write
+    /// nothing for; `None` when neither (the mic isn't opened). `default` is cpal's default input
+    /// format.
+    pub fn plan(
+        f: &Formats,
+        default: (u32, u16, SampleFormat),
+    ) -> Option<(u32, u16, SampleFormat)> {
+        let nominal = f.nominal.map_or(default.0, |n| n.round() as u32);
+        let current = f.current.and_then(|c| {
+            let samples = match (c.flags & FLOAT != 0, c.bits) {
+                (true, 32) => SampleFormat::F32,
+                (false, 16) => SampleFormat::I16,
+                (false, 24) => SampleFormat::I24,
+                (false, 32) => SampleFormat::I32,
+                _ => return None,
+            };
+            Some((c.rate.round() as u32, c.channels as u16, samples))
+        });
+        [Some((nominal, default.1, default.2)), current]
+            .into_iter()
+            .flatten()
+            .find(|&want| writes_nothing(f, want))
     }
 }
 
@@ -343,6 +500,98 @@ impl Source for Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mic's format is one cpal's open writes nothing on the device for (R39), else none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mic_opens_only_in_a_format_that_changes_nothing_on_its_device() {
+        use cpal::SampleFormat::{F32, I24};
+        use kept::{plan, Formats, Physical};
+        let fmt = |float: bool, bits: u32, channels: u32, rate: f64, (min, max): (f64, f64)| {
+            let bytes = bits / 8 * channels;
+            Physical {
+                linear_pcm: true,
+                flags: if float { 1 | 8 } else { 4 | 8 },
+                rate,
+                min,
+                max,
+                bits,
+                channels,
+                bytes_per_packet: bytes,
+                frames_per_packet: 1,
+                bytes_per_frame: bytes,
+            }
+        };
+        let f32_1 = fmt(true, 32, 1, 48_000.0, (48_000.0, 48_000.0));
+        let f32_4 = fmt(true, 32, 4, 48_000.0, (44_100.0, 96_000.0));
+        let i24_2 = fmt(false, 24, 2, 48_000.0, (48_000.0, 48_000.0));
+        let default = (44_100, 1, F32);
+        // No formats are listed (the built-in mic): the default samples at the nominal rate.
+        let f = Formats {
+            nominal: Some(48_000.0),
+            ..Formats::default()
+        };
+        assert_eq!(plan(&f, default), Some((48_000, 1, F32)));
+        // The first float match is the current format: nothing is written.
+        let f = Formats {
+            nominal: Some(48_000.0),
+            current: Some(f32_1),
+            listed: Some(vec![f32_1, f32_4]),
+        };
+        assert_eq!(plan(&f, default), Some((48_000, 1, F32)));
+        // A 24-bit device that lists a float format too: asking for float would switch it, so
+        // the mic is read in its current format.
+        let f = Formats {
+            nominal: Some(48_000.0),
+            current: Some(i24_2),
+            listed: Some(vec![f32_4, i24_2]),
+        };
+        assert_eq!(plan(&f, default), Some((48_000, 2, I24)));
+        // Its current format isn't the first match even for itself: not opened.
+        let wider = fmt(false, 24, 4, 48_000.0, (48_000.0, 48_000.0));
+        let f = Formats {
+            nominal: Some(48_000.0),
+            current: Some(i24_2),
+            listed: Some(vec![f32_4, wider, i24_2]),
+        };
+        assert_eq!(plan(&f, default), None);
+    }
+
+    /// Opening and closing the mic leaves its device's physical format and nominal rate as they
+    /// were (R39). Run by hand on a Mac, once per device (the default input: the built-in mic, a
+    /// USB headset, AirPods):
+    /// `cargo test --lib mic_open_keeps_the_device_format -- --ignored --nocapture`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "opens this Mac's default microphone"]
+    fn mic_open_keeps_the_device_format() {
+        use super::super::tap_macos::{nominal_rate, physical_formats};
+        let d = cpal::default_host()
+            .default_input_device()
+            .expect("an input device");
+        let uid = d.id().unwrap().id().to_string();
+        let read = || (physical_formats(&uid), nominal_rate(&uid));
+        let before = read();
+        println!("{uid} before: {before:?}");
+        assert!(before.0.iter().any(Option::is_some), "its format is read");
+        let mut input = Input::open(&d, false, "the microphone").unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        let during = read();
+        let mut out = Vec::new();
+        input.drain(&mut out, false);
+        let samples: usize = out.iter().map(|c| c.samples.len()).sum();
+        println!(
+            "{uid} while open: {during:?} ({samples} samples at {} Hz)",
+            input.rate
+        );
+        drop(input);
+        std::thread::sleep(Duration::from_millis(300));
+        let after = read();
+        println!("{uid} after: {after:?}");
+        assert_eq!(during, before, "unchanged while open");
+        assert_eq!(after, before, "unchanged after");
+        assert!(samples > 0, "it captured");
+    }
 
     /// Overruns (which loopback reports at every discontinuity) are counted, never a restart; a
     /// stream-ending error restarts once; a new format reopens at once.
