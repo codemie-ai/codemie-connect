@@ -74,12 +74,17 @@ pub trait Diarizer: Send {
     }
 }
 
+/// The code of the speech library's own failures (`nemo.rs`): only these can be the GPU's.
+const LIBRARY_FAILED: &str = "speech_failed";
+
 /// Builds a model; the flag says whether it may use the GPU.
 type Loader<T> = Box<dyn FnMut(bool) -> Result<Box<T>> + Send>;
 
 /// Loads the engine and the diarizer when asked, one at a time, and unloads whichever is loaded
-/// once it has gone unused for [`models::UNLOAD_AFTER_S`]. A model that fails on the GPU is
-/// rebuilt on the CPU and the call made once more; both load on the CPU from then on.
+/// once it has gone unused for [`models::UNLOAD_AFTER_S`]. A model that the speech library fails
+/// on the GPU (`speech_failed`; a track that can't be read is not the GPU's) is rebuilt on the
+/// CPU and the call made once more; both load on the CPU until the models unload for being idle,
+/// and the next load tries the GPU again.
 pub struct Transcriber {
     load_engine: Loader<dyn Engine>,
     load_diarizer: Loader<dyn Diarizer>,
@@ -139,7 +144,7 @@ impl Transcriber {
     pub fn decode(&mut self, pcm16k: &[f32], hint: Option<&str>) -> Result<Vec<Piece>> {
         let mut out = self.engine()?.decode(pcm16k, hint);
         if let Err(e) = &out {
-            if self.engine.as_ref().is_some_and(|m| m.gpu()) {
+            if e.code == LIBRARY_FAILED && self.engine.as_ref().is_some_and(|m| m.gpu()) {
                 self.gpu_failed("speech model", e);
                 out = self.engine()?.decode(pcm16k, hint);
             }
@@ -149,11 +154,12 @@ impl Transcriber {
     }
 
     /// The remote track's turns from the diarizer (see [`Diarizer::turns`]); on a GPU failure,
-    /// once more on the CPU (`remote` is read again).
+    /// once more on the CPU (`remote` is read again). A read of `remote` that fails is its own
+    /// error, not the GPU's: it isn't retried.
     pub fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
         let mut out = self.diarizer()?.turns(remote);
         if let Err(e) = &out {
-            if self.diarizer.as_ref().is_some_and(|m| m.gpu()) {
+            if e.code == LIBRARY_FAILED && self.diarizer.as_ref().is_some_and(|m| m.gpu()) {
                 self.gpu_failed("speaker model", e);
                 out = self.diarizer()?.turns(remote);
             }
@@ -162,7 +168,7 @@ impl Transcriber {
         out
     }
 
-    /// Drops the models and loads them on the CPU from now on.
+    /// Drops the models and loads them on the CPU until they unload for being idle.
     fn gpu_failed(&mut self, what: &str, e: &WorkspaceError) {
         note_cpu(what, &e.message);
         self.cpu_only = true;
@@ -189,7 +195,8 @@ impl Transcriber {
         (self.engine, self.diarizer) = (None, None);
     }
 
-    /// Unloads whatever has gone unused for [`models::UNLOAD_AFTER_S`] at `now`. True when
+    /// Unloads whatever has gone unused for [`models::UNLOAD_AFTER_S`] at `now`; the next load
+    /// tries the GPU again (a failure there may have been passing, as after a sleep). True when
     /// something was unloaded.
     pub fn unload_idle(&mut self, now: Instant) -> bool {
         let loaded = self.engine.is_some() || self.diarizer.is_some();
@@ -200,6 +207,7 @@ impl Transcriber {
             return false;
         }
         (self.engine, self.diarizer) = (None, None);
+        self.cpu_only = false;
         true
     }
 }
@@ -278,7 +286,9 @@ pub mod fake {
     }
 
     impl Diarizer for FakeDiarizer {
-        fn turns(&mut self, _remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
+        fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
+            // Fed the whole track, as the real diarizer is.
+            remote(&mut |_block| Ok(()))?;
             if self.fail {
                 return Err(WorkspaceError::new("speech_failed", "fake failure"));
             }
@@ -438,6 +448,76 @@ mod tests {
         assert_eq!(
             *loads.lock().unwrap(),
             [("engine", true), ("engine", false)]
+        );
+    }
+
+    /// A track that can't be read fails the diarizer with its own error: not retried on the CPU,
+    /// not read again, and the GPU model stays.
+    #[test]
+    fn a_read_error_on_a_gpu_model_is_not_retried_on_the_cpu() {
+        let loads = Loads::default();
+        let b = loads.clone();
+        let mut t = Transcriber::new(
+            Box::new(|gpu| {
+                Ok(Box::new(FakeEngine {
+                    gpu,
+                    ..FakeEngine::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(move |gpu| {
+                b.lock().unwrap().push(("diarizer", gpu));
+                Ok(Box::new(FakeDiarizer {
+                    gpu,
+                    ..FakeDiarizer::default()
+                }) as Box<dyn Diarizer>)
+            }),
+        );
+        let mut reads = 0;
+        let mut unread = |_each: &mut Block<'_>| -> Result<()> {
+            reads += 1;
+            Err(WorkspaceError::new(
+                "transcribe_failed",
+                "The recording couldn't be read.",
+            ))
+        };
+        assert_eq!(t.turns(&mut unread).unwrap_err().code, "transcribe_failed");
+        assert_eq!(reads, 1, "not read again");
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("diarizer", true)],
+            "no CPU rebuild"
+        );
+        assert!(t.turns(&mut whole(&[0.0; 160])).is_ok());
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("diarizer", true)],
+            "the GPU model stays"
+        );
+    }
+
+    /// After a GPU failure the models load on the CPU until they unload for being idle; the next
+    /// load tries the GPU again.
+    #[test]
+    fn the_gpu_is_tried_again_after_an_idle_unload() {
+        let (mut t, loads) = flaky(true, false);
+        t.decode(&[0.0; 160], None).unwrap();
+        t.decode(&[0.0; 160], None).unwrap();
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("engine", true), ("engine", false)]
+        );
+        let later = Instant::now() + Duration::from_secs(models::UNLOAD_AFTER_S + 1);
+        assert!(t.unload_idle(later));
+        t.decode(&[0.0; 160], None).unwrap();
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [
+                ("engine", true),
+                ("engine", false),
+                ("engine", true),
+                ("engine", false)
+            ],
+            "tried on the GPU again"
         );
     }
 

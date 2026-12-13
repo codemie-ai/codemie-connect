@@ -1410,6 +1410,52 @@ mod tests {
         }
     }
 
+    /// The remote track can't be read when the diarizer reads it: the pass fails with that read's
+    /// error (not the voices left unnamed, as for the diarizer's own failure), and the read error
+    /// isn't taken for a GPU failure: the model isn't rebuilt on the CPU.
+    #[test]
+    fn a_remote_track_unreadable_in_the_diarizer_fails_the_pass() {
+        use crate::recording::speech::{fake::FakeEngine, Blocks, Diarizer, Engine};
+        struct Gone(PathBuf);
+        impl Diarizer for Gone {
+            fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
+                fs::write(&self.0, b"not a wav").unwrap();
+                remote(&mut |_| Ok(()))?;
+                Ok(Vec::new())
+            }
+            fn gpu(&self) -> bool {
+                true
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let work = part(
+            home.path(),
+            "2027-01-15_100000",
+            &[],
+            &utterances(2, 1.0, 1.0),
+        );
+        let remote = work.join("remote.wav");
+        let loads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = loads.clone();
+        let mut tx = Transcriber::new(
+            Box::new(|gpu| {
+                Ok(Box::new(FakeEngine {
+                    script: [said("Hello there."), said("Bye now.")].into(),
+                    gpu,
+                    ..FakeEngine::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(move |gpu| {
+                seen.lock().unwrap().push(gpu);
+                Ok(Box::new(Gone(remote.clone())) as Box<dyn Diarizer>)
+            }),
+        );
+        let e = run(&work, &meeting, &mut tx, false).unwrap_err();
+        assert_eq!(e.code, "transcribe_failed", "{}", e.message);
+        assert_eq!(*loads.lock().unwrap(), [true], "not rebuilt on the CPU");
+    }
+
     /// A diarizer that fails leaves the voices unnamed (the one-to-one's other person, else
     /// "Speaker"), not the text lost; `meta.json` says why.
     #[test]
