@@ -65,7 +65,7 @@ access inside cpal.
 
 --------------------------------------------------------------------------------
 NeMo-Speech.cpp 0.3.1, prebuilt libraries: macOS in Contents/Frameworks, Windows in speech\ next
-to the app (the Vulkan build)
+to the app (the Vulkan build) and speech\cpu\ (the CPU build)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 License: Apache-2.0
 Source: https://github.com/NVIDIA/NeMo-Speech.cpp

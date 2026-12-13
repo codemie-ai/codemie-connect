@@ -1,8 +1,9 @@
 //! NeMo-Speech.cpp 0.3.1 (Apache-2.0, NVIDIA) through its C ABI: Parakeet TDT for speech
 //! (`include/nemo_speech/asr.h`) and Sortformer for who spoke when (`diar.h`).
 //!
-//! The libraries ship with the app, signed with it (macOS: `Contents/Frameworks`; Windows:
-//! `speech\` beside the exe), and are loaded at first use, so a missing or broken library turns
+//! The libraries ship with the app, signed with it (macOS: `Contents/Frameworks`; Windows: the
+//! Vulkan build in `speech\` and the CPU build in `speech\cpu\` beside the exe, one of them picked
+//! by [`windows_speech_dir`]), and are loaded at first use, so a missing or broken library turns
 //! off only transcription. Debug builds also look in `CODEMIE_SPEECH_LIB_DIR`.
 //!
 //! Both run on Metal (Apple Silicon) or Vulkan (Windows) when they can; if creating one there
@@ -140,6 +141,8 @@ struct Api {
     diar_segments:
         unsafe extern "C" fn(Handle, *const c_void, *mut DiarSegment, usize, *mut usize) -> i32,
     diar_close: unsafe extern "C" fn(Handle),
+    /// Loaded from the CPU-only build (Windows' `speech\cpu\`): nothing is tried on a GPU.
+    cpu_only: bool,
     _library: Library,
 }
 
@@ -206,30 +209,61 @@ fn unavailable(why: &Unloaded, dev: bool) -> String {
     }
 }
 
-/// Where the library may be: next to the app, and in debug builds `CODEMIE_SPEECH_LIB_DIR`.
-fn library_dirs() -> Vec<PathBuf> {
+/// Where the library may be, and whether that copy is a CPU-only build: next to the app, and in
+/// debug builds `CODEMIE_SPEECH_LIB_DIR`.
+fn library_dirs() -> Vec<(PathBuf, bool)> {
     let mut dirs = Vec::new();
     if cfg!(debug_assertions) {
-        dirs.extend(std::env::var_os("CODEMIE_SPEECH_LIB_DIR").map(PathBuf::from));
+        dirs.extend(std::env::var_os("CODEMIE_SPEECH_LIB_DIR").map(|d| (PathBuf::from(d), false)));
     }
     if let Some(exe_dir) = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
     {
-        dirs.push(if cfg!(target_os = "macos") {
-            exe_dir.join("../Frameworks")
+        dirs.push(if cfg!(windows) {
+            windows_speech_dir(&exe_dir, vulkan_loads())
+        } else if cfg!(target_os = "macos") {
+            (exe_dir.join("../Frameworks"), false)
         } else {
-            exe_dir.join("speech")
+            (exe_dir.join("speech"), false)
         });
     }
     dirs
 }
 
+/// Windows ships two builds whose libraries share names (`ggml.dll`, `llama.dll`, …): the Vulkan
+/// build in `speech\`, whose `ggml.dll` needs the system's Vulkan loader (`vulkan-1.dll`, from the
+/// graphics driver) and doesn't load without it, and the CPU build in `speech\cpu\`. The Vulkan
+/// build only when the loader loads; the folder is picked before anything is loaded, so the two
+/// never mix in one process. Returns the folder and whether it is the CPU build.
+fn windows_speech_dir(exe_dir: &Path, vulkan_loads: bool) -> (PathBuf, bool) {
+    let speech = exe_dir.join("speech");
+    if vulkan_loads {
+        (speech, false)
+    } else {
+        (speech.join("cpu"), true)
+    }
+}
+
+/// Whether the system's Vulkan loader loads, searched as the Vulkan build's `ggml-vulkan.dll`
+/// would find it (the default folders; `speech\` has no copy). Freed again at once.
+#[cfg(windows)]
+fn vulkan_loads() -> bool {
+    use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS};
+    // SAFETY: the system's Vulkan loader; its initializers only set up its own state.
+    unsafe { Library::load_with_flags("vulkan-1.dll", LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) }.is_ok()
+}
+
+#[cfg(not(windows))]
+fn vulkan_loads() -> bool {
+    false
+}
+
 fn load() -> std::result::Result<Api, Unloaded> {
-    let path = library_dirs()
+    let (path, cpu_only) = library_dirs()
         .into_iter()
-        .map(|d| d.join(LIBRARY))
-        .find(|p| p.is_file())
+        .map(|(d, cpu_only)| (d.join(LIBRARY), cpu_only))
+        .find(|(p, _)| p.is_file())
         .ok_or(Unloaded::Missing)?;
     // SAFETY: loads NeMo-Speech.cpp, whose initializers only set up its own state.
     let library = unsafe { open(&path) }.map_err(|e| format!("{}: {e}", path.display()))?;
@@ -256,6 +290,7 @@ fn load() -> std::result::Result<Api, Unloaded> {
             diar_finish: bind(&library, "nemo_speech_diar_stream_finish")?,
             diar_segments: bind(&library, "nemo_speech_diar_segments")?,
             diar_close: bind(&library, "nemo_speech_diar_stream_close")?,
+            cpu_only,
             _library: library,
         })
     }
@@ -268,6 +303,8 @@ unsafe fn open(path: &Path) -> std::result::Result<Library, libloading::Error> {
         use libloading::os::windows::{
             Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
         };
+        // Its imports (`ggml.dll`, …) are searched in its own folder first, so they come from the
+        // build [`windows_speech_dir`] picked, never from the other one.
         Library::load_with_flags(
             path,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
@@ -312,8 +349,8 @@ fn c_path(p: &Path) -> Result<CString> {
         .map_err(|_| WorkspaceError::new("speech_failed", "The model path has a NUL byte."))
 }
 
-/// Creates on the GPU when allowed and [`gpu_first`], else or on failure once on the CPU. Returns
-/// the handle, released with `destroy`, and whether it is on the GPU.
+/// Creates on the GPU when allowed, [`gpu_first`] and not a CPU-only build, else or on failure once
+/// on the CPU. Returns the handle, released with `destroy`, and whether it is on the GPU.
 fn create_either(
     api: &Api,
     what: &str,
@@ -321,7 +358,7 @@ fn create_either(
     destroy: unsafe extern "C" fn(Handle),
     mut create: impl FnMut(i32, &mut Handle) -> i32,
 ) -> Result<(Owned, bool)> {
-    if gpu && gpu_first() {
+    if gpu && gpu_first() && !api.cpu_only {
         let mut handle = null_mut();
         let status = create(0, &mut handle);
         let owned = Owned(handle, destroy);
@@ -595,6 +632,17 @@ impl Diarizer for NemoDiarizer {
 mod tests {
     use super::*;
     use crate::recording::speech::{models, vad, Transcriber};
+
+    /// Windows' folder choice, checked on every platform (the probe itself is Windows-only).
+    #[test]
+    fn windows_loads_the_cpu_build_without_a_vulkan_loader() {
+        let exe = Path::new("C:/Program Files/CodeMie Connect");
+        assert_eq!(windows_speech_dir(exe, true), (exe.join("speech"), false));
+        assert_eq!(
+            windows_speech_dir(exe, false),
+            (exe.join("speech").join("cpu"), true)
+        );
+    }
 
     #[test]
     fn only_a_damaged_install_asks_for_a_reinstall() {

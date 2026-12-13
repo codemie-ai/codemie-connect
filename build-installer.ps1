@@ -28,7 +28,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path $KeyFile) | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "scripts\stage-speech.ps1 failed with exit code $LASTEXITCODE" }
 
 # -- 2. Build ----------------------------------------------------------------
-# tauri.speech.windows.json installs the speech DLLs in speech\ next to the exe.
+# tauri.speech.windows.json installs the speech DLLs in speech\ and speech\cpu\ next to the exe.
 Step "[2/3] Building NSIS installer via Tauri"
 Push-Location $Root
 try {
@@ -48,6 +48,11 @@ $Speech = (Get-Content (Join-Path $Root "src-tauri\tauri.speech.windows.json") -
 foreach ($rel in $Speech.Values) {
     if (-not (Test-Path (Join-Path $ReleaseDir $rel))) { Fail "bundle is missing the speech runtime's $rel (looked in $ReleaseDir)" }
 }
+# Both builds: Vulkan in speech\, the CPU build Connect loads without a Vulkan loader in speech\cpu\.
+foreach ($dir in "speech", "speech\cpu") {
+    if (-not (Test-Path (Join-Path $ReleaseDir "$dir\nemo_speech_asr_c.dll"))) { Fail "bundle is missing $dir\nemo_speech_asr_c.dll" }
+}
+if (Test-Path (Join-Path $ReleaseDir "speech\cpu\ggml-vulkan.dll")) { Fail "the CPU speech build has ggml-vulkan.dll: speech\cpu would need the Vulkan loader too" }
 if (-not (Test-Path (Join-Path $ReleaseDir "licenses\nemo-speech\NOTICE"))) { Fail "bundle is missing NeMo-Speech.cpp's NOTICE" }
 if (Test-Path (Join-Path $ReleaseDir "node\node.exe")) { Fail "Node is bundled: $ReleaseDir\node (it is downloaded on first launch)" }
 if (Test-Path (Join-Path $ReleaseDir "cli")) { Fail "the CLI is bundled: $ReleaseDir\cli (it is downloaded on first launch)" }
