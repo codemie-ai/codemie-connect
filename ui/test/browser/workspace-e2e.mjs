@@ -2260,7 +2260,9 @@ for (const theme of ['dark', 'light']) {
     await page.keyboard.press('Enter');
     await page.waitForSelector('#draft-options');
     await page.keyboard.press('Tab');
-    assert(await page.evaluate(() => document.activeElement?.dataset.draftIntent === 'reply'), 'Tab stays inside the popover');
+    assert(await page.evaluate(() => !!document.activeElement?.closest('#draft-options')), 'Tab stays inside the popover');
+    // The panel opens on one box; intent, tone and length wait behind More options.
+    assert(await page.locator('#draft-options [data-draft-intent]').count() === 0, 'options hidden until asked for');
     const geometry = await page.evaluate(() => {
       const pop = document.getElementById('draft-options').getBoundingClientRect();
       const trigger = document.querySelector('[data-action="ai-draft-options"]').getBoundingClientRect();
@@ -2269,6 +2271,8 @@ for (const theme of ['dark', 'light']) {
     const [l, t, r, b] = geometry.pop;
     assert(l >= 0 && t >= 0 && r <= geometry.vw && b <= geometry.vh, `popover off screen ${JSON.stringify(geometry)}`);
     assert(Math.abs(r - geometry.trigger[2]) < 2 && (t >= geometry.trigger[3] || b <= geometry.trigger[1]), `popover not anchored ${JSON.stringify(geometry)}`);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent="propose_times"]');
     await page.click('[data-draft-intent="propose_times"]');
     assert(await page.locator('#draft-free-times').isChecked(), 'Propose times suggests free times');
     assert(await page.locator('#draft-use-skill').isChecked(), 'a set-up Reply skill is used by default');
@@ -2304,6 +2308,21 @@ for (const theme of ['dark', 'light']) {
     assert(!/^\s*(Hi|Hello|Dear) |Best regards|Kind regards/i.test(await page.locator('#reply-body').inputValue()), 'a Teams draft reads like a letter');
     await page.waitForTimeout(250);
     await shot(page, `${theme}-draft-result`);
+    // Revise: what should change goes with the box's current text; the result replaces it,
+    // shows what changed, and Undo revision brings the earlier text back.
+    const before = await page.locator('#reply-body').inputValue();
+    await plan(page, { outcome: 'hold' });
+    await page.fill('#draft-revise', 'say 11:00 works');
+    await page.press('#draft-revise', 'Enter');
+    await page.waitForSelector('.ws-draft-revise [data-action="ai-draft-revise"]:has-text("Revising…")', { timeout: 4000 });
+    const revise = (await lastCall(page, 'ai_draft')).revise;
+    assert(revise?.text === before.trim() && revise?.change === 'say 11:00 works', `revise request ${JSON.stringify(revise)}`);
+    await page.evaluate(() => window.__finishDraft({ outcome: 'ok', text: 'Yes, 11:00 works for me.', questions: [] }));
+    await page.waitForFunction(() => document.getElementById('reply-body')?.value === 'Yes, 11:00 works for me.', null, { timeout: 4000 });
+    assert(await page.locator('.ws-draft-diff ins').count() > 0, 'what changed is shown');
+    await shot(page, `${theme}-draft-revised`);
+    await page.click('[data-action="ai-draft-restore"]:has-text("Undo revision")');
+    await page.waitForFunction(t => document.getElementById('reply-body')?.value === t, before, { timeout: 4000 });
     // A re-render puts keyboard focus back on the exact control, never on its sibling.
     await page.focus(`[data-action="ai-draft-choice"][data-option="Sorry, I can't make 11:00"]`);
     await page.evaluate(() => window.__workspace.render());
@@ -2512,6 +2531,8 @@ for (const theme of ['dark', 'light']) {
       localStorage.setItem('codemie.draft.options.chat', JSON.stringify({ intent: 'reply', tone: 'neutral', length: 'short', includeFreeTimes: false, useSkill: false }));
     });
     await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent]');
     assert(await page.locator('#draft-use-skill').count() === 0, 'the box is offered without a status');
     await plan(page, { outcome: 'hold' });
     await page.click('#draft-options [data-action="ai-draft"]');

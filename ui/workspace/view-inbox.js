@@ -11,7 +11,7 @@ import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
-  profileName, modelLabel,
+  profileName, modelLabel, optionsSummary, QUICK_REVISIONS, wordDiff, claudeText,
 } from './draft-state.js';
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
@@ -430,8 +430,9 @@ function replyForm(s, m, zone, state) {
       ${failure ? errorRow(job, failure) : ''}
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
       <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : followUp ? 'Write a follow-up…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
+      ${showAi ? reviseBar(m, ai, ui, running, box.text) : ''}
       ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
-      ${todoPanel(box.text, ai?.data.text, showAi ? ai.data.questions : [])}
+      ${todoPanel(box.text, claudeText(ai, ui), showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
         <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : `Drafts stay on this device. Send from ${isChat ? 'Teams' : 'Outlook'}, or allow replies in Settings → Microsoft 365.`}</span>
         <span class="ws-actions">
@@ -470,11 +471,16 @@ function draftTrigger(m, state, { running, unavailable, open }) {
   if (!claudeAvailable(state.ai)) {
     return button('Set up Claude', { action: 'ai-open-settings', variant: 'secondary', iconName: 'spark', title: `No Claude is ready to draft on ${THIS_COMPUTER} yet` });
   }
-  return button('Draft with AI', {
-    action: 'ai-draft-options', variant: 'magic', iconName: 'spark', iconRight: 'chevron-down', disabled: running || unavailable,
-    title: running ? 'Claude is already drafting this reply' : 'Draft a reply with Claude',
+  // One click drafts with the remembered options; ▾ opens the panel to say more.
+  const busy = running || unavailable;
+  const summary = optionsSummary(state.draftOptions?.[m.data.channel === 'chat' ? 'chat' : 'mail'], m.data.channel);
+  return `<span class="ws-split">${button('Draft with AI', {
+    action: 'ai-draft-now', variant: 'magic', iconName: 'spark', disabled: busy,
+    title: running ? 'Claude is already drafting this reply' : `Draft a reply now (${summary})`, attrs: { 'data-id': m.id },
+  })}${button('', {
+    action: 'ai-draft-options', variant: 'magic', iconName: 'chevron-down', disabled: busy, title: 'Draft with options…',
     attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': String(open), 'aria-controls': 'draft-options', 'data-id': m.id },
-  });
+  })}</span>`;
 }
 
 const chips = (field, choices, current) => `<div class="ws-draft-chips" role="group" aria-labelledby="draft-${field}-label">${choices.map(([value, label]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-pick" data-draft-${field}="${value}" aria-pressed="${value === current}">${e(label)}</button>`).join('')}</div>`;
@@ -488,21 +494,25 @@ function draftPopover(m, state) {
   const count = (pop.instructions || '').length;
   return `<div class="ws-draft-pop" id="draft-options" role="dialog" aria-labelledby="draft-options-title" data-id="${e(m.id)}">
     <div class="ws-draft-pop-head"><strong id="draft-options-title">${icon('spark')}Draft with AI</strong><span>${m.data.channel === 'chat' ? 'Teams reply' : 'Outlook reply'}</span></div>
-    <div class="ws-draft-grid">
-      <span class="ws-field-label" id="draft-intent-label">Intent</span>${chips('intent', INTENTS, o.intent)}
-      <span class="ws-field-label" id="draft-tone-label">Tone</span>${chips('tone', TONES, o.tone)}
-      <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
-    </div>
-    ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
-    ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
     <div class="ws-draft-field">
-      <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">Instructions</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
-      ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 2, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
+      <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">What should it say?</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
+      ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 3, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
     </div>
+    ${pop.more ? `<div class="ws-draft-more">
+      <div class="ws-draft-grid">
+        <span class="ws-field-label" id="draft-intent-label">Intent</span>${chips('intent', INTENTS, o.intent)}
+        <span class="ws-field-label" id="draft-tone-label">Tone</span>${chips('tone', TONES, o.tone)}
+        <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
+      </div>
+      ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
+      ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
+    </div>` : ''}
     <div class="ws-draft-pop-foot">
-      <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
+      <button type="button" class="ws-draft-more-toggle" data-action="ai-draft-more" aria-expanded="${!!pop.more}">${pop.more ? 'Fewer options' : 'More options'}${icon(pop.more ? 'chevron-up' : 'chevron-down')}</button>
+      ${pop.more ? '' : `<span class="ws-draft-summary">${e(optionsSummary(o, m.data.channel))}</span>`}
       <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
     </div>
+    <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
   </div>`;
 }
 
@@ -563,6 +573,23 @@ function skillCitations(options) {
   return paths.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${paths.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
 }
 
+/** Under a draft: say what should change and Claude revises the box's current text (your
+ *  edits included), or pick a quick change. After a revision, what changed is shown until the
+ *  text is edited; Undo revision (in the row below) brings the earlier text back. */
+function reviseBar(m, ai, ui, running, text) {
+  const id = { 'data-id': m.id };
+  const changed = ui.restore?.revision && text === ai.data.text ? wordDiff(ui.restore.previous, text) : null;
+  return `<div class="ws-draft-revise">
+      <div class="ws-draft-revise-row">
+        <span class="ws-draft-revise-icon" aria-hidden="true">${icon('spark')}</span>
+        <input id="draft-revise" class="ws-input" type="text" maxlength="${MAX_INSTRUCTIONS}" value="${e(ui.reviseText || '')}" placeholder="What should change? e.g. shorter, mention Thursday" aria-label="What should change in the draft" ${running ? 'disabled' : ''}>
+        ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
+      </div>
+      <div class="ws-draft-quick">${QUICK_REVISIONS.map(([label, change]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-revise" data-id="${e(m.id)}" data-change="${e(change)}"${running ? ' disabled' : ''}>${e(label)}</button>`).join('')}</div>
+      ${changed && changed.some(p => p.op !== 'same') ? `<details class="ws-draft-changes" open><summary>What changed</summary><p class="ws-draft-diff">${changed.map(p => (p.op === 'same' ? e(p.text) : `<${p.op}>${e(p.text)}</${p.op}>`)).join('')}</p></details>` : ''}
+    </div>`;
+}
+
 function provenanceRow(s, m, ai, ui, zone, running) {
   const p = ai.data.provenance || {};
   const options = ai.data.options || {};
@@ -580,8 +607,8 @@ function provenanceRow(s, m, ai, ui, zone, running) {
           ${used.length ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
         ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
         <span class="ws-draft-provenance-actions">
-          ${ui.restore ? `<span class="ws-draft-restore">${button('Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
-          ${button('Regenerate', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again with the same options', disabled: running, attrs: { 'data-id': m.id } })}
+          ${ui.restore ? `<span class="ws-draft-restore">${button(ui.restore.revision ? 'Undo revision' : 'Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
+          ${button('Start over', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again from scratch with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
       ${skill ? skillCitations(options) : ''}

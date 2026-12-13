@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   applyDraftResult, restoreText, claudeCheck, replyBox, runningLabel, provenanceLabel, modelLabel, providerLabel, reconcile, answer,
   draftError, choicesIn, gapsIn, chooseOption, unfinishedParts, draftChoices, readOptions, pickOption, draftRequest, defaultOptions,
-  replySkillReady, withSkillOption,
+  replySkillReady, withSkillOption, optionsSummary, wordDiff, QUICK_REVISIONS, claudeText,
 } from '../workspace/draft-state.js';
 import { draftJob, latestDraft, draftKeyOf, decisions, conversation } from '../workspace/selectors.js';
 import { REBASE_SAFE } from '../workspace/store.js';
@@ -64,6 +64,8 @@ test('reply_box_offers_draft_with_ai_or_set_up_claude', () => {
   const ready = view(s);
   assert.match(ready, /data-action="ai-draft-options"[^>]*aria-haspopup="dialog"/);
   assert.match(ready, />Draft with AI</);
+  // One click drafts with the remembered options; its tooltip names them.
+  assert.match(ready, /data-action="ai-draft-now"(?=[^>]*title="Draft a reply now \(Reply · Neutral · Short\)")/);
   assert.doesNotMatch(ready, /id="draft-options"/, 'the popover is closed until asked for');
 
   const none = view(s, { ai: { status: 'ready', ...aiStatus('none') } });
@@ -78,8 +80,15 @@ test('reply_box_offers_draft_with_ai_or_set_up_claude', () => {
   assert.match(own, /data-action="ai-draft-options"/, 'your own mail is followed up');
 
   const opts = { ...defaultOptions('chat'), intent: 'propose_times', tone: 'friendly', includeFreeTimes: true };
-  const open = view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: 'Keep it short' } });
+  // The panel opens on one box; the options wait behind More options, summed up in a line.
+  const brief = view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: '' } });
+  assert.match(brief, /id="draft-options"[^>]*role="dialog"/);
+  assert.doesNotMatch(brief, /data-draft-intent=/, 'options hidden until asked for');
+  assert.match(brief, /data-action="ai-draft-more"[^>]*aria-expanded="false"/);
+  assert.match(brief, /class="ws-draft-summary">Propose times · Friendly · Short</);
+  const open = view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: opts, instructions: 'Keep it short', more: true } });
   assert.match(open, /id="draft-options"[^>]*role="dialog"/);
+  assert.match(open, /data-action="ai-draft-more"[^>]*aria-expanded="true"/);
   assert.match(open, /data-action="ai-draft-options"[^>]*aria-expanded="true"/);
   for (const v of ['reply', 'acknowledge', 'decline', 'ask', 'propose_times']) assert.match(open, new RegExp(`data-draft-intent="${v}"`));
   for (const v of ['neutral', 'friendly', 'formal']) assert.match(open, new RegExp(`data-draft-tone="${v}"`));
@@ -214,6 +223,50 @@ test('draft_result_asks_before_replacing_typed_text', () => {
   const restorable = view(after, { drafts: { 'chat:chat:chat-jordan': { restore: { previous: 'My own words' }, baseline: draft.data.text, seen: draft.revision } } });
   assert.match(restorable, /data-action="ai-draft-restore"[^>]*title="[^"]*changes you made to the draft are discarded[^"]*"[^>]*>(?:(?!<\/button>).)*Restore my text/i);
   assert.match(restorable, /data-action="ai-draft-forget"/);
+});
+
+test('a draft is revised in place: the request carries the box text and the change, Undo brings the earlier text back', () => {
+  const s = snapshot();
+  const m = s.records.find(r => r.id === 'c-reply-1');
+  // The request: the box's text and what should change, both required.
+  assert.deepEqual(draftRequest(m, defaultOptions('chat'), '', { text: '  Hi Jordan  ', change: ' shorter ' }).revise, { text: 'Hi Jordan', change: 'shorter' });
+  assert.equal('revise' in draftRequest(m, defaultOptions('chat'), '', { text: 'Hi', change: '  ' }), false, 'no change, no revision');
+  assert.equal('revise' in draftRequest(m, defaultOptions('chat')), false);
+  assert.equal(optionsSummary({ intent: 'decline', tone: 'formal', length: 'detailed' }, 'mail'), 'Decline politely · Formal · Detailed');
+  assert.ok(QUICK_REVISIONS.every(([label, change]) => label && change.endsWith('.')));
+
+  // The result of a revision fills the box and offers Undo revision with the text it started from.
+  const ai = { revision: 'r9', data: { text: 'Hi Jordan, Thursday works.' } };
+  const filled = reconcile({ ui: { revising: 'Hi Jordan, I can do it this week.', baseline: 'Hi Jordan, I can do it this week.' }, ai, manual: null, live: 'Hi Jordan, I can do it this week.' });
+  assert.equal(filled.action, 'fill');
+  assert.equal(filled.text, 'Hi Jordan, Thursday works.');
+  assert.deepEqual(filled.ui.restore, { previous: 'Hi Jordan, I can do it this week.', revision: true });
+  assert.equal(filled.ui.revising, null);
+  // Claude's [choices] in the text a revision started from still count after Undo revision.
+  assert.equal(filled.ui.revisedFrom, 'Hi Jordan, I can do it this week.');
+  assert.equal(claudeText(ai, filled.ui), 'Hi Jordan, Thursday works.\nHi Jordan, I can do it this week.');
+  assert.deepEqual(draftChoices('[Yes / No] then', claudeText({ data: { text: 'Fine.' } }, { revisedFrom: '[Yes / No] then' })).map(c => c.raw), ['[Yes / No]']);
+  // Typed over while Claude revised: the user is asked, as for any draft.
+  assert.equal(reconcile({ ui: { revising: 'A', baseline: 'A' }, ai, manual: null, live: 'A and more' }).action, 'confirm');
+  // A fresh draft offers no Undo revision.
+  assert.equal(reconcile({ ui: { baseline: '' }, ai, manual: null, live: '' }).ui.restore, null);
+
+  // What changed, word by word.
+  assert.deepEqual(wordDiff('Hi Jordan, I can do it this week.', 'Hi Jordan, Thursday works.'), [
+    { op: 'same', text: 'Hi Jordan, ' }, { op: 'del', text: 'I can do it this week.' }, { op: 'ins', text: 'Thursday works.' },
+  ]);
+  assert.deepEqual(wordDiff('same text', 'same text'), [{ op: 'same', text: 'same text' }]);
+
+  // The reader: Revise under the draft, Undo revision and what changed after one.
+  const draft = aiDraftFor(s, 'c-reply-1', { text: 'Hi Jordan, Thursday works.' }, { revision: 'r9' });
+  s.records.push(draft);
+  const html = view(s, { drafts: { 'chat:chat:chat-jordan': { seen: 'r9', baseline: draft.data.text, restore: { previous: 'Hi Jordan, I can do it this week.', revision: true }, reviseText: 'mention the room' } } });
+  assert.match(html, /<input id="draft-revise"[^>]*value="mention the room"/);
+  assert.match(html, /class="ws-draft-revise-row"[^]*?data-action="ai-draft-revise"/);
+  assert.equal((html.match(/data-action="ai-draft-revise" data-id="c-reply-1" data-change="/g) || []).length, QUICK_REVISIONS.length);
+  assert.match(html, /data-action="ai-draft-restore"[^>]*>(?:(?!<\/button>).)*Undo revision/);
+  assert.match(html, /<del>I can do it this week\.<\/del><ins>Thursday works\.<\/ins>/);
+  assert.match(html, /data-action="ai-draft-regenerate"[^>]*>(?:(?!<\/button>).)*Start over/);
 });
 
 test('each_error_class_shows_its_sentence_and_action', () => {
@@ -509,7 +562,7 @@ test('the Draft with AI popover offers your Reply skill only when a skill pack i
   assert.equal('useSkill' in readOptions('{"useSkill":"yes"}', 'mail'), false);
 
   const s = snapshot();
-  const pop = (options, skillShown) => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options, skillShown, instructions: '' } });
+  const pop = (options, skillShown) => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options, skillShown, instructions: '', more: true } });
   const box = /<input(?=[^>]*id="draft-use-skill")[^>]*>/;
   const on = pop(withSkillOption(defaultOptions('chat'), true), true);
   assert.match(on, /<input(?=[^>]*id="draft-use-skill")(?=[^>]*name="useSkill")(?=[^>]*data-action="ai-draft-skill")(?=[^>]*\bchecked\b)[^>]*>/);

@@ -18,7 +18,7 @@ import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
-  replySkillReady, withSkillOption,
+  replySkillReady, withSkillOption, claudeText,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
@@ -1202,7 +1202,10 @@ function renderAround(container, next, keep) {
 // ---------------------------------------------------------------- reply drafts (DESIGN 6.4)
 
 const draftUi = key => (state.drafts[key] ||= {});
+const claudeTextOf = key => claudeText(latestDraft(snap(), key), state.drafts[key]);
 const rememberedOptions = channel => readOptions(localPref(optionsKey(channel), null), channel);
+const syncDraftOptions = () => { state.draftOptions = { mail: rememberedOptions('mail'), chat: rememberedOptions('chat') }; };
+syncDraftOptions();
 
 /** Whether a draft would use the Reply skill (spec 5.2); null when the status could not be read. */
 const replySkillStatus = () => store.query('skill_pack_status', {}).then(replySkillReady, () => null);
@@ -1252,10 +1255,12 @@ function rememberDraftBaseline(s) {
 }
 
 /** Queues a draft; the first draft without a chosen Claude opens the chooser, then retries once. */
-async function startDraft(m, options, instructions = '') {
+async function startDraft(m, options, instructions = '', revise = null) {
   if (!m) throw new Error('This conversation is no longer available. Refresh and try again.');
+  // A fresh draft is not a revision: its result offers no Undo revision.
+  if (!revise) draftUi(draftKeyOf(m)).revising = null;
   try {
-    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions)));
+    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions, revise)));
   } catch (err) {
     // Closing the chooser is an answer, not an error.
     if (err?.code === 'needs_choice' || err?.class === 'needs_choice') return;
@@ -1298,7 +1303,7 @@ function syncReplyBox(field) {
   const form = field.closest('form');
   const checks = form?.querySelector('[data-draft-checks]');
   if (!checks || !store?.get()) return;
-  checks.innerHTML = draftChecks(field.value, latestDraft(snap(), form.dataset.key)?.data.text);
+  checks.innerHTML = draftChecks(field.value, claudeTextOf(form.dataset.key));
   checks.closest('.ws-draft-todo').hidden = !checks.innerHTML.trim() && !form.querySelector('.ws-draft-questions');
 }
 
@@ -2457,12 +2462,45 @@ async function handle(action, el, ev) {
     case 'ai-draft-free-times': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, includeFreeTimes: el.checked }; return;
     case 'ai-draft-skill': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useSkill: el.checked }; return;
     case 'ai-draft-cancel': return closeDraftPopover();
+    // The main half of Draft with AI: draft now with the remembered options.
+    case 'ai-draft-now': {
+      const m = getRecord('message', id);
+      if (state.draftPopover) await closeDraftPopover(false);
+      await startDraft(m, withSkillOption(rememberedOptions(m?.data.channel), await replySkillStatus()));
+      document.getElementById('reply-body')?.focus({ preventScroll: true });
+      return;
+    }
+    case 'ai-draft-more': {
+      if (!state.draftPopover) return;
+      state.draftPopover.more = !state.draftPopover.more;
+      return render();
+    }
+    // Revise the draft in the box: what the field (or a quick chip) says should change.
+    case 'ai-draft-revise': {
+      const m = getRecord('message', id);
+      const key = draftKeyOf(m);
+      const field = document.getElementById('reply-body');
+      const input = document.getElementById('draft-revise');
+      const change = (el.dataset.change || input?.value || '').trim();
+      if (!change) { input?.focus(); return; }
+      const text = field?.value ?? '';
+      if (!text.trim()) return toast('There is no draft to revise yet.', 'info');
+      const ui = draftUi(key);
+      // The box as it is now is where the revision starts; its result replaces it and offers Undo.
+      ui.revising = text;
+      ui.baseline = text;
+      if (!el.dataset.change) ui.reviseText = '';
+      if (text !== savedReply(s, m)?.data.text) await saveReply(m, text);
+      const options = latestDraft(s, key)?.data.options || rememberedOptions(m.data.channel);
+      return startDraft(m, options, '', { text, change });
+    }
     case 'ai-draft': {
       const pop = state.draftPopover;
       if (!pop) return;
       const m = getRecord('message', pop.id);
       // A skill choice made earlier is kept while the box is not shown.
       setLocalPref(optionsKey(m?.data.channel), JSON.stringify({ ...rememberedOptions(m?.data.channel), ...pop.options }));
+      syncDraftOptions();
       closeDraftPopover(false);
       await startDraft(m, pop.options, pop.instructions);
       document.getElementById('reply-body')?.focus({ preventScroll: true });
@@ -2541,7 +2579,7 @@ async function handle(action, el, ev) {
       const field = document.getElementById('reply-body');
       if (!field) return;
       const index = Number(el.dataset.index);
-      const aiText = latestDraft(s, field.closest('form').dataset.key)?.data.text;
+      const aiText = claudeTextOf(field.closest('form').dataset.key);
       if (action === 'ai-draft-gap') {
         const gap = draftGaps(field.value, aiText)[index];
         field.focus();
@@ -2560,7 +2598,7 @@ async function handle(action, el, ev) {
       const m = getRecord('message', id);
       const text = document.getElementById('reply-body')?.value || '';
       if (!text.trim()) throw new Error('Write a reply first.');
-      const open = unfinishedParts(text, latestDraft(s, draftKeyOf(m))?.data.text);
+      const open = unfinishedParts(text, claudeTextOf(draftKeyOf(m)));
       if (open.length) return confirmUnfinished(open, { submit: 'Copy anyway', then: () => copyReply(m, text) });
       return copyReply(m, text);
     }
@@ -2625,7 +2663,7 @@ async function submitForm(form) {
       if (replyInFlight.has(key)) return undefined;
       if ([...sending.values()].some(w => w.sourceId === id)) return toast('Your reply is on its way.', 'info');
       const body = String(f.get('body') || '');
-      const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
+      const open = unfinishedParts(body, claudeTextOf(key));
       if (open.length) return confirmUnfinished(open, { submit: 'Review anyway', then: () => prepareReply(id, body) });
       replyInFlight.add(key);
       try {
@@ -2820,6 +2858,10 @@ document.addEventListener('input', ev => {
     const count = ev.target.closest('form')?.querySelector('[data-auto-count]');
     if (count) count.textContent = `${ev.target.value.length.toLocaleString('en-US')} / 4,000`;
   }
+  if (ev.target.id === 'draft-revise') {
+    const key = ev.target.closest('form')?.dataset.key;
+    if (key) draftUi(key).reviseText = ev.target.value;
+  }
   if (ev.target.id === 'draft-instructions' && state.draftPopover) {
     state.draftPopover.instructions = ev.target.value;
     const count = document.querySelector('[data-draft-count]');
@@ -2878,6 +2920,12 @@ document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
 document.addEventListener('scroll', placeDraftPopover, true);
+// Enter in "What should change?" revises the draft, as its Revise button does.
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;
+  ev.preventDefault();
+  ev.target.closest('.ws-draft-revise')?.querySelector('.ws-draft-revise-row [data-action="ai-draft-revise"]')?.click();
+});
 
 /** The Inbox lane strip: marks which side has hidden lanes (for the fade and the ‹ › buttons) and,
  *  after a render that changed the lane, brings the selected lane into view. */
