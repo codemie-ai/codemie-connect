@@ -331,6 +331,8 @@ struct Inner {
     call: Option<CallInfo>,
     /// The meeting this call records into: its own, or the one an earlier part made.
     meeting: Option<String>,
+    /// The meeting the last any-call part recorded into: Record now joins it again while it is on.
+    any_meeting: Option<String>,
     part: Option<Part>,
     /// When the last part started: the next starts a second later at least, so its stamp differs.
     last_start: Option<i64>,
@@ -716,10 +718,22 @@ impl Recorder {
             .is_some_and(|p| p.by != ArmBy::Any)
     }
 
-    /// The meeting Record now at `now` records into: the calendar meeting on now (any platform,
-    /// picked by time), else a new ad-hoc one with part `at`'s stamp, named after the one app
-    /// in `apps`.
+    /// The meeting Record now at `now` records into: the last any-call part's calendar meeting
+    /// while it is still on (Stop, then Record now, is a second part of it); else the calendar
+    /// meeting on now (any platform, picked by time); else a new ad-hoc one with part `at`'s
+    /// stamp, named after the one app in `apps`.
     fn any_meeting(&self, now: i64, at: i64, apps: &[Option<String>]) -> String {
+        let last = lock(&self.inner).any_meeting.clone();
+        if let Some(id) = last {
+            // An ad-hoc meeting has no calendar times: a new one is made.
+            if self
+                .sink
+                .meeting_times(&id)
+                .is_some_and(|(_, end)| now < end)
+            {
+                return id;
+            }
+        }
         match meeting_for_call(now, &self.sink.calendar_now(now), None, None) {
             Match::Meeting(id) => id,
             Match::Other | Match::Unmatched => {
@@ -1005,7 +1019,9 @@ impl Recorder {
         let stamp = part.stamp.clone();
         {
             let mut inner = lock(&self.inner);
-            if !any {
+            if any {
+                inner.any_meeting = Some(meeting_id.clone());
+            } else {
                 inner.meeting = Some(meeting_id.clone());
             }
             inner.part = Some(part);
@@ -2856,6 +2872,34 @@ mod tests {
             Rig::started(&rig.told()),
             [(stamp(FREE + 2), "other".to_string())]
         );
+    }
+
+    /// Stop, then Record now again late in a meeting: the new part joins the meeting the last one
+    /// did while that is still on, not the next one starting within 10 minutes. A 14:00–14:30 (no
+    /// Teams link), B 14:30–15:00.
+    #[test]
+    fn record_any_again_keeps_the_meeting_still_on() {
+        const TWO: i64 = TEN + 4 * 3600;
+        let rig = Rig::at(TWO + 60);
+        let mut a = event("a", "Partner call", TWO, 30);
+        a.data.as_object_mut().unwrap().remove("joinUrl");
+        *lock(&rig.sink.events) = vec![a, event("b", "Design review", TWO + 30 * 60, 30)];
+        rig.rec.record_any(None).unwrap();
+        rig.set_clock(TWO + 21 * 60);
+        rig.rec.stop();
+        rig.set_clock(TWO + 22 * 60);
+        rig.rec.record_any(None).unwrap();
+        let into: Vec<String> = Rig::started(&rig.told())
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
+        assert_eq!(into, ["a", "a"]);
+        // Once A has ended, the calendar picks again: B.
+        rig.rec.stop();
+        rig.set_clock(TWO + 30 * 60);
+        rig.rec.record_any(None).unwrap();
+        assert_eq!(Rig::started(&rig.told())[0].1, "b");
+        assert!(lock(&rig.sink.adhoc).is_empty());
     }
 
     #[test]
