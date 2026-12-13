@@ -227,7 +227,7 @@ This uses macOS Accessibility and Windows UI Automation, and only while a Teams 
 - "Me" lines that repeat remote words (≥ 60% overlap within 4 s) are dropped as echo.
 - The glossary (Settings › Meetings › Glossary & tags) is passed as a bare vocabulary hint. A hinted decode is kept only when it agrees with a plain decode.
 
-**Language:** detected automatically by default. Settings can fix the list; a language outside Parakeet's set uses Whisper.
+**Language:** detected automatically. There is no Language setting until an engine honours a fixed one; Parakeet v3 detects the language itself.
 
 **Failures** are written to the part's `transcribe.error` and shown on the meeting with Retry. They're never retried on their own.
 
@@ -313,7 +313,7 @@ All of this shows only while the feature is active. The prototype shows every st
 - **Status:** "On · from Meeting Recorder 1.0.0", and a permissions list with fix buttons.
 - **When to record:** Calendar Teams meetings (Ask / Always / Manual); Other Teams calls (Ask / Manual); Remind me to tell people.
 - **During a call:** Follow Teams' mute; Name speakers from the Teams window (with its cost note); Live transcript (Adaptive / During the call / After the call).
-- **Transcription:** speech models (In use / Recommended / Download size / Remove); Language (Detect automatically / fixed); Echo cancellation for speakers.
+- **Transcription:** speech models (In use / Recommended / Download size / Remove); Echo cancellation for speakers.
 - **Teams transcript and recording:** "When both exist" (Best of both / Teams first / Ask me); "Wait for a Teams transcript" (5 / 15 / 30 min / don't wait).
 - **Storage:** Keep audio files (off); where recordings live (the meeting folder).
 

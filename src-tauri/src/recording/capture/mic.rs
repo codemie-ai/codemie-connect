@@ -159,8 +159,7 @@ impl Input {
             cpal::SampleFormat::I24 => device.build_input_stream(
                 config,
                 move |data: &[cpal::I24], _: &cpal::InputCallbackInfo| {
-                    let pushed =
-                        prod.push_iter(data.iter().map(|s| s.inner() as f32 / 8_388_608.0));
+                    let pushed = prod.push_iter(data.iter().map(|s| i24_to_f32(s.inner())));
                     push(data.len(), pushed);
                 },
                 on_error,
@@ -370,6 +369,17 @@ pub(super) fn device(id: &str) -> Option<cpal::Device> {
     cpal::default_host().device_by_id(&cpal::DeviceId::new(host, id))
 }
 
+/// A cpal `I24` sample as f32 in -1..1. cpal 0.18 hands `I24` over differently per platform: CoreAudio
+/// is asked for 32-bit packed ints and doesn't shift them, so `inner()` is full-scale i32 (2^31);
+/// WASAPI shifts each sample right by 8, so `inner()` is 24-bit (2^23).
+fn i24_to_f32(raw: i32) -> f32 {
+    #[cfg(target_os = "macos")]
+    const SCALE: f32 = 2_147_483_648.0;
+    #[cfg(not(target_os = "macos"))]
+    const SCALE: f32 = 8_388_608.0;
+    raw as f32 / SCALE
+}
+
 /// The input device Teams records from now (its platform id), and whether Teams holds a mic.
 fn teams_input() -> (Option<String>, bool) {
     #[cfg(target_os = "macos")]
@@ -500,6 +510,18 @@ impl Source for Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `I24` samples reach full scale on each platform's own range (R40).
+    #[test]
+    fn i24_samples_are_scaled_to_the_platform_range() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!((i24_to_f32(i32::MAX) - 1.0).abs() < 1e-3);
+            assert!((i24_to_f32(1 << 30) - 0.5).abs() < 1e-3);
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert!((i24_to_f32(8_388_607) - 1.0).abs() < 1e-3);
+    }
 
     /// The mic's format is one cpal's open writes nothing on the device for (R39), else none.
     #[cfg(target_os = "macos")]
