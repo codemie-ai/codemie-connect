@@ -8,7 +8,7 @@ import { settings } from '../workspace/view-settings.js';
 import { createRecordingController, newRecordingView } from '../workspace/recording-settings-controller.js';
 
 const STATUS = JSON.parse(readFileSync(new URL('./fixtures/contract/recording-setup-status.json', import.meta.url)));
-const DEFAULTS = { calendar: 'ask', otherCalls: 'ask', remindTell: true, followMute: true, readNames: true, live: 'adaptive', languages: [], aec: true, both: 'combined', waitTeamsMin: 15, keepAudio: false, liveCapable: null };
+const DEFAULTS = { calendar: 'ask', otherCalls: 'ask', remindTell: true, followMute: true, readNames: true, live: 'adaptive', aec: true, both: 'combined', waitTeamsMin: 15, keepAudio: false, liveCapable: null };
 
 function snapshot(features = ['recording'], recording = DEFAULTS) {
   return {
@@ -39,8 +39,6 @@ test('every section and default of spec §10', () => {
   assert.equal(selected(html, 'Live transcript'), 'adaptive');
   assert.match(html, /Speech models/);
   assert.match(html, /Download · 0\.7 GB/);
-  assert.equal(selected(html, 'Language'), '');
-  assert.match(html, /Detect automatically/);
   assert.match(html, /data-key="aec"[^>]*checked|checked[^>]*data-key="aec"/);
   assert.equal(selected(html, 'When both exist'), 'combined');
   assert.equal(selected(html, 'Wait for a Teams transcript'), '15');
@@ -72,13 +70,16 @@ test('changes save through mutate', async () => {
   await ctl.handle('rec-set', { dataset: { key: 'calendar' }, value: 'always' });
   await ctl.handle('rec-set', { dataset: { key: 'waitTeamsMin' }, value: '30' });
   await ctl.handle('rec-set', { dataset: { key: 'keepAudio' }, checked: true, type: 'checkbox' });
-  await ctl.handle('rec-set', { dataset: { key: 'languages' }, value: 'uk' });
   assert.deepEqual(calls, [
     ['recording_settings_save', { calendar: 'always' }],
     ['recording_settings_save', { waitTeamsMin: 30 }],
     ['recording_settings_save', { keepAudio: true }],
-    ['recording_settings_save', { languages: ['uk'] }],
   ]);
+});
+
+test('no Language control: the speech model detects the language itself', () => {
+  const html = recordingPanel(snapshot(), { status: STATUS });
+  assert.doesNotMatch(html, /data-key="languages"|Detect automatically/);
 });
 
 test('the names reader shows its cost note', () => {

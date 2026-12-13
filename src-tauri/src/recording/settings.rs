@@ -51,8 +51,8 @@ pub struct RecordingSettings {
     /// Name speakers from the Teams window.
     pub read_names: bool,
     pub live: Live,
-    /// Fixed languages; empty detects them.
-    pub languages: Vec<String>,
+    // No language setting yet: Parakeet v3 detects the language itself, and no engine takes a
+    // fixed one (a `languages` stored by an earlier build is ignored on read).
     /// Echo cancellation for speakers.
     pub aec: bool,
     pub both: Both,
@@ -79,7 +79,6 @@ impl Default for RecordingSettings {
             follow_mute: true,
             read_names: true,
             live: Live::Adaptive,
-            languages: Vec::new(),
             aec: true,
             both: Both::Combined,
             wait_teams_min: 15,
@@ -95,6 +94,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A language stored by an earlier build is ignored, not an error.
+    #[test]
+    fn a_stored_language_is_ignored() {
+        let s: RecordingSettings =
+            serde_json::from_value(json!({"languages": ["uk"], "aec": false})).unwrap();
+        assert!(!s.aec);
+        assert!(serde_json::to_value(&s).unwrap().get("languages").is_none());
+    }
+
     #[test]
     fn missing_fields_take_their_defaults() {
         let s: RecordingSettings = serde_json::from_value(json!({"calendar": "always"})).unwrap();
@@ -104,7 +112,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(RecordingSettings::default()).unwrap(),
             json!({"calendar": "ask", "otherCalls": "ask", "remindTell": true, "followMute": true,
-                "readNames": true, "live": "adaptive", "languages": [], "aec": true,
+                "readNames": true, "live": "adaptive", "aec": true,
                 "both": "combined", "waitTeamsMin": 15, "keepAudio": false,
                 "liveCapable": null})
         );

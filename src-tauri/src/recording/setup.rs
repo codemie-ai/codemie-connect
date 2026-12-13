@@ -334,14 +334,6 @@ pub fn apply(current: &RecordingSettings, data: &Value) -> Result<RecordingSetti
             "live" => matches!(v.as_str(), Some("adaptive" | "during" | "after")),
             "both" => matches!(v.as_str(), Some("combined" | "teamsFirst" | "ask")),
             "waitTeamsMin" => matches!(v.as_i64(), Some(0 | 5 | 15 | 30)),
-            "languages" => v.as_array().is_some_and(|l| {
-                l.len() <= 5
-                    && l.iter().all(|x| {
-                        x.as_str().is_some_and(|s| {
-                            (2..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_lowercase())
-                        })
-                    })
-            }),
             _ => v.is_boolean(),
         };
         if !ok {
@@ -611,7 +603,10 @@ mod tests {
             "set by the test only"
         );
         assert!(apply(&s, &json!({"teleport": true})).is_err());
-        assert!(apply(&s, &json!({"languages": ["en", "uk"]})).is_ok());
+        assert!(
+            apply(&s, &json!({"languages": ["en", "uk"]})).is_err(),
+            "no language setting yet"
+        );
     }
 
     /// The `recording` feature, on while its flag is.

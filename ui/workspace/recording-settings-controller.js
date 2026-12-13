@@ -30,7 +30,6 @@ const NUMBERS = new Set(['waitTeamsMin']);
 function valueOf(key, el) {
   if (el.type === 'checkbox') return !!el.checked;
   if (NUMBERS.has(key)) return Number(el.value);
-  if (key === 'languages') return el.value ? [el.value] : [];
   return el.value;
 }
 

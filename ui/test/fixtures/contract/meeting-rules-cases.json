@@ -371,7 +371,6 @@
         "calendar": "ask",
         "followMute": true,
         "keepAudio": false,
-        "languages": [],
         "live": "adaptive",
         "liveCapable": null,
         "otherCalls": "ask",

@@ -455,11 +455,9 @@ export function recordingPanel(s, ctx = {}) {
       <div class="ws-actions">${action}</div>
     </div>`;
   }).join('');
-  const language = (r.languages || [])[0] || '';
   const transcription = card({
     title: 'Transcription', iconName: 'wave', attrs: { id: 'rec-transcription' },
     body: `<div class="rec-models"><span class="ws-field-label">Speech models</span>${models}<p class="rec-attrib">Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0. Streaming Sortformer 4spk v2 by NVIDIA, CC-BY-4.0. Stored in Connect’s data folder.</p></div>
-      ${settingRow({ title: 'Language', text: 'What people speak in your calls.', control: recSelect('languages', [['', 'Detect automatically'], ['en', 'English'], ['de', 'German'], ['uk', 'Ukrainian'], ['pl', 'Polish'], ['fr', 'French'], ['es', 'Spanish']], language, 'Language') })}
       ${settingRow({ title: 'Echo cancellation for speakers', text: 'Use when you’re on speakers, not a headset: takes Teams’ sound out of your mic.', control: recSwitch('aec', r.aec !== false, 'Echo cancellation for speakers') })}`,
   });
   const both = card({
