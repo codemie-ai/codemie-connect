@@ -45,11 +45,18 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2.12.2 --no-audit --no-fund
 
+      - name: Stage the speech runtime
+        run: scripts/stage-speech.sh
+
+      # tauri.speech.macos.json puts the speech libraries in Contents/Frameworks.
       - name: Build macOS app and DMG
         working-directory: src-tauri
         env:
           CI: true
-        run: tauri build --bundles app dmg --no-sign
+        run: tauri build --bundles app dmg --no-sign --config tauri.speech.macos.json
+
+      - name: Check the speech runtime is in the app
+        run: scripts/check-speech-bundle.sh "src-tauri/target/release/bundle/macos/$(jq -r .productName src-tauri/tauri.conf.json).app"
 
       - name: Normalize filenames
         working-directory: src-tauri/target/release/bundle/dmg

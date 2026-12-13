@@ -60,8 +60,9 @@ build: ## Stage, verify and build the .app + DMG (build-installer.sh)
 build-fast: | $(NODE_BIN) ## Same as build, reusing the staged runtime
 	./build-installer.sh --skip-stage
 
-build-app: | $(NODE_BIN) ## Plain Tauri build, no verification (UI-only changes)
-	cd $(TAURI_DIR) && CI=true $(CARGO) tauri build
+build-app: | $(NODE_BIN) ## Plain Tauri build with the speech runtime, no verification (UI-only changes)
+	scripts/stage-speech.sh
+	cd $(TAURI_DIR) && CI=true $(CARGO) tauri build --config tauri.speech.macos.json
 
 sign: ## Sign the .app + DMG (needs .env.signing)
 	./sign-dmg.sh

@@ -122,15 +122,9 @@ step "[5/5] Verifying the produced bundle"
 for n in $(node -e "process.stdout.write(Object.keys(require(process.argv[1]).packages['node_modules/@codemieai/code'].bin).join(' '))" "$CLI_DIR/package-lock.json"); do
   [ -x "$RES/bin/$n" ] || fail "bundle is missing the $n command: $RES/bin/$n"
 done
-[ -f "$APP/Contents/Frameworks/libnemo_speech_asr_c.2.dylib" ] || fail "bundle is missing the speech runtime in Contents/Frameworks"
-[ -f "$RES/licenses/nemo-speech/NOTICE" ] || fail "bundle is missing NeMo-Speech.cpp's NOTICE"
-[ -f "$RES/licenses/THIRD-PARTY-NOTICES" ] || fail "bundle is missing THIRD-PARTY-NOTICES"
-# CoreAudio's process-tap calls are macOS 14.2+; linked strong, the app won't start on 10.15–14.1.
-CA_IMPORTS="$(nm -m "$TARGET_DIR/release/app" | grep '(from CoreAudio)' || true)"
-[ -n "$CA_IMPORTS" ] || fail "nm shows no CoreAudio import in $TARGET_DIR/release/app; the weak-link check can't run"
-STRONG_CA="$(echo "$CA_IMPORTS" | grep -v 'weak external' || true)"
-[ -z "$STRONG_CA" ] || fail "CoreAudio is linked strong (build.rs weak-links it):
-$STRONG_CA"
+# The speech libraries in Frameworks, their notices, and CoreAudio weak-linked (CI and the release
+# workflow run the same check).
+"$ROOT/scripts/check-speech-bundle.sh" "$APP" || fail "the speech runtime check failed"
 [ ! -e "$RES/node" ] || fail "Node is bundled again: $RES/node (it is downloaded on first launch)"
 [ ! -e "$RES/cli" ] || fail "the CLI is bundled again: $RES/cli (it is installed on first launch)"
 
