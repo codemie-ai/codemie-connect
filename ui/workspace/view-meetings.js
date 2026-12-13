@@ -26,6 +26,7 @@ import {
 } from './view-meeting-tabs.js';
 import { FILE_MANAGER } from './platform.js';
 import { headChip, recordingNow, sourceMarks } from './view-meeting-sources.js';
+import { canRecordNow, recorderView } from './recorder-model.js';
 
 /** Meetings' sections (spec "Page sections"): the list, pinned to Today as "From your meetings"
  *  (the `meetings` widget), and the meeting's four tabs, `mtg-<tab>` for each of `TABS`. Who was
@@ -494,9 +495,11 @@ export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const chipSlots = knPill ? slots.filter(x => x.plugin !== 'obsidian') : slots;
   const review = mc.review.length && !p.tasksShown && tabsOf(m).length ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-tab', size: 'sm', attrs: { 'data-tab': 'tasks' } }) : '';
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
+  // Record now (any call) while the feature is on and nothing records or waits for a call.
+  const recordCall = canRecordNow(recorderView({ snapshot: p.s }, p.now)) ? button('Record a call', { action: 'rec-record-any', size: 'sm', iconName: 'record-ring', className: 'rec-record-btn', title: 'Record now: Zoom, Google Meet or any call' }) : '';
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
+      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${recordCall}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;

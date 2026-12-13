@@ -989,6 +989,127 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       assert(errors.length === 0, errors.join('\n'));
     });
     await context.close().catch(() => {});
-  
+
+    // A Record button people find (spec addendum 2026-12-13): the labelled button and its menu,
+    // the one-time hint, the Meetings header's Record a call, and Record now into a new ad-hoc
+    // call. Both themes at 1000 and 1440 px; the top bar keeps the word Record and never
+    // overflows. Screenshots in `recording/`, named `<what>-<theme>-<width>`.
+    const recShots = `${(process.env.RECORDING_SHOTS || OUT).replace(/\/$/, '')}/recording`;
+    const HINT = 'New: record any call from here: Zoom, Google Meet, Teams.';
+    /** Nothing leaves the window or the top bar, the right group doesn't run into the centre
+     *  control, the word Record shows whole, and the hint (when there) stays in the window. */
+    const fits = async (pg, what) => {
+      const fit = await pg.evaluate(() => {
+        const bar = document.querySelector('.ws-topbar');
+        const box = bar.getBoundingClientRect();
+        const right = document.querySelector('.ws-topbar-right').getBoundingClientRect();
+        const ctl = document.querySelector('.ws-topbar > .rec-ctl, .ws-topbar > .rec-ctl-wrap')?.getBoundingClientRect();
+        const word = document.querySelector('.rec-mic-label > span');
+        const hint = document.querySelector('.rec-hint')?.getBoundingClientRect();
+        const panes = [...document.querySelectorAll('.ws-main, .ws-mtg-list, .ws-mtg-detail, .ws-mtg-list-body')].filter(el => el.clientWidth > 0);
+        return {
+          page: document.documentElement.scrollWidth - window.innerWidth,
+          bar: bar.scrollWidth - bar.clientWidth,
+          panes: Math.max(0, ...panes.map(el => el.scrollWidth - el.clientWidth)),
+          outside: [...document.querySelectorAll('.ws-topbar-right > *')].filter(el => { const r = el.getBoundingClientRect(); return r.width && (r.left < box.left || r.right > box.right + 0.5); }).length,
+          overlap: !!ctl && ctl.width > 0 && ctl.right > right.left - 4,
+          clipped: !!word && (word.offsetWidth === 0 || word.scrollWidth > word.clientWidth),
+          hint: !!hint && (hint.left < 0 || hint.right > window.innerWidth),
+        };
+      });
+      assert(fit.page <= 0 && fit.bar <= 0 && fit.panes <= 0 && !fit.outside && !fit.overlap && !fit.clipped && !fit.hint, `${what}: ${JSON.stringify(fit)}`);
+    };
+    for (const theme of ['dark', 'light']) {
+      for (const width of [1000, 1440]) {
+        const tag = `${theme}-${width}`;
+        const { page: pg, context: ctx, errors: errs } = await open({ theme, width, height: 900, hash: '#/meetings/mtg-parnell/notes', meetings: true, localPrefs: { 'codemie.recording.setup': '1' } });
+        const shoot = async name => { await pg.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove())); await pg.screenshot({ path: `${recShots}/${name}-${tag}.png` }); };
+        const flag = () => pg.evaluate(() => localStorage.getItem('codemie.recording.hint'));
+        await check(`recording: the labelled Record button, its menu and hint, Record a call, Record now (${tag})`, async () => {
+          await pg.waitForSelector('.ws-dock[data-page="meetings"] .ws-mtg-head');
+          assert(await pg.locator('.rec-mic-label, .rec-hint, [data-action="rec-record-any"]').count() === 0, 'nothing of it with the feature off');
+          // The feature on and nothing records: the labelled button and, the first time, its hint.
+          await pg.evaluate(() => window.__recorder({ state: 'idle' }, null));
+          await pg.waitForSelector('.ws-topbar-right .rec-mic-label');
+          assert((await pg.locator('.rec-mic-label').innerText()).trim() === 'Record', await pg.locator('.rec-mic-label').innerText());
+          await pg.waitForSelector('.rec-hint');
+          const hint = await pg.locator('.rec-hint').innerText();
+          assert(hint.includes(HINT) && hint.includes('Got it'), hint);
+          await fits(pg, 'with the hint');
+          await shoot('record-hint');
+          // Got it: the hint goes and the flag is saved.
+          await pg.click('.rec-hint [data-action="rec-hint-dismiss"]');
+          await pg.waitForSelector('.rec-hint', { state: 'detached' });
+          assert(await flag() === '1', 'Got it saves the flag');
+          await fits(pg, 'idle');
+          await shoot('record-button-idle');
+          // Opening the menu counts as seeing the hint too.
+          await pg.evaluate(() => { localStorage.removeItem('codemie.recording.hint'); window.__refresh(); });
+          await pg.waitForSelector('.rec-hint');
+          await pg.click('.rec-mic-label');
+          await pg.waitForSelector('.rec-mic-menu[open] .rec-mic-panel');
+          // (The details' toggle event comes a moment after the click.)
+          await pg.waitForSelector('.rec-hint', { state: 'detached', timeout: 2000 }).catch(() => {});
+          assert(await pg.locator('.rec-hint').count() === 0, `the hint goes as the menu opens ${JSON.stringify({ flag: await flag(), errs })}`);
+          assert(await flag() === '1', 'opening the menu saves the flag');
+          // Record now first, then Record next Teams call, Teams meetings today, settings.
+          const items = await pg.locator('.rec-mic-menu[open] .rec-mic-panel > :is(.ws-menu-item, .ws-menu-label, .rec-menu-meeting)').allInnerTexts();
+          assert(items[0].includes('Record now') && items[0].includes('Zoom, Google Meet or any call'), JSON.stringify(items));
+          assert(items[1].includes('Record next Teams call') && items.at(-1).includes('Recording settings'), JSON.stringify(items));
+          const teams = items.findIndex(t => t.includes('Teams meetings today'));
+          assert(teams === -1 || (teams === 2 && items.length > 4), JSON.stringify(items));
+          const panel = await pg.evaluate(() => { const r = document.querySelector('.rec-mic-menu[open] .rec-mic-panel').getBoundingClientRect(); return { left: r.left, right: r.right, width: window.innerWidth }; });
+          assert(panel.left >= 0 && panel.right <= panel.width, `the menu leaves the window ${JSON.stringify(panel)}`);
+          await fits(pg, 'menu open');
+          await shoot('record-menu-open');
+          await pg.click('.rec-mic-label');
+          await pg.waitForSelector('.rec-mic-menu[open]', { state: 'detached' });
+          // The Meetings header's Record a call, inside its section.
+          const head = '.ws-mtg-head [data-action="rec-record-any"]';
+          assert((await pg.locator(head).innerText()).trim() === 'Record a call', await pg.locator(head).innerText());
+          const inPane = await pg.evaluate(sel => { const b = document.querySelector(sel).getBoundingClientRect(); const p = document.querySelector(sel).closest('.ws-pane').getBoundingClientRect(); return b.left >= p.left && b.right <= p.right - 1; }, head);
+          assert(inPane, 'Record a call leaves the meeting’s section');
+          await fits(pg, 'Meetings header');
+          await shoot('meetings-record-a-call');
+          // The widest top bar: a Teams call in the centre beside the labelled button, from the
+          // narrowest window up (the sync text gives way first).
+          await pg.evaluate(() => window.__recorder({ state: 'idle', call: { stamp: '2026-12-13_140000', started: Math.floor(Date.now() / 1000) - 60, title: 'Weekly product and engineering sync for the whole team', people: [] } }, null));
+          await pg.waitForSelector('.ws-topbar > .rec-ctl');
+          await shoot('record-button-call');
+          for (const w of [1000, 1100, 1200, 1320, 1440]) {
+            await pg.setViewportSize({ width: w, height: 900 });
+            await pg.waitForTimeout(50);
+            await fits(pg, `a Teams call at ${w} px`);
+          }
+          await pg.setViewportSize({ width, height: 900 });
+          await pg.evaluate(() => window.__recorder({ state: 'idle' }, null));
+          await pg.waitForSelector('.ws-topbar > .rec-ctl', { state: 'detached' });
+          // Record now (from the menu at 1000 px, from the header at 1440): native records at once
+          // into a new ad-hoc meeting named after Zoom.
+          const before = (await calls(pg, 'recording_act')).length;
+          if (width < 1440) {
+            await pg.click('.rec-mic-label');
+            await pg.click('.rec-mic-menu[open] [data-action="rec-record-any"]');
+          } else {
+            await pg.click(head);
+          }
+          await pg.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'recording_act').length > n, before);
+          assert(JSON.stringify(await lastCall(pg, 'recording_act')) === '{"action":"record_any"}', JSON.stringify(await lastCall(pg, 'recording_act')));
+          await pg.waitForSelector('.ws-topbar .rec-pill');
+          assert(await pg.locator('.rec-pill').getAttribute('aria-label') === 'Recording Zoom call · 14:05', await pg.locator('.rec-pill').getAttribute('aria-label'));
+          if (width >= 1440) assert((await pg.locator('.rec-pill-title').innerText()) === 'Zoom call · 14:05', await pg.locator('.rec-pill-title').innerText());
+          assert(await pg.locator('.rec-mic-label').count() === 0 && await pg.locator('.rec-mic .rec-mic-dot-red').count() === 1, 'the icon with its red dot while it records');
+          assert(await pg.locator('[data-action="rec-record-any"]').count() === 0, 'no Record a call while it records');
+          await fits(pg, 'recording');
+          await shoot('record-any-recording');
+          // Open meeting: the new call's page.
+          await pg.click('.rec-pop > summary');
+          await pg.click('.rec-pop[open] [data-action="rec-open-meeting"]');
+          await pg.waitForFunction(() => document.querySelector('.ws-mtg-head h2')?.textContent.includes('Zoom call · 14:05'));
+          assert(errs.length === 0, errs.join('\n'));
+        });
+        await ctx.close().catch(() => {});
+      }
+    }
   }
 }

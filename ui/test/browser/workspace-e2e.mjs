@@ -982,6 +982,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     recording_act: d => {
       calls.push(['recording_act', clone(d)]);
       if (d.action === 'stop') { s.recorder = { state: 'idle' }; s.revision++; emit('workspace:changed'); }
+      // Record now with no calendar meeting on: Zoom holds the mic, so native records into a new
+      // ad-hoc meeting named after it, and answers the recorder.
+      if (d.action === 'record_any') {
+        const stamp = '2026-12-13_140500';
+        const id = `call:${stamp}`;
+        const since = now();
+        if (!meetingRec(id)) {
+          const at = new Date(since * 1000).toISOString();
+          s.records.push({ id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: since, data: { eventId: id, title: 'Zoom call · 14:05', start: at, end: at, state: 'pending', adhoc: { people: [] }, transcriptIds: [], docs: [], recordings: [{ stamp, start: since, end: null, state: 'recording', error: null }] } });
+        }
+        s.recorder = { state: 'recording', stamp, meetingId: id, since, live: { mode: 'live' } };
+        s.revision++; emit('workspace:changed');
+        return { recorder: clone(s.recorder) };
+      }
       return { done: true };
     },
     meeting_set: d => {

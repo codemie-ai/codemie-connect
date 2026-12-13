@@ -1,10 +1,11 @@
 // The recorder in the top bar (spec §10, prototype states 3–10 and 13): the centre control (Join &
 // record, Record, Cancel, the red pill with its popover, Transcribing…, the amber problem) and the
-// idle mic button with its menu in the right group. Pure: a `recorderView` in, HTML out.
+// Record button with its menu in the right group. Pure: a `recorderView` in, HTML out.
 import { escapeHtml as e } from './store.js';
 import { icon, teamsGlyph } from './icons.js';
 import { button, toggle } from './ui.js';
 import { THIS_COMPUTER } from './platform.js';
+import { canRecordNow } from './recorder-model.js';
 
 const recDot = (cls = '') => `<span class="rec-dot${cls ? ` ${cls}` : ''}" aria-hidden="true"></span>`;
 const menuItem = (label, action, iconName, attrs = '') => `<button type="button" role="menuitem" class="ws-menu-item" data-action="${action}"${attrs}>${icon(iconName)}<span>${e(label)}</span></button>`;
@@ -60,14 +61,26 @@ export function recorderControl(v) {
   }
 }
 
-/** The mic button in the right group and its menu, in the same place while the feature is on. */
+/** The hint under the labelled Record button, until Got it or the menu's first opening. */
+const HINT = 'New: record any call from here: Zoom, Google Meet, Teams.';
+
+/** The Record button in the right group and its menu, in the same place while the feature is
+ *  on (spec addendum 2026-12-13). While nothing records or waits it is a labelled "● Record"
+ *  with Record now first, and `v.hint` adds the one-time hint under it; armed or recording it is
+ *  the mic icon with its dot. */
 export function micMenu(v) {
   if (!v || v.kind === 'hidden') return '';
   const live = v.kind === 'recording' || v.kind === 'problem';
   const armed = v.kind === 'armed';
-  const dot = live ? '<span class="rec-mic-dot rec-mic-dot-red" aria-hidden="true"></span>' : armed ? '<span class="rec-mic-dot rec-mic-dot-green" aria-hidden="true"></span>' : '';
-  const label = live ? 'Recording now' : armed ? 'Records the next call' : 'Recording';
-  const summary = `<summary class="ws-btn ws-btn-ghost ws-btn-icon rec-mic" aria-label="${label}" title="${label}">${icon('mic')}${dot}</summary>`;
+  const labelled = canRecordNow(v);
+  let summary;
+  if (labelled) {
+    summary = `<summary class="ws-btn rec-mic rec-mic-label" title="Record now or the next Teams call">${recDot('rec-dot-red')}<span>Record</span>${icon('chevron-down', 'rec-mic-caret')}</summary>`;
+  } else {
+    const dot = live ? '<span class="rec-mic-dot rec-mic-dot-red" aria-hidden="true"></span>' : '<span class="rec-mic-dot rec-mic-dot-green" aria-hidden="true"></span>';
+    const label = live ? 'Recording now' : 'Records the next Teams call';
+    summary = `<summary class="ws-btn ws-btn-ghost ws-btn-icon rec-mic" aria-label="${label}" title="${label}">${icon('mic')}${dot}</summary>`;
+  }
   const settings = menuItem('Recording settings', 'settings-tab', 'settings', ' data-tab="meetings-recording"');
   let body;
   if (live) {
@@ -77,8 +90,11 @@ export function micMenu(v) {
       const sub = `${m.at}–${m.until}${m.mins > 0 && m.mins < 60 ? ` · in ${m.mins} min` : m.mins <= 0 ? ' · now' : ''}`;
       return `<div class="rec-menu-meeting">${teamsGlyph}<span class="rec-menu-copy"><strong>${e(m.title)}</strong><small>${e(sub)}</small></span>${button('Join & record', { action: 'rec-join', size: 'sm', attrs: { 'data-id': m.id } })}</div>`;
     };
-    const first = armed ? menuItem('Cancel “Record next call”', 'rec-cancel', 'close') : menuItem('Record next call', 'rec-record', 'record-ring');
+    const recordNow = `<button type="button" role="menuitem" class="ws-menu-item rec-menu-now" data-action="rec-record-any">${recDot('rec-dot-red')}<span class="rec-menu-copy"><strong>Record now</strong><small>Zoom, Google Meet or any call</small></span></button>`;
+    const first = armed ? menuItem('Cancel “Record next Teams call”', 'rec-cancel', 'close') : `${recordNow}${menuItem('Record next Teams call', 'rec-record', 'record-ring')}`;
     body = `${first}${v.upcoming.length ? `<hr><div class="ws-menu-label">Teams meetings today</div>${v.upcoming.slice(0, 4).map(row).join('')}` : ''}<hr>${settings}`;
   }
-  return `<details class="ws-menu ws-menu-right rec-mic-menu" data-menu="rec-mic">${summary}<div class="ws-menu-panel rec-mic-panel" role="menu">${body}</div></details>`;
+  const menu = `<details class="ws-menu ws-menu-right rec-mic-menu" data-menu="rec-mic">${summary}<div class="ws-menu-panel rec-mic-panel" role="menu">${body}</div></details>`;
+  if (!labelled || !v.hint) return menu;
+  return `<div class="rec-mic-wrap">${menu}<div class="rec-hint" role="note"><p>${e(HINT)}</p>${button('Got it', { action: 'rec-hint-dismiss', size: 'sm' })}</div></div>`;
 }

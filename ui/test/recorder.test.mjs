@@ -47,17 +47,41 @@ test('a part still recording as the feature turns off keeps its pill and Stop', 
   assert.doesNotMatch(micMenu(v), /rec-join/);
 });
 
-test('idle shows the mic menu with Join & record for upcoming Teams meetings', () => {
+/** The button's summary, and its menu's panel. */
+const summaryOf = html => html.match(/<summary[^]*?<\/summary>/)?.[0] || '';
+const panelOf = html => html.match(/<div class="ws-menu-panel rec-mic-panel"[^]*$/)?.[0] || '';
+
+test('idle shows a labelled Record button: Record now, Record next Teams call, the Teams meetings, settings', () => {
   const records = [event('sync', 'Weekly sync', NOW + 20 * MIN), event('lunch', 'Lunch', NOW + 60 * MIN, { teams: false }), event('past', 'Standup', NOW - 30 * MIN)];
   const v = recorderView(state({ records }), NOW);
   assert.equal(v.kind, 'idle');
   assert.equal(recorderControl(v), '', 'nothing in the centre');
   const menu = micMenu(v);
-  assert.match(menu, /data-action="rec-record"[^>]*>.*Record next call/s);
-  assert.match(menu, /Weekly sync/);
-  assert.match(menu, /data-action="rec-join"[^>]*data-id="sync"/);
-  assert.doesNotMatch(menu, /Lunch|Standup/, 'only Teams meetings still to come');
-  assert.match(menu, /data-action="settings-tab"[^>]*data-tab="meetings-recording"/);
+  const summary = summaryOf(menu);
+  assert.match(summary, /rec-mic-label/);
+  assert.match(summary, /rec-dot-red/, 'a red dot');
+  assert.match(summary, /<span>Record<\/span>/, 'the word Record shows');
+  const panel = panelOf(menu);
+  assert.match(panel, /data-action="rec-record-any"[^>]*>[^]*Record now[^]*Zoom, Google Meet or any call/);
+  assert.match(panel, /data-action="rec-record"[^>]*>[^]*Record next Teams call/);
+  assert.match(panel, /Weekly sync/);
+  assert.match(panel, /data-action="rec-join"[^>]*data-id="sync"/);
+  assert.doesNotMatch(panel, /Lunch|Standup/, 'only Teams meetings still to come');
+  assert.match(panel, /data-action="settings-tab"[^>]*data-tab="meetings-recording"/);
+  const at = [panel.indexOf('rec-record-any'), panel.indexOf('"rec-record"'), panel.indexOf('Weekly sync'), panel.indexOf('Recording settings')];
+  assert.ok(at.every(i => i > 0) && at[0] < at[1] && at[1] < at[2] && at[2] < at[3], `in order: ${at}`);
+  assert.doesNotMatch(menu, /Record next call</, 'the old wording is gone');
+});
+
+test('the labelled Record button shows whenever nothing records or waits: soon, a Teams call, transcribing', () => {
+  const soon = recorderView(state({ records: [event('sync', 'Weekly sync', NOW + 2 * MIN)] }), NOW);
+  const call = recorderView(state({ recorder: { state: 'idle', call: { stamp: 's', started: NOW / 1000, title: null, people: [] } } }), NOW);
+  const busy = recorderView(state({ recorder: { state: 'transcribing', stamp: 's', meetingId: 'sync', progress: 0.4 } }), NOW);
+  for (const v of [soon, call, busy]) {
+    const menu = micMenu(v);
+    assert.match(summaryOf(menu), /<span>Record<\/span>/, v.kind);
+    assert.match(panelOf(menu), /data-action="rec-record-any"/, v.kind);
+  }
 });
 
 test('soon shows 3 min before to 4 min after', () => {
@@ -89,8 +113,11 @@ test('armed shows Cancel', () => {
   assert.equal(v.label, 'Records when the call starts');
   assert.deepEqual(v.actions, ['cancel']);
   assert.match(recorderControl(v), /data-action="rec-cancel"/);
-  assert.match(micMenu(v), /rec-mic-dot-green/);
-  assert.match(micMenu(v), /Cancel “Record next call”/);
+  const menu = micMenu(v);
+  assert.match(menu, /rec-mic-dot-green/);
+  assert.doesNotMatch(summaryOf(menu), /<span>Record<\/span>/, 'the icon, not the label');
+  assert.match(menu, /data-action="rec-cancel"[^>]*>[^]*Cancel “Record next Teams call”/);
+  assert.doesNotMatch(menu, /rec-record-any/);
 });
 
 test('recording shows red clock and Stop and opens the popover', () => {
@@ -110,7 +137,31 @@ test('recording shows red clock and Stop and opens the popover', () => {
   assert.match(html, /Morning all/);
   assert.match(html, /Mute recording of my mic/);
   assert.match(html, /data-action="rec-open-meeting"[^>]*data-id="sync"/);
-  assert.match(micMenu(v), /rec-mic-dot-red/);
+  const menu = micMenu(v);
+  assert.match(menu, /rec-mic-dot-red/);
+  assert.doesNotMatch(summaryOf(menu), /<span>Record<\/span>/, 'the icon with its red dot, not the label');
+  assert.match(menu, /data-action="rec-stop"[^>]*>[^]*Stop recording/);
+  assert.doesNotMatch(menu, /rec-record-any/);
+});
+
+// ---------------------------------------------------------------- the one-time hint
+
+const HINT = 'New: record any call from here: Zoom, Google Meet, Teams.';
+
+test('the hint shows under the labelled Record button while it is wanted, with Got it', () => {
+  const idle = recorderView(state(), NOW);
+  const html = micMenu({ ...idle, hint: true });
+  assert.ok(html.includes(HINT));
+  assert.match(html, /<div class="rec-hint" role="note">[^]*data-action="rec-hint-dismiss"[^>]*>[^]*Got it/);
+  assert.ok(html.indexOf('</details>') < html.indexOf(HINT), 'under the button, outside its menu');
+  assert.ok(!micMenu({ ...idle, hint: false }).includes(HINT), 'not once the flag is set');
+  assert.ok(!micMenu(idle).includes(HINT));
+  // Not while the button is the icon: armed or recording.
+  for (const recorder of [{ state: 'armed', meetingId: null, at: NOW / 1000, by: 'record' }, recording()]) {
+    assert.ok(!micMenu({ ...recorderView(state({ recorder }), NOW), hint: true }).includes(HINT), recorder.state);
+  }
+  // Nothing at all with the feature off.
+  assert.equal(micMenu({ ...recorderView(state({ features: [] }), NOW), hint: true }), '');
 });
 
 test('not live-capable popover says transcript after the call', () => {
@@ -174,6 +225,44 @@ test('with no live lines the popover listens, and says so when the transcript co
   const listening = recorderView(state({ recorder: recording() }), NOW);
   assert.match(recorderControl(listening), /Listening…/);
   assert.doesNotMatch(recorderControl(recorderView(state({ recorder: recording({ live: { mode: 'after' } }), recording: { lines: [{ who: 'You', text: 'stale' }] } }), NOW)), /stale|Listening/);
+});
+
+/** A recording controller over fakes: `calls` records its writes and renders, `saved` its prefs. */
+function recHarness(saved = {}) {
+  const calls = { mutate: [], render: 0 };
+  const prefs = { get: key => saved[key] || '', set: (key, value) => { saved[key] = value; } };
+  const ctl = createRecordingController({
+    state: { recording: newRecordingView() }, snap: () => ({ features: ['recording'] }),
+    mutate: async (op, data) => { calls.mutate.push([op, data]); return {}; }, query: async () => ({}),
+    render: async () => { calls.render++; }, toast: () => {}, route: () => {}, prefs,
+  });
+  return { ctl, calls, saved };
+}
+
+test('Record now asks native to record any call, as Record asks for the next Teams call', async () => {
+  const { ctl, calls } = recHarness();
+  await ctl.handle('rec-record-any', { dataset: {} });
+  await ctl.handle('rec-record', { dataset: {} });
+  assert.deepEqual(calls.mutate, [['recording_act', { action: 'record_any' }], ['recording_act', { action: 'record' }]]);
+});
+
+test('the hint is wanted until Got it, then never again', async () => {
+  const { ctl, calls, saved } = recHarness();
+  assert.equal(ctl.hint(), true);
+  await ctl.handle('rec-hint-dismiss', { dataset: {} });
+  assert.equal(saved['codemie.recording.hint'], '1');
+  assert.equal(ctl.hint(), false);
+  assert.equal(calls.render, 1, 'the top bar draws without it');
+  assert.deepEqual(calls.mutate, [], 'a preference only');
+  assert.equal(recHarness({ 'codemie.recording.hint': '1' }).ctl.hint(), false, 'a later start keeps it gone');
+});
+
+test('opening the Record menu counts as seeing the hint', () => {
+  const { ctl, saved } = recHarness();
+  assert.equal(ctl.menuOpened(), true, 'the first opening sets the flag');
+  assert.equal(saved['codemie.recording.hint'], '1');
+  assert.equal(ctl.hint(), false);
+  assert.equal(ctl.menuOpened(), false, 'later openings change nothing');
 });
 
 test('the popover’s lines draw for any view, even one that isn’t recording yet', async () => {

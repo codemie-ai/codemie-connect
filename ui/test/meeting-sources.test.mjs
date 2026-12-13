@@ -306,6 +306,28 @@ test('the header chip counts hours and Stop is the top bar’s own action', () =
   assert.doesNotMatch(page(snapshot({ feature: false, records: [recording()], recorder: live() })), /rec-head-chip|rec-live/);
 });
 
+test('the Meetings header offers Record a call while nothing records or waits', () => {
+  const head = html => html.match(/<header class="ws-mtg-head">[^]*?<\/header>/)?.[0] || '';
+  const recordCall = /<button [^>]*data-action="rec-record-any"[^>]*>[^]*?<span>Record a call<\/span><\/button>/;
+  const soon = ev('soon', { title: 'Design review', start: iso(NOW + 2 * 60_000), end: iso(NOW + 32 * 60_000) });
+  for (const [what, recorder, records] of [
+    ['idle', null, []],
+    ['soon', null, [soon]],
+    ['transcribing', { state: 'transcribing', stamp: STAMP, meetingId: 'sync', progress: 0.4 }, []],
+  ]) {
+    assert.match(head(page(snapshot({ records: [meetingRec(), ...records], recorder }))), recordCall, what);
+  }
+  for (const [what, s] of [
+    ['recording', snapshot({ records: [recording()], recorder: live() })],
+    ['recording elsewhere', snapshot({ records: [meetingRec()], recorder: live({ meetingId: 'elsewhere' }) })],
+    ['armed', snapshot({ records: [meetingRec()], recorder: { state: 'armed', meetingId: null, at: SINCE, by: 'record' } })],
+    ['the feature off', snapshot({ feature: false, records: [meetingRec()] })],
+  ]) {
+    assert.ok(head(page(s)), `${what}: the header is there`);
+    assert.doesNotMatch(page(s), /rec-record-any/, what);
+  }
+});
+
 test('the Transcript tab shows the live lines under the status line, newest at the bottom', () => {
   const html = liveTab(live(), liveRead(sayings));
   const at = [html.indexOf('Live</strong> · on'), html.indexOf('Let us start'), html.indexOf('I have the plan')];

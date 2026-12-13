@@ -312,10 +312,11 @@ const shellMarkup = () => {
   });
 };
 
-/** The top bar's recorder, or null with recording off (the top bar as before). */
+/** The top bar's recorder, or null with recording off (the top bar as before); `hint` while the
+ *  Record button's one-time hint is still wanted. */
 function recordingShown() {
   const v = recorderView({ snapshot: snap(), recording: state.recording });
-  return v.kind === 'hidden' ? null : v;
+  return v.kind === 'hidden' ? null : { ...v, hint: !!recordingUi?.hint() };
 }
 
 /** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
@@ -2924,6 +2925,8 @@ document.addEventListener('toggle', ev => {
   const menu = ev.target;
   if (!menu.matches?.('details.ws-menu') || !menu.open) return;
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu) other.removeAttribute('open');
+  // The Record menu opened: its one-time hint goes, now and for good.
+  if (menu.dataset.menu === 'rec-mic' && recordingUi?.menuOpened()) for (const el of document.querySelectorAll('.rec-hint')) el.remove();
 }, true);
 document.addEventListener('click', ev => {
   for (const menu of document.querySelectorAll('details.ws-menu[open]')) if (!menu.contains(ev.target)) menu.removeAttribute('open');

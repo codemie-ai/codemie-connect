@@ -6,6 +6,8 @@ import { featureOn } from './selectors.js';
 import { sizeOf } from './view-recording-setup.js';
 
 const SETUP_SHOWN = 'codemie.recording.setup';
+// Set once the Record button's hint is dismissed or its menu has opened.
+const HINT_SEEN = 'codemie.recording.hint';
 const STEPS = ['perms', 'model', 'test', 'keep', 'done'];
 
 export const newRecordingView = () => ({
@@ -37,7 +39,7 @@ function valueOf(key, el) {
 const downloadShape = status => JSON.stringify((status?.models || []).map(m => [m.id, m.state?.state, !!m.download?.running, m.download?.error || null]));
 
 /**
- * `prefs`: `{get, set}` for the once-only setup flag. `patch(models)`: updates the download
+ * `prefs`: `{get, set}` for the once-only setup and hint flags. `patch(models)`: updates the download
  * progress shown in place, true when that covered it (else the page redraws). `now`: ms.
  */
 export function createRecordingController({ state, snap, mutate, query, render, toast, route, openSettings = () => route('settings', 'meetings-recording'), openMeeting = id => route('meetings', id), prefs = null, patch = () => false, now = Date.now }) {
@@ -108,6 +110,16 @@ export function createRecordingController({ state, snap, mutate, query, render, 
 
   async function act(action, data = {}) {
     await mutate('recording_act', { action, ...data });
+  }
+
+  /** Whether the Record button's one-time hint is still wanted. */
+  const hint = () => !!prefs && !prefs.get(HINT_SEEN);
+
+  /** The Record menu opened: the hint has done its job. True when this opening set the flag. */
+  function menuOpened() {
+    if (!hint()) return false;
+    prefs.set(HINT_SEEN, '1');
+    return true;
   }
 
   /** Opens Set up recording at its first step (Plugins' Set up, Settings' Set up again). It
@@ -186,6 +198,8 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     const d = el.dataset || {};
     switch (action) {
       case 'rec-record': return act('record');
+      case 'rec-record-any': return act('record_any');
+      case 'rec-hint-dismiss': prefs?.set(HINT_SEEN, '1'); return render();
       case 'rec-join': return act('join_record', { meetingId: d.id });
       case 'rec-stop': return act('stop');
       case 'rec-cancel': return act('cancel');
@@ -229,5 +243,5 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     }
   }
 
-  return { handle, live, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, on: () => featureOn({ snapshot: snap() }, 'recording') };
+  return { handle, live, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, hint, menuOpened, on: () => featureOn({ snapshot: snap() }, 'recording') };
 }

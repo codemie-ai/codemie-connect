@@ -62,6 +62,11 @@ export function problemOf(status) {
  *  when the call ends, as the recorder says or as this computer can't keep up). */
 export const liveMode = (recorder, settings) => (recorder?.live?.mode === 'paused' ? 'paused' : recorder?.live?.mode === 'after' || settings?.liveCapable === false ? 'after' : 'live');
 
+/** Whether Record now can start (spec addendum 2026-12-13): the feature on and nothing recording
+ *  or waiting for the next call. The top bar's labelled Record button, its hint and the Meetings
+ *  header's Record a call show only then; a part being transcribed doesn't stop a new one. */
+export const canRecordNow = v => ['idle', 'soon', 'call', 'transcribing'].includes(v?.kind);
+
 /**
  * What the top bar shows. `state`: `{snapshot, recording: {status, lines, muted}}`; `now` in ms.
  * Returns `{kind, label, clock, actions, …}` where `kind` is hidden | idle | soon | call | armed |

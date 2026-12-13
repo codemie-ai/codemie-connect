@@ -4032,6 +4032,23 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-menu-copy{display:grid;min-width:0}
 .rec-menu-copy strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rec-menu-copy small{font-size:11px;line-height:15px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The labelled Record button (spec addendum 2026-12-13): a red dot and "Record" in a pill tinted
+   red, a little more noticeable than the icon buttons beside it. */
+.rec-dot-red{background:var(--ws-red)}
+.rec-mic-label{gap:6px;padding:0 7px 0 11px;border-radius:14px;border-color:color-mix(in srgb,var(--ws-red) 38%,var(--ws-border));background:color-mix(in srgb,var(--ws-red) 7%,transparent);color:var(--ws-text);cursor:pointer}
+.rec-mic-label:hover,.rec-mic-menu[open]>.rec-mic-label{border-color:color-mix(in srgb,var(--ws-red) 60%,var(--ws-border));background:color-mix(in srgb,var(--ws-red) 13%,transparent);color:var(--ws-text)}
+.rec-mic-label .rec-mic-caret{width:12px;height:12px;color:var(--ws-muted)}
+/* With a control in the centre (a meeting soon, a Teams call, a pass transcribing) the labelled
+   button leaves the centre too little room: the sync status keeps only its icon meanwhile. */
+.ws-topbar:has(>.rec-ctl) .ws-topbar-right:has(.rec-mic-label) .ws-sync-pill>span{display:none}
+.rec-menu-now{height:auto;min-height:40px;padding-block:5px}
+.rec-menu-now>.rec-dot{margin:0 3px}
+/* The one-time hint under it, until Got it or the menu first opens. */
+.rec-mic-wrap{position:relative;display:inline-flex}
+.rec-hint{position:absolute;z-index:30;top:calc(100% + 18px);right:0;width:250px;display:grid;justify-items:start;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));border-radius:10px;background:var(--ws-card);box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:12px;line-height:18px;color:var(--ws-text)}
+.rec-hint::before{content:"";position:absolute;top:-6px;right:36px;width:10px;height:10px;transform:rotate(45deg);border-top:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));border-left:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));background:var(--ws-card)}
+.rec-hint p{margin:0}
+.rec-mic-menu[open]+.rec-hint{display:none}
 /* ---------------------------------------------------------------- Settings › Recording */
 .rec-perms{margin-top:2px;border-top:1px solid var(--ws-border);padding-top:6px}
 .rec-perms-head{display:flex;align-items:center;justify-content:space-between;padding:4px 0}
