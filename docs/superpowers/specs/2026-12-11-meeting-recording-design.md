@@ -465,3 +465,6 @@ transcript.combined.md    written when notes are made from Best of both (evidenc
 - All system sound is recorded during an any-call recording.
 - A browser call is titled "Call".
 - An app that holds the microphone all the time (a noise-removal tool, say) keeps the recording going until you press Stop.
+- Muting in Zoom, Google Meet or any other app isn't followed, so what you say while muted there is recorded. Use **Mute recording of my mic** in the recording's popover instead.
+- A browser that releases the microphone while you're muted (Firefox does) can end the recording 60 s later.
+- A Bluetooth headset may switch to its call profile, with lower sound quality, from the moment Record now starts.
