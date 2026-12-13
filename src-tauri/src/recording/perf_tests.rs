@@ -13,11 +13,13 @@
 //! `SPEECH_TEST_MODELS` set the real engine decodes; otherwise the scripted fake engine does, which
 //! measures Connect's own work without the models'. The call is `SPEECH_TEST_FIXTURE`'s `mic.wav`
 //! (or `REC_PERF_MIC`, e.g. `mic_speakers.wav` for a call without headphones, which echo
-//! cancelling works on) and `remote.wav` looped when it is set, else generated talk.
+//! cancelling works on) and `remote.wav` looped when it is set, else generated talk. It is written
+//! to WAVs once and fed from them a chunk at a time, so the test holds no copy of the call and the
+//! peak memory is Connect's. `[mem]` lines give the memory at each model load and after each phase.
 use super::capture::{self, dsp::Resampler, Audio, SessionMeta, TrackStats, TrackWriter, RATE};
 use super::finish::{self, testkit, Pass};
 use super::live::LiveRun;
-use super::speech::Transcriber;
+use super::speech::{models, nemo, Diarizer, Engine, Transcriber};
 use super::transcribe::LIVE_EVERY;
 use super::voices::NamingInput;
 use std::path::{Path, PathBuf};
@@ -139,6 +141,60 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// This process's resident memory now, MB (macOS); `None` elsewhere.
+fn rss_now_mb() -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+        // SAFETY: fills the `size` bytes of task info it is given, for this process.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                (&mut info as *mut libc::proc_taskinfo).cast(),
+                size,
+            )
+        };
+        (got == size).then_some((info.pti_resident_size / (1024 * 1024)) as i64)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Prints the memory now and the peak so far, after `what`.
+fn mem(what: &str) {
+    println!(
+        "[mem] {what}: now {:?} MB, peak {:?} MB",
+        rss_now_mb(),
+        testkit::peak_rss_mb()
+    );
+}
+
+/// [`Transcriber::nemo`]'s models, each load printed with the memory before and after it.
+fn nemo_counted(models_dir: &Path) -> Transcriber {
+    let model = |id| models::path(models_dir, id).expect("the speech models");
+    let (engine, diarizer) = (model(models::PARAKEET), model(models::SORTFORMER));
+    let (mut engines, mut diarizers) = (0, 0);
+    Transcriber::new(
+        Box::new(move |gpu| {
+            engines += 1;
+            mem(&format!("engine load {engines} (gpu {gpu}), before"));
+            let e = nemo::NemoEngine::load(&engine, gpu)?;
+            mem(&format!("engine load {engines}, after"));
+            Ok(Box::new(e) as Box<dyn Engine>)
+        }),
+        Box::new(move |gpu| {
+            diarizers += 1;
+            mem(&format!("diarizer load {diarizers} (gpu {gpu}), before"));
+            let d = nemo::NemoDiarizer::load(&diarizer, gpu)?;
+            mem(&format!("diarizer load {diarizers}, after"));
+            Ok(Box::new(d) as Box<dyn Diarizer>)
+        }),
+    )
+}
+
 /// The engine: real with the library and the models, else the scripted fake.
 fn transcriber() -> (Transcriber, &'static str) {
     match (
@@ -147,7 +203,7 @@ fn transcriber() -> (Transcriber, &'static str) {
     ) {
         (Some(lib), Some(models)) => {
             place_library(&lib);
-            (Transcriber::nemo(&models), "real engine (NeMo-Speech.cpp)")
+            (nemo_counted(&models), "real engine (NeMo-Speech.cpp)")
         }
         _ => (
             testkit::transcriber(
@@ -159,9 +215,11 @@ fn transcriber() -> (Transcriber, &'static str) {
     }
 }
 
-/// The call's two tracks, `minutes` long: the fixture looped, or generated talk (the remote
-/// talks 4 s in 5.5, the mic 2 s in 5.5 while it is quiet).
-fn call(minutes: f64) -> (Vec<f32>, Vec<f32>, &'static str) {
+/// The call's two tracks, `minutes` long, written once as `mic.wav` and `remote.wav` in `dir`:
+/// the fixture looped, or generated talk (the remote talks 4 s in 5.5, the mic 2 s in 5.5 while it
+/// is quiet). Only the fixture is held while writing, never the call. Returns the tracks' paths
+/// and their length in samples.
+fn call(dir: &Path, minutes: f64) -> ([PathBuf; 2], usize, &'static str) {
     let len = (minutes * 60.0 * f64::from(RATE)) as usize;
     let (mic, remote, what) = match env_path("SPEECH_TEST_FIXTURE") {
         Some(dir) => (
@@ -180,8 +238,18 @@ fn call(minutes: f64) -> (Vec<f32>, Vec<f32>, &'static str) {
             (mic, remote, "generated talk")
         }
     };
-    let looped = |t: Vec<f32>| t.iter().cycle().take(len).copied().collect::<Vec<f32>>();
-    (looped(mic), looped(remote), what)
+    let paths = ["mic", "remote"].map(|n| dir.join(format!("{n}.wav")));
+    for (path, base) in paths.iter().zip([mic, remote]) {
+        let mut w = TrackWriter::create(path).unwrap();
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(base.len());
+            w.write(&base[..n]).unwrap();
+            left -= n;
+        }
+        w.finish().unwrap();
+    }
+    (paths, len, what)
 }
 
 /// One call through capture, live (when `live`) and the final pass, printing §13's rows.
@@ -191,8 +259,9 @@ fn scenario(live: bool) {
         .and_then(|m| m.parse().ok())
         .unwrap_or(10.0);
     let (mut tx, engine) = transcriber();
-    let (mic, remote, source) = call(minutes);
-    let secs = mic.len() as f64 / f64::from(RATE);
+    let source_dir = tempfile::tempdir().unwrap();
+    let (sources, len, source) = call(source_dir.path(), minutes);
+    let secs = len as f64 / f64::from(RATE);
     println!(
         "\nrec_perf: live {}, {engine}, a {minutes} min call of {source}",
         if live { "on" } else { "off" }
@@ -209,10 +278,21 @@ fn scenario(live: bool) {
     let chunk = RATE as usize / 100;
     let every = (LIVE_EVERY.as_secs_f64() * f64::from(RATE)) as usize;
     let (mut next_live, mut up, mut out) = (every, Vec::new(), Vec::new());
-    for at in (0..mic.len()).step_by(chunk) {
+    let mut readers = sources.map(|p| hound::WavReader::open(p).unwrap().into_samples::<i16>());
+    let mut pieces = [Vec::with_capacity(chunk), Vec::with_capacity(chunk)];
+    mem("before capture");
+    for at in (0..len).step_by(chunk) {
+        for (piece, reader) in pieces.iter_mut().zip(&mut readers) {
+            piece.clear();
+            piece.extend(
+                reader
+                    .by_ref()
+                    .take(chunk)
+                    .map(|s| f32::from(s.unwrap()) / 32768.0),
+            );
+        }
         let c0 = cpu_s();
-        for (i, track) in [&mic, &remote].into_iter().enumerate() {
-            let piece = &track[at..(at + chunk).min(track.len())];
+        for (i, piece) in pieces.iter().enumerate() {
             // What the device hands: 48 kHz, each sample three times.
             up.clear();
             up.extend(piece.iter().flat_map(|&s| [s; 3]));
@@ -231,6 +311,11 @@ fn scenario(live: bool) {
             }
         }
     }
+    mem(if live {
+        "after capture and live"
+    } else {
+        "after capture"
+    });
     let mut tracks = Vec::new();
     for ((name, mut w), mut r) in ["mic", "remote"].into_iter().zip(writers).zip(resamplers) {
         out.clear();
@@ -274,6 +359,7 @@ fn scenario(live: bool) {
     );
     let (final_wall, final_cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);
     let peak = testkit::peak_rss_mb();
+    mem("after the final pass");
     match &segments {
         Ok(s) => println!("final pass: {} segments", s.len()),
         Err(e) => println!("final pass FAILED: {}: {}", e.code, e.message),
