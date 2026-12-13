@@ -2709,7 +2709,8 @@ async fn transcript_md_is_the_best_available_source_and_transcribed_fires_on_cha
     let told = || TRANSCRIBED_TOLD.with(|t| t.get());
     let before = told();
     let dir = record_part(e, "m1");
-    assert_eq!(told(), before + 1);
+    // The part's (its stamp, as `recording_started` names it) and transcript.md's (the folder).
+    assert_eq!(told(), before + 2);
     let md = text(&dir.join("transcript.md"));
     assert!(
         md.contains("Please send the deck to Anna by Friday."),
@@ -2721,7 +2722,7 @@ async fn transcript_md_is_the_best_available_source_and_transcribed_fires_on_cha
         .await
         .unwrap();
     run_jobs(&e.core).await;
-    assert_eq!(told(), before + 2);
+    assert_eq!(told(), before + 3);
     let md = text(&dir.join("transcript.md"));
     assert!(
         md.contains("Please send the deck to Anna by Friday."),
@@ -2783,6 +2784,42 @@ async fn retry_clears_the_error_and_transcribes_again() {
 }
 
 // ---------------------------------------------------------------- fix round 1 (Task 8)
+
+/// A recorded part's transcript tells plugins `transcribed` with a call they can read: the
+/// payload's call resolves through `echo.read('source', call)` for a calendar meeting with no
+/// Teams transcript and for an ad-hoc call (spec decision 13).
+#[tokio::test]
+async fn plugins_can_read_the_call_a_recording_transcribed() {
+    use crate::workspace::plugin_data::tests::Heard;
+    let n = notes_env(Vec::new());
+    let e = &n.e;
+    let heard = Arc::new(Heard::default());
+    e.core.set_event_sink(heard.clone());
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    let call = new_call(e);
+    record_part(e, &call);
+    let told = heard.of("transcribed");
+    // The call each `transcribed` names, as `echo.read('source')` finds it: "<title>: no
+    // minutes yet" (found, no notes), not "no call ...".
+    let read: Vec<String> = told
+        .iter()
+        .filter(|p| p["ok"] == true)
+        .filter_map(|p| p["call"].as_str())
+        .map(
+            |c| match e.core.plugin_call_source(&format!("call:{c}"), &json!({})) {
+                Ok(v) => v["title"].as_str().unwrap_or_default().to_string(),
+                Err(err) => err.message,
+            },
+        )
+        .collect();
+    for title in [SYNC, "Call with Anna Koval"] {
+        assert!(
+            read.contains(&format!("{title}: no minutes yet")),
+            "{title} in {read:?} from {told:?}"
+        );
+    }
+}
 
 fn adhoc_meeting(core: &Core, id: &str) -> MeetingRecord {
     let r = core.repo().unwrap();

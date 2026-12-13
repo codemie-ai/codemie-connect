@@ -246,6 +246,7 @@ impl Core {
     fn recording_sources_changed(&self, meeting_id: &str) -> Result<()> {
         let s = self.repo()?.settings()?;
         let wait = s.meetings.recording.wait_teams_min;
+        let mut written = false;
         self.change_recorded(meeting_id, |m| {
             let Some(dir) = m
                 .folder
@@ -258,10 +259,15 @@ impl Core {
             let teams = sources::teams_segments(&dir);
             sources::rename_voices(&dir, m, &teams);
             sources::write_best(&dir, m, &folder_files::header_lines(m, None, &s.time_zone));
+            written = true;
             if teams.is_empty() && m.adhoc.is_none() && wait > 0 && m.wait_teams_until.is_none() {
                 m.wait_teams_until = Some(now() + wait * 60);
             }
         })?;
+        // transcript.md changed: plugins hear it with a call they can read (spec decision 13).
+        if written {
+            self.tell_transcribed(meeting_id);
+        }
         // An ad-hoc call waits for no Teams transcript: its notes may be made now.
         self.recorded_auto_notes(meeting_id)
     }
