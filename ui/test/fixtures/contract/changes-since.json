@@ -325,6 +325,10 @@
           "waitMin": 15,
           "weMe": true
         },
+        "menuBar": {
+          "off": [],
+          "show": true
+        },
         "notificationPermission": "not_requested",
         "notificationPreview": false,
         "notifications": false,
@@ -666,6 +670,10 @@
           "tagsFile": null,
           "waitMin": 15,
           "weMe": true
+        },
+        "menuBar": {
+          "off": [],
+          "show": true
         },
         "notificationPermission": "not_requested",
         "notificationPreview": false,
@@ -1035,6 +1043,10 @@
         "tagsFile": null,
         "waitMin": 15,
         "weMe": true
+      },
+      "menuBar": {
+        "off": [],
+        "show": true
       },
       "notificationPermission": "not_requested",
       "notificationPreview": false,

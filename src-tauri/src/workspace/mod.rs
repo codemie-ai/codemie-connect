@@ -14,6 +14,7 @@ pub mod inbox;
 pub(crate) mod markdown;
 pub mod meeting_alert;
 pub mod meetings;
+pub mod menu_bar;
 pub mod models;
 mod paths;
 mod pictures;
@@ -1609,6 +1610,9 @@ impl Core {
         // First: a refused meeting setting leaves everything else untouched too.
         if let Some(meetings) = data.get("meetings") {
             s.meetings.apply(meetings)?;
+        }
+        if let Some(menu_bar) = data.get("menuBar") {
+            s.menu_bar.apply(menu_bar)?;
         }
         let old_registration = (s.client_id.clone(), s.tenant.clone());
         if let Some(theme) = data["theme"].as_str() {
