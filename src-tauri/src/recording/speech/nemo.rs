@@ -267,6 +267,20 @@ fn load() -> std::result::Result<Api, Unloaded> {
         .ok_or(Unloaded::Missing)?;
     // SAFETY: loads NeMo-Speech.cpp, whose initializers only set up its own state.
     let library = unsafe { open(&path) }.map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::commands::logger::write_line(
+        &format!(
+            "Recording: the speech library loaded from {}{}",
+            path.display(),
+            if cpu_only {
+                " (the CPU build: Vulkan's loader didn't load)"
+            } else if cfg!(windows) {
+                " (the Vulkan build)"
+            } else {
+                ""
+            }
+        ),
+        "info",
+    );
     // SAFETY: each symbol is bound to its asr.h / diar.h signature.
     unsafe {
         Ok(Api {
