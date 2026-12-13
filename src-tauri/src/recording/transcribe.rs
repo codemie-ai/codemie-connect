@@ -441,10 +441,12 @@ impl Recorder {
             ok: out.is_ok(),
             error: out.err().map(|e| (e.code, e.message)),
         });
-        // First use: is this computer live-capable? Only while the feature is on and no call is
-        // on (recorded or not: the probe counts the whole process's CPU).
+        // First use: is this computer live-capable, and for the mic too (a computer probed before
+        // the mic's rule has only the first)? Only while the feature is on and no call is on
+        // (recorded or not: the probe counts the whole process's CPU).
         let calm = self.sink.active() && lock(&self.inner).call.is_none() && !self.recording();
-        if s.live == Live::Adaptive && s.live_capable.is_none() && calm {
+        let unknown = s.live_capable.is_none() || s.live_mic.is_none();
+        if s.live == Live::Adaptive && unknown && calm {
             let stored = live::probe_and_store(tx, |v, mic| self.sink.set_live_capable(v, mic));
             if let Err(e) = stored {
                 capture::note(&format!("the live probe didn't run: {}", e.message));

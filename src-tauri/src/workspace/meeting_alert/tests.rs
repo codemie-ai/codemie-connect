@@ -901,6 +901,27 @@ fn join_record_opens_teams_and_arms_then_waits() {
     );
 }
 
+/// While the start's recovery of a crash's parts runs, Join & record refuses before Teams opens
+/// (else the person would be in the call with nothing recording).
+#[test]
+fn join_record_refuses_before_teams_while_recovery_runs() {
+    let rec = Rec::new(true, When::Ask);
+    rec.put(event("a", T, json!({})));
+    rec.core.meeting_alerts_round(T);
+    let key = format!("a@{T}");
+    rec.recorder.recovering();
+    let e = rec.act(&key, "join_record", T).unwrap_err();
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("busy", "Recording is getting ready. Try again in a moment.")
+    );
+    assert!(rec.opened().is_empty(), "Teams stays closed");
+    assert_eq!(rec.recorder.state(), RecorderState::Idle { call: None });
+    rec.recorder.recovered();
+    rec.act(&key, "join_record", T).unwrap();
+    assert_eq!(rec.opened(), [LINK]);
+}
+
 #[test]
 fn recording_card_hides_after_5s() {
     assert_eq!(RECORDING_CARD_S, 5);

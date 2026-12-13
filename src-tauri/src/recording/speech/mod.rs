@@ -165,6 +165,11 @@ impl Transcriber {
         Ok(self.diarizer.as_deref_mut().expect("loaded above"))
     }
 
+    /// Whether the engine runs on a GPU; `false` while none is loaded (nothing is loaded to ask).
+    pub fn on_gpu(&self) -> bool {
+        self.engine.as_ref().is_some_and(|m| m.gpu())
+    }
+
     /// Unloads both models now (the final pass, before it holds whole tracks in memory).
     pub fn unload(&mut self) {
         (self.engine, self.diarizer) = (None, None);

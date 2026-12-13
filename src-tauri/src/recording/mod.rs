@@ -300,6 +300,11 @@ pub struct Recorder {
 /// How long Record waits for the start's recovery before it refuses.
 const RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Record refused while the start's recovery of a crash's parts runs.
+pub fn recovery_busy() -> WorkspaceError {
+    WorkspaceError::new("busy", "Recording is getting ready. Try again in a moment.")
+}
+
 /// The part is closing while it lives: the mic's mute is held, and let go again on drop (a
 /// panic included).
 struct Closing<'a>(&'a Recorder);
@@ -562,10 +567,17 @@ impl Recorder {
         Ok(())
     }
 
-    /// Whether a recording can be armed now (not quitting, the feature on, nothing recording):
-    /// Join & record checks it before it opens Teams.
+    /// Whether a recording can be armed now (the start's recovery done, waiting a short while
+    /// for it, not quitting, the feature on, nothing recording): Join & record checks it before
+    /// it opens Teams.
     pub fn check_ready(&self) -> Result<()> {
+        self.wait_recovered()?;
         self.ready()
+    }
+
+    /// Whether the start's recovery is done, without waiting (the tray, on the main thread).
+    pub fn recovery_done(&self) -> bool {
+        !*lock(&self.recovery.0)
     }
 
     /// Join & record: records `meeting_id`'s call, now when it is on, else when it starts.
@@ -615,10 +627,7 @@ impl Recorder {
             .wait_timeout_while(busy, RECOVERY_WAIT, |busy| *busy)
             .unwrap_or_else(PoisonError::into_inner);
         if *busy {
-            return Err(WorkspaceError::new(
-                "busy",
-                "Recording is getting ready. Try again in a moment.",
-            ));
+            return Err(recovery_busy());
         }
         Ok(())
     }
@@ -2282,6 +2291,27 @@ mod tests {
         until(|| lock(&rig.sink.settings).live_capable.is_some());
     }
 
+    /// A computer probed before the mic's rule existed (`liveCapable` stored, `liveMic` not) is
+    /// probed again after a pass, so the rule applies to it too.
+    #[test]
+    fn the_live_probe_runs_again_for_the_mic() {
+        use capture::fake::until;
+        use finish::testkit::{part, utterances, Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let (rig, dir) = speaking(&script, &log);
+        rig.settings(|s| {
+            s.live = Live::Adaptive;
+            s.live_capable = Some(true);
+            s.live_mic = None;
+        });
+        rig.rec.call_ended(rig.now());
+        let speech = utterances(1, 1.0, 1.0);
+        part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| lock(&rig.sink.settings).live_mic.is_some());
+    }
+
     #[test]
     fn a_panic_in_a_pass_fails_its_part_and_the_thread_goes_on() {
         use capture::fake::until;
@@ -2383,6 +2413,7 @@ mod tests {
         done.join().unwrap();
         rec.stop();
         rec.recovering();
+        assert!(!rec.recovery_done(), "the tray refuses at once");
         let t0 = std::time::Instant::now();
         let e = rec.record_now(None).unwrap_err();
         assert_eq!(
@@ -2390,6 +2421,8 @@ mod tests {
             "Recording is getting ready. Try again in a moment."
         );
         assert!(t0.elapsed() >= RECOVERY_WAIT, "a short wait, not a hang");
+        // Join & record's check before Teams opens (`setup::act`, the popup) refuses too.
+        assert_eq!(rec.check_ready().unwrap_err().message, e.message);
     }
 
     /// Retry clears the part's error and its count of passes that never ended, and transcribes

@@ -18,6 +18,11 @@ pub const MAX_DELAY_MS: usize = 500;
 pub const BLOCK: usize = 10 * RATE as usize;
 /// Samples of the remote the delay search cuts into utterances at a time (5 min).
 pub const SEARCH_BLOCK: usize = 300 * RATE as usize;
+/// Samples in one of the canceller's frames (10 ms).
+const FRAME: usize = RATE as usize / 100;
+// The blocks must be whole frames and whole decimated samples, or a block's edge would cut a
+// frame (or a decimated sample) in two and change the result.
+const _: () = assert!(BLOCK.is_multiple_of(FRAME) && SEARCH_BLOCK.is_multiple_of(DECIMATE));
 
 /// A track read a block at a time: its length in samples and a reader of a range of its samples.
 pub struct Track<'a> {
@@ -35,10 +40,20 @@ pub fn cancel(
     remote: &mut Track,
     out: &mut dyn FnMut(&[f32]) -> Result<(), String>,
 ) -> Result<bool, String> {
+    cancel_in_blocks(mic, remote, out, BLOCK)
+}
+
+/// [`cancel`], reading `block` samples (whole frames) at a time.
+fn cancel_in_blocks(
+    mic: &mut Track,
+    remote: &mut Track,
+    out: &mut dyn FnMut(&[f32]) -> Result<(), String>,
+    block: usize,
+) -> Result<bool, String> {
     let Some(delay_ms) = echo_delay_ms(mic, remote)? else {
         return Ok(false);
     };
-    run_aec3(mic, remote, delay_ms, out)?;
+    run_aec3(mic, remote, delay_ms, out, block)?;
     Ok(true)
 }
 
@@ -109,14 +124,15 @@ fn echo_delay_ms(mic: &mut Track, remote: &mut Track) -> Result<Option<i32>, Str
         .then(|| (best * DECIMATE * 1000 / RATE as usize) as i32))
 }
 
-/// WebRTC AEC3 over the whole call, 10 ms at a time and [`BLOCK`] read at a time, with its
-/// high-pass filter on and noise suppression and gain control off: the result is for speech
-/// recognition, not for listening.
+/// WebRTC AEC3 over the whole call, 10 ms at a time and `block` samples (whole frames) read at a
+/// time, with its high-pass filter on and noise suppression and gain control off: the result is
+/// for speech recognition, not for listening.
 fn run_aec3(
     mic: &mut Track,
     remote: &mut Track,
     delay_ms: i32,
     out: &mut dyn FnMut(&[f32]) -> Result<(), String>,
+    block: usize,
 ) -> Result<(), String> {
     use aec3::nodes::audio::AudioFormat;
     use aec3::pipelines::linear;
@@ -128,6 +144,9 @@ fn run_aec3(
         .build()
         .map_err(|e| format!("{e:?}"))?;
     let n = format.sample_count();
+    if n != FRAME || !block.is_multiple_of(n) {
+        return Err(format!("{block} samples aren't whole {n}-sample frames"));
+    }
     let frame = |x: &[f32], at: usize, f: &mut Vec<f32>| {
         f.fill(0.0);
         if at < x.len() {
@@ -136,9 +155,9 @@ fn run_aec3(
         }
     };
     let (mut render, mut capture, mut processed) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-    let mut cleaned = Vec::with_capacity(BLOCK);
-    for start in (0..mic.len).step_by(BLOCK) {
-        let end = (start + BLOCK).min(mic.len);
+    let mut cleaned = Vec::with_capacity(block);
+    for start in (0..mic.len).step_by(block) {
+        let end = (start + block).min(mic.len);
         let m = (mic.read)(start..end)?;
         let r = if start < remote.len {
             (remote.read)(start..end.min(remote.len))?
@@ -242,6 +261,50 @@ mod tests {
         assert!(cancel_slices(&delayed(&remote, 1_600, 0.03), &remote).is_none());
     }
 
+    /// Read and cleaned a block at a time, the mic comes out as from one pass over the whole call:
+    /// the blocks are whole 10 ms frames, so the canceller sees the same frames.
+    #[test]
+    fn blocks_give_what_one_pass_gives() {
+        let remote = talk(8.0, 1);
+        // The mic ends 900 samples early: its last frame is a part of one.
+        let mic = mix(
+            &delayed(&remote, 1_600, 0.5),
+            &talk(8.0, 2)[..remote.len() - 900],
+        );
+        let in_blocks = |block: usize| {
+            let cut =
+                |x: &[f32], r: Range<usize>| x[r.start.min(x.len())..r.end.min(x.len())].to_vec();
+            let mut read_mic = |r: Range<usize>| Ok(cut(&mic, r));
+            let mut read_remote = |r: Range<usize>| Ok(cut(&remote, r));
+            let (mut out, mut writes) = (Vec::new(), 0);
+            let found = cancel_in_blocks(
+                &mut Track {
+                    len: mic.len(),
+                    read: &mut read_mic,
+                },
+                &mut Track {
+                    len: remote.len(),
+                    read: &mut read_remote,
+                },
+                &mut |x: &[f32]| {
+                    out.extend_from_slice(x);
+                    writes += 1;
+                    Ok(())
+                },
+                block,
+            )
+            .unwrap();
+            assert!(found, "the echo is found");
+            (out, writes)
+        };
+        let (whole, one) = in_blocks(mic.len().next_multiple_of(160));
+        assert_eq!(one, 1, "one pass");
+        let (blocks, many) = in_blocks(7 * 160);
+        assert!(many > 100, "{many} blocks");
+        assert_eq!(blocks.len(), mic.len());
+        assert!(blocks == whole, "the same samples");
+    }
+
     #[test]
     fn found_echo_is_cancelled() {
         let remote = talk(8.0, 1);
@@ -326,16 +389,13 @@ mod tests {
         let len = 3 * 3_600 * RATE as usize;
         let started = std::time::Instant::now();
         let (read, wrote, written) = counted_cancel(len);
-        // SAFETY: getrusage fills the struct it is given.
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-        let peak_mb = u.ru_maxrss / (1024 * 1024);
+        let peak_mb = crate::recording::finish::testkit::peak_rss_mb();
         println!(
-            "3 h call: {:.0} s, largest read {read} samples, largest write {wrote}, peak RSS {peak_mb} MB",
+            "3 h call: {:.0} s, largest read {read} samples, largest write {wrote}, peak RSS {peak_mb:?} MB",
             started.elapsed().as_secs_f64()
         );
         assert_eq!(written, len);
         assert!(read <= SEARCH_BLOCK && wrote <= BLOCK);
-        assert!(peak_mb < 150, "peak RSS {peak_mb} MB");
+        assert!(peak_mb.is_none_or(|mb| mb < 150), "peak RSS {peak_mb:?} MB");
     }
 }

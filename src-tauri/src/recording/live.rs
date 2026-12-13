@@ -108,7 +108,7 @@ const LIVE_TRACKS: [Track; 2] = [Track::Remote, Track::Me];
 /// The live pass of one part: the tracks' utterances, decoded as they end.
 pub struct LiveRun {
     pub work: PathBuf,
-    /// The mic is decoded too ([`LivePolicy::mic`]); without it, only on a GPU engine.
+    /// The mic is decoded too ([`LivePolicy::mic`]); without it, only on a loaded GPU engine.
     pub mic: bool,
     /// Samples covered so far, per track of [`LIVE_TRACKS`].
     done: [usize; 2],
@@ -195,8 +195,9 @@ impl LiveRun {
         i: usize,
         track: Track,
     ) -> Result<Vec<LiveLine>> {
-        // The mic waits for the final pass where decoding it live would double live's CPU.
-        if track == Track::Me && !self.mic && !tx.engine()?.gpu() {
+        // The mic waits for the final pass where decoding it live would double live's CPU. The
+        // engine is asked only once loaded (the remote's decoding loads it), never loaded to ask.
+        if track == Track::Me && !self.mic && !tx.on_gpu() {
             return Ok(Vec::new());
         }
         let rate = f64::from(RATE);
@@ -795,9 +796,11 @@ mod tests {
     /// [`MIC_RTF`]; elsewhere live covers the remote track and the mic waits for the final pass.
     #[test]
     fn live_decodes_the_mic_only_on_a_gpu_or_after_a_fast_probe() {
-        use crate::recording::finish::testkit::{part, said, utterances};
+        use crate::recording::finish::testkit::{part, quiet, said, utterances};
         use crate::recording::speech::fake::FakeDiarizer;
         use crate::recording::speech::Diarizer;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         // A GPU engine: the mic too, with no probe.
         let mut gpu = FakeEngine {
             gpu: true,
@@ -862,6 +865,23 @@ mod tests {
                 "the mic covered only when decoded"
             );
         }
+
+        // A quiet call on a computer whose mic waits: the step loads no engine just to ask.
+        let home = tempfile::tempdir().unwrap();
+        let work = part(home.path(), "2027-01-15_100000", &quiet(5.0), &quiet(5.0));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = loads.clone();
+        let mut tx = Transcriber::new(
+            Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeEngine::default()) as Box<dyn Engine>)
+            }),
+            Box::new(|_| Ok(Box::new(FakeDiarizer::default()) as Box<dyn Diarizer>)),
+        );
+        let mut run = LiveRun::new(&work);
+        run.mic = false;
+        run.step(&mut tx).unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "no engine loaded");
     }
 
     /// One CPU sample decides nothing; once paused for a busy CPU, live waits for 40 % idle,

@@ -3201,6 +3201,12 @@ fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
             if !core.feature_active("recording") {
                 return;
             }
+            // The main thread: refused at once, not waited for, while the start's recovery runs.
+            if !recorder.recovery_done() {
+                let e = crate::recording::recovery_busy();
+                log::warn!("recording: the tray's {id} failed: {}", e.message);
+                return;
+            }
             if let Err(e) = crate::recording::setup::act(&core, &recorder, &data) {
                 log::warn!("recording: the tray's {id} failed: {}", e.message);
             }

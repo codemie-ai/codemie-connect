@@ -733,6 +733,8 @@ impl Core {
             }
             (None, _) => {}
             (Some(card), "join_record") => {
+                // Teams opens only when the recording can arm.
+                recorder.check_ready()?;
                 self.open_link(&self.alert_join_url(card)?)?;
                 recorder.join_record(card.event_id.clone())?;
             }

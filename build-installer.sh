@@ -126,7 +126,9 @@ done
 [ -f "$RES/licenses/nemo-speech/NOTICE" ] || fail "bundle is missing NeMo-Speech.cpp's NOTICE"
 [ -f "$RES/licenses/THIRD-PARTY-NOTICES" ] || fail "bundle is missing THIRD-PARTY-NOTICES"
 # CoreAudio's process-tap calls are macOS 14.2+; linked strong, the app won't start on 10.15–14.1.
-STRONG_CA="$(nm -m "$TARGET_DIR/release/app" | grep '(from CoreAudio)' | grep -v 'weak external' || true)"
+CA_IMPORTS="$(nm -m "$TARGET_DIR/release/app" | grep '(from CoreAudio)' || true)"
+[ -n "$CA_IMPORTS" ] || fail "nm shows no CoreAudio import in $TARGET_DIR/release/app; the weak-link check can't run"
+STRONG_CA="$(echo "$CA_IMPORTS" | grep -v 'weak external' || true)"
 [ -z "$STRONG_CA" ] || fail "CoreAudio is linked strong (build.rs weak-links it):
 $STRONG_CA"
 [ ! -e "$RES/node" ] || fail "Node is bundled again: $RES/node (it is downloaded on first launch)"

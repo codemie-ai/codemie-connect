@@ -254,20 +254,22 @@ pub fn request_permission(sys: &dyn System, id: &str) -> Result<Value> {
     Ok(json!({"permissions": sys.report()}))
 }
 
-/// The Try it's measure: `(text, rtf, liveCapable)` of the probe on its built-in clip.
-pub fn probe(engine: &mut dyn super::speech::Engine) -> Result<(String, f32, bool)> {
+/// The Try it's measure: `(text, rtf, liveCapable, liveMic)` of the probe on its built-in clip.
+pub fn probe(engine: &mut dyn super::speech::Engine) -> Result<Measured> {
     let rtf = super::live::probe(engine)?;
     // The recorder's own rule ([`super::live::LivePolicy::decide`]), so Try it and the live pass agree.
     let capable = super::live::APPLE_SILICON || engine.gpu() || rtf <= super::live::CAPABLE_RTF;
-    Ok((String::new(), rtf, capable))
+    let mic = engine.gpu() || rtf <= super::live::MIC_RTF;
+    Ok((String::new(), rtf, capable, mic))
 }
 
 /// The last Try it's measurement by operation id: a retry of the same write after a sync moved
 /// the revision saves it without measuring again.
 static LAST_TEST: Mutex<Option<(String, Measured)>> = Mutex::new(None);
 
-/// Try it's answer: the text heard, the real-time factor and whether it keeps up live.
-type Measured = (String, f32, bool);
+/// Try it's answer: the text heard, the real-time factor, whether it keeps up live and whether
+/// live decodes the mic too.
+type Measured = (String, f32, bool, bool);
 
 /// `recording_test`, before the mutation lock: loads the speech model and runs the probe off the
 /// async runtime (a few seconds). `operation_id`: the write's id, whose retry reuses the result.
@@ -321,7 +323,8 @@ pub fn apply(current: &RecordingSettings, data: &Value) -> Result<RecordingSetti
     })?;
     let mut next = serde_json::to_value(current).unwrap_or_default();
     for (key, v) in fields {
-        if next.get(key).is_none() || key == "liveCapable" {
+        // What the probe found is the probe's to write.
+        if next.get(key).is_none() || key == "liveCapable" || key == "liveMic" {
             return Err(field(key, "This isn't a recording setting."));
         }
         let ok = match key.as_str() {
@@ -367,19 +370,16 @@ pub fn settings_save(core: &Core, on: bool, data: &Value) -> Result<Value> {
     Ok(json!({"saved": true}))
 }
 
-/// `recording_test`'s write, inside the mutation: saves `liveCapable` and answers
+/// `recording_test`'s write, inside the mutation: saves `liveCapable` and `liveMic` and answers
 /// `{text, rtf, liveCapable}`.
-pub fn save_test(
-    core: &Core,
-    on: bool,
-    (text, rtf, capable): (String, f32, bool),
-) -> Result<Value> {
+pub fn save_test(core: &Core, on: bool, (text, rtf, capable, mic): Measured) -> Result<Value> {
     if !on {
         return Err(off());
     }
     let mut r = core.repo()?;
     let mut s = r.settings()?;
     s.meetings.recording.live_capable = Some(capable);
+    s.meetings.recording.live_mic = Some(mic);
     r.settings_update(&s)?;
     Ok(
         json!({"text": text, "rtf": (f64::from(rtf) * 1000.0).round() / 1000.0, "liveCapable": capable}),
@@ -642,20 +642,47 @@ mod tests {
         assert_eq!(saved["saved"], true);
         let settings = core.repo().unwrap().settings().unwrap().meetings.recording;
         assert!(settings.keep_audio);
-        let (text, rtf, capable) = test_now(&core, None).await.unwrap();
-        let out = save_test(&core, true, (text, rtf, capable)).unwrap();
+        let measured = test_now(&core, None).await.unwrap();
+        let out = save_test(&core, true, measured).unwrap();
         assert_eq!(out["liveCapable"], true);
         assert!(out["rtf"].as_f64().unwrap() <= f64::from(super::super::live::CAPABLE_RTF));
-        assert_eq!(
-            core.repo()
-                .unwrap()
-                .settings()
-                .unwrap()
-                .meetings
-                .recording
-                .live_capable,
-            Some(true)
-        );
+        let saved = core.repo().unwrap().settings().unwrap().meetings.recording;
+        assert_eq!(saved.live_capable, Some(true));
+        assert_eq!(saved.live_mic, Some(true), "fast enough for the mic too");
+    }
+
+    /// Try it answers the recorder's own rule for the mic: live on a GPU, or at most `MIC_RTF`.
+    #[test]
+    fn try_it_says_whether_live_decodes_the_mic_too() {
+        use super::super::speech::fake::FakeEngine;
+        let mic = |mut engine: FakeEngine| probe(&mut engine).unwrap().3;
+        assert!(mic(FakeEngine {
+            gpu: true,
+            rtf: 0.1,
+            ..FakeEngine::default()
+        }));
+        assert!(mic(FakeEngine::default()));
+        assert!(!mic(FakeEngine {
+            rtf: 0.1,
+            ..FakeEngine::default()
+        }));
+    }
+
+    /// The window can't set what the probe measures.
+    #[test]
+    fn the_window_cannot_save_what_the_probe_found() {
+        let probed = RecordingSettings {
+            live_capable: Some(true),
+            live_mic: Some(true),
+            ..RecordingSettings::default()
+        };
+        for key in ["liveCapable", "liveMic"] {
+            let e = apply(&probed, &json!({ key: false })).unwrap_err();
+            assert_eq!(
+                e.field.as_deref(),
+                Some(&*format!("meetings.recording.{key}"))
+            );
+        }
     }
 
     /// Turns meeting recording on, as Meeting Recorder does.

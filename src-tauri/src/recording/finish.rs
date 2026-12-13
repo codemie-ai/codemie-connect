@@ -671,12 +671,12 @@ pub fn undo_attempt(work: &Path) {
     }
 }
 
-/// The error of a part whose passes stopped Connect [`MAX_ATTEMPTS`] times.
+/// The error of a part whose work folder is gone (its meeting or folder was removed).
 pub fn files_gone() -> WorkspaceError {
     WorkspaceError::new("recording_failed", "The recording's files are gone.")
 }
 
-/// A pass that never ended, [`MAX_ATTEMPTS`] times.
+/// The error of a part whose passes stopped Connect [`MAX_ATTEMPTS`] times.
 pub fn crashed() -> WorkspaceError {
     WorkspaceError::new(
         "speech_failed",
@@ -818,6 +818,20 @@ pub(crate) mod testkit {
                 push(log, what);
             }
         });
+    }
+
+    /// This process's peak resident memory so far (MB, from macOS's bytes); `None` where it isn't
+    /// read (Windows).
+    pub fn peak_rss_mb() -> Option<i64> {
+        #[cfg(unix)]
+        {
+            // SAFETY: getrusage fills the struct it is given.
+            let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+            Some(i64::from(u.ru_maxrss) / (1024 * 1024))
+        }
+        #[cfg(not(unix))]
+        None
     }
 
     /// What the scripted models do.
@@ -1139,18 +1153,15 @@ mod tests {
         let segments = run(&work, &meeting, &mut tx, false).unwrap();
         let wall = started.elapsed().as_secs_f64();
         let audio = mic.len().max(remote.len()) as f64 / f64::from(RATE);
-        // SAFETY: getrusage fills the struct it is given.
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
         let voices: std::collections::BTreeSet<_> =
             segments.iter().filter_map(|s| s.voice).collect();
         println!(
             "final pass: {} segments ({} me), voices {voices:?}, {wall:.1} s for {audio:.1} s of call \
-             (RTF {:.4}), peak RSS {} MB",
+             (RTF {:.4}), peak RSS {:?} MB",
             segments.len(),
             segments.iter().filter(|s| s.track == Track::Me).count(),
             wall / audio,
-            u.ru_maxrss / (1024 * 1024)
+            testkit::peak_rss_mb()
         );
         for s in segments.iter().take(4) {
             println!("  {:?} {} [{:?}]: {}", s.track, s.name, s.name_from, s.text);
