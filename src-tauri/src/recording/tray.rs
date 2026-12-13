@@ -20,12 +20,16 @@ pub enum TrayIcon {
 /// A Teams meeting coming up: `(event id, "10:00", title)`.
 pub type Upcoming = (String, String, String);
 
-/// What the tray shows: whether the feature is on, the recorder, the title of what it records or
-/// transcribes, when the recording started ("10:02"), and the next Teams meetings (two at most).
+/// What the tray shows: whether the feature is on, the recorder, whether a Teams call is on, the
+/// title of what it records or transcribes, when the recording started ("10:02"), and the next
+/// Teams meetings (two at most).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayState {
     pub on: bool,
     pub recorder: RecorderState,
+    /// A Teams call is on. Idle carries its own call; a pass transcribing doesn't, and a call can
+    /// start while one runs.
+    pub in_call: bool,
     pub title: String,
     pub since: String,
     pub upcoming: Vec<Upcoming>,
@@ -96,7 +100,11 @@ pub fn tray_menu(state: &TrayState) -> Vec<Item> {
                 ),
                 false,
             ));
-            record_items(&mut items);
+            if state.in_call {
+                items.push(item("rec:record", "Record this call", true));
+            } else {
+                record_items(&mut items);
+            }
         }
         RecorderState::Idle { call: None } => record_items(&mut items),
     }
@@ -193,6 +201,7 @@ mod tests {
     fn state(on: bool, recorder: RecorderState) -> TrayState {
         TrayState {
             on,
+            in_call: matches!(recorder, RecorderState::Idle { call: Some(_) }),
             recorder,
             title: "Weekly sync".into(),
             since: "10:02".into(),
@@ -272,6 +281,33 @@ mod tests {
         let in_call = tray_menu(&state(true, RecorderState::Idle { call: Some(call) }));
         assert_eq!(in_call[1], item("rec:record", "Record this call", true));
         assert!(!in_call.iter().any(|i| i.0 == "rec:record_any"));
+    }
+
+    /// A pass of an earlier part runs on into the next Teams call (back-to-back meetings): the
+    /// item is Record this call, with no Record now.
+    #[test]
+    fn transcribing_during_a_teams_call_offers_record_this_call() {
+        let s = TrayState {
+            in_call: true,
+            ..state(
+                true,
+                RecorderState::Transcribing {
+                    stamp: "2026-12-11_100200".into(),
+                    meeting_id: "ev-0".into(),
+                    progress: 0.5,
+                },
+            )
+        };
+        let menu = tray_menu(&s);
+        assert_eq!(
+            menu[..2],
+            [
+                item("status", "Transcribing Weekly sync… 50%", false),
+                item("rec:record", "Record this call", true),
+            ]
+        );
+        assert!(!menu.iter().any(|i| i.0 == "rec:record_any"));
+        assert!(!menu.iter().any(|i| i.1 == "Record next Teams call"));
     }
 
     #[test]

@@ -478,6 +478,11 @@ impl Recorder {
         self.quitting.load(Ordering::SeqCst)
     }
 
+    /// Whether a Teams call is on now, whatever the recorder does (the tray).
+    pub fn in_call(&self) -> bool {
+        lock(&self.inner).call.is_some()
+    }
+
     /// What the recorder does now, for the snapshot and `echo.read('recording')`.
     pub fn state(&self) -> RecorderState {
         if let Some(p) = &lock(&self.inner).part {
@@ -679,7 +684,6 @@ impl Recorder {
     }
 
     /// What tells which other apps hold the microphone, set once when the app starts.
-    #[cfg_attr(not(test), allow(dead_code))] // Set by tests; the platform probe's (a later task).
     pub fn set_mic_apps(&self, f: MicApps) {
         if self.mic_apps.set(f).is_err() {
             log::warn!("recording: the microphone's apps were set already");
@@ -2820,8 +2824,11 @@ mod tests {
         let any = Rig::started(&rig.told());
         // A Teams call starts and ends while it records: it isn't offered, and the part goes on.
         rig.run(1, false);
+        assert!(!rig.rec.in_call());
         rig.run(5, true);
+        assert!(rig.rec.in_call(), "the tray hears the call is on");
         rig.run(13, false);
+        assert!(!rig.rec.in_call());
         let told = rig.told();
         assert!(
             matches!(
@@ -2892,6 +2899,43 @@ mod tests {
         assert!(rig.rec.recording());
     }
 
+    /// Record now before anyone joins: nobody holds the mic at first, so the part waits; once the
+    /// call's app has held it and let go, the part stops 60 s later, closed when it was let go.
+    #[test]
+    fn record_now_before_anyone_joins_stops_60s_after_the_call() {
+        let rig = Rig::at(FREE);
+        let holders = mic_holders(&rig);
+        rig.rec.record_any(None).unwrap();
+        let (stamp, meeting_id) = Rig::started(&rig.told()).remove(0);
+        // Five minutes with nobody in the call yet.
+        for t in FREE..FREE + 300 {
+            rig.rec.any_tick(t);
+        }
+        assert!(rig.rec.recording(), "nobody has held the mic yet");
+        // The call's app holds the mic for ten minutes, then lets it go.
+        *lock(&holders) = zoom();
+        for t in FREE + 300..FREE + 900 {
+            rig.rec.any_tick(t);
+        }
+        lock(&holders).clear();
+        for t in FREE + 900..FREE + 960 {
+            rig.rec.any_tick(t);
+        }
+        assert!(rig.rec.recording(), "59 s after the mic was let go");
+        assert!(rig.told().is_empty());
+        rig.rec.any_tick(FREE + 960);
+        assert_eq!(
+            rig.told(),
+            [RecorderEvent::Stopped {
+                stamp,
+                meeting_id,
+                reason: StopReason::CallEnded,
+                since: FREE,
+                at: FREE + 900,
+            }]
+        );
+    }
+
     #[test]
     fn any_part_keeps_going_when_the_mic_comes_back() {
         let mut rig = Rig::at(FREE);
@@ -2956,17 +3000,25 @@ mod tests {
                 })
             }),
         });
+        // A window reader is there to be made: one started by mistake would run.
         let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = made.clone();
         rig.rec.set_teams_ui(Box::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
-            None
+            Some(Box::new(ScriptedUi {
+                script: Script::new(),
+                order: Arc::default(),
+                answered: 0,
+                gate: Arc::default(),
+            }))
         }));
         rig.rec.record_any(None).unwrap();
         let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
             panic!("not recording: {:?}", rig.rec.state());
         };
         until(|| lock(&seen).iter().all(|s| s.done.load(Ordering::SeqCst)));
+        // While it records: no window reader runs.
+        assert!(lock(&rig.rec.reader).is_none());
         rig.rec.stop();
         let work = capture::work_dir(dir.path(), &stamp);
         for track in ["mic.wav", "remote.wav"] {
@@ -2974,6 +3026,5 @@ mod tests {
             assert!(samples >= 7_000, "{track}: {samples}");
         }
         assert_eq!(made.load(Ordering::SeqCst), 0, "no window reader is made");
-        assert!(lock(&rig.rec.reader).is_none());
     }
 }

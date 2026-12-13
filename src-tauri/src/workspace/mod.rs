@@ -801,8 +801,8 @@ impl Core {
             .get()
             .and_then(std::sync::Weak::upgrade)
     }
-    /// What the tray shows (`recording::tray`): the feature, the recorder, its meeting's title and
-    /// start, and the Teams meetings coming up.
+    /// What the tray shows (`recording::tray`): the feature, the recorder, whether a Teams call is
+    /// on, its meeting's title and start, and the Teams meetings coming up.
     pub(crate) fn tray_state(
         &self,
         upcoming: Vec<crate::recording::tray::Upcoming>,
@@ -832,6 +832,7 @@ impl Core {
         crate::recording::tray::TrayState {
             on,
             recorder,
+            in_call: self.recorder().is_some_and(|r| r.in_call()),
             title,
             since: since.map(hh_mm).unwrap_or_default(),
             upcoming: if on { upcoming } else { Vec::new() },
@@ -3134,6 +3135,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
     let off = TrayState {
         on: false,
         recorder: Default::default(),
+        in_call: false,
         title: String::new(),
         since: String::new(),
         upcoming: Vec::new(),
