@@ -143,3 +143,34 @@ fn entitlements_allow_audio_input() {
     // Connect's minimum macOS stays 10.15: recording checks for 14.2 at run time.
     assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "10.15");
 }
+
+/// Connect's minimum macOS is 10.15, but cpal links CoreAudio's process-tap calls (macOS 14.2+).
+/// A strong reference makes dyld refuse to start the whole app on 14.1 and older, recording off
+/// or not; build.rs weak-links CoreAudio so they are null there and the tap code checks first.
+#[cfg(target_os = "macos")]
+#[test]
+fn core_audio_is_weak_linked() {
+    let out = std::process::Command::new("nm")
+        .args(["-m", env!("CARGO_BIN_EXE_app")])
+        .output()
+        .expect("run nm on the app binary");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let imports: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("(undefined)") && l.ends_with("(from CoreAudio)"))
+        .collect();
+    assert!(
+        imports
+            .iter()
+            .any(|l| l.contains("_AudioObjectGetPropertyData ")),
+        "nm shows no CoreAudio import at all:\n{text:.2000}"
+    );
+    let strong: Vec<&&str> = imports
+        .iter()
+        .filter(|l| !l.contains("weak external"))
+        .collect();
+    assert!(
+        strong.is_empty(),
+        "CoreAudio symbols linked strong; Connect would not start before macOS 14.2:\n{strong:#?}"
+    );
+}
