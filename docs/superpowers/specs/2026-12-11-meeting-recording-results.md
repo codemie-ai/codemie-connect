@@ -15,29 +15,30 @@ cargo test --release --lib rec_perf -- --ignored --nocapture --test-threads=1
 
 They need the sandbox off. With the real engine, set `CODEMIE_SPEECH_LIB_DIR=<repo>/assets/macos/speech` and `SPEECH_TEST_MODELS=<folder with both GGUFs>`.
 
-- A 10-minute two-track call is the 145 s mixed fixture (`mic.wav`, `remote.wav`) looped.
+- The two-track call is the 145 s mixed fixture (`mic.wav`, `remote.wav`) looped: 10 minutes by default, 60 minutes (`REC_PERF_MINUTES=60`) for the final-pass and memory rows below.
 - It goes through the paths that need no device:
   - the capture threads' work: 10 ms chunks at 48 kHz, resampled to 16 kHz and written as the WAV tracks;
   - the live pass every 2 s of call as the tracks grow (live on);
   - then the whole final pass: echo cancelling, utterances, decode, diarizer, naming, writing.
 - Connect's CPU is the process's user and system time from `getrusage` around each step. That covers the whole process, so the speech library's threads are included.
-- Peak memory is the process's maximum RSS.
+- Peak memory is the process's maximum RSS. It includes the test's own copy of the call (both tracks at 16 kHz: about 460 MB for 60 minutes), which the app doesn't hold.
+- A number the test doesn't read prints `-`, never a verdict.
 - "% of a core" is Activity Monitor's scale: 100% is one core busy.
 
 Runs:
 - With the real engine, Parakeet and Sortformer q8_0 on Metal (`backend=MTL0`).
 - With headphones (`mic.wav`) and with speakers (`REC_PERF_MIC=mic_speakers.wav`, so echo cancelling runs).
-- Live off and live on.
+- Live off and live on, at 10 minutes (headphones and speakers) and once at 60 minutes (headphones).
 - The fake engine once more, for Connect's own work without the models.
 
 | §13 row | Budget | Measured | |
 |---|---|---|---|
 | Idle, feature on (detection only) | ≤ 0.5% CPU | 0.196% of a core. The real CoreAudio look at Teams' audio, once a second for 15 s; Teams not in a call | within |
-| Recording, transcript after | Connect ≤ 2% CPU | 0.18% of a core for resampling and writing both tracks (every run). CoreAudio's callbacks and the tap are not in it | within |
+| Recording, transcript after | Connect ≤ 2% CPU | 0.18% of a core for Connect's capture work: resampling and writing both tracks (every run). Not in it: CoreAudio's callbacks, the process tap, Connect's side of the window reader (held to `teams_ui::BUDGET_SHARE`, 2% of wall time), the watcher. By eye below | partial (capture work) |
 | Recording with the window reader | Teams CPU ≤ +3% | by eye (below) | – |
 | Live transcription, Apple Silicon | ≤ 15% of one core on average | 0.4% of a core with headphones, 0.6% with speakers: 2.4–3.4 s of CPU and 6.9–10.9 s of decoding over a 600 s call. The decoding runs on the GPU, so its GPU time isn't in this number | within |
-| Final pass, 1 h call (scaled from 10 min) | ≤ 5 min | Live off: 4.8 min with headphones (the first run in its process: model load and Metal warm-up inside the timing), 3.3 min with speakers. Live on: 1.8 min with headphones, 2.9 min with speakers (the pass decodes only what live didn't cover) | within |
-| Memory | ≤ 1.2 GB peak while transcribing | 352–378 MB peak in most runs; 628–638 MB in the two live-on runs with headphones. Peak RSS of the whole test process, which also holds the 10-min call's samples (about 80 MB). Models unloading 2 min after use is by design (`UNLOAD_AFTER_S`), not measured here | within |
+| Final pass, 1 h call | ≤ 5 min | A 60 min call, headphones: 2.5 min live off (151.6 s, model load and Metal warm-up inside the timing), 1.8 min live on (109.9 s; the pass decodes only what live didn't cover). Scaled from 10 min: live off 4.8 min with headphones, 3.3 min with speakers; live on 1.8 and 2.9 min | within |
+| Memory | ≤ 1.2 GB peak while transcribing | A 60 min call, headphones: **1396 MB live on**, 1036 MB live off. Peak RSS of the whole test process, which also holds its own copy of the call (about 460 MB at 60 min); Connect's own share isn't measured apart. At 10 min: 352–378 MB, 628–638 MB live on with headphones. Models unloading 2 min after use is by design (`UNLOAD_AFTER_S`), not measured here | **OVER** (live on, 60 min) |
 | Popup for an ad-hoc call | ≤ 2.5 s | by eye (below) | – |
 
 The fake engine (no models, the headphones fixture), for Connect's own work:
@@ -50,14 +51,16 @@ The fake engine (no models, the headphones fixture), for Connect's own work:
 | Peak memory | 203–239 MB |
 
 **Run to run.**
-- The live-off final pass varied from 3.3 min (speakers) to 4.8 min (headphones) per call-hour.
-- The 4.8 min run loaded the models cold inside its timing. It is the closest row to its budget: about 12 s under.
-- The scaling assumes the pass grows linearly with the call. AEC and decode do; the whole-track VAD and diarizer reads grow memory, not time (see Known limits).
+- Scaled from 10 min, the live-off final pass varied from 3.3 min (speakers) to 4.8 min (headphones) per call-hour. The 4.8 min run loaded the models cold inside its timing.
+- Measured on a real 60 min call it took 2.5 min, so the 10 min runs overstate it: the model load and warm-up are a bigger share of a short call.
+- Peak memory grows with the call, which the 10 min runs hid: the whole-track VAD and diarizer reads, and the test's own copy of the call (see Known limits).
 
 What these numbers don't include:
 - CoreAudio's own callbacks and the process tap: the capture row is Connect's work on the audio once it has it.
+- Connect's side of the window reader, and the watcher during a recording.
 - Teams' load, and the window reader's cost on Teams.
 - The popup's delay.
+- GPU time: on Metal the decoding runs on the GPU, so the live and final-pass CPU numbers leave it out.
 
 Those are by-eye checks below.
 
@@ -72,7 +75,8 @@ Those are by-eye checks below.
 ## Budgets (Windows, to measure)
 
 On the Windows laptop, with the installer CI builds:
-- `cargo test --release --lib rec_perf -- --ignored --nocapture --test-threads=1`, with the fake engine first. The real engine needs `CODEMIE_SPEECH_LIB_DIR` pointing at a `speech\` folder and a debug build, or the libraries beside the test binary.
+- `cargo test --release --lib rec_perf -- --ignored --nocapture --test-threads=1`, with the fake engine first. CPU (`GetProcessTimes`) and peak memory (the peak working set) are read on Windows too; a number that isn't read prints `-`, never a verdict.
+- For the real engine, stage with `scripts\stage-speech.ps1` and set `CODEMIE_SPEECH_LIB_DIR=<repo>\assets\windows\speech` and `SPEECH_TEST_MODELS`. A release build reads the DLLs only beside its exe, so the test copies that folder, `cpu\` included, to `src-tauri\target\release\deps\speech\` next to the test binary. From there it loads the Vulkan build, or `speech\cpu\` without a Vulkan loader.
 - Each §13 row as above. The final pass budget there is ≤ 15 min per call-hour.
 - Which build loads: Vulkan in `speech\`, or the CPU build in `speech\cpu\` without a Vulkan loader. Check the log line, and Try it's `gpu`.
 - Peak RSS on CPU. The spike expected about 0.9 GB, sequential.
@@ -100,6 +104,9 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
   - its CPU cost on Teams, within +3%. Restart Teams between the reader-on and reader-off runs.
 - [ ] `cpal`'s `set_physical_format` and Teams' mic format: compare Audio MIDI Setup before and after a recording.
 - [ ] The popup for an ad-hoc call appears within 2.5 s of Teams taking the mic.
+- [ ] Connect's total CPU in Activity Monitor during a real recording with the window reader on: within 2% (the recording row above measures only the capture work).
+- [ ] No audio glitches in Teams, either way, during a recording.
+- [ ] Live transcription pauses while sharing the screen, and goes on after.
 - [ ] Launch on macOS 14.1 or older: Connect starts, and recording says it needs 14.2. CoreAudio is weak-linked; the import table is checked by `scripts/check-speech-bundle.sh`.
 - [ ] Screenshots of both themes go into this doc.
 
@@ -111,4 +118,5 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - **The real installer sizes** are to be confirmed on the first CI build: the macOS DMG under `build-installer.sh`'s 20 MB, and the Windows installer under `build-installer.ps1`'s 40 MB.
 - **Tray refusals are only logged.** Record or Join & record from the tray during the start's recovery (at most a few seconds after launch) writes a log line and does nothing visible.
 - **Windows loads the CPU build when `vulkan-1.dll` doesn't load.** A computer whose Vulkan loader loads but whose GPU fails is handled at run time: the engine and diarizer are created again on the CPU.
-- **No row is over budget on this Mac.** The closest is the live-off final pass at 4.8 of 5 min per call-hour.
+- **A `vulkan-1.dll` that loads but is too old for `ggml-vulkan.dll`** makes the Vulkan build fail to load, and there's no fallback to the CPU build: transcription is off, and the log says the speech library didn't load.
+- **Memory is over budget on a 60 min call with live on: 1396 MB against 1.2 GB.** That is the whole test process, about 460 MB of it the test's own copy of the call, so Connect's share is likely under the budget, but it isn't measured apart. Every other measured row is within budget; the recording row is partial (capture work only), and the window reader and the popup are by eye.

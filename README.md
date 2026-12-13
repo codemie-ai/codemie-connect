@@ -106,7 +106,7 @@ Connect can record your Teams calls and turn them into a transcript, with the vo
 - **On-device.** Speech recognition runs in Connect. The audio never leaves your computer and is never stored in the meetings folder; it is deleted after transcription unless you keep it.
 - **Nothing records by itself.** You choose Record, Join & record, or "Always" for a calendar meeting.
 - **Setup** asks for the microphone and system audio permissions and downloads the speech models (about 860 MB) once.
-- Needs macOS 14.2 or newer (Apple Silicon), or Windows 10/11 (64-bit). Older macOS runs the rest of Connect.
+- Needs macOS 14.2 or newer (Apple Silicon), or Windows 10/11 (64-bit; Windows: preview until checked on a real machine). Older macOS runs the rest of Connect.
 
 ## Requirements
 
