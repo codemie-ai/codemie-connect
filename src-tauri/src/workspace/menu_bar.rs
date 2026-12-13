@@ -1,9 +1,16 @@
 //! The count beside the menu bar icon: `Settings.menuBar` switches, the counter sources summed
 //! into one total, and the display rules for the tray title and tooltip.
 
-use super::models::{Result, WorkspaceError};
+use super::models::{now, Record, Result, WorkspaceError};
+use super::repository::{record_selected, source_permitted, CHAT_LANES};
+use super::{inbox, poisoned, Core};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The id the tray icon is built with (`setup_tray`), so the recount can find it.
+pub const TRAY_ID: &str = "main";
+/// A recount slower than this is logged.
+const SLOW_MS: u128 = 250;
 
 /// Settings › General › Menu bar: whether the count shows at all, and which sources are off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,13 +123,91 @@ pub fn display(total: u32, s: &MenuBarSettings) -> Display {
     }
 }
 
+impl Core {
+    /// Counts the active workspace's Inbox "needs you" messages from the stored records (not
+    /// the snapshot) and updates the tray. Unknown while no account is shown.
+    pub(crate) fn recount_menu_bar(&self) -> Result<()> {
+        let started = std::time::Instant::now();
+        let work = {
+            let r = self.repo()?;
+            let scope = r.snapshot_scope()?;
+            match scope.visible {
+                None => None,
+                Some(c) => {
+                    let w = scope.active;
+                    let mut records = r.provider_records(&c.id, "message")?;
+                    records.extend(r.workspace_decisions(&c.id, &w.id)?);
+                    if let Ok(lanes) = r.record("catalog", CHAT_LANES, Some(&c.id), None) {
+                        records.push(lanes);
+                    } else if let Ok(chats) = r.record("catalog", "chats", Some(&c.id), None) {
+                        records.push(chats);
+                    }
+                    let inputs =
+                        inbox::load_inputs(&r, &w, &c, inbox::has_channel_messages_in(&records))?;
+                    Some((w, c, records, inputs))
+                }
+            }
+        };
+        let count = match work {
+            None => Count::Unknown,
+            Some((w, c, mut records, inputs)) => {
+                inbox::project_in_memory(&w, &c, &mut records, None, &inputs);
+                let messages: Vec<Record> = records
+                    .into_iter()
+                    .filter(|m| record_selected(m, &w) && source_permitted(m, &c))
+                    .collect();
+                let count = inbox::attention_count(&messages, now());
+                let ms = started.elapsed().as_millis();
+                let first = self
+                    .menu_bar_shown
+                    .lock()
+                    .map_err(|_| poisoned())?
+                    .is_none();
+                if first || ms > SLOW_MS {
+                    eprintln!(
+                        "menu bar: recount took {ms} ms over {} messages",
+                        messages.len()
+                    );
+                }
+                Count::Known(count)
+            }
+        };
+        self.menu_bar
+            .lock()
+            .map_err(|_| poisoned())?
+            .report(INBOX, count);
+        self.render_menu_bar()
+    }
+
+    /// Puts the total on the tray, only when the text changed since the last time.
+    fn render_menu_bar(&self) -> Result<()> {
+        let settings = self.repo()?.settings()?.menu_bar;
+        let total = self
+            .menu_bar
+            .lock()
+            .map_err(|_| poisoned())?
+            .total(&settings);
+        let next = display(total, &settings);
+        let mut shown = self.menu_bar_shown.lock().map_err(|_| poisoned())?;
+        if shown.as_ref() == Some(&next) {
+            return Ok(());
+        }
+        if let Some(tray) = self.app.as_ref().and_then(|a| a.tray_by_id(TRAY_ID)) {
+            let _ = tray.set_title(next.title.as_deref());
+            let _ = tray.set_tooltip(Some(next.tooltip.as_str()));
+        }
+        *shown = Some(next);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::ai::tests::{mutation, ready};
     use crate::workspace::models::*;
     use crate::workspace::test_core;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::Arc;
 
     fn core(dir: &std::path::Path) -> Arc<crate::workspace::Core> {
@@ -278,5 +363,136 @@ mod tests {
         let on = settings(true, &[]);
         assert_eq!(display(7, &on), display(7, &on));
         assert_ne!(display(7, &on), display(8, &on));
+    }
+
+    const ACCT: &str = "acct-menu-bar";
+
+    /// The signed-in account, bound to `personal` with every source.
+    fn connect(core: &crate::workspace::Core) {
+        let mut r = core.repo().unwrap();
+        r.save_connection(&Connection {
+            id: ACCT.into(),
+            account_key: ACCT.into(),
+            display_name: "Taylor Morgan".into(),
+            email: "taylor@example.test".into(),
+            user_id: "me-1".into(),
+            generation: 1,
+            policy_revision: 1,
+            scopes: vec!["Mail.Read".into(), "Chat.Read".into()],
+            enabled: vec!["mail".into(), "chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut s = r.settings().unwrap();
+        s.active_connection = Some(ACCT.into());
+        r.settings_update(&s).unwrap();
+        let mut w = r.workspace("personal").unwrap();
+        w.connection_id = Some(ACCT.into());
+        w.sources = json!({"all": true});
+        r.save_workspace(&w).unwrap();
+    }
+    /// A synced message, put in `lane` by the user's own decision.
+    fn message(core: &crate::workspace::Core, id: &str, source: &str, lane: &str, data: Value) {
+        let mut r = core.repo().unwrap();
+        let mut body = json!({"title": "Hello", "text": "Hello", "at": 100, "isMine": false});
+        for (k, v) in data.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        r.put_record(&Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: None,
+            source: source.into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: body,
+        })
+        .unwrap();
+        r.put_record(&Record {
+            id: id.into(),
+            kind: "decision".into(),
+            connection_id: Some(ACCT.into()),
+            workspace_id: Some("personal".into()),
+            source: "local".into(),
+            revision: "1".into(),
+            updated_at: 1,
+            data: json!({"lane": lane}),
+        })
+        .unwrap();
+    }
+    fn inbox_count(core: &crate::workspace::Core) -> Count {
+        let sources = core.menu_bar.lock().unwrap();
+        sources.0.iter().find(|(id, ..)| id == INBOX).unwrap().2
+    }
+
+    #[test]
+    fn recount_counts_the_active_workspace_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core);
+        message(
+            &core,
+            "m-reply",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        message(
+            &core,
+            "m-chat",
+            "chat:c-1",
+            "reply",
+            json!({"channel": "chat", "conversationId": "c-1"}),
+        );
+        message(
+            &core,
+            "m-critical",
+            "mail:inbox",
+            "critical",
+            json!({"channel": "mail"}),
+        );
+        message(
+            &core,
+            "m-fyi",
+            "mail:inbox",
+            "fyi",
+            json!({"channel": "mail"}),
+        );
+        core.recount_menu_bar().unwrap();
+        assert_eq!(inbox_count(&core), Count::Known(3));
+        assert_eq!(
+            *core.menu_bar_shown.lock().unwrap(),
+            Some(Display {
+                title: Some("3".into()),
+                tooltip: "3 need you".into()
+            })
+        );
+    }
+
+    #[test]
+    fn recount_without_an_account_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.recount_menu_bar().unwrap();
+        assert_eq!(inbox_count(&core), Count::Unknown);
+        assert_eq!(
+            core.menu_bar_shown.lock().unwrap().as_ref().unwrap().title,
+            None
+        );
+    }
+
+    #[test]
+    fn emit_changed_marks_the_menu_bar_dirty() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        assert!(core.menu_bar_dirty.load(SeqCst), "the first round counts");
+        core.menu_bar_dirty.store(false, SeqCst);
+        core.emit("workspace:quit-request");
+        assert!(!core.menu_bar_dirty.load(SeqCst));
+        core.emit("workspace:changed");
+        assert!(core.menu_bar_dirty.load(SeqCst));
     }
 }

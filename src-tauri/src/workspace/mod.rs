@@ -182,6 +182,12 @@ pub struct Core {
     running_claims: Mutex<std::collections::HashSet<(String, i64)>>,
     /// Heartbeat interval (ms) for renewing active job claims (`15_000` in app; adjustable in tests).
     pub(crate) claim_renew_ms: AtomicU64,
+    /// The counter sources behind the number beside the menu bar icon (`menu_bar`).
+    menu_bar: Mutex<menu_bar::Sources>,
+    /// A `workspace:changed` since the last recount: the next round counts again.
+    menu_bar_dirty: AtomicBool,
+    /// What the tray shows now; `None` until the first recount.
+    menu_bar_shown: Mutex<Option<menu_bar::Display>>,
 }
 
 fn poisoned() -> WorkspaceError {
@@ -346,6 +352,13 @@ impl Core {
             incident_cursors: Default::default(),
             running_claims: Default::default(),
             claim_renew_ms: AtomicU64::new(15_000),
+            menu_bar: Mutex::new({
+                let mut sources = menu_bar::Sources::default();
+                sources.register(menu_bar::INBOX, "Inbox: needs you");
+                sources
+            }),
+            menu_bar_dirty: AtomicBool::new(true),
+            menu_bar_shown: Default::default(),
         }))
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
@@ -598,6 +611,9 @@ impl Core {
         })
     }
     pub fn emit(&self, event: &str) {
+        if event == "workspace:changed" {
+            self.menu_bar_dirty.store(true, Ordering::SeqCst);
+        }
         if let Some(app) = &self.app {
             let _ = app.emit(event, json!({"changed":true}));
         }
@@ -720,6 +736,11 @@ impl Core {
         if now() - *last_sync > sync_interval_with_autopilot(settings, visible, active_autopilot) {
             *last_sync = now();
             let _ = self.queue_sync();
+        }
+        if self.menu_bar_dirty.swap(false, Ordering::SeqCst) || ticks.is_multiple_of(30) {
+            if let Err(e) = self.recount_menu_bar() {
+                eprintln!("menu bar: recount failed: {}", e.message);
+            }
         }
         if ticks.is_multiple_of(30) {
             self.announce_meetings(now());
@@ -2817,7 +2838,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
     let show = MenuItem::with_id(app, "show", "Open CodeMie Connect", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit CodeMie Connect", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let tray = TrayIconBuilder::new()
+    let tray = TrayIconBuilder::with_id(menu_bar::TRAY_ID)
         .tooltip("CodeMie Connect")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
