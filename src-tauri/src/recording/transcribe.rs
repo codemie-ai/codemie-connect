@@ -97,8 +97,9 @@ impl Recorder {
     }
 
     /// Retry (the meeting's): part `stamp`'s error and its count of passes that never ended are
-    /// cleared, and its pass queued. A part queued or under way already is left as it is.
-    pub fn retry(&self, stamp: String, meeting_id: String) {
+    /// cleared, and its pass queued. A part queued or under way already is left as it is. An
+    /// error that can't be cleared is told, and nothing is queued.
+    pub fn retry(&self, stamp: String, meeting_id: String) -> Result<(), WorkspaceError> {
         {
             // Under the queue's lock: the speech thread takes a job and marks it under way
             // under it too, so the part can't start between the look and the clearing.
@@ -109,11 +110,21 @@ impl Recorder {
             let queued = q.jobs.iter().any(|j| j.stamp == stamp);
             if let (false, false, Some(c)) = (running, queued, self.capture.get()) {
                 let work = capture::work_dir(&c.root, &stamp);
-                let _ = std::fs::remove_file(work.join(capture::TRANSCRIBE_ERROR));
+                match std::fs::remove_file(work.join(capture::TRANSCRIBE_ERROR)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        return Err(WorkspaceError::new(
+                            "validation",
+                            "Connect can’t clear this part’s error.",
+                        ))
+                    }
+                }
                 finish::end_attempt(&work);
             }
         }
         self.transcribe(stamp, meeting_id);
+        Ok(())
     }
 
     /// Whether part `stamp` waits in the queue.
@@ -250,10 +261,8 @@ impl Recorder {
             *run = Some(LiveRun::new(&work));
         }
         if let Some(r) = run.as_mut() {
-            let before = finish::read_live(&work).len();
             match r.step(tx) {
-                Ok(0) => {}
-                Ok(_) => self.tell_live(&work, before),
+                Ok(says) => self.tell_live(&work, says),
                 Err(e) => {
                     capture::note(&format!("the live transcript stopped: {}", e.message));
                     self.set_live(LiveState::After);
@@ -265,21 +274,24 @@ impl Recorder {
         true
     }
 
-    /// The lines the live pass wrote to part `work`'s `live.jsonl` from the `before`-th on go to
-    /// the window (text only).
-    pub(super) fn tell_live(&self, work: &std::path::Path, before: usize) {
+    /// The new live lines of part `work` go to the window (text only), when `work` is the part
+    /// being recorded now.
+    pub(super) fn tell_live(&self, work: &std::path::Path, lines: Vec<live::Say>) {
         let part = lock(&self.inner)
             .part
             .as_ref()
             .map(|p| (p.stamp.clone(), p.meeting_id.clone()));
-        let lines = live::says(work, before);
-        if let (Some((stamp, meeting_id)), false) = (part, lines.is_empty()) {
-            self.sink.emit(RecorderEvent::Live {
-                stamp,
-                meeting_id,
-                lines,
-            });
+        let Some((stamp, meeting_id)) = part else {
+            return;
+        };
+        if lines.is_empty() || work.file_name().and_then(|n| n.to_str()) != Some(stamp.as_str()) {
+            return;
         }
+        self.sink.emit(RecorderEvent::Live {
+            stamp,
+            meeting_id,
+            lines,
+        });
     }
 
     /// The progress of the pass under way; the window hears it in [`PROGRESS_STEP`]s.
@@ -505,7 +517,8 @@ mod tests {
         rec.transcribe("2027-01-15_090000".into(), "sync".into());
         let job = rec.next_job().unwrap();
         assert_eq!(job.stamp, "2027-01-15_090000");
-        rec.retry("2027-01-15_090000".into(), "sync".into());
+        rec.retry("2027-01-15_090000".into(), "sync".into())
+            .unwrap();
         assert!(lock(&rec.speech.queue).jobs.is_empty(), "not queued again");
         assert_eq!(finish::attempts(&work), 1, "the count stays");
     }

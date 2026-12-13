@@ -892,6 +892,29 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       assert(await page.locator('.rec-pop[open]').count() === 1, 'the popover stays open as lines arrive');
       await snap('task-89-popover-live');
       await page.click('.rec-pop > summary');
+      // The box keeps its newest line in view across a render (every minute, every change), and
+      // its place when the person scrolled up.
+      const more = Array.from({ length: 8 }, (_, i) => ({ n: 6 + i, who: i % 2 ? 'You' : 'Hannah Lee', text: `Another point number ${i} on the list.`, at: 60 + i * 5 }));
+      await page.evaluate(([stamp, more]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: more }), [stamp, more]);
+      await page.waitForFunction(() => document.querySelectorAll('[data-live-lines] .rec-live-line').length > 6);
+      const box = () => page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); return { top: b.scrollTop, end: b.scrollHeight - b.clientHeight, count: b.querySelectorAll('.rec-live-line').length }; });
+      const render = async () => { await page.evaluate(([since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live: { mode: 'live' } }, 'mtg-philips'), [since, stamp]); await page.waitForTimeout(400); };
+      const say = async n => { await page.evaluate(([stamp, n]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n, who: 'You', text: `Newest ${n}.`, at: 200 + n }] }), [stamp, n]); await page.waitForFunction(n => [...document.querySelectorAll('[data-live-lines] .rec-live-line')].some(l => l.innerText.includes(`Newest ${n}.`)), n); };
+      await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = b.scrollHeight; });
+      await render();
+      let b = await box();
+      assert(b.end > 0 && Math.abs(b.top - b.end) < 4, 'after a render the box is at its newest line ' + JSON.stringify(b));
+      await say(20);
+      b = await box();
+      assert(Math.abs(b.top - b.end) < 4, 'the new line is in view ' + JSON.stringify(b));
+      await page.evaluate(() => { document.querySelector('[data-live-lines]').scrollTop = 60; });
+      await render();
+      b = await box();
+      assert(Math.abs(b.top - 60) < 4, 'a render keeps the place ' + JSON.stringify(b));
+      await say(21);
+      b = await box();
+      assert(Math.abs(b.top - 60) < 4, 'scrolled up stays where it was ' + JSON.stringify(b));
+      await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = b.scrollHeight; });
       // The clock in the header ticks with the top bar's.
       const clocks = () => page.evaluate(() => [...document.querySelectorAll('[data-rec-clock]')].map(e => e.textContent));
       const before = await clocks();

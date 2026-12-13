@@ -57,6 +57,7 @@ import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
 import { popLines } from './view-recorder.js';
+import { liveScroll } from './live-scroll.js';
 import { liveRows } from './view-meeting-sources.js';
 import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
@@ -345,8 +346,12 @@ function banners(s) {
 
 // ---------------------------------------------------------------- render
 
+// The live lines of a recording meeting stay at their newest line unless the person scrolled up.
+const liveBoxes = liveScroll();
+
 function captureScroll() {
   const q = sel => root.querySelector(sel);
+  liveBoxes.capture(root);
   return {
     main: q('.ws-main')?.scrollTop || 0,
     grid: q('.ws-tg-scroll')?.scrollTop,
@@ -413,6 +418,7 @@ function restoreScroll(saved) {
   if (q('.ws-settings-sidebar')) q('.ws-settings-sidebar').scrollTop = saved.nav;
   // Meetings: the list keeps its place; a meeting tab keeps its place unless another meeting opened.
   if (q('.ws-mtg-list-body')) q('.ws-mtg-list-body').scrollTop = saved.meetingList;
+  liveBoxes.restore(root);
   for (const el of root.querySelectorAll('.ws-mtg-detail[data-panel]')) {
     const top = saved.meetingTabs[`${el.dataset.meeting}|${el.dataset.panel}`];
     if (top) el.scrollTop = top;
@@ -1894,6 +1900,8 @@ const meetingsUi = store && createMeetingsController({
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
   pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
   openPlugin: (activity, rest = '') => routePlugin('obsidian', activity, rest),
+  // The live lines read for the meeting being recorded start the top bar's popover too.
+  onLive: payload => recordingUi?.live(payload),
   dock: dockFor('meetings'),
 });
 
@@ -1917,8 +1925,9 @@ function liveHeard(payload) {
     el.innerHTML = html;
     if (stick) el.scrollTop = el.scrollHeight;
   };
-  if (lastThree) {
-    const html = popLines(recorderView({ snapshot: snap(), recording: state.recording }));
+  const view = recorderView({ snapshot: snap(), recording: state.recording });
+  if (lastThree && (view.kind === 'recording' || view.kind === 'problem')) {
+    const html = popLines(view);
     for (const el of document.querySelectorAll('.rec-pop-lines')) set(el, html);
   }
   const rec = snap()?.recorder;

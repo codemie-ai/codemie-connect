@@ -138,9 +138,11 @@ pub fn read_live(work: &Path) -> Vec<LiveLine> {
 
 /// `speaking.jsonl`: `(t, names)` per tile read, seconds from the part's start.
 pub(super) fn read_speaking(work: &Path) -> Vec<(f64, Vec<String>)> {
-    fs::read_to_string(work.join("speaking.jsonl"))
-        .unwrap_or_default()
-        .lines()
+    parse_speaking(&fs::read_to_string(work.join("speaking.jsonl")).unwrap_or_default())
+}
+
+fn parse_speaking(text: &str) -> Vec<(f64, Vec<String>)> {
+    text.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter_map(|v| {
             let names = v["names"]
@@ -151,6 +153,36 @@ pub(super) fn read_speaking(work: &Path) -> Vec<(f64, Vec<String>)> {
             Some((v["t"].as_f64()?, names))
         })
         .collect()
+}
+
+/// `speaking.jsonl` read as it grows: each look parses only what was written since the last
+/// (a line still being written waits for its end).
+#[derive(Debug, Default)]
+pub(super) struct SpeakingTail {
+    offset: u64,
+    pub(super) rows: Vec<(f64, Vec<String>)>,
+}
+
+impl SpeakingTail {
+    pub(super) fn refresh(&mut self, work: &Path) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = fs::File::open(work.join("speaking.jsonl")) else {
+            return;
+        };
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut bytes = Vec::new();
+        if f.read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
+            return;
+        };
+        self.offset += end as u64 + 1;
+        self.rows
+            .extend(parse_speaking(&String::from_utf8_lossy(&bytes[..=end])));
+    }
 }
 
 /// Per voice, how often Teams lit each name's tile (alone) while that voice spoke.

@@ -382,3 +382,34 @@ test('the live read native answers draws as the Transcript tab’s live lines', 
   const html = liveTab(live({ stamp: read.live.stamp }), read);
   assert.ok(html.includes('Hey.') && html.includes('>Them<'), html);
 });
+
+test('a gap in the live lines reads the transcript again at once, with no render to wait for', async () => {
+  const s = snapshot({ records: [recording()], recorder: live() });
+  let reads = 0;
+  const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
+  const ctl = createMeetingsController({
+    state, snap: () => s,
+    store: { query: async (op, data) => { if (data.part === 'transcript') { reads++; return { segments: [], live: { stamp: '2026-12-09_120000', lines: sayings } }; } return { files: [] }; } },
+    mutate: async () => ({}), render: async () => {}, now: () => NOW,
+  });
+  await ctl.load();
+  assert.equal(reads, 1);
+  assert.equal(ctl.liveHeard({ meetingId: 'sync', stamp: '2026-12-09_120000', lines: [{ n: 7, who: 'Them', text: 'Later.', at: 99 }] }), null);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(reads, 2, 'read again by itself');
+});
+
+test('the lines read for the meeting being recorded start the popover', async () => {
+  const s = snapshot({ records: [recording()], recorder: live() });
+  const heard = [];
+  const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
+  const ctl = createMeetingsController({
+    state, snap: () => s,
+    store: { query: async data => ({ segments: [], live: { stamp: '2026-12-09_120000', lines: sayings } }) },
+    mutate: async () => ({}), render: async () => {}, now: () => NOW,
+    onLive: payload => heard.push(payload),
+  });
+  await ctl.load();
+  assert.equal(heard.length, 1);
+  assert.deepEqual([heard[0].meetingId, heard[0].stamp, heard[0].lines.length], ['sync', '2026-12-09_120000', 2]);
+});

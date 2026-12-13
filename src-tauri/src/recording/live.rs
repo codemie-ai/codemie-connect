@@ -89,10 +89,16 @@ pub struct LiveRun {
     pub work: PathBuf,
     /// Samples covered so far, per track of [`LIVE_TRACKS`].
     done: [usize; 2],
+    /// What the remote said so far (by start), to tell the mic's echo of it.
+    heard: Vec<Piece>,
+    /// How many lines with words there are in `live.jsonl` (the next [`Say`]'s number).
+    said: usize,
+    /// Who Teams' window lit, read as `speaking.jsonl` grows.
+    speaking: finish::SpeakingTail,
 }
 
 impl LiveRun {
-    /// Goes on from what `live.jsonl` already covers.
+    /// Goes on from what `live.jsonl` already covers (read once, here).
     pub fn new(work: &Path) -> LiveRun {
         let live = finish::read_live(work);
         let done = LIVE_TRACKS.map(|t| {
@@ -103,34 +109,41 @@ impl LiveRun {
                 .fold(0.0, f64::max);
             (to * f64::from(RATE)) as usize
         });
+        let mut heard: Vec<Piece> = live
+            .iter()
+            .filter(|l| l.track == Track::Remote)
+            .flat_map(|l| l.pieces.clone())
+            .collect();
+        heard.sort_by(|a, b| a.start.total_cmp(&b.start));
         LiveRun {
             work: work.to_path_buf(),
             done,
+            heard,
+            said: live.iter().filter(|l| text_of(l).is_some()).count(),
+            speaking: finish::SpeakingTail::default(),
         }
     }
 
     /// Decodes the utterances that ended (0.8 s of silence after them) since the last step on
     /// both tracks and appends them to `live.jsonl`; mic pieces that repeat what the remote
-    /// said (echo) are dropped. Answers how many lines.
-    pub fn step(&mut self, tx: &mut Transcriber) -> Result<usize> {
+    /// said (echo) are dropped. Answers the new lines with words, as the window shows them.
+    pub fn step(&mut self, tx: &mut Transcriber) -> Result<Vec<Say>> {
         let mut lines = Vec::new();
         for (i, track) in LIVE_TRACKS.into_iter().enumerate() {
             lines.extend(self.track_step(tx, i, track)?);
         }
         if lines.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        if lines.iter().any(|l| l.track == Track::Me) {
-            let mut heard: Vec<Piece> = finish::read_live(&self.work)
-                .into_iter()
-                .chain(lines.iter().cloned())
+        self.heard.extend(
+            lines
+                .iter()
                 .filter(|l| l.track == Track::Remote)
-                .flat_map(|l| l.pieces)
-                .collect();
-            heard.sort_by(|a, b| a.start.total_cmp(&b.start));
-            for l in lines.iter_mut().filter(|l| l.track == Track::Me) {
-                l.pieces = guards::drop_echo(std::mem::take(&mut l.pieces), &heard);
-            }
+                .flat_map(|l| l.pieces.clone()),
+        );
+        self.heard.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for l in lines.iter_mut().filter(|l| l.track == Track::Me) {
+            l.pieces = guards::drop_echo(std::mem::take(&mut l.pieces), &self.heard);
         }
         append_lines(&self.work.join(finish::LIVE), &lines).map_err(|e| {
             WorkspaceError::new(
@@ -138,7 +151,17 @@ impl LiveRun {
                 format!("The live transcript wasn't written: {e}"),
             )
         })?;
-        Ok(lines.len())
+        if lines.iter().any(|l| l.track == Track::Remote) {
+            self.speaking.refresh(&self.work);
+        }
+        let mut says = Vec::new();
+        for l in &lines {
+            if let Some(say) = say_of(l, self.said, &self.speaking.rows) {
+                self.said += 1;
+                says.push(say);
+            }
+        }
+        Ok(says)
     }
 
     /// One track's step: its ended utterances, and how far it is covered.
@@ -199,9 +222,36 @@ pub struct Say {
     pub at: f64,
 }
 
-/// The live lines of part `work` with words, from the `from`-th line of `live.jsonl` on: "You"
-/// on the mic; on the remote track the name Teams' window lit most while it was said
-/// (`speaking.jsonl`), else "Them".
+/// A live line's words, none when it has none.
+fn text_of(l: &LiveLine) -> Option<String> {
+    let text = l
+        .pieces
+        .iter()
+        .map(|p| p.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+/// The window's line for `l`, numbered `n`: "You" on the mic; on the remote track the name
+/// Teams' window lit most while it was said, else "Them".
+fn say_of(l: &LiveLine, n: usize, speaking: &[(f64, Vec<String>)]) -> Option<Say> {
+    let text = text_of(l)?;
+    let who = match l.track {
+        Track::Me => "You".to_string(),
+        Track::Remote => speaker(speaking, l.from, l.to).unwrap_or_else(|| "Them".into()),
+    };
+    Some(Say {
+        n,
+        who,
+        text,
+        at: l.from,
+    })
+}
+
+/// The live lines of part `work` with words, from the `from`-th line of `live.jsonl` on (read
+/// whole: for a read of the meeting, not for each step).
 pub fn says(work: &Path, from: usize) -> Vec<Say> {
     let lines = finish::read_live(work);
     let speaking = if lines.iter().skip(from).any(|l| l.track == Track::Remote) {
@@ -212,30 +262,13 @@ pub fn says(work: &Path, from: usize) -> Vec<Say> {
     let mut n = 0;
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
-        let text = l
-            .pieces
-            .iter()
-            .map(|p| p.text.trim())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.is_empty() {
+        if text_of(l).is_none() {
             continue;
+        }
+        if i >= from {
+            out.extend(say_of(l, n, &speaking));
         }
         n += 1;
-        if i < from {
-            continue;
-        }
-        let who = match l.track {
-            Track::Me => "You".to_string(),
-            Track::Remote => speaker(&speaking, l.from, l.to).unwrap_or_else(|| "Them".into()),
-        };
-        out.push(Say {
-            n: n - 1,
-            who,
-            text,
-            at: l.from,
-        });
     }
     out
 }
@@ -531,6 +564,35 @@ mod tests {
         assert!(!json.contains("wav"), "{json}");
     }
 
+    /// `speaking.jsonl` is parsed from where the last look ended; a line still being written
+    /// waits for its end.
+    #[test]
+    fn speaking_is_read_from_where_it_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("speaking.jsonl");
+        let mut tail = finish::SpeakingTail::default();
+        tail.refresh(home.path());
+        assert!(tail.rows.is_empty(), "no file yet");
+        std::fs::write(
+            &path,
+            "{\"t\":1.0,\"names\":[\"Anna\"]}\n{\"t\":2.0,\"names\":[\"An",
+        )
+        .unwrap();
+        tail.refresh(home.path());
+        assert_eq!(tail.rows.len(), 1, "the torn line waits");
+        // The file changes under the tail's feet: only the end is read, so the rows already
+        // parsed are not parsed again (a row cut from the file's head stays as it was).
+        std::fs::write(&path, "{\"t\":1.0,\"names\":[\"Anna\"]}\n{\"t\":2.0,\"names\":[\"Ben\"]}\n{\"t\":3.0,\"names\":[\"Ben\"]}\n").unwrap();
+        tail.refresh(home.path());
+        assert_eq!(
+            tail.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [1.0, 2.0, 3.0]
+        );
+        let again = tail.rows.len();
+        tail.refresh(home.path());
+        assert_eq!(tail.rows.len(), again, "nothing new, nothing parsed");
+    }
+
     /// Live decodes the remote utterances that ended, once each; the final pass decodes only
     /// the rest. Settings decide whether live runs at all.
     #[test]
@@ -552,12 +614,19 @@ mod tests {
         let log = Log::default();
         let mut tx = transcriber(&script, &log);
         let mut run = LiveRun::new(&work);
-        assert_eq!(run.step(&mut tx).unwrap(), 2);
-        assert_eq!(run.step(&mut tx).unwrap(), 0, "nothing new ended");
+        let says = run.step(&mut tx).unwrap();
+        assert_eq!(
+            says.iter()
+                .map(|s| (s.n, s.who.as_str(), s.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "Them", "One here."), (1, "Them", "Two here.")],
+            "the step answers its new lines, numbered"
+        );
+        assert_eq!(run.step(&mut tx).unwrap().len(), 0, "nothing new ended");
         assert_eq!(count(&log, "decode"), 2);
         assert_eq!(finish::read_live(&work).len(), 2);
         // Started again (Connect restarted mid-call): it goes on from live.jsonl.
-        assert_eq!(LiveRun::new(&work).step(&mut tx).unwrap(), 0);
+        assert_eq!(LiveRun::new(&work).step(&mut tx).unwrap().len(), 0);
         let mut go = |_: f32, _: &mut Transcriber| {};
         let segments = transcribe_part(
             &work,
@@ -601,13 +670,13 @@ mod tests {
         let mut tx = transcriber(&script, &Log::default());
         let mut run = LiveRun::new(&work);
         assert_eq!(
-            run.step(&mut tx).unwrap(),
+            run.step(&mut tx).unwrap().len(),
             0,
             "the talk hasn't ended in this window"
         );
         let first = run.done[0];
         assert!(first >= 39 * RATE as usize, "the quiet is passed: {first}");
-        assert_eq!(run.step(&mut tx).unwrap(), 1, "the talk's first 25 s");
+        assert_eq!(run.step(&mut tx).unwrap().len(), 1, "the talk's first 25 s");
         assert!(run.done[0] > first);
     }
 
@@ -630,7 +699,8 @@ mod tests {
             [said("We ship it on Friday."), said("We ship it on Friday.")].into();
         let log = Log::default();
         let mut tx = transcriber(&script, &log);
-        assert_eq!(LiveRun::new(&work).step(&mut tx).unwrap(), 2);
+        // Two lines are written; the mic's, with nothing left but its echo, says nothing.
+        assert_eq!(LiveRun::new(&work).step(&mut tx).unwrap().len(), 1);
         let live = finish::read_live(&work);
         let tracks: Vec<Track> = live.iter().map(|l| l.track).collect();
         assert_eq!(tracks, [Track::Remote, Track::Me]);

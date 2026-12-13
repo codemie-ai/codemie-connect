@@ -333,28 +333,41 @@ impl Core {
         self.recording_needed()?;
         let t = self.target(req)?;
         let stamp = required(&req.data, "stamp", 200)?.to_string();
-        let mut r = self.repo()?;
-        let (mut m, _, source) = self.current(&r, &t.c, &t.id)?;
-        let part = m
-            .recordings
-            .iter_mut()
-            .find(|p| p.stamp == stamp && p.state == PartState::Failed)
-            .ok_or_else(|| invalid("This part isn’t waiting to be tried again."))?;
-        part.state = PartState::Transcribing;
-        part.error = None;
-        store(&mut r, &t.c, &source, &m)?;
-        drop(r);
+        // The part must be failed. Its error is cleared (and its pass queued) before the record
+        // changes, so an error that can't be cleared leaves the part as it was.
+        {
+            let r = self.repo()?;
+            let (m, _, _) = self.current(&r, &t.c, &t.id)?;
+            if !m
+                .recordings
+                .iter()
+                .any(|p| p.stamp == stamp && p.state == PartState::Failed)
+            {
+                return Err(invalid("This part isn’t waiting to be tried again."));
+            }
+        }
         match self.recorder() {
-            // The recorder clears the error and the crash count, and queues the pass.
-            Some(recorder) => recorder.retry(stamp, t.id.clone()),
+            // The recorder clears the error and the crash count, and queues the pass (the
+            // meeting lock, held by this op, keeps its result from being written first).
+            Some(recorder) => recorder.retry(stamp.clone(), t.id.clone())?,
             // No recorder to do it: at least the error doesn't keep the part from being tried
             // again at the next start.
             None => {
                 let work = crate::recording::capture::work_dir(&self.paths.data, &stamp);
-                let _ =
-                    std::fs::remove_file(work.join(crate::recording::capture::TRANSCRIBE_ERROR));
+                match std::fs::remove_file(work.join(crate::recording::capture::TRANSCRIBE_ERROR)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(invalid("Connect can’t clear this part’s error.")),
+                }
             }
         }
+        let mut r = self.repo()?;
+        let (mut m, _, source) = self.current(&r, &t.c, &t.id)?;
+        if let Some(part) = m.recordings.iter_mut().find(|p| p.stamp == stamp) {
+            part.state = PartState::Transcribing;
+            part.error = None;
+        }
+        store(&mut r, &t.c, &source, &m)?;
         Ok(json!({"queued": true}))
     }
 

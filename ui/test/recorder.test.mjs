@@ -162,3 +162,9 @@ test('with no live lines the popover listens, and says so when the transcript co
   assert.match(recorderControl(listening), /Listening…/);
   assert.doesNotMatch(recorderControl(recorderView(state({ recorder: recording({ live: { mode: 'after' } }), recording: { lines: [{ who: 'You', text: 'stale' }] } }), NOW)), /stale|Listening/);
 });
+
+test('the popover’s lines draw for any view, even one that isn’t recording yet', async () => {
+  const { popLines } = await import('../workspace/view-recorder.js');
+  assert.doesNotThrow(() => popLines({ kind: 'idle' }));
+  assert.match(popLines({ kind: 'idle' }), /Listening…/);
+});

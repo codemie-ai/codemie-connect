@@ -1403,40 +1403,47 @@ mod tests {
         );
     }
 
-    /// The lines the live pass wrote are told to the window, text only, with the part they
-    /// belong to; with no part being recorded nothing is told.
+    /// The lines the live pass decoded are told to the window, text only, with the part they
+    /// belong to; nothing is told with no part being recorded, or for another part's folder.
     #[test]
     fn new_live_lines_are_told_to_the_window() {
         let mut rig = Rig::at(TEN - 1);
         rig.settings(|s| s.calendar = When::Always);
-        let work = tempfile::tempdir().unwrap();
-        let line = |track: &str, text: &str| {
-            format!(
-                r#"{{"track":"{track}","from":1.0,"to":3.0,"pieces":[{{"start":1.0,"end":3.0,"text":"{text}","lang":null}}]}}"#
-            )
+        let say = |n: usize, who: &str, text: &str| live::Say {
+            n,
+            who: who.into(),
+            text: text.into(),
+            at: 1.0,
         };
-        std::fs::write(
-            work.path().join(finish::LIVE),
-            format!("{}\n{}\n", line("remote", "Before."), line("me", "Hello.")),
-        )
-        .unwrap();
-        rig.rec.tell_live(work.path(), 0);
+        let root = tempfile::tempdir().unwrap();
+        rig.rec
+            .tell_live(&root.path().join("x"), vec![say(0, "You", "Hi.")]);
         assert!(rig.told().is_empty(), "no part, nothing told");
         rig.run(1, true);
         rig.told();
-        rig.rec.tell_live(work.path(), 1);
-        let told = rig.told();
         let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
             panic!("recording");
         };
-        match &told[..] {
+        // A pass still working on an earlier part's folder says nothing.
+        rig.rec.tell_live(
+            &root.path().join("2027-01-15_090000"),
+            vec![say(0, "You", "Old.")],
+        );
+        assert!(
+            rig.told().is_empty(),
+            "another part's lines are not this part's"
+        );
+        rig.rec.tell_live(&root.path().join(&stamp), vec![]);
+        assert!(rig.told().is_empty(), "no lines, nothing told");
+        rig.rec
+            .tell_live(&root.path().join(&stamp), vec![say(1, "You", "Hello.")]);
+        match &rig.told()[..] {
             [RecorderEvent::Live {
                 stamp: s,
                 meeting_id,
                 lines,
             }] => {
                 assert_eq!((s, meeting_id.as_str()), (&stamp, "sync"));
-                assert_eq!(lines.len(), 1);
                 assert_eq!((lines[0].n, lines[0].who.as_str()), (1, "You"));
                 assert_eq!(lines[0].text, "Hello.");
             }
@@ -2309,7 +2316,9 @@ mod tests {
         std::fs::write(work.join(finish::ATTEMPT), "2\n").unwrap();
         finish::fail(&work, &finish::crashed());
         std::fs::write(work.join(finish::ATTEMPT), "2\n").unwrap();
-        rig.rec.retry("2027-01-15_090000".into(), "sync".into());
+        rig.rec
+            .retry("2027-01-15_090000".into(), "sync".into())
+            .unwrap();
         until(|| count(&log, "decode") >= 1);
         assert_eq!(finish::attempts(&work), 1, "counted from zero again");
         until(|| transcribed(&rig).len() == 1);

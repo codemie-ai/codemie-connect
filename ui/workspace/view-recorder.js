@@ -12,7 +12,7 @@ const menuItem = (label, action, iconName, attrs = '') => `<button type="button"
 /** The popover's last lines: who said what (nothing while the transcript comes after the call). */
 export const popLines = v => (v.kind !== 'problem' && v.live === 'after'
   ? '<p class="rec-pop-note">Your mic and Teams’ audio are being recorded; the text comes a few minutes after the call ends.</p>'
-  : v.lines.map(l => `<div class="rec-pop-line"><span class="rec-pop-who">${e(l.who || '')}</span><p>${e(l.text || '')}</p></div>`).join('') || '<p class="rec-pop-note">Listening…</p>');
+  : (v.lines || []).map(l => `<div class="rec-pop-line"><span class="rec-pop-who">${e(l.who || '')}</span><p>${e(l.text || '')}</p></div>`).join('') || '<p class="rec-pop-note">Listening…</p>');
 
 /** The popover under the red pill: what it hears, mute, Open meeting, Stop. */
 function popover(v) {

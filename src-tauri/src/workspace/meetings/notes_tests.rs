@@ -3471,3 +3471,38 @@ async fn meeting_read_carries_the_live_lines_while_recording() {
     let text = serde_json::to_string(&got).unwrap();
     assert!(!text.contains(".wav"), "{text}");
 }
+
+/// A Retry that can't clear the part's error says so, and leaves the part failed and the
+/// record as it was.
+#[tokio::test]
+async fn retry_that_cannot_clear_the_error_changes_nothing() {
+    let e = env();
+    downloaded(&e, "m1").await;
+    recording_on(&e.core);
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    record_part_as_is(&e, "m1");
+    e.core
+        .recording_part_transcribed("m1", STAMP, Some(("speech_failed".into(), "x".into())))
+        .unwrap();
+    // `transcribe.error` that can't be removed as a file.
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, STAMP);
+    std::fs::create_dir_all(work.join(crate::recording::capture::TRANSCRIBE_ERROR)).unwrap();
+    let refused = op(
+        &e.core,
+        Operation::MeetingRecordingRetry,
+        json!({"meetingId": "m1", "stamp": STAMP}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.message, "Connect can’t clear this part’s error.");
+    assert_eq!(
+        meeting(&e.core, "m1").recordings[0].state,
+        PartState::Failed
+    );
+    assert!(!recorder.is_queued(STAMP), "not queued");
+}

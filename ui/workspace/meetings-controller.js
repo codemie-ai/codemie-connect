@@ -51,7 +51,7 @@ export function createMeetingsController({
   state, store, snap, mutate, render, route = async () => {}, openModal = () => null, confirmModal = () => {}, toast = () => {},
   writeText = async () => {}, downloadText = () => {}, focus = () => {}, setPref = () => {}, syncHash = () => {}, now = () => Date.now(),
   ensureClaudeChoice = async () => null, moveTask = null, connect = null, showEvent = null, canRender = () => true,
-  pluginCall = async () => null, openPlugin = async () => {},
+  pluginCall = async () => null, openPlugin = async () => {}, onLive = null,
   dock = { layout: () => null, collapse: async () => false, visible: () => [], show: () => {} },
 }) {
   const v = () => state.meetings;
@@ -101,6 +101,8 @@ export function createMeetingsController({
       c.pending.delete(key);
     }
     if (cache.get(id) !== c) return false;
+    // The popover starts from the lines read here (a reload mid-call).
+    if (key === 'transcript' && value?.live && recordingHere(id)?.stamp === value.live.stamp) onLive?.({ meetingId: id, stamp: value.live.stamp, lines: value.live.lines });
     if (key === 'transcript') c.transcript = value?.error ? value : { ...value, segments: Array.isArray(value?.segments) ? value.segments : [] };
     else if (key === 'files') c.files = value?.error ? value : { files: Array.isArray(value?.files) ? value.files : [] };
     else c.docs[key.slice(4)] = value?.error ? value : { text: String(value?.text ?? '') };
@@ -126,6 +128,7 @@ export function createMeetingsController({
       // A line was missed (the read came before it): read again.
       c.liveStamp = undefined;
       c.transcript = undefined;
+      load().catch(() => {});
       return null;
     }
     have.push(...fresh);

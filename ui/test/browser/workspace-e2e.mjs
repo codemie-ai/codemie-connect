@@ -1533,7 +1533,12 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
   };
   // A native event, as when the user clicks a notification.
-  window.__emitNative = (name, payload) => (listeners[name] || []).forEach(fn => fn({ payload }));
+  window.__emitNative = (name, payload) => {
+    // Live lines pushed to the window are also what a later read of the meeting answers.
+    const read = name === 'recording:live' && window.__liveRead?.[payload.meetingId];
+    if (read && read.stamp === payload.stamp) for (const l of payload.lines) if (!read.lines.some(x => x.n === l.n)) read.lines.push(l);
+    (listeners[name] || []).forEach(fn => fn({ payload }));
+  };
   // A background refresh, as the loop or a sync sends one (nothing in the snapshot changes).
   window.__refresh = () => { s.revision++; emit('workspace:changed'); };
   // A sync changes an event (e.g. Graph names its series): the window reads the new snapshot.
