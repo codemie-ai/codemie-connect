@@ -145,6 +145,10 @@ impl Recorder {
         if let (Some(stamp), Some(c)) = (attempt.take(), self.capture.get()) {
             finish::undo_attempt(&capture::work_dir(&c.root, &stamp));
         }
+        // Nor the GPU work it cut off (the speech thread's models share the data folder).
+        if let Some(c) = self.capture.get() {
+            speech::quit_gpu_work(&speech::models::models_dir(&c.root));
+        }
     }
 
     /// Wakes the speech thread when final passes are queued: the call they waited for ended.

@@ -77,6 +77,150 @@ pub trait Diarizer: Send {
 /// The code of the speech library's own failures (`nemo.rs`): only these can be the GPU's.
 const LIBRARY_FAILED: &str = "speech_failed";
 
+/// The GPU attempt marker in the models folder ([`GpuMark`]).
+pub const GPU_MARK: &str = "gpu.attempt";
+
+/// `<models>/gpu.attempt`: written before a model is made on the GPU and removed once its first
+/// call there ends (an error included) or it goes unused. A GPU backend that aborts in native code
+/// (a driver crash, a GGML abort) takes Connect down with no error to catch, and leaves the file:
+/// found when speech next starts, the models load on the CPU (logged once). Delete the file to
+/// try the GPU again.
+#[derive(Debug, Clone)]
+struct GpuMark(PathBuf);
+
+/// The markers this process wrote and hasn't removed yet.
+static WRITTEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn written() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl GpuMark {
+    fn set(&self) {
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::write(&self.0, b"") {
+            Ok(()) => {
+                let mut w = written();
+                if !w.contains(&self.0) {
+                    w.push(self.0.clone());
+                }
+            }
+            Err(e) => crate::commands::logger::write_line(
+                &format!("Recording: the GPU attempt marker wasn't written: {e}"),
+                "stderr",
+            ),
+        }
+    }
+
+    fn clear(&self) {
+        let _ = std::fs::remove_file(&self.0);
+        written().retain(|p| p != &self.0);
+    }
+}
+
+/// Connect quits: GPU work under `models_dir` that the quit cut off didn't take Connect down, so
+/// the marker this process wrote there goes. One found at start stays.
+pub fn quit_gpu_work(models_dir: &Path) {
+    let mark = models_dir.join(GPU_MARK);
+    let mut w = written();
+    if w.contains(&mark) {
+        let _ = std::fs::remove_file(&mark);
+        w.retain(|p| p != &mark);
+    }
+}
+
+/// A model made on the GPU whose first call hasn't ended yet: [`GpuMark`] stays until it does.
+struct Marked<T: ?Sized> {
+    model: Box<T>,
+    mark: Option<GpuMark>,
+}
+
+impl<T: ?Sized> Marked<T> {
+    /// The first call ended (or there was none): the GPU didn't take Connect down.
+    fn proven(&mut self) {
+        if let Some(mark) = self.mark.take() {
+            mark.clear();
+        }
+    }
+}
+
+impl<T: ?Sized> Drop for Marked<T> {
+    fn drop(&mut self) {
+        self.proven();
+    }
+}
+
+impl Engine for Marked<dyn Engine> {
+    fn decode(&mut self, pcm16k: &[f32], hint: Option<&str>) -> Result<Vec<Piece>> {
+        let out = self.model.decode(pcm16k, hint);
+        self.proven();
+        out
+    }
+
+    fn gpu(&self) -> bool {
+        self.model.gpu()
+    }
+}
+
+impl Diarizer for Marked<dyn Diarizer> {
+    fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
+        let out = self.model.turns(remote);
+        self.proven();
+        out
+    }
+
+    fn gpu(&self) -> bool {
+        self.model.gpu()
+    }
+}
+
+/// Makes a model with `load`, allowed the GPU when `gpu`; one made on the GPU keeps `mark` until
+/// its first call ends.
+fn load_marked<T: ?Sized + GpuModel>(
+    load: &mut Loader<T>,
+    gpu: bool,
+    mark: Option<&GpuMark>,
+) -> Result<Marked<T>> {
+    let mark = mark.filter(|_| gpu).cloned();
+    if let Some(m) = &mark {
+        m.set();
+    }
+    let mut made = Marked {
+        model: load(gpu).inspect_err(|_| {
+            if let Some(m) = &mark {
+                m.clear();
+            }
+        })?,
+        mark,
+    };
+    // Made on the CPU: there is nothing to prove.
+    if !made.model.on_gpu() {
+        made.proven();
+    }
+    Ok(made)
+}
+
+/// Whether a model runs on the GPU, for [`load_marked`].
+trait GpuModel {
+    fn on_gpu(&self) -> bool;
+}
+
+impl GpuModel for dyn Engine {
+    fn on_gpu(&self) -> bool {
+        self.gpu()
+    }
+}
+
+impl GpuModel for dyn Diarizer {
+    fn on_gpu(&self) -> bool {
+        self.gpu()
+    }
+}
+
 /// Builds a model; the flag says whether it may use the GPU.
 type Loader<T> = Box<dyn FnMut(bool) -> Result<Box<T>> + Send>;
 
@@ -84,7 +228,8 @@ type Loader<T> = Box<dyn FnMut(bool) -> Result<Box<T>> + Send>;
 /// once it has gone unused for [`models::UNLOAD_AFTER_S`]. A model that the speech library fails
 /// on the GPU (`speech_failed`; a track that can't be read is not the GPU's) is rebuilt on the
 /// CPU and the call made once more; both load on the CPU until the models unload for being idle,
-/// and the next load tries the GPU again.
+/// and the next load tries the GPU again. A GPU that took Connect down ([`GpuMark`]) isn't tried
+/// again.
 pub struct Transcriber {
     load_engine: Loader<dyn Engine>,
     load_diarizer: Loader<dyn Diarizer>,
@@ -92,6 +237,10 @@ pub struct Transcriber {
     diarizer: Option<Box<dyn Diarizer>>,
     used: Instant,
     cpu_only: bool,
+    /// The GPU attempt marker ([`GpuMark`]), when there is one.
+    mark: Option<GpuMark>,
+    /// The marker was found when this transcriber was made: the GPU took Connect down before.
+    gpu_crashed: bool,
 }
 
 impl Transcriber {
@@ -103,7 +252,25 @@ impl Transcriber {
             diarizer: None,
             used: Instant::now(),
             cpu_only: false,
+            mark: None,
+            gpu_crashed: false,
         }
+    }
+
+    /// Guards its GPU work with the marker at `path` ([`GpuMark`]); a marker found there now
+    /// keeps the models on the CPU.
+    pub fn with_gpu_mark(mut self, path: PathBuf) -> Self {
+        self.gpu_crashed = path.exists();
+        if self.gpu_crashed {
+            note_gpu_crashed(&path);
+        }
+        self.mark = Some(GpuMark(path));
+        self
+    }
+
+    /// Whether the next load may use the GPU.
+    fn gpu_allowed(&self) -> bool {
+        !self.cpu_only && !self.gpu_crashed
     }
 
     /// Parakeet and Sortformer on NeMo-Speech.cpp, from the models downloaded into `models_dir`.
@@ -120,6 +287,7 @@ impl Transcriber {
             }
         };
         let (engine, diarizer) = (model(models::PARAKEET), model(models::SORTFORMER));
+        let mark = models_dir.join(GPU_MARK);
         Transcriber::new(
             Box::new(move |gpu| {
                 Ok(Box::new(nemo::NemoEngine::load(&engine()?, gpu)?) as Box<dyn Engine>)
@@ -128,6 +296,7 @@ impl Transcriber {
                 Ok(Box::new(nemo::NemoDiarizer::load(&diarizer()?, gpu)?) as Box<dyn Diarizer>)
             }),
         )
+        .with_gpu_mark(mark)
     }
 
     /// The engine, loaded now if it isn't (the diarizer is unloaded first).
@@ -135,7 +304,9 @@ impl Transcriber {
         self.used = Instant::now();
         if self.engine.is_none() {
             self.diarizer = None;
-            self.engine = Some((self.load_engine)(!self.cpu_only)?);
+            let gpu = self.gpu_allowed();
+            let made = load_marked(&mut self.load_engine, gpu, self.mark.as_ref())?;
+            self.engine = Some(Box::new(made));
         }
         Ok(self.engine.as_deref_mut().expect("loaded above"))
     }
@@ -180,7 +351,9 @@ impl Transcriber {
         self.used = Instant::now();
         if self.diarizer.is_none() {
             self.engine = None;
-            self.diarizer = Some((self.load_diarizer)(!self.cpu_only)?);
+            let gpu = self.gpu_allowed();
+            let made = load_marked(&mut self.load_diarizer, gpu, self.mark.as_ref())?;
+            self.diarizer = Some(Box::new(made));
         }
         Ok(self.diarizer.as_deref_mut().expect("loaded above"))
     }
@@ -209,6 +382,21 @@ impl Transcriber {
         (self.engine, self.diarizer) = (None, None);
         self.cpu_only = false;
         true
+    }
+}
+
+/// Logs once per process that the models run on the CPU because the GPU took Connect down before.
+fn note_gpu_crashed(mark: &Path) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::Relaxed) {
+        crate::commands::logger::write_line(
+            &format!(
+                "Recording: speech runs on the CPU (slower): Connect stopped during GPU speech work \
+                 before ({} is there; delete it to try the GPU again)",
+                mark.display()
+            ),
+            "stderr",
+        );
     }
 }
 
@@ -519,6 +707,109 @@ mod tests {
             ],
             "tried on the GPU again"
         );
+    }
+
+    /// (model, GPU allowed, the marker there while it loads) of every load.
+    type MarkedLoads = Arc<Mutex<Vec<(&'static str, bool, bool)>>>;
+
+    /// A transcriber over fakes that run on the GPU when allowed, guarded by the marker at
+    /// `mark`, with its loads; with `fail_load`, the engine doesn't load.
+    fn marked(mark: &Path, fail_load: bool) -> (Transcriber, MarkedLoads) {
+        let loads = MarkedLoads::default();
+        let (a, b) = (loads.clone(), loads.clone());
+        let (m1, m2) = (mark.to_path_buf(), mark.to_path_buf());
+        let t = Transcriber::new(
+            Box::new(move |gpu| {
+                a.lock().unwrap().push(("engine", gpu, m1.exists()));
+                if fail_load {
+                    return Err(WorkspaceError::new("speech_failed", "fake load failure"));
+                }
+                Ok(Box::new(FakeEngine {
+                    gpu,
+                    ..FakeEngine::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(move |gpu| {
+                b.lock().unwrap().push(("diarizer", gpu, m2.exists()));
+                Ok(Box::new(FakeDiarizer {
+                    gpu,
+                    ..FakeDiarizer::default()
+                }) as Box<dyn Diarizer>)
+            }),
+        )
+        .with_gpu_mark(mark.to_path_buf());
+        (t, loads)
+    }
+
+    /// The marker is there from a GPU model's making to the end of its first call (made, called
+    /// directly as the probe does, or through the transcriber), and gone after; a model unloaded
+    /// unused or that failed to load leaves none.
+    #[test]
+    fn the_gpu_marker_spans_a_models_making_and_first_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("models").join(GPU_MARK);
+        let (mut t, loads) = marked(&mark, false);
+        t.engine().unwrap();
+        assert!(mark.exists(), "made, not called yet");
+        t.engine().unwrap().decode(&[0.0; 160], None).unwrap();
+        assert!(!mark.exists(), "its first call ended");
+        t.turns(&mut whole(&[0.0; 160])).unwrap();
+        assert!(!mark.exists());
+        t.engine().unwrap();
+        assert!(mark.exists());
+        t.unload();
+        assert!(!mark.exists(), "unloaded unused");
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [
+                ("engine", true, true),
+                ("diarizer", true, true),
+                ("engine", true, true)
+            ]
+        );
+
+        let (mut t, _) = marked(&mark, true);
+        assert!(t.decode(&[0.0; 160], None).is_err());
+        assert!(!mark.exists(), "a load that failed");
+    }
+
+    /// Connect quits while a GPU model is made: the marker it wrote goes; one found at start
+    /// stays.
+    #[test]
+    fn a_quit_takes_back_only_the_marker_this_process_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join(GPU_MARK);
+        let (mut t, _) = marked(&mark, false);
+        t.engine().unwrap();
+        assert!(mark.exists());
+        quit_gpu_work(dir.path());
+        assert!(!mark.exists(), "cut off by the quit");
+        std::fs::write(&mark, b"").unwrap();
+        let (mut t, _) = marked(&mark, false);
+        t.engine().unwrap();
+        quit_gpu_work(dir.path());
+        assert!(mark.exists(), "left by a crash");
+    }
+
+    /// A marker left by a crash: the models load on the CPU, and it stays for the next start.
+    #[test]
+    fn a_gpu_marker_found_at_start_keeps_the_models_on_the_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join(GPU_MARK);
+        std::fs::write(&mark, b"").unwrap();
+        let (mut t, loads) = marked(&mark, false);
+        t.decode(&[0.0; 160], None).unwrap();
+        t.turns(&mut whole(&[0.0; 160])).unwrap();
+        assert_eq!(
+            *loads.lock().unwrap(),
+            [("engine", false, true), ("diarizer", false, true)]
+        );
+        assert!(mark.exists(), "kept: the GPU took Connect down");
+        // An idle unload doesn't bring the GPU back.
+        let later = Instant::now() + Duration::from_secs(models::UNLOAD_AFTER_S + 1);
+        assert!(t.unload_idle(later));
+        t.decode(&[0.0; 160], None).unwrap();
+        assert_eq!(loads.lock().unwrap()[2], ("engine", false, true));
     }
 
     #[test]
