@@ -102,12 +102,12 @@
 ```rust
 // folder.rs
 #[test] fn folder_names_keep_unicode_and_never_collide() {
-    assert_eq!(slug("Philips CodeMie conversations syncup"), "philips-codemie-conversations-syncup");
+    assert_eq!(slug("Parnell CodeMie conversations syncup"), "parnell-codemie-conversations-syncup");
     assert_eq!(slug("Планування / Q1 🚀"), "планування-q1");
     assert_eq!(slug("🚀 / !!"), "meeting");
     assert!(slug(&"a ".repeat(80)).chars().count() <= 60);
     let t = NaiveDate::from_ymd_opt(2026,11,4).unwrap().and_hms_opt(16,4,26).unwrap();
-    assert_eq!(folder_name(t, "Philips CodeMie conversations syncup", "echo"), "2026-11-04_160426-philips-codemie-conversations-syncup");
+    assert_eq!(folder_name(t, "Parnell CodeMie conversations syncup", "echo"), "2026-11-04_160426-parnell-codemie-conversations-syncup");
     assert_eq!(folder_name(t, "Daily stand-up", "date-title"), "2026-11-04-daily-stand-up");
     let dir = tempdir().unwrap(); fs::create_dir(dir.path().join("x")).unwrap();
     assert_eq!(unique_dir(dir.path(), "x"), dir.path().join("x-2"));
@@ -427,7 +427,7 @@ Port the approved prototype markup (`prototypes/meetings/view-meetings.js`, v5: 
 
 - [ ] **Step 5: Extend the browser e2e**
 
-Mocks for every Task 1/3 op (`meeting_read`, `meeting_text`, `meeting_skills` added to the no-bump list). Scenarios, dark and light, 1000/1440/1680, `noOverflow` on each: *calendar badge → event card → Make notes → strip shows progress → Ready*; *blocked meeting → import sample .vtt → name speakers*; *Philips: two documents, side by side, make main*; *waiting meeting → Make notes as soon as it arrives → check finds it → saved and notes made*; *failed save → Try again*; *Today card → meeting*; *task quote → transcript line highlighted*; ↑/↓ keyboard.
+Mocks for every Task 1/3 op (`meeting_read`, `meeting_text`, `meeting_skills` added to the no-bump list). Scenarios, dark and light, 1000/1440/1680, `noOverflow` on each: *calendar badge → event card → Make notes → strip shows progress → Ready*; *blocked meeting → import sample .vtt → name speakers*; *Parnell: two documents, side by side, make main*; *waiting meeting → Make notes as soon as it arrives → check finds it → saved and notes made*; *failed save → Try again*; *Today card → meeting*; *task quote → transcript line highlighted*; ↑/↓ keyboard.
 
 Run: `PLAYWRIGHT_CORE=$(npm root -g)/playwright-core node ui/test/browser/workspace-e2e.mjs` → all checks pass.
 

@@ -204,7 +204,7 @@ export function attendeesOf(d) {
   return out;
 }
 
-/** "Philips" for jeroen@philips.com: a guest's company, from the part of the domain before its
+/** "Parnell" for jeroen@parnell.com: a guest's company, from the part of the domain before its
  *  ending; nothing for people at `myDomain`. */
 export function companyOf(address, myDomain = '') {
   const domain = lower(String(address || '').split('@')[1]);

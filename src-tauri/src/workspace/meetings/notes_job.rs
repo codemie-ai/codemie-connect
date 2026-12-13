@@ -1310,7 +1310,7 @@ mod tests {
 
     fn downloaded(minutes: i64, auto: Option<bool>) -> MeetingRecord {
         MeetingRecord {
-            title: "Philips sync".into(),
+            title: "Parnell sync".into(),
             start: rfc3339(END - minutes * 60),
             end: rfc3339(END),
             state: MeetingState::Downloaded,
@@ -1321,10 +1321,10 @@ mod tests {
 
     #[test]
     fn auto_notes_wait_skip_short_meetings_and_stop_after_two_days() {
-        let event = json!({"title": "Philips sync"});
+        let event = json!({"title": "Parnell sync"});
         let rule = Rule {
             id: "r".into(),
-            value: "philips".into(),
+            value: "parnell".into(),
             template: "meeting-notes".into(),
             auto_notes: true,
             ..Default::default()

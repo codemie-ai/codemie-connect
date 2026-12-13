@@ -452,7 +452,7 @@ export async function layoutChecks({ open, check, assert, shot, settled, calls }
 
   // ---------------------------------------------------------------- E7
   {
-    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-philips/notes', meetings: true, workspace: { today: DEFAULT_TODAY } });
+    const { page, context, errors } = await open({ width: 1440, height: 900, hash: '#/meetings/mtg-parnell/notes', meetings: true, workspace: { today: DEFAULT_TODAY } });
     await check('layout E7: page sections: Transcript beside Notes, dividers, a rail, kept and Reset; Calendar and Inbox', async () => {
       const dock = '.ws-dock[data-page="meetings"]';
       await page.waitForSelector(`${dock} .ws-mtg-detail[data-panel="notes"] .ws-md h3`);

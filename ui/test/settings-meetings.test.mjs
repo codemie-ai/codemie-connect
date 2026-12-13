@@ -98,9 +98,9 @@ test('folder preview uses the chosen pattern for three sample meetings', () => {
   const at = Date.UTC(2026, 10, 4, 16, 4, 26);
   // As folder.rs: lower case, every run of other characters one “-”, Unicode letters kept,
   // cut at 60, `meeting` when nothing is left.
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'echo', 'UTC'), '2026-11-04_160426-philips-codemie-conversations-syncup');
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'date-title', 'UTC'), '2026-11-04-philips-codemie-conversations-syncup');
-  assert.equal(folderName(at, 'Philips CodeMie conversations syncup', 'title-date', 'UTC'), 'philips-codemie-conversations-syncup-2026-11-04');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'echo', 'UTC'), '2026-11-04_160426-parnell-codemie-conversations-syncup');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'date-title', 'UTC'), '2026-11-04-parnell-codemie-conversations-syncup');
+  assert.equal(folderName(at, 'Parnell CodeMie conversations syncup', 'title-date', 'UTC'), 'parnell-codemie-conversations-syncup-2026-11-04');
   assert.equal(folderName(at, '🚀 / Q1', 'date-title', 'UTC'), '2026-11-04-q1');
   assert.equal(folderName(at, '🚀', 'date-title', 'UTC'), '2026-11-04-meeting');
   assert.equal(folderName(at, 'Ревю  архітектури', 'date-title', 'UTC'), '2026-11-04-ревю-архітектури');
@@ -212,7 +212,7 @@ test('rule tester shows the template and reason for a typed title and people cou
   ctl.input({ dataset: { msInput: 'test-title' }, value: 'Daily stand-up' });
   ctl.input({ dataset: { msInput: 'test-people' }, value: '3' });
   await ctl.handle('meetings-settings-rule-move', control({ id: 'r-three', d: '-1' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_order', { ids: ['r-standup', 'r-three', 'r-philips'] }]);
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_order', { ids: ['r-standup', 'r-three', 'r-parnell'] }]);
 });
 
 test('glossary panel parses as you type without re-rendering the textarea', async () => {
@@ -367,7 +367,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   const { ctl, calls, v, panel } = harness({ tab: 'meetings-rules', answers: { meeting_rule_save: d => ({ id: d.id || 'r-new' }), meeting_rule_delete: d => ({ deleted: true, id: d.id, body: { field: 'title', value: 'stand-up', template: 'short-summary', autoNotes: false, on: true, order: 1 } }) } });
   let html = panel();
   assert.ok(html.indexOf('“stand-up”') < 0 || true);
-  assert.ok(html.indexOf('value="stand-up"') < html.indexOf('value="philips"'), 'rules in their order');
+  assert.ok(html.indexOf('value="stand-up"') < html.indexOf('value="parnell"'), 'rules in their order');
   assert.match(html, /Otherwise use/);
   await ctl.handle('meetings-settings-rule-add', control());
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_save', { field: 'title', value: '', template: 'meeting-notes', autoNotes: false, on: true }]);
@@ -375,7 +375,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   await ctl.handle('meetings-settings-rule-value', control({ id: 'r-standup' }, { value: ' daily ' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_save', { id: 'r-standup', value: 'daily' }]);
   const before = calls.mutate.length;
-  await ctl.handle('meetings-settings-rule-value', control({ id: 'r-philips' }, { value: 'philips' }));
+  await ctl.handle('meetings-settings-rule-value', control({ id: 'r-parnell' }, { value: 'parnell' }));
   assert.equal(calls.mutate.length, before, 'an unchanged value sends nothing');
   // A refused value shows next to it.
   const refused = harness({ tab: 'meetings-rules', answers: { meeting_rule_save: failure('validation', 'Keep the rule’s text to 200 characters.', 'value') } });
@@ -386,7 +386,7 @@ test('rules: add focuses the new rule, a value saves when left, delete offers Un
   // Delete: Undo puts the rule back where it was; focus moves to the next rule meanwhile.
   await ctl.handle('meetings-settings-rule-delete', control({ id: 'r-standup' }));
   assert.deepEqual(calls.mutate.at(-1), ['meeting_rule_delete', { id: 'r-standup' }]);
-  assert.deepEqual(calls.focus.at(-1), ['[data-action="meetings-settings-rule-delete"][data-id="r-philips"]', '[data-action="meetings-settings-rule-add"]']);
+  assert.deepEqual(calls.focus.at(-1), ['[data-action="meetings-settings-rule-delete"][data-id="r-parnell"]', '[data-action="meetings-settings-rule-add"]']);
   const undo = calls.toasts.at(-1);
   assert.equal(undo.message, 'Rule deleted');
   await undo.action.run();
@@ -458,7 +458,7 @@ test('Try on a meeting makes notes with the template and offers the meeting', as
   await ctl.handle('meetings-settings-tpl-try', control());
   const dialog = calls.modals.at(-1);
   assert.equal(dialog.title, 'Try “Short summary” on a meeting');
-  assert.match(dialog.body, /<option value="mtg-philips"/);
+  assert.match(dialog.body, /<option value="mtg-parnell"/);
   assert.doesNotMatch(dialog.body, /<option value="mtg-sprint"/, 'only meetings with a transcript');
   const form = new FormData();
   form.append('meetingId', 'mtg-roadmap');
@@ -471,13 +471,13 @@ test('Try on a meeting makes notes with the template and offers the meeting', as
 });
 
 test('the latest document made with a template is read for the editor', async () => {
-  const { ctl, calls, panel } = harness({ answers: { meeting_read: { text: '# Philips sync\n\n- **Export** ready' } } });
+  const { ctl, calls, panel } = harness({ answers: { meeting_read: { text: '# Parnell sync\n\n- **Export** ready' } } });
   await ctl.handle('meetings-settings-tpl-edit', control({ id: 'meeting-notes' }));
   await ctl.load();
-  assert.deepEqual(calls.query.at(-1), ['meeting_read', { meetingId: 'mtg-philips', part: 'doc', docId: 'meeting-notes' }]);
+  assert.deepEqual(calls.query.at(-1), ['meeting_read', { meetingId: 'mtg-parnell', part: 'doc', docId: 'meeting-notes' }]);
   const html = panel();
   assert.match(html, /Latest notes made with it/);
-  assert.match(html, /Philips CodeMie conversations syncup/);
+  assert.match(html, /Parnell CodeMie conversations syncup/);
   assert.match(html, /<strong>Export<\/strong> ready/);
   // Read once per document revision.
   await ctl.load();

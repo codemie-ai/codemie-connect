@@ -93,7 +93,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       const { page, context, errors } = await open({ theme, width, height, hash: '#/meetings', meetings: true });
       await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.__copied = text; }; });
 
-      await check(`${tag}: meetings list and the Philips sync: two documents, side by side, make main`, async () => {
+      await check(`${tag}: meetings list and the Parnell sync: two documents, side by side, make main`, async () => {
         await page.waitForSelector('.ws-dock[data-page="meetings"]');
         assert(await page.locator('.ws-nav button[data-route=meetings][aria-current=page]').count() === 1, 'Meetings is current');
         assert((await page.locator('.ws-nav button[data-route=meetings] .ws-count').innerText()) === '5', 'five meetings wait in the sidebar');
@@ -104,11 +104,11 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         assert((await page.locator('.ws-mtg-needs [data-action="meeting-make-all"]').innerText()).trim() === 'Make notes…', 'Make notes…');
         assert(await page.locator('.ws-mtg-row button').count() === 0, 'no row holds a button');
         assert(await page.locator(`${row('mtg-critique')} .ws-tone-error`).innerText() === 'Notes failed', 'failed in red');
-        assert(await page.locator(`${row('mtg-philips')} svg`).count() === 0, 'no status icons');
-        assert(await page.locator(`${row('mtg-philips')} [class*="ws-tone-"]`).count() === 0, 'a ready meeting is grey');
+        assert(await page.locator(`${row('mtg-parnell')} svg`).count() === 0, 'no status icons');
+        assert(await page.locator(`${row('mtg-parnell')} [class*="ws-tone-"]`).count() === 0, 'a ready meeting is grey');
         await noOverflow(page, 'meetings list');
         await shot(page, `${tag}-meetings-list`);
-        await select(page, 'mtg-philips');
+        await select(page, 'mtg-parnell');
         await page.waitForSelector('.ws-mtg-docpage .ws-md h3');
         assert(/Meeting notes[\s\S]*1 of 2/.test(await page.locator('.ws-mtg-doc-pick-sum').innerText()), 'the picker: Meeting notes, 1 of 2');
         assert(await page.locator('.ws-mtg-strip, .ws-mtg-pchip, .ws-md-front, [data-tab="people"], [data-tab="mtg-people"]').count() === 0, 'no strip, chips, properties table or People tab');
@@ -122,7 +122,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector('.ws-mtg-people-pop .ws-mtg-person');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person').count() === 6, 'six people');
         assert(await page.locator('.ws-mtg-people-pop .ws-mtg-person.ws-mtg-quiet').count() === 1, 'one person never spoke');
-        assert(/Philips/i.test(await page.locator('.ws-mtg-people-pop .ws-mtg-person').first().innerText()), 'the guest’s company');
+        assert(/Parnell/i.test(await page.locator('.ws-mtg-people-pop .ws-mtg-person').first().innerText()), 'the guest’s company');
         await noOverflow(page, 'people');
         await shot(page, `${tag}-meetings-people`);
         await page.keyboard.press('Escape');
@@ -147,7 +147,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.click('.ws-mtg-doctools [data-action="doc-edit"]');
         await page.waitForSelector('#meeting-doc-editor');
         await page.fill('#meeting-doc-editor', '# Short summary\n\nMy own words.');
-        await page.evaluate(() => window.__docChanged('mtg-philips', 'short-summary'));
+        await page.evaluate(() => window.__docChanged('mtg-parnell', 'short-summary'));
         await page.click('.ws-mtg-doctools [data-action="doc-edit-save"]');
         await page.waitForSelector('.ws-mtg-conflict');
         assert(await page.inputValue('#meeting-doc-editor') === '# Short summary\n\nMy own words.', 'the edit stays');
@@ -163,7 +163,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         await page.waitForSelector('.ws-mtg-docpage .ws-md:has-text("My own words.")');
         await page.click('[data-action="dock-tab"][data-tab="mtg-files"]');
         await page.waitForSelector('.ws-mtg-file:has-text("notes.md") >> text=Short summary — the main notes');
-        assert(/#\/meetings\/mtg-philips\/files$/.test(await hash(page)), 'the tab is in the hash');
+        assert(/#\/meetings\/mtg-parnell\/files$/.test(await hash(page)), 'the tab is in the hash');
         await noOverflow(page, 'files');
         await shot(page, `${tag}-meetings-files`);
         await page.click('.ws-mtg-file:has-text("segments.json") [data-action="meeting-file-preview"]');
@@ -181,7 +181,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           await w.route('calendar');
         });
         await page.waitForSelector('.ws-ev[data-id="mtg-roadmap"] .ws-tb-process');
-        assert(await page.locator('.ws-ev[data-id="mtg-philips"] .ws-tb-ready').count() + await page.locator('.ws-ev[data-id="mtg-roadmap"] .ws-tb-process').count() >= 1, 'badges');
+        assert(await page.locator('.ws-ev[data-id="mtg-parnell"] .ws-tb-ready').count() + await page.locator('.ws-ev[data-id="mtg-roadmap"] .ws-tb-process').count() >= 1, 'badges');
         if (await page.locator('.ws-ev[data-id="mtg-lunch"]').count()) assert(await page.locator('.ws-ev[data-id="mtg-lunch"] .ws-tb').count() === 0, 'no badge in person');
         assert(await page.locator('.ws-mtg-legend .ws-mtg-legend-row').count() === 5, 'the legend');
         await noOverflow(page, 'calendar');
@@ -198,7 +198,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         }
         // Month and agenda carry the badge too; the agenda says it in words.
         await page.click('[data-action="calendar-mode"][data-mode="month"]');
-        await page.waitForSelector('.ws-month-ev[data-id="mtg-philips"] .ws-tb-ready'); // today's cell folds into “+N more”
+        await page.waitForSelector('.ws-month-ev[data-id="mtg-parnell"] .ws-tb-ready'); // today's cell folds into “+N more”
         await noOverflow(page, 'month');
         await shot(page, `${tag}-calendar-month`);
         await page.click('[data-action="calendar-mode"][data-mode="agenda"]');
@@ -340,7 +340,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: a failed Download again shows on the meeting, apart from the notes`, async () => {
-        await select(page, 'mtg-philips', 'all');
+        await select(page, 'mtg-parnell', 'all');
         await page.evaluate(() => { window.__downloadPlan = { outcome: 'fail', ms: 300 }; });
         await page.click(`${meetingMenu} > summary`);
         await page.click(`${meetingMenu} [data-action="meeting-download"]`);
@@ -380,7 +380,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: Accept on the meeting's Tasks tab reads what changed, not the whole workspace`, async () => {
-        await select(page, 'mtg-philips', 'all', 'tasks');
+        await select(page, 'mtg-parnell', 'all', 'tasks');
         const accept = '.ws-dock[data-page="meetings"] [data-action="task-accept"]';
         await page.waitForSelector(accept);
         const id = await page.getAttribute(accept, 'data-id');
@@ -393,7 +393,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: tasks tab: each task in two lines; the date chip's menu sets and clears a date`, async () => {
-        await select(page, 'mtg-philips', 'all', 'tasks');
+        await select(page, 'mtg-parnell', 'all', 'tasks');
         await page.waitForSelector('.ws-mtg-trow');
         // Line 1: the title and Accept or the status; line 2: the owner and date chips side by side.
         const rows = await page.$$eval('.ws-mtg-trow', list => list.map(r => {
@@ -476,14 +476,14 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: task quote → transcript line highlighted`, async () => {
-        await select(page, 'mtg-philips', 'all');
+        await select(page, 'mtg-parnell', 'all');
         await page.click('[data-action="dock-tab"][data-tab="mtg-tasks"]');
         await page.waitForSelector('.ws-mtg-trow');
         await noOverflow(page, 'tasks tab');
         await shot(page, `${tag}-meetings-tasks`);
         await page.click('.ws-mtg-trow:has-text("Prepare the pilot user list") .ws-mtg-quote');
         await page.waitForSelector('#meeting-line-8.ws-mtg-focus');
-        assert(await hash(page) === '#/meetings/mtg-philips/transcript', await hash(page));
+        assert(await hash(page) === '#/meetings/mtg-parnell/transcript', await hash(page));
         const inView = await page.evaluate(() => { const r = document.getElementById('meeting-line-8').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
         assert(inView, 'the line is in view');
         assert(await page.locator('mark.ws-mtg-fix').count() >= 1, 'glossary spellings are underlined');
@@ -526,15 +526,15 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: ↑/↓ move through the list`, async () => {
-        await select(page, 'mtg-philips', 'all');
-        await page.focus(`${row('mtg-philips')}`);
+        await select(page, 'mtg-parnell', 'all');
+        await page.focus(`${row('mtg-parnell')}`);
         const ids = await page.locator('.ws-mtg-row').evaluateAll(rows => rows.map(r => r.dataset.id));
-        const at = ids.indexOf('mtg-philips');
+        const at = ids.indexOf('mtg-parnell');
         await page.keyboard.press('ArrowUp');
         await page.waitForFunction(id => document.activeElement?.dataset.id === id && location.hash.startsWith(`#/meetings/${id}/`), ids[at - 1]);
         await page.keyboard.press('ArrowDown');
-        await page.waitForFunction(id => document.activeElement?.dataset.id === id, 'mtg-philips');
-        assert(await page.locator(`${row('mtg-philips')}[aria-selected="true"]`).count() === 1, 'selected');
+        await page.waitForFunction(id => document.activeElement?.dataset.id === id, 'mtg-parnell');
+        assert(await page.locator(`${row('mtg-parnell')}[aria-selected="true"]`).count() === 1, 'selected');
         // Escape closes a ⋯ menu onto its button.
         await page.click(`${meetingMenu} > summary`);
         await page.waitForSelector(`${meetingMenu}[open]`);
@@ -601,7 +601,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         const size = page.viewportSize();
         await page.setViewportSize({ width: size.width, height: 520 });
         try {
-          await select(page, 'mtg-philips', 'all', 'transcript');
+          await select(page, 'mtg-parnell', 'all', 'transcript');
           const who = '.ws-mtg-name-it[data-voice="@1"]';
           await page.waitForSelector(who);
           await page.evaluate(() => { const d = document.querySelector('.ws-mtg-detail'); d.scrollTop = d.scrollHeight; });
@@ -620,23 +620,23 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       });
 
       await check(`${tag}: Hide every “<series>” → N hidden meetings · Show → Show again`, async () => {
-        await page.evaluate(() => { window.__eventData('mtg-philips', { seriesId: 'series-sync' }); window.__eventData('mtg-planning', { seriesId: 'series-sync' }); });
+        await page.evaluate(() => { window.__eventData('mtg-parnell', { seriesId: 'series-sync' }); window.__eventData('mtg-planning', { seriesId: 'series-sync' }); });
         await settled(page);
         await setFilter(page, 'all');
-        await page.click(row('mtg-philips'), { button: 'right' });
+        await page.click(row('mtg-parnell'), { button: 'right' });
         await page.click('.ws-mtg-rowmenu [data-action="meeting-hide-series"]');
-        await page.waitForSelector(row('mtg-philips'), { state: 'detached' });
+        await page.waitForSelector(row('mtg-parnell'), { state: 'detached' });
         // The footer counts what Show brings back.
         const said = Number((await page.locator('.ws-mtg-hid-foot').innerText()).match(/(\d+) hidden meeting/)[1]);
         await page.click('.ws-mtg-hid-foot');
-        await page.waitForSelector(`${row('mtg-philips')}.ws-mtg-hid`);
+        await page.waitForSelector(`${row('mtg-parnell')}.ws-mtg-hid`);
         assert(await page.locator('.ws-mtg-row.ws-mtg-hid').count() === said, `the footer said ${said}`);
         await noOverflow(page, 'hidden meetings shown');
         await shot(page, `${tag}-meetings-hidden-shown`);
-        await page.click(row('mtg-philips'));
+        await page.click(row('mtg-parnell'));
         await page.waitForSelector('.ws-mtg-hid-note:has-text("Hidden from the list")');
         await page.click('.ws-mtg-hid-note [data-action="meeting-unhide"]');
-        await page.waitForSelector(`${row('mtg-philips')}:not(.ws-mtg-hid)`);
+        await page.waitForSelector(`${row('mtg-parnell')}:not(.ws-mtg-hid)`);
         assert(await page.locator('.ws-mtg-hid-foot').count() === 0, 'nothing hidden any more');
         await filterSwitch(page, 'meeting-show-hidden');
       });
@@ -660,7 +660,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
 
   // Page sections (spec "Page sections"), once, at 1000 px: the old hidden list, the hash's tab,
   // Notes beside Transcript, and a row of sections wider than the window keeping its scroll.
-  const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 760, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.meetings.wide': 'true' } });
+  const { page, context, errors } = await open({ theme: 'dark', width: 1000, height: 760, hash: '#/meetings/mtg-parnell/transcript', meetings: true, localPrefs: { 'codemie.meetings.wide': 'true' } });
   await check('meetings sections: the old hidden list once, the hash’s tab, Notes beside Transcript, the row’s scroll', async () => {
     await page.waitForSelector('.ws-dock[data-page="meetings"]');
     // codemie.meetings.wide = "true" with nothing stored: the list's section is a rail.
@@ -696,7 +696,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     await page.waitForSelector('.ws-mtg-head .ws-menu[open]', { state: 'detached' });
     // A tab chosen in the sections is the one the hash names.
     await page.click('.ws-dock-tab[data-tab="mtg-notes"]');
-    await page.waitForFunction(() => location.hash === '#/meetings/mtg-philips/notes');
+    await page.waitForFunction(() => location.hash === '#/meetings/mtg-parnell/notes');
     // Notes beside Transcript: both are read and drawn, under one header on the first of them.
     const menu = '.ws-pane:has(.ws-dock-tab[data-tab="mtg-notes"]) .ws-dock-menu';
     await page.click(`${menu} > summary`);
@@ -746,7 +746,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       await shot(page, 'dark-1440-meetings-make-notes-knowledge');
 
       // Ready meeting: Add to Knowledge popover → Save notes & transcript → In My AI Twin → Open in Knowledge.
-      await select(page, 'mtg-philips', 'all');
+      await select(page, 'mtg-parnell', 'all');
       await page.waitForSelector('.ws-kn-menu > summary.ws-kn-pill-ready:has-text("Add to Knowledge")');
       await page.click('.ws-kn-menu > summary.ws-kn-pill-ready');
       await page.waitForSelector('.ws-kn-menu[open] .ws-kn-pop [data-action="meeting-kn-save"][data-vault="my-ai-twin"]');
@@ -854,7 +854,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
   // (`window.__recorder`); the lines come as native sends them (`recording:live`).
   async function recordingChecks() {
 
-    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-philips/transcript', meetings: true, localPrefs: { 'codemie.recording.setup': '1' } });
+    const { page, context, errors } = await open({ theme: 'dark', width: 1440, height: 900, hash: '#/meetings/mtg-parnell/transcript', meetings: true, localPrefs: { 'codemie.recording.setup': '1' } });
     const text = (pg, selector) => pg.locator(selector).first().innerText();
     const shots = process.env.RECORDING_SHOTS || OUT;
     const snap = async name => { await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove())); await page.screenshot({ path: `${shots}/${name}.png` }); };
@@ -869,23 +869,23 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         { n: 2, who: 'Hannah Lee', text: 'Then the pricing sheet comes first.', at: 30 },
       ];
       await page.evaluate(([since, stamp, lines]) => {
-        window.__liveRead['mtg-philips'] = { stamp, lines };
-        window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live: { mode: 'live' } }, 'mtg-philips');
+        window.__liveRead['mtg-parnell'] = { stamp, lines };
+        window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-parnell', since, live: { mode: 'live' } }, 'mtg-parnell');
       }, [since, stamp, lines]);
       await page.waitForSelector('.rec-head-chip');
-      await page.waitForSelector('[data-live-lines="mtg-philips"] .rec-live-line');
-      const shown = await page.locator('[data-live-lines="mtg-philips"] .rec-live-line .ws-mtg-line-body p').allInnerTexts();
+      await page.waitForSelector('[data-live-lines="mtg-parnell"] .rec-live-line');
+      const shown = await page.locator('[data-live-lines="mtg-parnell"] .rec-live-line .ws-mtg-line-body p').allInnerTexts();
       assert(shown.length === 3 && shown[2].includes('pricing sheet'), JSON.stringify(shown));
       assert((await text(page, '.rec-live-status')).includes('Live'), await text(page, '.rec-live-status'));
       await snap('task-89-chip');
       await snap('task-89-transcript-live');
       // A new line arrives with no reload: in the tab and in the popover.
-      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n: 3, who: 'You', text: 'Agreed, I will send it Friday.', at: 41 }] }), [stamp]);
+      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-parnell', stamp, lines: [{ n: 3, who: 'You', text: 'Agreed, I will send it Friday.', at: 41 }] }), [stamp]);
       await page.waitForFunction(() => document.querySelectorAll('[data-live-lines] .rec-live-line').length === 4);
       assert((await page.locator('[data-live-lines] .rec-live-line').last().innerText()).includes('send it Friday'), 'the newest is last');
       await page.click('.rec-pop > summary');
       await page.waitForSelector('.rec-pop[open] .rec-pop-line');
-      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n: 4, who: 'Hannah Lee', text: 'Good, then we are done.', at: 50 }, { n: 5, who: 'You', text: 'Thanks everyone.', at: 55 }] }), [stamp]);
+      await page.evaluate(([stamp]) => window.__emitNative('recording:live', { meetingId: 'mtg-parnell', stamp, lines: [{ n: 4, who: 'Hannah Lee', text: 'Good, then we are done.', at: 50 }, { n: 5, who: 'You', text: 'Thanks everyone.', at: 55 }] }), [stamp]);
       await page.waitForFunction(() => document.querySelectorAll('.rec-pop[open] .rec-pop-line').length === 3);
       const pop = await page.locator('.rec-pop[open] .rec-pop-line p').allInnerTexts();
       assert(pop.length === 3 && pop[0].includes('send it Friday') && pop[2].includes('Thanks everyone'), JSON.stringify(pop));
@@ -895,11 +895,11 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       // The box keeps its newest line in view across a render (every minute, every change), and
       // its place when the person scrolled up.
       const more = Array.from({ length: 8 }, (_, i) => ({ n: 6 + i, who: i % 2 ? 'You' : 'Hannah Lee', text: `Another point number ${i} on the list.`, at: 60 + i * 5 }));
-      await page.evaluate(([stamp, more]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: more }), [stamp, more]);
+      await page.evaluate(([stamp, more]) => window.__emitNative('recording:live', { meetingId: 'mtg-parnell', stamp, lines: more }), [stamp, more]);
       await page.waitForFunction(() => document.querySelectorAll('[data-live-lines] .rec-live-line').length > 6);
       const box = () => page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); return { top: b.scrollTop, end: b.scrollHeight - b.clientHeight, count: b.querySelectorAll('.rec-live-line').length }; });
-      const render = async () => { await page.evaluate(([since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live: { mode: 'live' } }, 'mtg-philips'), [since, stamp]); await page.waitForTimeout(400); };
-      const say = async n => { await page.evaluate(([stamp, n]) => window.__emitNative('recording:live', { meetingId: 'mtg-philips', stamp, lines: [{ n, who: 'You', text: `Newest ${n}.`, at: 200 + n }] }), [stamp, n]); await page.waitForFunction(n => [...document.querySelectorAll('[data-live-lines] .rec-live-line')].some(l => l.innerText.includes(`Newest ${n}.`)), n); };
+      const render = async () => { await page.evaluate(([since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-parnell', since, live: { mode: 'live' } }, 'mtg-parnell'), [since, stamp]); await page.waitForTimeout(400); };
+      const say = async n => { await page.evaluate(([stamp, n]) => window.__emitNative('recording:live', { meetingId: 'mtg-parnell', stamp, lines: [{ n, who: 'You', text: `Newest ${n}.`, at: 200 + n }] }), [stamp, n]); await page.waitForFunction(n => [...document.querySelectorAll('[data-live-lines] .rec-live-line')].some(l => l.innerText.includes(`Newest ${n}.`)), n); };
       await page.evaluate(() => { const b = document.querySelector('[data-live-lines]'); b.scrollTop = b.scrollHeight; });
       await render();
       let b = await box();
@@ -924,7 +924,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       assert(after[0] === after[1] && after[0] !== before[0], JSON.stringify([before, after]));
       // Paused while sharing, then busy, then after the call.
       for (const [live, words, name] of [[{ mode: 'paused', why: 'sharing' }, 'Paused while you share', 'task-89-transcript-paused'], [{ mode: 'paused', why: 'busy' }, 'is busy', null], [{ mode: 'after' }, 'Transcript after the call', null]]) {
-        await page.evaluate(([live, since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-philips', since, live }, 'mtg-philips'), [live, since, stamp]);
+        await page.evaluate(([live, since, stamp]) => window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-parnell', since, live }, 'mtg-parnell'), [live, since, stamp]);
         await page.waitForFunction(w => document.querySelector('.rec-live-status')?.textContent.includes(w), words);
         if (name) await snap(name);
       }

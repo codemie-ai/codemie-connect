@@ -1,4 +1,4 @@
-//! Automatic rules (Settings › Meetings › Automatic rules): "title contains Philips → Meeting
+//! Automatic rules (Settings › Meetings › Automatic rules): "title contains Parnell → Meeting
 //! notes, made automatically". The first matching rule that is on picks a meeting's template
 //! when the meeting has none of its own, and may ask for notes as soon as the transcript is
 //! saved. A rule is a local record of kind [`KIND`] in the active workspace.
@@ -142,11 +142,11 @@ mod tests {
     }
 
     fn sync() -> Value {
-        json!({"title": "Philips CodeMie conversations syncup",
-        "organizer": {"name": "Jeroen de Vries", "address": "jeroen.devries@philips.com"},
+        json!({"title": "Parnell CodeMie conversations syncup",
+        "organizer": {"name": "Jeroen de Vries", "address": "jeroen.devries@parnell.com"},
         "attendees": [
-            {"name": "Jeroen de Vries", "address": "JEROEN.DEVRIES@philips.com"},
-            {"name": "Anouk Bakker", "address": "anouk.bakker@philips.com"},
+            {"name": "Jeroen de Vries", "address": "JEROEN.DEVRIES@parnell.com"},
+            {"name": "Anouk Bakker", "address": "anouk.bakker@parnell.com"},
             {"name": "Taylor Morgan", "address": "taylor_morgan@epam.com"},
             {"name": "Guest Lee", "address": ""},
             {"name": "Room 4", "address": "room4@northwind.test", "type": "resource"}
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn rules_match_title_organizer_company_and_people_count() {
         let e = sync();
-        assert!(matches(&rule("r", "title", "philips", 0), &e));
+        assert!(matches(&rule("r", "title", "parnell", 0), &e));
         assert!(matches(
             &rule("r", "title", " CodeMie Conversations ", 0),
             &e
@@ -164,10 +164,10 @@ mod tests {
         assert!(!matches(&rule("r", "title", "stand-up", 0), &e));
         // Organizer: by name or e-mail.
         assert!(matches(&rule("r", "organizer", "Jeroen", 0), &e));
-        assert!(matches(&rule("r", "organizer", "devries@philips", 0), &e));
+        assert!(matches(&rule("r", "organizer", "devries@parnell", 0), &e));
         assert!(!matches(&rule("r", "organizer", "Anouk", 0), &e));
         // Company: anyone's e-mail domain, the organizer's too.
-        assert!(matches(&rule("r", "org", "Philips", 0), &e));
+        assert!(matches(&rule("r", "org", "Parnell", 0), &e));
         assert!(matches(&rule("r", "org", "epam", 0), &e));
         assert!(
             !matches(&rule("r", "org", "northwind", 0), &e),
@@ -185,7 +185,7 @@ mod tests {
         assert!(!matches(&rule("r", "people", "four", 0), &e));
         // An empty value or an unknown field matches nothing.
         assert!(!matches(&rule("r", "title", "  ", 0), &e));
-        assert!(!matches(&rule("r", "subject", "philips", 0), &e));
+        assert!(!matches(&rule("r", "subject", "parnell", 0), &e));
         // An event without people still has a title.
         let bare = json!({"title": "Daily stand-up"});
         assert!(matches(&rule("r", "title", "stand-up", 0), &bare));
@@ -196,10 +196,10 @@ mod tests {
     #[test]
     fn first_matching_enabled_rule_wins() {
         let e = sync();
-        let mut off = rule("off", "title", "Philips", 0);
+        let mut off = rule("off", "title", "Parnell", 0);
         off.on = false;
         let rules = vec![
-            rule("late", "org", "philips", 5),
+            rule("late", "org", "parnell", 5),
             off,
             rule("other", "title", "Northwind", 1),
             rule("early", "organizer", "jeroen", 2),
@@ -207,8 +207,8 @@ mod tests {
         assert_eq!(first(&rules, &e).map(|r| r.id.as_str()), Some("early"));
         // Same order: by id, so the choice never depends on how records were listed.
         let tie = vec![
-            rule("b", "title", "philips", 1),
-            rule("a", "org", "philips", 1),
+            rule("b", "title", "parnell", 1),
+            rule("a", "org", "parnell", 1),
         ];
         assert_eq!(first(&tie, &e).map(|r| r.id.as_str()), Some("a"));
         assert_eq!(first(&rules, &json!({"title": "Lunch"})), None);
@@ -218,9 +218,9 @@ mod tests {
     #[test]
     fn auto_notes_follow_the_meeting_then_the_setting() {
         let e = sync();
-        let mut auto = rule("auto", "org", "philips", 0);
+        let mut auto = rule("auto", "org", "parnell", 0);
         auto.auto_notes = true;
-        let manual = rule("manual", "title", "philips", 1);
+        let manual = rule("manual", "title", "parnell", 1);
         let s = |mode: &str| MeetingSettings {
             auto_notes: mode.into(),
             ..Default::default()
@@ -263,7 +263,7 @@ mod tests {
             source: "local".into(),
             revision: "v".into(),
             updated_at: 0,
-            data: json!({"field": "title", "value": "Philips", "template": "meeting-notes",
+            data: json!({"field": "title", "value": "Parnell", "template": "meeting-notes",
                 "autoNotes": true, "on": true, "order": 3}),
         };
         let r = from_record(&record).unwrap();
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(r.order, 3);
         assert_eq!(
             serde_json::to_value(&r).unwrap(),
-            json!({"field": "title", "value": "Philips", "template": "meeting-notes",
+            json!({"field": "title", "value": "Parnell", "template": "meeting-notes",
                 "autoNotes": true, "on": true, "order": 3})
         );
         // Missing fields read as defaults: on, at the top, title.

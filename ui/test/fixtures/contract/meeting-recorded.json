@@ -85,7 +85,7 @@
       "error": null,
       "eventId": "m1",
       "external": "MSo1N2Y5ZGFj",
-      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-parnell-codemie-conversations-syncup",
       "history": null,
       "imported": null,
       "main": "meeting-notes",
@@ -109,7 +109,7 @@
       "start": "2026-11-04T14:00:00Z",
       "state": "ready",
       "template": null,
-      "title": "Philips CodeMie conversations syncup",
+      "title": "Parnell CodeMie conversations syncup",
       "transcriptIds": [
         "t1"
       ],
@@ -153,7 +153,7 @@
       "error": null,
       "eventId": "m1",
       "external": "MSo1N2Y5ZGFj",
-      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-parnell-codemie-conversations-syncup",
       "history": null,
       "imported": null,
       "main": "meeting-notes",
@@ -178,7 +178,7 @@
       "state": "ready",
       "teamsAfterNotes": true,
       "template": null,
-      "title": "Philips CodeMie conversations syncup",
+      "title": "Parnell CodeMie conversations syncup",
       "transcriptIds": [
         "t1"
       ],
@@ -204,7 +204,7 @@
       "error": null,
       "eventId": "m1",
       "external": null,
-      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-parnell-codemie-conversations-syncup",
       "history": null,
       "imported": null,
       "main": null,
@@ -225,7 +225,7 @@
       "start": "2026-11-04T14:00:00Z",
       "state": "pending",
       "template": null,
-      "title": "Philips CodeMie conversations syncup",
+      "title": "Parnell CodeMie conversations syncup",
       "transcriptIds": [],
       "transcriptStart": null,
       "waitTeamsUntil": 1795001300

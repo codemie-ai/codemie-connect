@@ -242,8 +242,8 @@ mod tests {
     #[test]
     fn folder_names_keep_unicode_and_never_collide() {
         assert_eq!(
-            slug("Philips CodeMie conversations syncup"),
-            "philips-codemie-conversations-syncup"
+            slug("Parnell CodeMie conversations syncup"),
+            "parnell-codemie-conversations-syncup"
         );
         assert_eq!(slug("Планування / Q1 🚀"), "планування-q1");
         assert_eq!(slug("🚀 / !!"), "meeting");
@@ -257,8 +257,8 @@ mod tests {
             .and_hms_opt(16, 4, 26)
             .unwrap();
         assert_eq!(
-            folder_name(t, "Philips CodeMie conversations syncup", "echo"),
-            "2026-11-04_160426-philips-codemie-conversations-syncup"
+            folder_name(t, "Parnell CodeMie conversations syncup", "echo"),
+            "2026-11-04_160426-parnell-codemie-conversations-syncup"
         );
         assert_eq!(
             folder_name(t, "Daily stand-up", "date-title"),

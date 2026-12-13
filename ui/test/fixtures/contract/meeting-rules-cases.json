@@ -4,12 +4,12 @@
       "event": {
         "attendees": [
           {
-            "address": "jeroen@philips.com",
+            "address": "jeroen@parnell.com",
             "name": "Jeroen de Vries",
             "type": "required"
           }
         ],
-        "title": "Philips stand-up"
+        "title": "Parnell stand-up"
       },
       "expected": {
         "auto": false,
@@ -63,7 +63,7 @@
           }
         ],
         "organizer": {
-          "address": "jeroen@philips.com",
+          "address": "jeroen@parnell.com",
           "name": "Jeroen de Vries",
           "type": "required"
         },
@@ -71,7 +71,7 @@
       },
       "expected": {
         "auto": true,
-        "rule": "r-philips",
+        "rule": "r-parnell",
         "template": "meeting-notes",
         "why": "rule"
       },
@@ -82,7 +82,7 @@
       "event": {
         "attendees": [
           {
-            "address": "anouk@philips.com",
+            "address": "anouk@parnell.com",
             "name": "Anouk Bakker",
             "type": "required"
           },
@@ -101,7 +101,7 @@
       },
       "expected": {
         "auto": false,
-        "rule": "r-philips",
+        "rule": "r-parnell",
         "template": "meeting-notes",
         "why": "rule"
       },
@@ -272,7 +272,7 @@
         "on": false,
         "order": 0,
         "template": "short-summary",
-        "value": "Philips"
+        "value": "Parnell"
       },
       "id": "r-off",
       "kind": "meeting_rule",
@@ -306,11 +306,11 @@
         "on": true,
         "order": 2,
         "template": "meeting-notes",
-        "value": "philips"
+        "value": "parnell"
       },
-      "id": "r-philips",
+      "id": "r-parnell",
       "kind": "meeting_rule",
-      "revision": "rev-r-philips",
+      "revision": "rev-r-parnell",
       "source": "local",
       "updatedAt": 1795000000,
       "workspaceId": "personal"

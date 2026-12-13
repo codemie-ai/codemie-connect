@@ -762,7 +762,7 @@ mod tests {
     fn sync() -> MeetingRecord {
         MeetingRecord {
             event_id: MEETING.into(),
-            title: "Philips CodeMie conversations syncup".into(),
+            title: "Parnell CodeMie conversations syncup".into(),
             start: "2026-11-04T14:00:00Z".into(),
             end: "2026-11-04T14:30:00Z".into(),
             state: MeetingState::Downloaded,
@@ -834,7 +834,7 @@ mod tests {
         assert!(!cut);
         assert_eq!(
             input["instructions"],
-            "<instructions>\nT=Philips CodeMie conversations syncup D=2026-11-04 (Wednesday), 16:00–16:30 P=Jeroen de Vries (organizer), Marek Novak, Taylor Morgan (me) M=Taylor Morgan G=- **LiteLLM** — heard as “light LLM” TG=- `meeting` W=focus on the pilot X=the numbered transcript in input.transcript {{unknown}} Philips CodeMie conversations syncup\n</instructions>"
+            "<instructions>\nT=Parnell CodeMie conversations syncup D=2026-11-04 (Wednesday), 16:00–16:30 P=Jeroen de Vries (organizer), Marek Novak, Taylor Morgan (me) M=Taylor Morgan G=- **LiteLLM** — heard as “light LLM” TG=- `meeting` W=focus on the pilot X=the numbered transcript in input.transcript {{unknown}} Parnell CodeMie conversations syncup\n</instructions>"
         );
         assert_eq!(
             input["transcript"],
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(input["wishes"], "focus on the pilot");
         assert_eq!(
             input["meeting"]["title"],
-            "Philips CodeMie conversations syncup"
+            "Parnell CodeMie conversations syncup"
         );
         assert_eq!(input["meeting"]["timeZone"], "Europe/Kyiv");
         assert_eq!(

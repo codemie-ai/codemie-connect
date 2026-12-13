@@ -376,10 +376,10 @@ mod tests {
             json!({"name": "My client recap", "kind": "custom", "prompt": "Recap {{title}}"}),
         )];
         let all = all(&records);
-        let event = json!({"title": "Philips stand-up"});
+        let event = json!({"title": "Parnell stand-up"});
         let rules = vec![
             rule("r-brief", "stand-up", "short-summary", 1),
-            rule("r-client", "philips", "client", 2),
+            rule("r-client", "parnell", "client", 2),
         ];
         let s = MeetingSettings::default();
         let mut m = MeetingRecord {
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!((t.id.as_str(), why), ("client", Why::Default));
         // The first matching rule's template is gone: the default, not the next rule.
         let gone = vec![
-            rule("r-gone", "philips", "deleted", 0),
+            rule("r-gone", "parnell", "deleted", 0),
             rule("r-brief", "stand-up", "short-summary", 1),
         ];
         let (t, why) = resolve(&m, &event, &gone, &s, &all);

@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// Three people talking for almost four minutes.
 const LONG_VTT: &str = "WEBVTT\n\n00:00:01.000 --> 00:01:10.000\n<v Jeroen de Vries>Welcome. Let us go through the pilot plan.</v>\n\n00:01:12.000 --> 00:02:30.000\n<v Taylor Morgan>We will send the export sample by Friday.</v>\n\n00:02:31.000 --> 00:03:40.000\n<v Novak, Marek>I will prepare the demo.</v>\n";
 
-const FOLDER: &str = "2026-11-04_160426-philips-codemie-conversations-syncup";
+const FOLDER: &str = "2026-11-04_160426-parnell-codemie-conversations-syncup";
 
 fn outcome(notes: &str, tasks: Value) -> std::result::Result<RunOutcome, AiError> {
     Ok(RunOutcome {
@@ -146,7 +146,7 @@ async fn notes_job_writes_documents_tasks_and_run_log() {
     let instructions = input["instructions"].as_str().unwrap();
     assert!(instructions.contains("Extra wishes for this run: focus on the demo"));
     assert!(instructions.contains(
-        "Meeting: Philips CodeMie conversations syncup · 2026-11-04 (Wednesday), 16:00–16:30"
+        "Meeting: Parnell CodeMie conversations syncup · 2026-11-04 (Wednesday), 16:00–16:30"
     ));
     assert!(instructions.contains("Taylor Morgan (me)"));
     // The folder: the main notes, run.log, tasks.json and meta.json.
@@ -558,7 +558,7 @@ async fn skill_template_reads_skill_md_each_run() {
 #[tokio::test]
 async fn auto_notes_follow_rules_and_wait() {
     let n = notes_env(vec![
-        outcome("# Philips", json!([])),
+        outcome("# Parnell", json!([])),
         outcome(
             "# Planning",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
@@ -574,11 +574,11 @@ async fn auto_notes_follow_rules_and_wait() {
     op(
         &e.core,
         Operation::MeetingRuleSave,
-        json!({"field": "title", "value": "Philips", "template": "short-summary", "autoNotes": true}),
+        json!({"field": "title", "value": "Parnell", "template": "short-summary", "autoNotes": true}),
     )
     .await
     .unwrap();
-    // A Philips meeting that ended 10 minutes ago, its transcript saved now.
+    // A Parnell meeting that ended 10 minutes ago, its transcript saved now.
     let end = now() - 600;
     put(
         &e.core,
@@ -690,7 +690,7 @@ async fn auto_notes_follow_rules_and_wait() {
             &e.core,
             event(
                 id,
-                "Philips quick call",
+                "Parnell quick call",
                 &rfc(end - minutes * 60),
                 &rfc(end),
                 json!({"joinUrl": join}),
@@ -1072,7 +1072,7 @@ async fn meeting_set_chooses_the_template_and_auto() {
     op(
         &n.e.core,
         Operation::MeetingRuleSave,
-        json!({"field": "org", "value": "philips", "template": "meeting-notes"}),
+        json!({"field": "org", "value": "parnell", "template": "meeting-notes"}),
     )
     .await
     .unwrap();
@@ -1227,7 +1227,7 @@ async fn templates_and_rules_save_validate_and_delete() {
     // Rules: added at the end, reordered, deleted with what Undo needs.
     let rule = |data: Value| op(&e.core, Operation::MeetingRuleSave, data);
     let r1 =
-        rule(json!({"field": "title", "value": "Philips", "template": mine, "autoNotes": true}))
+        rule(json!({"field": "title", "value": "Parnell", "template": mine, "autoNotes": true}))
             .await
             .unwrap()["id"]
             .as_str()
@@ -1305,7 +1305,7 @@ async fn templates_and_rules_save_validate_and_delete() {
         .await
         .unwrap();
     assert_eq!(deleted["deleted"], true);
-    assert_eq!(deleted["body"]["value"], "Philips");
+    assert_eq!(deleted["body"]["value"], "Parnell");
     assert_eq!(rules().len(), 1);
     // Undo: the body saved back under its id.
     let mut body = deleted["body"].clone();
@@ -1533,11 +1533,11 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
     use super::templates;
     let (runner, gate) = FakeRunner::gated(vec![
         outcome(
-            "---\ntitle: Philips CodeMie conversations syncup — 2026-11-04\ntags: [meeting, philips]\n---\n# Philips CodeMie conversations syncup\n\n## TL;DR\n- The demo is ready.\n\n## Action Items\n| Owner | Action | Due | Said at |\n|---|---|---|---|\n| Taylor Morgan | Send the notes | — | [00:20] |",
+            "---\ntitle: Parnell CodeMie conversations syncup — 2026-11-04\ntags: [meeting, parnell]\n---\n# Parnell CodeMie conversations syncup\n\n## TL;DR\n- The demo is ready.\n\n## Action Items\n| Owner | Action | Due | Said at |\n|---|---|---|---|\n| Taylor Morgan | Send the notes | — | [00:20] |",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
         ),
         outcome(
-            "# Philips CodeMie conversations syncup\n\n## Summary\nThe weekly sync: the demo is ready.\n\n## Action items\n- Taylor Morgan · Send the notes",
+            "# Parnell CodeMie conversations syncup\n\n## Summary\nThe weekly sync: the demo is ready.\n\n## Action items\n- Taylor Morgan · Send the notes",
             json!([{"title": "Send the notes", "owner": "Taylor Morgan", "due": "", "line": 3, "confidence": "high"}]),
         ),
     ]);
@@ -1643,7 +1643,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
             templates::KIND,
             json!({"name": "My client recap", "kind": "custom", "blurb": "", "prompt": "Recap {{title}}", "sections": ["summary"], "extractTasks": true, "color": "#C084FC", "icon": "users", "skillPath": null}),
         ),
-        rule("r-off", "title", "Philips", "short-summary", true, false, 0),
+        rule("r-off", "title", "Parnell", "short-summary", true, false, 0),
         rule(
             "r-standup",
             "title",
@@ -1654,9 +1654,9 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
             1,
         ),
         rule(
-            "r-philips",
+            "r-parnell",
             "org",
-            "philips",
+            "parnell",
             "meeting-notes",
             true,
             true,
@@ -1687,7 +1687,7 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
     let cases = [
         (
             "chosen for the meeting",
-            json!({"title": "Philips stand-up", "attendees": [person("Jeroen de Vries", "jeroen@philips.com")]}),
+            json!({"title": "Parnell stand-up", "attendees": [person("Jeroen de Vries", "jeroen@parnell.com")]}),
             json!({"template": "short-summary", "auto": null}),
         ),
         (
@@ -1697,12 +1697,12 @@ async fn contract_fixtures_match_the_real_meeting_notes() {
         ),
         (
             "company rule makes notes automatically",
-            json!({"title": "Weekly sync", "organizer": person("Jeroen de Vries", "jeroen@philips.com"), "attendees": [person("Taylor Morgan", "taylor@epam.com")]}),
+            json!({"title": "Weekly sync", "organizer": person("Jeroen de Vries", "jeroen@parnell.com"), "attendees": [person("Taylor Morgan", "taylor@epam.com")]}),
             Value::Null,
         ),
         (
             "the meeting says no",
-            json!({"title": "Weekly sync", "attendees": [person("Anouk Bakker", "anouk@philips.com"), person("Taylor Morgan", "taylor@epam.com"), person("Sam", "sam@epam.com")]}),
+            json!({"title": "Weekly sync", "attendees": [person("Anouk Bakker", "anouk@parnell.com"), person("Taylor Morgan", "taylor@epam.com"), person("Sam", "sam@epam.com")]}),
             json!({"template": null, "auto": false}),
         ),
         (
@@ -2328,7 +2328,7 @@ async fn notes_job_syncs_to_knowledge_for_make_notes_rule_and_default_setting() 
         Operation::MeetingRuleSave,
         json!({
             "field": "title",
-            "value": "Philips",
+            "value": "Parnell",
             "template": "meeting-notes",
             "autoNotes": true,
             "knowledgeVault": "client-vault",

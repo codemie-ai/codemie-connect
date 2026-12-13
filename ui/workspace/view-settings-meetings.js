@@ -80,7 +80,7 @@ export function folderName(startMs, title, pattern, zone) {
   return `${date}_${pad(p.hour)}${pad(p.minute)}${pad(new Date(startMs).getUTCSeconds())}-${s}`;
 }
 
-const SAMPLE_TITLES = ['Philips CodeMie conversations syncup', 'Interview: Senior Python Engineer', 'Daily stand-up'];
+const SAMPLE_TITLES = ['Parnell CodeMie conversations syncup', 'Interview: Senior Python Engineer', 'Daily stand-up'];
 
 /** Three meetings to show folder names with: your latest ones with a transcript, then examples. */
 export function folderSamples(s, now = Date.now()) {
@@ -262,7 +262,7 @@ export function tryableMeetings(s, now = Date.now()) {
 // ---------------------------------------------------------------- automatic rules
 
 const FIELD_LABELS = Object.entries(RULE_FIELDS).map(([value, label]) => [value, label[0].toUpperCase() + label.slice(1)]);
-const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. philips', people: 'e.g. 2' };
+const PLACEHOLDERS = { title: 'e.g. stand-up', organizer: 'name or e-mail', org: 'e.g. parnell', people: 'e.g. 2' };
 
 function ruleRow(s, r, i, list, { v, items, knowledgeVaults = [] }) {
   const all = templatesOf(s);

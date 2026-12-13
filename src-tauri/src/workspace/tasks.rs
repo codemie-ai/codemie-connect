@@ -794,7 +794,7 @@ mod tests {
                 source: "calendar:cal-1".into(),
                 revision: "r".into(),
                 updated_at: NOW,
-                data: json!({"eventId": id, "title": "Philips CodeMie conversations syncup",
+                data: json!({"eventId": id, "title": "Parnell CodeMie conversations syncup",
                     "start": "2026-11-04T14:00:00Z", "end": "2026-11-04T14:30:00Z", "state": "downloaded",
                     "folder": folder.to_string_lossy()}),
             })
@@ -1248,11 +1248,11 @@ mod tests {
         let dir = e
             .dir
             .path()
-            .join("2026-11-04_160426-philips-codemie-conversations-syncup");
+            .join("2026-11-04_160426-parnell-codemie-conversations-syncup");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(
             dir.join("meeting.json"),
-            serde_json::to_string(&json!({"event_id": "m1", "subject": "Philips CodeMie conversations syncup",
+            serde_json::to_string(&json!({"event_id": "m1", "subject": "Parnell CodeMie conversations syncup",
                 "organizer": {"name": "Jeroen de Vries", "address": "jeroen@example.test"},
                 "attendees": [{"name": "Marek Novak", "address": "marek.novak@example.test", "type": "required"}]}))
             .unwrap(),
@@ -1531,7 +1531,7 @@ mod tests {
         // Added by hand, moved along, owner and date changed.
         save(
             &e.core,
-            json!({"id": "task-doing", "text": "Prepare the export demo for the Philips sync",
+            json!({"id": "task-doing", "text": "Prepare the export demo for the Parnell sync",
                 "owner": "You", "order": 2.0}),
             at,
         )

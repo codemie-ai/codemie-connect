@@ -94,7 +94,7 @@ async function makeAll(h) {
 }
 
 test('open() switches the filter so the meeting is visible and sets the tab', async () => {
-  const { ctl, state, calls } = harness({ view: { filter: 'ready', q: 'philips' } });
+  const { ctl, state, calls } = harness({ view: { filter: 'ready', q: 'parnell' } });
   await ctl.open('mtg-sprint', 'transcript');
   assert.deepEqual([state.meetings.filter, state.meetings.q, state.meetings.selected, state.meetings.tab], ['all', '', 'mtg-sprint', 'transcript']);
   assert.deepEqual(calls.routes.at(-1), ['meetings']);
@@ -106,16 +106,16 @@ test('open() switches the filter so the meeting is visible and sets the tab', as
   assert.equal(state.meetings.filter, 'upcoming');
   // A lane that already shows the meeting stays.
   state.meetings.filter = 'ready';
-  await ctl.open('mtg-philips', 'files');
+  await ctl.open('mtg-parnell', 'files');
   assert.deepEqual([state.meetings.filter, state.meetings.tab], ['ready', 'files']);
   // The same meeting again without a tab keeps its tab; a task quote lands on its line.
-  await ctl.open('mtg-philips');
+  await ctl.open('mtg-parnell');
   assert.equal(state.meetings.tab, 'files');
-  await ctl.open('mtg-philips', 'transcript', 3);
+  await ctl.open('mtg-parnell', 'transcript', 3);
   assert.deepEqual([state.meetings.tab, state.meetings.focusLine], ['transcript', 3]);
   // A meeting that is gone says so and leaves the page as it was.
   await ctl.open('gone');
-  assert.equal(state.meetings.selected, 'mtg-philips');
+  assert.equal(state.meetings.selected, 'mtg-parnell');
   assert.match(calls.toasts.at(-1).message, /no longer/);
 });
 
@@ -124,8 +124,8 @@ test('make notes dialog preselects a template without a document when the meetin
   const client = meetingContract().rules.noteTemplates.find(t => t.id === 'client');
   s.noteTemplates = [...s.noteTemplates, client];
   const { ctl, calls } = harness({ s });
-  // The Philips sync has Meeting notes and Short summary: My client recap is offered first.
-  await ctl.handle('meeting-make-notes', control({ id: 'mtg-philips' }));
+  // The Parnell sync has Meeting notes and Short summary: My client recap is offered first.
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-parnell' }));
   const another = calls.modals.at(-1);
   assert.equal(another.title, 'Another summary');
   assert.match(another.body, /name="template" value="client" checked/);
@@ -134,7 +134,7 @@ test('make notes dialog preselects a template without a document when the meetin
   assert.match(another.body, /Your 2 documents stay as they are/);
   assert.doesNotMatch(another.body, /name="remember"/, 'no rule offer once there are documents');
   await another.onSubmit(form({ template: 'client', wishes: '  focus on the pilot ', findTasks: 'on' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-philips', templateId: 'client', wishes: 'focus on the pilot', findTasks: true, remember: false }]);
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-parnell', templateId: 'client', wishes: 'focus on the pilot', findTasks: true, remember: false }]);
   // A first run preselects the template the meeting would use, and can remember it.
   await ctl.handle('meeting-make-notes', control({ id: 'mtg-roadmap' }));
   const first = calls.modals.at(-1);
@@ -158,9 +158,9 @@ test('the meeting header shows once, above the first section holding a meeting t
   const split = transcriptApart('left');
   const [list, transcript, notes] = split.panes;
   assert.deepEqual(split.panes.map(p => p.active), ['mtg-list', 'mtg-transcript', 'mtg-notes']);
-  const html = page(s, { selected: 'mtg-philips', tab: 'notes' }, split);
+  const html = page(s, { selected: 'mtg-parnell', tab: 'notes' }, split);
   assert.equal((html.match(/<header class="ws-mtg-head">/g) || []).length, 1, 'one header');
-  assert.match(sectionOf(html, transcript.id), /<header class="ws-mtg-head">[^]*<h2>Philips CodeMie conversations syncup<\/h2>[^]*<div class="ws-pane-strip">/, 'above the Transcript section’s tabs');
+  assert.match(sectionOf(html, transcript.id), /<header class="ws-mtg-head">[^]*<h2>Parnell CodeMie conversations syncup<\/h2>[^]*<div class="ws-pane-strip">/, 'above the Transcript section’s tabs');
   // Only the Tasks tab counts: the two tasks to review.
   assert.deepEqual([...html.matchAll(/data-tab="(mtg-[a-z]+)"[^>]*>(?:(?!<\/button>)[^])*?<span class="ws-tab-count">(\d+)<\/span>/g)].map(m => [m[1], m[2]]), [['mtg-tasks', '2']]);
   assert.doesNotMatch(sectionOf(html, notes.id), /ws-mtg-head/);
@@ -169,7 +169,7 @@ test('the meeting header shows once, above the first section holding a meeting t
   assert.match(sectionOf(html, transcript.id), /data-panel="transcript"[^]*id="meeting-line-3"/);
   assert.match(sectionOf(html, notes.id), /data-panel="notes"[^]*<article class="ws-md">/);
   // That section collapsed: the header moves to the next one holding a meeting tab.
-  const folded = page(s, { selected: 'mtg-philips' }, setCollapsed(split, MEETINGS_DOCK, transcript.id, true).layout);
+  const folded = page(s, { selected: 'mtg-parnell' }, setCollapsed(split, MEETINGS_DOCK, transcript.id, true).layout);
   assert.equal((folded.match(/<header class="ws-mtg-head">/g) || []).length, 1);
   assert.match(sectionOf(folded, notes.id), /<header class="ws-mtg-head">[^]*<div class="ws-pane-strip">/);
 });
@@ -188,13 +188,13 @@ test('before a transcript the first meeting section explains why, with the tasks
 
 test('the list toggle collapses and expands the meeting list section', async () => {
   const d = fakeDock();
-  const { ctl, s } = harness({ dock: d.dock, view: { selected: 'mtg-philips' } });
+  const { ctl, s } = harness({ dock: d.dock, view: { selected: 'mtg-parnell' } });
   const toggle = html => html.match(/<button [^>]*data-action="meeting-list-toggle"[^>]*>/)?.[0] || '';
-  assert.match(toggle(page(s, { selected: 'mtg-philips' }, d.layout)), /title="Hide the meeting list — more room for notes" aria-label="[^"]*" aria-pressed="true"/);
+  assert.match(toggle(page(s, { selected: 'mtg-parnell' }, d.layout)), /title="Hide the meeting list — more room for notes" aria-label="[^"]*" aria-pressed="true"/);
   await ctl.handle('meeting-list-toggle', control());
   assert.deepEqual(d.calls, [['mtg-list', true]]);
   assert.equal(paneOf(d.layout, 'mtg-list').collapsed, true);
-  assert.match(toggle(page(s, { selected: 'mtg-philips' }, d.layout)), /title="Show the meeting list" aria-label="[^"]*" aria-pressed="false"/);
+  assert.match(toggle(page(s, { selected: 'mtg-parnell' }, d.layout)), /title="Show the meeting list" aria-label="[^"]*" aria-pressed="false"/);
   await ctl.handle('meeting-list-toggle', control());
   assert.deepEqual(d.calls.at(-1), ['mtg-list', false]);
   assert.equal(paneOf(d.layout, 'mtg-list').collapsed, false);
@@ -202,7 +202,7 @@ test('the list toggle collapses and expands the meeting list section', async () 
 
 test('compare mode collapses the list and gives it back afterwards', async () => {
   const d = fakeDock();
-  const { ctl, state, calls } = harness({ dock: d.dock, view: { selected: 'mtg-philips', tab: 'notes' } });
+  const { ctl, state, calls } = harness({ dock: d.dock, view: { selected: 'mtg-parnell', tab: 'notes' } });
   const listCollapsed = () => paneOf(d.layout, 'mtg-list').collapsed;
   await ctl.handle('meeting-compare', control({ v: '1' }));
   assert.deepEqual([state.meetings.compare, listCollapsed()], [true, true]);
@@ -219,11 +219,11 @@ test('compare mode collapses the list and gives it back afterwards', async () =>
   assert.deepEqual([state.meetings.compare, listCollapsed()], [false, false]);
   // Picking one document ends it too, and the list comes back.
   await ctl.handle('meeting-compare', control({ v: '1' }));
-  await ctl.handle('doc-view', control({ id: 'mtg-philips', doc: 'short-summary' }));
+  await ctl.handle('doc-view', control({ id: 'mtg-parnell', doc: 'short-summary' }));
   assert.deepEqual([state.meetings.compare, listCollapsed()], [false, false]);
   // The list sharing the Notes section: Side by side leaves that section open.
   const shared = fakeDock(moveTab(normalizeDock(MEETINGS_DOCK, null), MEETINGS_DOCK, 'mtg-list', { type: 'merge', pane: 'p2' }).layout);
-  const h = harness({ dock: shared.dock, view: { selected: 'mtg-philips', tab: 'notes' } });
+  const h = harness({ dock: shared.dock, view: { selected: 'mtg-parnell', tab: 'notes' } });
   await h.ctl.handle('meeting-compare', control({ v: '1' }));
   await h.ctl.handle('meeting-compare', control({ v: '0' }));
   assert.deepEqual(shared.calls, []);
@@ -234,7 +234,7 @@ test('with Notes and Transcript side by side both load', async () => {
   const d = fakeDock(transcriptApart('right'));
   const answers = { meeting_read: data => (data.part === 'transcript' ? { segments: [] } : data.part === 'files' ? { files: [] } : { text: '# Notes' }), meeting_text: { text: '' } };
   // Transcript was chosen last; Notes is in view too.
-  const { ctl, calls } = harness({ dock: d.dock, answers, view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, calls } = harness({ dock: d.dock, answers, view: { selected: 'mtg-parnell', tab: 'transcript' } });
   await ctl.load();
   const reads = () => calls.query.filter(([op]) => op === 'meeting_read').map(([, x]) => (x.docId ? `${x.part}:${x.docId}` : x.part));
   assert.deepEqual(reads().sort(), ['doc:meeting-notes', 'transcript']);
@@ -252,13 +252,13 @@ test('opening #/meetings/<id>/transcript activates Transcript in the section tha
   const d = fakeDock(setCollapsed(apart, MEETINGS_DOCK, 'mtg-transcript', true).layout);
   const { ctl, state, calls } = harness({ dock: d.dock });
   assert.ok(!d.dock.visible().includes('mtg-transcript'));
-  await ctl.open('mtg-philips', 'transcript');
-  assert.deepEqual([state.meetings.selected, state.meetings.tab, calls.routes.at(-1)], ['mtg-philips', 'transcript', ['meetings']]);
+  await ctl.open('mtg-parnell', 'transcript');
+  assert.deepEqual([state.meetings.selected, state.meetings.tab, calls.routes.at(-1)], ['mtg-parnell', 'transcript', ['meetings']]);
   assert.deepEqual(visibleTabs(d.layout), ['mtg-list', 'mtg-notes', 'mtg-transcript'], 'its section is open again');
   // In the designed layout it becomes the tab shown in the meeting's section.
   const plain = fakeDock();
   const h = harness({ dock: plain.dock });
-  await h.ctl.open('mtg-philips', 'transcript');
+  await h.ctl.open('mtg-parnell', 'transcript');
   assert.equal(paneOf(plain.layout, 'mtg-transcript').active, 'mtg-transcript');
   // Review, or a person's tasks in the people popover, does the same with its tab.
   await h.ctl.handle('meeting-tab', control({ tab: 'tasks' }));
@@ -287,10 +287,10 @@ test('the old wide preference collapses the list once', () => {
 
 test('doc edit saves with the version it was opened on', async () => {
   const answers = { meeting_read: () => ({ text: '# Notes v1' }) };
-  const { ctl, state, calls, record } = harness({ answers, view: { selected: 'mtg-philips', tab: 'notes' } });
-  const doc = record('mtg-philips').data.docs.find(d => d.id === 'meeting-notes');
+  const { ctl, state, calls, record } = harness({ answers, view: { selected: 'mtg-parnell', tab: 'notes' } });
+  const doc = record('mtg-parnell').data.docs.find(d => d.id === 'meeting-notes');
   assert.deepEqual([doc.version, doc.rev], [1, 1]);
-  await ctl.handle('doc-edit', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await ctl.handle('doc-edit', control({ id: 'mtg-parnell', doc: 'meeting-notes' }));
   assert.equal(state.meetings.editing.draft, '# Notes v1');
   assert.deepEqual(calls.focus.at(-1), '#meeting-doc-editor');
   // Meanwhile Claude writes version 2 (another window, a run).
@@ -298,19 +298,19 @@ test('doc edit saves with the version it was opened on', async () => {
   ctl.input({ id: 'meeting-doc-editor', value: '# Mine' });
   answers.meeting_doc = failure('conflict', 'The notes changed.');
   answers.meeting_read = () => ({ text: '# Newer' });
-  await ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Mine', baseVersion: 1, baseRev: 1 }]);
+  await ctl.handle('doc-edit-save', control({ id: 'mtg-parnell', doc: 'meeting-notes' }));
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-parnell', docId: 'meeting-notes', action: 'edit', text: '# Mine', baseVersion: 1, baseRev: 1 }]);
   // Native refused: the newer text is shown, the person's edit stays, nothing is overwritten.
   const { editing } = state.meetings;
   assert.deepEqual([editing.draft, editing.conflict.text, editing.conflict.version, editing.conflict.rev], ['# Mine', '# Newer', 2, 2]);
   assert.equal(calls.mutate.filter(([op]) => op === 'meeting_doc').length, 1);
   // Starting again from the newer text bases the next save on it; the edit is kept to copy from.
-  await ctl.handle('doc-edit-rebase', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
+  await ctl.handle('doc-edit-rebase', control({ id: 'mtg-parnell', doc: 'meeting-notes' }));
   assert.deepEqual([state.meetings.editing.draft, state.meetings.editing.mine, state.meetings.editing.conflict], ['# Newer', '# Mine', null]);
   delete answers.meeting_doc;
   ctl.input({ id: 'meeting-doc-editor', value: '# Newer, with mine' });
-  await ctl.handle('doc-edit-save', control({ id: 'mtg-philips', doc: 'meeting-notes' }));
-  assert.deepEqual(calls.mutate.at(-1)[1], { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'edit', text: '# Newer, with mine', baseVersion: 2, baseRev: 2 });
+  await ctl.handle('doc-edit-save', control({ id: 'mtg-parnell', doc: 'meeting-notes' }));
+  assert.deepEqual(calls.mutate.at(-1)[1], { meetingId: 'mtg-parnell', docId: 'meeting-notes', action: 'edit', text: '# Newer, with mine', baseVersion: 2, baseRev: 2 });
   assert.equal(state.meetings.editing, null);
   assert.match(calls.toasts.at(-1).message, /Saved to notes\.md/);
 });
@@ -336,7 +336,7 @@ test('a failed step never ends with a success toast', async () => {
   const successes = calls => calls.toasts.filter(t => t.tone === 'success').map(t => t.message);
   // Make main when the folder is gone: the fix, and no “is now the main notes”.
   let h = harness({ answers: { meeting_doc: failure('folder_missing') } });
-  await h.ctl.handle('doc-main', control({ id: 'mtg-philips', doc: 'short-summary' }));
+  await h.ctl.handle('doc-main', control({ id: 'mtg-parnell', doc: 'short-summary' }));
   assert.deepEqual(successes(h.calls), []);
   assert.equal(h.calls.toasts.at(-1).tone, 'error');
   // Check all while Connect may not read transcripts: no “Checking Teams for n transcripts”.
@@ -474,27 +474,27 @@ test('Make notes for all and Check all go on past one meeting’s problem and st
 
 test('naming a speaker says who the voice was, by the name the transcript shows', async () => {
   const { ctl, calls } = harness();
-  await ctl.handle('meeting-speaker', control({ id: 'mtg-philips', voice: '@1', name: 'Speaker 1' }, { value: 'jordan.lee@example.test', selectedOptions: [{ textContent: 'Jordan Lee' }] }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_speakers', { meetingId: 'mtg-philips', voice: '@1', address: 'jordan.lee@example.test' }]);
+  await ctl.handle('meeting-speaker', control({ id: 'mtg-parnell', voice: '@1', name: 'Speaker 1' }, { value: 'jordan.lee@example.test', selectedOptions: [{ textContent: 'Jordan Lee' }] }));
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_speakers', { meetingId: 'mtg-parnell', voice: '@1', address: 'jordan.lee@example.test' }]);
   assert.equal(calls.toasts.at(-1).message, 'Speaker 1 is Jordan Lee');
   // Without the shown name, a Teams voice id still reads as a speaker.
-  await ctl.handle('meeting-speaker', control({ id: 'mtg-philips', voice: '@2' }, { value: 'sam@example.test', selectedOptions: [{ textContent: 'Sam Okafor' }] }));
+  await ctl.handle('meeting-speaker', control({ id: 'mtg-parnell', voice: '@2' }, { value: 'sam@example.test', selectedOptions: [{ textContent: 'Sam Okafor' }] }));
   assert.equal(calls.toasts.at(-1).message, 'Speaker 2 is Sam Okafor');
 });
 
 test('Delete and Use this version say which version was shown, so a newer one is never lost', async () => {
   const { ctl, calls, record } = harness();
-  const shown = id => record('mtg-philips').data.docs.find(d => d.id === id);
+  const shown = id => record('mtg-parnell').data.docs.find(d => d.id === id);
   const summary = { ...shown('short-summary') };
-  await ctl.handle('doc-delete', control({ id: 'mtg-philips', doc: 'short-summary' }));
+  await ctl.handle('doc-delete', control({ id: 'mtg-parnell', doc: 'short-summary' }));
   // A run made a new version while the dialog was open: the delete still names the one shown.
   shown('short-summary').version += 1;
   shown('short-summary').rev += 1;
   await calls.modals.at(-1).onConfirm();
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'short-summary', action: 'delete', baseVersion: summary.version, baseRev: summary.rev }]);
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-parnell', docId: 'short-summary', action: 'delete', baseVersion: summary.version, baseRev: summary.rev }]);
   const notes = shown('meeting-notes');
-  await ctl.handle('doc-use-version', control({ id: 'mtg-philips', doc: 'meeting-notes', version: '1' }));
-  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-philips', docId: 'meeting-notes', action: 'version', version: 1, baseVersion: notes.version, baseRev: notes.rev }]);
+  await ctl.handle('doc-use-version', control({ id: 'mtg-parnell', doc: 'meeting-notes', version: '1' }));
+  assert.deepEqual(calls.mutate.at(-1), ['meeting_doc', { meetingId: 'mtg-parnell', docId: 'meeting-notes', action: 'version', version: 1, baseVersion: notes.version, baseRev: notes.rev }]);
 });
 
 // ---------------------------------------------------------------- the calmer list: hiding and folding
@@ -507,7 +507,7 @@ const withSeries = (s, ids, series = 'series-review') => {
 };
 
 test('hide saves the preference and Undo brings it back', async () => {
-  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips' } });
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-parnell' } });
   await ctl.handle('meeting-hide', control({ id: 'mtg-roadmap' }));
   assert.deepEqual(lastPref(calls), { ids: ['mtg-roadmap'], series: [] });
   assert.deepEqual(state.meetings.hidden.ids, ['mtg-roadmap']);
@@ -521,7 +521,7 @@ test('hide saves the preference and Undo brings it back', async () => {
 
 test('hide every in a series, and show again takes the id and its series', async () => {
   const s = withSeries(snapshot(), ['mtg-roadmap', 'mtg-critique']);
-  const { ctl, state, calls } = harness({ s, view: { selected: 'mtg-philips' } });
+  const { ctl, state, calls } = harness({ s, view: { selected: 'mtg-parnell' } });
   await ctl.handle('meeting-hide-series', control({ id: 'mtg-roadmap' }));
   assert.deepEqual(lastPref(calls), { ids: [], series: ['series-review'] });
   assert.match(calls.toasts.at(-1).message, /Every “Roadmap review” is hidden/);
@@ -550,7 +550,7 @@ test('hiding the selected meeting opens the next visible one', async () => {
 });
 
 test('a day folds; alt keeps only that day open; fold all and unfold all', async () => {
-  const { ctl, state, s } = harness({ view: { selected: 'mtg-philips' } });
+  const { ctl, state, s } = harness({ view: { selected: 'mtg-parnell' } });
   const keys = listModel(s, state.meetings, { now: NOW, zone: 'UTC' }).days.map(d => d.key);
   assert.ok(keys.length >= 2, keys.join());
   await ctl.handle('meeting-day-fold', control({ day: keys[0] }));
@@ -571,7 +571,7 @@ test('the filter menu keeps the selection visible; the switches toggle', async (
   const { ctl, state } = harness({ view: { selected: 'mtg-roadmap' } });
   await ctl.handle('meeting-filter', control({ filter: 'ready' }));
   assert.equal(state.meetings.filter, 'ready');
-  assert.equal(state.meetings.selected, 'mtg-philips');
+  assert.equal(state.meetings.selected, 'mtg-parnell');
   await ctl.handle('meeting-filter', control({ filter: 'needs' }));
   assert.ok(['mtg-release', 'mtg-vendor', 'mtg-northwind', 'mtg-roadmap', 'mtg-critique'].includes(state.meetings.selected));
   await ctl.handle('meeting-show-none', control());
@@ -585,7 +585,7 @@ test('the filter menu keeps the selection visible; the switches toggle', async (
 });
 
 test('contextMenu opens the row menu and Escape closes it', async () => {
-  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips' } });
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-parnell' } });
   await ctl.contextMenu('mtg-roadmap', 40, 120);
   assert.deepEqual(state.meetings.rowMenu, { id: 'mtg-roadmap', x: 40, y: 120 });
   assert.ok(calls.render > 0);
@@ -611,7 +611,7 @@ test('↑/↓ skips folded days and hidden meetings', async () => {
 });
 
 test('Make notes for all leaves hidden meetings alone', async () => {
-  const h = harness({ view: { selected: 'mtg-philips', hidden: { ids: ['mtg-roadmap'], series: [] } } });
+  const h = harness({ view: { selected: 'mtg-parnell', hidden: { ids: ['mtg-roadmap'], series: [] } } });
   const { calls } = h;
   await makeAll(h);
   const made = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d.meetingId).sort();
@@ -619,7 +619,7 @@ test('Make notes for all leaves hidden meetings alone', async () => {
 });
 
 test('/ opens the search field, not while typing', async () => {
-  const { ctl, state, calls } = harness({ view: { selected: 'mtg-philips' } });
+  const { ctl, state, calls } = harness({ view: { selected: 'mtg-parnell' } });
   assert.equal(await ctl.key({ key: '/', target: { closest: sel => (sel.includes('input') ? { tagName: 'INPUT' } : null) } }), false);
   assert.equal(state.meetings.searchOpen, false);
   assert.equal(await ctl.key({ key: '/', target: { closest: () => null } }), true);
@@ -628,13 +628,13 @@ test('/ opens the search field, not while typing', async () => {
 });
 
 test('"Who is this?" on an unnamed line goes to that voice in the transcript\'s speaker list', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, calls } = harness({ view: { selected: 'mtg-parnell', tab: 'transcript' } });
   await ctl.handle('meeting-name-speaker', control({ voice: '@1' }));
   assert.equal(calls.focus.at(-1), 'select[data-action="meeting-speaker"][data-voice="@1"]');
 });
 
 test('Make notes for all takes the card’s meetings: a search narrows both the label and the run', async () => {
-  const h = harness({ view: { selected: 'mtg-philips', q: 're' } });
+  const h = harness({ view: { selected: 'mtg-parnell', q: 're' } });
   const { calls } = h;
   await makeAll(h);
   const made = calls.mutate.filter(([op]) => op === 'meeting_notes').map(([, d]) => d.meetingId).sort();
@@ -642,7 +642,7 @@ test('Make notes for all takes the card’s meetings: a search narrows both the 
 });
 
 test('a speaker picked from the transcript’s +N list filters the lines and closes the list', async () => {
-  const { ctl, state } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, state } = harness({ view: { selected: 'mtg-parnell', tab: 'transcript' } });
   const closed = [];
   const list = { removeAttribute: name => closed.push(name) };
   await ctl.handle('meeting-speaker-filter', control({ key: 'a:sam@example.test' }, { closest: sel => (sel === 'details.ws-menu' ? list : null) }));
@@ -651,7 +651,7 @@ test('a speaker picked from the transcript’s +N list filters the lines and clo
 });
 
 test('"Who is this?" scrolls the speaker list into view', async () => {
-  const { ctl, calls } = harness({ view: { selected: 'mtg-philips', tab: 'transcript' } });
+  const { ctl, calls } = harness({ view: { selected: 'mtg-parnell', tab: 'transcript' } });
   await ctl.handle('meeting-name-speaker', control({ voice: '@1' }));
   assert.deepEqual(calls.focusOpts, { scroll: true });
 });
@@ -672,7 +672,7 @@ test('hiding the open meeting clears its transcript filters for the next one, an
 
 test('Undo on an earlier hide keeps the later ones', async () => {
   const s = withSeries(snapshot(), ['mtg-roadmap', 'mtg-critique']);
-  const { ctl, state, calls } = harness({ s, view: { selected: 'mtg-philips' } });
+  const { ctl, state, calls } = harness({ s, view: { selected: 'mtg-parnell' } });
   await ctl.handle('meeting-hide', control({ id: 'mtg-vendor' }));
   const undoVendor = calls.toasts.at(-1).action;
   await ctl.handle('meeting-hide-series', control({ id: 'mtg-roadmap' }));
@@ -700,9 +700,9 @@ test('↑/↓ from a meeting inside a folded day goes on from where it sits', as
 
 test('opening a meeting unfolds the day or the card that holds it', async () => {
   const { ctl, state, s } = harness({ view: { selected: 'mtg-roadmap' } });
-  const day = listModel(s, state.meetings, { now: NOW, zone: 'UTC' }).days.find(d => d.items.some(m => m.id === 'mtg-philips')).key;
+  const day = listModel(s, state.meetings, { now: NOW, zone: 'UTC' }).days.find(d => d.items.some(m => m.id === 'mtg-parnell')).key;
   state.meetings.folded = { [day]: true, other: true };
-  await ctl.open('mtg-philips');
+  await ctl.open('mtg-parnell');
   assert.deepEqual(state.meetings.folded, { other: true });
   state.meetings.needsFolded = true;
   await ctl.open('mtg-critique');
@@ -710,10 +710,10 @@ test('opening a meeting unfolds the day or the card that holds it', async () => 
 });
 
 test('"+n more" keeps the people list open', async () => {
-  const { ctl, state } = harness({ view: { selected: 'mtg-philips' } });
+  const { ctl, state } = harness({ view: { selected: 'mtg-parnell' } });
   let closed = false;
-  await ctl.handle('meeting-people-all', control({ id: 'mtg-philips' }, { closest: () => ({ removeAttribute: () => { closed = true; } }) }));
-  assert.equal(state.meetings.peopleAll, 'mtg-philips');
+  await ctl.handle('meeting-people-all', control({ id: 'mtg-parnell' }, { closest: () => ({ removeAttribute: () => { closed = true; } }) }));
+  assert.equal(state.meetings.peopleAll, 'mtg-parnell');
   assert.equal(closed, false);
 });
 
