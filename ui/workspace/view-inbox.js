@@ -184,7 +184,6 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
   const flags = [
     drafting ? `<span class="ws-flag-ai">${icon('spark')}Drafting…</span>` : '',
     snoozed ? `<span>${icon('snooze')}Snoozed</span>` : '',
-    d.acknowledgedAt ? `<span>${icon('check')}Acknowledged</span>` : '',
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
   ].join('');

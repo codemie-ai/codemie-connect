@@ -997,6 +997,11 @@ test('The reader has one action row in a fixed order, with Move to and •••
   assert.match(row, /data-action="message-archive"[^>]*>|class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/, 'Done is the primary');
   assert.match(row, /class="ws-btn ws-btn-ghost"[^>]*data-action="source"/, 'Open in Outlook is quiet');
   assert.doesNotMatch(html, /data-action="message-ack"|Acknowledge/, 'no Acknowledge button');
+  // Opening a message is what acknowledges it now, so the list doesn't repeat it on every row.
+  const seen = structuredClone(s);
+  seen.records.find(r => r.id === m.id).data.acknowledgedAt = 1;
+  const listHtml = inboxSections(seen, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  assert.doesNotMatch(listHtml, /Acknowledged/, 'no Acknowledged label on list rows');
   assert.doesNotMatch(row, /<select/, 'the lane is a Move to menu, not a select');
   assert.match(row, /data-action="message-lane"[^>]*data-lane="critical"[^>]*aria-checked="true"/, 'the current lane is checked');
   for (const extra of ['commitment', 'message-copy-link']) {
