@@ -85,8 +85,12 @@ pub struct Pass<'a> {
     pub aec: bool,
     /// Called before each utterance with the share done (decoded seconds over all seconds), and
     /// once more before the speakers are found: it returns when the pass may go on (the speech
-    /// thread waits there while a call records, and runs the live pass with the same models).
+    /// thread waits there while a call is on, and runs the live pass with the same models).
     pub yield_to: &'a mut dyn FnMut(f32, &mut Transcriber),
+    /// Called before each block the echo canceller, the utterance cutter and the diarizer read:
+    /// it returns when the pass may go on (the speech thread waits there while a call is on),
+    /// so those stages yield too, between blocks.
+    pub hold: &'a dyn Fn(),
 }
 
 /// A part's audio is gone or empty.
@@ -131,14 +135,21 @@ pub(crate) fn read_range(path: &Path, range: Range<usize>) -> Result<Vec<f32>> {
 /// whole pieces of the diarizer's stream (10 s, `nemo.rs`), so both see what a whole track gives.
 const BLOCK: usize = RATE as usize * 30;
 
-/// Hands the WAV at `path` to `each` [`BLOCK`] samples at a time, from its start. A read that
-/// fails is kept in `unread` too, to tell it from `each`'s own failures.
-fn blocks(path: &Path, each: &mut Block<'_>, unread: &mut Option<WorkspaceError>) -> Result<()> {
+/// Hands the WAV at `path` to `each` [`BLOCK`] samples at a time, from its start, after `hold`
+/// let each go on. A read that fails is kept in `unread` too, to tell it from `each`'s own
+/// failures.
+fn blocks(
+    path: &Path,
+    each: &mut Block<'_>,
+    unread: &mut Option<WorkspaceError>,
+    hold: &dyn Fn(),
+) -> Result<()> {
     let mut failed = |e: hound::Error| unread.insert(io_failed(e)).clone();
     let mut r = hound::WavReader::open(path).map_err(&mut failed)?;
     let mut samples = r.samples::<i16>();
     let mut block = Vec::with_capacity(BLOCK);
     loop {
+        hold();
         block.clear();
         for s in samples.by_ref().take(BLOCK) {
             block.push(f32::from(s.map_err(&mut failed)?) / 32768.0);
@@ -151,7 +162,7 @@ fn blocks(path: &Path, each: &mut Block<'_>, unread: &mut Option<WorkspaceError>
 }
 
 /// The utterances of the WAV at `path` ([`vad::utterances`]), read a block at a time.
-fn utterances_of(path: &Path) -> Result<Vec<Range<usize>>> {
+fn utterances_of(path: &Path, hold: &dyn Fn()) -> Result<Vec<Range<usize>>> {
     let mut vad = vad::Vad::new(RATE);
     blocks(
         path,
@@ -160,6 +171,7 @@ fn utterances_of(path: &Path) -> Result<Vec<Range<usize>>> {
             Ok(())
         },
         &mut None,
+        hold,
     )?;
     Ok(vad.finish())
 }
@@ -308,7 +320,7 @@ fn has_audio(path: &Path) -> bool {
 /// Writes the mic with the remote's echo removed to `out` (the work folder's temporary cleaned
 /// mic), reading both WAVs a block at a time, and says whether it did. A track that can't be read
 /// or a write that fails fails the pass; the canceller failing leaves the mic as it is.
-fn cancel_echo(mic: &Path, remote: &Path, out: &Path) -> Result<bool> {
+fn cancel_echo(mic: &Path, remote: &Path, out: &Path, hold: &dyn Fn()) -> Result<bool> {
     let _ = fs::remove_file(out);
     // The error that fails the pass, kept beside the canceller's message.
     let failed = std::cell::RefCell::new(None::<WorkspaceError>);
@@ -317,7 +329,10 @@ fn cancel_echo(mic: &Path, remote: &Path, out: &Path) -> Result<bool> {
         failed.borrow_mut().get_or_insert(e);
         message
     };
-    let mut read_mic = |range: Range<usize>| read_range(mic, range).map_err(fail);
+    let mut read_mic = |range: Range<usize>| {
+        hold();
+        read_range(mic, range).map_err(fail)
+    };
     let mut read_remote = |range: Range<usize>| read_range(remote, range).map_err(fail);
     let mut writer: Option<TrackWriter> = None;
     let mut write = |pcm: &[f32]| -> io::Result<()> {
@@ -379,7 +394,7 @@ pub fn finish(
     if !has_mic && !has_remote {
         return Err(no_audio());
     }
-    // Never while a call records: wait for it first.
+    // Never while a call is on: wait for it first.
     (pass.yield_to)(0.0, tx);
     // An engine the live pass left in memory stays for the decoding: the tracks are read a block
     // at a time, and unloading it only to load it again kept about 150 MB of the first copy
@@ -387,7 +402,11 @@ pub fn finish(
     // Echo: both tracks read and the cleaned mic written a block at a time.
     let mut mic_src = mic.clone();
     let mut cleaned = false;
-    if pass.aec && has_mic && has_remote && cancel_echo(&mic, &remote, &work.join(MIC_AEC))? {
+    if pass.aec
+        && has_mic
+        && has_remote
+        && cancel_echo(&mic, &remote, &work.join(MIC_AEC), pass.hold)?
+    {
         mic_src = work.join(MIC_AEC);
         cleaned = true;
     }
@@ -417,7 +436,7 @@ pub fn finish(
                 .flat_map(|l| l.pieces.iter().cloned())
                 .map(|p| (track, p)),
         );
-        for r in utterances_of(src)? {
+        for r in utterances_of(src, pass.hold)? {
             total += r.len();
             let mut left = 0;
             for gap in uncovered(&r, &spans) {
@@ -462,7 +481,8 @@ pub fn finish(
     } else {
         tx.unload();
         let mut unread = None;
-        let found = tx.turns(&mut |each: &mut Block<'_>| blocks(&remote, each, &mut unread));
+        let hold = pass.hold;
+        let found = tx.turns(&mut |each: &mut Block<'_>| blocks(&remote, each, &mut unread, hold));
         if let Some(e) = unread {
             return Err(e);
         }
@@ -1018,6 +1038,7 @@ mod tests {
                 keep_audio,
                 aec: true,
                 yield_to: &mut go,
+                hold: &|| {},
             },
         )
     }
@@ -1272,7 +1293,7 @@ mod tests {
         w.finish().unwrap();
         let whole = vad::utterances(&read_all(&path).unwrap(), RATE);
         assert!(whole.len() >= 14, "{whole:?}");
-        assert_eq!(utterances_of(&path).unwrap(), whole);
+        assert_eq!(utterances_of(&path, &|| {}).unwrap(), whole);
     }
 
     #[test]

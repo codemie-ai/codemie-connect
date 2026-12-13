@@ -532,6 +532,8 @@ impl Recorder {
                 recording,
             });
         }
+        // The final passes that waited for the call go on now.
+        self.wake_waiting();
     }
 
     /// The computer slept after `at` (Unix seconds), the last time it was seen awake: the part
@@ -1988,7 +1990,8 @@ mod tests {
     }
 
     /// A rig in a call (live after the call) whose parts are captured from fake sources into
-    /// `dir`, with meetings' folders under `dir/meetings` and speech from `script`.
+    /// `dir`, with meetings' folders under `dir/meetings` and speech from `script`. No final pass
+    /// runs until the call ends (`rig.rec.call_ended(rig.now())`).
     fn speaking(
         script: &Arc<finish::testkit::Script>,
         log: &finish::testkit::Log,
@@ -2035,6 +2038,7 @@ mod tests {
             (0..6).map(|i| said(&format!("Line number {i}."))).collect();
         let log = Log::default();
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         part(
             dir.path(),
             "2027-01-15_090000",
@@ -2049,7 +2053,8 @@ mod tests {
             "{:?}",
             rig.rec.state()
         );
-        // A call records: the pass waits between utterances.
+        // A call starts and records: the pass waits between utterances.
+        rig.rec.call_started(rig.now());
         rig.rec.record_now(None).unwrap();
         assert!(matches!(rig.rec.state(), RecorderState::Recording { .. }));
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2064,8 +2069,12 @@ mod tests {
         let (_, _, progress) = rig.rec.speech.current().unwrap();
         assert!(progress < 1.0, "{progress}");
         assert!(transcribed(&rig).is_empty());
-        // The recording stops: the pass goes on and ends; the new part's pass follows.
+        // The recording stops: the pass still waits while the call goes on.
         rig.rec.stop();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_eq!(count(&log, "decode"), paused, "nor while the call goes on");
+        // The call ends: the pass goes on and ends; the new part's pass follows.
+        rig.rec.call_ended(rig.now());
         until(|| transcribed(&rig).len() == 2);
         let first = &transcribed(&rig)[0];
         assert_eq!(first, &("2027-01-15_090000".to_string(), true));
@@ -2088,6 +2097,7 @@ mod tests {
         });
         let log = Log::default();
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         let speech = utterances(2, 1.0, 1.0);
         let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
         rig.rec
@@ -2122,6 +2132,7 @@ mod tests {
         use finish::testkit::{part, utterances, Log, Script};
         let (script, log) = (Arc::new(Script::default()), Log::default());
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         let speech = utterances(1, 1.0, 1.0);
         for stamp in ["2027-01-15_080000", "2027-01-15_090000"] {
             part(dir.path(), stamp, &speech, &speech);
@@ -2135,13 +2146,15 @@ mod tests {
             rig.rec.transcribe(stamp.into(), "sync".into());
         }
         until(|| transcribed(&rig).len() >= 2);
-        // A part recorded and stopped here is transcribed too, once.
+        // A part recorded and stopped here is transcribed too, once (when its call ends).
+        rig.rec.call_started(rig.now());
         rig.rec.record_now(None).unwrap();
         let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
             panic!("not recording: {:?}", rig.rec.state());
         };
         std::thread::sleep(std::time::Duration::from_millis(300));
         rig.rec.stop();
+        rig.rec.call_ended(rig.now());
         until(|| transcribed(&rig).len() >= 3);
         rig.rec.transcribe(stamp.clone(), "sync".into());
         rig.rec
@@ -2241,6 +2254,7 @@ mod tests {
             (0..6).map(|i| said(&format!("Line number {i}."))).collect();
         let log = Log::default();
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         part(
             dir.path(),
             "2027-01-15_090000",
@@ -2266,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn no_final_pass_starts_while_a_call_records() {
+    fn no_final_pass_starts_while_a_call_is_on() {
         use capture::fake::until;
         use finish::testkit::{count, part, utterances, Log, Script};
         let (script, log) = (Arc::new(Script::default()), Log::default());
@@ -2279,7 +2293,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(600));
         assert!(rig.rec.speech.current().is_none(), "not started");
         assert_eq!(count(&log, "decode"), 0);
+        // Stopped, its call still on: still nothing.
         rig.rec.stop();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_eq!(count(&log, "decode"), 0, "not while the call goes on");
+        rig.rec.call_ended(rig.now());
         until(|| transcribed(&rig).len() == 2);
         assert_eq!(transcribed(&rig)[0].0, "2027-01-15_090000");
     }
@@ -2297,17 +2315,14 @@ mod tests {
             s.live_capable = None;
         });
         let speech = utterances(1, 1.0, 1.0);
-        for stamp in ["2027-01-15_080000", "2027-01-15_090000"] {
-            part(dir.path(), stamp, &speech, &speech);
-        }
+        part(dir.path(), "2027-01-15_080000", &speech, &speech);
         rig.rec
             .transcribe("2027-01-15_080000".into(), "sync".into());
-        until(|| transcribed(&rig).len() == 1);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(lock(&rig.sink.settings).live_capable, None, "a call is on");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(transcribed(&rig).is_empty(), "no pass while a call is on");
+        assert_eq!(lock(&rig.sink.settings).live_capable, None, "nor the probe");
         rig.rec.call_ended(rig.now());
-        rig.rec
-            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| transcribed(&rig).len() == 1);
         until(|| lock(&rig.sink.settings).live_capable.is_some());
     }
 
@@ -2345,6 +2360,7 @@ mod tests {
             .panic_once
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         let speech = utterances(1, 1.0, 1.0);
         let first = part(dir.path(), "2027-01-15_080000", &speech, &speech);
         part(dir.path(), "2027-01-15_090000", &speech, &speech);
@@ -2402,6 +2418,7 @@ mod tests {
         use finish::testkit::{Log, Script};
         let (script, log) = (Arc::new(Script::default()), Log::default());
         let (rig, _dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         rig.rec
             .transcribe("2027-01-15_090000".into(), "sync".into());
         until(|| transcribed(&rig).len() == 1);
@@ -2461,6 +2478,7 @@ mod tests {
         });
         let log = Log::default();
         let (rig, dir) = speaking(&script, &log);
+        rig.rec.call_ended(rig.now());
         let speech = utterances(1, 1.0, 1.0);
         let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
         std::fs::write(work.join(finish::ATTEMPT), "2\n").unwrap();

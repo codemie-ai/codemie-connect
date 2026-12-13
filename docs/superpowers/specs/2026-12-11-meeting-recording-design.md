@@ -220,7 +220,7 @@ This uses macOS Accessibility and Windows UI Automation, and only while a Teams 
 - Echo cancellation on the mic track uses the remote track as reference. This is the `aec3` crate (WebRTC AEC3 port, MIT/BSD), run offline after the call. It's skipped with headphones, when no echo is found.
 - Utterances already decoded live are reused; only audio that echo cancellation changed, or that live didn't reach, is decoded again.
 - Speaker separation and naming follow (section 8).
-- Runs at low priority (≤ 4 threads, QoS utility, below-normal on Windows). It yields to a new recording: it pauses while one is on.
+- Runs at low priority (≤ 4 threads, QoS utility, below-normal on Windows). It yields to a Teams call, recorded or not: it pauses while one is on, between utterances and between the blocks the echo canceller, the utterance cutter and the diarizer read.
 
 **Guards**
 - Sentences that are known hallucinations (subtitle credits, "thanks for watching", lone fillers) or word lists are dropped.

@@ -355,6 +355,7 @@ fn scenario(live: bool) {
             keep_audio: false,
             aec: true,
             yield_to: &mut |_, _| {},
+            hold: &|| {},
         },
     );
     let (final_wall, final_cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);

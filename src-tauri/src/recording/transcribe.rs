@@ -5,14 +5,16 @@
 //! - While a part records and the settings and this computer allow it, it runs the live pass
 //!   ([`LiveRun`]) every [`LIVE_EVERY`], when the CPU is idle enough and Teams isn't sharing.
 //! - Final passes queue ([`Recorder::transcribe`]) and run one after the other. A pass yields to
-//!   a new recording: it waits between utterances while one is on (running the live pass of the
-//!   new part meanwhile) and goes on after.
+//!   a Teams call, recorded or not: it waits between utterances while one is on (running the live
+//!   pass of a new part meanwhile), and between the blocks the echo canceller, the utterance
+//!   cutter and the diarizer read (with the models busy, so the live pass waits too); it goes on
+//!   after.
 //! - A pass that ends tells `Transcribed`; a failed one wrote `transcribe.error` and is never
 //!   tried again by itself. The live probe runs after a pass, when it was never run and no call
 //!   records.
 //!
 //! Nothing runs while the `recording` feature is off: queued passes wait, and a pass under way
-//! waits with its models let go. No final pass starts while a call records. A pass that panics
+//! waits with its models let go. No final pass starts while a call is on. A pass that panics
 //! fails its part (`speech_failed`) and the thread goes on.
 use super::capture;
 use super::finish::{self, Pass};
@@ -145,6 +147,14 @@ impl Recorder {
         }
     }
 
+    /// Wakes the speech thread when final passes are queued: the call they waited for ended.
+    pub(super) fn wake_waiting(&self) {
+        let waiting = !lock(&self.speech.queue).jobs.is_empty();
+        if waiting {
+            self.poke_speech();
+        }
+    }
+
     /// Wakes the speech thread (started now if it isn't): a job came, or a part started.
     pub(super) fn poke_speech(&self) {
         if self.speech.make.get().is_none() {
@@ -165,10 +175,17 @@ impl Recorder {
         self.speech.wake.notify_all();
     }
 
-    /// The next job when the feature is on and no call records; else waits a while for one (or
-    /// a poke).
+    /// Whether a final pass waits now: a Teams call is on (recorded or not) or the feature is
+    /// off. Never while Connect quits.
+    fn speech_held(&self) -> bool {
+        let busy = self.recording() || lock(&self.inner).call.is_some() || !self.sink.active();
+        busy && !self.quitting()
+    }
+
+    /// The next job when the feature is on and no call is on; else waits a while for one (or a
+    /// poke).
     fn next_job(&self) -> Option<Job> {
-        let free = self.sink.active() && !self.quitting() && !self.recording();
+        let free = !self.speech_held() && !self.quitting();
         let mut q = lock(&self.speech.queue);
         if free {
             if let Some(job) = q.jobs.pop_front() {
@@ -380,9 +397,9 @@ impl Recorder {
         };
         let mut yield_to = |share: f32, tx: &mut Transcriber| {
             self.set_progress(share);
-            // A call records, or the feature was turned off: wait (with no model in memory
-            // while off).
-            while (self.recording() || !self.sink.active()) && !self.quitting() {
+            // A call is on, or the feature was turned off: wait (with no model in memory while
+            // off), running a new part's live pass.
+            while self.speech_held() {
                 if !self.sink.active() {
                     tx.unload();
                 }
@@ -391,6 +408,18 @@ impl Recorder {
                     continue;
                 }
                 std::thread::sleep(LIVE_EVERY);
+            }
+        };
+        // Within the echo canceller, the utterance cutter and the diarizer the models are busy:
+        // the wait runs no live pass, and a part recording meanwhile says its live transcript is
+        // paused while this computer is busy.
+        let hold = || {
+            while self.speech_held() {
+                let live = lock(&self.inner).part.as_ref().map(|p| p.live);
+                if live == Some(LiveState::Live) {
+                    self.set_live(LiveState::Paused(PauseWhy::Busy));
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
         };
         // A pass waiting behind a recording isn't an attempt yet: it is counted once it can
@@ -419,6 +448,7 @@ impl Recorder {
                     keep_audio: s.keep_audio,
                     aec: s.aec,
                     yield_to: &mut yield_to,
+                    hold: &hold,
                 },
             )
             .map(|_| ()),
@@ -590,5 +620,131 @@ mod tests {
         pass.join().unwrap();
         assert!(log.lock().unwrap().iter().any(|l| l == "decode"), "it ran");
         assert_eq!(finish::attempts(&work), 0, "an ended pass clears its count");
+    }
+
+    /// A queued pass doesn't start while a Teams call is on, recorded or not.
+    #[test]
+    fn a_queued_pass_waits_for_an_unrecorded_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = idle(dir.path());
+        let speech = utterances(1, 1.0, 1.0);
+        part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        rec.transcribe("2027-01-15_090000".into(), "sync".into());
+        rec.call_started(1_800_010_800);
+        lock(&rec.speech.queue).poked = true;
+        assert!(rec.next_job().is_none(), "not while the call is on");
+        rec.call_ended(1_800_010_860);
+        assert!(rec.next_job().is_some(), "once it ends");
+    }
+
+    /// The diarizer (as the echo canceller and the utterance cutter) waits between the blocks it
+    /// reads while a Teams call is on: a call that starts mid-diarizer, unrecorded and then
+    /// recorded, stops its progress until it ends; the part recorded meanwhile says its live
+    /// transcript is paused.
+    #[test]
+    fn the_diarizer_waits_while_a_call_is_on() {
+        use crate::recording::capture::{self, fake::sine, fake::Fake};
+        use crate::recording::finish::testkit::said;
+        use crate::recording::speech::fake::FakeEngine;
+        use crate::recording::speech::{Blocks, Diarizer, Engine, Turn};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::mpsc;
+
+        /// Counts the blocks it is fed; after the first it waits for the test's go.
+        struct Counting(Arc<AtomicUsize>, mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Diarizer for Counting {
+            fn turns(
+                &mut self,
+                remote: &mut Blocks<'_>,
+            ) -> crate::workspace::models::Result<Vec<Turn>> {
+                remote(&mut |_| {
+                    if self.0.fetch_add(1, SeqCst) == 0 {
+                        self.1.send(()).unwrap();
+                        self.2.recv().unwrap();
+                    }
+                    Ok(())
+                })?;
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, rec, _) = recorder(1_800_010_800_000);
+        rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| {
+                Ok(capture::Sources {
+                    mic: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
+                    remote: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
+                })
+            }),
+        });
+        *lock(&sink.meetings) = Some(dir.path().join("meetings"));
+        // Three blocks of the remote track (83 s), three utterances decoded; no mic.
+        part(
+            dir.path(),
+            "2027-01-15_090000",
+            &[],
+            &utterances(3, 1.0, 20.0),
+        );
+        rec.transcribe("2027-01-15_090000".into(), "sync".into());
+        let job = rec.next_job().unwrap();
+        let blocks = Arc::new(AtomicUsize::new(0));
+        let (first_tx, first) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        let mut diarizer = Some(Counting(blocks.clone(), first_tx, go_rx));
+        let mut tx = Transcriber::new(
+            Box::new(|_gpu| {
+                Ok(Box::new(FakeEngine {
+                    script: (0..3).map(|_| said("Hello there.")).collect(),
+                    ..Default::default()
+                }) as Box<dyn Engine>)
+            }),
+            Box::new(move |_gpu| {
+                Ok(Box::new(diarizer.take().expect("loaded once")) as Box<dyn Diarizer>)
+            }),
+        );
+        let passing = rec.clone();
+        let pass = std::thread::spawn(move || {
+            passing.final_pass(job, &mut tx, &mut None, &mut CpuIdle::default());
+        });
+        first
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the diarizer started");
+        rec.call_started(1_800_010_800);
+        go.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(
+            blocks.load(SeqCst),
+            1,
+            "no progress while an unrecorded call is on"
+        );
+        rec.record_now(None).unwrap();
+        assert!(rec.recording());
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(blocks.load(SeqCst), 1, "no progress while it records");
+        assert_eq!(
+            lock(&rec.inner).part.as_ref().map(|p| p.live),
+            Some(LiveState::Paused(PauseWhy::Busy)),
+            "its live transcript is paused"
+        );
+        rec.stop();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            blocks.load(SeqCst),
+            1,
+            "nor after its Stop while the call goes on"
+        );
+        rec.call_ended(1_800_010_900);
+        pass.join().unwrap();
+        assert_eq!(
+            blocks.load(SeqCst),
+            3,
+            "the whole track once the call ended"
+        );
+        assert!(lock(&sink.emitted).iter().any(|e| matches!(
+            e,
+            RecorderEvent::Transcribed { stamp, ok: true, .. } if stamp == "2027-01-15_090000"
+        )));
     }
 }

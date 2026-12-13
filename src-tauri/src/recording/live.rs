@@ -34,6 +34,10 @@ pub const PROBE_S: usize = 10;
 /// CPU time over this many threads instead.
 const PROBE_THREADS: f64 = 2.0;
 pub const APPLE_SILICON: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+/// Whether Adaptive may run live on a computer the probe found capable. Not on Windows: the speech
+/// library's worker threads keep normal priority there (a thread's priority isn't inherited), so
+/// live beside a call waits until that is measured; During still runs it.
+const ADAPTIVE_FROM_PROBE: bool = !cfg!(windows);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivePolicy {
@@ -68,15 +72,16 @@ impl LivePolicy {
 
     /// What the settings allow: `None` when the transcript waits for the end of the call. On
     /// Adaptive this computer is capable on Apple Silicon or when [`probe_and_store`] found it
-    /// so; a computer not yet probed waits (the probe never runs during a call). The mic is
-    /// decoded live when the probe found it cheap ([`LiveRun`] also does on a GPU engine).
+    /// so (not on Windows: [`ADAPTIVE_FROM_PROBE`]); a computer not yet probed waits (the probe
+    /// never runs during a call). The mic is decoded live when the probe found it cheap
+    /// ([`LiveRun`] also does on a GPU engine).
     pub fn of(s: &RecordingSettings) -> Option<LivePolicy> {
         let mic = s.live_mic == Some(true);
         match s.live {
             Live::After => None,
             Live::During => Some(LivePolicy { capable: true, mic }),
             Live::Adaptive => Some(LivePolicy {
-                capable: APPLE_SILICON || s.live_capable == Some(true),
+                capable: APPLE_SILICON || ADAPTIVE_FROM_PROBE && s.live_capable == Some(true),
                 mic,
             }),
         }
@@ -703,6 +708,7 @@ mod tests {
                 keep_audio: false,
                 aec: true,
                 yield_to: &mut go,
+                hold: &|| {},
             },
         )
         .unwrap();
@@ -714,7 +720,13 @@ mod tests {
         let adaptive = LivePolicy::of(&s).unwrap();
         assert_eq!(adaptive.capable, APPLE_SILICON, "not probed yet");
         s.live_capable = Some(true);
-        assert!(LivePolicy::of(&s).unwrap().capable);
+        assert_eq!(
+            LivePolicy::of(&s).unwrap().capable,
+            !cfg!(windows),
+            "Windows waits until the speech threads' priority is measured"
+        );
+        s.live = Live::During;
+        assert!(LivePolicy::of(&s).unwrap().capable, "During runs it anyway");
         s.live = Live::After;
         assert_eq!(LivePolicy::of(&s), None);
     }
@@ -784,6 +796,7 @@ mod tests {
                 keep_audio: false,
                 aec: true,
                 yield_to: &mut go,
+                hold: &|| {},
             },
         )
         .unwrap();
