@@ -3,8 +3,8 @@
 //! while the computer sleeps). The call tracker runs on the awake clock, so a stall or a clock set
 //! back doesn't move it; the wall clock running ahead of the awake one by over [`SLEPT_MS`] means
 //! the computer slept, and the recording closes when it was last seen awake. Then, while the
-//! feature is on or a recording finishes, it asks the detector (no lock held) and tells the
-//! [`Recorder`] what its answers mean. While the feature is off a step is one cached check.
+//! feature is on, it asks the detector (no lock held) and tells the [`Recorder`] what its answers
+//! mean. While the feature is off a step is one cached check; a part still recording closes.
 use super::detect::{CallDetector, CallEvent, CallTracker};
 use super::Recorder;
 use std::sync::Arc;
@@ -40,7 +40,7 @@ impl Watcher {
             }
         }
         self.last = Some((wall_ms, awake_ms));
-        if !recorder.sink.active() && !recorder.recording() {
+        if !recorder.sink.active() {
             recorder.off();
             self.tracker = CallTracker::default();
             return;

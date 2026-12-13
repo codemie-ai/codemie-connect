@@ -101,6 +101,9 @@ test('removing the plugin asks to remove the speech models', () => {
   const html = removeBody('Meeting Recorder', { speechModels: '0.8 GB' });
   assert.match(html, /name="removeModels"/);
   assert.match(html, /Also remove the speech models \(0\.8 GB\)/);
+  // A part recording as the feature turns off closes; its pass waits for the feature (B-I1).
+  assert.match(html, /A call being recorded stops\. Its transcript is made when meeting recording is on again\./);
+  assert.doesNotMatch(plain, /being recorded/);
 });
 
 test('keep running step ticks background and open at login, and saves them through mutate', async () => {

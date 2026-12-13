@@ -28,10 +28,23 @@ function state({ features = ['recording'], recorder = { state: 'idle' }, records
 const recording = (extra = {}) => ({ state: 'recording', stamp: '2026-12-11_100000', meetingId: 'sync', since: (NOW - 754_000) / 1000, live: { mode: 'live' }, ...extra });
 
 test('hidden when the feature is off', () => {
-  const v = recorderView(state({ features: [] , recorder: recording() }), NOW);
-  assert.equal(v.kind, 'hidden');
-  assert.equal(recorderControl(v), '');
-  assert.equal(micMenu(v), '');
+  for (const recorder of [{ state: 'idle' }, { state: 'armed', at: NOW / 1000 }, { state: 'transcribing', stamp: 's', meetingId: 'sync', progress: 0.4 }]) {
+    const v = recorderView(state({ features: [], recorder }), NOW);
+    assert.equal(v.kind, 'hidden', recorder.state);
+    assert.equal(recorderControl(v), '');
+    assert.equal(micMenu(v), '');
+  }
+});
+
+test('a part still recording as the feature turns off keeps its pill and Stop', () => {
+  const records = [event('sync', 'Weekly sync', NOW + 20 * MIN)];
+  const v = recorderView(state({ features: [], recorder: recording(), records }), NOW);
+  assert.equal(v.kind, 'recording');
+  assert.deepEqual(v.actions, ['stop']);
+  assert.deepEqual(v.upcoming, [], 'no Join & record while off');
+  assert.match(recorderControl(v), /data-action="rec-stop"/);
+  assert.match(micMenu(v), /data-action="rec-stop"/);
+  assert.doesNotMatch(micMenu(v), /rec-join/);
 });
 
 test('idle shows the mic menu with Join & record for upcoming Teams meetings', () => {

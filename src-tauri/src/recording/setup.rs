@@ -108,15 +108,16 @@ pub fn request(core: &std::sync::Arc<Core>, req: &Request, on: bool) -> Result<V
             Ok(status(system(), &models_dir(core), &settings))
         }
         Op::RecordingModelRemove => remove(core, id),
-        _ if !on => Err(off()),
-        Op::RecordingModelDownload => download(core, id),
-        Op::RecordingPermissionRequest => request_permission(system(), id),
-        Op::RecordingAct => {
+        // Stop and Cancel go through with the feature off: a part still recording closes.
+        Op::RecordingAct if on || stops(&req.data) => {
             let recorder = core.recorder().ok_or_else(|| {
                 WorkspaceError::new("recording_off", "Meeting recording isn't ready yet.")
             })?;
             act(core, &recorder, &req.data)
         }
+        _ if !on => Err(off()),
+        Op::RecordingModelDownload => download(core, id),
+        Op::RecordingPermissionRequest => request_permission(system(), id),
         _ => Err(WorkspaceError::new(
             "validation",
             "Not a recording operation.",
@@ -409,6 +410,12 @@ pub fn act(core: &Core, recorder: &super::Recorder, data: &Value) -> Result<Valu
     Ok(json!({"recorder": recorder.state()}))
 }
 
+/// Whether recorder action `data` only ends something (Stop, Cancel): allowed with the feature
+/// off.
+pub fn stops(data: &Value) -> bool {
+    matches!(data["action"].as_str(), Some("stop" | "cancel"))
+}
+
 /// Join & record's order, as the meeting popup's: the recorder must be able to arm, then Teams
 /// opens, then the recording arms. Teams that doesn't open arms nothing.
 fn join_then_arm(
@@ -605,6 +612,55 @@ mod tests {
         );
         assert!(apply(&s, &json!({"teleport": true})).is_err());
         assert!(apply(&s, &json!({"languages": ["en", "uk"]})).is_ok());
+    }
+
+    /// The `recording` feature, on while its flag is.
+    struct Feature(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::workspace::plugin_data::PluginCaller for Feature {
+        fn call_plugin(
+            &self,
+            _plugin: &str,
+            _command: &str,
+            _args: Value,
+        ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+            Box::pin(async { Err("not_found".into()) })
+        }
+
+        fn features(&self) -> std::collections::BTreeSet<String> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                ["recording".to_string()].into()
+            } else {
+                Default::default()
+            }
+        }
+    }
+
+    /// B-I1: with the feature off, Stop and Cancel still reach the recorder (a part that was
+    /// recording as it turned off); nothing else does.
+    #[tokio::test]
+    async fn stop_and_cancel_go_through_while_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        core.set_plugin_caller(Arc::new(Feature(on.clone())));
+        let recorder = super::super::Recorder::new(core.clone());
+        core.set_recorder(&recorder);
+        let act = |action: &str| request(Operation::RecordingAct, json!({"action": action}));
+        recorder.call_started(chrono::Utc::now().timestamp());
+        core.request(act("record")).await.unwrap();
+        assert!(recorder.recording());
+        on.store(false, std::sync::atomic::Ordering::SeqCst);
+        core.plugins_changed();
+        for action in ["record", "mute"] {
+            let e = core.request(act(action)).await.unwrap_err();
+            assert_eq!(e.code, "recording_off", "{action}");
+        }
+        assert!(recorder.recording());
+        let out = core.request(act("stop")).await.unwrap();
+        assert!(!recorder.recording());
+        assert_eq!(out["recorder"]["state"], "idle");
+        core.request(act("cancel")).await.unwrap();
     }
 
     #[tokio::test]

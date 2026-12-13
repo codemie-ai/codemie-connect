@@ -1,7 +1,8 @@
 //! Meeting recording's core (spec §2, §3): Teams call detection, arms, matching a call to a calendar
 //! meeting, ad-hoc meetings, and the recorder's state for the snapshot and plugins. Nothing here
 //! runs unless a plugin turned the `recording` feature on (`RecorderSink::active`); a recording
-//! going when it turns off finishes normally.
+//! going when it turns off closes within a second ([`StopReason::FeatureOff`]), and its final
+//! pass waits until the feature is on again.
 //!
 //! The watcher (`watch`) asks the detector once a second, with no lock held, and tells the
 //! [`Recorder`] when a call starts or ends. Recording starts only from the person's choice, and
@@ -133,6 +134,8 @@ pub enum StopReason {
     Quit,
     /// Capture couldn't start.
     Failed,
+    /// The `recording` feature turned off (its plugin was turned off or removed).
+    FeatureOff,
 }
 
 impl StopReason {
@@ -144,6 +147,7 @@ impl StopReason {
             StopReason::ComputerSlept => "computer_slept",
             StopReason::Quit => "quit",
             StopReason::Failed => "failed",
+            StopReason::FeatureOff => "feature_off",
         }
     }
 }
@@ -545,15 +549,15 @@ impl Recorder {
         self.quit_speech();
     }
 
-    /// The feature is off and nothing records: the call is forgotten and the arm dropped.
+    /// The feature is off: a part being recorded closes (its final pass waits until the feature
+    /// is on again), the call is forgotten and the arm dropped.
     fn off(&self) {
         let _turn = self.turn();
+        self.close(StopReason::FeatureOff, self.now());
         let mut inner = lock(&self.inner);
-        if inner.part.is_none() {
-            inner.call = None;
-            inner.meeting = None;
-            self.arms.cancel();
-        }
+        inner.call = None;
+        inner.meeting = None;
+        self.arms.cancel();
     }
 
     /// Record (popup, top bar, tray, meeting page): records the call on now, into `meeting` when
@@ -1359,20 +1363,26 @@ mod tests {
         rig.run(1, false);
         rig.sink.on.store(true, Ordering::SeqCst);
         assert!(!matches!(rig.rec.state(), RecorderState::Armed(_)));
-        // A recording going when it turns off finishes with its call.
+        // A recording going when it turns off closes at the next step (B-I1): nothing records
+        // unseen, and its final pass waits until the feature is on again.
         rig.settings(|s| s.calendar = When::Ask);
         rig.run(1, true);
         rig.rec.record_now(None).unwrap();
         let part = Rig::started(&rig.told())[0].0.clone();
         rig.sink.on.store(false, Ordering::SeqCst);
-        rig.run(10, true);
-        assert!(rig.rec.recording());
-        rig.run(13, false);
+        rig.run(1, true);
+        assert!(!rig.rec.recording());
         let told = rig.told();
         assert!(
-            matches!(&told[..], [RecorderEvent::Stopped { stamp, reason: StopReason::CallEnded, .. }] if *stamp == part),
+            matches!(&told[..], [RecorderEvent::Stopped { stamp, reason: StopReason::FeatureOff, .. }] if *stamp == part),
             "{told:?}"
         );
+        assert_eq!(StopReason::FeatureOff.as_str(), "feature_off");
+        // The call is forgotten.
+        rig.run(10, true);
+        assert!(rig.told().is_empty());
+        assert_eq!(rig.rec.state(), RecorderState::Idle { call: None });
+        assert!(lock(&rig.rec.inner).call.is_none());
     }
 
     #[test]

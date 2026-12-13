@@ -74,7 +74,8 @@ export function consentBody(lines, { fresh = [], intro } = {}) {
 }
 
 export function removeBody(name, { speechModels = false } = {}) {
-  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>
+  return `<p class="ws-modal-text">${e(name)} and its files are removed from Connect. Its settings, sign-ins and stored data stay, so installing it again picks up where it was.</p>${speechModels ? `
+    <p class="ws-modal-text">A call being recorded stops. Its transcript is made when meeting recording is on again.</p>` : ''}
     <label class="ws-check"><input type="checkbox" name="deleteData" data-plugin-delete-data><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also delete its data</span><small>Its store, settings, sign-ins and secrets on ${THIS_COMPUTER}.</small></span></label>${speechModels ? `
     <label class="ws-check"><input type="checkbox" name="removeModels"><span class="ws-check-box" aria-hidden="true">${icon('check')}</span><span class="ws-check-text"><span>Also remove the speech models${typeof speechModels === 'string' ? ` (${e(speechModels)})` : ''}</span><small>Meeting recording downloaded them into Connect’s data folder.</small></span></label>` : ''}`;
 }

@@ -69,11 +69,13 @@ export const liveMode = (recorder, settings) => (recorder?.live?.mode === 'pause
  */
 export function recorderView(state, now = Date.now()) {
   const s = state?.snapshot;
-  if (!featureOn(state, 'recording')) return { kind: 'hidden', label: '', clock: '', actions: [] };
-  const zone = s?.settings?.timeZone;
   const rec = s?.recorder || { state: 'idle' };
+  // With the feature off, a part still recording keeps its pill and Stop until it closes.
+  const on = featureOn(state, 'recording');
+  if (!on && rec.state !== 'recording') return { kind: 'hidden', label: '', clock: '', actions: [] };
+  const zone = s?.settings?.timeZone;
   const extra = state?.recording || {};
-  const upcoming = teamsMeetings(s, now).map(m => ({ ...m, at: hm(m.start, zone), until: hm(m.end, zone), mins: Math.round((m.start - now) / MIN) }));
+  const upcoming = !on ? [] : teamsMeetings(s, now).map(m => ({ ...m, at: hm(m.start, zone), until: hm(m.end, zone), mins: Math.round((m.start - now) / MIN) }));
   const settings = s?.settings?.meetings?.recording || {};
   const base = { upcoming, muted: !!extra.muted, readNames: settings.readNames !== false, followMute: settings.followMute !== false };
   if (rec.state === 'recording') {

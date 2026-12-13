@@ -1,7 +1,8 @@
 //! The tray (menu bar) while meeting recording is on (spec §10): a status line, Record this call /
 //! Stop recording, the next Teams meetings with Join & record, Open and Quit (which saves a
 //! recording). The icon gets a red dot while recording and a green one while armed. With the
-//! feature off the menu is Connect's usual two items and the icon plain. Pure: `workspace`'s
+//! feature off the menu is Connect's usual two items and the icon plain, except while a part
+//! still records: its status, Stop and the red dot stay until it closes. Pure: `workspace`'s
 //! `setup_tray` draws what these return.
 use super::RecorderState;
 
@@ -36,9 +37,14 @@ fn item(id: &str, label: &str, enabled: bool) -> Item {
     (id.into(), label.into(), enabled)
 }
 
+/// Whether the recording rows show: the feature is on, or a part still records.
+fn shown(state: &TrayState) -> bool {
+    state.on || matches!(state.recorder, RecorderState::Recording { .. })
+}
+
 /// The menu for `state`.
 pub fn tray_menu(state: &TrayState) -> Vec<Item> {
-    if !state.on {
+    if !shown(state) {
         return vec![
             item("show", "Open CodeMie Connect", true),
             item("quit", "Quit CodeMie Connect", true),
@@ -114,9 +120,9 @@ pub fn tray_menu(state: &TrayState) -> Vec<Item> {
     items
 }
 
-/// The icon for `state`: a dot only while the feature is on.
+/// The icon for `state`: a dot only while the feature is on, or a part still records.
 pub fn tray_icon(state: &TrayState) -> TrayIcon {
-    if !state.on {
+    if !shown(state) {
         return TrayIcon::Plain;
     }
     match state.recorder {
@@ -128,7 +134,7 @@ pub fn tray_icon(state: &TrayState) -> TrayIcon {
 
 /// The tooltip: "CodeMie Connect: ● Recording · Weekly sync · since 10:02".
 pub fn tray_tooltip(state: &TrayState) -> String {
-    if !state.on {
+    if !shown(state) {
         return "CodeMie Connect".into();
     }
     match &state.recorder {
@@ -260,8 +266,18 @@ mod tests {
 
     #[test]
     fn feature_off_menu_is_unchanged() {
-        for recorder in [RecorderState::default(), recording()] {
-            let s = state(false, recorder);
+        let armed = RecorderState::Armed(Arm {
+            meeting_id: None,
+            start: None,
+            end: None,
+            at: 1_765_447_000,
+            by: ArmBy::Record,
+        });
+        for recorder in [RecorderState::default(), armed] {
+            let s = TrayState {
+                upcoming: Vec::new(),
+                ..state(false, recorder)
+            };
             assert_eq!(
                 tray_menu(&s),
                 vec![
@@ -272,5 +288,29 @@ mod tests {
             assert_eq!(tray_icon(&s), TrayIcon::Plain);
             assert_eq!(tray_tooltip(&s), "CodeMie Connect");
         }
+    }
+
+    /// B-I1: a part still recording as the feature turns off keeps its status, Stop and dot.
+    #[test]
+    fn feature_off_keeps_stop_while_a_part_records() {
+        let s = TrayState {
+            upcoming: Vec::new(),
+            ..state(false, recording())
+        };
+        assert_eq!(
+            tray_menu(&s),
+            vec![
+                item("status", "● Recording · Weekly sync · since 10:02", false),
+                item("rec:stop", "Stop recording", true),
+                item("-", "", false),
+                item("show", "Open CodeMie Connect", true),
+                item("quit", "Quit (saves the recording)", true),
+            ]
+        );
+        assert_eq!(tray_icon(&s), TrayIcon::Recording);
+        assert_eq!(
+            tray_tooltip(&s),
+            "CodeMie Connect: ● Recording · Weekly sync · since 10:02"
+        );
     }
 }

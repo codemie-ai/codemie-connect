@@ -3213,7 +3213,8 @@ fn tray_act(app: &tauri::AppHandle, id: &str) {
                 return;
             };
             let Some(data) = tray_action(id) else { return };
-            if !core.feature_active("recording") {
+            // Stop and Cancel go through with the feature off: a part still recording closes.
+            if !core.feature_active("recording") && !crate::recording::setup::stops(&data) {
                 return;
             }
             if tray_refuses(&data, recorder.recovery_done()) {
