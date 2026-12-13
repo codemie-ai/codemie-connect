@@ -15,7 +15,7 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
+import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
   replySkillReady, withSkillOption,
@@ -91,7 +91,7 @@ const store = invoke ? createStore(watched, { optimistic: OPTIMISTIC, deltas: tr
 const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
-  lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
+  lanePrefs: localJson('codemie.inbox.lanes', null), lane: effectiveLane(localJson('codemie.inbox.lanes', null), 'reply'), channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
   replyAllChoice: null,
   appVersion: '', updateStatus: '', updateBusy: false,
@@ -2062,6 +2062,25 @@ function scheduleDialog() {
   });
 }
 
+/** View → Lanes…: show, hide and order the Inbox lanes, saved on this computer. */
+function lanesDialog() {
+  openModal({
+    title: 'Inbox lanes',
+    subtitle: 'Choose which lanes show as tabs, and their order.',
+    body: lanesDialogBody(state.lanePrefs),
+    submit: 'Save',
+    footerExtra: button('Reset to default', { action: 'lanes-reset', variant: 'ghost' }),
+    onSubmit: async f => {
+      const shown = f.getAll('shown');
+      if (!shown.length) throw new Error('Keep at least one lane shown.');
+      state.lanePrefs = lanesFromForm(f.getAll('order'), shown);
+      setLocalPref('codemie.inbox.lanes', JSON.stringify(state.lanePrefs));
+      state.lane = effectiveLane(state.lanePrefs, state.lane);
+      return render();
+    },
+  });
+}
+
 function ruleDialog() {
   openModal({
     title: 'Add a critical rule',
@@ -2320,6 +2339,25 @@ async function handle(action, el, ev) {
 
     // Inbox
     case 'lane': state.lane = el.dataset.lane; state.selectedMessage = null; return render();
+    case 'lanes-reset': {
+      const list = el.closest('form').querySelector('.ws-lanes-edit');
+      list.outerHTML = lanesDialogBody(null).replace(/^[^]*?(?=<ol)/, '');
+      return undefined;
+    }
+    case 'inbox-lanes': el.closest('details')?.removeAttribute('open'); return lanesDialog();
+    // In the Lanes dialog: move a row up or down, then keep the ends' arrows disabled.
+    case 'lanes-move': {
+      const li = el.closest('li');
+      const to = Number(el.dataset.dir) < 0 ? li.previousElementSibling : li.nextElementSibling?.nextElementSibling;
+      li.parentElement.insertBefore(li, to || null);
+      const rows = [...li.parentElement.children];
+      rows.forEach((row, i) => {
+        row.querySelector('[data-dir="-1"]').disabled = i === 0;
+        row.querySelector('[data-dir="1"]').disabled = i === rows.length - 1;
+      });
+      el.focus();
+      return undefined;
+    }
     // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
     case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();

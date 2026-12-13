@@ -35,6 +35,43 @@ export function laneMessages(s, state, lane) {
 }
 const inLane = (messages, lane) => messages.filter(m => m.data.lane === lane);
 
+/** The Inbox lanes in the user's order, each shown or hidden (saved on this computer as
+ *  `[{key, shown}]`). Lanes the saved list doesn't know are appended, shown; unknown keys are
+ *  dropped; if nothing would show, the defaults come back. Hiding a lane hides its tab only:
+ *  messages are still sorted into it and Critical alerts still notify. */
+export function laneLayout(saved) {
+  const known = new Map(LANES);
+  const list = Array.isArray(saved) ? saved.filter(x => known.has(x?.key)) : [];
+  const seen = new Set(list.map(x => x.key));
+  const all = [...list.map(x => ({ key: x.key, label: known.get(x.key), shown: x.shown !== false })), ...LANES.filter(([k]) => !seen.has(k)).map(([key, label]) => ({ key, label, shown: true }))];
+  return all.some(x => x.shown) ? all : LANES.map(([key, label]) => ({ key, label, shown: true }));
+}
+
+/** The lane the Inbox opens on: the chosen one while it is shown, else the first shown. */
+export function effectiveLane(saved, lane) {
+  const shown = laneLayout(saved).filter(x => x.shown).map(x => x.key);
+  return shown.includes(lane) ? lane : shown[0];
+}
+
+/** The body of View → Lanes…: one row per lane with show/hide and move up/down. */
+export function lanesDialogBody(saved) {
+  const rows = laneLayout(saved);
+  return `<p class="ws-muted ws-lanes-note">Hidden lanes still sort your messages, and Critical alerts still notify you.</p>
+    <ol class="ws-lanes-edit">${rows.map((x, i) => `<li data-lane="${e(x.key)}">
+      <input type="hidden" name="order" value="${e(x.key)}">
+      <label class="ws-check"><input type="checkbox" name="shown" value="${e(x.key)}"${x.shown ? ' checked' : ''}><span>${e(x.label)}</span></label>
+      <span class="ws-spacer"></span>
+      ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-up', title: `Move ${x.label} up`, disabled: i === 0, attrs: { 'data-dir': '-1' } })}
+      ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-down', title: `Move ${x.label} down`, disabled: i === rows.length - 1, attrs: { 'data-dir': '1' } })}
+    </li>`).join('')}</ol>`;
+}
+
+/** What View → Lanes… saves: every lane in the dialog's order, shown when ticked. */
+export function lanesFromForm(order, shown) {
+  const on = new Set(shown);
+  return order.map(key => ({ key, shown: on.has(key) }));
+}
+
 /** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
 const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
 
@@ -122,12 +159,13 @@ export function inboxSections(s, ctx) {
           <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
             ${checkbox({ label: 'Show archived', action: 'show-archived', checked: state.showArchived })}
             ${checkbox({ label: 'Include snoozed', action: 'show-snoozed', checked: state.showSnoozed })}
-            <hr>${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
+            <hr>${button('Lanes…', { action: 'inbox-lanes', variant: 'ghost', iconName: 'list', title: 'Choose which lanes show and their order' })}
+            ${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
           </div></details>
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${LANES.map(([key, label]) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${laneLayout(state.lanePrefs).filter(x => x.shown).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
       </header>

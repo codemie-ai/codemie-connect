@@ -1039,6 +1039,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-inbox-bulk-count strong{color:var(--ws-text);font-weight:600}
 .ws-inbox-bulk .ws-menu-panel{min-width:240px}
 .ws-inbox-bulk .ws-menu-label{margin:0}
+/* View → Lanes…: one row per lane, tick to show, arrows to reorder. */
+.ws-lanes-note{margin:0 0 10px;font-size:12px}
+.ws-lanes-edit{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.ws-lanes-edit li{display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:8px}
+.ws-lanes-edit li:hover{background:var(--ws-hover)}
 .ws-inbox-items{flex:1;min-height:0;overflow:auto;padding:6px}
 .ws-inbox-empty{flex:1;display:grid;place-items:center;padding:24px}
 .ws-inbox-row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text);min-width:0}

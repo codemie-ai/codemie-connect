@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1014,6 +1014,31 @@ test('The reader has one action row in a fixed order, with Move to and •••
   assert.doesNotMatch(html, /ws-read-why/, "no separate reason row");
   assert.match(html, /class="ws-msg-glyph"/, 'the channel is the avatar glyph');
   assert.doesNotMatch(html.slice(0, html.indexOf('<h2>')), />Outlook</, 'no Outlook badge');
+});
+
+test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves both', () => {
+  // Defaults: every lane, in the built-in order.
+  assert.deepEqual(laneLayout(null).map(x => [x.key, x.shown]), [['reply', true], ['critical', true], ['waiting', true], ['fyi', true], ['low', true], ['decisions', true]]);
+  // Saved order wins; unknown keys drop; lanes the save doesn't know are appended, shown.
+  const saved = [{ key: 'critical', shown: true }, { key: 'reply', shown: true }, { key: 'low', shown: false }, { key: 'gone', shown: true }];
+  assert.deepEqual(laneLayout(saved).map(x => [x.key, x.shown]), [['critical', true], ['reply', true], ['low', false], ['waiting', true], ['fyi', true], ['decisions', true]]);
+  // Nothing shown is not allowed: the defaults come back.
+  assert.ok(laneLayout(laneLayout(null).map(x => ({ key: x.key, shown: false }))).every(x => x.shown));
+  // A hidden current lane falls back to the first shown one.
+  assert.equal(effectiveLane(saved, 'low'), 'critical');
+  assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The tab strip draws only shown lanes, in order.
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  const tabs = [...list.matchAll(/data-action="lane" data-lane="([a-z]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tabs, ['critical', 'reply', 'waiting', 'fyi', 'decisions']);
+  assert.match(list, /data-action="inbox-lanes"/, 'View offers Lanes…');
+  // The dialog lists every lane with its tick, and saving keeps the DOM order.
+  const body = lanesDialogBody(saved);
+  assert.deepEqual([...body.matchAll(/name="order" value="([a-z]+)"/g)].map(m => m[1]), ['critical', 'reply', 'low', 'waiting', 'fyi', 'decisions']);
+  assert.match(body, /name="shown" value="low">/, 'a hidden lane is unticked');
+  assert.match(body, /data-action="lanes-move"[^>]*title="Move Critical up"[^>]*disabled/, 'the first row cannot move up');
+  assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply']), [{ key: 'fyi', shown: false }, { key: 'reply', shown: true }]);
 });
 
 test('Inbox draws its two sections in the saved order', () => {

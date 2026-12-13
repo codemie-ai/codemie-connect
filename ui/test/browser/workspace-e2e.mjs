@@ -2031,6 +2031,29 @@ for (const theme of ['dark', 'light']) {
     assert(await page.evaluate(() => window.__xss === undefined && !document.querySelector('.ws-read img[src=x]')), 'script ran');
   });
 
+  await check(`${theme}: View → Lanes… hides and reorders the Inbox tabs, and Reset brings them back`, async () => {
+    const tabs = () => page.locator('.ws-inbox-head .ws-lane').evaluateAll(els => els.map(el => el.dataset.lane));
+    await page.click('.ws-inbox-filters summary:has-text("View")');
+    await page.click('[data-action="inbox-lanes"]');
+    await page.waitForSelector('.ws-modal .ws-lanes-edit');
+    await page.locator('.ws-lanes-edit li[data-lane="low"] input[name="shown"]').uncheck();
+    await page.locator('.ws-lanes-edit li[data-lane="fyi"] [data-action="lanes-move"][data-dir="-1"]').click();
+    await page.locator('.ws-lanes-edit li[data-lane="fyi"] [data-action="lanes-move"][data-dir="-1"]').click();
+    await page.click('.ws-modal button[type=submit]');
+    await page.waitForSelector('.ws-modal', { state: 'detached', timeout: 3000 }).catch(() => {});
+    assert(JSON.stringify(await tabs()) === JSON.stringify(['reply', 'fyi', 'critical', 'waiting', 'decisions']), `tabs ${await tabs()}`);
+    // At least one lane must stay.
+    await page.click('.ws-inbox-filters summary:has-text("View")');
+    await page.click('[data-action="inbox-lanes"]');
+    for (const box of await page.locator('.ws-lanes-edit input[name="shown"]').all()) await box.uncheck();
+    await page.click('.ws-modal button[type=submit]');
+    assert(/at least one lane/i.test(await page.locator('.ws-modal .ws-modal-error').innerText()), 'nothing shown is refused');
+    await page.click('[data-action="lanes-reset"]');
+    await page.click('.ws-modal button[type=submit]');
+    await page.waitForSelector('.ws-modal', { state: 'detached', timeout: 3000 }).catch(() => {});
+    assert(JSON.stringify(await tabs()) === JSON.stringify(['reply', 'critical', 'waiting', 'fyi', 'low', 'decisions']), `reset ${await tabs()}`);
+  });
+
   await check(`${theme}: Mark all as done empties the tab and Undo brings back exactly those`, async () => {
     const lifecycle = id => page.evaluate(i => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'message' && r.id === i)?.data.lifecycle, id);
     const rows = () => page.locator('.ws-inbox-row').evaluateAll(els => els.map(el => el.dataset.id).sort());
