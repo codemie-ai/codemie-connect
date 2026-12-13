@@ -13,8 +13,16 @@
 //! new part of the same meeting. One recording at a time.
 //!
 //! Lock order: the recorder's turn, then whatever its sink takes (`Core`'s meeting lock and
-//! repository). `Core` reads the state ([`Recorder::state`]) without the turn and never calls the
-//! recorder while holding its own locks.
+//! repository, the popup's turn). `Core` reads the state ([`Recorder::state`]) without the turn
+//! and never calls the recorder while holding its own locks.
+//!
+//! Threads: no recorder or popup work on the main thread, and no window work under the
+//! recorder's turn. A window build or a monitor read waits for the main thread (on Windows a
+//! build in an event handler deadlocks), and the main thread may be waiting for the turn. So the
+//! tray runs its actions and Quit on a thread of their own (`workspace::tray_menu_event`), and
+//! the popup has one worker that alone opens and closes its window (`meeting_alert::Popup`):
+//! the sink's `emit` changes the popup's list and returns. Only Connect's exit
+//! (`RunEvent::Exit`) closes a part on the main thread, which then waits for the turn alone.
 pub mod arms;
 pub mod capture;
 pub mod detect;
@@ -577,7 +585,7 @@ impl Recorder {
         self.ready()
     }
 
-    /// Whether the start's recovery is done, without waiting (the tray, on the main thread).
+    /// Whether the start's recovery is done, without waiting (the tray).
     pub fn recovery_done(&self) -> bool {
         !*lock(&self.recovery.0)
     }

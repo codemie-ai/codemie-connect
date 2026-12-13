@@ -1014,3 +1014,109 @@ fn waiting_card_goes_when_the_arm_does() {
         RecorderState::Idle { call: None }
     ));
 }
+
+/// A popup window that notes the thread each change ran on and, like a window build on macOS
+/// waiting for a busy main thread, holds `open` until the test lets it go.
+#[derive(Default)]
+struct HeldWindow {
+    open: std::sync::atomic::AtomicBool,
+    fail: std::sync::atomic::AtomicBool,
+    threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    gate: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl HeldWindow {
+    fn release(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+
+    /// Waits up to 5 s for the window to be open or closed.
+    fn wait_open(&self, open: bool) -> bool {
+        for _ in 0..500 {
+            if self.open.load(Ordering::SeqCst) == open {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+impl PopupWindow for HeldWindow {
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+    fn open(&self) -> std::result::Result<(), String> {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        let released = self.gate.0.lock().unwrap();
+        drop(self.gate.1.wait_while(released, |r| !*r).unwrap());
+        if self.fail.load(Ordering::SeqCst) {
+            return Err("no window".into());
+        }
+        self.open.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn close(&self) {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        self.open.store(false, Ordering::SeqCst);
+    }
+    fn redraw(&self) {}
+}
+
+/// A-C1: the recorder's news changes the popup's list and never waits for its window (a
+/// window build waits for the main thread, which may be waiting for the recorder's turn).
+#[test]
+fn recorder_news_never_opens_the_window_inline() {
+    let rec = Arc::new(Rec::new(true, When::Ask));
+    let window = Arc::new(HeldWindow::default());
+    rec.core.meeting_popup.set_window(window.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = rec.clone();
+    let caller = std::thread::spawn(move || {
+        // An ad-hoc call is offered, then recorded: both cards need the closed window.
+        r.recorder.call_started(r.at(T));
+        r.recorder.record_now(None).unwrap();
+        tx.send(std::thread::current().id()).unwrap();
+    });
+    let caller_id = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the recorder waited for the popup's window");
+    caller.join().unwrap();
+    assert!(rec.recorder.recording());
+    window.release();
+    assert!(window.wait_open(true), "the worker opened it");
+    // Stop takes the Recording card; the worker closes the window (Quit's stop runs on the
+    // main thread, which must not wait either).
+    rec.recorder.stop();
+    assert!(window.wait_open(false), "the worker closed it");
+    let me = std::thread::current().id();
+    let threads = window.threads.lock().unwrap().clone();
+    assert_eq!(threads.len(), 2, "{threads:?}");
+    assert!(
+        threads.iter().all(|t| *t != caller_id && *t != me),
+        "no window change on the recorder's caller"
+    );
+}
+
+/// Preview waits for the worker and says when the window can't open; its card goes.
+#[test]
+fn preview_says_when_the_window_does_not_open() {
+    let rec = Rec::new(true, When::Ask);
+    let window = Arc::new(HeldWindow::default());
+    window.release();
+    window.fail.store(true, Ordering::SeqCst);
+    rec.core.meeting_popup.set_window(window.clone());
+    let e = rec.core.popup_preview(T).unwrap_err();
+    assert!(e.message.contains("didn't open"), "{}", e.message);
+    assert!(rec.core.alerts().open().is_empty());
+    window.fail.store(false, Ordering::SeqCst);
+    assert_eq!(rec.core.popup_preview(T).unwrap()["shown"], true);
+    assert!(window.is_open());
+}

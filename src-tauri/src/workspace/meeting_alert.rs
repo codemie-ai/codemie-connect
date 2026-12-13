@@ -23,7 +23,7 @@ use crate::recording::{settings::When, CallInfo, RecorderEvent, RecorderState};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tauri::Manager;
 
 /// The popup window's label.
@@ -190,14 +190,160 @@ pub struct Person {
 }
 
 /// The popup's list, and the lock that takes its turns (a round, Join or Close, Preview, a read)
-/// one at a time, so a turn's window change always follows the list that turn left.
-#[derive(Debug, Default)]
+/// one at a time. The window follows the list on the popup's own worker
+/// ([`Popup::sync`]): a turn never waits for a window, which on macOS waits for the main thread
+/// and on Windows deadlocks in an event handler.
+#[derive(Default)]
 pub struct Popup {
     turn: Mutex<()>,
-    alerts: Mutex<Alerts>,
+    alerts: Arc<Mutex<Alerts>>,
+    /// The window the worker opens and closes: the app's, or a test's; none in unit tests.
+    window: OnceLock<Arc<dyn PopupWindow>>,
+    /// The worker's queue, made at its first job.
+    worker: Mutex<Option<mpsc::Sender<SyncJob>>>,
     /// Tests: the links Join opens, kept instead of opened.
     #[cfg(test)]
     pub(crate) opener: Mutex<TestOpener>,
+}
+
+/// The popup window as its worker changes it: the app's (`AppWindow`), or a test's.
+pub(crate) trait PopupWindow: Send + Sync {
+    fn is_open(&self) -> bool;
+    /// Opens it hidden; it shows itself once it has drawn.
+    fn open(&self) -> std::result::Result<(), String>;
+    fn close(&self);
+    /// Tells the open window to read its list again.
+    fn redraw(&self);
+}
+
+/// A request to make the window match the list at `now`; `done` hears how it went.
+struct SyncJob {
+    now: i64,
+    done: Option<mpsc::Sender<Result<()>>>,
+}
+
+impl Popup {
+    /// The window the worker changes, set once.
+    pub(crate) fn set_window(&self, window: Arc<dyn PopupWindow>) {
+        if self.window.set(window).is_err() {
+            log::warn!("meeting popup: its window was set already");
+        }
+    }
+
+    /// Asks the worker to make the window match the list; returns at once. Without a window
+    /// (unit tests) nothing happens.
+    fn sync(&self, now: i64) {
+        self.queue(now, None);
+    }
+
+    /// As [`Popup::sync`], and waits for the window (Preview says when it can't open). Never
+    /// called within a turn or on the main thread.
+    fn sync_wait(&self, now: i64) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        if !self.queue(now, Some(tx)) {
+            return Ok(());
+        }
+        rx.recv().unwrap_or(Ok(()))
+    }
+
+    /// Queues a job, starting the worker at the first; whether a worker took it.
+    fn queue(&self, now: i64, done: Option<mpsc::Sender<Result<()>>>) -> bool {
+        let Some(window) = self.window.get().cloned() else {
+            return false;
+        };
+        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut job = SyncJob { now, done };
+        if let Some(tx) = worker.as_ref() {
+            match tx.send(job) {
+                Ok(()) => return true,
+                Err(mpsc::SendError(back)) => job = back,
+            }
+        }
+        let (tx, rx) = mpsc::channel::<SyncJob>();
+        let alerts = self.alerts.clone();
+        let spawned = std::thread::Builder::new()
+            .name("meeting-popup".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // Jobs that queued meanwhile are one: the list as it is now.
+                    let mut jobs = vec![first];
+                    jobs.extend(rx.try_iter());
+                    let now = jobs.iter().map(|j| j.now).max().unwrap_or_default();
+                    let result = sync_window(&alerts, &*window, now);
+                    if let Err(e) = &result {
+                        log::warn!("meeting popup: {}", e.message);
+                    }
+                    for done in jobs.into_iter().filter_map(|j| j.done) {
+                        let _ = done.send(result.clone());
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("meeting popup: its worker didn't start: {e}");
+            return false;
+        }
+        let _ = tx.send(job);
+        *worker = Some(tx);
+        true
+    }
+}
+
+/// Makes the window match the list: closes it when the list is empty, opens it when it is
+/// missing, and tells it to draw again until it says it drew the latest list; one that hasn't
+/// within [`REDRAW_WAIT`] seconds closes and opens anew at the next round. The worker's alone;
+/// the list's lock is never held across a window change.
+fn sync_window(alerts: &Mutex<Alerts>, w: &dyn PopupWindow, now: i64) -> Result<()> {
+    let lock = || alerts.lock().unwrap_or_else(PoisonError::into_inner);
+    let (empty, waited) = {
+        let mut a = lock();
+        a.waiting_since = if a.undrawn() {
+            a.waiting_since.or(Some(now))
+        } else {
+            None
+        };
+        (a.open.is_empty(), a.waiting_since.map(|t| now - t))
+    };
+    match (w.is_open(), empty) {
+        (true, true) => w.close(),
+        (false, true) => {}
+        (true, false) => match waited {
+            None => {}
+            Some(waited) if waited >= REDRAW_WAIT => {
+                log::warn!("meeting popup: the window didn't draw its list; it opens again");
+                w.close();
+                lock().waiting_since = None;
+            }
+            Some(_) => w.redraw(),
+        },
+        (false, false) => {
+            w.open().map_err(|e| {
+                WorkspaceError::new("io", format!("The meeting popup didn't open: {e}"))
+            })?;
+            lock().waiting_since = Some(now);
+        }
+    }
+    Ok(())
+}
+
+/// The app's popup window.
+pub(crate) struct AppWindow(pub tauri::AppHandle);
+
+impl PopupWindow for AppWindow {
+    fn is_open(&self) -> bool {
+        self.0.get_webview_window(LABEL).is_some()
+    }
+    fn open(&self) -> std::result::Result<(), String> {
+        open_window(&self.0).map_err(|e| e.to_string())
+    }
+    fn close(&self) {
+        if let Some(w) = self.0.get_webview_window(LABEL) {
+            let _ = w.destroy();
+        }
+    }
+    fn redraw(&self) {
+        use tauri::Emitter;
+        let _ = self.0.emit_to(LABEL, "meeting-alert:changed", ());
+    }
 }
 
 #[cfg(test)]
@@ -575,8 +721,9 @@ impl Core {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// One turn of the popup at a time. Never taken on the main thread: a turn can wait on it
-    /// for a window change.
+    /// One turn of the popup at a time. A turn never waits for the window or the main thread
+    /// (the worker changes the window, [`Popup::sync`]), so it may be taken anywhere, the
+    /// recorder's turn and the main thread included.
     fn popup_turn(&self) -> MutexGuard<'_, ()> {
         self.meeting_popup
             .turn
@@ -592,9 +739,7 @@ impl Core {
         if let Err(e) = self.refresh_alerts(now) {
             log::warn!("meeting popup: the calendar wasn't read: {}", e.message);
         }
-        if let Err(e) = self.sync_alert_window(now) {
-            log::warn!("meeting popup: {}", e.message);
-        }
+        self.meeting_popup.sync(now);
     }
 
     /// After a change made in Connect (signed out, another account or workspace, calendars left
@@ -639,10 +784,14 @@ impl Core {
     /// Settings › Notifications › Preview: a sample meeting in the popup, at the lead time chosen.
     /// Says so when the window can't open.
     pub(crate) fn popup_preview(&self, now: i64) -> Result<Value> {
-        let _turn = self.popup_turn();
-        let lead = self.repo()?.settings()?.meeting_popup_min;
-        let key = self.alerts().preview(now, lead);
-        if let Err(e) = self.sync_alert_window(now) {
+        let key = {
+            let _turn = self.popup_turn();
+            let lead = self.repo()?.settings()?.meeting_popup_min;
+            self.alerts().preview(now, lead)
+        };
+        // Waited for outside the turn: the worker may wait for the main thread.
+        if let Err(e) = self.meeting_popup.sync_wait(now) {
+            let _turn = self.popup_turn();
             self.alerts().remove(&key);
             return Err(e);
         }
@@ -656,7 +805,7 @@ impl Core {
         let _turn = self.popup_turn();
         self.refresh_alerts(now)?;
         if self.alerts().open().is_empty() {
-            self.sync_alert_window(now)?;
+            self.meeting_popup.sync(now);
         }
         self.popup_list()
     }
@@ -704,7 +853,7 @@ impl Core {
         }
         self.alerts().remove(key);
         if self.alerts().open().is_empty() {
-            self.sync_alert_window(now)?;
+            self.meeting_popup.sync(now);
         }
         self.popup_list()
     }
@@ -774,7 +923,7 @@ impl Core {
             };
         }
         if self.alerts().open().is_empty() {
-            self.sync_alert_window(now)?;
+            self.meeting_popup.sync(now);
         }
         self.popup_list()
     }
@@ -782,8 +931,9 @@ impl Core {
     /// What the recorder said, on the popup at once rather than at the next round: a call
     /// nobody chose to record is offered (its meeting's card with Record, or an ad-hoc call's
     /// card once per call); a recording that starts shows its card; one that stops, or a call
-    /// that ends, takes its cards. Runs within the recorder's turn (`RecorderSink::emit`);
-    /// `title` is a started recording's meeting title.
+    /// that ends, takes its cards. Runs within the recorder's turn (`RecorderSink::emit`), and on
+    /// the main thread when Connect quits: it changes the list and leaves the window to the
+    /// worker, never waiting for it. `title` is a started recording's meeting title.
     pub(crate) fn popup_heard(&self, e: &RecorderEvent, title: &str) {
         let on = self.recording_on();
         let _turn = self.popup_turn();
@@ -800,17 +950,13 @@ impl Core {
                 .drop_where(|a| a.in_call && a.phase == Phase::Offer)),
             _ => Ok(false),
         };
-        let synced = changed.and_then(|changed| {
-            if changed {
-                self.sync_alert_window(now())?;
-            }
-            Ok(())
-        });
-        if let Err(e) = synced {
-            log::warn!(
+        match changed {
+            Ok(true) => self.meeting_popup.sync(now()),
+            Ok(false) => {}
+            Err(e) => log::warn!(
                 "meeting popup: the recorder's news wasn't shown: {}",
                 e.message
-            );
+            ),
         }
     }
 
@@ -949,50 +1095,6 @@ impl Core {
     pub(crate) fn popup_drawn(&self, revision: u64) {
         let mut a = self.alerts();
         a.drawn = a.drawn.max(revision);
-    }
-
-    /// Makes the window match the list, within a turn so it reads the list that turn left: closes
-    /// it when the list is empty, opens it when it is missing, and tells it to draw again until it
-    /// says it drew the latest list; one that hasn't within [`REDRAW_WAIT`] seconds closes and
-    /// opens anew at the next round. Nothing happens without an application (unit tests).
-    fn sync_alert_window(&self, now: i64) -> Result<()> {
-        let Some(app) = self.app.clone() else {
-            return Ok(());
-        };
-        let (empty, waited) = {
-            let mut a = self.alerts();
-            a.waiting_since = if a.undrawn() {
-                a.waiting_since.or(Some(now))
-            } else {
-                None
-            };
-            (a.open.is_empty(), a.waiting_since.map(|t| now - t))
-        };
-        match app.get_webview_window(LABEL) {
-            Some(w) if empty => {
-                let _ = w.destroy();
-            }
-            None if empty => {}
-            Some(w) => match waited {
-                None => {}
-                Some(waited) if waited >= REDRAW_WAIT => {
-                    log::warn!("meeting popup: the window didn't draw its list; it opens again");
-                    let _ = w.destroy();
-                    self.alerts().waiting_since = None;
-                }
-                Some(_) => {
-                    use tauri::Emitter;
-                    let _ = app.emit_to(LABEL, "meeting-alert:changed", ());
-                }
-            },
-            None => {
-                open_window(&app).map_err(|e| {
-                    WorkspaceError::new("io", format!("The meeting popup didn't open: {e}"))
-                })?;
-                self.alerts().waiting_since = Some(now);
-            }
-        }
-        Ok(())
     }
 }
 

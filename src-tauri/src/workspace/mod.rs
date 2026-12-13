@@ -484,7 +484,7 @@ impl Core {
         #[cfg(any(test, feature = "test-support"))]
         let home = Some(paths.data.join("home"));
         let burst_pause_ms = if app.is_some() { 1_400 } else { 0 };
-        Ok(Arc::new(Self {
+        let core = Arc::new(Self {
             repository: Mutex::new(Repository::open(&paths.database())?),
             paths: paths.clone(),
             owner_lock,
@@ -531,7 +531,12 @@ impl Core {
             running_claims: Default::default(),
             claim_renew_ms: AtomicU64::new(15_000),
             recorder: Default::default(),
-        }))
+        });
+        if let Some(app) = &core.app {
+            core.meeting_popup
+                .set_window(Arc::new(meeting_alert::AppWindow(app.clone())));
+        }
+        Ok(core)
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
     /// data-folder change. Counted before `hold` is read, and `quiesce` sets `hold` before it
@@ -3163,12 +3168,30 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
+/// A tray item was chosen, on the main thread. Show stays there; everything else runs on its
+/// own thread: a recorder action waits for the recorder's turn and Quit for the recording to
+/// close, while the recorder's work may wait for the main thread (`recording` module's
+/// threading rule).
 fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
+    if id == "show" {
+        show_main(app);
+        return;
+    }
+    let (app, item) = (app.clone(), id.to_string());
+    let spawned = std::thread::Builder::new()
+        .name("tray-action".into())
+        .spawn(move || tray_act(&app, &item));
+    if let Err(e) = spawned {
+        log::warn!("tray: {id} didn't run: {e}");
+    }
+}
+
+/// What a tray item does, off the main thread ([`tray_menu_event`]).
+fn tray_act(app: &tauri::AppHandle, id: &str) {
     let core = app
         .try_state::<WorkspaceState>()
         .and_then(|s| s.core.clone());
     match id {
-        "show" => show_main(app),
         "quit" => {
             if let Some(core) = &core {
                 if !core.may_exit() {
@@ -3216,8 +3239,8 @@ fn tray_action(id: &str) -> Option<Value> {
     })
 }
 
-/// Whether the tray refuses `action` now. The main thread: refused at once, not waited for,
-/// while the start's recovery runs. Only what starts a recording waits for it; Stop and Cancel
+/// Whether the tray refuses `action` now: refused at once, not waited for, while the start's
+/// recovery runs. Only what starts a recording waits for it; Stop and Cancel
 /// never needed it.
 fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
     !recovery_done && matches!(action["action"].as_str(), Some("record" | "join_record"))
