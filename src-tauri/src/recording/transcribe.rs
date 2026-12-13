@@ -355,26 +355,24 @@ impl Recorder {
         let work = self
             .capture
             .get()
-            .map(|c| capture::work_dir(&c.root, &job.stamp))
-            .filter(|w| finish::waiting(w));
-        let Some(work) = work else {
+            .map(|c| capture::work_dir(&c.root, &job.stamp));
+        // Its files are gone (the meeting or its folder was removed): it can never finish.
+        if work.as_deref().is_some_and(|w| !w.is_dir()) {
+            *lock(&self.speech.current) = None;
+            let e = finish::files_gone();
+            capture::note(&format!("part {}'s files are gone", job.stamp));
+            self.sink.emit(RecorderEvent::Transcribed {
+                stamp: job.stamp,
+                meeting_id: job.meeting_id,
+                ok: false,
+                error: Some((e.code, e.message)),
+            });
+            return;
+        }
+        let Some(work) = work.filter(|w| finish::waiting(w)) else {
             *lock(&self.speech.current) = None;
             return;
         };
-        // Counted before it starts, unless Connect quits (then it doesn't start).
-        let begun = {
-            let mut attempt = lock(&self.speech.attempt);
-            if self.quitting() {
-                *lock(&self.speech.current) = None;
-                return;
-            }
-            let begun = finish::begin_attempt(&work);
-            if begun.is_ok() {
-                *attempt = Some(job.stamp.clone());
-            }
-            begun
-        };
-        self.sink.emit(RecorderEvent::Changed);
         let s = self.sink.settings();
         let naming = NamingInput {
             me: self.sink.my_name(),
@@ -395,6 +393,22 @@ impl Recorder {
                 std::thread::sleep(LIVE_EVERY);
             }
         };
+        // A pass waiting behind a recording isn't an attempt yet: it is counted once it can
+        // start, unless Connect quits (then it doesn't start).
+        yield_to(0.0, tx);
+        let begun = {
+            let mut attempt = lock(&self.speech.attempt);
+            if self.quitting() {
+                *lock(&self.speech.current) = None;
+                return;
+            }
+            let begun = finish::begin_attempt(&work);
+            if begun.is_ok() {
+                *attempt = Some(job.stamp.clone());
+            }
+            begun
+        };
+        self.sink.emit(RecorderEvent::Changed);
         let out = match begun.and_then(|()| self.sink.meeting_dir(&job.meeting_id)) {
             Ok(dir) => finish::transcribe_part(
                 &work,
@@ -543,5 +557,35 @@ mod tests {
         assert_eq!(finish::attempts(&work), 1, "the pass didn't start");
         assert!(log.lock().unwrap().is_empty());
         assert!(rec.speech.current().is_none());
+    }
+
+    /// A pass taken from the queue and then waiting (a recording started, or the feature was
+    /// turned off) isn't an attempt yet: a crash while it waits would use up the part's tries. It
+    /// is counted once it starts.
+    #[test]
+    fn a_pass_waiting_to_start_is_not_an_attempt_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, rec, _) = recorder(1_800_007_200_000);
+        rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| Err("no devices in this test".into())),
+        });
+        let speech = utterances(1, 1.0, 1.0);
+        let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
+        rec.transcribe("2027-01-15_090000".into(), "sync".into());
+        let job = rec.next_job().unwrap();
+        sink.on.store(false, std::sync::atomic::Ordering::SeqCst);
+        let log = Log::default();
+        let mut tx = transcriber(&Arc::new(Script::default()), &log);
+        let passing = rec.clone();
+        let pass = std::thread::spawn(move || {
+            passing.final_pass(job, &mut tx, &mut None, &mut CpuIdle::default());
+        });
+        std::thread::sleep(Duration::from_millis(1_200));
+        assert_eq!(finish::attempts(&work), 0, "not counted while it waits");
+        sink.on.store(true, std::sync::atomic::Ordering::SeqCst);
+        pass.join().unwrap();
+        assert!(log.lock().unwrap().iter().any(|l| l == "decode"), "it ran");
+        assert_eq!(finish::attempts(&work), 0, "an ended pass clears its count");
     }
 }

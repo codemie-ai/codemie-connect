@@ -218,11 +218,21 @@ pub fn run() {
                 recorder.set_transcriber(Box::new(move || {
                     recording::speech::Transcriber::nemo(&models)
                 }));
-                // Before the watcher: a crash's parts are repaired and closed first.
+                // Before the watcher: a crash's parts are repaired and closed first, and Record
+                // waits for it.
                 let (watched, at_start) = (recorder.clone(), core.clone());
+                recorder.recovering();
                 let spawned = std::thread::Builder::new()
                     .name("recorder-recover".into())
                     .spawn(move || {
+                        // Done when the thread ends, a panic's included.
+                        struct Recovered(Arc<recording::Recorder>);
+                        impl Drop for Recovered {
+                            fn drop(&mut self) {
+                                self.0.recovered();
+                            }
+                        }
+                        let recovered = Recovered(watched.clone());
                         recording::capture::priority::lower_current_thread();
                         let parts = recording::capture::recover(&at_start.paths.data);
                         match at_start.close_left_parts() {
@@ -246,9 +256,11 @@ pub fn run() {
                             }
                             Err(e) => log::warn!("recording: parts weren't queued: {e:?}"),
                         }
+                        drop(recovered);
                         recording::watch::start(watched, recording::detect::system());
                     });
                 if let Err(e) = spawned {
+                    recorder.recovered();
                     log::warn!("recording: the recorder didn't start: {e}");
                 }
                 app.manage(recorder);

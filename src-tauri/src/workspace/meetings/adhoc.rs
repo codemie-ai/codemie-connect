@@ -331,32 +331,50 @@ impl Core {
 
     /// At start, after [`capture::recover`]: the parts still `transcribing` that aren't queued
     /// again (`queued`) take the state their work folder says, `ready` when the pass wrote its
-    /// text and `failed` with its error, so none waits for ever. Answers how many changed.
+    /// text and `failed` with its error (`recording_failed` when the folder is gone), so none
+    /// waits for ever. Every workspace's and account's meetings in the data folder, not only the
+    /// active ones. Answers how many changed.
     pub(crate) fn settle_parts(&self, queued: &[(String, String)]) -> Result<usize> {
-        let mut settled = Vec::new();
-        {
-            let r = self.repo()?;
-            for stored in r.records_of_kind(KIND)? {
-                let Ok(m) = record::parse(&stored) else {
+        let _folders = self.meeting_lock();
+        let mut r = self.repo()?;
+        let mut settled = 0;
+        for mut stored in r.records_of_kind(KIND)? {
+            let Ok(mut m) = record::parse(&stored) else {
+                continue;
+            };
+            let mut changed = false;
+            for part in &mut m.recordings {
+                if part.state != PartState::Transcribing
+                    || queued.iter().any(|(stamp, _)| *stamp == part.stamp)
+                {
+                    continue;
+                }
+                let work = capture::work_dir(&self.paths.data, &part.stamp);
+                let out = if work.is_dir() {
+                    finish::outcome(&work)
+                } else {
+                    let e = finish::files_gone();
+                    Some(Err((e.code, e.message)))
+                };
+                let Some(out) = out else {
                     continue;
                 };
-                for part in &m.recordings {
-                    if part.state != PartState::Transcribing
-                        || queued.iter().any(|(stamp, _)| *stamp == part.stamp)
-                    {
-                        continue;
-                    }
-                    let work = capture::work_dir(&self.paths.data, &part.stamp);
-                    if let Some(out) = finish::outcome(&work) {
-                        settled.push((stored.id.clone(), part.stamp.clone(), out.err()));
-                    }
-                }
+                part.state = if out.is_ok() {
+                    PartState::Ready
+                } else {
+                    PartState::Failed
+                };
+                part.error = out.err().map(|(code, message)| ErrorInfo { code, message });
+                (changed, settled) = (true, settled + 1);
+            }
+            if changed {
+                stored.data = serde_json::to_value(&m).map_err(storage)?;
+                stored.revision = crate::workspace::models::id();
+                stored.updated_at = now();
+                r.put_record(&stored)?;
             }
         }
-        for (id, stamp, error) in &settled {
-            self.recording_part_transcribed(id, stamp, error.clone())?;
-        }
-        Ok(settled.len())
+        Ok(settled)
     }
 
     /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
@@ -605,6 +623,65 @@ mod tests {
         assert_eq!(
             (error.code.as_str(), error.message.as_str()),
             ("speech_unavailable", "The speech models aren't downloaded.")
+        );
+    }
+
+    /// A part whose work folder is gone fails (`recording_failed`), and a workspace that isn't
+    /// the active one has its parts settled too, so none holds its meeting's notes for ever.
+    #[test]
+    fn parts_gone_or_in_another_workspace_settle_at_start() {
+        use crate::recording::capture::{self, Audio, SessionMeta};
+        use crate::recording::{RecorderEvent, RecorderSink};
+        let e = env();
+        let at = graph::timestamp(START);
+        let stamps = ["2026-11-04_140000", "2026-11-04_141000"];
+        let id = e
+            .core
+            .ensure_adhoc_meeting(stamps[0], None, &[], at)
+            .unwrap();
+        for stamp in stamps {
+            for event in [
+                RecorderEvent::Started {
+                    stamp: stamp.to_string(),
+                    meeting_id: id.clone(),
+                },
+                RecorderEvent::Stopped {
+                    stamp: stamp.to_string(),
+                    meeting_id: id.clone(),
+                    reason: StopReason::CallEnded,
+                    since: at,
+                    at: at + 300,
+                },
+            ] {
+                RecorderSink::emit(&*e.core, event);
+            }
+        }
+        // The first wrote its text; the second's folder is gone.
+        let work = capture::work_dir(&e.core.paths.data, stamps[0]);
+        std::fs::create_dir_all(&work).unwrap();
+        let meta = SessionMeta {
+            start: at * 1000,
+            end: Some(at * 1000 + 300_000),
+            audio: Audio::Deleted,
+            ..Default::default()
+        };
+        capture::write_meta(&work, &meta).unwrap();
+        // The meeting's workspace isn't the active one any more.
+        {
+            let mut r = e.core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_workspace = "elsewhere".into();
+            r.settings_update(&s).unwrap();
+        }
+        assert_eq!(e.core.settle_parts(&[]).unwrap(), 2);
+        let r = e.core.repo().unwrap();
+        let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
+        let states: Vec<PartState> = m.recordings.iter().map(|p| p.state).collect();
+        assert_eq!(states, [PartState::Ready, PartState::Failed]);
+        let error = m.recordings[1].error.clone().unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("recording_failed", "The recording's files are gone.")
         );
     }
 

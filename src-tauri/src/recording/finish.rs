@@ -667,6 +667,11 @@ pub fn undo_attempt(work: &Path) {
 }
 
 /// The error of a part whose passes stopped Connect [`MAX_ATTEMPTS`] times.
+pub fn files_gone() -> WorkspaceError {
+    WorkspaceError::new("recording_failed", "The recording's files are gone.")
+}
+
+/// A pass that never ended, [`MAX_ATTEMPTS`] times.
 pub fn crashed() -> WorkspaceError {
     WorkspaceError::new(
         "speech_failed",

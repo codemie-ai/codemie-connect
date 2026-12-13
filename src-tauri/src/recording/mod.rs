@@ -292,7 +292,13 @@ pub struct Recorder {
     reader: Mutex<Option<Reading>>,
     /// The speech thread's queue and the pass under way.
     speech: transcribe::Speech,
+    /// The start's recovery of a crash's parts is under way ([`Recorder::recovering`]): Record
+    /// waits for it.
+    recovery: (Mutex<bool>, std::sync::Condvar),
 }
+
+/// How long Record waits for the start's recovery before it refuses.
+const RECOVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The part is closing while it lives: the mic's mute is held, and let go again on drop (a
 /// panic included).
@@ -365,6 +371,7 @@ impl Recorder {
             )),
             reader: Mutex::new(None),
             speech: transcribe::Speech::default(),
+            recovery: Default::default(),
         })
     }
 
@@ -538,6 +545,7 @@ impl Recorder {
     /// given (else the meeting it records into, or a new ad-hoc one); with no call on, arms the
     /// next call, or `meeting`'s.
     pub fn record_now(&self, meeting: Option<String>) -> Result<()> {
+        self.wait_recovered()?;
         let _turn = self.turn();
         self.ready()?;
         let now = self.now();
@@ -562,6 +570,7 @@ impl Recorder {
 
     /// Join & record: records `meeting_id`'s call, now when it is on, else when it starts.
     pub fn join_record(&self, meeting_id: String) -> Result<()> {
+        self.wait_recovered()?;
         let _turn = self.turn();
         self.ready()?;
         let now = self.now();
@@ -583,6 +592,35 @@ impl Recorder {
     pub fn stop(&self) {
         let _turn = self.turn();
         self.close(StopReason::User, self.now());
+    }
+
+    /// The start's recovery of a crash's parts ([`capture::recover`]) begins: nothing records
+    /// until [`Recorder::recovered`], so a new part's folder never meets it.
+    pub fn recovering(&self) {
+        *lock(&self.recovery.0) = true;
+    }
+
+    /// The start's recovery is done: Record goes on.
+    pub fn recovered(&self) {
+        *lock(&self.recovery.0) = false;
+        self.recovery.1.notify_all();
+    }
+
+    /// Waits up to [`RECOVERY_WAIT`] for the start's recovery; refuses while it still runs.
+    fn wait_recovered(&self) -> Result<()> {
+        let busy = lock(&self.recovery.0);
+        let (busy, _) = self
+            .recovery
+            .1
+            .wait_timeout_while(busy, RECOVERY_WAIT, |busy| *busy)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *busy {
+            return Err(WorkspaceError::new(
+                "busy",
+                "Recording is getting ready. Try again in a moment.",
+            ));
+        }
+        Ok(())
     }
 
     /// Where parts are captured, set once when the app starts.
@@ -2300,6 +2338,58 @@ mod tests {
             track_problem(&t(48_000, Some("couldn't write the audio: full"), None)).as_deref(),
             Some("couldn't write the audio: full")
         );
+    }
+
+    /// A part whose files are gone fails at once (`recording_failed`) instead of staying
+    /// `transcribing`.
+    #[test]
+    fn a_part_whose_files_are_gone_fails() {
+        use capture::fake::until;
+        use finish::testkit::{Log, Script};
+        let (script, log) = (Arc::new(Script::default()), Log::default());
+        let (rig, _dir) = speaking(&script, &log);
+        rig.rec
+            .transcribe("2027-01-15_090000".into(), "sync".into());
+        until(|| transcribed(&rig).len() == 1);
+        let error = lock(&rig.sink.emitted).iter().find_map(|e| match e {
+            RecorderEvent::Transcribed { error, .. } => error.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            error,
+            Some((
+                "recording_failed".to_string(),
+                "The recording's files are gone.".to_string()
+            ))
+        );
+    }
+
+    /// Record waits for the start's recovery of a crash's parts (a short while), then refuses.
+    #[test]
+    fn record_waits_for_the_start_recovery() {
+        let (_sink, rec, _clock) = testkit::recorder(0);
+        rec.recovering();
+        let waiting = rec.clone();
+        let t0 = std::time::Instant::now();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            waiting.recovered();
+        });
+        rec.record_now(None).unwrap();
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(300),
+            "it waited"
+        );
+        done.join().unwrap();
+        rec.stop();
+        rec.recovering();
+        let t0 = std::time::Instant::now();
+        let e = rec.record_now(None).unwrap_err();
+        assert_eq!(
+            e.message,
+            "Recording is getting ready. Try again in a moment."
+        );
+        assert!(t0.elapsed() >= RECOVERY_WAIT, "a short wait, not a hang");
     }
 
     /// Retry clears the part's error and its count of passes that never ended, and transcribes
