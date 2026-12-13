@@ -3100,37 +3100,15 @@ fn deleted_titles_are_capped() {
 async fn contract_fixtures_match_a_recorded_meeting() {
     let n = notes_env(Vec::new());
     let e = &n.e;
-    put(&e.core, event("m1", SYNC, START, END, json!({})));
-    record_part(e, "m1");
-    n.runner
-        .push_json(json!({"notesMarkdown": "# Sync", "tasks": [
-        task_line("Send the deck to Anna", 0, ""), task_line("Book the venue", 1, "")]}));
-    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
-        .await
-        .unwrap();
-    run_jobs(&e.core).await;
-    let made = tasks_of(&e.core, "m1");
-    op(&e.core, Operation::TaskDelete, json!({"id": made[1].id}))
-        .await
-        .unwrap();
-    teams(&e.graph, CREATED, VTT);
-    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
-        .await
-        .unwrap();
-    run_jobs(&e.core).await;
-    op(
-        &e.core,
-        Operation::MeetingVoiceName,
-        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Anna Koval"}),
-    )
-    .await
-    .unwrap();
     let home = e.core.home.clone().unwrap();
     let data = e.core.paths.data.clone();
     let pin = |mut v: Value| {
         v["revision"] = "rev".into();
         v["updatedAt"] = 1_795_000_500.into();
         let d = &mut v["data"];
+        if d["waitTeamsUntil"].is_i64() {
+            d["waitTeamsUntil"] = 1_795_001_300.into();
+        }
         for key in ["checkedAt", "createdAt", "updatedAt"] {
             if d[key].is_i64() {
                 d[key] = 1_795_000_400.into();
@@ -3160,15 +3138,41 @@ async fn contract_fixtures_match_a_recorded_meeting() {
         v
     };
     let stored = |id: &str| {
-        serde_json::to_value(
-            e.core
-                .repo()
-                .unwrap()
-                .record(KIND, id, Some(ACCT), None)
-                .unwrap(),
-        )
-        .unwrap()
+        let r = e.core.repo().unwrap();
+        let record = if id.starts_with("call:") {
+            r.record(KIND, id, None, Some("personal"))
+        } else {
+            r.record(KIND, id, Some(ACCT), None)
+        };
+        serde_json::to_value(record.unwrap()).unwrap()
     };
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part(e, "m1");
+    let waiting = pin(stored("m1"));
+    assert!(waiting["data"]["waitTeamsUntil"].is_i64(), "{waiting:#}");
+    n.runner
+        .push_json(json!({"notesMarkdown": "# Sync", "tasks": [
+        task_line("Send the deck to Anna", 0, ""), task_line("Book the venue", 1, "")]}));
+    make_notes(e, "m1", "meeting-notes", json!({"source": "recording"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let made = tasks_of(&e.core, "m1");
+    op(&e.core, Operation::TaskDelete, json!({"id": made[1].id}))
+        .await
+        .unwrap();
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    op(
+        &e.core,
+        Operation::MeetingVoiceName,
+        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Anna Koval"}),
+    )
+    .await
+    .unwrap();
     let after_teams = pin(stored("m1"));
     assert_eq!(after_teams["data"]["teamsAfterNotes"], true);
     assert_eq!(
@@ -3204,9 +3208,139 @@ async fn contract_fixtures_match_a_recorded_meeting() {
         .collect();
     assert_eq!(tasks.len(), 1);
     assert!(tasks[0]["data"]["evidence"].is_array(), "{:#}", tasks[0]);
+    // An ad-hoc call: a local record, no connection.
+    let call = new_call(e);
+    record_part(e, &call);
+    let adhoc = pin(stored(&call));
+    assert_eq!(
+        (&adhoc["connectionId"], &adhoc["source"]),
+        (&Value::Null, &json!("local"))
+    );
+    assert!(adhoc["data"]["adhoc"].is_object(), "{adhoc:#}");
     crate::plugins::testkit::contract_fixture(
         "meeting-recorded.json",
-        &json!({"recordAfterTeams": after_teams, "record": record,
-            "transcript": transcript, "tasks": tasks}),
+        &json!({"recordWaiting": waiting, "recordAfterTeams": after_teams, "record": record,
+            "transcript": transcript, "tasks": tasks, "adhocRecord": adhoc}),
+    );
+}
+
+// ---------------------------------------------------------------- fix round 2 (Task 8)
+
+/// A Teams transcript of `lines` six-second lines.
+fn long_vtt(lines: i64) -> String {
+    let ts = |s: i64| format!("00:{:02}:{:02}.000", s / 60, s % 60);
+    let mut vtt = String::from("WEBVTT\n\n");
+    for i in 0..lines {
+        vtt.push_str(&format!(
+            "{} --> {}\n<v Anna Koval>Point {i} of the rollout plan.</v>\n\n",
+            ts(i * 6),
+            ts(i * 6 + 6)
+        ));
+    }
+    vtt
+}
+
+#[tokio::test]
+async fn a_late_recording_is_not_a_short_call_when_teams_heard_it_all() {
+    let n = notes_env(vec![outcome("# Both", json!([]))]);
+    let e = &n.e;
+    op(
+        &e.core,
+        Operation::SettingsUpdate,
+        json!({"meetings": {"autoNotes": "all", "waitMin": 0, "skipShort": true}}),
+    )
+    .await
+    .unwrap();
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    // The recording started late: 11 seconds of talk. Teams heard 4 minutes.
+    record_part(e, "m1");
+    assert!(notes_jobs(&e.core).is_empty(), "waits for Teams");
+    teams(
+        &e.graph,
+        &super::record::rfc3339(at - 36 * 60),
+        &long_vtt(40),
+    );
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    assert_eq!(jobs.len(), 1, "notes from Best of both");
+    assert_eq!(jobs[0].payload["source"], "combined");
+}
+
+#[tokio::test]
+async fn automatic_notes_wait_until_every_part_is_transcribed() {
+    let n = notes_env(vec![outcome("# Call", json!([]))]);
+    let e = &n.e;
+    let id = new_call(e);
+    auto_on(e, &id).await;
+    recording_on(&e.core);
+    let start = graph::timestamp(START);
+    const SECOND: &str = "2026-11-04_141500";
+    e.core.recording_folder(&id).unwrap();
+    // Record again before part 1's transcript is ready.
+    e.core
+        .recording_part_started(&id, SECOND, start + 900)
+        .unwrap();
+    let dir = record_part(e, &id);
+    assert!(notes_jobs(&e.core).is_empty(), "part 2 is still recording");
+    e.core
+        .recording_part_stopped(&id, SECOND, start + 960, crate::recording::StopReason::User)
+        .unwrap();
+    assert!(notes_jobs(&e.core).is_empty(), "part 2 is transcribing");
+    // A failed part 2 settles too: notes come from part 1.
+    let out = dir.join("recording").join(SECOND);
+    std::fs::create_dir_all(&out).unwrap();
+    e.core
+        .recording_transcribed(&id, SECOND, Some(("transcribe_failed".into(), "x".into())))
+        .unwrap();
+    assert_eq!(notes_jobs(&e.core).len(), 1);
+}
+
+#[tokio::test]
+async fn teams_refusing_the_transcript_ends_the_look_without_an_error() {
+    let n = notes_env(vec![outcome("# Recorded", json!([]))]);
+    let e = &n.e;
+    auto_all(e).await;
+    let at = now();
+    let (start, end) = (
+        super::record::rfc3339(at - 40 * 60),
+        super::record::rfc3339(at - 10 * 60),
+    );
+    put(&e.core, event("m1", SYNC, &start, &end, json!({})));
+    record_part(e, "m1");
+    end_wait(&e.core, "m1");
+    meetings_round_at(&e.core, now()).unwrap();
+    run_jobs(&e.core).await;
+    assert_eq!(meeting(&e.core, "m1").state, MeetingState::Ready);
+    e.graph.answer(
+        &lookup_url(JOIN),
+        json!({"value": [{"id": ONLINE, "joinWebUrl": JOIN}]}),
+    );
+    e.graph.fail(
+        &list_url(ONLINE),
+        WorkspaceError::new("permission_required", "Forbidden"),
+    );
+    meetings_round_at(&e.core, at + 30 * 60).unwrap();
+    run_jobs_ahead(&e.core, 31 * 60).await;
+    let m = meeting(&e.core, "m1");
+    assert_eq!(
+        (m.state, m.error.as_ref()),
+        (MeetingState::Ready, None),
+        "{m:?}"
+    );
+    assert!(m.teams_blocked);
+    let checks = jobs(&e.core, "transcript_check").len();
+    meetings_round_at(&e.core, at + 45 * 60).unwrap();
+    assert_eq!(
+        jobs(&e.core, "transcript_check").len(),
+        checks,
+        "no more looks"
     );
 }

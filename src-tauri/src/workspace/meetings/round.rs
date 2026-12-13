@@ -38,20 +38,22 @@ pub(super) const RETRYABLE: [&str; 4] = ["throttled", "offline", "provider", "ne
 /// How long after a meeting ended the round still tries a failed save of a found transcript.
 pub(super) const RETRY_FOR: i64 = 24 * 3600;
 
-/// A Teams meeting worth asking Teams about: not declined, cancelled or all-day, with a join
-/// link, started at least 5 minutes ago and ended less than two hours ago. It is asked while it
-/// is still on too: Teams lists a transcript once the meeting ends, which may be early.
 /// A meeting with notes made from its recording alone, no Teams transcript yet: Teams' may
-/// still come within the check window, and its banner offers notes with both.
+/// still come within the check window, and its banner offers notes with both. Not once Teams
+/// refused it.
 fn teams_may_follow(m: &MeetingRecord) -> bool {
     m.transcript_ids.is_empty()
         && m.imported.is_none()
+        && !m.teams_blocked
         && super::sources::has_ready(m)
         && m.docs
             .iter()
             .any(|d| d.source.as_deref() == Some("recording"))
 }
 
+/// A Teams meeting worth asking Teams about: not declined, cancelled or all-day, with a join
+/// link, started at least 5 minutes ago and ended less than two hours ago. It is asked while it
+/// is still on too: Teams lists a transcript once the meeting ends, which may be early.
 pub(super) fn checkable(event: &Record, now: i64) -> bool {
     let d = &event.data;
     let start = graph::timestamp(d["start"].as_str().unwrap_or(""));

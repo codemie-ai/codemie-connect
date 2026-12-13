@@ -1152,7 +1152,9 @@ impl AutoNotes {
         event: Option<&Record>,
         now: i64,
     ) -> Result<bool> {
-        if self.noted.contains(&m.event_id) {
+        // Notes wait until every part is recorded and transcribed: notes from part 1 alone would
+        // never be made again.
+        if self.noted.contains(&m.event_id) || (self.recording && sources::settling(m)) {
             return Ok(false);
         }
         let data = event
@@ -1165,20 +1167,33 @@ impl AutoNotes {
             let Some(mut source) = auto_source(m, now) else {
                 return Ok(false);
             };
+            if source == Source::Combined && self.settings.recording.both == Both::TeamsFirst {
+                source = Source::Teams;
+            }
+            // A short call by the transcript the notes come from: Best of both by the longer.
             let talk = || {
                 let dir = Path::new(m.folder.as_deref()?);
-                let ms: i64 = sources::parts(dir, m)
-                    .iter()
-                    .flat_map(|(_, segments)| segments)
-                    .map(|x| (x.end_ms - x.start_ms).max(0))
-                    .sum();
-                Some(ms as f64 / 1000.0)
+                let recorded = || {
+                    let ms: i64 = sources::parts(dir, m)
+                        .iter()
+                        .flat_map(|(_, segments)| segments)
+                        .map(|x| (x.end_ms - x.start_ms).max(0))
+                        .sum();
+                    ms as f64 / 1000.0
+                };
+                let teams = || {
+                    read_segments(dir)
+                        .map(|segments| segments.iter().map(|s| (s.end - s.start).max(0.0)).sum())
+                        .unwrap_or(0.0)
+                };
+                Some(match source {
+                    Source::Recording => recorded(),
+                    Source::Teams => teams(),
+                    Source::Combined => recorded().max(teams()),
+                })
             };
             if !auto_wanted(m, &data, &self.rules, &self.settings, now, talk, false) {
                 return Ok(false);
-            }
-            if source == Source::Combined && self.settings.recording.both == Both::TeamsFirst {
-                source = Source::Teams;
             }
             let (t, why) =
                 templates::resolve(m, &data, &self.rules, &self.settings, &self.templates);

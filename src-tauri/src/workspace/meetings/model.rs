@@ -243,6 +243,10 @@ pub struct MeetingRecord {
     /// offers "Remake notes with both" (never automatic).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub teams_after_notes: bool,
+    /// Teams refused its transcript of a meeting with notes from the recording alone: the round
+    /// stops looking for it, as it stops at Blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_blocked: bool,
     /// Titles of tasks the person deleted: no source brings them back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_titles: Vec<String>,

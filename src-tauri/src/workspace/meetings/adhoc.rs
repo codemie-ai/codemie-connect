@@ -232,6 +232,11 @@ impl Core {
                     e.message
                 );
             }
+        } else if noted.is_ok() {
+            // A failed part settles too: notes held for it come from the other parts.
+            if let Err(e) = self.recorded_auto_notes(meeting_id) {
+                log::warn!("recording: notes after part {stamp} failed: {}", e.message);
+            }
         }
         self.tell_recording_transcribed(stamp, ok);
         noted
@@ -258,7 +263,14 @@ impl Core {
             }
         })?;
         // An ad-hoc call waits for no Teams transcript: its notes may be made now.
-        if let Some(cid) = s.active_connection {
+        self.recorded_auto_notes(meeting_id)
+    }
+
+    /// Automatic notes of a recorded meeting, when due (see [`Core::auto_notes_after_save`]).
+    fn recorded_auto_notes(&self, meeting_id: &str) -> Result<()> {
+        // The settings read lets go of the repository before the connection is read.
+        let active = self.repo()?.settings()?.active_connection;
+        if let Some(cid) = active {
             let c = self.repo()?.connection(&cid)?;
             self.auto_notes_after_save(&c, meeting_id);
         }

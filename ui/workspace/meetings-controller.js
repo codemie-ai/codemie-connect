@@ -318,7 +318,7 @@ export function createMeetingsController({
   /** Opens a meeting on the Meetings page (Today, the calendar, a task, a notification): the
    *  filter switches when it doesn't show the meeting, `tab` opens (the same meeting keeps its
    *  tab), `line` highlights a transcript line. */
-  async function open(id, tab = null, line = null) {
+  async function open(id, tab = null, line = null, src = null) {
     const m = item(id);
     if (!m) {
       toast('This meeting is no longer in your calendar.', 'error');
@@ -332,6 +332,7 @@ export function createMeetingsController({
       tab: TABS.includes(tab) ? tab : same ? view.tab : 'notes',
       focusLine: Number.isInteger(line) ? line : null,
     });
+    if (src) view.trSource = src;
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
     if (!same) view.peopleAll = null;
     // A meeting opened from elsewhere shows in the list: its day (or the card) unfolds.

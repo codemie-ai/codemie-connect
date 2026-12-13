@@ -1489,7 +1489,7 @@ function focusFirst(selectors, { scroll = false } = {}) {
 
 const tasksUi = store && createTasksController({
   state, snap, mutate, render, openModal, confirmModal, toast,
-  openMeeting: (id, tab, line) => openMeeting(id, tab, line),
+  openMeeting: (id, tab, line, src) => openMeeting(id, tab, line, src),
   openMessage: id => handle('open-message', { dataset: { id } }),
   focus: focusFirst,
   setPref: setLocalPref,
@@ -1890,9 +1890,10 @@ function openMeetingFolder(folder) {
   return openMeeting(m.id).catch(fail);
 }
 
-/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line). */
-function openMeeting(id, tab = 'notes', line = null) {
-  return meetingsUi.open(id, tab, line);
+/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line in
+ *  transcript `src`: teams, recording or best). */
+function openMeeting(id, tab = 'notes', line = null, src = null) {
+  return meetingsUi.open(id, tab, line, src);
 }
 
 // ---------------------------------------------------------------- dialogs

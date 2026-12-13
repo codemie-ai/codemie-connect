@@ -170,11 +170,15 @@ impl Core {
                 self.emit("workspace:changed");
                 return Ok("Teams has more of the transcript; saving it again".into());
             }
-            // Notes made from the recording stay ready until Teams' transcript is found.
-            if !(recording_only && !m.docs.is_empty() && state != MeetingState::Available) {
+            // Notes made from the recording stay ready, with no error, until Teams' transcript is
+            // found; a refusal ends the look for it.
+            if recording_only && !m.docs.is_empty() && state != MeetingState::Available {
+                m.teams_blocked |= state == MeetingState::Blocked;
+                m.error = None;
+            } else {
                 m.state = state;
+                m.error = error.clone();
             }
-            m.error = error.clone();
             m.checked_at = Some(now());
             // A check the catch-up queued: the meeting remembers the gap it fell in.
             let missed = &job.payload["missed"];

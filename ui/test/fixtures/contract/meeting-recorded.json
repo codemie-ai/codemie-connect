@@ -1,4 +1,49 @@
 {
+  "adhocRecord": {
+    "connectionId": null,
+    "data": {
+      "adhoc": {
+        "people": []
+      },
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:10:00Z",
+      "error": null,
+      "eventId": "call:2026-11-04_140000",
+      "external": null,
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-call-with-anna-koval",
+      "history": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Call with Anna Koval",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "call:2026-11-04_140000",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
+  },
   "record": {
     "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
     "data": {
@@ -141,6 +186,49 @@
       "voiceNames": {
         "2026-11-04_140000:1": "Anna Koval"
       }
+    },
+    "id": "m1",
+    "kind": "meeting",
+    "revision": "rev",
+    "source": "calendar:cal-1",
+    "updatedAt": 1795000500,
+    "workspaceId": null
+  },
+  "recordWaiting": {
+    "connectionId": "7f1c2a4e-0000-4000-8000-000000000001",
+    "data": {
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "2026-11-04T14:30:00Z",
+      "error": null,
+      "eventId": "m1",
+      "external": null,
+      "folder": "/Users/taylor/CodeMie Connect/Meetings/2026-11-04_160000-philips-codemie-conversations-syncup",
+      "history": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": 1793801400,
+          "error": null,
+          "stamp": "2026-11-04_140000",
+          "start": 1793800800,
+          "state": "ready"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T14:00:00Z",
+      "state": "pending",
+      "template": null,
+      "title": "Philips CodeMie conversations syncup",
+      "transcriptIds": [],
+      "transcriptStart": null,
+      "waitTeamsUntil": 1795001300
     },
     "id": "m1",
     "kind": "meeting",

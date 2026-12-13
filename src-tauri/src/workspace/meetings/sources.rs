@@ -234,6 +234,13 @@ pub fn to_segments(lines: &[Line]) -> Vec<Segment> {
         .collect()
 }
 
+/// Whether a part of the meeting is still being recorded or transcribed: its notes wait.
+pub fn settling(m: &MeetingRecord) -> bool {
+    m.recordings
+        .iter()
+        .any(|p| matches!(p.state, PartState::Recording | PartState::Transcribing))
+}
+
 /// Whether a part of the meeting has its transcript.
 pub fn has_ready(m: &MeetingRecord) -> bool {
     m.recordings.iter().any(|p| p.state == PartState::Ready)
