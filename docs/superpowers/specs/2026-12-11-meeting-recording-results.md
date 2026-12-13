@@ -102,13 +102,20 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - [ ] The Teams window reader:
   - its real ids (title, people, mute, speaking ring) on today's Teams;
   - its CPU cost on Teams, within +3%. Restart Teams between the reader-on and reader-off runs.
-- [ ] `cpal`'s `set_physical_format` and Teams' mic format: compare Audio MIDI Setup before and after a recording.
+- [ ] The mic's device keeps its physical format (Audio MIDI Setup, before, during and after a recording) on the built-in mic, a USB headset and AirPods. Per device, as the default input: `cargo test --lib mic_open_keeps_the_device_format -- --ignored --nocapture` (outside the sandbox; the built-in mic passed on 2026-12-13, 48 kHz float mono before, during and after).
 - [ ] The popup for an ad-hoc call appears within 2.5 s of Teams taking the mic.
 - [ ] Connect's total CPU in Activity Monitor during a real recording with the window reader on: within 2% (the recording row above measures only the capture work).
 - [ ] No audio glitches in Teams, either way, during a recording.
 - [ ] Live transcription pauses while sharing the screen, and goes on after.
 - [ ] Launch on macOS 14.1 or older: Connect starts, and recording says it needs 14.2. CoreAudio is weak-linked; the import table is checked by `scripts/check-speech-bundle.sh`.
 - [ ] Screenshots of both themes go into this doc.
+- [ ] The window at its minimum size, 1000×700, in both themes: the recording controls in the top bar, the Meetings page and Settings › Recording.
+- [ ] The final pass on the slowest supported Apple Silicon (an M1 or M2 with 8 GB): time per call-hour and peak memory against §13.
+- [ ] A final pass waits while any Teams call is on (recorded or not), inside the diarizer too, and goes on when the call ends; a part recorded meanwhile shows its live transcript as paused.
+- [ ] Windows: Vulkan on an integrated GPU during a live call (choose During: Adaptive stays after the call on Windows). Teams' audio and video stay smooth.
+- [ ] Windows: a user name with Cyrillic letters (the data folder, so the model paths, aren't ASCII): the models load.
+- [ ] The GPU marker: with Connect quit, create an empty `<data>/models/gpu.attempt`; at the next start speech runs on the CPU, the log says so once, and the file stays. Delete it and the GPU is used again. Also kill Connect while a model loads on the GPU (the first seconds of a recorded call's live transcript): the file is left, as a crash would.
+- [ ] A recording-only meeting reaches Knowledge: `transcribed` names its folder, and Knowledge reads it.
 
 ## Known limits
 
@@ -118,4 +125,24 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - **Tray refusals are only logged.** Record or Join & record from the tray during the start's recovery (at most a few seconds after launch) writes a log line and does nothing visible.
 - **Windows loads the CPU build when `vulkan-1.dll` doesn't load.** A computer whose Vulkan loader loads but whose GPU fails is handled at run time: the engine and diarizer are created again on the CPU.
 - **A `vulkan-1.dll` that loads but is too old for `ggml-vulkan.dll`** makes the Vulkan build fail to load, and there's no fallback to the CPU build: transcription is off, and the log says the speech library didn't load.
+- **No Language setting (R37).** Parakeet v3 detects the language itself, and no engine takes a fixed one, so Settings › Recording has no Language control. A language an earlier build stored is ignored.
+- **Try it is a probe on a synthetic clip (R38).** It times the speech model on a built-in clip; it doesn't record the mic or Teams' audio or show text. The real devices are checked by eye above.
+- **A mic whose current physical format cpal can't keep isn't recorded (R39).** cpal 0.18 writes a device's physical format when the first format it lists for the samples asked for isn't the current one. The mic opens in a format shown to write nothing (its default samples at the device's nominal rate, else its current physical format); a device with neither is skipped and the log says so. The built-in mic answers no physical format list to cpal, so nothing is written there.
+- **Adaptive keeps the transcript to the end of the call on Windows** until the speech threads' priority there is measured (the library's worker threads keep normal priority). During still runs it live.
+- **A GPU that took Connect down stays off on that computer** until `<data>/models/gpu.attempt` is deleted: the models run on the CPU (slower; on Apple Silicon the final pass is then over budget). A GPU failure that returns an error only moves to the CPU until the models next unload for being idle.
+- **A final pass waits for the whole of a Teams call**, recorded or not, inside the diarizer too: a long day of calls back to back leaves the transcripts for after the last one. A part recorded while a pass holds the models has no live transcript (it says paused) and gets its transcript after the call.
+- **Plugins hear `transcribed` twice for a recorded part**: once with the part's stamp (as `recording_started` names it), and once with the meeting folder each time transcript.md is rewritten. Only the second resolves through `echo.read('source')` for a calendar meeting.
+- **Minor findings of the final review still open** (fixed later, or ruled on):
+  - a queued part with no `meta.json` is dropped without a `Transcribed`, so it shows "transcribing" until the next start (B-M10);
+  - a live pass that failed is tried again every tick for the rest of the call (B-M3);
+  - the models aren't unloaded after 2 min unused while live is paused or a pass waits (B-M2);
+  - Try it can run beside a final pass or an unrecorded call (a second model in memory, and a probe that counts the pass's CPU), and it lowers a pooled worker thread's priority (B-M4, B-M5);
+  - a downloaded model isn't synced to disk before its rename, nor checked again after a power loss (B-M6);
+  - the person's own tile can win a remote voice's name or a live "who" (B-M7);
+  - with the feature off, the tray still reads the calendar every 30 s and the watcher wakes 4 times a second (A-M6);
+  - the window reader leaves Teams' accessibility tree on after recording (A-M4);
+  - the Teams input device is looked up through the HAL at every 4 Hz mic poll (A-M3);
+  - Windows session enumeration (A-M2); a record read error taken for a missing record (A-M8);
+  - the notes prompt adds the recording's schema field and board sentence for Teams-only runs (C-M1); `features()` reads the plugin registry from disk on every snapshot (C-M2); the tray's title lookup scans every record each second while recording (C-M4); a voice name may hold newlines (C-M6); the recording controls may overflow at 1000 px (C-M3);
+  - setup status doesn't say whether the speech library loads (B-M13); stale `#![allow(dead_code)]`s and comments (B-M8, A-M1, B-M9); the quality gates guide overclaims the SHA-256 check (C-M8); a redundant model unload before the diarizer.
 - **Every measured Mac row is within budget.** The recording row is partial (capture work only), and the window reader and the popup are by eye. Windows is still to measure.
