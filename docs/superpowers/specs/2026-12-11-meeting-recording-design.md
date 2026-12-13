@@ -23,7 +23,7 @@ Recording is a sensitive feature. Its code ships inside Connect, as you asked (c
 
 ## Non-goals (this version)
 
-- Calls in Zoom, Google Meet, Slack or a browser. The capture engine is app-agnostic, but detection and matching cover Teams only. Same Teams-only rule as the popup.
+- Detecting calls in Zoom, Google Meet, Slack or a browser. Popups, Join & record and the window reader stay Teams-only, like the popup. (Recording such a call by hand is in: see the addendum "Record now for any call".)
 - Voice memos, screen snapshots, video, live AI notes during the call, a transcription server, cloud speech services.
 - Remembering voices across meetings (voice prints). That's a privacy decision for later.
 - Pausing a recording. Stop, then Record again, makes a second part of the same meeting.
@@ -416,3 +416,52 @@ transcript.combined.md    written when notes are made from Best of both (evidenc
 - Whether combined segments are cached on disk or rebuilt on each read.
 - The exact cache intervals inside the budgets above.
 - Wording of the "Turns on" lines and setup screens, within the prototype's meaning.
+
+## Addendum (2026-12-13): Record now for any call, and a Record button people find
+
+**Why.** People also meet in Zoom, Google Meet, Slack and browser calls, which Connect can't detect. They want to record those calls by hand. Testing also showed that the icon-only mic button in the top bar goes unnoticed: someone who doesn't already know about recording never finds it. The owner approved the following on 2026-12-13.
+
+**Record now (any call).**
+- **What it records:** it starts at once, with no call detection. It records two tracks: your microphone (the same mic logic as today) and everything the computer plays except Connect itself.
+  - macOS: a global process tap that excludes Connect's own process.
+  - Windows: a loopback of the default output device, which follows it when the default changes.
+  - The cost: notification sounds or music playing during the call are recorded too.
+- **With a Teams call on:** Record now records that Teams call, exactly as Record does today.
+- **Which meeting it records into:** if a calendar meeting (from any platform, not only Teams) is on now, the recording joins it, picked by calendar time as in R21. Otherwise a new ad-hoc meeting is made, titled "<App> call · 14:05" after the one app holding the mic, or "Call · 14:05" when there is none, several, or only a browser. App names come from a fixed table:
+
+  | Platform | Mic holder | Name |
+  |---|---|---|
+  | macOS | `us.zoom.xos` | Zoom |
+  | macOS | `com.tinyspeck.slackmacgap` | Slack |
+  | macOS | `com.microsoft.teams2*` / `com.microsoft.teams*` | Teams |
+  | macOS | `com.cisco.webex*` | Webex |
+  | macOS | `com.hnc.Discord` | Discord |
+  | macOS | `com.apple.FaceTime` | FaceTime |
+  | Windows | `zoom.exe` | Zoom |
+  | Windows | `slack.exe` | Slack |
+  | Windows | `ms-teams.exe` / `teams.exe` | Teams |
+  | Windows | `discord.exe` | Discord |
+  | Windows | `webex*.exe` / `ciscocollabhost.exe` | Webex |
+
+  Any other app, a browser included, doesn't name the call.
+- **Speakers:** "you" for the mic track and "others" for the rest. There is no window reader.
+- **How it ends:** Stop, from the header, the tray or the meeting page. It also ends by itself 60 s after the last app other than Connect lets go of the microphone, but only if some app held it during the part. The reason is `call_ended`. Quit, sleep and the feature turning off end it as they end any part. A Teams call ending doesn't end it.
+- **Everything else is the same as other recordings:** one recording at a time, live transcript rules, the final pass, notes and tasks, auto-notes rules, plugin events.
+- **`recording_act {action: "record_any"}`** starts it, and the tray item **Record now** starts it too.
+
+**A Record button people find.**
+- **Top bar:** while the feature is on and nothing records, the right group shows a labelled **● Record** button instead of the icon-only mic. Its menu:
+  - **Record now**, with the line "Zoom, Google Meet or any call".
+  - **Record next Teams call**.
+  - Teams meetings today, each with Join & record.
+  - Recording settings.
+- While armed or recording, the button keeps today's dot and the recording menu.
+- **Meetings page header:** a **Record a call** button (Record now) while the feature is on and nothing records.
+- **A one-time hint** under the Record button once setup is done: "New: record any call from here: Zoom, Google Meet, Teams." It has a Got it button, and it never shows again once dismissed or once the menu has been opened.
+- **Tray:** "Record now" sits above "Record next Teams call" when no Teams call is on. With a Teams call on, the item stays "Record this call".
+- Nothing shows while the feature is off, as decided before: the plugin is the switch.
+
+**Known limits.**
+- All system sound is recorded during an any-call recording.
+- A browser call is titled "Call".
+- An app that holds the microphone all the time (a noise-removal tool, say) keeps the recording going until you press Stop.
