@@ -179,24 +179,33 @@ impl Core {
         self.render_menu_bar()
     }
 
-    /// Puts the total on the tray, only when the text changed since the last time.
-    fn render_menu_bar(&self) -> Result<()> {
+    /// The tray text for the current total and the menu bar settings.
+    pub(crate) fn menu_bar_display(&self) -> Result<Display> {
         let settings = self.repo()?.settings()?.menu_bar;
         let total = self
             .menu_bar
             .lock()
             .map_err(|_| poisoned())?
             .total(&settings);
-        let next = display(total, &settings);
+        Ok(display(total, &settings))
+    }
+
+    /// Puts the total on the tray, only when the text changed since the tray last took it. Text
+    /// the tray did not take (not built yet, a failed set) is not remembered, so the next round
+    /// tries again.
+    fn render_menu_bar(&self) -> Result<()> {
+        let next = self.menu_bar_display()?;
         let mut shown = self.menu_bar_shown.lock().map_err(|_| poisoned())?;
         if shown.as_ref() == Some(&next) {
             return Ok(());
         }
-        if let Some(tray) = self.app.as_ref().and_then(|a| a.tray_by_id(TRAY_ID)) {
-            let _ = tray.set_title(next.title.as_deref());
-            let _ = tray.set_tooltip(Some(next.tooltip.as_str()));
+        let Some(tray) = self.app.as_ref().and_then(|a| a.tray_by_id(TRAY_ID)) else {
+            return Ok(());
+        };
+        let titled = tray.set_title(next.title.as_deref()).is_ok();
+        if tray.set_tooltip(Some(next.tooltip.as_str())).is_ok() && titled {
+            *shown = Some(next);
         }
-        *shown = Some(next);
         Ok(())
     }
 }
@@ -367,8 +376,8 @@ mod tests {
 
     const ACCT: &str = "acct-menu-bar";
 
-    /// The signed-in account, bound to `personal` with every source.
-    fn connect(core: &crate::workspace::Core) {
+    /// The signed-in account, bound to `personal` with every source, reading `enabled`.
+    fn connect(core: &crate::workspace::Core, enabled: &[&str]) {
         let mut r = core.repo().unwrap();
         r.save_connection(&Connection {
             id: ACCT.into(),
@@ -379,7 +388,7 @@ mod tests {
             generation: 1,
             policy_revision: 1,
             scopes: vec!["Mail.Read".into(), "Chat.Read".into()],
-            enabled: vec!["mail".into(), "chats".into()],
+            enabled: enabled.iter().map(|s| s.to_string()).collect(),
             status: "connected".into(),
             ..Default::default()
         })
@@ -431,7 +440,7 @@ mod tests {
     fn recount_counts_the_active_workspace_inbox() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
-        connect(&core);
+        connect(&core, &["mail", "chats"]);
         message(
             &core,
             "m-reply",
@@ -463,12 +472,114 @@ mod tests {
         core.recount_menu_bar().unwrap();
         assert_eq!(inbox_count(&core), Count::Known(3));
         assert_eq!(
-            *core.menu_bar_shown.lock().unwrap(),
-            Some(Display {
+            core.menu_bar_display().unwrap(),
+            Display {
                 title: Some("3".into()),
                 tooltip: "3 need you".into()
-            })
+            }
         );
+    }
+
+    #[test]
+    fn recount_leaves_out_a_source_the_account_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core, &["mail"]);
+        message(
+            &core,
+            "m-reply",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        message(
+            &core,
+            "m-chat",
+            "chat:c-1",
+            "reply",
+            json!({"channel": "chat", "conversationId": "c-1"}),
+        );
+        core.recount_menu_bar().unwrap();
+        assert_eq!(inbox_count(&core), Count::Known(1), "chats are off");
+    }
+
+    #[test]
+    fn a_render_that_reaches_no_tray_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core, &["mail", "chats"]);
+        message(
+            &core,
+            "m-reply",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            *core.menu_bar_shown.lock().unwrap(),
+            None,
+            "text the tray never took is not cached, so the next round draws it"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_background_round_recounts_after_a_change() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core, &["mail", "chats"]);
+        message(
+            &core,
+            "m-1",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        // Tick 1 is off every periodic round, so only the dirty flag can trigger a recount.
+        let round = |core: &Arc<crate::workspace::Core>| {
+            let (mut last_sync, mut ticks) = (now(), 1);
+            core.background_round(&mut last_sync, &mut ticks);
+        };
+        round(&core);
+        assert_eq!(
+            inbox_count(&core),
+            Count::Known(1),
+            "the first round counts"
+        );
+        assert!(
+            !core.menu_bar_dirty.load(SeqCst),
+            "the round consumes the flag"
+        );
+
+        message(
+            &core,
+            "m-2",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        round(&core);
+        assert_eq!(inbox_count(&core), Count::Known(1), "no change, no recount");
+
+        core.emit("workspace:changed");
+        round(&core);
+        assert_eq!(inbox_count(&core), Count::Known(2));
+        assert!(!core.menu_bar_dirty.load(SeqCst));
+
+        let req = mutation(
+            &core,
+            Operation::SettingsUpdate,
+            json!({"menuBar": {"show": false}}),
+        );
+        core.request(req).await.unwrap();
+        assert!(
+            core.menu_bar_dirty.load(SeqCst),
+            "a settings change marks it"
+        );
+        round(&core);
+        assert!(!core.menu_bar_dirty.load(SeqCst));
+        assert_eq!(core.menu_bar_display().unwrap().title, None);
     }
 
     #[test]
@@ -477,10 +588,7 @@ mod tests {
         let core = core(dir.path());
         core.recount_menu_bar().unwrap();
         assert_eq!(inbox_count(&core), Count::Unknown);
-        assert_eq!(
-            core.menu_bar_shown.lock().unwrap().as_ref().unwrap().title,
-            None
-        );
+        assert_eq!(core.menu_bar_display().unwrap().title, None);
     }
 
     #[test]
