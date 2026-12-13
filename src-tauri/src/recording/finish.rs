@@ -263,12 +263,58 @@ fn has_audio(path: &Path) -> bool {
     capture::samples_in(path) > 0
 }
 
-/// Writes `pcm` as the work folder's temporary cleaned mic.
-fn write_wav(path: &Path, pcm: &[f32]) -> io::Result<()> {
-    let _ = fs::remove_file(path);
-    let mut w = TrackWriter::create(path)?;
-    w.write(pcm)?;
-    w.finish()
+/// Writes the mic with the remote's echo removed to `out` (the work folder's temporary cleaned
+/// mic), reading both WAVs a block at a time, and says whether it did. A track that can't be read
+/// or a write that fails fails the pass; the canceller failing leaves the mic as it is.
+fn cancel_echo(mic: &Path, remote: &Path, out: &Path) -> Result<bool> {
+    let _ = fs::remove_file(out);
+    // The error that fails the pass, kept beside the canceller's message.
+    let failed = std::cell::RefCell::new(None::<WorkspaceError>);
+    let fail = |e: WorkspaceError| {
+        let message = e.message.clone();
+        failed.borrow_mut().get_or_insert(e);
+        message
+    };
+    let mut read_mic = |range: Range<usize>| read_range(mic, range).map_err(fail);
+    let mut read_remote = |range: Range<usize>| read_range(remote, range).map_err(fail);
+    let mut writer: Option<TrackWriter> = None;
+    let mut write = |pcm: &[f32]| -> io::Result<()> {
+        match writer.as_mut() {
+            Some(w) => w.write(pcm),
+            None => writer.insert(TrackWriter::create(out)?).write(pcm),
+        }
+    };
+    let found = aec::cancel(
+        &mut aec::Track {
+            len: capture::samples_in(mic) as usize,
+            read: &mut read_mic,
+        },
+        &mut aec::Track {
+            len: capture::samples_in(remote) as usize,
+            read: &mut read_remote,
+        },
+        &mut |pcm: &[f32]| write(pcm).map_err(|e| fail(io_failed(e))),
+    );
+    let done = found.and_then(|found| match writer.take() {
+        Some(w) => w.finish().map(|()| found).map_err(|e| fail(io_failed(e))),
+        None => Ok(found),
+    });
+    match done {
+        Ok(found) => Ok(found),
+        Err(e) => {
+            let _ = fs::remove_file(out);
+            if let Some(failed) = failed.into_inner() {
+                return Err(failed);
+            }
+            crate::commands::logger::write_line(
+                &format!(
+                    "Recording: echo cancellation failed, the mic track is used as it is: {e}"
+                ),
+                "stderr",
+            );
+            Ok(false)
+        }
+    }
 }
 
 /// The final pass of part `work` into `meeting_dir/recording/<stamp>/`, naming the voices from
@@ -296,16 +342,12 @@ pub fn finish(
     // Whole tracks are read below only while no model is loaded (the live pass may have left
     // the engine in memory).
     tx.unload();
-    // Echo: both tracks in memory only here.
+    // Echo: both tracks read and the cleaned mic written a block at a time.
     let mut mic_src = mic.clone();
     let mut cleaned = false;
-    if pass.aec && has_mic && has_remote {
-        let out = aec::cancel(&read_all(&mic)?, &read_all(&remote)?);
-        if let Some(clean) = out {
-            mic_src = work.join(MIC_AEC);
-            write_wav(&mic_src, &clean).map_err(io_failed)?;
-            cleaned = true;
-        }
+    if pass.aec && has_mic && has_remote && cancel_echo(&mic, &remote, &work.join(MIC_AEC))? {
+        mic_src = work.join(MIC_AEC);
+        cleaned = true;
     }
     // Utterances, each track read once and let go. What live decoded is reused inside the spans
     // it covered; the rest is decoded.
@@ -706,6 +748,12 @@ pub(crate) mod testkit {
         }
         out.extend(quiet(off));
         out
+    }
+
+    fn write_wav(path: &Path, pcm: &[f32]) -> io::Result<()> {
+        let mut w = TrackWriter::create(path)?;
+        w.write(pcm)?;
+        w.finish()
     }
 
     /// A stopped part `stamp` under `home` with these tracks (an empty one isn't written).
