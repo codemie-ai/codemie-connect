@@ -4049,6 +4049,12 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-hint::before{content:"";position:absolute;top:-6px;right:36px;width:10px;height:10px;transform:rotate(45deg);border-top:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));border-left:1px solid color-mix(in srgb,var(--ws-red) 35%,var(--ws-border));background:var(--ws-card)}
 .rec-hint p{margin:0}
 .rec-mic-menu[open]+.rec-hint{display:none}
+/* Never over a dialog or a sheet (Set up recording, CodeMie): it waits until they close. */
+:root:has(.ws-modal[open],#cm-sheet-host .cm-sheet) .rec-hint{display:none}
+/* Record a call in the Meetings list's header; a list too narrow for the label beside the title
+   keeps only the red dot, with the tooltip. */
+.rec-call-btn{margin-right:4px}
+@container (max-width:360px){.rec-call-btn{width:24px;padding:0}.rec-call-label{display:none}}
 /* ---------------------------------------------------------------- Settings › Recording */
 .rec-perms{margin-top:2px;border-top:1px solid var(--ws-border);padding-top:6px}
 .rec-perms-head{display:flex;align-items:center;justify-content:space-between;padding:4px 0}

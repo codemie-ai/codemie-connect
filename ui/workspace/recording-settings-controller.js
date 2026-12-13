@@ -112,12 +112,14 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     await mutate('recording_act', { action, ...data });
   }
 
-  /** Whether the Record button's one-time hint is still wanted. */
-  const hint = () => !!prefs && !prefs.get(HINT_SEEN);
+  /** Whether the Record button's one-time hint is still to be seen. */
+  const unseen = () => !!prefs && !prefs.get(HINT_SEEN);
+  /** Whether the hint shows now: still unseen, and not under the Set up recording sheet. */
+  const hint = () => unseen() && !v().setup?.open;
 
   /** The Record menu opened: the hint has done its job. True when this opening set the flag. */
   function menuOpened() {
-    if (!hint()) return false;
+    if (!unseen()) return false;
     prefs.set(HINT_SEEN, '1');
     return true;
   }

@@ -306,24 +306,35 @@ test('the header chip counts hours and Stop is the top bar’s own action', () =
   assert.doesNotMatch(page(snapshot({ feature: false, records: [recording()], recorder: live() })), /rec-head-chip|rec-live/);
 });
 
-test('the Meetings header offers Record a call while nothing records or waits', () => {
-  const head = html => html.match(/<header class="ws-mtg-head">[^]*?<\/header>/)?.[0] || '';
-  const recordCall = /<button [^>]*data-action="rec-record-any"[^>]*>[^]*?<span>Record a call<\/span><\/button>/;
+test('the Meetings list header offers Record a call while nothing records or waits, with or without a meeting open', () => {
+  const listHead = html => html.match(/<header class="ws-mtg-list-head">[^]*?<\/header>/)?.[0] || '';
+  const meetingHead = html => html.match(/<header class="ws-mtg-head">[^]*?<\/header>/)?.[0] || '';
+  const recordCall = /<button [^>]*data-action="rec-record-any"[^>]*title="Record a call"[^>]*>[^]*?rec-dot-red[^]*?<span class="rec-call-label">Record a call<\/span><\/button>/;
   const soon = ev('soon', { title: 'Design review', start: iso(NOW + 2 * 60_000), end: iso(NOW + 32 * 60_000) });
   for (const [what, recorder, records] of [
     ['idle', null, []],
     ['soon', null, [soon]],
     ['transcribing', { state: 'transcribing', stamp: STAMP, meetingId: 'sync', progress: 0.4 }, []],
   ]) {
-    assert.match(head(page(snapshot({ records: [meetingRec(), ...records], recorder }))), recordCall, what);
+    const html = page(snapshot({ records: [meetingRec(), ...records], recorder }));
+    assert.match(listHead(html), recordCall, what);
+    assert.ok(meetingHead(html), `${what}: a meeting is open`);
+    assert.doesNotMatch(meetingHead(html), /rec-record-any/, `${what}: never on the meeting’s own header`);
   }
+  // No meeting to open: the list's header still has it.
+  const bare = buildSnapshot(NOW, { photo: false, zone: 'UTC' });
+  bare.features = ['recording'];
+  bare.records = bare.records.filter(r => r.kind !== 'event' && r.kind !== 'meeting');
+  const empty = meetings(bare, { state: { meetings: newMeetingsView(), tasks: newTasksView() }, now: NOW, banners: '', reads: reads(TRANSCRIPT), dock: { layouts: {}, locked: false } });
+  assert.doesNotMatch(empty, /<header class="ws-mtg-head">/, 'no meeting open');
+  assert.match(listHead(empty), recordCall, 'no meeting open');
   for (const [what, s] of [
     ['recording', snapshot({ records: [recording()], recorder: live() })],
     ['recording elsewhere', snapshot({ records: [meetingRec()], recorder: live({ meetingId: 'elsewhere' }) })],
     ['armed', snapshot({ records: [meetingRec()], recorder: { state: 'armed', meetingId: null, at: SINCE, by: 'record' } })],
     ['the feature off', snapshot({ feature: false, records: [meetingRec()] })],
   ]) {
-    assert.ok(head(page(s)), `${what}: the header is there`);
+    assert.match(listHead(page(s)), /<h1>Meetings<\/h1>/, `${what}: the header is there`);
     assert.doesNotMatch(page(s), /rec-record-any/, what);
   }
 });

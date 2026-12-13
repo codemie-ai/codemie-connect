@@ -257,6 +257,15 @@ test('the hint is wanted until Got it, then never again', async () => {
   assert.equal(recHarness({ 'codemie.recording.hint': '1' }).ctl.hint(), false, 'a later start keeps it gone');
 });
 
+test('the hint waits while the Set up recording sheet is open, without counting as seen', async () => {
+  const { ctl, saved } = recHarness();
+  await ctl.setUp();
+  assert.equal(ctl.hint(), false, 'not over the sheet');
+  await ctl.handle('rec-setup-close', { dataset: {} });
+  assert.equal(ctl.hint(), true, 'back once the sheet closes');
+  assert.equal(saved['codemie.recording.hint'], undefined, 'still to be seen');
+});
+
 test('opening the Record menu counts as seeing the hint', () => {
   const { ctl, saved } = recHarness();
   assert.equal(ctl.menuOpened(), true, 'the first opening sets the flag');

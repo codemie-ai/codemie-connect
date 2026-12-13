@@ -1037,6 +1037,15 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           assert(hint.includes(HINT) && hint.includes('Got it'), hint);
           await fits(pg, 'with the hint');
           await shoot('record-hint');
+          // A dialog over the page: the hint waits under it, and comes back when it closes.
+          await pg.click('[data-menu="meetings-more"] > summary');
+          await pg.click('[data-menu="meetings-more"] [data-action="meeting-import"]');
+          await pg.waitForSelector('.ws-modal[open]');
+          assert(!(await pg.locator('.rec-hint').isVisible()), 'no hint over a dialog');
+          await pg.keyboard.press('Escape');
+          await pg.waitForSelector('.ws-modal[open]', { state: 'detached' });
+          await pg.waitForSelector('.rec-hint', { state: 'visible' });
+          assert(await flag() === null, 'a dialog doesn’t count as seeing the hint');
           // Got it: the hint goes and the flag is saved.
           await pg.click('.rec-hint [data-action="rec-hint-dismiss"]');
           await pg.waitForSelector('.rec-hint', { state: 'detached' });
@@ -1064,11 +1073,20 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           await shoot('record-menu-open');
           await pg.click('.rec-mic-label');
           await pg.waitForSelector('.rec-mic-menu[open]', { state: 'detached' });
-          // The Meetings header's Record a call, inside its section.
-          const head = '.ws-mtg-head [data-action="rec-record-any"]';
-          assert((await pg.locator(head).innerText()).trim() === 'Record a call', await pg.locator(head).innerText());
-          const inPane = await pg.evaluate(sel => { const b = document.querySelector(sel).getBoundingClientRect(); const p = document.querySelector(sel).closest('.ws-pane').getBoundingClientRect(); return b.left >= p.left && b.right <= p.right - 1; }, head);
-          assert(inPane, 'Record a call leaves the meeting’s section');
+          // Record a call in the Meetings list's header, beside the title and inside the list; the
+          // narrow list at 1000 px keeps only its dot, with the tooltip.
+          const head = '.ws-mtg-list-head [data-action="rec-record-any"]';
+          assert(await pg.locator('.ws-mtg-head [data-action="rec-record-any"]').count() === 0, 'not on the meeting’s own header');
+          assert(await pg.locator(head).getAttribute('title') === 'Record a call', await pg.locator(head).getAttribute('title'));
+          const place = await pg.evaluate(sel => {
+            const b = document.querySelector(sel).getBoundingClientRect();
+            const row = document.querySelector('.ws-mtg-list-head').getBoundingClientRect();
+            const h1 = document.querySelector('.ws-mtg-list-title h1').getBoundingClientRect();
+            const label = document.querySelector(`${sel} .rec-call-label`);
+            return { inside: b.left >= row.left && b.right <= row.right - 1, clear: h1.right <= b.left, label: label.offsetWidth > 0 && label.scrollWidth <= label.clientWidth, width: Math.round(b.width) };
+          }, head);
+          assert(place.inside && place.clear, `Record a call leaves the list's header or runs into the title ${JSON.stringify(place)}`);
+          assert(width >= 1440 ? place.label : !place.label && place.width <= 28, `${width >= 1440 ? 'the full label' : 'only the dot'} ${JSON.stringify(place)}`);
           await fits(pg, 'Meetings header');
           await shoot('meetings-record-a-call');
           // The widest top bar: a Teams call in the centre beside the labelled button, from the
@@ -1084,7 +1102,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           await pg.setViewportSize({ width, height: 900 });
           await pg.evaluate(() => window.__recorder({ state: 'idle' }, null));
           await pg.waitForSelector('.ws-topbar > .rec-ctl', { state: 'detached' });
-          // Record now (from the menu at 1000 px, from the header at 1440): native records at once
+          // Record now (from the menu at 1000 px, from the list's header at 1440): native records at once
           // into a new ad-hoc meeting named after Zoom.
           const before = (await calls(pg, 'recording_act')).length;
           if (width < 1440) {

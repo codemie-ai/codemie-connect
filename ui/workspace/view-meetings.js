@@ -357,9 +357,12 @@ function list(p) {
   const body = card || days ? `${caught}${card}${days}` : `${caught}<div class="ws-mtg-empty">${listEmpty(p)}</div>`;
   const off = s.connection && s.connection.status === 'connected' && !transcriptsAllowed(s);
   const search = v.searchOpen || v.q ? `<label class="ws-search">${icon('search')}<input id="meetings-search" type="search" placeholder="Search titles and people" value="${e(v.q)}" aria-label="Search meetings" autocomplete="off"></label>` : '';
+  // Record now (any call), a page action: while the feature is on and nothing records or waits
+  // for a call. A narrow list shows only its dot (the label goes, the tooltip stays).
+  const recordCall = canRecordNow(recorderView({ snapshot: s }, p.now)) ? '<button type="button" class="ws-btn ws-btn-secondary ws-btn-sm rec-call-btn" data-action="rec-record-any" title="Record a call" aria-label="Record a call"><span class="rec-dot rec-dot-red" aria-hidden="true"></span><span class="rec-call-label">Record a call</span></button>' : '';
   return `<section class="ws-mtg-list" aria-label="Meetings list">
     <header class="ws-mtg-list-head">
-      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
+      <div class="ws-mtg-list-title"><h1>Meetings</h1><span class="ws-actions">${recordCall}${button('', { action: 'meeting-search-open', iconName: 'search', variant: 'ghost', title: 'Search (/)', attrs: { 'aria-pressed': String(!!(v.searchOpen || v.q)) } })}${filterMenu}${moreMenu}</span></div>
       ${search}
     </header>
     ${off ? `<div class="ws-mtg-off">${icon('info')}<span>Connect isn’t reading Teams transcripts yet.</span>${button('Turn on', { action: 'meeting-transcripts-on', variant: 'ghost', size: 'sm' })}${button('', { action: 'settings-tab', iconName: 'settings', variant: 'ghost', size: 'sm', title: 'Settings › Meetings › Transcripts & folders', attrs: { 'data-tab': 'meetings-transcripts' } })}</div>` : ''}
@@ -495,11 +498,9 @@ export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const chipSlots = knPill ? slots.filter(x => x.plugin !== 'obsidian') : slots;
   const review = mc.review.length && !p.tasksShown && tabsOf(m).length ? button(`Review ${plural(mc.review.length, 'task')}`, { action: 'meeting-tab', size: 'sm', attrs: { 'data-tab': 'tasks' } }) : '';
   const hidden = isHidden(m, p.v.hidden) ? `<span class="ws-mtg-hid-note">${icon('eye-off')}<span>Hidden from the list</span><button type="button" class="ws-link ws-mtg-linkbtn" data-action="meeting-unhide" data-id="${e(m.id)}">Show again</button></span>` : '';
-  // Record now (any call) while the feature is on and nothing records or waits for a call.
-  const recordCall = canRecordNow(recorderView({ snapshot: p.s }, p.now)) ? button('Record a call', { action: 'rec-record-any', size: 'sm', iconName: 'record-ring', className: 'rec-record-btn', title: 'Record now: Zoom, Google Meet or any call' }) : '';
   return `<div class="ws-mtg-meeting" data-meeting="${e(m.id)}">
     <header class="ws-mtg-head">
-      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${recordCall}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
+      <div class="ws-mtg-head-title">${button('', { action: 'meeting-list-toggle', iconName: 'list', variant: 'ghost', size: 'sm', title: p.listHidden ? 'Show the meeting list' : 'Hide the meeting list — more room for notes', attrs: { 'aria-pressed': String(!p.listHidden) } })}<div class="ws-mtg-head-copy"><h2>${d.private ? icon('lock', 'ws-mtg-lock') : ''}${e(m.title)}</h2><div class="ws-mtg-meta"><span class="ws-mtg-when">${e(when)}</span>${peopleStack(p, mc)}${hidden}</div></div><div class="ws-actions">${mc.rec ? headChip(p, mc.rec) : ''}${review}${knPill}${pluginChips(chipSlots)}${meetingMenu(p, mc, slots)}</div></div>
     </header>
     ${runLine(p, mc)}${pluginLines(slots, m)}
   </div>`;

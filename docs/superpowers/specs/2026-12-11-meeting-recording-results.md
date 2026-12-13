@@ -116,12 +116,12 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - [ ] Windows: a user name with Cyrillic letters (the data folder, so the model paths, aren't ASCII): the models load.
 - [ ] The GPU marker: with Connect quit, create an empty `<data>/models/gpu.attempt`; at the next start speech runs on the CPU, the log says so once, and the file stays. Delete it and the GPU is used again. Also kill Connect while a model loads on the GPU (the first seconds of a recorded call's live transcript): the file is left, as a crash would.
 - [ ] A recording-only meeting reaches Knowledge: `transcribed` names its folder, and Knowledge reads it.
-- [ ] Record now (spec addendum 2026-12-13), from the top bar's Record menu, the Meetings header's Record a call and the tray:
+- [ ] Record now (spec addendum 2026-12-13), from the top bar's Record menu, Record a call in the Meetings list's header (only its dot in a narrow list) and the tray:
   - in a Zoom call: the meeting is "Zoom call · HH:MM" (or the calendar meeting on now), and both your mic and the others are in the transcript;
   - in a Google Meet in a browser: the meeting is "Call · HH:MM", and the others are heard;
   - with nothing else on: it records at once, and keeps recording until Stop.
 - [ ] The any-call recording stops by itself about 60 s after you leave the call (the app lets go of the mic), and the part ends with `call_ended`. A Teams call starting and ending meanwhile doesn't stop it.
-- [ ] The Record button's hint: it shows once after setup, under the Record button, and never again after Got it or after the Record menu has been opened (also after a restart). It doesn't show while a call records or Connect waits for the next Teams call.
+- [ ] The Record button's hint: it shows once after setup, under the Record button, and never again after Got it or after the Record menu has been opened (also after a restart). It doesn't show while a call records or Connect waits for the next Teams call, nor under the Set up recording sheet or a dialog.
 
 ## Known limits
 
