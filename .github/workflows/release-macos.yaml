@@ -168,13 +168,18 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2.12.2 --no-audit --no-fund
 
-      # The staged runtime, keyed by the staging script (it holds the pinned archive's SHA-256), so
-      # a pin change stages again and other builds skip the download.
-      - name: Cache the speech runtime
+      # Only the downloaded archive is cached, keyed by its pinned SHA-256 (read from the staging
+      # script). With CI set (GitHub sets it) the script checks the archive's SHA-256 and extracts it
+      # again on every run, so nothing is built or signed from a restored folder.
+      - name: Key the speech archive cache by its pinned SHA-256
+        id: speech-pin
+        run: echo "sha=$(grep -Eo '[0-9a-f]{64}' scripts/stage-speech.sh | sort | paste -sd- -)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the speech archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: assets/macos/speech
-          key: speech-macos-${{ hashFiles('scripts/stage-speech.sh') }}
+          path: assets/macos/speech-downloads
+          key: speech-macos-${{ steps.speech-pin.outputs.sha }}
 
       - name: Stage the speech runtime
         run: scripts/stage-speech.sh

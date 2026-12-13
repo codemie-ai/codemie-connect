@@ -12,7 +12,10 @@
 #   -Force                        Stage again even if this version is staged.
 #   $env:NEMO_SPEECH_ARCHIVE      Use an already-downloaded Vulkan archive (still checked).
 #   $env:NEMO_SPEECH_CPU_ARCHIVE  Use an already-downloaded CPU archive (still checked).
-# Idempotent.
+# The archives are kept in assets\windows\speech-downloads\ (what CI caches). Every stage checks
+# each archive's SHA-256 and extracts it again; a kept archive that fails the check is downloaded
+# again. Locally an already-staged folder is kept as it is; with $env:CI set (CI and the release)
+# it never is, so nothing is built from files that weren't checked in this run. Idempotent.
 
 param([switch]$Force)
 
@@ -33,6 +36,10 @@ $CpuDlls = @(
 )
 $Root = Split-Path $PSScriptRoot -Parent
 $Out  = Join-Path (Join-Path (Join-Path $Root "assets") "windows") "speech"
+$Downloads = Join-Path (Join-Path (Join-Path $Root "assets") "windows") "speech-downloads"
+# What VERSION holds: the version and the folder's layout (since the CPU build moved into cpu\), so
+# a stage in an older layout is staged again.
+$Stamp = "$Version vulkan+cpu"
 $Builds = @(
     @{ Name = "nemo-speech-$Version-windows-x86_64-vulkan"; What = "Vulkan"; Env = "NEMO_SPEECH_ARCHIVE"
        Sha = "3427c6c73003fbb68faa6ff1c0a71adabf22a1814688da6bde05ed8a144a91ea"
@@ -45,8 +52,10 @@ $Builds = @(
 function Fail([string]$msg) { Write-Error "[stage-speech] $msg"; exit 1 }
 function Say([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 
+function Sha([string]$path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }
+
 $VersionFile = Join-Path $Out "VERSION"
-if (-not $Force -and (Test-Path $VersionFile) -and ((Get-Content $VersionFile -Raw).Trim() -eq $Version)) {
+if (-not $Force -and -not $env:CI -and (Test-Path $VersionFile) -and ((Get-Content $VersionFile -Raw).Trim() -eq $Stamp)) {
     Say "NeMo-Speech.cpp $Version already staged in assets\windows\speech"
     exit 0
 }
@@ -58,13 +67,22 @@ try {
     foreach ($b in $Builds) {
         $Archive = [Environment]::GetEnvironmentVariable($b.Env)
         if (-not $Archive) {
-            $Archive = Join-Path $Work "$($b.Name).zip"
-            Say "Fetching NeMo-Speech.cpp $Version (Windows x64, $($b.What))..."
-            $Url = "$Base/$($b.Name).zip"
-            try { Invoke-WebRequest -Uri $Url -OutFile $Archive -UseBasicParsing -MaximumRetryCount 3 }
-            catch { Fail "download failed: $Url ($_)" }
+            $Archive = Join-Path $Downloads "$($b.Name).zip"
+            if ((Test-Path $Archive) -and ((Sha $Archive) -ne $b.Sha)) {
+                Say "The kept $($b.What) archive fails its checksum; downloading it again"
+                Remove-Item $Archive -Force
+            }
+            if (-not (Test-Path $Archive)) {
+                Say "Fetching NeMo-Speech.cpp $Version (Windows x64, $($b.What))..."
+                New-Item -ItemType Directory -Force -Path $Downloads | Out-Null
+                $Url  = "$Base/$($b.Name).zip"
+                $Part = "$Archive.part"
+                try { Invoke-WebRequest -Uri $Url -OutFile $Part -UseBasicParsing -MaximumRetryCount 3 }
+                catch { Fail "download failed: $Url ($_)" }
+                Move-Item $Part $Archive -Force
+            }
         }
-        $Got = (Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLowerInvariant()
+        $Got = Sha $Archive
         if ($Got -ne $b.Sha) { Fail "checksum mismatch for ${Archive}: $Got, expected $($b.Sha)" }
 
         Expand-Archive -Path $Archive -DestinationPath $Work -Force
@@ -82,10 +100,12 @@ try {
         }
     }
     # Written last: a stage cut short is staged again next time.
-    [System.IO.File]::WriteAllText($VersionFile, "$Version`n", (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($VersionFile, "$Stamp`n", (New-Object System.Text.UTF8Encoding($false)))
 } finally {
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $Mb = [math]::Round(((Get-ChildItem $Out -Recurse -File | Measure-Object -Property Length -Sum).Sum) / 1MB, 1)
 Say "Staged NeMo-Speech.cpp ${Version}: $Mb MB in assets\windows\speech (Vulkan) and speech\cpu (CPU)"
+# A stage that ran no native command leaves $LASTEXITCODE unset; build-installer.ps1 reads it.
+exit 0

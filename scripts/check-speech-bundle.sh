@@ -4,8 +4,9 @@
 #   * NeMo-Speech.cpp's NOTICE and THIRD-PARTY-NOTICES are in Contents/Resources/licenses,
 #   * CoreAudio is weak-linked in the app's binary (src-tauri/build.rs): its process-tap calls are
 #     macOS 14.2+, and linked strong the app won't start on 10.15–14.1.
-# With --signed it also checks every framework is signed with the app's Team ID: under the
-# hardened runtime, library validation refuses a library signed by anyone else.
+# With --signed it also checks every framework is signed with the app's Team ID (under the
+# hardened runtime, library validation refuses a library signed by anyone else) and carries a
+# secure timestamp (notarization refuses nested code without one).
 # Used by build-installer.sh, CI and the release workflow, after `tauri build --config
 # tauri.speech.macos.json`.
 # Usage: scripts/check-speech-bundle.sh <path to .app> [--signed]
@@ -48,6 +49,7 @@ if [ "$SIGNED" = 1 ]; then
   [ -n "$APP_TEAM" ] && [ "$APP_TEAM" != "not set" ] || fail "the app has no Team ID"
   for lib in $LIBS; do
     [ "$(team "$FW/$lib")" = "$APP_TEAM" ] || fail "$lib isn't signed with the app's Team ID ($APP_TEAM)"
+    codesign -dvv "$FW/$lib" 2>&1 | grep -q '^Timestamp=' || fail "$lib's signature has no secure timestamp"
   done
 fi
 

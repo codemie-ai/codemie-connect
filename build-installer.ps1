@@ -24,6 +24,8 @@ function Step([string]$msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundCo
 Step "[1/3] Writing runtime-key $Key and staging the speech runtime"
 New-Item -ItemType Directory -Force -Path (Split-Path $KeyFile) | Out-Null
 [System.IO.File]::WriteAllText($KeyFile, $Key, (New-Object System.Text.UTF8Encoding($false)))
+# Set first: under strict mode reading an unset $LASTEXITCODE throws.
+$global:LASTEXITCODE = 0
 & (Join-Path $Root "scripts\stage-speech.ps1")
 if ($LASTEXITCODE -ne 0) { Fail "scripts\stage-speech.ps1 failed with exit code $LASTEXITCODE" }
 

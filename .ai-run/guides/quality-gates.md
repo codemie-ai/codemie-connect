@@ -41,7 +41,7 @@ Run order is fastest-to-slowest.
 ### build
 
 **Run**: `make build`
-**Side effects**: downloads Node and installs the CLI tree (stage), downloads the pinned speech runtime into assets/macos/speech (scripts/stage-speech.sh, Apple Silicon), writes assets/staging-manifest.json, builds the app and DMG with tauri.speech.macos.json under src-tauri/target/release/bundle, runs the bundled shim
+**Side effects**: downloads Node and installs the CLI tree (stage), downloads the pinned speech archive into assets/macos/speech-downloads and stages the runtime into assets/macos/speech (scripts/stage-speech.sh, Apple Silicon; the archive's SHA-256 is checked on every stage), writes assets/staging-manifest.json, builds the app and DMG with tauri.speech.macos.json under src-tauri/target/release/bundle, runs the bundled shim
 **Pass**: exit 0 and `Done. All assertions passed.`
 **Fail**: exit 1 with `[build] <reason>` naming the failed assertion; exit 2 on an unknown argument
 **Skip if**: a logic-only change already verified by tests (saves about 2-5 min)

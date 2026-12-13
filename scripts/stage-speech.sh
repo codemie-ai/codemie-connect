@@ -8,7 +8,10 @@
 # Usage: scripts/stage-speech.sh [--force]
 #   --force                 Stage again even if this version is staged.
 #   NEMO_SPEECH_ARCHIVE=f   Use an already-downloaded archive (still checked).
-# Apple Silicon only. Idempotent.
+# The archive is kept in assets/macos/speech-downloads/ (what CI caches). Every stage checks its
+# SHA-256 and extracts it again; a kept archive that fails the check is downloaded again. Locally an
+# already-staged folder is kept as it is; with CI set (CI and the release) it never is, so nothing is
+# built or signed from files that weren't checked in this run. Apple Silicon only. Idempotent.
 set -euo pipefail
 
 FORCE=0
@@ -31,23 +34,33 @@ LIBS="libnemo_speech_asr_c.2.dylib libnemo_speech_asr.dylib libnemo_speech_speec
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/assets/macos/speech"
+DOWNLOADS="$ROOT/assets/macos/speech-downloads"
 
 fail() { echo "[stage-speech] $*" >&2; exit 1; }
 say()  { printf '\033[36m==> %s\033[0m\n' "$*"; }
 
-if [ "$FORCE" = 0 ] && [ "$(cat "$OUT/VERSION" 2>/dev/null)" = "$VERSION" ]; then
+if [ "$FORCE" = 0 ] && [ -z "${CI:-}" ] && [ "$(cat "$OUT/VERSION" 2>/dev/null)" = "$VERSION" ]; then
   say "NeMo-Speech.cpp $VERSION already staged in assets/macos/speech"
   exit 0
 fi
 
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-ARCHIVE="${NEMO_SPEECH_ARCHIVE:-$WORK/$NAME.tar.gz}"
+ARCHIVE="${NEMO_SPEECH_ARCHIVE:-$DOWNLOADS/$NAME.tar.gz}"
 if [ -z "${NEMO_SPEECH_ARCHIVE:-}" ]; then
-  say "Fetching NeMo-Speech.cpp $VERSION (macOS arm64, Metal)..."
-  curl -fL --retry 3 -o "$ARCHIVE" "$URL" || fail "download failed: $URL"
+  if [ -f "$ARCHIVE" ] && [ "$(sha "$ARCHIVE")" != "$SHA" ]; then
+    say "The kept archive fails its checksum; downloading it again"
+    rm -f "$ARCHIVE"
+  fi
+  if [ ! -f "$ARCHIVE" ]; then
+    say "Fetching NeMo-Speech.cpp $VERSION (macOS arm64, Metal)..."
+    mkdir -p "$DOWNLOADS"
+    curl -fL --retry 3 -o "$ARCHIVE.part" "$URL" || fail "download failed: $URL"
+    mv "$ARCHIVE.part" "$ARCHIVE"
+  fi
 fi
-GOT="$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)"
+GOT="$(sha "$ARCHIVE")"
 [ "$GOT" = "$SHA" ] || fail "checksum mismatch for $ARCHIVE: $GOT, expected $SHA"
 
 tar -xzf "$ARCHIVE" -C "$WORK"
