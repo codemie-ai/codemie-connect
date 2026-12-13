@@ -562,7 +562,7 @@ Throwaway code that measures, plus a decision record. No product code.
 ### Task 10: Hardening — budgets, Windows, docs, by-eye checks
 
 **Files:**
-- Create: `src-tauri/examples/rec_perf.rs` (committed: drives a fake Teams load and samples CPU), and `docs/superpowers/specs/2026-12-11-meeting-recording-results.md`.
+- Create: `src-tauri/src/recording/perf_tests.rs` (committed `#[ignore]` tests `rec_perf_*`: a synthetic call through capture, live and the final pass, sampling Connect's CPU and peak memory), and `docs/superpowers/specs/2026-12-11-meeting-recording-results.md`.
 - Modify:
   - `.ai-run/guides/architecture/architecture.md` (the recording module, the feature gate, `ECHO_COMPAT` line fix 0.10.1 → 0.10.7);
   - `.ai-run/guides/testing/testing-patterns.md` (fakes for detector, sources, reader and engine);
@@ -570,7 +570,7 @@ Throwaway code that measures, plus a decision record. No product code.
   - `README.md` (Meeting recording section);
   - the plugins repo `README.md` (publishing to `codemie-ai/codemie-connect-plugins`).
 
-- [ ] **Step 1:** Run `cargo run --example rec_perf --release` on the Mac and the Windows laptop, and record every budget row of spec §13. Expected: all within budget; a miss blocks release and gets a fix commit in the owning task's module.
+- [ ] **Step 1:** Run `cargo test --release --lib rec_perf -- --ignored --nocapture --test-threads=1` on the Mac and the Windows laptop, and record every budget row of spec §13. Expected: all within budget; a miss blocks release and gets a fix commit in the owning task's module.
 - [ ] **Step 2:** On Windows run `npm test`, `cargo test` and `cargo tauri build --bundles nsis`. Expected: PASS and an installer.
 - [ ] **Step 3:** By eye on macOS, then Windows, in a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`):
   - install the plugin from a local folder marketplace;

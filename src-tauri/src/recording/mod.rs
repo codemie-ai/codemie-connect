@@ -21,6 +21,8 @@ pub mod detect;
 pub mod finish;
 pub mod live;
 pub mod matching;
+#[cfg(test)]
+mod perf_tests;
 #[cfg_attr(test, allow(dead_code))] // Tests use setup's fake system.
 pub mod permissions;
 pub mod settings;
