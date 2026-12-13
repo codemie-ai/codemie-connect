@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1045,7 +1045,13 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   assert.deepEqual([...body.matchAll(/name="order" value="([a-z]+)"/g)].map(m => m[1]), ['critical', 'reply', 'low', 'waiting', 'fyi', 'decisions']);
   assert.match(body, /name="shown" value="low">/, 'a hidden lane is unticked');
   assert.match(body, /data-action="lanes-move"[^>]*title="Move Critical up"[^>]*disabled/, 'the first row cannot move up');
-  assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply']), [{ key: 'fyi', shown: false }, { key: 'reply', shown: true }]);
+  assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply'], ['fyi']), [{ key: 'fyi', shown: false, hideEmpty: true }, { key: 'reply', shown: true, hideEmpty: false }]);
+  // Hide when empty: an empty lane set so has no tab, unless it is the one open.
+  const auto = [{ key: 'reply', shown: true, hideEmpty: true }, { key: 'waiting', shown: true, hideEmpty: true }];
+  const keys = (counts, current) => visibleLanes(auto, counts, current).map(x => x.key);
+  assert.deepEqual(keys({ reply: 3, waiting: 0 }, 'critical'), ['reply', 'critical', 'fyi', 'low', 'decisions']);
+  assert.deepEqual(keys({ reply: 0, waiting: 2 }, 'reply'), ['reply', 'waiting', 'critical', 'fyi', 'low', 'decisions'], 'the open lane stays when it empties');
+  assert.match(lanesDialogBody(auto), /name="hideEmpty" value="reply" checked/);
 });
 
 test('The reader names recipients compactly: you first, three names and +N, everyone on hover', () => {

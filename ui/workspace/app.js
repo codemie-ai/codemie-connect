@@ -2073,7 +2073,7 @@ function lanesDialog() {
     onSubmit: async f => {
       const shown = f.getAll('shown');
       if (!shown.length) throw new Error('Keep at least one lane shown.');
-      state.lanePrefs = lanesFromForm(f.getAll('order'), shown);
+      state.lanePrefs = lanesFromForm(f.getAll('order'), shown, f.getAll('hideEmpty'));
       setLocalPref('codemie.inbox.lanes', JSON.stringify(state.lanePrefs));
       state.lane = effectiveLane(state.lanePrefs, state.lane);
       return render();
