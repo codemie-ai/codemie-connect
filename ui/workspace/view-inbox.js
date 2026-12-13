@@ -59,7 +59,7 @@ export function lanesDialogBody(saved) {
   return `<p class="ws-muted ws-lanes-note">Hidden lanes still sort your messages, and Critical alerts still notify you.</p>
     <ol class="ws-lanes-edit">${rows.map((x, i) => `<li data-lane="${e(x.key)}">
       <input type="hidden" name="order" value="${e(x.key)}">
-      <label class="ws-check"><input type="checkbox" name="shown" value="${e(x.key)}"${x.shown ? ' checked' : ''}><span>${e(x.label)}</span></label>
+      ${checkbox({ name: 'shown', value: x.key, checked: x.shown, label: x.label })}
       <span class="ws-spacer"></span>
       ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-up', title: `Move ${x.label} up`, disabled: i === 0, attrs: { 'data-dir': '-1' } })}
       ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-down', title: `Move ${x.label} down`, disabled: i === rows.length - 1, attrs: { 'data-dir': '1' } })}
@@ -118,7 +118,7 @@ function bulkBar(lane, count) {
   return `<div class="ws-inbox-bulk" role="toolbar" aria-label="Bulk actions">
     <span class="ws-inbox-bulk-count"><strong>${count}</strong> ${count === 1 ? 'conversation' : 'conversations'}</span>
     ${actions.filter(a => a.primary).map(a => button(a.label, { action: a.action, iconName: a.iconName, variant: 'ghost', size: 'sm', title: `${a.label}: ${scope.toLowerCase()}, in Connect` })).join('')}
-    <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" aria-label="More bulk actions" title="More bulk actions">${icon('dots')}</summary><div class="ws-menu-panel">
+    <details class="ws-menu ws-menu-right" data-menu="inbox-bulk"><summary class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" aria-label="More bulk actions" title="More bulk actions">${icon('dots')}</summary><div class="ws-menu-panel">
       ${group(`${scope} · in Connect`, actions.filter(a => !a.m365))}${actions.some(a => a.m365) && actions.some(a => !a.m365) ? '<hr>' : ''}${group('Also changes Outlook / Teams', actions.filter(a => a.m365))}
     </div></details>
   </div>`;
@@ -156,7 +156,7 @@ export function inboxSections(s, ctx) {
           ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', size: 'sm', title: 'Refresh Outlook and Teams' })}</div>
         <div class="ws-inbox-filters">
           ${segmented([['all', 'All'], ['mail', 'Outlook'], ['chat', 'Teams']], state.channel, 'channel', 'channel', 'Source')}
-          <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
+          <details class="ws-menu ws-menu-right" data-menu="inbox-view"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
             ${checkbox({ label: 'Show archived', action: 'show-archived', checked: state.showArchived })}
             ${checkbox({ label: 'Include snoozed', action: 'show-snoozed', checked: state.showSnoozed })}
             <hr>${button('Lanes…', { action: 'inbox-lanes', variant: 'ghost', iconName: 'list', title: 'Choose which lanes show and their order' })}

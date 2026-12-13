@@ -1033,6 +1033,8 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   const tabs = [...list.matchAll(/data-action="lane" data-lane="([a-z]+)"/g)].map(m => m[1]);
   assert.deepEqual(tabs, ['critical', 'reply', 'waiting', 'fyi', 'decisions']);
   assert.match(list, /data-action="inbox-lanes"/, 'View offers Lanes…');
+  // A menu stays open through the render every click triggers only when it has an id.
+  assert.doesNotMatch(list, /<details class="ws-menu(?![^>]*data-menu=)/, 'every Inbox menu has a data-menu id');
   // The dialog lists every lane with its tick, and saving keeps the DOM order.
   const body = lanesDialogBody(saved);
   assert.deepEqual([...body.matchAll(/name="order" value="([a-z]+)"/g)].map(m => m[1]), ['critical', 'reply', 'low', 'waiting', 'fyi', 'decisions']);
