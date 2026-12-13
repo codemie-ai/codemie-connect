@@ -39,14 +39,15 @@ export function teamsMeetings(s, now) {
     .sort((a, b) => a.start - b.start);
 }
 
-/** The title of meeting `id`: its meeting record's, else its calendar event's. */
-function titleOf(s, id) {
+/** The title of meeting `id`: its meeting record's, else its calendar event's; an ad-hoc one
+ *  not in the snapshot yet is a "Teams call", or a "Call" for Record now's (`by` `any`). */
+function titleOf(s, id, by) {
   const recs = s?.records || [];
   const r = recs.find(x => x.kind === 'meeting' && x.id === id) || recs.find(x => x.kind === 'event' && x.id === id);
-  return String(r?.data?.title || (id?.startsWith?.('call:') ? 'Teams call' : 'Meeting'));
+  return String(r?.data?.title || (id?.startsWith?.('call:') ? (by === 'any' ? 'Call' : 'Teams call') : 'Meeting'));
 }
 
-/** Why the recording is in trouble, from the permissions the setup status read: Teams' audio or
+/** Why the recording is in trouble, from the permissions the setup status read: the call's audio or
  *  the microphone refused. */
 export function problemOf(status) {
   const perms = Array.isArray(status?.permissions) ? status.permissions : [];
@@ -89,8 +90,10 @@ export function recorderView(state, now = Date.now()) {
     return {
       ...base,
       kind: why ? 'problem' : 'recording',
-      label: titleOf(s, rec.meetingId),
+      label: titleOf(s, rec.meetingId, rec.by),
       clock: clockOf(now / 1000 - rec.since),
+      // Which kind of part records: `any` (Record now) follows no Teams call.
+      by: rec.by,
       since: hm(rec.since * 1000, zone),
       meetingId: rec.meetingId,
       live: mode,

@@ -380,6 +380,9 @@ export function meetingItems(s, now = Date.now()) {
       missed: r.missed || null,
       ...(recorded ? { recorded: true } : {}),
       ...(recWait ? { recWait } : {}),
+      // Record now's call in any app (native `Adhoc.any_call`): no Teams meeting, so nothing
+      // names Teams for it.
+      ...(!ev && r.adhoc?.anyCall === true ? { call: true } : {}),
     };
   };
   const out = [];

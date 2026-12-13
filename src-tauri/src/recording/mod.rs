@@ -123,11 +123,14 @@ pub enum RecorderState {
         call: Option<CallInfo>,
     },
     Armed(Arm),
+    /// `by`: which kind of part records; `any` (Record now) follows no Teams call, so the
+    /// window speaks of the call, not of Teams.
     Recording {
         stamp: String,
         meeting_id: String,
         since: i64,
         live: LiveState,
+        by: ArmBy,
     },
     /// A part's final pass: `progress` is decoded seconds over all seconds (0..=1). `call`: a
     /// Teams call on now, as in `Idle` (Record then records it).
@@ -236,7 +239,8 @@ pub trait RecorderSink: Send + Sync {
     fn active(&self) -> bool;
     fn emit(&self, e: RecorderEvent);
     /// The ad-hoc meeting of call `stamp` (`call:<stamp>`), made once. With no `title` it is
-    /// titled "`label` · 14:05": [`TEAMS_CALL`], "Zoom call" or "Call".
+    /// titled "`label` · 14:05": [`TEAMS_CALL`], "Zoom call" or "Call". `by` [`ArmBy::Any`]:
+    /// Record now's call, which isn't a Teams call.
     fn ensure_adhoc(
         &self,
         stamp: &str,
@@ -244,6 +248,7 @@ pub trait RecorderSink: Send + Sync {
         people: &[String],
         start: i64,
         label: &str,
+        by: ArmBy,
     ) -> String;
     /// Meeting `meeting_id`'s folder, made now when it has none: a part's transcript goes in
     /// its `recording/<stamp>/`.
@@ -496,6 +501,7 @@ impl Recorder {
                 meeting_id: p.meeting_id.clone(),
                 since: p.since,
                 live: p.live,
+                by: p.by,
             };
         }
         if !self.sink.active() {
@@ -738,7 +744,7 @@ impl Recorder {
             Match::Meeting(id) => id,
             Match::Other | Match::Unmatched => {
                 self.sink
-                    .ensure_adhoc(&stamp(at), None, &[], at, &call_label(apps))
+                    .ensure_adhoc(&stamp(at), None, &[], at, &call_label(apps), ArmBy::Any)
             }
         }
     }
@@ -984,6 +990,7 @@ impl Recorder {
                 &call.people,
                 call.started,
                 TEAMS_CALL,
+                by,
             )
         });
         self.start_part(meeting_id, at, by, false, s);
@@ -1121,6 +1128,8 @@ pub(crate) mod testkit {
         pub adhoc: Mutex<Vec<String>>,
         /// The label each ad-hoc meeting's title got ("Teams call", "Zoom call", "Call").
         pub labels: Mutex<Vec<String>>,
+        /// The kind of part each ad-hoc meeting was made for.
+        pub adhoc_by: Mutex<Vec<ArmBy>>,
         /// Where meetings' folders are made (`<root>/<id>`); none: `meeting_dir` fails.
         pub meetings: Mutex<Option<PathBuf>>,
     }
@@ -1173,9 +1182,11 @@ pub(crate) mod testkit {
             _: &[String],
             _: i64,
             label: &str,
+            by: ArmBy,
         ) -> String {
             lock(&self.adhoc).push(stamp.into());
             lock(&self.labels).push(label.into());
+            lock(&self.adhoc_by).push(by);
             format!("call:{stamp}")
         }
         fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf> {
@@ -1383,6 +1394,7 @@ mod tests {
                 meeting_id: "sync".into(),
                 since: TEN,
                 live: LiveState::Live,
+                by: ArmBy::Always,
             }
         );
         // The call ends: so does the recording, and plugins hear the call was recorded.
@@ -1468,6 +1480,7 @@ mod tests {
         assert_ne!(first[0].0, second[0].0);
         assert_eq!(*lock(&rig.sink.adhoc), [call]);
         assert_eq!(*lock(&rig.sink.labels), [TEAMS_CALL]);
+        assert_eq!(*lock(&rig.sink.adhoc_by), [ArmBy::Record]);
     }
 
     #[test]
@@ -1780,6 +1793,20 @@ mod tests {
             meeting_id: "sync".into(),
             progress: 0.62,
             call: None,
+        });
+        // A part of any call (Record now), as native's state gives it.
+        let RecorderState::Recording {
+            meeting_id, live, ..
+        } = states[3].clone()
+        else {
+            panic!("not recording: {:?}", states[3]);
+        };
+        states.push(RecorderState::Recording {
+            stamp: stamp(TEN),
+            meeting_id,
+            since: TEN,
+            live,
+            by: ArmBy::Any,
         });
         // An earlier part transcribing while a Teams call is on.
         let RecorderState::Idle { call: Some(call) } = &states[2] else {
@@ -2812,9 +2839,14 @@ mod tests {
             }]
         );
         assert_eq!(rig.part_by(), Some(ArmBy::Any));
+        // The snapshot says it is an any-call part: the window names the call, not Teams.
         assert!(matches!(
             rig.rec.state(),
-            RecorderState::Recording { since: FREE, .. }
+            RecorderState::Recording {
+                since: FREE,
+                by: ArmBy::Any,
+                ..
+            }
         ));
         // Its meeting is made for it, with the part's stamp, and titled "Call · 11:00".
         assert_eq!(*lock(&rig.sink.adhoc), [part]);
@@ -2914,9 +2946,10 @@ mod tests {
         );
         assert_eq!(lock(&r.scripts).len(), 1, "the window reader started");
         assert!(lock(&r.rig.sink.labels).is_empty());
-        let RecorderState::Recording { stamp, .. } = r.rig.rec.state() else {
+        let RecorderState::Recording { stamp, by, .. } = r.rig.rec.state() else {
             panic!("not recording: {:?}", r.rig.rec.state());
         };
+        assert_eq!(by, ArmBy::Record, "a Teams call's part");
         r.stop(&capture::work_dir(r.dir.path(), &stamp));
     }
 
@@ -2958,6 +2991,8 @@ mod tests {
         assert_eq!(next, [(stamp(rig.now()), format!("call:{}", call.stamp))]);
         assert_ne!(next[0].1, any[0].1);
         assert_eq!(*lock(&rig.sink.labels), ["Call", TEAMS_CALL]);
+        // Record now's meeting is marked as no Teams call; the Teams call's isn't.
+        assert_eq!(*lock(&rig.sink.adhoc_by), [ArmBy::Any, ArmBy::Record]);
     }
 
     #[test]

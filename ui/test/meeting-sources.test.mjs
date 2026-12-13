@@ -180,7 +180,7 @@ test('files tab lists recording parts and whether audio was kept', () => {
 test('problem_part_shows_its_reason', () => {
   const problem = part({ problems: [{ track: 'remote', reason: 'Connect has no permission to record system audio.' }] });
   const html = page(snapshot({ records: [meetingRec({ recordings: [problem] })] }), { tab: 'files' });
-  assert.ok(html.includes('Teams audio wasn’t captured'));
+  assert.ok(html.includes('Call audio wasn’t captured'));
   assert.ok(html.includes('Connect has no permission to record system audio.'));
   const mic = page(snapshot({ records: [meetingRec({ recordings: [part({ problems: [{ track: 'mic', reason: 'The microphone is off.' }] })] })] }), { tab: 'transcript' });
   assert.ok(mic.includes('Your microphone wasn’t captured'));
@@ -490,4 +490,53 @@ test('an ad-hoc call being transcribed never waits for Teams', () => {
   assert.match(html, /Transcribing your recording/);
   assert.match(html, /data-id="call:2026-12-09_100000"/, 'listed');
   assert.doesNotMatch(html, /Waiting for Teams|Teams is still preparing/);
+});
+
+// Record now's call in any app (native: adhoc.rs contract_fixture_meeting_recordings) is no
+// Teams meeting: its header and its "after" card name no Teams. A Teams call's ad-hoc meeting
+// keeps its Teams label.
+const RECORDINGS = JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-recordings.json', import.meta.url), 'utf8'));
+
+test('a Record now call names no Teams in its header or its card; a Teams call still does', () => {
+  const native = RECORDINGS.find(r => r.data.adhoc?.anyCall);
+  assert.ok(native, 'the fixture has a Record now call');
+  const since = Math.floor(NOW / 1000) - 300;
+  const call = { ...native, data: { ...native.data, start: iso(since * 1000), recordings: [{ ...native.data.recordings[0], start: since }] } };
+  const recorder = { state: 'recording', stamp: native.data.recordings[0].stamp, meetingId: call.id, since, live: { mode: 'live' }, by: 'any' };
+  const view = rec => meetings(snapshot({ records: [rec], recorder: { ...recorder, meetingId: rec.id } }), { state: { meetings: { ...newMeetingsView(), selected: rec.id, tab: 'files' }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads({ segments: null }), dock: { layouts: {}, locked: false } });
+  const html = view(call);
+  const when = `${formatTime(since * 1000, 'UTC')}–`;
+  assert.ok(html.includes(when), 'the header shows');
+  assert.doesNotMatch(html, /· Teams</, 'no Teams in the header');
+  assert.doesNotMatch(html, /transcript from Teams/);
+  assert.match(html, /· Call</);
+  assert.match(html, /transcribes your recording on this computer/);
+  // A Teams call with no calendar meeting: as before.
+  const teams = { ...call, data: { ...call.data, adhoc: { people: [] } } };
+  const t = view(teams);
+  assert.match(t, /· Teams</);
+  assert.match(t, /transcript from Teams/);
+});
+
+test('a Record now call’s transcript tab, notes and live line name no Teams', () => {
+  const native = RECORDINGS.find(r => r.data.adhoc?.anyCall);
+  const withPart = (x, data = {}) => ({ ...native, data: { ...native.data, start: iso(START), end: iso(START + HOUR / 2), state: 'pending', docs: [doc()], main: 'meeting-notes', folder: '/m/call', recordings: [part(x)], ...data } });
+  const at = (rec, tab, recorder = null) => meetings(snapshot({ records: [rec], recorder }), { state: { meetings: { ...newMeetingsView(), selected: rec.id, tab }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads({ ...TRANSCRIPT, segments: null }), dock: { layouts: {}, locked: false } });
+  const call = withPart({ problems: [{ track: 'remote', reason: 'Connect has no permission to record system audio.' }] });
+  const tr = at(call, 'transcript');
+  assert.match(tr, /Recorded on this computer: this call’s only transcript/);
+  assert.match(tr, /Call audio wasn’t captured/);
+  const notes = at(call, 'notes');
+  assert.match(notes, /Made from: <strong>Your recording<\/strong> · Ad-hoc call<\/span>/);
+  for (const html of [tr, notes]) assert.doesNotMatch(html, /no Teams transcript|Teams keeps no transcript|Teams audio/);
+  // While it records with the transcript after the call: the call's audio.
+  const since = Math.floor(NOW / 1000) - 300;
+  const live = withPart({ state: 'recording', start: since, end: undefined }, { state: 'upcoming', end: undefined, docs: [], main: null });
+  const recorder = { state: 'recording', stamp: STAMP, meetingId: live.id, since, live: { mode: 'after' }, by: 'any' };
+  assert.match(at(live, 'transcript', recorder), /recording your mic and the call’s audio/);
+  // A Teams call's ad-hoc meeting keeps its words.
+  const teams = { ...call, data: { ...call.data, adhoc: { people: [] } } };
+  assert.match(at(teams, 'transcript'), /An ad-hoc call: Teams keeps no transcript of these/);
+  assert.match(at(teams, 'notes'), /Ad-hoc call · no Teams transcript/);
+  assert.match(at({ ...live, data: { ...live.data, adhoc: { people: [] } } }, 'transcript', { ...recorder, by: 'record' }), /recording your mic and Teams’ audio/);
 });

@@ -1127,10 +1127,15 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           assert(await pg.locator('[data-action="rec-record-any"]').count() === 0, 'no Record a call while it records');
           await fits(pg, 'recording');
           await shoot('record-any-recording');
-          // Open meeting: the new call's page.
+          // Open meeting: the new call's page. The popover and the page speak of the call, not of
+          // Teams: Record now records any app.
           await pg.click('.rec-pop > summary');
+          const pop = await pg.locator('.rec-pop[open] .rec-pop-panel').innerText();
+          assert(pop.includes('Muting in the call app isn’t followed') && !pop.includes('Teams'), pop);
           await pg.click('.rec-pop[open] [data-action="rec-open-meeting"]');
           await pg.waitForFunction(() => document.querySelector('.ws-mtg-head h2')?.textContent.includes('Zoom call · 14:05'));
+          const when = await pg.locator('.ws-mtg-head .ws-mtg-when').innerText();
+          assert(when.endsWith('· Call') && !when.includes('Teams'), when);
           assert(errs.length === 0, errs.join('\n'));
         });
         await ctx.close().catch(() => {});

@@ -16,7 +16,8 @@ import { THIS_COMPUTER } from './platform.js';
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const SOURCES = { teams: 'Teams transcript', recording: 'Your recording', combined: 'Best of both' };
 const HOW = { me: 'you', picked: 'picked by you', teamsTranscript: 'from Teams transcript', teamsWindow: 'from the Teams window', oneToOne: '1:1' };
-const TRACK = { mic: 'Your microphone wasn’t captured', remote: 'Teams audio wasn’t captured', both: 'Nothing was captured' };
+// `remote` is Teams' audio or, for Record now's part, the call's: "Call audio", as Settings calls it.
+const TRACK = { mic: 'Your microphone wasn’t captured', remote: 'Call audio wasn’t captured', both: 'Nothing was captured' };
 
 /** What the meeting has recorded, or null while the feature is off or nothing was recorded. */
 export function recOf(p, mc) {
@@ -108,7 +109,7 @@ export function sourceSwitch(p, mc, rec, view) {
     return `<div class="rec-src-switch">${segmented([['best', 'Best of both'], ['teams', 'Teams'], ['recording', 'Recording']], view, 'meeting-tr-source', 'src', 'Transcript source')}<span class="ws-muted ws-hint">${e(hint)}</span></div>`;
   }
   if (rec.sources[0] === 'recording') {
-    const why = mc.r.adhoc ? 'An ad-hoc call: Teams keeps no transcript of these' : 'Teams has no transcript of this meeting, so the recording is the only one';
+    const why = mc.r.adhoc?.anyCall ? 'Recorded on this computer: this call’s only transcript' : mc.r.adhoc ? 'An ad-hoc call: Teams keeps no transcript of these' : 'Teams has no transcript of this meeting, so the recording is the only one';
     return `<div class="rec-src-switch"><span class="rec-src-only">${icon('mic')}Your recording</span><span class="ws-muted ws-hint">${e(why)}</span></div>`;
   }
   return '';
@@ -168,7 +169,7 @@ function liveStatus(p, rec) {
     const busy = rec.recorder.live?.why === 'busy';
     return `<div class="rec-live-status rec-live-paused">${icon('pause')}<span><strong>${busy ? `Paused while ${e(THIS_COMPUTER)} is busy` : 'Paused while you share'}</strong> · catches up after</span></div>`;
   }
-  if (mode === 'after') return `<div class="rec-live-status">${icon('wave')}<span><strong>Transcript after the call</strong> · recording your mic and Teams’ audio</span></div>`;
+  if (mode === 'after') return `<div class="rec-live-status">${icon('wave')}<span><strong>Transcript after the call</strong> · recording your mic and ${rec.recorder.by === 'any' ? 'the call’s audio' : 'Teams’ audio'}</span></div>`;
   return `<div class="rec-live-status rec-live-on"><span class="rec-dot rec-dot-green" aria-hidden="true"></span><span><strong>Live</strong> · on ${e(THIS_COMPUTER)}</span></div>`;
 }
 
@@ -208,7 +209,7 @@ export function teamsBanner(mc, rec) {
 /** "Made from: Best of both · Teams + 6 min of your recording" and Remake from ▾. */
 export function madeFrom(mc, rec, doc) {
   const from = doc?.source || (rec.teams ? 'teams' : 'recording');
-  const extra = doc?.sourceNote || (mc.r.adhoc && from === 'recording' ? 'Ad-hoc call · no Teams transcript' : '');
+  const extra = doc?.sourceNote || (mc.r.adhoc && from === 'recording' ? (mc.r.adhoc.anyCall ? 'Ad-hoc call' : 'Ad-hoc call · no Teams transcript') : '');
   const has = id => (id === 'combined' ? rec.sources.length > 1 : rec.sources.includes(id));
   const item = (id, sub) => `<button type="button" class="ws-menu-item rec-remake-item${from === id ? ' ws-mtg-menu-on' : ''}" data-action="meeting-remake" data-id="${e(mc.m.id)}" data-from="${id}"${has(id) ? '' : ' disabled'}>${sourceGlyph(id)}<span class="rec-remake-copy"><strong>${e(SOURCES[id])}</strong><small>${e(has(id) ? sub : id === 'recording' ? 'Not recorded' : 'No Teams transcript for this meeting')}</small></span>${from === id ? icon('check', 'ws-mtg-menu-tick') : ''}</button>`;
   const remake = `<details class="ws-menu ws-menu-right rec-remake" data-menu="remake-${e(mc.m.id)}"><summary class="ws-btn ws-btn-ghost ws-btn-sm" title="Make these notes again from another transcript">Remake from${icon('chevron-down')}</summary><div class="ws-menu-panel rec-remake-panel"><div class="ws-menu-label">Make the notes again from</div>

@@ -2834,6 +2834,7 @@ fn new_call(e: &Env) -> String {
             &[],
             graph::timestamp(START),
             crate::recording::TEAMS_CALL,
+            crate::recording::ArmBy::Record,
         )
         .unwrap()
 }
@@ -3492,6 +3493,7 @@ async fn meeting_read_carries_the_live_lines_while_recording() {
             &[],
             start,
             crate::recording::TEAMS_CALL,
+            crate::recording::ArmBy::Record,
         )
         .unwrap();
     e.core

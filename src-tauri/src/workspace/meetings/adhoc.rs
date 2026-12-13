@@ -8,7 +8,7 @@
 use super::model::*;
 use super::record::{self, local_time, not_found, rfc3339, storage};
 use super::{folder, folder_files, sources};
-use crate::recording::{capture, finish, StopReason};
+use crate::recording::{capture, finish, ArmBy, StopReason};
 use crate::workspace::{models::*, Core};
 use std::path::PathBuf;
 
@@ -39,7 +39,8 @@ pub(crate) fn adhoc_title(title: Option<&str>, label: &str, start: i64, zone: &s
 
 impl Core {
     /// The meeting record of ad-hoc call `stamp`, made once, titled `title` or after `label`
-    /// ([`adhoc_title`]). Answers its id.
+    /// ([`adhoc_title`]); `by` [`ArmBy::Any`] marks Record now's call (`any_call`). Answers its
+    /// id.
     pub(crate) fn ensure_adhoc_meeting(
         &self,
         stamp: &str,
@@ -47,6 +48,7 @@ impl Core {
         people: &[String],
         start: i64,
         label: &str,
+        by: ArmBy,
     ) -> Result<String> {
         let id = adhoc_id(stamp);
         let _folders = self.meeting_lock();
@@ -63,6 +65,7 @@ impl Core {
             state: MeetingState::Upcoming,
             adhoc: Some(Adhoc {
                 people: people.to_vec(),
+                any_call: by == ArmBy::Any,
             }),
             ..Default::default()
         };
@@ -431,7 +434,14 @@ mod tests {
         let at = graph::timestamp(START);
         let id = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
             .unwrap();
         assert_eq!(id, "call:2026-11-04_140000");
         let again = e
@@ -442,6 +452,7 @@ mod tests {
                 &[],
                 at,
                 TEAMS_CALL,
+                ArmBy::Record,
             )
             .unwrap();
         assert_eq!(again, id);
@@ -451,10 +462,85 @@ mod tests {
         assert_eq!(stored.connection_id, None);
         let m = record::parse(&stored).unwrap();
         assert!(m.title.starts_with("Teams call · "), "{}", m.title);
-        assert_eq!(m.adhoc, Some(Adhoc { people: vec![] }));
+        assert_eq!(
+            m.adhoc,
+            Some(Adhoc {
+                people: vec![],
+                any_call: false
+            })
+        );
         // The snapshot shows it.
         let snapshot = r.snapshot().unwrap();
         assert!(snapshot.records.iter().any(|x| x.id == id));
+    }
+
+    /// A call Record now recorded is no Teams call: its meeting says so (`anyCall`), and its
+    /// folder's meeting.json, meta.json and transcript.md name no Teams source. A Teams call's
+    /// ad-hoc meeting is as before, even one whose mic holder named it "Teams call".
+    #[test]
+    fn a_record_now_call_claims_no_teams() {
+        let e = env();
+        let at = graph::timestamp(START);
+        let any = |stamp: &str, label: &str| {
+            e.core
+                .ensure_adhoc_meeting(stamp, None, &[], at, label, ArmBy::Any)
+                .unwrap()
+        };
+        let zoom = any("2026-11-04_140000", "Zoom call");
+        let in_teams_app = any("2026-11-04_141000", TEAMS_CALL);
+        let teams = e
+            .core
+            .ensure_adhoc_meeting(
+                "2026-11-04_150000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
+            .unwrap();
+        let meeting = |id: &str| {
+            let r = e.core.repo().unwrap();
+            record::parse(&r.record(KIND, id, None, Some("personal")).unwrap()).unwrap()
+        };
+        let adhoc = |any_call| {
+            Some(Adhoc {
+                people: vec![],
+                any_call,
+            })
+        };
+        assert_eq!(meeting(&zoom).adhoc, adhoc(true));
+        assert_eq!(meeting(&in_teams_app).adhoc, adhoc(true));
+        assert_eq!(meeting(&teams).adhoc, adhoc(false));
+        // What its folder says it came from.
+        let source = |id: &str| {
+            let dir = e.core.recording_folder(id).unwrap();
+            let text = std::fs::read_to_string(dir.join("meeting.json")).unwrap();
+            let json: Value = serde_json::from_str(&text).unwrap();
+            let m = meeting(id);
+            let meta: Value = serde_json::from_str(&folder_files::meta_json(&m)).unwrap();
+            let header = folder_files::header_lines(&m, None, "UTC");
+            (
+                json["source"].clone(),
+                meta["source"].clone(),
+                header.last().cloned().unwrap(),
+            )
+        };
+        let call = (
+            json!("call"),
+            json!("call"),
+            "Source: Recorded call (on this computer)".to_string(),
+        );
+        assert_eq!(source(&zoom), call);
+        assert_eq!(source(&in_teams_app), call);
+        assert_eq!(
+            source(&teams),
+            (
+                json!("teams"),
+                json!("teams"),
+                "Source: Microsoft Teams".to_string()
+            )
+        );
     }
 
     /// The title says which app the call is in ("Zoom call · 10:00"), else "Call · 10:00"; a
@@ -581,7 +667,14 @@ mod tests {
         let at = graph::timestamp(START);
         let id = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
             .unwrap();
         let stamp = "2026-11-04_140000".to_string();
         RecorderSink::emit(
@@ -619,7 +712,7 @@ mod tests {
         let stamp = "2026-11-04_140000".to_string();
         let id = e
             .core
-            .ensure_adhoc_meeting(&stamp, None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(&stamp, None, &[], at, TEAMS_CALL, ArmBy::Record)
             .unwrap();
         let tell = |ev: RecorderEvent| RecorderSink::emit(&*e.core, ev);
         tell(RecorderEvent::Started {
@@ -705,7 +798,7 @@ mod tests {
         ];
         let id = e
             .core
-            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL, ArmBy::Record)
             .unwrap();
         for (i, stamp) in stamps.iter().enumerate() {
             let since = at + i as i64 * 600;
@@ -773,7 +866,7 @@ mod tests {
         let stamps = ["2026-11-04_140000", "2026-11-04_141000"];
         let id = e
             .core
-            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL, ArmBy::Record)
             .unwrap();
         for stamp in stamps {
             for event in [
@@ -834,7 +927,14 @@ mod tests {
         let at = graph::timestamp(START);
         let adhoc = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
             .unwrap();
         e.core
             .recording_part_started(&adhoc, "2026-11-04_140000", at)
@@ -904,7 +1004,8 @@ mod tests {
     }
 
     /// `meeting-recordings.json`: an ad-hoc call's meeting and a calendar meeting, each with a
-    /// part recorded (one stopped, one going), as the snapshot carries them.
+    /// part recorded (one stopped, one going), then Record now's call recording, as the snapshot
+    /// carries them.
     #[test]
     fn contract_fixture_meeting_recordings() {
         let e = env();
@@ -921,6 +1022,7 @@ mod tests {
                 &["Anna Koval".to_string()],
                 at,
                 TEAMS_CALL,
+                ArmBy::Record,
             )
             .unwrap();
         e.core
@@ -935,10 +1037,25 @@ mod tests {
                 .unwrap(),
             "Weekly sync"
         );
+        let any = e
+            .core
+            .ensure_adhoc_meeting(
+                "2026-11-04_160000",
+                None,
+                &[],
+                at + 7200,
+                "Zoom call",
+                ArmBy::Any,
+            )
+            .unwrap();
+        e.core
+            .recording_part_started(&any, "2026-11-04_160000", at + 7200)
+            .unwrap();
         let r = e.core.repo().unwrap();
         let records: Vec<Value> = [
             r.record(KIND, &adhoc, None, Some("personal")).unwrap(),
             r.record(KIND, "m-rec", Some(ACCT), None).unwrap(),
+            r.record(KIND, &any, None, Some("personal")).unwrap(),
         ]
         .into_iter()
         .enumerate()

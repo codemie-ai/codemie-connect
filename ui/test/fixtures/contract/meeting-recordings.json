@@ -85,5 +85,50 @@
     "source": "calendar:cal-1",
     "updatedAt": 1795000500,
     "workspaceId": null
+  },
+  {
+    "connectionId": null,
+    "data": {
+      "adhoc": {
+        "anyCall": true,
+        "people": []
+      },
+      "auto": null,
+      "checkedAt": null,
+      "docs": [],
+      "end": "",
+      "error": null,
+      "eventId": "call:2026-11-04_160000",
+      "external": null,
+      "folder": null,
+      "imported": null,
+      "main": null,
+      "notesError": null,
+      "pendingNotes": null,
+      "recordings": [
+        {
+          "end": null,
+          "error": null,
+          "stamp": "2026-11-04_160000",
+          "start": 1793808000,
+          "state": "recording"
+        }
+      ],
+      "removedLines": [],
+      "saveError": null,
+      "speakers": {},
+      "start": "2026-11-04T16:00:00Z",
+      "state": "upcoming",
+      "template": null,
+      "title": "Zoom call · 18:00",
+      "transcriptIds": [],
+      "transcriptStart": null
+    },
+    "id": "call:2026-11-04_160000",
+    "kind": "meeting",
+    "revision": "rev-2",
+    "source": "local",
+    "updatedAt": 1795000500,
+    "workspaceId": "personal"
   }
 ]

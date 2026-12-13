@@ -316,8 +316,9 @@ impl crate::recording::RecorderSink for Core {
         people: &[String],
         start: i64,
         label: &str,
+        by: crate::recording::ArmBy,
     ) -> String {
-        self.ensure_adhoc_meeting(stamp, title, people, start, label)
+        self.ensure_adhoc_meeting(stamp, title, people, start, label, by)
             .unwrap_or_else(|e| {
                 log::warn!(
                     "recording: call {stamp}'s meeting wasn't made: {}",

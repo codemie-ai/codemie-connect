@@ -215,6 +215,7 @@ mod tests {
             meeting_id: "ev-0".into(),
             since: 1_765_447_320,
             live: LiveState::Live,
+            by: crate::recording::ArmBy::Record,
         }
     }
 

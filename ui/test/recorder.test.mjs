@@ -302,3 +302,28 @@ test('the popover’s lines draw for any view, even one that isn’t recording y
   assert.doesNotThrow(() => popLines({ kind: 'idle' }));
   assert.match(popLines({ kind: 'idle' }), /Listening…/);
 });
+
+// ---------------------------------------------------------------- Record now's any call
+
+test('a Record now part speaks of the call, not of Teams; a Teams part as before', () => {
+  const any = NATIVE.find(r => r.state === 'recording' && r.by === 'any');
+  const teams = NATIVE.find(r => r.state === 'recording' && r.by !== 'any');
+  assert.ok(any && teams, 'native gives both kinds');
+  const denied = { permissions: [{ id: 'microphone', state: 'granted' }, { id: 'system_audio', state: 'denied' }], platform: 'macos' };
+  const view = (recorder, extra = {}) => recorderView(state({ recorder: { ...recorder, live: { mode: 'after' } }, ...extra }), NOW);
+  // Transcript after the call, the problem chip and its popover line, the mute hint.
+  const after = recorderControl(view(any));
+  assert.match(after, /Your mic and the call’s audio are being recorded/);
+  assert.match(after, /Muting in the call app isn’t followed: use Mute recording of my mic\./);
+  const problem = recorderControl(view(any, { recording: { status: denied } }));
+  assert.match(problem, /Call audio not captured/);
+  assert.match(problem, /Only your mic is recorded<\/strong> · the call’s audio isn’t captured/);
+  for (const html of [after, problem]) assert.doesNotMatch(html, /Teams/, 'no Teams for an any call');
+  // An ad-hoc meeting not in the snapshot yet is a "Call".
+  assert.equal(recorderView(state({ recorder: { ...any, meetingId: 'call:2027-01-15_100000' } }), NOW).label, 'Call');
+  // A Teams part keeps its words.
+  assert.match(recorderControl(view(teams)), /Your mic and Teams’ audio are being recorded/);
+  assert.doesNotMatch(recorderControl(view(teams)), /Muting in the call app/);
+  assert.match(recorderControl(view(teams, { recording: { status: denied } })), /Teams audio not captured/);
+  assert.equal(recorderView(state({ recorder: { ...teams, meetingId: 'call:2027-01-15_100000' } }), NOW).label, 'Teams call');
+});

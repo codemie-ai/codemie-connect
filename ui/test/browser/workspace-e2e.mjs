@@ -990,9 +990,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         const since = now();
         if (!meetingRec(id)) {
           const at = new Date(since * 1000).toISOString();
-          s.records.push({ id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: since, data: { eventId: id, title: 'Zoom call · 14:05', start: at, end: at, state: 'pending', adhoc: { people: [] }, transcriptIds: [], docs: [], recordings: [{ stamp, start: since, end: null, state: 'recording', error: null }] } });
+          s.records.push({ id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: since, data: { eventId: id, title: 'Zoom call · 14:05', start: at, end: at, state: 'pending', adhoc: { people: [], anyCall: true }, transcriptIds: [], docs: [], recordings: [{ stamp, start: since, end: null, state: 'recording', error: null }] } });
         }
-        s.recorder = { state: 'recording', stamp, meetingId: id, since, live: { mode: 'live' } };
+        s.recorder = { state: 'recording', stamp, meetingId: id, since, live: { mode: 'live' }, by: 'any' };
         s.revision++; emit('workspace:changed');
         return { recorder: clone(s.recorder) };
       }

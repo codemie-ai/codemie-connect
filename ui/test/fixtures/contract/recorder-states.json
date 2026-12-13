@@ -21,6 +21,7 @@
     "state": "idle"
   },
   {
+    "by": "record",
     "live": {
       "mode": "live"
     },
@@ -34,6 +35,16 @@
     "progress": 0.62,
     "stamp": "2027-01-15_100000",
     "state": "transcribing"
+  },
+  {
+    "by": "any",
+    "live": {
+      "mode": "live"
+    },
+    "meetingId": "sync",
+    "since": 1800007200,
+    "stamp": "2027-01-15_100000",
+    "state": "recording"
   },
   {
     "call": {

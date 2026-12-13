@@ -10,9 +10,12 @@ import { canRecordNow } from './recorder-model.js';
 const recDot = (cls = '') => `<span class="rec-dot${cls ? ` ${cls}` : ''}" aria-hidden="true"></span>`;
 const menuItem = (label, action, iconName, attrs = '') => `<button type="button" role="menuitem" class="ws-menu-item" data-action="${action}"${attrs}>${icon(iconName)}<span>${e(label)}</span></button>`;
 
+/** Whose audio besides the mic is recorded: the call's for Record now's part, else Teams'. */
+const theirAudio = v => (v.by === 'any' ? 'the call’s audio' : 'Teams’ audio');
+
 /** The popover's last lines: who said what (nothing while the transcript comes after the call). */
 export const popLines = v => (v.kind !== 'problem' && v.live === 'after'
-  ? '<p class="rec-pop-note">Your mic and Teams’ audio are being recorded; the text comes a few minutes after the call ends.</p>'
+  ? `<p class="rec-pop-note">Your mic and ${theirAudio(v)} are being recorded; the text comes a few minutes after the call ends.</p>`
   : (v.lines || []).map(l => `<div class="rec-pop-line"><span class="rec-pop-who">${e(l.who || '')}</span><p>${e(l.text || '')}</p></div>`).join('') || '<p class="rec-pop-note">Listening…</p>');
 
 /** The popover under the red pill: what it hears, mute, Open meeting, Stop. */
@@ -22,7 +25,7 @@ function popover(v) {
     live: `${recDot('rec-dot-green')}<span><strong>Live</strong> · on ${e(THIS_COMPUTER)}</span>`,
     paused: `${icon('pause')}<span><strong>${v.pausedWhy === 'busy' ? `Paused while ${e(THIS_COMPUTER)} is busy` : 'Paused while you share your screen'}</strong> · catches up after</span>`,
     after: `${icon('wave')}<span><strong>Transcript after the call</strong> · ${e(THIS_COMPUTER)} transcribes when it ends</span>`,
-    problem: `${icon('alert', 'rec-amber')}<span><strong>Only your mic is recorded</strong> · Teams audio isn’t captured</span>`,
+    problem: `${icon('alert', 'rec-amber')}<span><strong>Only your mic is recorded</strong> · ${v.by === 'any' ? 'the call’s audio' : 'Teams audio'} isn’t captured</span>`,
   }[mode];
   const fix = v.why ? `<p class="rec-pop-note">${e(v.why)}. ${button('Fix in Settings', { action: 'rec-problem-open', variant: 'ghost', size: 'sm' })}</p>` : '';
   return `<div class="rec-pop-head"><strong>${e(v.label)}</strong><small>since ${e(v.since)}</small></div>
@@ -30,7 +33,7 @@ function popover(v) {
     <div class="rec-pop-lines" aria-live="polite">${popLines(v)}</div>${fix}
     <hr>
     <div class="rec-pop-mute">${icon(v.muted ? 'mic-off' : 'mic')}<span>Mute recording of my mic</span>${toggle({ action: 'rec-mute', checked: v.muted, attrs: { 'aria-label': 'Mute recording of my mic' } })}</div>
-    ${v.followMute && v.readNames ? '' : '<p class="rec-pop-hint">Teams’ mute isn’t followed while the window reader is off.</p>'}
+    ${v.by === 'any' ? '<p class="rec-pop-hint">Muting in the call app isn’t followed: use Mute recording of my mic.</p>' : v.followMute && v.readNames ? '' : '<p class="rec-pop-hint">Teams’ mute isn’t followed while the window reader is off.</p>'}
     <div class="rec-pop-actions">${button('Open meeting', { action: 'rec-open-meeting', iconName: 'meetings', size: 'sm', attrs: { 'data-id': v.meetingId } })}<span class="ws-spacer"></span>${button('Stop', { action: 'rec-stop', size: 'sm', iconName: 'stop' })}</div>`;
 }
 
@@ -51,7 +54,7 @@ export function recorderControl(v) {
       <details class="ws-menu rec-pop" data-menu="rec-pop"><summary class="rec-pill-main" title="Recording · ${e(v.label)} · show what it hears">${recDot('rec-dot-live')}<time data-rec-clock>${e(v.clock)}</time>${title}${icon('chevron-down', 'rec-pill-caret')}</summary><div class="ws-menu-panel rec-pop-panel">${popover(v)}</div></details>
       <button type="button" class="rec-pill-stop" data-action="rec-stop" title="Stop recording">${icon('stop')}<span>Stop</span></button>
     </div>`;
-      const why = problem ? `<button type="button" class="rec-problem" data-action="rec-problem-open" title="Open Settings › Recording">${icon('alert')}<span><strong>Teams audio not captured</strong><span class="rec-problem-why"> · ${e(v.why)}</span></span></button>` : '';
+      const why = problem ? `<button type="button" class="rec-problem" data-action="rec-problem-open" title="Open Settings › Recording">${icon('alert')}<span><strong>${v.by === 'any' ? 'Call audio' : 'Teams audio'} not captured</strong><span class="rec-problem-why"> · ${e(v.why)}</span></span></button>` : '';
       return `<div class="rec-ctl-wrap">${pill}${why}</div>`;
     }
     case 'transcribing':

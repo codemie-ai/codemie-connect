@@ -491,7 +491,7 @@ function knHeaderPill(p, mc) {
 export function meetingHeader(p, m, mc = meetingContext(p, m)) {
   const { d } = mc;
   const rel = relDay(m.start, p.zone, p.now);
-  const where = m.online ? 'Teams' : d.location || 'In person';
+  const where = m.call ? 'Call' : m.online ? 'Teams' : d.location || 'In person';
   const when = `${rel || shortDay(m.start, p.zone)} · ${formatTime(m.start, p.zone)}–${formatTime(m.end, p.zone)} · ${where}`;
   const slots = slotsOf(p, m);
   const knPill = knHeaderPill(p, mc);

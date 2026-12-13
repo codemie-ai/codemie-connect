@@ -255,11 +255,15 @@ pub struct MeetingRecord {
     pub voice_names: BTreeMap<String, String>,
 }
 
-/// What an ad-hoc call's meeting knows of the call: the people its window showed.
+/// What an ad-hoc call's meeting knows of the call: the people its window showed, and
+/// `any_call` when Record now recorded it: a call in any app, not a Teams call, so it has no
+/// Teams transcript and claims no Teams.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Adhoc {
     pub people: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub any_call: bool,
 }
 
 /// Where a recorded part stands.
