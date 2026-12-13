@@ -282,10 +282,14 @@ fn get_vec<T: Copy>(id: AudioObjectID, selector: u32, scope: u32) -> Option<Vec<
     )
 }
 
-/// Device `uid`'s physical formats: as cpal reads it on the device before it would write one
-/// (global scope), and its first input stream's. (rate, format, flags, bits, channels) each.
+/// A physical format's (rate, format, flags, bits, channels).
 #[cfg(test)]
-pub(crate) fn physical_formats(uid: &str) -> Vec<Option<(u32, u32, u32, u32, u32)>> {
+pub(crate) type FormatSeen = (u32, u32, u32, u32, u32);
+
+/// Device `uid`'s physical formats: as cpal reads it on the device before it would write one
+/// (global scope), and its first input stream's.
+#[cfg(test)]
+pub(crate) fn physical_formats(uid: &str) -> Vec<Option<FormatSeen>> {
     let of = |id: AudioObjectID| {
         get::<AudioStreamBasicDescription>(
             id,
