@@ -11,7 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 import { THIS_COMPUTER } from './platform.js';
-import { madeFrom, matchedLine, partNotes, recFiles, livePanel, recOf, recordingNow, recTranscript, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
+import { madeFrom, matchedLine, partNotes, recFiles, livePanel, recOf, recordingNow, recTranscript, recWaiting, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -336,6 +336,8 @@ export function notesTab(p, mc) {
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
   if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
+  // Recorded, not transcribed yet, and nothing from Teams: where the recording stands.
+  if (m.recWait && mc.rec && ['pending', 'none', 'offline', 'upcoming'].includes(m.state)) return recWaiting(p, mc);
   if (!m.recorded && ['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
   // Each step's failure has its own banner and its own way on: a save's (also a Download again
   // on saved notes) and a notes run's.
@@ -514,8 +516,9 @@ export function transcriptTab(p, mc) {
   const recView = rec?.ready ? trView(p, rec) : null;
   const recTop = rec ? `${partNotes(rec, mc)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
   if (recView && recView !== 'teams') return `<div class="ws-mtg-transcript">${recTop}${recTranscript(p, mc, rec, recView)}</div>`;
-  // Recording now, and nothing else to show yet: the live lines are the transcript.
-  if (rec && recordingNow(rec) && !mc.segments?.length) return `<div class="ws-mtg-transcript">${recTop}</div>`;
+  // Recording now, being transcribed or failed, and nothing else to show yet: the live lines, the
+  // progress, or the failure with Retry are the transcript.
+  if (rec && (recordingNow(rec) || !rec.ready) && !mc.segments?.length) return `<div class="ws-mtg-transcript">${recTop}</div>`;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
   if (!mc.segments) return transcriptMissing(p, mc);
   const lines = mc.segments;

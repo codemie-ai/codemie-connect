@@ -936,6 +936,9 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     },
     meeting_read: d => {
       if (!['transcript', 'files', 'file', 'doc'].includes(d.part)) fail('validation', 'Choose the transcript, the files, one file or a document.');
+      // A call recording now has no folder until its first part is transcribed (ops.rs).
+      const liveNow = d.part === 'transcript' && window.__liveRead?.[d.meetingId];
+      if (liveNow && meetingRec(d.meetingId) && !meetingRec(d.meetingId).data.folder) return { segments: [], live: liveNow };
       const [, f] = readable(d.meetingId);
       calls.push(['meeting_read', { meetingId: d.meetingId, part: d.part, name: d.name, docId: d.docId, version: d.version }]);
       // While a part records (a check's `window.__liveRead[meetingId]`), the read carries its live lines.
@@ -965,6 +968,16 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
         m.data.template = null;
       }
       return { queued: true, jobId: startNotes(m, { templateId: tpl.id, wishes: d.wishes, findTasks: d.findTasks, batch: d.batch }).id };
+    },
+    // Retry: the part's pass is queued again (`transcribing`).
+    meeting_recording_retry: d => {
+      calls.push(['meeting_recording_retry', clone(d)]);
+      const part = (meetingRec(d.meetingId)?.data.recordings || []).find(x => x.stamp === d.stamp);
+      if (!part) fail('not_found', 'This recording is no longer there.');
+      Object.assign(part, { state: 'transcribing', error: null });
+      touch(meetingRec(d.meetingId));
+      update();
+      return { queued: true };
     },
     recording_act: d => {
       calls.push(['recording_act', clone(d)]);
@@ -1559,6 +1572,24 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     s.revision++; emit('workspace:changed');
   };
   window.__liveRead = {};
+  // A check's recording part `stamp` of meeting `id` (a calendar meeting's record, made when
+  // missing, or an ad-hoc call's `call:<stamp>`), merged with `part`; the feature on.
+  window.__recPart = (id, stamp, part) => {
+    s.features = [...new Set([...(s.features || []), 'recording'])];
+    let m = meetingRec(id);
+    if (!m && id.startsWith('call:')) {
+      const at = new Date(Date.now() - 40 * 60_000).toISOString();
+      m = { id, kind: 'meeting', source: 'local', connectionId: null, workspaceId: 'personal', revision: crypto.randomUUID(), updatedAt: now(), data: { eventId: id, title: 'Call with Hannah Lee', start: at, end: new Date(Date.now() - 10 * 60_000).toISOString(), state: 'pending', adhoc: { people: ['Hannah Lee'] }, transcriptIds: [], docs: [], recordings: [] } };
+      s.records.push(m);
+    }
+    m = m || ensureMeeting(id);
+    const parts = m.data.recordings || (m.data.recordings = []);
+    const had = parts.find(x => x.stamp === stamp);
+    if (had) Object.assign(had, part);
+    else parts.push({ stamp, start: Math.floor(Date.now() / 1000) - 1800, ...part });
+    touch(m);
+    update();
+  };
   // What detection finds next time (Claude signed in or set up meanwhile).
   window.__setAiProfiles = profiles => { ai.profiles = profiles; };
   window.__TAURI__ = {

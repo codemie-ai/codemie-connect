@@ -54,6 +54,18 @@ export function partNotes(rec, mc) {
   }).join('');
 }
 
+/** The Notes tab of a recorded meeting with no transcript yet (no part ready, nothing from
+ *  Teams): the part being recorded, then each part's progress or failure with Retry. */
+export function recWaiting(p, mc) {
+  const rec = mc.rec;
+  const now = recordingNow(rec)
+    ? `<div class="rec-part-note" role="status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span><span><strong>Recording now</strong> · ${liveMode(rec.recorder, p.s.settings?.meetings?.recording) === 'after' ? 'the transcript is made' : 'the live transcript is in the Transcript tab; the full one is made'} on ${e(THIS_COMPUTER)} when the call ends</span></div>`
+    : '';
+  const failed = !rec.parts.some(x => x.state === 'recording' || x.state === 'transcribing');
+  const next = failed ? '' : '<p class="ws-muted ws-hint rec-pad">Notes can be made once your recording is transcribed.</p>';
+  return `<div class="rec-wait">${now}${partNotes(rec, mc)}${next}</div>`;
+}
+
 // ---------------------------------------------------------------- Transcript
 
 /** The speakers bar of a recording view: each voice with how it was named; an unnamed one is

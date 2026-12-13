@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
-  catchUpLine, pickerGroups,
+  catchUpLine, pickerGroups, inLane,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -513,10 +513,22 @@ test('a recorded meeting has tabs and waits for notes only while recording is on
   assert.equal(on.state, 'downloaded', 'a transcript without notes');
   assert.equal(on.recorded, true);
   assert.deepEqual(tabsOf(on), TABS);
-  // Still being transcribed: nothing to show yet.
+  // Still being transcribed, or failed (C-I1): its tabs show where the recording stands, and an
+  // ad-hoc call never waits for Teams.
   const busy = itemOf({ ...snapshot(), features: ['recording'] }, call({ recordings: [{ stamp: 'x', start: 1, state: 'transcribing' }] }));
-  assert.equal(busy.state, 'pending');
-  assert.deepEqual(tabsOf(busy), []);
+  assert.equal(busy.state, 'none', 'Teams keeps no transcript of an ad-hoc call');
+  assert.equal(busy.recWait, 'transcribing');
+  assert.deepEqual(tabsOf(busy), TABS);
+  assert.ok(inLane(busy, 'all'), 'listed while it is transcribed');
+  const failed = itemOf({ ...snapshot(), features: ['recording'] }, call({ recordings: [{ stamp: 'x', start: 1, state: 'failed', error: { code: 'speech_failed', message: 'No.' } }] }));
+  assert.equal(failed.recWait, 'failed');
+  assert.ok(inLane(failed, 'needs'), 'a failed transcription needs you');
+  const live = itemOf({ ...snapshot(), features: ['recording'] }, call({ end: null, state: 'upcoming', recordings: [{ stamp: 'x', start: 1, state: 'recording' }] }));
+  assert.equal(live.recWait, 'recording');
+  assert.deepEqual(tabsOf(live), TABS);
+  // Feature off: as today, parts and all.
+  const offBusy = itemOf(snapshot(), call({ recordings: [{ stamp: 'x', start: 1, state: 'transcribing' }] }));
+  assert.deepEqual([offBusy.state, offBusy.recWait, tabsOf(offBusy)], ['pending', undefined, []]);
   // With notes, its stored state stands.
   assert.equal(itemOf({ ...snapshot(), features: ['recording'] }, call({ state: 'ready', docs: [{ id: 'meeting-notes' }] })).state, 'ready');
 });

@@ -10,12 +10,22 @@ import { dayKey } from './format.js';
 export const TABS = ['notes', 'transcript', 'tasks', 'files'];
 
 /** A meeting's tabs: all four once it has a transcript (saved, being saved, found in Teams, or
- *  recorded on this computer while recording is on), none before (its explainer card says why and
- *  what to do). Who was there is the header's popover. */
+ *  recorded on this computer while recording is on) or, while recording is on, a recording part
+ *  in any state (`recWait`: its live lines, progress or failure show in them); none before (its
+ *  explainer card says why and what to do). Who was there is the header's popover. */
 export function tabsOf(m) {
   if (!m) return [];
   const saving = m.run?.kind === 'transcript_download' || m.run?.kind === 'meeting_notes';
-  return saving || m.recorded || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+  return saving || m.recorded || m.recWait || ['available', 'downloaded', 'ready', 'failed'].includes(m.state) ? TABS : [];
+}
+
+/** While recording is on, a meeting's parts with none transcribed yet: `recording` while one
+ *  records, else `transcribing` while one waits for or runs its final pass, else `failed`; null
+ *  with no parts or a part ready. */
+export function recWaitOf(parts) {
+  if (!parts.length || parts.some(x => x.state === 'ready')) return null;
+  if (parts.some(x => x.state === 'recording')) return 'recording';
+  return parts.some(x => x.state === 'transcribing') ? 'transcribing' : 'failed';
 }
 
 /** Every state a meeting shows, with the label and tone of its status text. `downloading` and
@@ -349,8 +359,11 @@ export function meetingItems(s, now = Date.now()) {
     const id = ev?.id || rec.id;
     // Transcribed from a recording on this computer (only while the recording feature is on): it
     // has a transcript, so without notes it waits for them as a saved one does.
-    const recorded = recOn && Array.isArray(r.recordings) && r.recordings.some(x => x?.state === 'ready');
-    const stored = meetingState(ev, rec, now, on);
+    const parts = recOn && Array.isArray(r.recordings) ? r.recordings.filter(Boolean) : [];
+    const recorded = parts.some(x => x.state === 'ready');
+    const recWait = recWaitOf(parts);
+    // An ad-hoc call never waits for Teams, which keeps no transcript of it.
+    const stored = recOn && r.adhoc && meetingState(ev, rec, now, on) === 'pending' ? 'none' : meetingState(ev, rec, now, on);
     const state = recorded && ['pending', 'none'].includes(stored) && !(Array.isArray(r.docs) && r.docs.length) ? 'downloaded' : stored;
     const run = runs.get(id) || null;
     return {
@@ -366,6 +379,7 @@ export function meetingItems(s, now = Date.now()) {
       // The gap it was caught up from (`{from, to, at}`, unix seconds), or null.
       missed: r.missed || null,
       ...(recorded ? { recorded: true } : {}),
+      ...(recWait ? { recWait } : {}),
     };
   };
   const out = [];
@@ -391,10 +405,11 @@ function neverChecked(d, r, state, end, now) {
 const IN_LANE = {
   // By state, not by `online`: an in-person meeting whose transcript was imported has one too.
   // A meeting still waiting for Teams has no transcript yet: it shows with the switch, as `none`.
-  all: (m, showNone) => m.ended && (showNone || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
+  // One with a recording part shows: its transcript is being made, or failed.
+  all: (m, showNone) => m.ended && (showNone || !!m.recWait || !['none', 'offline', 'upcoming', 'pending'].includes(m.state)),
   process: m => (m.state === 'available' || m.state === 'downloaded') && !m.paused,
   ready: m => m.state === 'ready',
-  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused,
+  attention: m => m.state === 'failed' || m.state === 'blocked' || !!m.paused || m.recWait === 'failed',
   upcoming: m => m.state === 'upcoming',
 };
 // Needs you: a transcript without notes, or something only the person can sort out.

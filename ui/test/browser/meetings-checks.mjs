@@ -937,6 +937,57 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
       await page.waitForFunction(() => !document.querySelector('.rec-head-chip') && !document.querySelector('.rec-live'));
       assert(errors.length === 0, errors.join('\n'));
     });
+    // C-I1: a meeting Teams has no transcript of, recorded on this computer: its tabs show the
+    // live lines, then how far the transcription is, then a failure and Retry. An ad-hoc call
+    // never says it waits for Teams.
+    await check('recording: a meeting without a Teams transcript shows its recording, progress, failure and Retry', async () => {
+      const stamp = '2026-12-12_100000';
+      const since = Math.floor(Date.now() / 1000) - 300;
+      await page.evaluate(([since, stamp]) => {
+        window.__recPart('mtg-sprint', stamp, { start: since, state: 'recording' });
+        window.__liveRead['mtg-sprint'] = { stamp, lines: [{ n: 0, who: 'Priya Shah', text: 'Let us plan the sprint.', at: 5 }] };
+        window.__recorder({ state: 'recording', stamp, meetingId: 'mtg-sprint', since, live: { mode: 'live' } }, 'mtg-sprint');
+        location.hash = '#/meetings/mtg-sprint/transcript';
+      }, [since, stamp]);
+      await page.waitForSelector('[data-live-lines="mtg-sprint"] .rec-live-line');
+      const pageText = () => page.locator('.ws-dock[data-page="meetings"]').innerText();
+      assert(!(await pageText()).includes('Teams is still preparing'), 'no Teams explainer while it records');
+      await snap('rec-no-teams-live');
+      // Stopped: the final pass runs.
+      await page.evaluate(([stamp]) => {
+        window.__recPart('mtg-sprint', stamp, { state: 'transcribing', end: Math.floor(Date.now() / 1000) });
+        window.__recorder({ state: 'transcribing', stamp, meetingId: 'mtg-sprint', progress: 0.4 }, 'mtg-sprint');
+      }, [stamp]);
+      await page.waitForFunction(() => document.querySelector('.rec-part-busy')?.textContent.includes('40%'));
+      await page.waitForFunction(() => [...document.querySelectorAll('.ws-mtg-row[data-id="mtg-sprint"]')].some(r => r.textContent.includes('Transcribing 40%')));
+      await snap('rec-no-teams-transcribing');
+      // Failed: Retry queues it again.
+      await page.evaluate(([stamp]) => {
+        window.__recPart('mtg-sprint', stamp, { state: 'failed', error: { code: 'speech_failed', message: 'The speech library stopped.' } });
+        window.__recorder({ state: 'idle' }, null);
+      }, [stamp]);
+      await page.waitForSelector('[data-action="meeting-rec-retry"]');
+      assert((await page.locator('.ws-mtg-row[data-id="mtg-sprint"]').first().innerText()).includes('Transcription failed'), 'the row says it failed');
+      await snap('rec-no-teams-failed');
+      await page.click('[data-action="meeting-rec-retry"]');
+      await page.waitForFunction(() => window.__bridgeCalls.some(([o]) => o === 'meeting_recording_retry'));
+      const retried = await lastCall(page, 'meeting_recording_retry');
+      assert(retried.meetingId === 'mtg-sprint' && retried.stamp === stamp, JSON.stringify(retried));
+      await page.waitForFunction(() => document.querySelector('.rec-part-busy'));
+      // An ad-hoc call being transcribed.
+      await page.evaluate(() => window.__recPart('call:2026-12-12_110000', '2026-12-12_110000', { state: 'transcribing' }));
+      const adhoc = '.ws-mtg-row[data-id="call:2026-12-12_110000"]';
+      await page.waitForSelector(adhoc);
+      assert(!(await page.locator(adhoc).first().innerText()).includes('Waiting for Teams'), await page.locator(adhoc).first().innerText());
+      await page.click(adhoc);
+      await page.click('[data-action="dock-tab"][data-tab="mtg-notes"]');
+      await page.waitForFunction(() => document.querySelector('.ws-mtg-head h2')?.textContent.includes('Call with Hannah Lee'));
+      await page.waitForSelector('.rec-part-busy');
+      const text = await pageText();
+      assert(!text.includes('Waiting for Teams') && !text.includes('Teams is still preparing'), 'an ad-hoc call never waits for Teams');
+      await snap('rec-adhoc-transcribing');
+      assert(errors.length === 0, errors.join('\n'));
+    });
     await context.close().catch(() => {});
   
   }

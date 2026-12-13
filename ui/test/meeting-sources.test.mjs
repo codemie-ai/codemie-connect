@@ -413,3 +413,48 @@ test('the lines read for the meeting being recorded start the popover', async ()
   assert.equal(heard.length, 1);
   assert.deepEqual([heard[0].meetingId, heard[0].stamp, heard[0].lines.length], ['sync', '2026-12-09_120000', 2]);
 });
+
+// C-I1: a meeting whose only transcript is its recording, before a part is ready.
+test('a calendar meeting recorded now with no Teams transcript shows its tabs and live lines', () => {
+  const since = Math.floor(NOW / 1000) - 300;
+  const rec = meetingRec({ state: 'upcoming', end: iso(NOW + HOUR), transcriptIds: [], external: null, docs: [], main: null, folder: null, recordings: [part({ state: 'recording', start: since, end: undefined })] });
+  const s = snapshot({ records: [rec], recorder: { state: 'recording', stamp: STAMP, meetingId: 'sync', since, live: { mode: 'live' } } });
+  s.records = s.records.map(r => (r.kind === 'event' && r.id === 'sync' ? ev('sync', { end: iso(NOW + HOUR) }) : r));
+  const live = { segments: null, live: { stamp: STAMP, lines: [{ n: 0, who: 'Anna Koval', text: 'Let us begin.', at: 4 }] } };
+  const html = page(s, { tab: 'transcript' }, live);
+  assert.match(html, /data-tab="mtg-notes"/, 'the meeting tabs show');
+  assert.match(html, /data-live-lines="sync"/);
+  assert.match(html, /Let us begin\./);
+  assert.doesNotMatch(html, /Teams is still preparing|This meeting is still going/);
+  assert.match(page(s, { tab: 'notes' }, live), /Recording now/);
+});
+
+test('a part being transcribed shows its progress, and a failed one Retry, never Waiting for Teams', () => {
+  const pending = (state, extra = {}) => meetingRec({ state: 'pending', transcriptIds: [], external: null, docs: [], main: null, recordings: [part({ state, ...extra })] });
+  const transcribing = snapshot({ records: [pending('transcribing')], recorder: { state: 'transcribing', stamp: STAMP, meetingId: 'sync', progress: 0.42 } });
+  for (const tab of ['notes', 'transcript']) {
+    const html = page(transcribing, { tab }, { segments: null });
+    assert.match(html, /Transcribing your recording · 42%/, tab);
+    assert.doesNotMatch(html, /Teams is still preparing/, tab);
+  }
+  assert.match(page(transcribing), /Transcribing 42%/, 'the row says how far');
+  const failed = snapshot({ records: [pending('failed', { error: { code: 'speech_failed', message: 'The speech library stopped.' } })] });
+  for (const tab of ['notes', 'transcript']) {
+    const html = page(failed, { tab }, { segments: null });
+    assert.match(html, /The recording wasn’t transcribed/, tab);
+    assert.match(html, /data-action="meeting-rec-retry"[^>]*data-stamp="2026-12-09_100000"/, tab);
+  }
+  assert.match(page(failed), /Transcription failed/);
+});
+
+test('an ad-hoc call being transcribed never waits for Teams', () => {
+  const call = {
+    id: 'call:2026-12-09_100000', kind: 'meeting', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'r',
+    data: { eventId: 'call:2026-12-09_100000', title: 'Call with Anna Koval', start: iso(START), end: iso(START + HOUR / 2), state: 'pending', adhoc: { people: ['Anna Koval'] }, docs: [], recordings: [part({ state: 'transcribing' })] },
+  };
+  const s = snapshot({ records: [call] });
+  const html = meetings(s, { state: { meetings: { ...newMeetingsView(), selected: call.id, tab: 'notes' }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads({ segments: null }), dock: { layouts: {}, locked: false } });
+  assert.match(html, /Transcribing your recording/);
+  assert.match(html, /data-id="call:2026-12-09_100000"/, 'listed');
+  assert.doesNotMatch(html, /Waiting for Teams|Teams is still preparing/);
+});

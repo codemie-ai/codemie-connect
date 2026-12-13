@@ -114,10 +114,22 @@ const shownState = m => (m.run?.kind === 'meeting_notes' ? 'processing' : m.run?
  *  transcripts are off never looks like work in progress. */
 function statusOf(m, mc) {
   if (m.run && m.run.kind !== 'transcript_check') return { tone: m.run.kind === 'meeting_notes' ? 'purple' : 'info', label: `${runText(m.run)}…` };
+  const rec = recStatus(m, mc);
+  if (rec) return rec;
   if (m.paused) return { tone: 'warning', label: PAUSED[m.paused].status };
   if (m.state === 'available' && mc.saveError) return mc.saveError.code === 'cancelled' ? { tone: 'muted', label: 'Saving stopped' } : { tone: 'error', label: 'Couldn’t get the transcript' };
   if (m.state === 'upcoming') return { tone: 'muted', label: m.live ? 'On now' : m.online ? (mc.tpl.auto ? 'Notes after the meeting' : 'Upcoming') : mc.d.location || 'In person' };
   return STATES[m.state] ? { tone: STATES[m.state].tone, label: STATES[m.state].label } : { tone: 'muted', label: m.state };
+}
+
+/** Where a meeting's recording stands while nothing else gave it a transcript (`recWait`):
+ *  recording, transcribing (how far, while its pass runs) or failed; null otherwise. */
+function recStatus(m, mc) {
+  if (!m.recWait || ['available', 'downloaded', 'ready', 'failed', 'blocked'].includes(m.state)) return null;
+  if (m.recWait === 'recording') return { tone: 'error', label: 'Recording now' };
+  if (m.recWait === 'failed') return { tone: 'error', label: 'Transcription failed' };
+  const r = mc.rec?.recorder;
+  return { tone: 'info', label: r?.state === 'transcribing' ? `Transcribing ${Math.floor(Number(r.progress || 0) * 100)}%` : 'Transcribing' };
 }
 
 /** A small pill with the state, as the event card shows it. */
