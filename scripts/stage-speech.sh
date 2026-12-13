@@ -61,7 +61,11 @@ if [ -z "${NEMO_SPEECH_ARCHIVE:-}" ]; then
   fi
 fi
 GOT="$(sha "$ARCHIVE")"
-[ "$GOT" = "$SHA" ] || fail "checksum mismatch for $ARCHIVE: $GOT, expected $SHA"
+if [ "$GOT" != "$SHA" ]; then
+  # A download of ours that fails the check isn't kept (an archive given by the caller is theirs).
+  [ -n "${NEMO_SPEECH_ARCHIVE:-}" ] || rm -f "$ARCHIVE"
+  fail "checksum mismatch for $ARCHIVE: $GOT, expected $SHA"
+fi
 
 tar -xzf "$ARCHIVE" -C "$WORK"
 rm -rf "$OUT"

@@ -83,7 +83,11 @@ try {
             }
         }
         $Got = Sha $Archive
-        if ($Got -ne $b.Sha) { Fail "checksum mismatch for ${Archive}: $Got, expected $($b.Sha)" }
+        if ($Got -ne $b.Sha) {
+            # A download of ours that fails the check isn't kept (an archive given by the caller is theirs).
+            if (-not [Environment]::GetEnvironmentVariable($b.Env)) { Remove-Item $Archive -Force }
+            Fail "checksum mismatch for ${Archive}: $Got, expected $($b.Sha)"
+        }
 
         Expand-Archive -Path $Archive -DestinationPath $Work -Force
         $Bin = Join-Path (Join-Path $Work $b.Name) "bin"
