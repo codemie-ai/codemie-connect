@@ -98,6 +98,16 @@ The sidebar has four places plus an analytics shortcut.
 
 Afterwards, use your tool from a terminal as usual, for example `claude`.
 
+## Meeting recording
+
+Connect can record your Teams calls and turn them into a transcript, with the voices told apart, on this computer. It records your microphone and Teams' audio as two tracks, and writes the transcript to the meeting's folder beside the Teams transcript, so the meeting's notes and tasks can use either or both.
+
+- **Off until you install the Meeting Recorder plugin.** Without it Connect shows no recording controls and runs nothing.
+- **On-device.** Speech recognition runs in Connect. The audio never leaves your computer and is never stored in the meetings folder; it is deleted after transcription unless you keep it.
+- **Nothing records by itself.** You choose Record, Join & record, or "Always" for a calendar meeting.
+- **Setup** asks for the microphone and system audio permissions and downloads the speech models (about 860 MB) once.
+- Needs macOS 14.2 or newer (Apple Silicon), or Windows 10/11 (64-bit). Older macOS runs the rest of Connect.
+
 ## Requirements
 
 - macOS 10.15 or newer (Apple Silicon for the current release), or Windows 10/11 (64-bit)
