@@ -3,8 +3,10 @@
 //! a private aggregate device that it clocks, so changing output devices doesn't break it. It
 //! reopens when Teams' set of audio processes changes. The IO callback only copies into a ring
 //! buffer. Also the Core Audio property reads [`super::mic`] and the permission probe use.
+//!
+//! For Record now's any call, [`SystemTap`]: a global tap on every process but Connect's own.
 use super::{note, now_us, Chunk, Result, Source, SourceHealth};
-use crate::recording::detect::macos::teams_objects;
+use crate::recording::detect::macos::{process_object, teams_objects};
 use objc2::AnyThread;
 use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
@@ -394,19 +396,29 @@ pub(crate) struct Tap {
 unsafe impl Send for Tap {}
 
 impl Tap {
-    /// Taps `processes` (Core Audio process objects) mixed to mono; or every process when
-    /// `processes` is empty (the permission probe).
+    /// Taps `processes` (Core Audio process objects) mixed to mono.
     pub(crate) fn open(processes: &[AudioObjectID]) -> Result<Tap> {
+        Tap::open_with(processes, false)
+    }
+
+    /// Taps every process but `exclude` (Core Audio process objects) mixed to mono: what the
+    /// computer plays (with none left out, the permission probe).
+    pub(crate) fn open_global(exclude: &[AudioObjectID]) -> Result<Tap> {
+        Tap::open_with(exclude, true)
+    }
+
+    /// Taps `processes`, or with `global` every process but them.
+    fn open_with(processes: &[AudioObjectID], global: bool) -> Result<Tap> {
         // Before anything of 14.2's, CATapDescription among them, is touched.
         let (create, _) = tap_calls().ok_or("process taps need macOS 14.2 or later")?;
         let ids: Vec<_> = processes.iter().map(|&p| NSNumber::new_u32(p)).collect();
         let list = NSArray::from_retained_slice(&ids);
         // SAFETY: a new description of a private, unmuted mono tap.
         let desc = unsafe {
-            let d = if processes.is_empty() {
+            let d = if global {
                 CATapDescription::initMonoGlobalTapButExcludeProcesses(
                     CATapDescription::alloc(),
-                    &NSArray::new(),
+                    &list,
                 )
             } else {
                 CATapDescription::initMonoMixdownOfProcesses(CATapDescription::alloc(), &list)
@@ -516,11 +528,14 @@ impl Tap {
             kAudioObjectPropertyScopeGlobal,
         )
         .unwrap_or(0.0);
+        let tapped = if global {
+            format!("every process but {}", processes.len())
+        } else {
+            format!("{} Teams processes", processes.len())
+        };
         note(&format!(
-            "tapping {} Teams processes: {} Hz, {} channel(s) (device {device_rate} Hz)",
-            processes.len(),
-            made.rate,
-            made.channels
+            "tapping {tapped}: {} Hz, {} channel(s) (device {device_rate} Hz)",
+            made.rate, made.channels
         ));
         Ok(made)
     }
@@ -546,7 +561,9 @@ impl Tap {
     fn drain(&mut self, out: &mut Vec<Chunk>) {
         let dropped = self.counts.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
-            note(&format!("Teams' audio fell behind: {dropped} samples lost"));
+            note(&format!(
+                "the tapped audio fell behind: {dropped} samples lost"
+            ));
         }
         let n = self.cons.occupied_len() / self.channels * self.channels;
         if n == 0 {
@@ -655,5 +672,112 @@ impl Source for TeamsTap {
                 Err(e)
             }
         }
+    }
+}
+
+/// What the computer plays, Connect's own process left out: a global tap, reopened when it fails
+/// (Record now's any call).
+pub struct SystemTap {
+    tap: Option<Tap>,
+    /// Why the last open failed.
+    failed: Option<String>,
+}
+
+impl SystemTap {
+    pub(crate) fn new() -> SystemTap {
+        SystemTap {
+            tap: None,
+            failed: None,
+        }
+    }
+}
+
+impl Source for SystemTap {
+    fn poll(&mut self) -> SourceHealth {
+        if let Some(why) = &self.failed {
+            return SourceHealth::Restart(why.clone());
+        }
+        match &self.tap {
+            None => SourceHealth::Reopen,
+            Some(t) if !t.alive() => SourceHealth::Restart("the system audio tap stopped".into()),
+            Some(_) => SourceHealth::Ok,
+        }
+    }
+
+    fn drain(&mut self, out: &mut Vec<Chunk>) {
+        if let Some(t) = self.tap.as_mut() {
+            t.drain(out);
+        }
+    }
+
+    fn reopen(&mut self) -> Result<()> {
+        self.tap = None;
+        self.failed = None;
+        // Connect has no process object until it has done audio: then nothing is left out.
+        let connect: Vec<_> = process_object(std::process::id()).into_iter().collect();
+        match Tap::open_global(&connect) {
+            Ok(t) => {
+                self.tap = Some(t);
+                Ok(())
+            }
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::detect::macos::process_pid;
+    use std::time::{Duration, Instant};
+
+    /// The global tap hears another process play: a 1 kHz tone through `afplay`. Needs System
+    /// Audio Recording for the test binary (or its terminal); without it the tap hears silence.
+    /// `cargo test --lib recording::capture::tap_macos::tests::system_tap_hears_another_process -- --ignored --exact`
+    #[test]
+    #[ignore = "plays a tone and taps this Mac's audio"]
+    fn system_tap_hears_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let tone = dir.path().join("tone.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&tone, spec).unwrap();
+        for i in 0..44_100 * 5 {
+            let s = (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin();
+            w.write_sample((s * 0.5 * i16::MAX as f32) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+
+        let mut tap = SystemTap::new();
+        assert_eq!(tap.poll(), SourceHealth::Reopen, "the first check opens it");
+        tap.reopen().expect("the global tap opens");
+        assert_eq!(tap.poll(), SourceHealth::Ok);
+        let mut player = std::process::Command::new("afplay")
+            .arg(&tone)
+            .spawn()
+            .expect("afplay starts");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (mut peak, mut out, mut pid) = (0.0f32, Vec::new(), None);
+        while (peak < 0.05 || pid.is_none()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            tap.drain(&mut out);
+            for c in out.drain(..) {
+                peak = c.samples.iter().fold(peak, |m, s| m.max(s.abs()));
+            }
+            // Once it plays, afplay's process object reads back its pid: the pid the any-call
+            // mic probe and the tap's exclusion of Connect go by.
+            pid = process_object(player.id()).and_then(process_pid);
+        }
+        let _ = player.kill();
+        let _ = player.wait();
+        assert!(peak >= 0.05, "heard only {peak} within 3 s");
+        assert_eq!(pid, Some(player.id() as i32));
     }
 }

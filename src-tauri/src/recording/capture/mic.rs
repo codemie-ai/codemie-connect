@@ -4,6 +4,9 @@
 //! (virtual devices ignored), its capture session's endpoint on Windows. With no Teams mic found
 //! for [`MIC_FALLBACK_S`] it records the default input. Once Teams lets the mic go (you left the
 //! call), it writes silence, so the room is never recorded.
+//!
+//! For Record now's any call ([`Mic::any`]) there is no Teams to follow: it records the default
+//! input at once, and writes silence while no app other than Connect holds a microphone.
 use super::{note, now_us, Chunk, Result, Source, SourceHealth, MIC_FALLBACK_S};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -417,6 +420,8 @@ pub struct Mic {
     released: bool,
     /// Why the last open failed.
     failed: Option<String>,
+    /// Record now's any call: the default input, silent while no other app holds a microphone.
+    any: bool,
 }
 
 impl Mic {
@@ -428,6 +433,15 @@ impl Mic {
             since: Instant::now(),
             released: false,
             failed: None,
+            any: false,
+        }
+    }
+
+    /// The mic of Record now's any call.
+    pub(crate) fn any() -> Mic {
+        Mic {
+            any: true,
+            ..Mic::new()
         }
     }
 }
@@ -449,13 +463,17 @@ impl Source for Mic {
         if let Some(why) = &self.failed {
             return SourceHealth::Restart(format!("the microphone failed: {why}"));
         }
-        let (teams, held) = teams_input();
+        let (teams, held) = if self.any {
+            (None, !crate::recording::detect::mic_apps().is_empty())
+        } else {
+            teams_input()
+        };
         self.released = self.input.is_some() && !held;
         self.want = match teams {
             Some(id) => Some(Want::Teams(id)),
             // Teams let go, or its device can't be told: what's open stays.
             None if self.input.is_some() => None,
-            None if self.since.elapsed() >= Duration::from_secs(MIC_FALLBACK_S) => {
+            None if self.any || self.since.elapsed() >= Duration::from_secs(MIC_FALLBACK_S) => {
                 Some(Want::Default)
             }
             None => None,

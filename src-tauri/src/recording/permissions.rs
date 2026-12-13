@@ -212,7 +212,7 @@ mod imp {
                 }
                 // A tap on every process for 1.5 s: macOS asks the first time. Only sound proves
                 // the permission; a refused tap still runs, giving silence.
-                let result = match crate::recording::capture::tap_macos::Tap::open(&[]) {
+                let result = match crate::recording::capture::tap_macos::Tap::open_global(&[]) {
                     Ok(tap) => {
                         std::thread::sleep(Duration::from_millis(1_500));
                         let (cycles, heard) = tap.heard();

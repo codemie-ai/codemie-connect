@@ -3,12 +3,74 @@
 //! person rejoins, so a rejoin within it is the same call. A [`CallDetector`] answers whether Teams
 //! holds the microphone now (Core Audio process objects on macOS, capture sessions on Windows);
 //! [`CallTracker`] turns those answers, asked once a second, into [`CallEvent`]s.
+//!
+//! For Record now's any call, [`mic_apps`] answers which apps other than Connect hold the
+//! microphone, named by [`app_name`].
 #[cfg(test)]
 pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
 pub mod windows;
+
+use std::collections::HashSet;
+
+/// The apps that name an any call ("Zoom call · 14:05", spec addendum): macOS bundle ids, matched
+/// by prefix (a helper's id extends its app's)...
+const BUNDLES: [(&str, &str); 7] = [
+    ("us.zoom.xos", "Zoom"),
+    ("com.tinyspeck.slackmacgap", "Slack"),
+    ("com.microsoft.teams2", "Teams"),
+    ("com.microsoft.teams", "Teams"),
+    ("com.cisco.webex", "Webex"),
+    ("com.hnc.Discord", "Discord"),
+    ("com.apple.FaceTime", "FaceTime"),
+];
+/// ...and Windows executables, lowercase, matched whole (and `webex*.exe`, in [`app_name`]).
+const EXES: [(&str, &str); 6] = [
+    ("zoom.exe", "Zoom"),
+    ("slack.exe", "Slack"),
+    ("ms-teams.exe", "Teams"),
+    ("teams.exe", "Teams"),
+    ("discord.exe", "Discord"),
+    ("ciscocollabhost.exe", "Webex"),
+];
+
+/// The name of the app with macOS bundle id or lowercase Windows executable `id` ("Zoom"), when
+/// the spec's table names it; `None` for any other app, a browser among them.
+pub fn app_name(id: &str) -> Option<&'static str> {
+    BUNDLES
+        .iter()
+        .find(|(bundle, _)| id.starts_with(bundle))
+        .or_else(|| EXES.iter().find(|(exe, _)| id == *exe))
+        .map(|(_, name)| *name)
+        .or_else(|| (id.starts_with("webex") && id.ends_with(".exe")).then_some("Webex"))
+}
+
+/// The apps holding the microphone, from the bundle ids or executables of the processes doing
+/// so: one entry per app the table names (its helpers counted once), one `None` per other id.
+fn apps(ids: impl IntoIterator<Item = String>) -> Vec<Option<String>> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter_map(|id| {
+            let name = app_name(&id);
+            let key = (name, if name.is_some() { String::new() } else { id });
+            seen.insert(key).then(|| name.map(str::to_string))
+        })
+        .collect()
+}
+
+/// The apps other than Connect (every process of its own id left out) holding the microphone
+/// now, one entry each: `Some(name)` when [`app_name`] names it ([`super::MicApps`]). Kept
+/// briefly for every caller, as [`CallDetector::teams_mic`]'s answer is.
+pub fn mic_apps() -> Vec<Option<String>> {
+    #[cfg(target_os = "macos")]
+    return macos::mic_apps();
+    #[cfg(windows)]
+    return self::windows::mic_apps();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    return Vec::new();
+}
 
 /// The microphone let go this long (ms) ends the call...
 pub const RELEASE_MS: i64 = 2_000;
@@ -140,5 +202,60 @@ mod tests {
         held.extend(seconds(false, 8));
         held.extend(seconds(true, 10));
         assert_eq!(run(&held), [CallEvent::Started { at: 0 }]);
+    }
+
+    /// The spec addendum's table, row by row, and apps it doesn't name.
+    #[test]
+    fn app_name_follows_the_table() {
+        let named = [
+            ("us.zoom.xos", "Zoom"),
+            ("com.tinyspeck.slackmacgap", "Slack"),
+            ("com.microsoft.teams2", "Teams"),
+            ("com.microsoft.teams", "Teams"),
+            ("com.cisco.webex", "Webex"),
+            ("com.hnc.Discord", "Discord"),
+            ("com.apple.FaceTime", "FaceTime"),
+            ("zoom.exe", "Zoom"),
+            ("slack.exe", "Slack"),
+            ("ms-teams.exe", "Teams"),
+            ("teams.exe", "Teams"),
+            ("discord.exe", "Discord"),
+            ("webex.exe", "Webex"),
+            ("ciscocollabhost.exe", "Webex"),
+            // Helpers extend their app's bundle id; `webex*.exe` is any Webex executable.
+            ("com.microsoft.teams2.helper.renderer", "Teams"),
+            ("com.cisco.webexmeetingsapp", "Webex"),
+            ("webexhost.exe", "Webex"),
+        ];
+        for (id, name) in named {
+            assert_eq!(app_name(id), Some(name), "{id}");
+        }
+        for id in [
+            "com.google.Chrome",
+            "chrome.exe",
+            "com.apple.Safari",
+            "",
+            "webex",
+        ] {
+            assert_eq!(app_name(id), None, "{id}");
+        }
+    }
+
+    /// An app holding the mic from several processes (its helpers) is one entry; apps the table
+    /// doesn't name are one `None` each.
+    #[test]
+    fn an_app_with_several_processes_counts_once() {
+        let ids = [
+            "com.microsoft.teams2.helper.renderer",
+            "com.google.Chrome.helper",
+            "com.microsoft.teams2",
+            "com.google.Chrome.helper",
+            "com.apple.WebKit.GPU",
+        ];
+        assert_eq!(
+            apps(ids.map(String::from)),
+            [Some("Teams".to_string()), None, None]
+        );
+        assert_eq!(apps(Vec::new()), Vec::<Option<String>>::new());
     }
 }

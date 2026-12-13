@@ -1,7 +1,8 @@
 //! macOS (14.2+): Teams holds the microphone when one of its Core Audio process objects (bundle id
 //! `com.microsoft.teams2` or `com.microsoft.teams`, or one of their helpers) runs audio input. Reading
-//! the process object list and "running input" needs no permission. The list of Teams' objects is
-//! kept [`LIST_FOR`] and the answer [`ANSWER_FOR`], process-wide, so every caller shares one query.
+//! the process object list and "running input" needs no permission. The list of process objects is
+//! kept [`LIST_FOR`] and the answers [`ANSWER_FOR`], process-wide, so every caller shares one query.
+//! [`mic_apps`] asks the same of every process object but Connect's own (by pid).
 //! Called through the C API directly (two Core Audio and two Core Foundation functions).
 use super::CallDetector;
 use std::ffi::{c_char, c_void};
@@ -22,6 +23,8 @@ const SYSTEM_OBJECT: u32 = 1;
 const PROCESS_OBJECT_LIST: u32 = four_cc(b"prs#");
 const PROCESS_BUNDLE_ID: u32 = four_cc(b"pbid");
 const PROCESS_RUNNING_INPUT: u32 = four_cc(b"piri");
+const PROCESS_PID: u32 = four_cc(b"ppid");
+const TRANSLATE_PID: u32 = four_cc(b"id2p");
 const SCOPE_GLOBAL: u32 = four_cc(b"glob");
 const ELEMENT_MAIN: u32 = 0;
 const UTF8: u32 = 0x0800_0100;
@@ -115,6 +118,32 @@ fn process_objects() -> Vec<u32> {
     ids
 }
 
+/// The Core Audio process object of process `pid`, once it has one (it has done audio).
+pub fn process_object(pid: u32) -> Option<u32> {
+    let pid = pid as i32;
+    let mut id = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: the qualifier is the `pid_t` the translation takes; `id` is a `u32` of `size` bytes
+    // that Core Audio writes at most `size` bytes into.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM_OBJECT,
+            &address(TRANSLATE_PID),
+            std::mem::size_of::<i32>() as u32,
+            (&pid as *const i32).cast(),
+            &mut size,
+            (&mut id as *mut u32).cast(),
+        )
+    };
+    // 0 is kAudioObjectUnknown: the process has no object.
+    (status == 0 && id != 0).then_some(id)
+}
+
+/// The pid of process object `id`.
+pub(crate) fn process_pid(id: u32) -> Option<i32> {
+    get(id, PROCESS_PID)
+}
+
 /// The bundle id of process object `id`, when it has one.
 fn bundle_id(id: u32) -> Option<String> {
     let cf: usize = get(id, PROCESS_BUNDLE_ID)?;
@@ -149,27 +178,43 @@ fn is_teams(bundle: &str) -> bool {
 
 #[derive(Default)]
 struct Shared {
+    /// Every process object, with its bundle id.
+    objects: Vec<(u32, Option<String>)>,
     teams: Vec<u32>,
     listed: Option<Instant>,
     answer: Option<(Instant, bool)>,
+    /// [`mic_apps`]'s answer.
+    apps: Option<(Instant, Vec<Option<String>>)>,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    objects: Vec::new(),
     teams: Vec::new(),
     listed: None,
     answer: None,
+    apps: None,
 });
 
-/// Lists Teams' process objects again once the list is [`LIST_FOR`] old.
+/// Lists the process objects, and Teams' among them, again once the list is [`LIST_FOR`] old.
 fn list(s: &mut Shared, now: Instant) {
     if s.listed.is_none_or(|at| now.duration_since(at) >= LIST_FOR) {
-        s.teams = process_objects()
+        s.objects = process_objects()
             .into_iter()
-            .filter(|&id| bundle_id(id).is_some_and(|b| is_teams(&b)))
+            .map(|id| (id, bundle_id(id)))
+            .collect();
+        s.teams = s
+            .objects
+            .iter()
+            .filter(|(_, b)| b.as_deref().is_some_and(is_teams))
+            .map(|(id, _)| *id)
             .collect();
         s.teams.sort_unstable();
         s.listed = Some(now);
     }
+}
+
+fn running_input(id: u32) -> bool {
+    get::<u32>(id, PROCESS_RUNNING_INPUT).is_some_and(|v| v != 0)
 }
 
 /// Teams' Core Audio process objects, sorted (the list shared with [`teams_mic`]).
@@ -189,12 +234,31 @@ pub fn teams_mic() -> bool {
         }
     }
     list(&mut s, now);
-    let held = s
-        .teams
-        .iter()
-        .any(|&id| get::<u32>(id, PROCESS_RUNNING_INPUT).is_some_and(|v| v != 0));
+    let held = s.teams.iter().any(|&id| running_input(id));
     s.answer = Some((now, held));
     held
+}
+
+/// The apps other than Connect whose processes run audio input now, by bundle id
+/// ([`super::mic_apps`]; kept [`ANSWER_FOR`] for every caller).
+pub fn mic_apps() -> Vec<Option<String>> {
+    let mut s = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    if let Some((at, apps)) = &s.apps {
+        if now.duration_since(*at) < ANSWER_FOR {
+            return apps.clone();
+        }
+    }
+    list(&mut s, now);
+    let own = std::process::id() as i32;
+    let holders = s
+        .objects
+        .iter()
+        .filter(|&&(id, _)| running_input(id) && process_pid(id) != Some(own))
+        .map(|(_, bundle)| bundle.clone().unwrap_or_default());
+    let apps = super::apps(holders);
+    s.apps = Some((now, apps.clone()));
+    apps
 }
 
 /// The detector the watcher uses: the shared query above.

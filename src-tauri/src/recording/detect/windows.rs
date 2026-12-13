@@ -1,7 +1,8 @@
 //! Windows (build 19041+): Teams holds the microphone when an active audio session on a capture
 //! endpoint belongs to a process in Teams' tree (`ms-teams.exe` or `teams.exe` and everything they
-//! started, their WebView2 children among them). The tree is kept [`TREE_FOR`] and the answer
-//! [`ANSWER_FOR`], process-wide, so every caller shares one query.
+//! started, their WebView2 children among them). The tree is kept [`TREE_FOR`] and the answers
+//! [`ANSWER_FOR`], process-wide, so every caller shares one query. [`mic_apps`] asks the same of
+//! every process but Connect's own.
 use super::CallDetector;
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
@@ -30,13 +31,13 @@ const ANSWER_FOR: Duration = Duration::from_millis(750);
 /// second).
 const ENDPOINT_FOR: Duration = Duration::from_millis(1_500);
 
-/// Teams' processes and every process they started, by id.
-fn teams_tree() -> HashSet<u32> {
+/// Every process: its id, its parent's id and its executable, lowercase.
+fn processes() -> Vec<(u32, u32, String)> {
     let mut all: Vec<(u32, u32, String)> = Vec::new();
     // SAFETY: a process snapshot walked with a correctly sized entry, then closed.
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return HashSet::new();
+            return all;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -55,6 +56,12 @@ fn teams_tree() -> HashSet<u32> {
         }
         let _ = CloseHandle(snap);
     }
+    all
+}
+
+/// Teams' processes and every process they started, by id.
+fn teams_tree() -> HashSet<u32> {
+    let all = processes();
     let mut tree: HashSet<u32> = all
         .iter()
         .filter(|(_, _, exe)| TEAMS.contains(&exe.as_str()))
@@ -95,9 +102,9 @@ pub fn com() {
     COM.with(|_| ());
 }
 
-/// The endpoints of `flow` with an audio session of a process in `tree`, by endpoint id, and
-/// whether that session is active.
-fn sessions(flow: EDataFlow, tree: &HashSet<u32>) -> windows::core::Result<Vec<(String, bool)>> {
+/// Every audio session on the active endpoints of `flow`: its endpoint's id, its process's id,
+/// and whether it is active.
+fn all_sessions(flow: EDataFlow) -> windows::core::Result<Vec<(String, u32, bool)>> {
     com();
     let mut found = Vec::new();
     // SAFETY: COM calls on this thread's apartment, joined above; the id string COM allocates is
@@ -107,6 +114,12 @@ fn sessions(flow: EDataFlow, tree: &HashSet<u32>) -> windows::core::Result<Vec<(
         let endpoints = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         for i in 0..endpoints.GetCount()? {
             let endpoint = endpoints.Item(i)?;
+            let raw = endpoint.GetId()?;
+            let id = raw.to_string();
+            CoTaskMemFree(Some(raw.0 as *const _));
+            let Ok(id) = id else {
+                continue;
+            };
             let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None)?;
             let list = manager.GetSessionEnumerator()?;
             for j in 0..list.GetCount()? {
@@ -114,20 +127,24 @@ fn sessions(flow: EDataFlow, tree: &HashSet<u32>) -> windows::core::Result<Vec<(
                 let Ok(control) = session.cast::<IAudioSessionControl2>() else {
                     continue;
                 };
-                if !control.GetProcessId().is_ok_and(|pid| tree.contains(&pid)) {
+                let (Ok(pid), Ok(state)) = (control.GetProcessId(), session.GetState()) else {
                     continue;
-                }
-                let active = session.GetState()? == AudioSessionStateActive;
-                let raw = endpoint.GetId()?;
-                let id = raw.to_string();
-                CoTaskMemFree(Some(raw.0 as *const _));
-                if let Ok(id) = id {
-                    found.push((id, active));
-                }
+                };
+                found.push((id.clone(), pid, state == AudioSessionStateActive));
             }
         }
     }
     Ok(found)
+}
+
+/// The endpoints of `flow` with an audio session of a process in `tree`, by endpoint id, and
+/// whether that session is active.
+fn sessions(flow: EDataFlow, tree: &HashSet<u32>) -> windows::core::Result<Vec<(String, bool)>> {
+    Ok(all_sessions(flow)?
+        .into_iter()
+        .filter(|(_, pid, _)| tree.contains(pid))
+        .map(|(id, _, active)| (id, active))
+        .collect())
 }
 
 /// Whether an active capture session belongs to a process in `tree`.
@@ -179,6 +196,8 @@ struct Shared {
     tree: HashSet<u32>,
     listed: Option<Instant>,
     answer: Option<(Instant, bool)>,
+    /// [`mic_apps`]'s answer.
+    apps: Option<(Instant, Vec<Option<String>>)>,
 }
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
@@ -200,6 +219,40 @@ pub fn teams_mic() -> bool {
     let held = !s.tree.is_empty() && capturing(&s.tree).unwrap_or(false);
     s.answer = Some((now, held));
     held
+}
+
+/// The executables of the processes other than Connect with an active capture session.
+fn mic_holders() -> windows::core::Result<Vec<String>> {
+    let own = std::process::id();
+    let pids: HashSet<u32> = all_sessions(eCapture)?
+        .into_iter()
+        .filter(|&(_, pid, active)| active && pid != own)
+        .map(|(_, pid, _)| pid)
+        .collect();
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(processes()
+        .into_iter()
+        .filter(|(pid, _, _)| pids.contains(pid))
+        .map(|(_, _, exe)| exe)
+        .collect())
+}
+
+/// The apps other than Connect capturing audio now, by executable ([`super::mic_apps`]; kept
+/// [`ANSWER_FOR`] for every caller).
+pub fn mic_apps() -> Vec<Option<String>> {
+    let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let s = guard.get_or_insert_with(Shared::default);
+    let now = Instant::now();
+    if let Some((at, apps)) = &s.apps {
+        if now.duration_since(*at) < ANSWER_FOR {
+            return apps.clone();
+        }
+    }
+    let apps = super::apps(mic_holders().unwrap_or_default());
+    s.apps = Some((now, apps.clone()));
+    apps
 }
 
 /// The detector the watcher uses: the shared query above.

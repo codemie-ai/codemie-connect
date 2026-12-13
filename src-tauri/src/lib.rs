@@ -214,6 +214,8 @@ pub fn run() {
                     open: Box::new(recording::capture::system_sources),
                     open_any: Box::new(recording::capture::any_sources),
                 });
+                // Which other apps hold the microphone: an any-call part ends after they let go.
+                recorder.set_mic_apps(Box::new(recording::detect::mic_apps));
                 // Speech on this computer, from the models downloaded into the data folder.
                 let models = recording::speech::models::models_dir(&core.paths.data);
                 recorder.set_transcriber(Box::new(move || {

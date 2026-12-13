@@ -895,7 +895,7 @@ pub fn system_sources() -> Result<Sources> {
     {
         Ok(Sources {
             mic: Box::new(mic::Mic::new()),
-            remote: Box::new(loopback_windows::TeamsLoopback::new()),
+            remote: Box::new(loopback_windows::Loopback::teams()),
         })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -905,7 +905,27 @@ pub fn system_sources() -> Result<Sources> {
 }
 
 /// Record now's sources for any call: the microphone and what the computer plays, Connect left
-/// out. For now Teams' own ([`system_sources`]) until the platform's are wired in.
+/// out (a global tap on macOS, the default output's loopback on Windows).
 pub fn any_sources() -> Result<Sources> {
-    system_sources()
+    #[cfg(target_os = "macos")]
+    {
+        if !super::permissions::taps_supported() {
+            return Err("Recording needs macOS 14.2 or later.".into());
+        }
+        Ok(Sources {
+            mic: Box::new(mic::Mic::any()),
+            remote: Box::new(tap_macos::SystemTap::new()),
+        })
+    }
+    #[cfg(windows)]
+    {
+        Ok(Sources {
+            mic: Box::new(mic::Mic::any()),
+            remote: Box::new(loopback_windows::Loopback::system()),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Err("Recording needs macOS or Windows.".into())
+    }
 }
