@@ -17,6 +17,7 @@ import {
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { menu, dotsSummary } from './view-meeting-tabs.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -186,34 +187,61 @@ function reader(s, m, zone, state = {}) {
   const thread = fullThread.slice(-12).reverse();
   const unavailable = d.unavailable || d.deleted;
   const recipients = (d.to || []).map(r => r.emailAddress?.name || r.emailAddress?.address).filter(Boolean);
-  const laneOptions = LANES.filter(([k]) => k !== 'decisions');
+  const archived = d.lifecycle === 'archived';
+  // Why it's in this lane: quiet text beside the lane badge it explains, not a row of its own.
+  const why = d.reason || (d.lane === 'critical' ? 'matched a critical rule' : '');
+  const reason = why ? `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}${d.lane === 'critical' && d.acknowledgedAt ? ' · seen' : ''}</span>` : '';
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${badge(isChat ? 'Teams' : 'Outlook', 'neutral')}${d.lifecycle === 'archived' ? badge('Archived', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
-        ${avatar({ name: d.from || '?', size: 40, seed: d.fromAddress || d.fromId || d.from })}
+        <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 40, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
         <div><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${d.fromAddress ? `<span>${e(d.fromAddress)}</span>` : ''}${recipients.length ? `<span class="ws-muted">To ${e(recipients.slice(0, 4).join(', '))}${recipients.length > 4 ? ` +${recipients.length - 4}` : ''}</span>` : ''}</div>
         <time>${e(formatDateTime(d.at, zone))}</time>
       </div>
-      <div class="ws-read-actions">
-        ${d.url ? button(isChat ? 'Open in Teams' : 'Open in Outlook', { action: 'source', iconName: 'external', variant: 'primary', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
-        ${button(d.lifecycle === 'archived' ? 'Restore' : 'Done', { action: 'message-archive', iconName: d.lifecycle === 'archived' ? 'inbox' : 'check', attrs: { 'data-id': m.id }, title: d.lifecycle === 'archived' ? 'Move back to the Inbox' : 'Archive in Connect' })}
-        <details class="ws-menu"><summary class="ws-btn ws-btn-secondary">${icon('snooze')}<span>Snooze</span></summary><div class="ws-menu-panel">${SNOOZE.map(([value, label]) => `<button type="button" class="ws-menu-item" data-action="message-snooze" data-id="${e(m.id)}" data-preset="${value}">${e(label)}</button>`).join('')}</div></details>
-        ${summaryButton(s, m, state, { thread: fullThread, unavailable })}
-        <span class="ws-read-lane">${select(laneOptions, d.lane, { 'data-action': 'message-lane', 'data-id': m.id, 'aria-label': 'Move to lane' })}${button('', { action: 'commitment', iconName: 'check-circle', variant: 'ghost', title: 'Add a task from this message', attrs: { 'data-id': m.id } })}</span>
-        ${d.lane === 'critical' && !d.acknowledgedAt ? button('Acknowledge', { action: 'message-ack', variant: 'danger', iconName: 'bell', attrs: { 'data-id': m.id } }) : ''}
-      </div>
+      ${readerActions(s, m, state, { isChat, archived, thread: fullThread, unavailable })}
+      ${summarySection(s, m, zone, state)}
     </header>
     ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
-    ${d.reason ? `<p class="ws-inline-note">${icon('info')}<span><strong>Why it's here:</strong> ${e(d.reason)}</span></p>` : ''}
-    ${summarySection(s, m, zone, state)}
     ${replyForm(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
       <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
     </div>`).join('')}</div>
   </article>`;
+}
+
+/** Actions the reader's row shows when it is wide enough, in this order, and folds into its •••
+ *  menu otherwise (container queries on `.ws-read-actions`, workspace.css): an action is in one
+ *  place at a time. A plugin's actions will join this list (`message.menu`). */
+const READER_EXTRAS = [
+  { label: 'Add a task', action: 'commitment', iconName: 'check-circle', title: 'Add a task from this message' },
+  { label: 'Copy link', action: 'message-copy-link', iconName: 'link', title: 'Copy the link to this message', needsUrl: true },
+];
+
+/** The reader's one row of actions, in a fixed order whatever the message: Done (primary),
+ *  Snooze ▾, Move to ▾, Summarize, the extras that fit, then Open in Outlook/Teams and •••. */
+function readerActions(s, m, state, { isChat, archived, thread, unavailable }) {
+  const d = m.data;
+  const id = { 'data-id': m.id };
+  const extras = READER_EXTRAS.filter(x => !x.needsUrl || d.url);
+  const snooze = menu(`snooze-${m.id}`, `<summary class="ws-btn ws-btn-secondary" title="Snooze">${icon('snooze')}<span>Snooze</span>${icon('chevron-down')}</summary>`,
+    SNOOZE.map(([value, label]) => [label, 'message-snooze', { ...id, 'data-preset': value }, 'clock']), { right: false });
+  const move = menu(`lane-${m.id}`, `<summary class="ws-btn ws-btn-secondary" title="Move to another lane">${icon('swap')}<span>Move to</span>${icon('chevron-down')}</summary>`,
+    [['#', 'Move to lane'], ...LANES.filter(([k]) => k !== 'decisions').map(([k, label]) => [label, 'message-lane', { ...id, 'data-lane': k, 'aria-checked': String(k === d.lane) }])], { right: false });
+  const more = menu(`more-${m.id}`, dotsSummary('More for this message'),
+    extras.map((x, i) => [x.label, x.action, { ...id, 'data-extra': String(i + 1) }, x.iconName]));
+  return `<div class="ws-read-actions">
+    ${button(archived ? 'Restore' : 'Done', { action: 'message-archive', variant: 'primary', iconName: archived ? 'inbox' : 'check', attrs: id, title: archived ? 'Move back to the Inbox' : 'Done in Connect' })}
+    ${snooze}
+    ${move}
+    ${summaryControl(s, m, state, { thread, unavailable })}
+    ${extras.map((x, i) => button(x.label, { action: x.action, variant: 'ghost', iconName: x.iconName, title: x.title, attrs: { ...id, 'data-extra': String(i + 1) } })).join('')}
+    <span class="ws-spacer"></span>
+    ${d.url ? button(isChat ? 'Open in Teams' : 'Open in Outlook', { action: 'source', variant: 'ghost', iconName: 'external', title: isChat ? 'Open in Teams' : 'Open in Outlook', attrs: { 'data-kind': 'message', ...id } }) : ''}
+    ${more}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- thread summary (DESIGN 6.5)
@@ -230,12 +258,25 @@ function summaryParts(s, m, state) {
   return { key, summary, job, running, failure };
 }
 
-/** Summarize: only on a long conversation with no summary yet (a summary shows its card instead). */
-function summaryButton(s, m, state, { thread, unavailable }) {
-  if (unavailable || !claudeAvailable(state.ai) || !summaryOffered(thread)) return '';
-  const { summary, running, failure } = summaryParts(s, m, state);
-  if (summary || running || failure) return '';
-  return button('Summarize', { action: 'ai-summarize', variant: 'magic', iconName: 'spark', title: 'Summarize this conversation with Claude', attrs: { 'data-id': m.id } });
+/** Summarize keeps its place in the row; its label follows the summary's life: Summarize →
+ *  Summarizing… → Summary ▴/▾ (shows or hides its panel under the row) → Summary · new when
+ *  messages arrived since. On a short conversation it is there but disabled, so the row never
+ *  changes length. */
+function summaryControl(s, m, state, { thread, unavailable }) {
+  if (unavailable || !claudeAvailable(state.ai)) return '';
+  const { key, summary, running, failure } = summaryParts(s, m, state);
+  const base = { action: 'ai-summarize', variant: 'magic', iconName: 'spark', attrs: { 'data-id': m.id } };
+  // Running: it stays, says so, and cannot start a second run.
+  if (running) return button('Summarizing…', { ...base, disabled: true, className: 'ws-busy', title: 'Claude is summarizing; the result opens below', attrs: { ...base.attrs, 'aria-busy': 'true' } });
+  // Failed: the note below carries the one action that fixes it; dismissing it frees the button.
+  if (failure && !summary) return button('Summarize', { ...base, disabled: true, title: 'See the note below' });
+  if (summary) {
+    const open = !state.summaryUi?.[key]?.collapsed;
+    const label = summary.data.stale ? 'Summary · new' : 'Summary';
+    return button(label, { ...base, action: 'summary-toggle', iconRight: open ? 'chevron-up' : 'chevron-down', title: `${open ? 'Hide' : 'Show'} the summary${summary.data.stale ? '; new messages since it was made' : ''}`, attrs: { 'data-key': key, 'aria-expanded': String(open), 'aria-controls': 'summary-body' } });
+  }
+  if (!summaryOffered(thread)) return button('Summarize', { ...base, disabled: true, title: 'Short conversation: nothing to summarize yet' });
+  return button('Summarize', { ...base, title: 'Summarize this conversation with Claude' });
 }
 
 function summarySection(s, m, zone, state) {
@@ -258,12 +299,11 @@ function summarySection(s, m, zone, state) {
   }).join('');
   const p = d.provenance || {};
   const refresh = (variant) => button('Refresh', { action: 'ai-summarize', variant, size: 'sm', iconName: 'refresh', title: 'Summarize again with the newest messages', disabled: running, attrs: { 'data-id': m.id } });
-  return `<section class="ws-summary${d.stale ? ' ws-summary-stale' : ''}" aria-label="Thread summary" data-key="${e(key)}">
+  return `<section class="ws-summary${d.stale ? ' ws-summary-stale' : ''}" aria-label="Thread summary" data-key="${e(key)}" id="summary-body"${open ? '' : ' hidden'}>
     <header class="ws-summary-head">
       <h3>${icon('spark')}Summary</h3>
-      <button type="button" class="ws-summary-toggle" data-action="summary-toggle" data-key="${e(key)}" aria-expanded="${open}" aria-controls="summary-body" aria-label="Summary" title="Collapse or expand the summary">${icon('chevron-down')}</button>
     </header>
-    <div class="ws-summary-body" id="summary-body"${open ? '' : ' hidden'}>
+    <div class="ws-summary-body">
       <p class="ws-summary-text">${e(d.text)}</p>
       ${d.asks?.length ? `<div class="ws-summary-asks"><span class="ws-field-label">Asked of you</span><ul>${asks}</ul></div>` : ''}
       ${running ? runningRow(job, { verb: 'Summarizing', hint: '' }) : ''}
@@ -319,22 +359,24 @@ function replyForm(s, m, zone, state) {
   // A failure older than the draft that followed it is history; a dismissed one stays dismissed.
   const failure = !running && job && !(state.draftDismissed || []).includes(job.id) && !(ai && (ai.updatedAt || 0) > (job.dueAt || 0)) ? draftError(job, state.ai) : null;
   const showAi = !!ai && !box.confirm && (box.fromAi || ui.seen === ai.revision);
-  // Own Outlook messages cannot be answered through Review & send, so there is nothing to draft.
-  const draftable = isChat || !d.isMine;
-  const popover = draftable && state.draftPopover?.key === key ? draftPopover(m, state) : '';
+  // Your own Outlook message is followed up: Review & send addresses its To and Cc, without you.
+  const followUp = !isChat && d.isMine === true;
+  const popover = state.draftPopover?.key === key ? draftPopover(m, state) : '';
   // Outlook mail to several people: who the reply goes to, as native would choose unless changed.
-  const people = !isChat && !d.isMine && canSend ? mailRecipientCount(d) : 0;
+  const people = !isChat && !followUp && canSend ? mailRecipientCount(d) : 0;
   const replyAll = people >= 2 ? (state.replyAllChoice?.id === m.id ? state.replyAllChoice.all === true : replyAllDefault(people)) : null;
+  const goesTo = followUp && canSend ? followUpNames(d, s.connection?.email) : [];
   return `<form class="ws-reply${showAi || running ? ' ws-reply-ai' : ''}" data-form="reply" data-id="${e(m.id)}" data-key="${e(key)}">
       <div class="ws-reply-head">
-        <label class="ws-field-label" for="reply-body">${icon('reply')}Your reply</label>
+        <label class="ws-field-label" for="reply-body">${icon('reply')}${followUp ? 'Your follow-up' : 'Your reply'}</label>
         ${replyAll === null ? '' : `<span class="ws-reply-to">${select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: 'reply-all', 'data-action': 'inbox-reply-all', 'data-id': m.id, 'aria-label': 'Send the reply to', title: `${people} people are on To and Cc` })}</span>`}
-        ${draftable ? draftTrigger(m, state, { running, unavailable, open: !!popover }) : ''}
+        ${draftTrigger(m, state, { running, unavailable, open: !!popover })}
       </div>
+      ${goesTo.length ? `<p class="ws-muted ws-hint">Goes to ${e(goesTo.join(', '))}</p>` : ''}
       ${running ? runningRow(job) : ''}
       ${failure ? errorRow(job, failure) : ''}
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
-      <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
+      <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : followUp ? 'Write a follow-up…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
       ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
       ${todoPanel(box.text, ai?.data.text, showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
@@ -347,6 +389,17 @@ function replyForm(s, m, zone, state) {
       </div>
       ${popover}
     </form>`;
+}
+
+/** Who a follow-up to your own email goes to (native's `follow_up_recipients`): its To and Cc, each once, without you. */
+function followUpNames(d, me) {
+  const seen = new Set([String(me || '').trim().toLowerCase()]);
+  return [...(d.to || []), ...(d.cc || [])].flatMap(r => {
+    const address = String(r?.emailAddress?.address || '').trim().toLowerCase();
+    if (!address || seen.has(address)) return [];
+    seen.add(address);
+    return [r.emailAddress.name || r.emailAddress.address];
+  });
 }
 
 function draftTrigger(m, state, { running, unavailable, open }) {

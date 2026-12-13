@@ -51,9 +51,10 @@ const count = (html, pattern) => (html.match(pattern) || []).length;
 // ---------------------------------------------------------------- the button
 
 test('summarize_button_only_for_long_threads', () => {
-  // Two short messages: nothing to catch up on.
+  // Two short messages: nothing to catch up on. The button keeps its place, disabled, so the
+  // reader's row never changes length.
   const short = view(snapshot());
-  assert.doesNotMatch(short, /data-action="ai-summarize"/);
+  assert.match(short, /data-action="ai-summarize"(?=[^>]*title="Short conversation)(?=[^>]*disabled)/);
   assert.doesNotMatch(short, /class="ws-summary/);
   // Four messages, or more than 2,000 characters of text, is long.
   const four = view(snapshot(2));
@@ -121,7 +122,7 @@ test('summary_card_lists_asks_and_adds_commitment', () => {
   assert.match(after, /ws-summary-added[^>]*>(?:(?!<\/span>).)*Added/);
   assert.deepEqual(addedAsks(key, summaryFor(s, message(s, 'm-reply-1')).data.asks, s.records.filter(r => r.kind === 'commitment')), [true, false, false]);
 
-  // Collapsed: the text is out of sight, the header and its toggle stay.
+  // Collapsed: the panel is out of sight; the row's Summary button, which toggles it, stays.
   const collapsed = view(s, { summaryUi: { [key]: { collapsed: true } } });
   assert.match(collapsed, /data-action="summary-toggle"[^>]*aria-expanded="false"/);
   assert.match(collapsed, /id="summary-body" hidden/);
@@ -186,7 +187,9 @@ test('running_summary_shows_progress_and_stop', () => {
   assert.match(html, /class="ws-draft-running"[^>]*data-verb="Summarizing"[^>]*data-state="running"/);
   assert.match(html, /Summarizing with Claude Code · Haiku 4\.5…/);
   assert.match(html, /data-action="ai-draft-stop"[^>]*data-id="sum-job"/);
-  assert.doesNotMatch(html, /data-action="ai-summarize"/, 'no second summary while one runs');
+  // The button stays in its place and says it is running, but cannot start a second summary.
+  assert.match(html, /data-action="ai-summarize"[^>]*disabled[^>]*aria-busy="true"[^>]*>(?:(?!<\/button>).)*Summarizing…/, 'no second summary while one runs');
+  assert.doesNotMatch(html, /data-action="ai-summarize"(?![^>]*disabled)/, 'no enabled Summarize while one runs');
   assert.deepEqual(runningLabel(jobOf(s, 'm-reply-1', 'job-ai-summarize-running', {}, { startedAt: nowSec - 6 }), { verb: 'Summarizing', nowMs: NOW }).label, 'Summarizing with Claude Code · Haiku 4.5…');
   // A refresh keeps the card and shows the progress inside it.
   s.records.push(summaryOf(s, 'm-reply-1'));
@@ -206,9 +209,11 @@ test('failed_summary_shows_one_sentence_and_one_action_not_a_decision', () => {
   assert.match(html, /Claude Code isn(?:'|&#39;)t signed in\./);
   assert.match(html, /data-action="ai-copy-login"/);
   assert.match(html, /data-action="ai-draft-dismiss"[^>]*data-id="sum-fail"/);
-  assert.doesNotMatch(html, /data-action="ai-summarize"/, 'the error row carries the action');
-  // Dismissed: the button comes back.
-  assert.match(view(s, { draftDismissed: ['sum-fail'] }), /data-action="ai-summarize"[^>]*data-id="m-reply-1"/);
+  // The error row carries the one action; the button stays in place, disabled.
+  assert.doesNotMatch(html, /data-action="ai-summarize"(?![^>]*disabled)/, 'the error row carries the action');
+  assert.match(html, /data-action="ai-summarize"[^>]*disabled/, 'the button keeps its place');
+  // Dismissed: the button works again.
+  assert.match(view(s, { draftDismissed: ['sum-fail'] }), /data-action="ai-summarize"(?=[^>]*data-id="m-reply-1")(?![^>]*disabled)/);
   // Other classes, worded for summaries and retried as summaries.
   const retryable = draftError({ ...failed, errorClass: 'timeout', errorCode: 'timeout' }, { kind: 'summary' });
   assert.deepEqual([retryable.sentence, retryable.action.action, retryable.action.attrs['data-id']], ['Claude took too long to answer.', 'ai-summarize-retry', 'sum-fail']);

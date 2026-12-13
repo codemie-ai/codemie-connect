@@ -983,6 +983,31 @@ test('Inbox reader escapes untrusted mail and offers provider actions', () => {
   assert.match(html, /Snooze/);
 });
 
+test('The reader has one action row in a fixed order, with Move to and ••• and no Acknowledge', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const m = s.records.find(r => r.kind === 'message' && r.data.lane === 'critical' && r.data.channel === 'mail' && r.data.url);
+  assert.ok(m, 'fixture has a critical Outlook message with a link');
+  const html = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  const row = html.slice(html.indexOf('class="ws-read-actions"'), html.indexOf('</details>\n  </div>', html.indexOf('class="ws-read-actions"')));
+  const order = [...row.matchAll(/<(?:button|summary)[^>]*?(?:data-action="([^"]+)"|title="([^"]+)")/g)].map(x => x[1] || x[2]).filter(a => !/^(message-snooze|message-lane|commitment-menu)$/.test(a));
+  const first = a => order.indexOf(a);
+  assert.ok(first('message-archive') === 0, `Done leads: ${order}`);
+  assert.ok(first('Snooze') > 0 && first('Move to another lane') > first('Snooze'), `Snooze then Move to: ${order}`);
+  assert.ok(first('source') > first('Move to another lane'), 'Open in Outlook comes after the triage actions');
+  assert.match(row, /data-action="message-archive"[^>]*>|class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/, 'Done is the primary');
+  assert.match(row, /class="ws-btn ws-btn-ghost"[^>]*data-action="source"/, 'Open in Outlook is quiet');
+  assert.doesNotMatch(html, /data-action="message-ack"|Acknowledge/, 'no Acknowledge button');
+  assert.doesNotMatch(row, /<select/, 'the lane is a Move to menu, not a select');
+  assert.match(row, /data-action="message-lane"[^>]*data-lane="critical"[^>]*aria-checked="true"/, 'the current lane is checked');
+  for (const extra of ['commitment', 'message-copy-link']) {
+    assert.equal((row.match(new RegExp(`data-action="${extra}"`, 'g')) || []).length, 2, `${extra} is in the row and in •••, one shown at a time`);
+  }
+  assert.match(html, /class="ws-badge ws-badge-error"[^]*?<\/span><span class="ws-read-reason" title="Why it's here: [^"]+">/, "the reason sits beside the lane badge, not on a red line");
+  assert.doesNotMatch(html, /ws-read-why/, "no separate reason row");
+  assert.match(html, /class="ws-msg-glyph"/, 'the channel is the avatar glyph');
+  assert.doesNotMatch(html.slice(0, html.indexOf('<h2>')), />Outlook</, 'no Outlook badge');
+});
+
 test('Inbox draws its two sections in the saved order', () => {
   // The spec's ids, minimum and default widths, and the pin to Today.
   assert.deepEqual(INBOX_DOCK.initial, [['inbox-list'], ['inbox-reader']]);

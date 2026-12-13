@@ -2137,6 +2137,11 @@ function selectMessage(id) {
   const m = getRecord('message', id);
   state.selectedKey = m ? messageKey(m) : null;
   state.selectedMessage = id;
+  // Opening a Critical message (a click or the arrow keys, never the automatic first row) is the
+  // sign it was seen: it acknowledges the incident and cancels its repeat reminder.
+  for (const x of m ? rowMessages(id) : []) {
+    if (x.data.lane === 'critical' && !x.data.acknowledgedAt) store.mutate('inbox_decision', { id: x.id, action: 'acknowledge' }).catch(fail);
+  }
   return render().then(() => root.querySelector('.ws-inbox-row.ws-selected')?.scrollIntoView({ block: 'nearest' }));
 }
 
@@ -2361,16 +2366,21 @@ async function handle(action, el, ev) {
     case 'inbox-reply-all':
       state.replyAllChoice = { id, all: el.value === 'all' };
       return undefined;
+    // The reader's Move to ▾ menu. Moving a Critical message out is itself the sign it was seen,
+    // so it acknowledges the incident (stops its pending reminder) with no extra step.
     case 'message-lane': {
-      const m = getRecord('message', id);
-      const lane = el.value;
-      const run = () => decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
-      if (m?.data.lane === 'critical' && lane !== 'critical') {
-        el.value = m.data.lane;
-        return confirmModal({ title: 'Acknowledge and move?', text: 'Acknowledging stops this incident’s pending reminders. The move applies to Connect.', confirm: 'Acknowledge and move', onConfirm: run });
-      }
-      await run();
+      el.closest('details')?.removeAttribute('open');
+      const lane = el.dataset.lane || el.value;
+      if (getRecord('message', id)?.data.lane === lane) return undefined;
+      await decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
       return toast(`Moved to ${LANES.find(([k]) => k === lane)?.[1] || lane}.`, 'success');
+    }
+    case 'message-copy-link': {
+      el.closest('details')?.removeAttribute('open');
+      const url = getRecord('message', id)?.data.url;
+      if (!url) return toast('This message has no link to copy.', 'info');
+      await navigator.clipboard.writeText(url);
+      return toast('Link copied.', 'success');
     }
     case 'message-ack': await decideRow(id, { action: 'acknowledge' }); return;
     case 'commitment': return commitmentDialog(id ? getRecord('message', id) : null);
@@ -2447,12 +2457,11 @@ async function handle(action, el, ev) {
       dismissDraftError(id);
       return startSummary(getRecord('message', job?.payload?.request?.sourceId) || getRecord('message', state.selectedMessage));
     }
+    // The reader's Summary ▴/▾ button shows or hides the summary panel under the row.
     case 'summary-toggle': {
       const ui = (state.summaryUi[el.dataset.key] ||= {});
       ui.collapsed = !ui.collapsed;
-      el.setAttribute('aria-expanded', String(!ui.collapsed));
-      document.getElementById('summary-body')?.toggleAttribute('hidden', ui.collapsed);
-      return;
+      return render();
     }
     case 'summary-ask-commit': {
       const key = el.dataset.key;

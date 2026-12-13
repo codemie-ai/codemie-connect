@@ -1871,14 +1871,15 @@ for (const theme of ['dark', 'light']) {
     await shot(p, `${theme}-today-polish-${width}`);
     await p.click('.ws-nav button[data-route=inbox]');
     await p.waitForSelector('.ws-read-actions');
+    // The reader's actions stay on one line inside the pane at every width: what doesn't fit is in •••.
     const rows = await p.evaluate(() => {
       const bar = document.querySelector('.ws-read-actions');
-      const tops = [...bar.querySelectorAll(':scope > *, .ws-read-lane > *')].map(el => Math.round(el.getBoundingClientRect().top));
-      const lane = bar.querySelector('.ws-read-lane').getBoundingClientRect();
-      const btn = bar.querySelector('[data-action="commitment"]').getBoundingClientRect();
-      return { sameRow: btn.top >= lane.top - 1 && btn.bottom <= lane.bottom + 1, tops };
+      const box = bar.getBoundingClientRect();
+      const shown = [...bar.children].filter(el => el.getBoundingClientRect().height > 0);
+      const tops = new Set(shown.map(el => Math.round(el.getBoundingClientRect().top)));
+      return { oneLine: tops.size === 1, inside: shown.every(el => el.getBoundingClientRect().right <= box.right + 1), labels: shown.map(el => el.textContent.trim()) };
     });
-    assert(rows.sameRow, `the commitment button wrapped away from the lane picker: ${JSON.stringify(rows)}`);
+    assert(rows.oneLine && rows.inside, `the reader's actions wrapped or overflow: ${JSON.stringify(rows)}`);
     await shot(p, `${theme}-inbox-actions-${width}`);
     await n.context.close().catch(() => {});
     const none = await open({ theme, width, height, ai: 'none', codemie: 'fresh', localPrefs: introduced });
@@ -2566,7 +2567,7 @@ for (const theme of ['dark', 'light']) {
   await check(`${theme}: summary flow`, async () => {
     await page.click('.ws-inbox-row[data-id="m-reply-2"]');
     await page.waitForSelector('.ws-read[data-message-id="m-reply-2"]');
-    assert(await page.locator('[data-action="ai-summarize"]').count() === 0, 'Summarize on a one-message conversation');
+    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"][disabled]').count() === 1, 'Summarize keeps its place, disabled, on a one-message conversation');
     await page.click('.ws-inbox-row[data-id="m-reply-1"]');
     await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] .ws-read-actions [data-action="ai-summarize"]');
     assert(/Summarize/.test(await text(page, '.ws-read-actions [data-action="ai-summarize"]')), 'label');
@@ -2577,7 +2578,7 @@ for (const theme of ['dark', 'light']) {
     await page.click('[data-action="ai-summarize"]');
     await page.waitForSelector('.ws-summary .ws-draft-running:has-text("Summarizing with CodeMie · Haiku 4.5")', { timeout: 4000 });
     assert((await lastCall(page, 'ai_summarize')).sourceId === 'm-reply-1', 'summarize request');
-    assert(await page.locator('[data-action="ai-summarize"]').count() === 0, 'a second Summarize while running');
+    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"][disabled][aria-busy="true"]:has-text("Summarizing…")').count() === 1, 'the button stays, says it is running and cannot start a second run');
     await page.waitForTimeout(1100);
     assert(/\d+ s/.test(await text(page, '.ws-summary .ws-draft-running')), 'elapsed seconds');
     assert(await page.locator('.ws-summary .ws-draft-running [data-action="ai-draft-stop"]').count() === 1, 'Stop');
@@ -2589,7 +2590,8 @@ for (const theme of ['dark', 'light']) {
     assert(await page.locator('.ws-summary [data-action="summary-ask-commit"]').count() === 2, 'asks');
     assert(/Due Fri, Nov 20/.test(await text(page, '.ws-summary')), 'formatted due date');
     assert(/Summarized with CodeMie · Haiku 4\.5 · 3 s · from 5 messages/.test(await text(page, '.ws-summary')), 'provenance');
-    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"]').count() === 0, 'the button stays after a summary');
+    assert(await page.locator('.ws-read-actions [data-action="summary-toggle"][aria-expanded="true"]:has-text("Summary")').count() === 1, 'after a summary the button toggles its panel');
+    assert(await page.evaluate(() => document.querySelector('.ws-read-actions').compareDocumentPosition(document.querySelector('.ws-summary')) & Node.DOCUMENT_POSITION_FOLLOWING), 'the panel opens under the action row');
     // The card sits above the thread.
     assert(await page.evaluate(() => document.querySelector('.ws-summary').compareDocumentPosition(document.querySelector('.ws-thread')) & Node.DOCUMENT_POSITION_FOLLOWING), 'card below the thread');
     await page.waitForTimeout(250);
@@ -2604,9 +2606,12 @@ for (const theme of ['dark', 'light']) {
     await page.click('.ws-nav button[data-route=inbox]');
     await page.waitForSelector('.ws-summary .ws-summary-added');
     // Collapse and expand.
-    await page.click('[data-action="summary-toggle"]');
+    await page.click('.ws-read-actions [data-action="summary-toggle"]');
+    await page.waitForSelector('#summary-body', { state: 'hidden', timeout: 3000 }).catch(() => {});
     assert(await page.locator('#summary-body').isHidden(), 'collapsed');
-    await page.click('[data-action="summary-toggle"]');
+    assert(await page.locator('.ws-read-actions [data-action="summary-toggle"][aria-expanded="false"]').count() === 1, 'the button says the panel is hidden');
+    await page.click('.ws-read-actions [data-action="summary-toggle"]');
+    await page.waitForSelector('#summary-body', { state: 'visible', timeout: 3000 }).catch(() => {});
     assert(await page.locator('#summary-body').isVisible(), 'expanded');
   });
 
