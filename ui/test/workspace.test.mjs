@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1041,6 +1041,15 @@ test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves 
   assert.match(body, /name="shown" value="low">/, 'a hidden lane is unticked');
   assert.match(body, /data-action="lanes-move"[^>]*title="Move Critical up"[^>]*disabled/, 'the first row cannot move up');
   assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply']), [{ key: 'fyi', shown: false }, { key: 'reply', shown: true }]);
+});
+
+test('The reader names recipients compactly: you first, three names and +N, everyone on hover', () => {
+  const r = (name, address) => ({ emailAddress: { name, address } });
+  assert.equal(recipientLine([], 'me@x.test'), null);
+  assert.deepEqual(recipientLine([r('Ann', 'ann@x.test'), r('Me', 'ME@x.test')], 'me@x.test'), { text: 'you, Ann', all: 'you, Ann' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x')], ''), { text: 'A, B, C, D', all: 'A, B, C, D' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x'), r('E', 'e@x')], ''), { text: 'A, B, C +2', all: 'A, B, C, D, E' });
+  assert.equal(recipientLine([r('', 'only@x')], '').text, 'only@x', 'an address stands in for a missing name');
 });
 
 test('Inbox draws its two sections in the saved order', () => {

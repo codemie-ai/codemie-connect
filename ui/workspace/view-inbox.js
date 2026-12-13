@@ -224,7 +224,7 @@ function reader(s, m, zone, state = {}) {
   // The reader's own copy, newest first under the reply box; `conversation()` stays oldest first.
   const thread = fullThread.slice(-12).reverse();
   const unavailable = d.unavailable || d.deleted;
-  const recipients = (d.to || []).map(r => r.emailAddress?.name || r.emailAddress?.address).filter(Boolean);
+  const toLine = recipientLine(d.to, s.connection?.email);
   const archived = d.lifecycle === 'archived';
   // Why it's in this lane: quiet text beside the lane badge it explains, not a row of its own.
   const why = d.reason || (d.lane === 'critical' ? 'matched a critical rule' : '');
@@ -238,8 +238,11 @@ function reader(s, m, zone, state = {}) {
       <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
-        <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 40, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
-        <div><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${d.fromAddress ? `<span>${e(d.fromAddress)}</span>` : ''}${recipients.length ? `<span class="ws-muted">To ${e(recipients.slice(0, 4).join(', '))}${recipients.length > 4 ? ` +${recipients.length - 4}` : ''}</span>` : ''}</div>
+        <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 32, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
+        <div class="ws-read-who">
+          <span class="ws-read-sender"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${!d.isMine && d.fromAddress && d.fromAddress !== d.from ? `<span class="ws-read-addr" title="${e(d.fromAddress)}">${e(d.fromAddress)}</span>` : ''}</span>
+          ${toLine ? `<span class="ws-read-to" title="${e(toLine.all)}">to ${e(toLine.text)}</span>` : ''}
+        </div>
         <time>${e(formatDateTime(d.at, zone))}</time>
       </div>
       ${readerActions(s, m, state, { isChat, archived, thread: fullThread, unavailable })}
@@ -434,6 +437,17 @@ function replyForm(s, m, zone, state) {
 }
 
 /** Who a follow-up to your own email goes to (native's `follow_up_recipients`): its To and Cc, each once, without you. */
+/** Who a message went to, for the reader's "to" line: "you" for the user, first, then up to
+ *  three names and "+N" for the rest; `all` lists everyone for the hover. Null with no recipients. */
+export function recipientLine(to, me) {
+  const mine = String(me || '').trim().toLowerCase();
+  const people = (to || []).map(r => ({ name: r?.emailAddress?.name || r?.emailAddress?.address || '', you: !!mine && String(r?.emailAddress?.address || '').trim().toLowerCase() === mine })).filter(p => p.name);
+  if (!people.length) return null;
+  const names = [...people.filter(p => p.you).map(() => 'you'), ...people.filter(p => !p.you).map(p => p.name)];
+  const shown = names.slice(0, names.length > 4 ? 3 : 4);
+  return { text: `${shown.join(', ')}${names.length > shown.length ? ` +${names.length - shown.length}` : ''}`, all: names.join(', ') };
+}
+
 function followUpNames(d, me) {
   const seen = new Set([String(me || '').trim().toLowerCase()]);
   return [...(d.to || []), ...(d.cc || [])].flatMap(r => {

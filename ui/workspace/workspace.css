@@ -1081,9 +1081,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-twin-menu-pad{width:16px;flex-shrink:0}
 .ws-read-head h2{font-size:20px;line-height:28px;letter-spacing:-.4px;overflow-wrap:anywhere}
 .ws-read-from{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
-.ws-read-from>div{display:grid;line-height:18px;min-width:0}
-.ws-read-from strong{font-size:14px}
-.ws-read-from span{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Sender block: name and address on one line, "to …" under it, the time on the right. */
+.ws-read-who{display:grid;gap:2px;line-height:18px;min-width:0}
+.ws-read-sender{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ws-read-sender strong{font-size:14px;flex:none}
+.ws-read-addr,.ws-read-to{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ws-read-from time{font-size:12px;color:var(--ws-muted);white-space:nowrap}
 /* The reader's action row: one line in a fixed order (view-inbox.js `readerActions`). It is a size
    container: the extras (Add a task, Copy link) show in the row from these widths and their •••
