@@ -2040,8 +2040,9 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('.ws-inbox-row[data-id="m-fyi-2"]', { state: 'detached', timeout: 3000 });
     const before = await rows();
     assert(before.length > 1, `fyi rows ${before}`);
-    const control = page.locator('[data-action="inbox-mark-all"]');
-    assert(await control.innerText() === `Mark all as done (${before.length})`, `control says ${await control.innerText()}`);
+    const control = page.locator('.ws-inbox-bulk > [data-action="inbox-mark-all"]');
+    assert(await page.locator('.ws-inbox-bulk-count').innerText() === `${before.length} conversations`, `bar says ${await page.locator('.ws-inbox-bulk-count').innerText()}`);
+    assert((await control.innerText()).trim() === 'Mark all as done', `control says ${await control.innerText()}`);
     await control.click();
     await page.waitForSelector(`.ws-toast:has-text("Marked ${before.length} done.") .ws-toast-action:has-text("Undo")`, { timeout: 3000 });
     await page.waitForSelector('.ws-inbox-row', { state: 'detached', timeout: 3000 });

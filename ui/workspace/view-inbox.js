@@ -37,6 +37,13 @@ const inLane = (messages, lane) => messages.filter(m => m.data.lane === lane);
 /** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
 const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
 
+/** Bulk actions on everything the tab shows, read by the bar above the list. A new bulk action is
+ *  one entry here: `primary` puts it on the bar as well as in its ⋯ menu, and `m365` files it under
+ *  the group for actions that also change Outlook or Teams. */
+export const BULK_ACTIONS = [
+  { action: 'inbox-mark-all', label: 'Mark all as done', iconName: 'check-circle', primary: true, m365: false, lanes: MARK_ALL_LANES },
+];
+
 /** Ids "Mark all as done" archives: every message the tab shows that is not archived yet. */
 export function markAllIds(s, state) {
   if (!MARK_ALL_LANES.includes(state.lane)) return [];
@@ -61,6 +68,24 @@ export function inbox(s, ctx) {
   return renderDock('inbox', INBOX_DOCK, layout, id => sections[id], { locked: !!ctx.dock?.locked });
 }
 
+/** The bar above the list: how many conversations the tab shows, its primary bulk actions, and a ⋯
+ *  menu holding every bulk action that applies, grouped by whether it stays in Connect. Hidden when
+ *  no action applies to this tab or the tab is empty. */
+function bulkBar(lane, count) {
+  const actions = BULK_ACTIONS.filter(a => a.lanes.includes(lane));
+  if (!actions.length || !count) return '';
+  const item = a => button(a.label, { action: a.action, iconName: a.iconName, variant: 'ghost', size: 'sm' });
+  const group = (title, list) => list.length ? `<p class="ws-menu-label">${e(title)}</p>${list.map(item).join('')}` : '';
+  const scope = `All ${count} in ${laneLabel(lane)}`;
+  return `<div class="ws-inbox-bulk" role="toolbar" aria-label="Bulk actions">
+    <span class="ws-inbox-bulk-count"><strong>${count}</strong> ${count === 1 ? 'conversation' : 'conversations'}</span>
+    ${actions.filter(a => a.primary).map(a => button(a.label, { action: a.action, iconName: a.iconName, variant: 'ghost', size: 'sm', title: `${a.label}: ${scope.toLowerCase()}, in Connect` })).join('')}
+    <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" aria-label="More bulk actions" title="More bulk actions">${icon('dots')}</summary><div class="ws-menu-panel">
+      ${group(`${scope} · in Connect`, actions.filter(a => !a.m365))}${actions.some(a => a.m365) && actions.some(a => !a.m365) ? '<hr>' : ''}${group('Also changes Outlook / Teams', actions.filter(a => a.m365))}
+    </div></details>
+  </div>`;
+}
+
 /** The body of each Inbox section: the list with its search, lanes and filters, and the reader. */
 export function inboxSections(s, ctx) {
   const { state, auth, banners } = ctx;
@@ -72,8 +97,7 @@ export function inboxSections(s, ctx) {
   const updates = ctx.updates?.items || [];
   const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
-  const markAll = MARK_ALL_LANES.includes(state.lane) && counts[state.lane] > 0
-    ? `<div class="ws-inbox-bulk">${button(`Mark all as done (${counts[state.lane]})`, { action: 'inbox-mark-all', iconName: 'check', variant: 'ghost', size: 'sm', title: 'Archive every message in this tab in Connect' })}</div>` : '';
+  const bulk = bulkBar(state.lane, counts[state.lane]);
   const items = collapsed.items;
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
@@ -89,9 +113,9 @@ export function inboxSections(s, ctx) {
   return {
     'inbox-list': `<div class="ws-inbox-pane">
       <header class="ws-inbox-head">
-        <div class="ws-inbox-title"><h1>Inbox</h1>${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', title: 'Refresh Outlook and Teams' })}</div>
-        <label class="ws-search">${icon('search')}<input id="inbox-search" type="search" value="${e(state.search)}" placeholder="Search people, subjects, text" aria-label="Search Inbox" autocomplete="off"></label>
-        <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${LANES.map(([key, label]) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+        <div class="ws-inbox-title"><h1>Inbox</h1>
+          <label class="ws-search">${icon('search')}<input id="inbox-search" type="search" value="${e(state.search)}" placeholder="Search" aria-label="Search Inbox" autocomplete="off"></label>
+          ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', size: 'sm', title: 'Refresh Outlook and Teams' })}</div>
         <div class="ws-inbox-filters">
           ${segmented([['all', 'All'], ['mail', 'Outlook'], ['chat', 'Teams']], state.channel, 'channel', 'channel', 'Source')}
           <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
@@ -100,8 +124,13 @@ export function inboxSections(s, ctx) {
             <hr>${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
           </div></details>
         </div>
-        ${markAll}
+        <div class="ws-lanes-strip">
+          <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${LANES.map(([key, label]) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
+        </div>
       </header>
+      ${bulk}
       ${banners}
       ${list}
     </div>`,

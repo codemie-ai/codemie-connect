@@ -999,9 +999,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 /* ------------------------------------------------------------------ Inbox */
 .ws-inbox-pane{display:flex;flex-direction:column;flex:1;min-height:0}
 .ws-inbox-pane>.ws-banner{margin:10px 12px 0}
-.ws-inbox-head{display:grid;gap:12px;padding:18px 16px 12px;border-bottom:1px solid var(--ws-border)}
-.ws-inbox-title{display:flex;align-items:center;justify-content:space-between}
-.ws-inbox-title h1{font-size:20px;line-height:28px}
+.ws-inbox-head{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 12px 0;border-bottom:1px solid var(--ws-border)}
+.ws-inbox-title{display:flex;align-items:center;gap:8px}
+.ws-inbox-title .ws-search{flex:1;min-width:0}
+.ws-inbox-title .ws-search input{height:28px}
+.ws-inbox-title h1{font-size:15px;line-height:28px}
 .ws-search{position:relative;display:block}
 .ws-search .ws-icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--ws-faint)}
 .ws-search input{width:100%;box-sizing:border-box;height:32px;padding:0 12px 0 34px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-text);font-size:13px}
@@ -1013,7 +1015,30 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-lane .ws-count{margin-left:0}
 .ws-lane-critical .ws-count{background:var(--ws-red);color:#fff}
 .ws-inbox-filters{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.ws-inbox-bulk{display:flex;justify-content:flex-end}
+/* Inbox lanes: thin underlined tabs on one line (Tasks keeps the pills). When they don't fit, the
+   strip scrolls sideways with the wheel or a trackpad, the hidden side fades, and a ‹ or › button
+   appears on that side (app.js `syncLaneEdges`); the selected lane is always brought into view. */
+.ws-lanes-strip{position:relative;min-width:0;margin:0 -12px}
+.ws-inbox-head .ws-lanes{flex-wrap:nowrap;gap:16px;overflow-x:auto;scrollbar-width:none;padding:0 12px;overscroll-behavior-x:contain}
+.ws-inbox-head .ws-lanes::-webkit-scrollbar{display:none}
+.ws-lanes-strip.ws-more-left .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px)}
+.ws-lanes-strip.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.ws-lanes-strip.ws-more-left.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px,#000 calc(100% - 44px),transparent)}
+.ws-lanes-edge{position:absolute;top:3px;z-index:1;display:none;place-items:center;width:24px;height:24px;padding:0;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);color:var(--ws-text);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.ws-lanes-edge:hover{border-color:var(--ws-border-strong);background:var(--ws-hover)}
+.ws-lanes-prev{left:6px}.ws-lanes-next{right:6px}
+.ws-lanes-strip.ws-more-left .ws-lanes-prev,.ws-lanes-strip.ws-more-right .ws-lanes-next{display:grid}
+.ws-inbox-head .ws-lane{height:30px;flex:none;padding:0;gap:5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:12px}
+.ws-inbox-head .ws-lane:hover{border-color:transparent;border-bottom-color:var(--ws-border-strong)}
+.ws-inbox-head .ws-lane[aria-selected=true]{color:var(--ws-text);background:none;border-bottom-color:var(--ws-accent)}
+.ws-inbox-head .ws-lane .ws-count{min-width:0;height:auto;padding:0;background:none;color:var(--ws-faint);font-weight:500}
+.ws-inbox-head .ws-lane-critical .ws-count{background:none;color:var(--ws-red)}
+/* The bulk-actions bar above the list: the count it acts on, primary actions, then the ⋯ menu. */
+.ws-inbox-bulk{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 8px 0 16px;border-bottom:1px solid var(--ws-border);background:color-mix(in srgb,var(--ws-text) 2%,transparent)}
+.ws-inbox-bulk-count{flex:1;min-width:0;color:var(--ws-muted);font-size:11px;white-space:nowrap}
+.ws-inbox-bulk-count strong{color:var(--ws-text);font-weight:600}
+.ws-inbox-bulk .ws-menu-panel{min-width:240px}
+.ws-inbox-bulk .ws-menu-label{margin:0}
 .ws-inbox-items{flex:1;min-height:0;overflow:auto;padding:6px}
 .ws-inbox-empty{flex:1;display:grid;place-items:center;padding:24px}
 .ws-inbox-row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text);min-width:0}

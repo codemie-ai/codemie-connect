@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -1035,12 +1035,30 @@ test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI an
   for (const [lane, n] of [['reply', 4], ['waiting', 1], ['fyi', 1], ['low', 1]]) {
     const html = listOf(s, { lane });
     assert.equal(badgeOf(html, lane), n, `${lane} badge`);
-    assert.match(html, new RegExp(`data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done \\(${n}\\)`), lane);
+    assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
+    assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
   }
   // "Show archived" lists archived rows: N follows the badge there too.
   const archived = listOf(s, { lane: 'reply', showArchived: true });
   assert.equal(badgeOf(archived, 'reply'), 1);
-  assert.match(archived, /Mark all as done \(1\)/);
+  assert.match(archived, /<strong>1<\/strong> conversation</);
+});
+
+test('The bulk bar puts primary actions on the bar and every action in its ⋯ menu, by group', () => {
+  const s = markAllSnapshot();
+  const bar = html => html.slice(html.indexOf('class="ws-inbox-bulk"'), html.indexOf('</details>', html.indexOf('class="ws-inbox-bulk"')));
+  const menu = html => bar(html).slice(bar(html).indexOf('ws-menu-panel'));
+  let html = listOf(s, { lane: 'reply' });
+  assert.equal((bar(html).match(/data-action="inbox-mark-all"/g) || []).length, 2, 'on the bar and in the menu');
+  assert.match(menu(html), /All 4 in Needs reply · in Connect/);
+  assert.doesNotMatch(menu(html), /Also changes Outlook/, 'no Microsoft 365 group without such an action');
+  BULK_ACTIONS.push({ action: 'inbox-test-read', label: 'Mark all as read', iconName: 'mail', primary: false, m365: true, lanes: ['reply'] });
+  try {
+    html = listOf(s, { lane: 'reply' });
+    assert.match(menu(html), /Also changes Outlook \/ Teams<\/p>[^]*?data-action="inbox-test-read"/, 'a new entry lands in its group');
+    assert.doesNotMatch(bar(html).slice(0, bar(html).indexOf('<details')), /inbox-test-read/, 'not primary, so not on the bar');
+    assert.doesNotMatch(listOf(s, { lane: 'critical' }), /ws-inbox-bulk/, 'an action shows only on the lanes it lists');
+  } finally { BULK_ACTIONS.pop(); }
 });
 
 test('Mark all as done is absent on Critical, Decisions and an empty tab', () => {

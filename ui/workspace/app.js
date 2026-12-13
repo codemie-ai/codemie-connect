@@ -344,6 +344,7 @@ function captureScroll() {
     panels: q('.ws-settings-panels')?.scrollTop || 0,
     tab: q('.ws-settings-nav [aria-current=page]')?.dataset.tab,
     board: q('.ws-task-board')?.scrollLeft || 0,
+    lanes: q('.ws-inbox-head .ws-lanes')?.scrollLeft || 0,
     drawer: q('.ws-task-drawer-body')?.scrollTop || 0,
     drawerId: state.tasks.drawer,
     // The Analytics session drawer and its side panel keep their place while the same session shows.
@@ -370,6 +371,7 @@ function restoreScroll(saved) {
   if (q('.ws-main')) q('.ws-main').scrollTop = saved.main;
   if (q('.ws-main-nav')) q('.ws-main-nav').scrollTop = saved.menu;
   if (q('.ws-task-board')) q('.ws-task-board').scrollLeft = saved.board;
+  if (q('.ws-inbox-head .ws-lanes')) q('.ws-inbox-head .ws-lanes').scrollLeft = saved.lanes || 0;
   if (q('.ws-task-drawer-body') && saved.drawerId === state.tasks.drawer) q('.ws-task-drawer-body').scrollTop = saved.drawer;
   if (saved.inspectorId && q('.ws-drawer[data-event]')?.dataset.event === saved.inspectorId) q('.ws-drawer-body').scrollTop = saved.inspector;
   if (saved.anSession && saved.anSession === analyticsUi?.data.session?.id) {
@@ -544,6 +546,7 @@ async function render() {
     }
   }
   placeDraftPopover();
+  syncLaneEdges(true);
   // Plugins' call slots follow the meeting the Meetings page shows (Echo's call page), told when
   // it changes.
   const call = state.route === 'meetings' ? shownCall(s, ctx) : null;
@@ -2312,6 +2315,8 @@ async function handle(action, el, ev) {
 
     // Inbox
     case 'lane': state.lane = el.dataset.lane; state.selectedMessage = null; return render();
+    // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
+    case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
     case 'select-message': return selectMessage(id);
     case 'open-message': {
@@ -2336,6 +2341,7 @@ async function handle(action, el, ev) {
     }
     // Every message the tab shows, archived in one write; Undo restores exactly what changed.
     case 'inbox-mark-all': {
+      el.closest('details')?.removeAttribute('open');
       const r = await mutate('inbox_bulk_decision', { ids: markAllIds(snap(), state), action: 'archive' });
       if (!r.changed.length) return toast('Nothing to mark done.', 'info');
       return toast(`Marked ${r.changed.length} done.`, 'success', { label: 'Undo', run: () => mutate('inbox_bulk_decision', { ids: r.changed, action: 'restore' }) });
@@ -2825,6 +2831,34 @@ document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
 document.addEventListener('scroll', placeDraftPopover, true);
+
+/** The Inbox lane strip: marks which side has hidden lanes (for the fade and the ‹ › buttons) and,
+ *  after a render that changed the lane, brings the selected lane into view. */
+let revealedLane = null;
+function syncLaneEdges(reveal = false) {
+  const strip = root.querySelector('.ws-lanes-strip');
+  const lanes = strip?.querySelector('.ws-lanes');
+  if (!lanes) return;
+  // Only when the lane changed (or the strip first shows): the user's own scrolling is left alone.
+  if (reveal && revealedLane !== state.lane) {
+    revealedLane = state.lane;
+    const on = lanes.querySelector('[aria-selected=true]');
+    if (on && (on.offsetLeft < lanes.scrollLeft || on.offsetLeft + on.offsetWidth > lanes.scrollLeft + lanes.clientWidth)) {
+      lanes.scrollLeft = on.offsetLeft - (lanes.clientWidth - on.offsetWidth) / 2;
+    }
+  }
+  strip.classList.toggle('ws-more-left', lanes.scrollLeft > 2);
+  strip.classList.toggle('ws-more-right', lanes.scrollLeft + lanes.clientWidth < lanes.scrollWidth - 2);
+}
+document.addEventListener('scroll', ev => { if (ev.target?.matches?.('.ws-inbox-head .ws-lanes')) syncLaneEdges(); }, true);
+window.addEventListener('resize', () => syncLaneEdges());
+// A mouse wheel turns vertically: over the lane strip it scrolls the strip sideways instead.
+document.addEventListener('wheel', ev => {
+  const lanes = ev.target.closest?.('.ws-inbox-head .ws-lanes');
+  if (!lanes || lanes.scrollWidth <= lanes.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+  ev.preventDefault();
+  lanes.scrollLeft += ev.deltaY;
+}, { passive: false });
 
 // ⋯ and the other ws-menu menus: one open at a time; a click anywhere else closes it, and so
 // does Escape, which puts focus back on its button.
