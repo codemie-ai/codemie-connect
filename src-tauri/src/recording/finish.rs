@@ -381,9 +381,9 @@ pub fn finish(
     }
     // Never while a call records: wait for it first.
     (pass.yield_to)(0.0, tx);
-    // The live pass may have left the engine in memory: it goes while the echo canceller and the
-    // VAD read the tracks (a block at a time), and the decoding loads it again.
-    tx.unload();
+    // An engine the live pass left in memory stays for the decoding: the tracks are read a block
+    // at a time, and unloading it only to load it again kept about 150 MB of the first copy
+    // resident under the second (spec §13's memory; the results doc has the numbers).
     // Echo: both tracks read and the cleaned mic written a block at a time.
     let mut mic_src = mic.clone();
     let mut cleaned = false;
@@ -1132,6 +1132,38 @@ mod tests {
         }
         // Kept audio stays in the work folder only.
         assert!(work.join("mic.wav").exists() && work.join("remote.wav").exists());
+    }
+
+    /// The engine the live pass loaded decodes the final pass too: loaded once, not unloaded and
+    /// loaded again.
+    #[test]
+    fn the_final_pass_keeps_the_live_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        let speech = utterances(2, 1.5, 1.0);
+        let work = part(home.path(), "2027-01-15_100000", &[], &speech);
+        let script = Arc::new(Script {
+            pieces: std::sync::Mutex::new([said("Hello there."), said("Bye now.")].into()),
+            ..Default::default()
+        });
+        let log = Log::default();
+        let mut tx = transcriber(&script, &log);
+        // What the live pass leaves.
+        tx.engine().unwrap();
+        run(&work, &meeting, &mut tx, false).unwrap();
+        let log = log.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            [
+                "engine+",
+                "decode",
+                "decode",
+                "engine-",
+                "diarizer+",
+                "turns"
+            ],
+            "one engine, from the live pass to the diarizer"
+        );
     }
 
     #[test]
