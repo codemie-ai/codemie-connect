@@ -17,50 +17,116 @@ const FLOOR_MIN_DB: f32 = -90.0;
 /// The utterances of `pcm` (mono at `rate`), as sample ranges in order. Pieces cut at
 /// [`FORCE_S`] follow each other with no gap and no overlap.
 pub fn utterances(pcm: &[f32], rate: u32) -> Vec<Range<usize>> {
-    let frame = (f64::from(rate) * FRAME_S) as usize;
-    let frames = |s: f64| (s / FRAME_S).ceil() as usize;
-    let (hangover, force, min) = (frames(SILENCE_S), frames(FORCE_S), frames(MIN_S));
-    // Frame spans [first, end) of speech, and whether each ended by force.
-    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
-    let (mut floor, mut open, mut last) = (None::<f32>, None::<usize>, 0);
-    for (i, f) in pcm.chunks_exact(frame.max(1)).enumerate() {
+    let mut vad = Vad::new(rate);
+    vad.push(pcm);
+    vad.finish()
+}
+
+/// [`utterances`] of a track fed a piece at a time (a whole track needn't be in memory): the
+/// same cuts however it is split.
+pub struct Vad {
+    rate: u32,
+    frame: usize,
+    hangover: usize,
+    force: usize,
+    min: usize,
+    /// The samples of a frame not yet complete.
+    part: Vec<f32>,
+    /// Frames seen, and samples.
+    frames: usize,
+    len: usize,
+    floor: Option<f32>,
+    open: Option<usize>,
+    last: usize,
+    /// Frame spans [first, end) of speech, and whether each ended by force.
+    spans: Vec<(usize, usize, bool)>,
+}
+
+impl Vad {
+    pub fn new(rate: u32) -> Vad {
+        let frames = |s: f64| (s / FRAME_S).ceil() as usize;
+        Vad {
+            rate,
+            frame: ((f64::from(rate) * FRAME_S) as usize).max(1),
+            hangover: frames(SILENCE_S),
+            force: frames(FORCE_S),
+            min: frames(MIN_S),
+            part: Vec::new(),
+            frames: 0,
+            len: 0,
+            floor: None,
+            open: None,
+            last: 0,
+            spans: Vec::new(),
+        }
+    }
+
+    /// The track's next samples.
+    pub fn push(&mut self, mut pcm: &[f32]) {
+        self.len += pcm.len();
+        if !self.part.is_empty() {
+            let take = (self.frame - self.part.len()).min(pcm.len());
+            self.part.extend_from_slice(&pcm[..take]);
+            pcm = &pcm[take..];
+            if self.part.len() < self.frame {
+                return;
+            }
+            let part = std::mem::take(&mut self.part);
+            self.step(&part);
+        }
+        let mut frames = pcm.chunks_exact(self.frame);
+        for f in frames.by_ref() {
+            self.step(f);
+        }
+        self.part.extend_from_slice(frames.remainder());
+    }
+
+    /// One whole frame.
+    fn step(&mut self, f: &[f32]) {
+        let i = self.frames;
+        self.frames += 1;
         let db = 10.0 * (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32 + 1e-10).log10();
-        let fl = match floor {
+        let fl = match self.floor {
             Some(fl) if db > fl => db.min(fl + FLOOR_RISE_DB),
             _ => db,
         }
         .max(FLOOR_MIN_DB);
-        floor = Some(fl);
+        self.floor = Some(fl);
         if db > fl + ABOVE_FLOOR_DB {
-            open.get_or_insert(i);
-            last = i;
+            self.open.get_or_insert(i);
+            self.last = i;
         }
-        if let Some(first) = open {
-            if i - last >= hangover {
-                spans.push((first, last + 1, false));
-                open = None;
-            } else if i + 1 - first >= force {
-                spans.push((first, i + 1, true));
-                open = None;
+        if let Some(first) = self.open {
+            if i - self.last >= self.hangover {
+                self.spans.push((first, self.last + 1, false));
+                self.open = None;
+            } else if i + 1 - first >= self.force {
+                self.spans.push((first, i + 1, true));
+                self.open = None;
             }
         }
     }
-    if let Some(first) = open {
-        spans.push((first, last + 1, false));
+
+    /// The utterances of everything pushed (a last frame left incomplete isn't looked at).
+    pub fn finish(mut self) -> Vec<Range<usize>> {
+        if let Some(first) = self.open {
+            self.spans.push((first, self.last + 1, false));
+        }
+        let pad = (PAD_S * f64::from(self.rate)) as usize;
+        let frame = self.frame;
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for (first, end, forced) in self.spans.into_iter().filter(|s| s.1 - s.0 >= self.min) {
+            let floor = out.last().map_or(0, |r| r.end);
+            let start = (first * frame).saturating_sub(pad).max(floor);
+            let end = if forced {
+                end * frame
+            } else {
+                (end * frame + pad).min(self.len)
+            };
+            out.push(start..end);
+        }
+        out
     }
-    let pad = (PAD_S * f64::from(rate)) as usize;
-    let mut out: Vec<Range<usize>> = Vec::new();
-    for (first, end, forced) in spans.into_iter().filter(|s| s.1 - s.0 >= min) {
-        let floor = out.last().map_or(0, |r| r.end);
-        let start = (first * frame).saturating_sub(pad).max(floor);
-        let end = if forced {
-            end * frame
-        } else {
-            (end * frame + pad).min(pcm.len())
-        };
-        out.push(start..end);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -127,6 +193,44 @@ mod tests {
         assert!((first.1 - 1.0 - FORCE_S).abs() <= 0.1, "{first:?}");
         assert_eq!(cuts[0].end, cuts[1].start);
         assert!(near(second.1, 31.1), "{second:?}");
+    }
+
+    /// Fed in pieces that split frames (1 sample, a frame less one, a frame and one, a prime),
+    /// the VAD cuts exactly as in one pass: a pause, a forced cut at 25 s, a dropped blip, a
+    /// trailing part of a frame, and speech running to the end.
+    #[test]
+    fn pieces_cut_exactly_as_one_pass() {
+        let pcm = [
+            silence(1.0),
+            talk(2.0),
+            silence(1.0),
+            talk(30.0),
+            silence(2.0),
+            talk(0.1),
+            silence(1.5),
+            talk(3.0),
+            vec![0.0; 7],
+            talk(1.0),
+        ]
+        .concat();
+        let whole = utterances(&pcm, RATE);
+        assert!(whole.len() >= 4, "{whole:?}");
+        for sizes in [
+            vec![1],
+            vec![479],
+            vec![481],
+            vec![7919],
+            vec![1, 480, 959, 13, 160_000],
+        ] {
+            let mut vad = Vad::new(RATE);
+            let (mut at, mut k) = (0, 0);
+            while at < pcm.len() {
+                let to = (at + sizes[k % sizes.len()]).min(pcm.len());
+                vad.push(&pcm[at..to]);
+                (at, k) = (to, k + 1);
+            }
+            assert_eq!(vad.finish(), whole, "pieces of {sizes:?}");
+        }
     }
 
     #[test]

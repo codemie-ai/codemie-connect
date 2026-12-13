@@ -11,7 +11,7 @@
 //! `meta.json` says the audio is kept or deleted (so [`capture::recover`] never hands the part
 //! out again, and removes audio left under `deleted`), and the WAVs go unless kept.
 use super::capture::{self, write_synced, Audio, SessionMeta, TrackWriter, TRANSCRIBE_ERROR};
-use super::speech::{aec, guards, models, vad, Piece, Transcriber, Turn, RATE};
+use super::speech::{aec, guards, models, vad, Block, Piece, Transcriber, Turn, RATE};
 use super::voices::{name_voices, NameFrom, NamingInput};
 use crate::workspace::models::{Result, WorkspaceError};
 use serde::{Deserialize, Serialize};
@@ -108,9 +108,9 @@ pub fn keep(p: &Piece) -> bool {
         && !guards::is_word_list(&p.text)
 }
 
-/// The whole of the WAV at `path`, as f32.
+/// The whole of the WAV at `path`, as f32 (tests: the final pass reads a block at a time).
+#[cfg(test)]
 pub(crate) fn read_all(path: &Path) -> Result<Vec<f32>> {
-    #[cfg(test)]
     testkit::noted("read");
     read_range(path, 0..usize::MAX)
 }
@@ -125,6 +125,43 @@ pub(crate) fn read_range(path: &Path, range: Range<usize>) -> Result<Vec<f32>> {
         .take(to - from)
         .map(|s| s.map(|v| f32::from(v) / 32768.0).map_err(io_failed))
         .collect()
+}
+
+/// Samples read at a time where a whole track isn't needed: 30 s, whole VAD frames (30 ms) and
+/// whole pieces of the diarizer's stream (10 s, `nemo.rs`), so both see what a whole track gives.
+const BLOCK: usize = RATE as usize * 30;
+
+/// Hands the WAV at `path` to `each` [`BLOCK`] samples at a time, from its start. A read that
+/// fails is kept in `unread` too, to tell it from `each`'s own failures.
+fn blocks(path: &Path, each: &mut Block<'_>, unread: &mut Option<WorkspaceError>) -> Result<()> {
+    let mut failed = |e: hound::Error| unread.insert(io_failed(e)).clone();
+    let mut r = hound::WavReader::open(path).map_err(&mut failed)?;
+    let mut samples = r.samples::<i16>();
+    let mut block = Vec::with_capacity(BLOCK);
+    loop {
+        block.clear();
+        for s in samples.by_ref().take(BLOCK) {
+            block.push(f32::from(s.map_err(&mut failed)?) / 32768.0);
+        }
+        if block.is_empty() {
+            return Ok(());
+        }
+        each(&block)?;
+    }
+}
+
+/// The utterances of the WAV at `path` ([`vad::utterances`]), read a block at a time.
+fn utterances_of(path: &Path) -> Result<Vec<Range<usize>>> {
+    let mut vad = vad::Vad::new(RATE);
+    blocks(
+        path,
+        &mut |block| {
+            vad.push(block);
+            Ok(())
+        },
+        &mut None,
+    )?;
+    Ok(vad.finish())
 }
 
 /// The live pass's lines of part `work`.
@@ -344,8 +381,8 @@ pub fn finish(
     }
     // Never while a call records: wait for it first.
     (pass.yield_to)(0.0, tx);
-    // Whole tracks are read below only while no model is loaded (the live pass may have left
-    // the engine in memory).
+    // The live pass may have left the engine in memory: it goes while the echo canceller and the
+    // VAD read the tracks (a block at a time), and the decoding loads it again.
     tx.unload();
     // Echo: both tracks read and the cleaned mic written a block at a time.
     let mut mic_src = mic.clone();
@@ -354,8 +391,8 @@ pub fn finish(
         mic_src = work.join(MIC_AEC);
         cleaned = true;
     }
-    // Utterances, each track read once and let go. What live decoded is reused inside the spans
-    // it covered; the rest is decoded.
+    // Utterances, each track read a block at a time. What live decoded is reused inside the
+    // spans it covered; the rest is decoded.
     let live = read_live(work);
     let min_rest = (MIN_REST_S * f64::from(RATE)) as usize;
     let mut pieces: Vec<(Track, Piece)> = Vec::new();
@@ -380,7 +417,7 @@ pub fn finish(
                 .flat_map(|l| l.pieces.iter().cloned())
                 .map(|p| (track, p)),
         );
-        for r in vad::utterances(&read_all(src)?, RATE) {
+        for r in utterances_of(src)? {
             total += r.len();
             let mut left = 0;
             for gap in uncovered(&r, &spans) {
@@ -416,14 +453,20 @@ pub fn finish(
     let (me, theirs): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|(t, _)| *t == Track::Me);
     let theirs: Vec<Piece> = theirs.into_iter().map(|(_, p)| p).collect();
     let me = guards::drop_echo(me.into_iter().map(|(_, p)| p).collect(), &theirs);
-    // Speakers: the engine goes before the whole remote track is read. A diarizer that fails
-    // leaves the voices unnamed, not the text lost.
+    // Speakers: the engine goes before the diarizer comes, which is fed the remote track a block
+    // at a time. A track that can't be read fails the pass; a diarizer that fails leaves the
+    // voices unnamed, not the text lost.
     let mut voices_error = None;
     let turns = if theirs.is_empty() {
         Vec::new()
     } else {
         tx.unload();
-        match tx.turns(&read_all(&remote)?) {
+        let mut unread = None;
+        let found = tx.turns(&mut |each: &mut Block<'_>| blocks(&remote, each, &mut unread));
+        if let Some(e) = unread {
+            return Err(e);
+        }
+        match found {
             Ok(turns) => turns,
             Err(e) => {
                 capture::note(&format!(
@@ -722,7 +765,7 @@ pub fn out_dir(meeting_dir: &Path, stamp: &str) -> PathBuf {
 pub(crate) mod testkit {
     //! Parts written by hand and a transcriber over scripted models that log what they do.
     use super::*;
-    use crate::recording::speech::{Diarizer, Engine};
+    use crate::recording::speech::{Blocks, Diarizer, Engine};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -895,7 +938,9 @@ pub(crate) mod testkit {
 
     struct ScriptDiarizer(Arc<Script>, Log);
     impl Diarizer for ScriptDiarizer {
-        fn turns(&mut self, _remote: &[f32]) -> Result<Vec<Turn>> {
+        fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
+            // Fed the whole track, as the real diarizer is.
+            remote(&mut |_block| Ok(()))?;
             push(&self.1, "turns");
             if self.0.turns_fail {
                 return Err(WorkspaceError::new(
@@ -1120,16 +1165,15 @@ mod tests {
         .unwrap();
         let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
         let log = log.lock().unwrap().clone();
-        // Whole tracks are read only while no model is in memory.
+        // No whole track is read (the VAD and the diarizer read a block at a time), and the
+        // engine and the diarizer are never in memory together.
         assert_eq!(
             log,
             [
-                "read",
                 "engine+",
                 "decode",
                 "decode",
                 "engine-",
-                "read",
                 "diarizer+",
                 "turns",
                 // The transcriber goes at the end of the statement above.
@@ -1180,6 +1224,23 @@ mod tests {
             println!("  {:?} {} [{:?}]: {}", s.track, s.name, s.name_from, s.text);
         }
         assert!(!segments.is_empty());
+    }
+
+    /// The final pass's VAD reads the track a block at a time; its cuts are the one-pass cuts of
+    /// the whole track, across block boundaries and a last short block.
+    #[test]
+    fn the_vad_read_in_blocks_cuts_as_the_whole_track() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("remote.wav");
+        let mut track = utterances(14, 4.3, 1.1);
+        track.extend(talk(2.0));
+        assert!(track.len() > 2 * BLOCK && !track.len().is_multiple_of(BLOCK));
+        let mut w = TrackWriter::create(&path).unwrap();
+        w.write(&track).unwrap();
+        w.finish().unwrap();
+        let whole = vad::utterances(&read_all(&path).unwrap(), RATE);
+        assert!(whole.len() >= 14, "{whole:?}");
+        assert_eq!(utterances_of(&path).unwrap(), whole);
     }
 
     #[test]

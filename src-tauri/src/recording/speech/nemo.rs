@@ -13,7 +13,7 @@
 //!
 //! The glossary hint isn't passed: 0.3.1 ignores speech contexts on Parakeet TDT ("boosting
 //! requires the Flashlight decoder"), so a hinted decode would only repeat the plain one.
-use super::{lower_priority, note_cpu, Diarizer, Engine, Piece, Turn, RATE};
+use super::{lower_priority, note_cpu, Blocks, Diarizer, Engine, Piece, Turn, RATE};
 use crate::workspace::models::{Result, WorkspaceError};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -598,7 +598,7 @@ impl NemoDiarizer {
 }
 
 impl Diarizer for NemoDiarizer {
-    fn turns(&mut self, remote: &[f32]) -> Result<Vec<Turn>> {
+    fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
         lower_priority();
         let api = self.api;
         let mut stream = null_mut();
@@ -606,12 +606,16 @@ impl Diarizer for NemoDiarizer {
         let status = unsafe { (api.diar_open)(self.model.0, &mut stream) };
         let stream = Owned(stream, api.diar_close);
         api.check(status, "start speakers")?;
-        for chunk in remote.chunks(RATE as usize * 10) {
-            // SAFETY: the samples outlive the call.
-            let status =
-                unsafe { (api.diar_push)(stream.0, chunk.as_ptr(), chunk.len(), RATE as i32) };
-            api.check(status, "find speakers")?;
-        }
+        // The stream takes the track a piece at a time, so it is read a block at a time.
+        remote(&mut |block: &[f32]| {
+            for chunk in block.chunks(RATE as usize * 10) {
+                // SAFETY: the samples outlive the call.
+                let status =
+                    unsafe { (api.diar_push)(stream.0, chunk.as_ptr(), chunk.len(), RATE as i32) };
+                api.check(status, "find speakers")?;
+            }
+            Ok(())
+        })?;
         // SAFETY: the stream is open; the two-call pattern sizes the buffer first.
         unsafe {
             api.check((api.diar_finish)(stream.0), "finish speakers")?;
@@ -645,7 +649,7 @@ impl Diarizer for NemoDiarizer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recording::speech::{models, vad, Transcriber};
+    use crate::recording::speech::{models, vad, whole, Transcriber};
 
     /// Windows' folder choice, checked on every platform (the probe itself is Windows-only).
     #[test]
@@ -779,7 +783,7 @@ mod tests {
         // The diarizer replaces the engine in memory and finds both remote voices.
         let remote = read_wav(&fixture.join("remote.wav"));
         let started = std::time::Instant::now();
-        let turns = t.turns(&remote).unwrap();
+        let turns = t.turns(&mut whole(&remote)).unwrap();
         let gpu = t.diarizer().unwrap().gpu();
         let voices: std::collections::BTreeSet<u8> = turns.iter().map(|t| t.voice).collect();
         println!(

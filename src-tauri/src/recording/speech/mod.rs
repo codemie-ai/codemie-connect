@@ -51,9 +51,23 @@ pub struct Turn {
     pub voice: u8,
 }
 
+/// A track handed over a block at a time, from its start, each time it is called: each block
+/// goes to the function it is given, in order. A whole track needn't be in memory.
+pub type Blocks<'a> = dyn FnMut(&mut Block<'_>) -> Result<()> + 'a;
+
+/// What a [`Blocks`] hands each block to.
+pub type Block<'a> = dyn FnMut(&[f32]) -> Result<()> + 'a;
+
+/// [`Blocks`] of a track already in memory, in one block.
+#[cfg(test)]
+pub fn whole(pcm: &[f32]) -> impl FnMut(&mut Block<'_>) -> Result<()> + '_ {
+    move |each| each(pcm)
+}
+
 /// Who spoke when on the remote track.
 pub trait Diarizer: Send {
-    fn turns(&mut self, remote: &[f32]) -> Result<Vec<Turn>>;
+    /// The turns of the track `remote` hands over (once per call, from its start).
+    fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>>;
     /// True when it runs on Metal or Vulkan rather than the CPU.
     fn gpu(&self) -> bool {
         false
@@ -135,8 +149,8 @@ impl Transcriber {
     }
 
     /// The remote track's turns from the diarizer (see [`Diarizer::turns`]); on a GPU failure,
-    /// once more on the CPU.
-    pub fn turns(&mut self, remote: &[f32]) -> Result<Vec<Turn>> {
+    /// once more on the CPU (`remote` is read again).
+    pub fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
         let mut out = self.diarizer()?.turns(remote);
         if let Err(e) = &out {
             if self.diarizer.as_ref().is_some_and(|m| m.gpu()) {
@@ -264,7 +278,7 @@ pub mod fake {
     }
 
     impl Diarizer for FakeDiarizer {
-        fn turns(&mut self, _remote: &[f32]) -> Result<Vec<Turn>> {
+        fn turns(&mut self, _remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
             if self.fail {
                 return Err(WorkspaceError::new("speech_failed", "fake failure"));
             }
@@ -303,7 +317,7 @@ mod tests {
     }
 
     impl Diarizer for Counted<FakeDiarizer> {
-        fn turns(&mut self, remote: &[f32]) -> Result<Vec<Turn>> {
+        fn turns(&mut self, remote: &mut Blocks<'_>) -> Result<Vec<Turn>> {
             self.inner.turns(remote)
         }
     }
@@ -330,7 +344,7 @@ mod tests {
         );
         t.decode(&[0.0; 160], None).unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1);
-        t.turns(&[0.0; 160]).unwrap();
+        t.turns(&mut whole(&[0.0; 160])).unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1, "the engine went first");
         t.engine().unwrap();
         assert_eq!(live.load(Ordering::SeqCst), 1, "the diarizer went first");
@@ -396,7 +410,7 @@ mod tests {
         let (mut t, loads) = flaky(true, false);
         assert_eq!(t.decode(&[0.0; 160], None).unwrap(), [said()]);
         assert_eq!(t.decode(&[0.0; 160], None).unwrap(), [said()]);
-        assert_eq!(t.turns(&[0.0; 160]).unwrap(), [TURN]);
+        assert_eq!(t.turns(&mut whole(&[0.0; 160])).unwrap(), [TURN]);
         assert_eq!(
             *loads.lock().unwrap(),
             [("engine", true), ("engine", false), ("diarizer", false)]
@@ -404,7 +418,7 @@ mod tests {
 
         // The same for the diarizer.
         let (mut t, loads) = flaky(true, false);
-        assert_eq!(t.turns(&[0.0; 160]).unwrap(), [TURN]);
+        assert_eq!(t.turns(&mut whole(&[0.0; 160])).unwrap(), [TURN]);
         assert_eq!(
             *loads.lock().unwrap(),
             [("diarizer", true), ("diarizer", false)]
