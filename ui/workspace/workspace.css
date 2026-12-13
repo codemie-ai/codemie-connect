@@ -1105,6 +1105,8 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 /* Why a message is in its lane: muted text after the lane badge, cut to one line (full text on hover). */
 .ws-read-badges{align-items:center}
 .ws-read-reason{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted);font-size:12px;margin-right:4px}
+.ws-read-reason-link{border:0;background:none;padding:0;font:inherit;font-size:12px;cursor:pointer;text-align:left}
+.ws-read-reason-link:hover{color:var(--ws-text);text-decoration:underline;text-underline-offset:3px}
 .ws-thread{display:grid;gap:10px}
 .ws-bubble{padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-bubble.ws-current{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-accent) 25%,transparent)}

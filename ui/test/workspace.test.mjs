@@ -1002,7 +1002,15 @@ test('The reader has one action row in a fixed order, with Move to and •••
   for (const extra of ['commitment', 'message-copy-link']) {
     assert.equal((row.match(new RegExp(`data-action="${extra}"`, 'g')) || []).length, 2, `${extra} is in the row and in •••, one shown at a time`);
   }
-  assert.match(html, /class="ws-badge ws-badge-error"[^]*?<\/span><span class="ws-read-reason" title="Why it's here: [^"]+">/, "the reason sits beside the lane badge, not on a red line");
+  assert.match(html, /class="ws-badge ws-badge-error"[^]*?<\/span><(?:span|button type="button") class="ws-read-reason[^"]*"[^>]*title="Why it's here: [^"]+/, "the reason sits beside the lane badge, not on a red line");
+  // A rule's match is a link to the rules; any other reason is plain text.
+  const ruled = structuredClone(s);
+  const rm = ruled.records.find(r => r.id === m.id);
+  rm.data.criticalRule = 'rule-1';
+  rm.data.reason = 'Critical rule: \u201cbudget\u201d in the subject or text';
+  const ruledHtml = inboxSections(ruled, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  assert.match(ruledHtml, /<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues"[^>]*>Critical rule: “budget” in the subject or text<\/button>/);
+  assert.doesNotMatch(ruledHtml, / · seen/, 'no vague "seen" marker');
   assert.doesNotMatch(html, /ws-read-why/, "no separate reason row");
   assert.match(html, /class="ws-msg-glyph"/, 'the channel is the avatar glyph');
   assert.doesNotMatch(html.slice(0, html.indexOf('<h2>')), />Outlook</, 'no Outlook badge');

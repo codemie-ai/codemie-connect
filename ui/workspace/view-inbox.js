@@ -190,7 +190,11 @@ function reader(s, m, zone, state = {}) {
   const archived = d.lifecycle === 'archived';
   // Why it's in this lane: quiet text beside the lane badge it explains, not a row of its own.
   const why = d.reason || (d.lane === 'critical' ? 'matched a critical rule' : '');
-  const reason = why ? `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}${d.lane === 'critical' && d.acknowledgedAt ? ' · seen' : ''}</span>` : '';
+  // A rule's match opens the rules, so a wrong one is one click from being fixed.
+  const fromRule = d.lane === 'critical' && d.criticalRule && d.criticalRule !== 'manual';
+  const reason = !why ? '' : fromRule
+    ? `<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues" title="Why it's here: ${e(why)}. Edit your Critical rules">${e(why)}</button>`
+    : `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}</span>`;
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
       <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
