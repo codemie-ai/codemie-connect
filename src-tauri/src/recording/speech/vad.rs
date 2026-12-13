@@ -1,6 +1,7 @@
 //! Cuts a track into utterances with an adaptive energy detector, no model (spike: it matched
 //! Silero VAD on the fixtures). 30 ms frames; the noise floor falls to a quieter frame at once and
-//! rises 0.05 dB a frame; a frame is speech above floor + 12 dB. An utterance ends after
+//! rises 0.05 dB a frame (2 dB a frame after digital silence, until it reaches the sound again);
+//! a frame is speech above floor + 12 dB. An utterance ends after
 //! [`SILENCE_S`] without speech and is cut at [`FORCE_S`]; each gets [`PAD_S`] of context, and
 //! speech shorter than [`MIN_S`] is dropped.
 use std::ops::Range;
@@ -13,6 +14,10 @@ pub const MIN_S: f64 = 0.25;
 const ABOVE_FLOOR_DB: f32 = 12.0;
 const FLOOR_RISE_DB: f32 = 0.05;
 const FLOOR_MIN_DB: f32 = -90.0;
+/// Below this a frame is digital silence (a mute's zeros), not a quiet room.
+const SILENT_DB: f32 = -85.0;
+/// How fast the floor rises after digital silence, until a frame isn't above it as speech is.
+const CATCH_UP_DB: f32 = 2.0;
 
 /// The utterances of `pcm` (mono at `rate`), as sample ranges in order. Pieces cut at
 /// [`FORCE_S`] follow each other with no gap and no overlap.
@@ -36,6 +41,9 @@ pub struct Vad {
     frames: usize,
     len: usize,
     floor: Option<f32>,
+    /// Digital silence set the floor and no frame since has been short of speech: it rises at
+    /// [`CATCH_UP_DB`].
+    catching_up: bool,
     open: Option<usize>,
     last: usize,
     /// Frame spans [first, end) of speech, and whether each ended by force.
@@ -55,6 +63,7 @@ impl Vad {
             frames: 0,
             len: 0,
             floor: None,
+            catching_up: false,
             open: None,
             last: 0,
             spans: Vec::new(),
@@ -86,11 +95,23 @@ impl Vad {
         let i = self.frames;
         self.frames += 1;
         let db = 10.0 * (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32 + 1e-10).log10();
+        // After a mute's zeros the room's noise would count as speech for about 20 s while the
+        // floor climbs back: it catches up fast until a frame is short of speech.
+        let rise = if self.catching_up {
+            CATCH_UP_DB
+        } else {
+            FLOOR_RISE_DB
+        };
         let fl = match self.floor {
-            Some(fl) if db > fl => db.min(fl + FLOOR_RISE_DB),
+            Some(fl) if db > fl => db.min(fl + rise),
             _ => db,
         }
         .max(FLOOR_MIN_DB);
+        if db < SILENT_DB {
+            self.catching_up = true;
+        } else if db <= fl + ABOVE_FLOOR_DB {
+            self.catching_up = false;
+        }
         self.floor = Some(fl);
         if db > fl + ABOVE_FLOOR_DB {
             self.open.get_or_insert(i);
@@ -162,6 +183,31 @@ mod tests {
 
     fn near(got: f64, want: f64) -> bool {
         (got - want).abs() <= 0.1
+    }
+
+    /// Room noise at about -50 dB.
+    fn room(s: f64) -> Vec<f32> {
+        let mut x = 0x1234_5678_u32;
+        (0..(s * f64::from(RATE)) as usize)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((x >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.011
+            })
+            .collect()
+    }
+
+    /// The mic muted (zeros) and unmuted at 15 s: the room's noise after it is taken for speech
+    /// for a moment at most (it was until the end, 25 s); the words at 25 s are found.
+    #[test]
+    fn room_noise_after_an_unmute_is_not_speech() {
+        let pcm = [room(5.0), silence(10.0), room(10.0), talk(2.0), room(3.0)].concat();
+        let cuts: Vec<(f64, f64)> = utterances(&pcm, RATE).iter().map(secs).collect();
+        assert!(
+            cuts.iter().all(|c| c.0 >= 24.0 || c.1 <= 16.0),
+            "the room after the unmute: {cuts:?}"
+        );
+        let words = cuts.iter().find(|c| c.0 >= 24.0).expect("the words");
+        assert!(near(words.0, 24.8) && words.1 <= 27.5, "{cuts:?}");
     }
 
     #[test]
