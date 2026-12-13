@@ -820,17 +820,30 @@ pub(crate) mod testkit {
         });
     }
 
-    /// This process's peak resident memory so far (MB, from macOS's bytes); `None` where it isn't
-    /// read (Windows).
+    /// This process's peak resident memory so far, MB: macOS's `ru_maxrss` (bytes), Windows' peak
+    /// working set; `None` where it isn't read.
     pub fn peak_rss_mb() -> Option<i64> {
         #[cfg(unix)]
         {
             // SAFETY: getrusage fills the struct it is given.
             let mut u: libc::rusage = unsafe { std::mem::zeroed() };
             unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-            Some(i64::from(u.ru_maxrss) / (1024 * 1024))
+            Some(u.ru_maxrss / (1024 * 1024))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::ProcessStatus::{
+                K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+            };
+            use windows::Win32::System::Threading::GetCurrentProcess;
+            let mut m = PROCESS_MEMORY_COUNTERS::default();
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            // SAFETY: fills the `size` bytes of counters it is given, for this process.
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size) }
+                .as_bool()
+                .then_some((m.PeakWorkingSetSize / (1024 * 1024)) as i64)
+        }
+        #[cfg(not(any(unix, windows)))]
         None
     }
 

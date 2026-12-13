@@ -1,13 +1,15 @@
 //! Spec §13's budgets measured on this computer, run by hand outside the sandbox:
 //! `cargo test --release --lib rec_perf -- --ignored --nocapture --test-threads=1`
-//! (one test alone, e.g. `--exact recording::perf_tests::rec_perf_live_on`, keeps its peak memory
-//! its own).
+//! (one test alone, e.g. `--exact recording::perf_tests::rec_perf_with_live`, keeps its peak
+//! memory its own). The names avoid `live_`, which `cargo test live_` (the hand-run Claude tests)
+//! would pick up.
 //!
 //! A two-track call of `REC_PERF_MINUTES` (default 10) goes through the paths that need no device:
 //! the capture threads' work (10 ms chunks at 48 kHz, resampled and written as the tracks), the
 //! live pass every `LIVE_EVERY` of call as the tracks grow (live on), then the final pass. Connect's
-//! own CPU is read with getrusage around each step (the whole process: the speech library's
-//! threads included), its peak memory at the end. With `CODEMIE_SPEECH_LIB_DIR` and
+//! own CPU is read around each step (getrusage; GetProcessTimes on Windows: the whole process, the
+//! speech library's threads included), its peak memory at the end. A number that isn't read prints
+//! "-", never a verdict. With `CODEMIE_SPEECH_LIB_DIR` and
 //! `SPEECH_TEST_MODELS` set the real engine decodes; otherwise the scripted fake engine does, which
 //! measures Connect's own work without the models'. The call is `SPEECH_TEST_FIXTURE`'s `mic.wav`
 //! (or `REC_PERF_MIC`, e.g. `mic_speakers.wav` for a call without headphones, which echo
@@ -32,35 +34,109 @@ fn cpu_s() -> f64 {
         let s = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
         s(u.ru_utime) + s(u.ru_stime)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: fills the four times it is given, for this process.
+        let read = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        // 100 ns units.
+        let s = |t: FILETIME| {
+            ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 1e7
+        };
+        read.map_or(f64::NAN, |()| s(kernel) + s(user))
+    }
+    #[cfg(not(any(unix, windows)))]
     f64::NAN
 }
 
-fn row(situation: &str, budget: &str, measured: String, within: Option<bool>) {
-    let verdict = match within {
-        Some(true) => "within",
-        Some(false) => "OVER",
-        None => "-",
+/// One §13 row: `value` against `limit` (lower is better). A value that wasn't read (an error, or
+/// NaN) prints "-" and no verdict; a `partial` one, which leaves out part of what the budget covers,
+/// is only ever "partial" or "OVER".
+fn row(
+    situation: &str,
+    budget: &str,
+    (value, limit, partial): (Result<f64, String>, f64, bool),
+    measured: impl FnOnce(f64) -> String,
+) {
+    let (measured, verdict) = match value {
+        Ok(v) if v.is_nan() => ("- (not read on this platform)".to_string(), "-"),
+        Ok(v) if v > limit => (measured(v), "OVER"),
+        Ok(v) => (measured(v), if partial { "partial" } else { "within" }),
+        Err(why) => (format!("- ({why})"), "-"),
     };
     println!("| {situation} | {budget} | {measured} | {verdict} |");
+}
+
+/// A row this test doesn't measure.
+fn by_eye(situation: &str, budget: &str, how: &str) {
+    println!("| {situation} | {budget} | {how} | - |");
 }
 
 fn env_path(k: &str) -> Option<PathBuf> {
     std::env::var_os(k).map(PathBuf::from)
 }
 
-/// A release build reads the library only beside the app (`<exe>/../Frameworks` on macOS): the
-/// test binary gets a link there to `CODEMIE_SPEECH_LIB_DIR`.
-fn link_library(lib: &Path) {
+/// A release build reads the library only beside the app (a debug build reads
+/// `CODEMIE_SPEECH_LIB_DIR` itself), so the test binary (`target/release/deps/`) gets it there:
+/// on macOS a link `target/release/Frameworks` to `CODEMIE_SPEECH_LIB_DIR` (`assets/macos/speech`),
+/// replaced when it points elsewhere or nowhere; on Windows a fresh copy of the folder
+/// (`assets\windows\speech`, with its `cpu\`) as `target\release\deps\speech\`.
+fn place_library(lib: &Path) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let exe_dir = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
     #[cfg(target_os = "macos")]
-    if !cfg!(debug_assertions) {
-        let exe = std::env::current_exe().unwrap();
-        let frameworks = exe.parent().unwrap().join("../Frameworks");
-        if !frameworks.exists() {
-            std::os::unix::fs::symlink(lib, &frameworks).unwrap();
+    {
+        let link = exe_dir.join("../Frameworks");
+        match std::fs::read_link(&link) {
+            Ok(to) if to == lib => return,
+            Ok(_) => std::fs::remove_file(&link).unwrap(),
+            Err(_) if link.symlink_metadata().is_ok() => {
+                panic!("{} isn't a link; move it away", link.display())
+            }
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(lib, &link).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let speech = exe_dir.join("speech");
+        if speech.exists() {
+            std::fs::remove_dir_all(&speech).unwrap();
+        }
+        copy_dir(lib, &speech);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (lib, exe_dir);
+}
+
+#[cfg(windows)]
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let dest = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &dest);
+        } else {
+            std::fs::copy(&path, &dest).unwrap();
         }
     }
-    let _ = lib;
 }
 
 /// The engine: real with the library and the models, else the scripted fake.
@@ -70,7 +146,7 @@ fn transcriber() -> (Transcriber, &'static str) {
         env_path("SPEECH_TEST_MODELS"),
     ) {
         (Some(lib), Some(models)) => {
-            link_library(&lib);
+            place_library(&lib);
             (Transcriber::nemo(&models), "real engine (NeMo-Speech.cpp)")
         }
         _ => (
@@ -197,48 +273,84 @@ fn scenario(live: bool) {
         },
     );
     let (final_wall, final_cpu) = (t0.elapsed().as_secs_f64(), cpu_s() - c0);
+    let peak = testkit::peak_rss_mb();
     match &segments {
         Ok(s) => println!("final pass: {} segments", s.len()),
-        Err(e) => println!("final pass: {}: {}", e.code, e.message),
+        Err(e) => println!("final pass FAILED: {}: {}", e.code, e.message),
     }
-    let per_hour = 3600.0 / secs;
+    // Asked after the measuring: whether the engine loads, and where.
+    match tx.engine() {
+        Ok(e) => println!(
+            "engine: {engine} loaded, on the {}",
+            if e.gpu() { "GPU" } else { "CPU" }
+        ),
+        Err(e) => println!("engine: {engine} DIDN'T LOAD: {}", e.message),
+    }
 
     println!("| Situation | Budget | Measured | |\n|---|---|---|---|");
     let capture_pct = 100.0 * capture_cpu / secs;
     row(
-        "Recording, transcript after (capture work)",
+        "Recording, transcript after (capture work only)",
         "Connect ≤ 2% CPU",
-        format!("{capture_pct:.2}% of a core (resampling and writing both tracks)"),
-        Some(capture_pct <= 2.0),
+        (Ok(capture_pct), 2.0, true),
+        |pct| {
+            format!(
+                "{pct:.2}% of a core resampling and writing both tracks (not the audio callbacks, \
+                 the tap, the window reader or the watcher)"
+            )
+        },
     );
     if live {
-        let live_pct = 100.0 * live_cpu / secs;
         row(
             "Live transcription",
             "≤ 15% of one core on average",
-            format!(
-                "{live_pct:.1}% of a core ({live_cpu:.1} s CPU, {:.1} s wall over {secs:.0} s of call)",
-                live_wall.as_secs_f64()
-            ),
-            Some(live_pct <= 15.0),
+            (Ok(100.0 * live_cpu / secs), 15.0, false),
+            |pct| {
+                format!(
+                    "{pct:.1}% of a core ({live_cpu:.1} s CPU, {:.1} s wall over {secs:.0} s of call)",
+                    live_wall.as_secs_f64()
+                )
+            },
         );
     }
-    let hour = final_wall * per_hour;
+    let (budget, limit) = if cfg!(windows) {
+        ("≤ 15 min (Windows)", 900.0)
+    } else {
+        ("≤ 5 min (Apple Silicon)", 300.0)
+    };
+    let scaled = if (secs - 3600.0).abs() < 1.0 {
+        String::new()
+    } else {
+        format!(", scaled from {:.0} min", secs / 60.0)
+    };
     row(
         "Final pass, 1 h call",
-        "≤ 5 min (Apple Silicon)",
-        format!(
-            "{:.1} min ({final_wall:.1} s wall, {final_cpu:.1} s CPU for {secs:.0} s, scaled to 1 h)",
-            hour / 60.0
+        budget,
+        (
+            segments
+                .as_ref()
+                .map(|_| final_wall * 3600.0 / secs)
+                .map_err(|e| format!("the final pass failed: {}", e.code)),
+            limit,
+            false,
         ),
-        Some(hour <= 300.0),
+        |hour| {
+            format!(
+                "{:.1} min ({final_wall:.1} s wall, {final_cpu:.1} s CPU for {secs:.0} s of call{scaled})",
+                hour / 60.0
+            )
+        },
     );
-    let peak = testkit::peak_rss_mb();
     row(
         "Memory",
         "≤ 1.2 GB peak while transcribing",
-        format!("{peak:?} MB peak (the whole test process)"),
-        peak.map(|mb| mb <= 1200),
+        (
+            peak.map(|mb| mb as f64)
+                .ok_or_else(|| "not read on this platform".to_string()),
+            1200.0,
+            false,
+        ),
+        |mb| format!("{mb:.0} MB peak (the whole test process)"),
     );
 }
 
@@ -251,6 +363,8 @@ fn rec_perf_idle_detection() {
     for _ in 0..secs {
         #[cfg(target_os = "macos")]
         let _ = super::detect::macos::teams_mic();
+        #[cfg(windows)]
+        let _ = super::detect::windows::teams_mic();
         std::thread::sleep(Duration::from_secs(1));
     }
     let pct = 100.0 * (cpu_s() - c0) / t0.elapsed().as_secs_f64();
@@ -259,26 +373,25 @@ fn rec_perf_idle_detection() {
     row(
         "Idle, feature on (detection only)",
         "≤ 0.5% CPU",
-        format!("{pct:.3}% of a core (Teams' audio looked at once a second)"),
-        Some(pct <= 0.5),
+        (Ok(pct), 0.5, false),
+        |pct| format!("{pct:.3}% of a core (Teams' audio looked at once a second)"),
     );
-    row(
+    by_eye(
         "Recording with the window reader",
         "Teams CPU ≤ +3%",
-        "by eye, with Teams in a call".into(),
-        None,
+        "by eye, with Teams in a call",
     );
-    row("Popup for an ad-hoc call", "≤ 2.5 s", "by eye".into(), None);
+    by_eye("Popup for an ad-hoc call", "≤ 2.5 s", "by eye");
 }
 
 #[test]
 #[ignore = "measures this computer; run by hand"]
-fn rec_perf_live_off() {
+fn rec_perf_without_live() {
     scenario(false);
 }
 
 #[test]
 #[ignore = "measures this computer; run by hand"]
-fn rec_perf_live_on() {
+fn rec_perf_with_live() {
     scenario(true);
 }

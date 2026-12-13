@@ -2331,7 +2331,6 @@ async fn contract_fixtures_match_the_real_meetings() {
             d["start"] = "2026-11-04T09:00:00Z".into();
             d["end"] = "2026-11-04T09:30:00Z".into();
         }
-        let mut v = v;
         crate::plugins::testkit::pin_paths(
             &mut v,
             &[
