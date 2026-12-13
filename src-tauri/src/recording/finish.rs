@@ -156,7 +156,7 @@ fn parse_speaking(text: &str) -> Vec<(f64, Vec<String>)> {
 }
 
 /// `speaking.jsonl` read as it grows: each look parses only what was written since the last
-/// (a line still being written waits for its end).
+/// (a line still being written waits for its end); replaced by a shorter file, it starts over.
 #[derive(Debug, Default)]
 pub(super) struct SpeakingTail {
     offset: u64,
@@ -169,6 +169,11 @@ impl SpeakingTail {
         let Ok(mut f) = fs::File::open(work.join("speaking.jsonl")) else {
             return;
         };
+        // Shorter than what was read: the file was replaced, so it is read again from its start.
+        if f.metadata().is_ok_and(|m| m.len() < self.offset) {
+            self.offset = 0;
+            self.rows.clear();
+        }
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return;
         }

@@ -628,6 +628,36 @@ mod tests {
         assert_eq!(tail.rows.len(), again, "nothing new, nothing parsed");
     }
 
+    /// `speaking.jsonl` rewritten shorter (replaced): the tail starts over on the new file
+    /// instead of waiting past its end for ever.
+    #[test]
+    fn speaking_starts_over_when_the_file_shrinks() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("speaking.jsonl");
+        let mut tail = finish::SpeakingTail::default();
+        std::fs::write(
+            &path,
+            "{\"t\":1.0,\"names\":[\"Anna\"]}\n{\"t\":2.0,\"names\":[\"Anna\"]}\n",
+        )
+        .unwrap();
+        tail.refresh(home.path());
+        assert_eq!(tail.rows.len(), 2);
+        std::fs::write(&path, "{\"t\":5.0,\"names\":[\"Ben\"]}\n").unwrap();
+        tail.refresh(home.path());
+        assert_eq!(
+            tail.rows,
+            [(5.0, vec!["Ben".to_string()])],
+            "the new file's lines"
+        );
+        std::fs::write(
+            &path,
+            "{\"t\":5.0,\"names\":[\"Ben\"]}\n{\"t\":6.0,\"names\":[\"Cy\"]}\n",
+        )
+        .unwrap();
+        tail.refresh(home.path());
+        assert_eq!(tail.rows.len(), 2, "and it grows from there");
+    }
+
     /// Live decodes the remote utterances that ended, once each; the final pass decodes only
     /// the rest. Settings decide whether live runs at all.
     #[test]
