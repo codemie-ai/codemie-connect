@@ -123,6 +123,21 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - [ ] The any-call recording stops by itself about 60 s after you leave the call (the app lets go of the mic), and the part ends with `call_ended`. A Teams call starting and ending meanwhile doesn't stop it.
 - [ ] The Record button's hint: it shows once after setup, under the Record button, and never again after Got it or after the Record menu has been opened (also after a restart). It doesn't show while a call records or Connect waits for the next Teams call, nor under the Set up recording sheet or a dialog.
 
+**Checked on 2026-12-13** in a test copy of the app (its own bundle id and empty data, no Microsoft 365 account; before the fix wave a31481b..f99f1a1):
+- Install, setup, both permission prompts (named for the test copy) and the model download.
+- The labelled Record button, its hint (gone once the menu was opened) and its menu.
+- Record now from the menu and from Record a call in the Meetings list's header. With nothing else on, it records at once and keeps recording until Stop.
+- System sound is recorded; your mic stays silent while no app holds it.
+- Stop, the pass, a right `transcript.md`, and the audio deleted after transcription.
+- Zoom holding the mic (its Settings › Audio mic test, no meeting) gave "Zoom call · HH:MM". Once Zoom let go, the recording stopped by itself, and its end was set to the moment of release.
+- Both themes.
+
+Still open:
+- real Zoom and Google Meet calls with other people;
+- the tray;
+- a Teams call during an any-call recording;
+- the copy fixes, which have only been checked in the browser run.
+
 ## Known limits
 
 - **A computer probed before `liveMic` existed** is re-probed after its next final pass, in Adaptive and During. Until then its CPU-only mic waits for the final pass.
@@ -157,4 +172,10 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - **All system sound is recorded during an any-call recording.** Record now records everything the computer plays except Connect, so notification sounds or music during the call are in the recording too.
 - **A browser call is titled "Call".** Only a call app from the addendum's table names the meeting; a browser, or several apps holding the mic, gives "Call · HH:MM".
 - **An app that holds the microphone all the time** (a noise-removal tool, say) keeps an any-call recording going until you press Stop.
+- **Without Microsoft 365 connected, a Record now call can't be opened in Connect** (RA17). The meeting read needs a Microsoft connection, so the live and the finished transcript show nothing, though the meeting folder's files are right. Either hide Record now when signed out, or let local calls be read without a connection.
+- **An any-call recording keeps the minute after the call** (RA21). The part's end is set back to when the app let go of the mic, but both tracks run until the stop 60 s later, so room or system sound from that minute can reach the transcript's tail. A sketch of the cut is in the fix-wave report.
+- **Plugins see Record now calls as Teams calls** (RA20). The plugin read API reports app and channel "teams" for every ad-hoc call, so Knowledge files them as Teams calls. This was left for compatibility.
+- **A Record now part that joins a calendar meeting** still writes "teams" and "Source: Microsoft Teams" in that meeting's folder files, because a meeting doesn't store its parts' kind.
+- **A Record now meeting whose recording failed or recorded nothing** explains Teams transcripts on its page (RA18).
+- **On Windows, a Record now audio problem names Teams' speaker** (RA19), as the Windows text was kept.
 - **Every measured Mac row is within budget.** The recording row is partial (capture work only), and the window reader and the popup are by eye. Windows is still to measure.
