@@ -4,7 +4,8 @@
 //! back doesn't move it; the wall clock running ahead of the awake one by over [`SLEPT_MS`] means
 //! the computer slept, and the recording closes when it was last seen awake. Then, while the
 //! feature is on, it asks the detector (no lock held) and tells the [`Recorder`] what its answers
-//! mean. While the feature is off a step is one cached check; a part still recording closes.
+//! mean, and lets an any-call part see who holds the microphone ([`Recorder::any_tick`]). While
+//! the feature is off a step is one cached check; a part still recording closes.
 use super::detect::{CallDetector, CallEvent, CallTracker};
 use super::Recorder;
 use std::sync::Arc;
@@ -54,6 +55,8 @@ impl Watcher {
             }
             None => {}
         }
+        // Record now's any call ends a while after the other apps let go of the microphone.
+        recorder.any_tick(wall_ms.div_euclid(1000));
     }
 }
 

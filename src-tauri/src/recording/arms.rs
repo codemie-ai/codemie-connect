@@ -24,6 +24,9 @@ pub enum ArmBy {
     JoinRecord,
     /// "Always record" (the setting, or a meeting's own in a later task).
     Always,
+    /// Record now for any call (Zoom, Google Meet, a browser): a part that starts at once and
+    /// follows no Teams call. Never written as an arm.
+    Any,
 }
 
 /// What the next call records. Times are Unix seconds.

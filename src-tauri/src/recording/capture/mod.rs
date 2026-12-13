@@ -903,3 +903,9 @@ pub fn system_sources() -> Result<Sources> {
         Err("Recording needs macOS or Windows.".into())
     }
 }
+
+/// Record now's sources for any call: the microphone and what the computer plays, Connect left
+/// out. For now Teams' own ([`system_sources`]) until the platform's are wired in.
+pub fn any_sources() -> Result<Sources> {
+    system_sources()
+}

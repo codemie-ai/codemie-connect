@@ -203,26 +203,13 @@ impl crate::recording::RecorderSink for Core {
     /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
     /// workspace shows, starting in `recording::matching::window(now)`.
     fn events_now(&self, now: i64) -> Vec<Record> {
-        let (from, to) = crate::recording::matching::window(now);
-        let read = || -> Result<Vec<Record>> {
-            let r = self.repo()?;
-            let scope = r.snapshot_scope()?;
-            let Some(c) = scope.visible.as_ref() else {
-                return Ok(Vec::new());
-            };
-            Ok(r.events_starting(&c.id, from, to)?
-                .into_iter()
-                .filter(|e| {
-                    repository::record_selected(e, &scope.active)
-                        && repository::source_permitted(e, c)
-                        && meeting_alert::alertable(e)
-                })
-                .collect())
-        };
-        read().unwrap_or_else(|e| {
-            log::warn!("recording: the calendar wasn't read: {}", e.message);
-            Vec::new()
-        })
+        self.calendar_starting(now, meeting_alert::alertable)
+    }
+
+    /// Every meeting, Teams or not (not cancelled, declined or all-day), on the calendars the
+    /// active workspace shows, starting in `recording::matching::window(now)`.
+    fn calendar_now(&self, now: i64) -> Vec<Record> {
+        self.calendar_starting(now, meeting_alert::attended)
     }
 
     /// The event `id` of the account the active workspace shows, whenever it starts.
@@ -325,8 +312,9 @@ impl crate::recording::RecorderSink for Core {
         title: Option<&str>,
         people: &[String],
         start: i64,
+        label: &str,
     ) -> String {
-        self.ensure_adhoc_meeting(stamp, title, people, start)
+        self.ensure_adhoc_meeting(stamp, title, people, start, label)
             .unwrap_or_else(|e| {
                 log::warn!(
                     "recording: call {stamp}'s meeting wasn't made: {}",
@@ -365,6 +353,33 @@ impl crate::recording::RecorderSink for Core {
             Ok(()) => Core::emit(self, "workspace:changed"),
             Err(e) => log::warn!("recording: the live probe wasn't saved: {}", e.message),
         }
+    }
+}
+
+impl Core {
+    /// The events `keep` takes on the calendars the active workspace shows, starting in
+    /// `recording::matching::window(now)`: what a call at `now` may be. Empty when unread.
+    fn calendar_starting(&self, now: i64, keep: fn(&Record) -> bool) -> Vec<Record> {
+        let (from, to) = crate::recording::matching::window(now);
+        let read = || -> Result<Vec<Record>> {
+            let r = self.repo()?;
+            let scope = r.snapshot_scope()?;
+            let Some(c) = scope.visible.as_ref() else {
+                return Ok(Vec::new());
+            };
+            Ok(r.events_starting(&c.id, from, to)?
+                .into_iter()
+                .filter(|e| {
+                    repository::record_selected(e, &scope.active)
+                        && repository::source_permitted(e, c)
+                        && keep(e)
+                })
+                .collect())
+        };
+        read().unwrap_or_else(|e| {
+            log::warn!("recording: the calendar wasn't read: {}", e.message);
+            Vec::new()
+        })
     }
 }
 
@@ -3236,6 +3251,7 @@ fn tray_action(id: &str) -> Option<Value> {
         "rec:stop" => json!({"action": "stop"}),
         "rec:cancel" => json!({"action": "cancel"}),
         "rec:record" => json!({"action": "record"}),
+        "rec:record_any" => json!({"action": "record_any"}),
         _ => json!({"action": "join_record", "meetingId": id.strip_prefix("rec:join:")?}),
     })
 }
@@ -3244,7 +3260,11 @@ fn tray_action(id: &str) -> Option<Value> {
 /// recovery runs. Only what starts a recording waits for it; Stop and Cancel
 /// never needed it.
 fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
-    !recovery_done && matches!(action["action"].as_str(), Some("record" | "join_record"))
+    !recovery_done
+        && matches!(
+            action["action"].as_str(),
+            Some("record" | "record_any" | "join_record")
+        )
 }
 
 /// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
@@ -3420,7 +3440,9 @@ mod tests {
             json!({"action": "join_record", "meetingId": "m1"})
         );
         assert_eq!(tray_action("show"), None);
+        assert_eq!(action("rec:record_any"), json!({"action": "record_any"}));
         for (id, starts) in [
+            ("rec:record_any", true),
             ("rec:record", true),
             ("rec:join:m1", true),
             ("rec:stop", false),

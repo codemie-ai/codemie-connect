@@ -1,6 +1,8 @@
 //! Recorded calls on meeting records (spec §2, §11). A Teams call that is no calendar meeting gets
 //! a local meeting record `call:<stamp>` in the active workspace, titled from the call window
-//! ("Call with Anna Koval") or "Teams call · 14:05", with the people the window showed. Each part
+//! ("Call with Anna Koval") or "Teams call · 14:05", with the people the window showed; a call
+//! recorded with Record now is titled after the app holding the mic, "Zoom call · 14:05", or
+//! "Call · 14:05". Each part
 //! the recorder starts is listed in its meeting's `recordings`: `recording` while it goes, then
 //! `transcribing` (or `failed`). Writers hold the meeting lock, then the repository.
 use super::model::*;
@@ -25,23 +27,26 @@ fn clock_time(at: i64, zone: &str) -> String {
         .to_string()
 }
 
-/// An ad-hoc call's title: the call window's, else "Teams call · 14:05" (its start in `zone`).
-pub(crate) fn adhoc_title(title: Option<&str>, start: i64, zone: &str) -> String {
+/// An ad-hoc call's title: the call window's, else "`label` · 14:05" (its start in `zone`), as
+/// "Teams call · 14:05" or "Zoom call · 14:05".
+pub(crate) fn adhoc_title(title: Option<&str>, label: &str, start: i64, zone: &str) -> String {
     title
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| format!("Teams call · {}", clock_time(start, zone)))
+        .unwrap_or_else(|| format!("{label} · {}", clock_time(start, zone)))
 }
 
 impl Core {
-    /// The meeting record of ad-hoc call `stamp`, made once. Answers its id.
+    /// The meeting record of ad-hoc call `stamp`, made once, titled `title` or after `label`
+    /// ([`adhoc_title`]). Answers its id.
     pub(crate) fn ensure_adhoc_meeting(
         &self,
         stamp: &str,
         title: Option<&str>,
         people: &[String],
         start: i64,
+        label: &str,
     ) -> Result<String> {
         let id = adhoc_id(stamp);
         let _folders = self.meeting_lock();
@@ -50,7 +55,7 @@ impl Core {
         if r.record(KIND, &id, None, Some(&s.active_workspace)).is_ok() {
             return Ok(id);
         }
-        let title = adhoc_title(title, start, &s.time_zone);
+        let title = adhoc_title(title, label, start, &s.time_zone);
         let m = MeetingRecord {
             event_id: id.clone(),
             title,
@@ -416,6 +421,7 @@ impl Core {
 mod tests {
     use super::super::tests::{env, event, put, ACCT, END, START};
     use super::*;
+    use crate::recording::TEAMS_CALL;
     use crate::workspace::graph;
     use serde_json::{json, Value};
 
@@ -425,12 +431,18 @@ mod tests {
         let at = graph::timestamp(START);
         let id = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
             .unwrap();
         assert_eq!(id, "call:2026-11-04_140000");
         let again = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", Some("Call with Anna Koval"), &[], at)
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                Some("Call with Anna Koval"),
+                &[],
+                at,
+                TEAMS_CALL,
+            )
             .unwrap();
         assert_eq!(again, id);
         let r = e.core.repo().unwrap();
@@ -445,6 +457,64 @@ mod tests {
         assert!(snapshot.records.iter().any(|x| x.id == id));
     }
 
+    /// The title says which app the call is in ("Zoom call · 10:00"), else "Call · 10:00"; a
+    /// Teams call's is as before, and a title the call window gave wins.
+    #[test]
+    fn adhoc_title_names_the_calls_app() {
+        let ten = 1_800_007_200; // 10:00 UTC
+        assert_eq!(
+            adhoc_title(None, "Zoom call", ten, "UTC"),
+            "Zoom call · 10:00"
+        );
+        assert_eq!(adhoc_title(None, "Call", ten, "UTC"), "Call · 10:00");
+        assert_eq!(
+            adhoc_title(None, "Teams call", ten, "UTC"),
+            "Teams call · 10:00"
+        );
+        assert_eq!(
+            adhoc_title(Some("Call with Anna Koval"), "Zoom call", ten, "UTC"),
+            "Call with Anna Koval"
+        );
+    }
+
+    /// Record now joins any calendar meeting on now (`calendar_now`), not only a Teams one
+    /// (`events_now`); cancelled, declined and all-day ones aren't meetings to record.
+    #[test]
+    fn calendar_now_lists_every_meeting_events_now_only_teams_ones() {
+        use crate::recording::RecorderSink;
+        let e = env();
+        let no_link = |extra: Value| {
+            let mut v = json!({"joinUrl": null, "isOnlineMeeting": false});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        put(
+            &e.core,
+            event("m-teams", "Weekly sync", START, END, json!({})),
+        );
+        put(
+            &e.core,
+            event("m-room", "Planning", START, END, no_link(json!({}))),
+        );
+        for (id, extra) in [
+            ("m-declined", json!({"response": "declined"})),
+            ("m-allday", json!({"allDay": true})),
+            ("m-cancelled", json!({"cancelled": true})),
+        ] {
+            put(&e.core, event(id, "Offsite", START, END, no_link(extra)));
+        }
+        let at = graph::timestamp(START);
+        let ids = |records: Vec<Record>| {
+            let mut ids: Vec<String> = records.into_iter().map(|r| r.id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(e.core.events_now(at)), ["m-teams"]);
+        assert_eq!(ids(e.core.calendar_now(at)), ["m-room", "m-teams"]);
+    }
+
     /// Core, as the recorder's sink, saves a stopped part's end at the time the stop carries (a
     /// sleep's is when the computer was last awake, not when it woke).
     #[test]
@@ -454,7 +524,7 @@ mod tests {
         let at = graph::timestamp(START);
         let id = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
             .unwrap();
         let stamp = "2026-11-04_140000".to_string();
         RecorderSink::emit(
@@ -490,7 +560,10 @@ mod tests {
         let e = env();
         let at = graph::timestamp(START);
         let stamp = "2026-11-04_140000".to_string();
-        let id = e.core.ensure_adhoc_meeting(&stamp, None, &[], at).unwrap();
+        let id = e
+            .core
+            .ensure_adhoc_meeting(&stamp, None, &[], at, TEAMS_CALL)
+            .unwrap();
         let tell = |ev: RecorderEvent| RecorderSink::emit(&*e.core, ev);
         tell(RecorderEvent::Started {
             stamp: stamp.clone(),
@@ -575,7 +648,7 @@ mod tests {
         ];
         let id = e
             .core
-            .ensure_adhoc_meeting(stamps[0], None, &[], at)
+            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL)
             .unwrap();
         for (i, stamp) in stamps.iter().enumerate() {
             let since = at + i as i64 * 600;
@@ -643,7 +716,7 @@ mod tests {
         let stamps = ["2026-11-04_140000", "2026-11-04_141000"];
         let id = e
             .core
-            .ensure_adhoc_meeting(stamps[0], None, &[], at)
+            .ensure_adhoc_meeting(stamps[0], None, &[], at, TEAMS_CALL)
             .unwrap();
         for stamp in stamps {
             for event in [
@@ -704,7 +777,7 @@ mod tests {
         let at = graph::timestamp(START);
         let adhoc = e
             .core
-            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at)
+            .ensure_adhoc_meeting("2026-11-04_140000", None, &[], at, TEAMS_CALL)
             .unwrap();
         e.core
             .recording_part_started(&adhoc, "2026-11-04_140000", at)
@@ -790,6 +863,7 @@ mod tests {
                 Some("Call with Anna Koval"),
                 &["Anna Koval".to_string()],
                 at,
+                TEAMS_CALL,
             )
             .unwrap();
         e.core

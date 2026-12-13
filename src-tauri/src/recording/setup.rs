@@ -384,6 +384,7 @@ pub fn act(core: &Core, recorder: &super::Recorder, data: &Value) -> Result<Valu
     let meeting = data["meetingId"].as_str().map(String::from);
     match data["action"].as_str().unwrap_or_default() {
         "record" => recorder.record_now(meeting)?,
+        "record_any" => recorder.record_any(meeting)?,
         "join_record" => {
             let id =
                 meeting.ok_or_else(|| WorkspaceError::new("validation", "Choose a meeting."))?;
@@ -784,6 +785,37 @@ mod tests {
         assert_eq!(saved.live_capable, Some(true));
         assert!(saved.keep_audio, "the sync's own write stays");
         assert!(lock_last_test().as_ref().is_some_and(|(id, _)| *id == op));
+    }
+
+    /// `recording_act {action: "record_any"}` (Record now): with no call on, a part records at
+    /// once into a new meeting titled "Call · HH:MM".
+    #[tokio::test]
+    async fn act_record_any_starts_a_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        core.set_plugin_caller(Arc::new(RecordingOn));
+        let recorder = super::super::Recorder::new(core.clone());
+        core.set_recorder(&recorder);
+        let out = core
+            .request(request(
+                Operation::RecordingAct,
+                json!({"action": "record_any"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out["recorder"]["state"], "recording");
+        assert!(recorder.recording());
+        let id = out["recorder"]["meetingId"].as_str().unwrap().to_string();
+        assert!(id.starts_with("call:"), "{id}");
+        let title = core
+            .repo()
+            .unwrap()
+            .record("meeting", &id, None, Some("personal"))
+            .unwrap()
+            .data["title"]
+            .clone();
+        assert!(title.as_str().unwrap().starts_with("Call · "), "{title}");
+        recorder.stop();
     }
 
     #[test]

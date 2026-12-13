@@ -2833,6 +2833,7 @@ fn new_call(e: &Env) -> String {
             Some("Call with Anna Koval"),
             &[],
             graph::timestamp(START),
+            crate::recording::TEAMS_CALL,
         )
         .unwrap()
 }
@@ -3393,6 +3394,7 @@ async fn retry_queues_the_part_and_resets_its_crash_count() {
     recorder.set_capture(crate::recording::Capture {
         root: e.core.paths.data.clone(),
         open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|| Err("no devices in this test".into())),
     });
     e.core.set_recorder(&recorder);
     record_part_as_is(&e, "m1");
@@ -3484,7 +3486,13 @@ async fn meeting_read_carries_the_live_lines_while_recording() {
     // An ad-hoc call: no folder yet, and still its lines.
     let call = e
         .core
-        .ensure_adhoc_meeting("2026-11-04_150000", Some("Call"), &[], start)
+        .ensure_adhoc_meeting(
+            "2026-11-04_150000",
+            Some("Call"),
+            &[],
+            start,
+            crate::recording::TEAMS_CALL,
+        )
         .unwrap();
     e.core
         .recording_part_started(&call, "2026-11-04_150000", start)
@@ -3520,6 +3528,7 @@ async fn retry_that_cannot_clear_the_error_changes_nothing() {
     recorder.set_capture(crate::recording::Capture {
         root: e.core.paths.data.clone(),
         open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|| Err("no devices in this test".into())),
     });
     e.core.set_recorder(&recorder);
     record_part_as_is(&e, "m1");

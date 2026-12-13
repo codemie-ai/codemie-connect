@@ -6,12 +6,19 @@
 //!
 //! The watcher (`watch`) asks the detector once a second, with no lock held, and tells the
 //! [`Recorder`] when a call starts or ends. Recording starts only from the person's choice, and
-//! always by taking an arm ([`Arms`]): one written before the call (Record, Join & record), or
-//! written and taken at once (Record during the call, the calendar's "Always" setting); otherwise
-//! the call is only offered ([`RecorderEvent::Offer`]). Other calls are never recorded by
-//! themselves: their "Always" is Ask (spec §3). Stop ends the part
+//! a Teams call's always by taking an arm ([`Arms`]): one written before the call (Record, Join &
+//! record), or written and taken at once (Record during the call, the calendar's "Always"
+//! setting); otherwise the call is only offered ([`RecorderEvent::Offer`]). Other calls are never
+//! recorded by themselves: their "Always" is Ask (spec §3). Stop ends the part
 //! being recorded, and nothing starts again by itself until that call ends; Record again makes a
 //! new part of the same meeting. One recording at a time.
+//!
+//! Record now for any call ([`Recorder::record_any`], spec addendum 2026-12-13) starts a part at
+//! once ([`ArmBy::Any`]) with no Teams call to follow: from [`Capture::open_any`], with no window
+//! reader, into the calendar meeting on now or a new ad-hoc one. A Teams call starting or ending
+//! meanwhile leaves it be. It ends by itself [`MIC_LET_GO_S`] after the last other app lets go
+//! of the microphone ([`Recorder::any_tick`], [`MicApps`]), if one held it during the part. With
+//! a Teams call on, Record now records that call, as Record does.
 //!
 //! Lock order: the recorder's turn, then whatever its sink takes (`Core`'s meeting lock and
 //! repository, the popup's turn). `Core` reads the state ([`Recorder::state`]) without the turn
@@ -46,6 +53,16 @@ pub mod watch;
 /// Where a recorder gets the Teams window reader (a test gives a fake one). Without a platform
 /// reader, or in tests, there is none.
 pub type UiMaker = Box<dyn Fn() -> Option<Box<dyn teams_ui::TeamsUi>> + Send + Sync>;
+
+/// The apps other than Connect holding the microphone now, one entry each: `Some(name)` when the
+/// spec's table names the app ("Zoom"), `None` for any other (a browser). Asked with no lock held.
+pub type MicApps = Box<dyn Fn() -> Vec<Option<String>> + Send + Sync>;
+
+/// An any-call part ends this long (seconds) after the last app holding the mic let it go.
+pub const MIC_LET_GO_S: i64 = 60;
+
+/// The label of a Teams call's ad-hoc meeting title: "Teams call · 14:05".
+pub const TEAMS_CALL: &str = "Teams call";
 
 pub use arms::{Arm, ArmBy, Arms};
 pub use matching::{meeting_for_call, Match};
@@ -206,19 +223,24 @@ pub trait RecorderSink: Send + Sync {
     /// The Teams meetings on the selected calendars a call at `now` may be: those starting in
     /// [`matching::window`].
     fn events_now(&self, now: i64) -> Vec<Record>;
+    /// Every meeting (Teams or not) on the selected calendars Record now at `now` may join: those
+    /// starting in [`matching::window`].
+    fn calendar_now(&self, now: i64) -> Vec<Record>;
     /// The start and end (Unix seconds) of calendar meeting `id`, whenever it is.
     fn meeting_times(&self, id: &str) -> Option<(i64, i64)>;
     fn settings(&self) -> RecordingSettings;
     /// Whether the `recording` feature is on. Asked once a second: kept cheap.
     fn active(&self) -> bool;
     fn emit(&self, e: RecorderEvent);
-    /// The ad-hoc meeting of call `stamp` (`call:<stamp>`), made once.
+    /// The ad-hoc meeting of call `stamp` (`call:<stamp>`), made once. With no `title` it is
+    /// titled "`label` · 14:05": [`TEAMS_CALL`], "Zoom call" or "Call".
     fn ensure_adhoc(
         &self,
         stamp: &str,
         title: Option<&str>,
         people: &[String],
         start: i64,
+        label: &str,
     ) -> String;
     /// Meeting `meeting_id`'s folder, made now when it has none: a part's transcript goes in
     /// its `recording/<stamp>/`.
@@ -239,11 +261,23 @@ pub fn stamp(at: i64) -> String {
         .to_string()
 }
 
+/// The label of an any call's ad-hoc meeting title, from the apps holding the mic ([`MicApps`]):
+/// "Zoom call" after the one the table names; "Call" when there is none, several, or one it
+/// doesn't name (a browser).
+fn call_label(apps: &[Option<String>]) -> String {
+    match apps {
+        [Some(name)] => format!("{name} call"),
+        _ => "Call".into(),
+    }
+}
+
 /// Where parts are captured: `<root>/recordings/<stamp>/`, from the sources `open` gives (the
-/// app's: the microphone Teams uses and Teams' audio).
+/// app's: the microphone Teams uses and Teams' audio), or `open_any` for Record now's any call
+/// (the microphone and what the computer plays, Connect left out).
 pub struct Capture {
     pub root: PathBuf,
     pub open: Box<dyn Fn() -> capture::Result<capture::Sources> + Send + Sync>,
+    pub open_any: Box<dyn Fn() -> capture::Result<capture::Sources> + Send + Sync>,
 }
 
 /// Unix milliseconds now.
@@ -256,9 +290,30 @@ struct Part {
     meeting_id: String,
     since: i64,
     live: LiveState,
-    /// The arm that started it.
-    #[cfg_attr(not(test), allow(dead_code))] // Read by tests; the top bar's (a later task).
+    /// The arm that started it; [`ArmBy::Any`] for Record now's any call.
     by: ArmBy,
+    /// An any-call part: another app held the microphone during it.
+    held: bool,
+    /// An any-call part: when the last app holding the microphone let it go (Unix seconds).
+    released: Option<i64>,
+}
+
+impl Part {
+    /// An any-call part sees at `at` (Unix seconds) whether another app holds the microphone.
+    /// Answers when it was let go, once the part ends: [`MIC_LET_GO_S`] after that, and only if
+    /// one held it during the part.
+    fn mic_seen(&mut self, held: bool, at: i64) -> Option<i64> {
+        if held {
+            self.held = true;
+            self.released = None;
+            return None;
+        }
+        if !self.held {
+            return None;
+        }
+        let released = *self.released.get_or_insert(at);
+        (at - released >= MIC_LET_GO_S).then_some(released)
+    }
 }
 
 /// The Teams window reader of the part being recorded.
@@ -292,6 +347,8 @@ pub struct Recorder {
     quitting: AtomicBool,
     /// Set once by the app; without it parts are listed but nothing is captured.
     capture: OnceLock<Capture>,
+    /// Set once by the app; without it no app holds the microphone.
+    mic_apps: OnceLock<MicApps>,
     /// The part being captured.
     session: Mutex<Option<capture::Session>>,
     /// "Mute recording of my mic" (the top bar).
@@ -375,6 +432,7 @@ impl Recorder {
             inner: Mutex::new(Inner::default()),
             quitting: AtomicBool::new(false),
             capture: OnceLock::new(),
+            mic_apps: OnceLock::new(),
             session: Mutex::new(None),
             manual_mute: AtomicBool::new(false),
             mic_mute: Arc::default(),
@@ -518,13 +576,13 @@ impl Recorder {
     }
 
     /// Teams let the microphone go at `at` (Unix seconds) and no rejoin came: the call and its
-    /// recording are over.
+    /// recording are over. An any-call part isn't the call's: it goes on.
     pub fn call_ended(&self, at: i64) {
         let _turn = self.turn();
         let Some(call) = lock(&self.inner).call.take() else {
             return;
         };
-        let recording = self.close(StopReason::CallEnded, at);
+        let recording = self.recording_a_call() && self.close(StopReason::CallEnded, at);
         lock(&self.inner).meeting = None;
         if self.sink.active() {
             self.sink.emit(RecorderEvent::CallEnded {
@@ -572,15 +630,103 @@ impl Recorder {
         let now = self.now();
         let call = lock(&self.inner).call.clone();
         match call {
-            Some(call) => {
-                if let Some(arm) = self.arm_now(&call, ArmBy::Record, now) {
-                    let into = meeting.or(arm.meeting_id);
-                    self.start(&call, now, into, arm.by, &self.sink.settings());
-                }
-            }
+            Some(call) => self.record_call(&call, meeting, now),
             None => self.arms.set(self.new_arm(meeting, ArmBy::Record, now)),
         }
         Ok(())
+    }
+
+    /// Record now (top bar, tray, meeting page): records any call (Zoom, Google Meet, a
+    /// browser's) at once, into `meeting` when given, else the calendar meeting on now, else a new
+    /// ad-hoc meeting named after the one app holding the mic. With a Teams call on, it records
+    /// that call, as [`Recorder::record_now`] does.
+    pub fn record_any(&self, meeting: Option<String>) -> Result<()> {
+        self.wait_recovered()?;
+        let _turn = self.turn();
+        self.ready()?;
+        let now = self.now();
+        let call = lock(&self.inner).call.clone();
+        if let Some(call) = call {
+            self.record_call(&call, meeting, now);
+            return Ok(());
+        }
+        let apps = self.mic_apps_now();
+        let at = self.next_start(now);
+        let meeting_id = meeting.unwrap_or_else(|| self.any_meeting(now, at, &apps));
+        let held = !apps.is_empty();
+        self.start_part(meeting_id, at, ArmBy::Any, held, &self.sink.settings());
+        Ok(())
+    }
+
+    /// The watcher's step at `at` (Unix seconds) while the feature is on: an any-call part ends
+    /// [`MIC_LET_GO_S`] after the last other app let go of the microphone, closed when it let go
+    /// ([`StopReason::CallEnded`]). The apps are asked with no lock held, and only while an
+    /// any-call part records.
+    pub fn any_tick(&self, at: i64) {
+        let Some(stamp) = self.any_part() else {
+            return;
+        };
+        let held = !self.mic_apps_now().is_empty();
+        let _turn = self.turn();
+        let ended = lock(&self.inner)
+            .part
+            .as_mut()
+            .filter(|p| p.stamp == stamp)
+            .and_then(|p| p.mic_seen(held, at));
+        if let Some(released) = ended {
+            self.close(StopReason::CallEnded, released);
+        }
+    }
+
+    /// What tells which other apps hold the microphone, set once when the app starts.
+    #[cfg_attr(not(test), allow(dead_code))] // Set by tests; the platform probe's (a later task).
+    pub fn set_mic_apps(&self, f: MicApps) {
+        if self.mic_apps.set(f).is_err() {
+            log::warn!("recording: the microphone's apps were set already");
+        }
+    }
+
+    /// The apps other than Connect holding the microphone now: none until [`MicApps`] is set.
+    fn mic_apps_now(&self) -> Vec<Option<String>> {
+        self.mic_apps.get().map(|apps| apps()).unwrap_or_default()
+    }
+
+    /// The stamp of the part being recorded when it is an any-call part.
+    fn any_part(&self) -> Option<String> {
+        lock(&self.inner)
+            .part
+            .as_ref()
+            .filter(|p| p.by == ArmBy::Any)
+            .map(|p| p.stamp.clone())
+    }
+
+    /// Whether the part being recorded is a Teams call's (not an any-call part).
+    fn recording_a_call(&self) -> bool {
+        lock(&self.inner)
+            .part
+            .as_ref()
+            .is_some_and(|p| p.by != ArmBy::Any)
+    }
+
+    /// The meeting Record now at `now` records into: the calendar meeting on now (any platform,
+    /// picked by time), else a new ad-hoc one with part `at`'s stamp, named after the one app
+    /// in `apps`.
+    fn any_meeting(&self, now: i64, at: i64, apps: &[Option<String>]) -> String {
+        match meeting_for_call(now, &self.sink.calendar_now(now), None, None) {
+            Match::Meeting(id) => id,
+            Match::Other | Match::Unmatched => {
+                self.sink
+                    .ensure_adhoc(&stamp(at), None, &[], at, &call_label(apps))
+            }
+        }
+    }
+
+    /// Record during `call`: a part of it starts now, into `meeting` when given.
+    fn record_call(&self, call: &CallInfo, meeting: Option<String>, now: i64) {
+        if let Some(arm) = self.arm_now(call, ArmBy::Record, now) {
+            let into = meeting.or(arm.meeting_id);
+            self.start(call, now, into, arm.by, &self.sink.settings());
+        }
     }
 
     /// Whether a recording can be armed now (the start's recovery done, waiting a short while
@@ -790,6 +936,14 @@ impl Recorder {
         taken
     }
 
+    /// When a part asked to start at `at` starts: a second after the last one at least, so its
+    /// stamp differs.
+    fn next_start(&self, at: i64) -> i64 {
+        lock(&self.inner)
+            .last_start
+            .map_or(at, |last| at.max(last + 1))
+    }
+
     /// Starts a part of `call` at `at`, into `meeting` when given, else the meeting this call
     /// records into, else a new ad-hoc meeting.
     fn start(
@@ -800,9 +954,6 @@ impl Recorder {
         by: ArmBy,
         s: &RecordingSettings,
     ) {
-        let at = lock(&self.inner)
-            .last_start
-            .map_or(at, |last| at.max(last + 1));
         let meeting = meeting.or_else(|| lock(&self.inner).meeting.clone());
         let meeting_id = meeting.unwrap_or_else(|| {
             self.sink.ensure_adhoc(
@@ -810,8 +961,26 @@ impl Recorder {
                 call.title.as_deref(),
                 &call.people,
                 call.started,
+                TEAMS_CALL,
             )
         });
+        self.start_part(meeting_id, at, by, false, s);
+    }
+
+    /// Starts a part at `at` (or a second after the last) into `meeting_id`. A Teams call's part
+    /// is captured from [`Capture::open`] with the window reader, and the call records into its
+    /// meeting from then on; an any-call part ([`ArmBy::Any`]) from [`Capture::open_any`] with no
+    /// reader, and the call's meeting is left as it is. `held`: another app held the mic then.
+    fn start_part(
+        &self,
+        meeting_id: String,
+        at: i64,
+        by: ArmBy,
+        held: bool,
+        s: &RecordingSettings,
+    ) {
+        let at = self.next_start(at);
+        let any = by == ArmBy::Any;
         let part = Part {
             stamp: stamp(at),
             meeting_id: meeting_id.clone(),
@@ -822,11 +991,15 @@ impl Recorder {
                 LiveState::Live
             },
             by,
+            held,
+            released: None,
         };
         let stamp = part.stamp.clone();
         {
             let mut inner = lock(&self.inner);
-            inner.meeting = Some(meeting_id.clone());
+            if !any {
+                inner.meeting = Some(meeting_id.clone());
+            }
             inner.part = Some(part);
             inner.last_start = Some(at);
         }
@@ -834,9 +1007,12 @@ impl Recorder {
             let work = capture::work_dir(&c.root, &stamp);
             let mute = self.mic_mute.clone();
             let t0 = Instant::now();
-            match (c.open)().and_then(|src| capture::Session::start(&work, src, mute, t0)) {
+            let open = if any { &c.open_any } else { &c.open };
+            match open().and_then(|src| capture::Session::start(&work, src, mute, t0)) {
                 Ok(session) => {
-                    self.start_reader(&work, session.voice(), t0, s);
+                    if !any {
+                        self.start_reader(&work, session.voice(), t0, s);
+                    }
                     *lock(&self.session) = Some(session);
                     None
                 }
@@ -919,19 +1095,38 @@ pub(crate) mod testkit {
         pub events: Mutex<Vec<Record>>,
         pub emitted: Mutex<Vec<RecorderEvent>>,
         pub adhoc: Mutex<Vec<String>>,
+        /// The label each ad-hoc meeting's title got ("Teams call", "Zoom call", "Call").
+        pub labels: Mutex<Vec<String>>,
         /// Where meetings' folders are made (`<root>/<id>`); none: `meeting_dir` fails.
         pub meetings: Mutex<Option<PathBuf>>,
     }
 
-    impl RecorderSink for FakeSink {
-        /// As `Core` gives them: those starting in [`matching::window`].
-        fn events_now(&self, now: i64) -> Vec<Record> {
+    impl FakeSink {
+        /// `events` starting in [`matching::window`] of `now`.
+        fn starting(&self, now: i64) -> Vec<Record> {
             let (from, to) = matching::window(now);
             lock(&self.events)
                 .iter()
                 .filter(|e| time(&e.data["start"]).is_some_and(|s| (from..=to).contains(&s)))
                 .cloned()
                 .collect()
+        }
+    }
+
+    impl RecorderSink for FakeSink {
+        /// As `Core` gives them: the Teams ones starting in [`matching::window`].
+        fn events_now(&self, now: i64) -> Vec<Record> {
+            let mut events = self.starting(now);
+            events.retain(|e| {
+                e.data["joinUrl"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("https://teams.microsoft.com/"))
+            });
+            events
+        }
+        /// Every meeting starting in [`matching::window`], Teams or not.
+        fn calendar_now(&self, now: i64) -> Vec<Record> {
+            self.starting(now)
         }
         fn meeting_times(&self, id: &str) -> Option<(i64, i64)> {
             let events = lock(&self.events);
@@ -947,8 +1142,16 @@ pub(crate) mod testkit {
         fn emit(&self, e: RecorderEvent) {
             lock(&self.emitted).push(e);
         }
-        fn ensure_adhoc(&self, stamp: &str, _: Option<&str>, _: &[String], _: i64) -> String {
+        fn ensure_adhoc(
+            &self,
+            stamp: &str,
+            _: Option<&str>,
+            _: &[String],
+            _: i64,
+            label: &str,
+        ) -> String {
             lock(&self.adhoc).push(stamp.into());
+            lock(&self.labels).push(label.into());
             format!("call:{stamp}")
         }
         fn meeting_dir(&self, meeting_id: &str) -> Result<PathBuf> {
@@ -1240,6 +1443,7 @@ mod tests {
         assert_eq!(second, [(stamp(rig.now()), format!("call:{call}"))]);
         assert_ne!(first[0].0, second[0].0);
         assert_eq!(*lock(&rig.sink.adhoc), [call]);
+        assert_eq!(*lock(&rig.sink.labels), [TEAMS_CALL]);
     }
 
     #[test]
@@ -1596,6 +1800,7 @@ mod tests {
                     remote: Box::new(remote),
                 })
             }),
+            open_any: Box::new(|| Err("no devices in this test".into())),
         });
         rig.run(1, false);
         rig.run(2, true);
@@ -1764,6 +1969,9 @@ mod tests {
                         }),
                         remote: Box::new(remote),
                     })
+                }),
+                open_any: Box::new(|| -> capture::Result<capture::Sources> {
+                    panic!("a Teams call's part doesn't open the any-call sources")
                 }),
             });
             let (sc, ord, gate) = (scripts.clone(), order.clone(), open.clone());
@@ -2007,6 +2215,7 @@ mod tests {
                     remote: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
                 })
             }),
+            open_any: Box::new(|| Err("no devices in this test".into())),
         });
         *lock(&rig.sink.meetings) = Some(dir.path().join("meetings"));
         let (s, l) = (script.clone(), log.clone());
@@ -2228,6 +2437,7 @@ mod tests {
                     remote: Box::new(Closed),
                 })
             }),
+            open_any: Box::new(|| Err("no devices in this test".into())),
         });
         rig.rec.record_now(None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2493,5 +2703,277 @@ mod tests {
         assert_eq!(transcribed(&rig), [("2027-01-15_090000".to_string(), true)]);
         assert!(!work.join(capture::TRANSCRIBE_ERROR).exists());
         assert!(!work.join(finish::ATTEMPT).exists());
+    }
+
+    /// An hour after the "Weekly sync" began: no calendar meeting is on.
+    const FREE: i64 = TEN + 3600;
+
+    /// The apps other than Connect holding the mic, as the test sets them.
+    fn mic_holders(rig: &Rig) -> Arc<Mutex<Vec<Option<String>>>> {
+        let holders: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let read = holders.clone();
+        rig.rec.set_mic_apps(Box::new(move || lock(&read).clone()));
+        holders
+    }
+
+    fn zoom() -> Vec<Option<String>> {
+        vec![Some("Zoom".into())]
+    }
+
+    #[test]
+    fn record_any_starts_at_once_into_a_new_call_meeting() {
+        let rig = Rig::at(FREE);
+        rig.rec.record_any(None).unwrap();
+        let part = stamp(FREE);
+        assert_eq!(
+            rig.told(),
+            [RecorderEvent::Started {
+                stamp: part.clone(),
+                meeting_id: format!("call:{part}"),
+            }]
+        );
+        assert_eq!(rig.part_by(), Some(ArmBy::Any));
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { since: FREE, .. }
+        ));
+        // Its meeting is made for it, with the part's stamp, and titled "Call · 11:00".
+        assert_eq!(*lock(&rig.sink.adhoc), [part]);
+        assert_eq!(*lock(&rig.sink.labels), ["Call"]);
+        // No Teams call is made up for it.
+        assert!(lock(&rig.rec.inner).call.is_none());
+        assert!(lock(&rig.rec.inner).meeting.is_none());
+    }
+
+    #[test]
+    fn record_any_names_the_one_app_holding_the_mic() {
+        let rig = Rig::at(FREE);
+        let holders = mic_holders(&rig);
+        for apps in [
+            zoom(),
+            vec![Some("Zoom".into()), Some("Slack".into())],
+            vec![None],
+            vec![],
+        ] {
+            *lock(&holders) = apps;
+            rig.rec.record_any(None).unwrap();
+            rig.rec.stop();
+            rig.clock.fetch_add(60_000, Ordering::SeqCst);
+        }
+        assert_eq!(
+            *lock(&rig.sink.labels),
+            ["Zoom call", "Call", "Call", "Call"]
+        );
+        // Each Record now with no meeting on makes a meeting of its own.
+        assert_eq!(lock(&rig.sink.adhoc).len(), 4);
+    }
+
+    #[test]
+    fn record_any_joins_the_calendar_meeting_on_now() {
+        let rig = Rig::at(FREE);
+        // A meeting with no Teams link (a room, another app's call) that began 5 minutes ago.
+        let mut standup = event("standup", "Stand-up", FREE - 5 * 60, 15);
+        standup.data.as_object_mut().unwrap().remove("joinUrl");
+        lock(&rig.sink.events).push(standup);
+        assert!(
+            rig.sink.events_now(FREE).iter().all(|e| e.id != "standup"),
+            "not a Teams meeting"
+        );
+        rig.rec.record_any(None).unwrap();
+        assert_eq!(
+            Rig::started(&rig.told()),
+            [(stamp(FREE), "standup".to_string())]
+        );
+        assert!(lock(&rig.sink.adhoc).is_empty());
+        // A meeting the caller names is the one recorded into.
+        rig.rec.stop();
+        rig.clock.fetch_add(2_000, Ordering::SeqCst);
+        rig.rec.record_any(Some("other".into())).unwrap();
+        assert_eq!(
+            Rig::started(&rig.told()),
+            [(stamp(FREE + 2), "other".to_string())]
+        );
+    }
+
+    #[test]
+    fn record_any_with_a_teams_call_on_records_that_call() {
+        let r = Reading::new(in_call(|_| {}), Script::new);
+        r.rig.told();
+        r.rig.rec.record_any(None).unwrap();
+        assert_eq!(r.rig.part_by(), Some(ArmBy::Record));
+        assert_eq!(
+            Rig::started(&r.rig.told()),
+            [(stamp(r.rig.now()), "sync".to_string())]
+        );
+        assert_eq!(lock(&r.scripts).len(), 1, "the window reader started");
+        assert!(lock(&r.rig.sink.labels).is_empty());
+        let RecorderState::Recording { stamp, .. } = r.rig.rec.state() else {
+            panic!("not recording: {:?}", r.rig.rec.state());
+        };
+        r.stop(&capture::work_dir(r.dir.path(), &stamp));
+    }
+
+    #[test]
+    fn teams_call_ending_leaves_an_any_part_recording() {
+        let mut rig = Rig::at(FREE);
+        rig.rec.record_any(None).unwrap();
+        let any = Rig::started(&rig.told());
+        // A Teams call starts and ends while it records: it isn't offered, and the part goes on.
+        rig.run(1, false);
+        rig.run(5, true);
+        rig.run(13, false);
+        let told = rig.told();
+        assert!(
+            matches!(
+                &told[..],
+                [
+                    RecorderEvent::CallStarted(_),
+                    RecorderEvent::CallEnded {
+                        recording: false,
+                        ..
+                    }
+                ]
+            ),
+            "{told:?}"
+        );
+        assert!(rig.rec.recording());
+        assert_eq!(rig.part_by(), Some(ArmBy::Any));
+        // Once it stops, the next Teams call records into a meeting of its own.
+        rig.rec.stop();
+        rig.told();
+        rig.run(1, true);
+        rig.rec.record_now(None).unwrap();
+        let call = lock(&rig.rec.inner).call.clone().unwrap();
+        let next = Rig::started(&rig.told());
+        assert_eq!(next, [(stamp(rig.now()), format!("call:{}", call.stamp))]);
+        assert_ne!(next[0].1, any[0].1);
+        assert_eq!(*lock(&rig.sink.labels), ["Call", TEAMS_CALL]);
+    }
+
+    #[test]
+    fn any_part_stops_60s_after_the_mic_is_let_go() {
+        let rig = Rig::at(FREE);
+        let holders = mic_holders(&rig);
+        *lock(&holders) = zoom();
+        rig.rec.record_any(None).unwrap();
+        let (stamp, meeting_id) = Rig::started(&rig.told()).remove(0);
+        for t in FREE..FREE + 10 {
+            rig.rec.any_tick(t);
+        }
+        lock(&holders).clear();
+        for t in FREE + 10..=FREE + 69 {
+            rig.rec.any_tick(t);
+        }
+        assert!(rig.rec.recording(), "59 s after the mic was let go");
+        assert!(rig.told().is_empty());
+        rig.rec.any_tick(FREE + 70);
+        assert!(!rig.rec.recording());
+        assert_eq!(
+            rig.told(),
+            [RecorderEvent::Stopped {
+                stamp,
+                meeting_id,
+                reason: StopReason::CallEnded,
+                since: FREE,
+                at: FREE + 10,
+            }]
+        );
+    }
+
+    #[test]
+    fn any_part_without_a_mic_holder_never_stops_by_itself() {
+        // Record now before anyone joins: nothing has held the mic yet.
+        let rig = Rig::at(FREE);
+        mic_holders(&rig);
+        rig.rec.record_any(None).unwrap();
+        for t in FREE..=FREE + 3600 {
+            rig.rec.any_tick(t);
+        }
+        assert!(rig.rec.recording());
+    }
+
+    #[test]
+    fn any_part_keeps_going_when_the_mic_comes_back() {
+        let mut rig = Rig::at(FREE);
+        let holders = mic_holders(&rig);
+        *lock(&holders) = zoom();
+        rig.rec.record_any(None).unwrap();
+        let (stamp, _) = Rig::started(&rig.told()).remove(0);
+        // The watcher's steps: let go for 30 s, then held again.
+        lock(&holders).clear();
+        rig.run(30, false);
+        *lock(&holders) = zoom();
+        rig.run(40, false);
+        assert_eq!(rig.now(), FREE + 70);
+        assert!(rig.rec.recording());
+        // Let go again: the 60 s count from then.
+        lock(&holders).clear();
+        rig.run(60, false);
+        assert!(rig.rec.recording());
+        rig.run(1, false);
+        let told = rig.told();
+        assert!(
+            matches!(
+                &told[..],
+                [RecorderEvent::Stopped { stamp: s, reason: StopReason::CallEnded, at, .. }]
+                    if *s == stamp && *at == FREE + 71
+            ),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn record_any_refuses_like_record() {
+        let rig = Rig::at(FREE);
+        rig.sink.on.store(false, Ordering::SeqCst);
+        assert_eq!(rig.rec.record_any(None).unwrap_err().code, "recording_off");
+        rig.sink.on.store(true, Ordering::SeqCst);
+        rig.rec.record_any(None).unwrap();
+        assert_eq!(rig.rec.record_any(None).unwrap_err().code, "busy");
+        rig.rec.quit();
+        assert_eq!(rig.rec.record_any(None).unwrap_err().code, "quitting");
+    }
+
+    #[test]
+    fn any_part_opens_open_any_and_no_reader() {
+        use capture::fake::{sine, until, Fake, Seen};
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::at(FREE);
+        let seen: Arc<Mutex<Vec<Arc<Seen>>>> = Arc::default();
+        let opened = seen.clone();
+        rig.rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| -> capture::Result<capture::Sources> {
+                panic!("an any-call part doesn't open Teams' sources")
+            }),
+            open_any: Box::new(move || {
+                let mic = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                let remote = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
+                lock(&opened).extend([mic.seen.clone(), remote.seen.clone()]);
+                Ok(capture::Sources {
+                    mic: Box::new(mic),
+                    remote: Box::new(remote),
+                })
+            }),
+        });
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = made.clone();
+        rig.rec.set_teams_ui(Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        }));
+        rig.rec.record_any(None).unwrap();
+        let RecorderState::Recording { stamp, .. } = rig.rec.state() else {
+            panic!("not recording: {:?}", rig.rec.state());
+        };
+        until(|| lock(&seen).iter().all(|s| s.done.load(Ordering::SeqCst)));
+        rig.rec.stop();
+        let work = capture::work_dir(dir.path(), &stamp);
+        for track in ["mic.wav", "remote.wav"] {
+            let samples = hound::WavReader::open(work.join(track)).unwrap().len();
+            assert!(samples >= 7_000, "{track}: {samples}");
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 0, "no window reader is made");
+        assert!(lock(&rig.rec.reader).is_none());
     }
 }

@@ -374,13 +374,19 @@ pub struct Alerts {
 }
 
 /// Whether a calendar event gets a popup at all: a Teams meeting (one with a Teams join link)
-/// that isn't cancelled, declined or all-day. A meeting without one has nothing to join from it.
+/// that is [`attended`]. A meeting without one has nothing to join from it.
 pub fn alertable(event: &Record) -> bool {
+    teams_link(event).is_some() && attended(event)
+}
+
+/// Whether a calendar event is a meeting the person may be in: not cancelled, declined or
+/// all-day.
+pub fn attended(event: &Record) -> bool {
     let d = &event.data;
     let declined = d["response"]
         .as_str()
         .is_some_and(|r| r.eq_ignore_ascii_case("declined"));
-    teams_link(event).is_some() && d["allDay"] != true && d["cancelled"] != true && !declined
+    d["allDay"] != true && d["cancelled"] != true && !declined
 }
 
 /// Whether `event` is due a popup at `now`, `lead_min` minutes before it starts: from then until
@@ -680,7 +686,7 @@ fn event_card(
 fn call_card(key: String, title: Option<&str>, people: &[String], start: i64, zone: &str) -> Alert {
     Alert {
         key,
-        title: meetings::adhoc_title(title, start, zone),
+        title: meetings::adhoc_title(title, crate::recording::TEAMS_CALL, start, zone),
         start: iso(start),
         people: people
             .iter()

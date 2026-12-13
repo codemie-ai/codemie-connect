@@ -212,6 +212,7 @@ pub fn run() {
                 recorder.set_capture(recording::Capture {
                     root: core.paths.data.clone(),
                     open: Box::new(recording::capture::system_sources),
+                    open_any: Box::new(recording::capture::any_sources),
                 });
                 // Speech on this computer, from the models downloaded into the data folder.
                 let models = recording::speech::models::models_dir(&core.paths.data);

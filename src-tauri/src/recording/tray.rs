@@ -1,6 +1,7 @@
 //! The tray (menu bar) while meeting recording is on (spec §10): a status line, Record this call /
-//! Stop recording, the next Teams meetings with Join & record, Open and Quit (which saves a
-//! recording). The icon gets a red dot while recording and a green one while armed. With the
+//! Stop recording (with no Teams call on, Record now and Record next Teams call), the next Teams
+//! meetings with Join & record, Open and Quit (which saves a recording). The icon gets a red dot
+//! while recording and a green one while armed. With the
 //! feature off the menu is Connect's usual two items and the icon plain, except while a part
 //! still records: its status, Stop and the red dot stay until it closes. Pure: `workspace`'s
 //! `setup_tray` draws what these return.
@@ -40,6 +41,12 @@ fn item(id: &str, label: &str, enabled: bool) -> Item {
 /// Whether the recording rows show: the feature is on, or a part still records.
 fn shown(state: &TrayState) -> bool {
     state.on || matches!(state.recorder, RecorderState::Recording { .. })
+}
+
+/// With no Teams call on: Record now (any call, at once), then Record next Teams call.
+fn record_items(items: &mut Vec<Item>) {
+    items.push(item("rec:record_any", "Record now", true));
+    items.push(item("rec:record", "Record next Teams call", true));
 }
 
 /// The menu for `state`.
@@ -89,11 +96,9 @@ pub fn tray_menu(state: &TrayState) -> Vec<Item> {
                 ),
                 false,
             ));
-            items.push(item("rec:record", "Record next call", true));
+            record_items(&mut items);
         }
-        RecorderState::Idle { call: None } => {
-            items.push(item("rec:record", "Record next call", true));
-        }
+        RecorderState::Idle { call: None } => record_items(&mut items),
     }
     if !state.upcoming.is_empty() {
         items.push(item("-", "", false));
@@ -230,11 +235,43 @@ mod tests {
         );
         // Not recording: Quit says so plainly.
         let idle = tray_menu(&state(true, RecorderState::default()));
-        assert_eq!(idle[0], item("rec:record", "Record next call", true));
+        assert_eq!(idle[0], item("rec:record_any", "Record now", true));
         assert_eq!(
             idle.last().unwrap(),
             &item("quit", "Quit CodeMie Connect", true)
         );
+    }
+
+    /// Spec addendum (2026-12-13): with no Teams call on, Record now sits above Record next Teams
+    /// call; with one on, the item stays Record this call.
+    #[test]
+    fn idle_menu_offers_record_now_above_record_next_teams_call() {
+        let both = [
+            item("rec:record_any", "Record now", true),
+            item("rec:record", "Record next Teams call", true),
+        ];
+        let idle = tray_menu(&state(true, RecorderState::default()));
+        assert_eq!(idle[..2], both);
+        // While an earlier part transcribes, after its status line.
+        let transcribing = tray_menu(&state(
+            true,
+            RecorderState::Transcribing {
+                stamp: "2026-12-11_100200".into(),
+                meeting_id: "ev-0".into(),
+                progress: 0.5,
+            },
+        ));
+        assert_eq!(transcribing[1..3], both);
+        let call = crate::recording::CallInfo {
+            stamp: "2026-12-11_100200".into(),
+            started: 1_765_447_320,
+            title: Some("Weekly sync".into()),
+            people: Vec::new(),
+            meeting_id: Some("ev-0".into()),
+        };
+        let in_call = tray_menu(&state(true, RecorderState::Idle { call: Some(call) }));
+        assert_eq!(in_call[1], item("rec:record", "Record this call", true));
+        assert!(!in_call.iter().any(|i| i.0 == "rec:record_any"));
     }
 
     #[test]
