@@ -45,6 +45,14 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@2.12.2 --no-audit --no-fund
 
+      # The staged runtime, keyed by the staging script (it holds the pinned archive's SHA-256), so
+      # a pin change stages again and other builds skip the download.
+      - name: Cache the speech runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/macos/speech
+          key: speech-macos-${{ hashFiles('scripts/stage-speech.sh') }}
+
       - name: Stage the speech runtime
         run: scripts/stage-speech.sh
 
@@ -117,6 +125,14 @@ jobs:
 
       - name: Run backend unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # The staged runtime (both builds), keyed by the staging script, which holds the pinned
+      # archives' SHA-256s; build-installer.ps1 stages only what the cache didn't bring.
+      - name: Cache the speech runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/windows/speech
+          key: speech-windows-${{ hashFiles('scripts/stage-speech.ps1') }}
 
       - name: Build and verify the NSIS installer
         shell: pwsh
