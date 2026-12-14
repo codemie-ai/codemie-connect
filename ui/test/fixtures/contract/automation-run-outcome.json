@@ -1,13 +1,15 @@
 {
   "connectionId": null,
   "data": {
+    "approvalId": "approval-1",
     "automationId": "auto-budget",
     "automationName": "Budget requests",
     "connectionId": "acct",
     "conversationKey": "mail:conv-1",
     "costUsd": 0.01,
     "delivered": [
-      "today"
+      "today",
+      "approval_held"
     ],
     "durationMs": 2000,
     "model": "claude-sonnet-4-5",

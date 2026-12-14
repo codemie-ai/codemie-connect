@@ -1126,6 +1126,14 @@ impl Core {
                         resolve_dispatch_surface(&source)
                             .map(|s| s.with_reply_all(reply_all_override))
                     })?;
+                    // Task 9 of workflow-matching-outcomes sends an outcome reply; until then
+                    // it stays held.
+                    if matches!(surface, DispatchSurface::MailOutcome { .. }) {
+                        return Err(WorkspaceError::new(
+                            "validation",
+                            "Sending an outcome reply is not yet supported.",
+                        ));
+                    }
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -2270,6 +2278,12 @@ impl Core {
             .unwrap_or_else(|| {
                 resolve_dispatch_surface(&source).map(|s| s.with_reply_all(reply_all_override))
             })?;
+            if matches!(surface, DispatchSurface::MailOutcome { .. }) {
+                return Err(WorkspaceError::new(
+                    "validation",
+                    "Sending an outcome reply is not yet supported.",
+                ));
+            }
 
             if !graph::permitted(&c, surface.required_capability()) {
                 return Err(WorkspaceError::new(

@@ -4,16 +4,19 @@
 use super::context::{self, Source};
 use super::coverage::{self, Covered};
 use super::engine::stored;
-use super::rules::Automation;
+use super::mention;
+use super::rules::{Automation, Mention};
 use crate::ai::command::{FolderRun, RunSpec};
 use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass};
 use crate::plugins::services::claude::refuse_redirecting;
 use crate::workspace::{
+    actions,
     ai::{resolve_route, wire_name},
     ai_jobs::{
         ai_draft_record, provenance, still_readable, stored_job, DraftOf, MAIL_READ_DEADLINE,
     },
+    graph,
     models::*,
     new_job, pictures,
     prompts::{self, FullTexts, Reading},
@@ -342,6 +345,8 @@ struct WorkflowSend {
     conv_id: String,
     output: TwinModelOutput,
     target: ReplyTarget,
+    /// What an outcome's approval carries besides the reply ([`outcome_approval_fields`]).
+    approval_fields: Option<Value>,
 }
 
 /// The Twin model output for a workflow's text. A missing confidence counts as 0 and any risk
@@ -377,6 +382,9 @@ fn plan_reply(
     parsed: &ParsedWorkflowOutput,
     run_started: i64,
 ) -> Result<ReplyPlan> {
+    if let ParsedWorkflowOutput::Outcome(o) = parsed {
+        return plan_outcome_reply(r, a, w, account, message, o, parsed);
+    }
     let mode = a.send_mode_for(None);
     // As `current_workflow_rule` decides it at the gate: an automation that is off (a Run now)
     // sends nothing on its own.
@@ -405,6 +413,7 @@ fn plan_reply(
                 conv_id,
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowPost,
+                approval_fields: None,
             })));
         }
     }
@@ -422,23 +431,128 @@ fn plan_reply(
                 source.data["conversationId"].as_str().unwrap_or(""),
                 Some(source),
             );
-            let trigger_at = source.data["at"].as_i64().unwrap_or(0);
-            let thread = prompts::conversation(r, w, c, source)?
-                .into_iter()
-                .filter(|m| m.data["at"].as_i64().unwrap_or(0) <= trigger_at)
-                .collect();
             Ok(ReplyPlan::Gate(Box::new(WorkflowSend {
                 surface,
                 source: source.clone(),
-                thread,
+                thread: thread_to(r, w, c, source)?,
                 rule: workflow_comm_rule(a, &conv_id, rule_mode),
                 conv_id,
                 output: workflow_output(a, text, parsed),
                 target: ReplyTarget::WorkflowReply,
+                approval_fields: None,
             })))
         }
         _ => Ok(ReplyPlan::None),
     }
+}
+
+/// The conversation of `source` up to it, as a reply to it is written from.
+fn thread_to(
+    r: &Repository,
+    w: &Workspace,
+    c: &Connection,
+    source: &Record,
+) -> Result<Vec<Record>> {
+    let trigger_at = source.data["at"].as_i64().unwrap_or(0);
+    Ok(prompts::conversation(r, w, c, source)?
+        .into_iter()
+        .filter(|m| m.data["at"].as_i64().unwrap_or(0) <= trigger_at)
+        .collect())
+}
+
+/// The reply a workflow outcome prepares, held for the user's Send whatever the outcome's
+/// confidence: a reply-all to the trigger mail, addressed to [`outcome_recipients`], with the
+/// outcome's mention rendered into `replyHtml` under one `anchorId` drawn here. Nothing when
+/// Decide chose no outcome of the record or wrote no reply, or the run has no trigger mail.
+fn plan_outcome_reply(
+    r: &Repository,
+    a: &Automation,
+    w: &Workspace,
+    account: Option<&Connection>,
+    message: Option<&Record>,
+    o: &OutcomeRun,
+    parsed: &ParsedWorkflowOutput,
+) -> Result<ReplyPlan> {
+    let d = &o.decision;
+    let outcome = d
+        .outcome_id
+        .as_deref()
+        .and_then(|id| a.outcomes().iter().find(|x| x.id == id));
+    let text = d.reply.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let (Some(outcome), Some(text), Some(c), Some(source)) = (outcome, text, account, message)
+    else {
+        return Ok(ReplyPlan::None);
+    };
+    if a.send_mode_for(Some(&outcome.id)) != Some("ask_approval") {
+        return Ok(ReplyPlan::None);
+    }
+    let DispatchSurface::Mail {
+        provider_id,
+        conversation_id,
+        ..
+    } = resolve_dispatch_surface(source)?
+    else {
+        return Ok(ReplyPlan::None);
+    };
+    let mention = outcome.mention.as_ref();
+    let recipients = outcome_recipients(source, &graph::my_addresses(c), mention);
+    if recipients.is_empty() {
+        return Ok(ReplyPlan::None);
+    }
+    let anchor_id = mention::new_anchor_id();
+    let fields = json!({
+        "outcomeId": outcome.id,
+        "outcomeName": outcome.name,
+        "outcomeReason": d.reason,
+        "recipients": recipients,
+        "anchorId": anchor_id,
+        "replyHtml": mention::reply_html(text, mention, &anchor_id),
+    });
+    let conv_id = canonical_conv_id(
+        source.data["conversationId"].as_str().unwrap_or(""),
+        Some(source),
+    );
+    let mut output = workflow_output(a, text.to_string(), parsed);
+    output.why = format!("Workflow \"{}\" chose \"{}\"", a.name, outcome.name);
+    Ok(ReplyPlan::Gate(Box::new(WorkflowSend {
+        surface: DispatchSurface::MailOutcome {
+            provider_id,
+            conversation_id,
+            mention: outcome.mention.clone(),
+            recipients,
+        },
+        source: source.clone(),
+        thread: thread_to(r, w, c, source)?,
+        rule: workflow_comm_rule(a, &conv_id, ActionMode::Draft),
+        conv_id,
+        output,
+        target: ReplyTarget::WorkflowReply,
+        approval_fields: Some(fields),
+    })))
+}
+
+/// Who an outcome's reply-all goes to: the trigger mail's reply-all set as sync stored it, none
+/// of `me` (the user's addresses) in it, plus the outcome's person unless already there
+/// (addresses compared lower-cased). The person comes only from the outcome record.
+fn outcome_recipients(source: &Record, me: &[String], person: Option<&Mention>) -> Vec<String> {
+    let d = &source.data;
+    let message = json!({
+        "replyTo": d["replyTo"],
+        "from": {"emailAddress": {"name": d["from"], "address": d["fromAddress"]}},
+        "toRecipients": d["to"],
+        "ccRecipients": d["cc"],
+    });
+    let mut out: Vec<String> = actions::reply_all_recipients_for(&message, me)
+        .iter()
+        .filter_map(actions::recipient_email)
+        .map(str::to_string)
+        .collect();
+    if let Some(p) = person {
+        if !out.iter().any(|a| a.eq_ignore_ascii_case(p.email.trim())) {
+            out.push(p.email.trim().to_string());
+        }
+    }
+    out
 }
 
 /// What must still hold before a run sends, stages or stores anything: it holds its claim, its
@@ -1102,6 +1216,7 @@ impl Core {
                             surface: &send.surface,
                             time_zone: &zone,
                             target: send.target,
+                            approval_fields: send.approval_fields.as_ref(),
                         },
                         &mut output,
                     )
@@ -2690,9 +2805,20 @@ mod tests {
         );
         assert_eq!(run.data["reply"], "Hi Ann,\n\nApproved.\n\nTaylor");
         assert_eq!(run.data["output"]["title"], "Approve");
-        assert_eq!(run.data["delivered"], json!(["today"]));
-        // The decision is only logged here; the held reply comes later.
-        nothing_prepared(&core);
+        assert_eq!(run.data["delivered"], json!(["today", "approval_held"]));
+        // The reply is held for approval: no draft, no action, nothing sent.
+        let r = core.repo().unwrap();
+        assert_eq!(
+            r.local_records("personal", crate::workspace::twin::KIND_TWIN_APPROVAL)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(r.records_of_kind("draft").unwrap().is_empty());
+        assert!(r.records_of_kind("action").unwrap().is_empty());
+        drop(r);
+        assert!(jobs_of(&core, "send").is_empty());
+        assert!(core.sent_graph_posts().is_empty());
     }
 
     #[tokio::test]
@@ -3680,6 +3806,7 @@ mod tests {
         v["revision"] = "rev-1".into();
         v["updatedAt"] = 1_795_000_500.into();
         v["data"]["startedAt"] = 1_795_000_480.into();
+        v["data"]["approvalId"] = "approval-1".into();
 
         let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5177,5 +5304,284 @@ mod tests {
         assert!(delivered(&saved_runs[0]).contains(&"reply_sent".to_string()));
         assert!(saved_runs[0].data["coverage"].is_object());
         assert_eq!(job(&core, &jid).state, "succeeded");
+    }
+
+    // --- An outcome's reply is held for the user's Send (workflow-matching-outcomes Task 8) ---
+
+    /// The budget workflow whose "approve" outcome mentions `mention_email` as Dana Fox.
+    fn budget_workflow_mentioning(mention_email: &str) -> Value {
+        let mut w = budget_workflow();
+        w["outcomes"][0]["mention"] = json!({"name": "Dana Fox", "email": mention_email});
+        w
+    }
+
+    /// `seed`, with the account's primary address and an alias, so both count as the user's.
+    fn seed_with_alias(core: &Core) {
+        seed(core);
+        let mut r = core.repo().unwrap();
+        let mut c = r.connection(ACCT).unwrap();
+        c.proxy_addresses = vec![
+            "SMTP:taylor@example.test".into(),
+            "smtp:T.Reed@Example.test".into(),
+        ];
+        r.save_connection(&c).unwrap();
+    }
+
+    fn entry(name: &str, address: &str) -> Value {
+        json!({"emailAddress": {"name": name, "address": address}})
+    }
+
+    /// Ann's budget mail to the user (and Bob), with the user's alias and `cc` in Cc.
+    fn addressed_budget_mail(core: &Core, graph: &FakeGraph, cc: Vec<Value>) {
+        let mut m = mail(
+            "m1",
+            BASE,
+            "Ann Lee",
+            "ann@example.test",
+            "Can you approve a 500 budget for the offsite?",
+        );
+        m.data["to"] = json!([
+            entry("Taylor Reed", "Taylor@Example.test"),
+            entry("Bob Stone", "bob@example.test")
+        ]);
+        let mut all_cc = vec![entry("Taylor alias", "t.reed@example.test")];
+        all_cc.extend(cc);
+        m.data["cc"] = Value::Array(all_cc);
+        put(core, m);
+        full_text(graph, "m1", "Can you approve a 500 budget for the offsite?");
+    }
+
+    async fn run_outcome(core: &Arc<Core>, graph: &FakeGraph, workflow: Value, cc: Vec<Value>) {
+        save(core, workflow).await;
+        addressed_budget_mail(core, graph, cc);
+        queue_mail_run(core, "auto-budget", "m1");
+        let done = run_next(core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+    }
+
+    fn approve_decision() -> RunOutcome {
+        decision(
+            json!("approve"),
+            "Ann asks for 500, under the limit.",
+            Some("Hi Ann,\n\n@Dana Fox will book it.\n\nTaylor"),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_outcome_decision_holds_one_reply_all_approval_with_the_outcome_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(approve_decision())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        // Ten more people in Cc: an outcome reply goes to all of them (no 2–8 limit).
+        let many: Vec<Value> = (0..10)
+            .map(|i| entry(&format!("P{i}"), &format!("p{i}@example.test")))
+            .collect();
+        run_outcome(
+            &core,
+            &graph,
+            budget_workflow_mentioning("dana@example.test"),
+            many,
+        )
+        .await;
+
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        let a = &approvals[0].data;
+        assert_eq!(a["status"], "pending");
+        assert_eq!(a["outcomeId"], "approve");
+        assert_eq!(a["outcomeName"], "Approve");
+        assert_eq!(a["outcomeReason"], "Ann asks for 500, under the limit.");
+        let mut expected = vec![
+            "ann@example.test".to_string(),
+            "bob@example.test".to_string(),
+        ];
+        expected.extend((0..10).map(|i| format!("p{i}@example.test")));
+        expected.push("dana@example.test".into());
+        assert_eq!(
+            a["recipients"],
+            json!(expected),
+            "minus my addresses, plus Dana"
+        );
+        assert_eq!(a["replyAll"], true);
+        assert_eq!(
+            a["dispatchTarget"],
+            json!({"kind": "mail_outcome", "providerId": "p-m1", "conversationId": "conv-1",
+                "mention": {"name": "Dana Fox", "email": "dana@example.test"},
+                "recipients": expected})
+        );
+        let text = "Hi Ann,\n\n@Dana Fox will book it.\n\nTaylor";
+        assert_eq!(a["messages"], json!([text]));
+        let anchor = a["anchorId"].as_str().unwrap();
+        assert!(
+            anchor.starts_with("OWAAM") && anchor.len() == 37,
+            "{anchor}"
+        );
+        let mention = crate::workspace::automations::Mention {
+            name: "Dana Fox".into(),
+            email: "dana@example.test".into(),
+        };
+        assert_eq!(
+            a["replyHtml"],
+            super::super::mention::reply_html(text, Some(&mention), anchor)
+        );
+        assert!(a["replyHtml"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(r#"id="{anchor}">@Dana Fox</a>"#)));
+
+        // Nothing is sent or queued to send.
+        assert!(core.sent_graph_posts().is_empty());
+        assert!(jobs_of(&core, "send").is_empty());
+        assert!(core
+            .repo()
+            .unwrap()
+            .records_of_kind("action")
+            .unwrap()
+            .is_empty());
+        let run = &runs(&core)[0];
+        assert!(delivered(run).contains(&"approval_held".to_string()));
+        assert_eq!(run.data["approvalId"], approvals[0].id.as_str());
+
+        // Until the outcome Send exists, approving it is refused and nothing goes out.
+        let refused = core
+            .request(mutation(
+                &core,
+                Operation::TwinApprovalResolve,
+                json!({"approvalId": approvals[0].id, "action": "approve_send"}),
+            ))
+            .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.message.contains("not yet supported")),
+            "{refused:?}"
+        );
+        assert!(core.sent_graph_posts().is_empty());
+        assert_eq!(
+            twin_records(&core, KIND_TWIN_APPROVAL)[0].data["status"],
+            "pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_outcome_person_already_in_to_is_not_added_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(approve_decision())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        // Bob is in To; the outcome mentions him in other casing.
+        run_outcome(
+            &core,
+            &graph,
+            budget_workflow_mentioning("Bob@Example.TEST"),
+            Vec::new(),
+        )
+        .await;
+
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(
+            approvals[0].data["recipients"],
+            json!(["ann@example.test", "bob@example.test"])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_outcome_without_a_mention_still_holds_a_reply_all_to_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(decision(
+            json!("decline"),
+            "Over the limit.",
+            Some("Hi Ann, not this time."),
+        ))]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        run_outcome(&core, &graph, budget_workflow(), Vec::new()).await;
+
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        let a = &approvals[0].data;
+        assert_eq!(a["outcomeId"], "decline");
+        assert_eq!(
+            a["recipients"],
+            json!(["ann@example.test", "bob@example.test"])
+        );
+        assert_eq!(a["dispatchTarget"]["mention"], Value::Null);
+        assert_eq!(a["replyHtml"], "<p>Hi Ann, not this time.</p>");
+        assert!(core.sent_graph_posts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_non_outcome_mail_workflow_still_holds_a_plain_mail_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(reply_answer())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        save(
+            &core,
+            json!({"id": "auto-ann", "name": "Answer Ann", "enabled": true,
+                "trigger": {"kind": "event", "event": "mail_from", "senders": ["ann@example.test"]},
+                "read": {"triggerConversation": true}, "prompt": "Reply concisely.",
+                "deliver": {"writeReplyMode": "ask_approval"}}),
+        )
+        .await;
+        addressed_budget_mail(&core, &graph, Vec::new());
+        queue_mail_run(&core, "auto-ann", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let approvals = twin_records(&core, KIND_TWIN_APPROVAL);
+        assert_eq!(approvals.len(), 1);
+        let a = &approvals[0].data;
+        assert_eq!(a["dispatchTarget"]["kind"], "mail");
+        for key in [
+            "outcomeId",
+            "outcomeName",
+            "outcomeReason",
+            "recipients",
+            "anchorId",
+            "replyHtml",
+        ] {
+            assert!(a.get(key).is_none(), "{key} on a non-outcome approval");
+        }
+        assert!(core.sent_graph_posts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn contract_fixture_matches_a_real_outcome_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(approve_decision())]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake, ready(), graph.clone());
+        seed_with_alias(&core);
+        run_outcome(
+            &core,
+            &graph,
+            budget_workflow_mentioning("dana@example.test"),
+            Vec::new(),
+        )
+        .await;
+        let approval = twin_records(&core, KIND_TWIN_APPROVAL).remove(0);
+        let mut v = serde_json::to_value(&approval).unwrap();
+        // Random ids and clock values are pinned so the file only changes with the shape.
+        let anchor = v["data"]["anchorId"].as_str().unwrap().to_string();
+        let pinned = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+        let html = v["data"]["replyHtml"]
+            .as_str()
+            .unwrap()
+            .replace(&anchor, pinned);
+        v["data"]["replyHtml"] = html.into();
+        v["data"]["anchorId"] = pinned.into();
+        v["id"] = "approval-1".into();
+        v["data"]["id"] = "approval-1".into();
+        v["revision"] = "rev-1".into();
+        v["updatedAt"] = 1_795_000_500.into();
+        v["data"]["createdAt"] = 1_795_000_500.into();
+        crate::plugins::testkit::contract_fixture("twin-approval-outcome.json", &v);
     }
 }
