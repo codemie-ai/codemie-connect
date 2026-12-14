@@ -912,8 +912,13 @@ export function createMeetingsController({
         try {
           answer = await mutate('meeting_recording_delete', { meetingId: id, stamps });
         } catch (err) {
-          // A refusal stays in the dialog; a problem with a way on is its toast.
-          problem(err, id);
+          // A refusal (a part still busy) stays in the dialog. Any other failure closes it with
+          // a toast, as some parts may be gone already and the list would be out of date.
+          if (err?.code === 'validation') throw err;
+          if (err?.code === 'folder_missing') toast(err.message, 'error');
+          else {
+            try { problem(err, id); } catch { toast(err?.message || 'The recordings couldn’t all be deleted.', 'error'); }
+          }
           return undefined;
         }
         if (answer?.deleted === 'meeting') {

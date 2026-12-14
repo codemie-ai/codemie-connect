@@ -3821,6 +3821,69 @@ async fn an_adhoc_call_with_every_part_deleted_is_deleted() {
     assert!(default_root(&e.core).is_dir(), "the meetings folder stays");
 }
 
+/// A meeting folder moved or renamed outside Connect still holds the parts' text: deleting
+/// parts is refused and nothing changes. A whole call goes all the same.
+#[tokio::test]
+async fn a_moved_meeting_folder_refuses_parts_but_not_a_whole_call() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let moved = dir.with_file_name("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP])).await.unwrap_err();
+    assert_eq!(refused.code, "folder_missing");
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 1);
+    assert!(work_of(&e, STAMP).is_dir(), "the audio stays");
+    assert!(moved.join("recording").join(STAMP).is_dir());
+
+    let id = new_call(&e);
+    let call = ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    std::fs::rename(&call, call.with_file_name("call-moved")).unwrap();
+    let answer = delete_parts(&e, &id, json!([STAMP2])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(!work_of(&e, STAMP2).exists());
+}
+
+/// Deleting a part whose lines were in transcript.md tells plugins it changed, once; a whole
+/// call doesn't (it is gone).
+#[tokio::test]
+async fn deleting_a_part_with_lines_tells_plugins() {
+    use crate::workspace::plugin_calls::TRANSCRIBED_TOLD;
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    ready_part(
+        &e,
+        "m1",
+        STAMP2,
+        900,
+        "The budget review moves to Thursday.",
+    );
+    let told = || TRANSCRIBED_TOLD.with(|t| t.get());
+    let before = told();
+    delete_parts(&e, "m1", json!([STAMP])).await.unwrap();
+    assert_eq!(told(), before + 1);
+    let id = new_call(&e);
+    ready_part(&e, &id, "2026-12-09_120000", 0, "Thanks, bye.");
+    let before = told();
+    delete_parts(&e, &id, json!(["2026-12-09_120000"]))
+        .await
+        .unwrap();
+    assert_eq!(told(), before);
+}
+
 /// A call whose folder can't be removed stays listed, to try again: the folder goes before the
 /// record.
 #[cfg(unix)]

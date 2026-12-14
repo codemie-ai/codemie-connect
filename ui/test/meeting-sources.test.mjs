@@ -657,6 +657,18 @@ test('a refused delete says why in the dialog', async () => {
   assert.deepEqual(h.calls.toasts, []);
 });
 
+test('a delete that failed half-way closes the dialog and says why', async () => {
+  for (const [err, message] of [
+    [Object.assign(new Error('Permission denied'), { code: 'io' }), 'Permission denied'],
+    [Object.assign(new Error('The meeting folder was moved or deleted, so these parts can’t be deleted from it.'), { code: 'folder_missing' }), 'The meeting folder was moved or deleted, so these parts can’t be deleted from it.'],
+  ]) {
+    const h = harness(snapshot({ records: [meetingRec({ recordings: PARTS })] }), { answers: { meeting_recording_delete: err } });
+    await h.ctl.handle('meeting-rec-delete', control({ id: 'sync' }));
+    assert.equal(await h.calls.modals.at(-1).onSubmit(formOf([STAMPS[0]])), undefined, 'the dialog closes');
+    assert.deepEqual(h.calls.toasts.at(-1), { message, tone: 'error' });
+  }
+});
+
 test('an ad-hoc call with every part chosen is deleted whole and the next meeting opens', async () => {
   const id = 'call:2026-12-09_100000';
   const call = {

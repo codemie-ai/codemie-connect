@@ -31,6 +31,17 @@ impl Core {
     /// `meeting_notes`, `meeting_set`, `meeting_doc`. Like every writer of meeting records,
     /// they take the meeting lock before the repository.
     pub(in crate::workspace) fn notes_op(&self, req: &Request) -> Result<Value> {
+        if matches!(req.op, Operation::MeetingRecordingDelete) {
+            // Plugins hear the transcript written again once the meeting lock is let go.
+            let (out, rewritten) = {
+                let _w = self.meeting_lock();
+                self.meeting_recording_delete(req)?
+            };
+            if let Some(id) = rewritten {
+                self.tell_transcribed(&id);
+            }
+            return Ok(out);
+        }
         let _w = self.meeting_lock();
         match req.op {
             Operation::MeetingNotes => self.queue_notes(req),
@@ -38,7 +49,6 @@ impl Core {
             Operation::MeetingDoc => self.meeting_doc(req),
             Operation::MeetingVoiceName => self.meeting_voice_name(req),
             Operation::MeetingRecordingRetry => self.meeting_recording_retry(req),
-            Operation::MeetingRecordingDelete => self.meeting_recording_delete(req),
             _ => Err(invalid("Unsupported operation.")),
         }
     }
@@ -382,8 +392,11 @@ impl Core {
     /// voices; the transcript files are written again without its lines. A part being recorded
     /// or transcribed is refused, and then nothing is removed. An ad-hoc call left with no part
     /// goes whole: its record, and its folder when that is inside the meetings folder (answers
-    /// `{deleted: "meeting"}`); otherwise `{deleted: "parts", count}`. Notes and tasks stay.
-    fn meeting_recording_delete(&self, req: &Request) -> Result<Value> {
+    /// `{deleted: "meeting"}`, with `folderKept` when the folder stays); otherwise
+    /// `{deleted: "parts", count}`, and the meeting whose transcript was written again. A folder
+    /// moved or deleted outside Connect is refused (`folder_missing`), but for a whole call.
+    /// Notes and tasks stay.
+    fn meeting_recording_delete(&self, req: &Request) -> Result<(Value, Option<String>)> {
         self.recording_needed()?;
         let t = self.target(req)?;
         let choose = || invalid("Choose the parts to delete.");
@@ -431,12 +444,31 @@ impl Core {
         let mut r = self.repo()?;
         let (mut m, event, source) = self.current(&r, &t.c, &t.id)?;
         let settings = r.settings()?;
-        let dir = m
-            .folder
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|d| d.is_dir());
-        // The audio first: a part whose files can't all go stays listed, and the ones before it
+        // An ad-hoc call with every part chosen goes whole.
+        let whole = is_adhoc(&t.id) && m.recordings.iter().all(|p| stamps.contains(&p.stamp));
+        let folder = m.folder.as_deref().map(PathBuf::from);
+        let dir = folder.clone().filter(|d| d.is_dir());
+        // A folder moved or renamed outside Connect still holds the parts' text, which Connect
+        // can't reach: refused. A whole call goes all the same, as nothing of it stays listed.
+        if folder.is_some() && dir.is_none() && !whole {
+            return Err(WorkspaceError::new(
+                "folder_missing",
+                "The meeting folder was moved or deleted, so these parts can’t be deleted from it.",
+            ));
+        }
+        // A whole call's folder first: a folder that can't go leaves the call and its parts
+        // as they were, to try again. One outside the meetings folder stays, and the answer
+        // says where.
+        let mut kept = None;
+        if whole {
+            if let Some(d) = dir.as_deref() {
+                match self.inside_meetings_root(d, &settings.meetings) {
+                    Some(f) => remove_dir(&f)?,
+                    None => kept = Some(d.to_string_lossy().into_owned()),
+                }
+            }
+        }
+        // Then the audio: a part whose files can't all go stays listed, and the ones before it
         // are gone all the same.
         let mut gone: Vec<String> = Vec::new();
         let mut failed = None;
@@ -462,16 +494,7 @@ impl Core {
                     .is_some_and(|v| v.starts_with(':'))
             })
         });
-        if is_adhoc(&t.id) && m.recordings.is_empty() {
-            // The folder before the record: a folder that can't go leaves the call listed, to
-            // try again. One outside the meetings folder stays, and the answer says where.
-            let mut kept = None;
-            if let Some(d) = dir.as_deref() {
-                match self.inside_meetings_root(d, &settings.meetings) {
-                    Some(folder) => remove_dir(&folder)?,
-                    None => kept = Some(d.to_string_lossy().into_owned()),
-                }
-            }
+        if whole && m.recordings.is_empty() {
             r.delete_local(KIND, &t.id, &settings.active_workspace)?;
             drop(r);
             // A call still on records its next part into a meeting of its own, not this one.
@@ -483,18 +506,26 @@ impl Core {
             if let Some(folder) = kept {
                 out["folderKept"] = json!(folder);
             }
-            return Ok(out);
+            return Ok((out, None));
         }
-        if let (true, Some(dir)) = (had_lines, &dir) {
-            let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
-            sources::rewrite_without_parts(dir, &m, &header);
-        }
+        let rewritten = match (had_lines, &dir) {
+            (true, Some(dir)) => {
+                let header =
+                    super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
+                sources::rewrite_without_parts(dir, &m, &header);
+                Some(t.id.clone())
+            }
+            _ => None,
+        };
         if !sources::has_ready(&m) {
             // Nothing recorded is left to remake the notes with.
             m.teams_after_notes = false;
         }
         store(&mut r, &t.c, &source, &m)?;
-        failed.map_or(Ok(json!({"deleted": "parts", "count": gone.len()})), Err)
+        failed.map_or(
+            Ok((json!({"deleted": "parts", "count": gone.len()}), rewritten)),
+            Err,
+        )
     }
 
     /// `dir`, resolved, when it is a folder inside the meetings folder (never the meetings
