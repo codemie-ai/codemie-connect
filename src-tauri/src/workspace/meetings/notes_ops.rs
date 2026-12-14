@@ -11,9 +11,13 @@ use super::rules::{self, Rule};
 use super::sources::{self, Source};
 use super::templates::{self, Template};
 use crate::ai::stream::{AiError, ErrorClass};
+use crate::recording::{capture, finish};
 use crate::workspace::{ai::chosen_profile, graph, models::*, new_job, Core};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The most parts one "Delete recordings…" names.
+const DELETE_MAX: usize = 50;
 
 /// `true`/`false` from an optional field (missing is `default`).
 fn flag(data: &Value, key: &str, default: bool, message: &str) -> Result<bool> {
@@ -34,6 +38,7 @@ impl Core {
             Operation::MeetingDoc => self.meeting_doc(req),
             Operation::MeetingVoiceName => self.meeting_voice_name(req),
             Operation::MeetingRecordingRetry => self.meeting_recording_retry(req),
+            Operation::MeetingRecordingDelete => self.meeting_recording_delete(req),
             _ => Err(invalid("Unsupported operation.")),
         }
     }
@@ -371,6 +376,124 @@ impl Core {
         Ok(json!({"queued": true}))
     }
 
+    /// `meeting_recording_delete {meetingId, stamps}`: "Delete recordings…" removes parts for
+    /// good: each one's work folder (audio, live lines, `meta.json`) and its text in the meeting
+    /// folder's `recording/<stamp>/`, and the part from the record with the names picked for its
+    /// voices; the transcript files are written again without its lines. A part being recorded
+    /// or transcribed is refused, and then nothing is removed. An ad-hoc call left with no part
+    /// goes whole: its record, and its folder when that is inside the meetings folder (answers
+    /// `{deleted: "meeting"}`); otherwise `{deleted: "parts", count}`. Notes and tasks stay.
+    fn meeting_recording_delete(&self, req: &Request) -> Result<Value> {
+        self.recording_needed()?;
+        let t = self.target(req)?;
+        let choose = || invalid("Choose the parts to delete.");
+        let mut stamps: Vec<String> = Vec::new();
+        for v in req.data["stamps"]
+            .as_array()
+            .filter(|list| (1..=DELETE_MAX).contains(&list.len()))
+            .ok_or_else(choose)?
+        {
+            let stamp = v.as_str().filter(|s| plain_name(s)).ok_or_else(choose)?;
+            if !stamps.iter().any(|s| s == stamp) {
+                stamps.push(stamp.to_string());
+            }
+        }
+        // Every part named is the meeting's and settled, before anything is removed.
+        {
+            let r = self.repo()?;
+            let (m, _, _) = self.current(&r, &t.c, &t.id)?;
+            for stamp in &stamps {
+                match m
+                    .recordings
+                    .iter()
+                    .find(|p| p.stamp == *stamp)
+                    .map(|p| p.state)
+                {
+                    None => return Err(choose()),
+                    Some(PartState::Recording) => return Err(invalid("Stop the recording first.")),
+                    Some(PartState::Transcribing) => return Err(being_transcribed()),
+                    Some(_) => {}
+                }
+            }
+        }
+        // The recorder may still work on a part its record calls settled. The meeting lock,
+        // held by this op, keeps its events from changing the record meanwhile.
+        if let Some(recorder) = self.recorder() {
+            for stamp in &stamps {
+                if recorder.records_part(stamp) {
+                    return Err(invalid("Stop the recording first."));
+                }
+                if recorder.transcribes(stamp) {
+                    return Err(being_transcribed());
+                }
+            }
+        }
+        let mut r = self.repo()?;
+        let (mut m, event, source) = self.current(&r, &t.c, &t.id)?;
+        let settings = r.settings()?;
+        let dir = m
+            .folder
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir());
+        // The audio first: a part whose files can't all go stays listed, and the ones before it
+        // are gone all the same.
+        let mut gone: Vec<String> = Vec::new();
+        let mut failed = None;
+        for stamp in &stamps {
+            let removed = remove_dir(&capture::work_dir(&self.paths.data, stamp)).and_then(|_| {
+                dir.as_deref()
+                    .map_or(Ok(()), |d| remove_dir(&finish::out_dir(d, stamp)))
+            });
+            if let Err(e) = removed {
+                failed = Some(WorkspaceError::from(e));
+                break;
+            }
+            gone.push(stamp.clone());
+        }
+        let had_lines = m
+            .recordings
+            .iter()
+            .any(|p| p.state == PartState::Ready && gone.contains(&p.stamp));
+        m.recordings.retain(|p| !gone.contains(&p.stamp));
+        m.voice_names.retain(|key, _| {
+            !gone.iter().any(|s| {
+                key.strip_prefix(s.as_str())
+                    .is_some_and(|v| v.starts_with(':'))
+            })
+        });
+        if is_adhoc(&t.id) && m.recordings.is_empty() {
+            r.delete_local(KIND, &t.id, &settings.active_workspace)?;
+            let inside = dir
+                .as_deref()
+                .and_then(|d| self.inside_meetings_root(d, &settings.meetings));
+            if let Some(folder) = inside {
+                remove_dir(&folder)?;
+            }
+            // Every part went (one that couldn't would still be listed).
+            return Ok(json!({"deleted": "meeting"}));
+        }
+        if let (true, Some(dir)) = (had_lines, &dir) {
+            let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
+            sources::rewrite_without_parts(dir, &m, &header);
+        }
+        if !sources::has_ready(&m) {
+            // Nothing recorded is left to remake the notes with.
+            m.teams_after_notes = false;
+        }
+        store(&mut r, &t.c, &source, &m)?;
+        failed.map_or(Ok(json!({"deleted": "parts", "count": gone.len()})), Err)
+    }
+
+    /// `dir`, resolved, when it is a folder inside the meetings folder (never the meetings
+    /// folder itself, nor a link out of it).
+    fn inside_meetings_root(&self, dir: &Path, s: &MeetingSettings) -> Option<PathBuf> {
+        let (root, _) = self.meetings_root(s).ok()?;
+        let root = root.canonicalize().ok()?;
+        let dir = dir.canonicalize().ok()?;
+        (dir != root && dir.starts_with(&root)).then_some(dir)
+    }
+
     /// `meeting_doc {meetingId, docId, action, version?, text?, baseVersion?, baseRev?}`: `main`
     /// makes a document `notes.md`, `delete` moves it to `notes-history/`, `version` uses an
     /// earlier version again, `edit` saves the person's text. Delete, version and edit send the
@@ -431,6 +554,26 @@ impl Core {
         } else {
             json!({"saved": true})
         })
+    }
+}
+
+fn being_transcribed() -> WorkspaceError {
+    invalid("Wait until this part is transcribed.")
+}
+
+/// A part's stamp as a folder name of its own: letters, digits, `-` and `_`.
+fn plain_name(stamp: &str) -> bool {
+    !stamp.is_empty()
+        && stamp
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Removes folder `path` and what it holds; one already gone is fine.
+fn remove_dir(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 

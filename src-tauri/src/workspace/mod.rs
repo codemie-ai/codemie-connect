@@ -1979,7 +1979,8 @@ impl Core {
             | Operation::MeetingSet
             | Operation::MeetingDoc
             | Operation::MeetingVoiceName
-            | Operation::MeetingRecordingRetry => self.notes_op(&req)?,
+            | Operation::MeetingRecordingRetry
+            | Operation::MeetingRecordingDelete => self.notes_op(&req)?,
             Operation::TemplateSave
             | Operation::TemplateDelete
             | Operation::MeetingRuleSave

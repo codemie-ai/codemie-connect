@@ -129,6 +129,16 @@ impl Recorder {
         Ok(())
     }
 
+    /// Whether part `stamp`'s final pass is queued or under way (under the queue's lock, as the
+    /// speech thread takes a job and marks it under way).
+    pub fn transcribes(&self, stamp: &str) -> bool {
+        let q = lock(&self.speech.queue);
+        let running = lock(&self.speech.current)
+            .as_ref()
+            .is_some_and(|c| c.0 == stamp);
+        running || q.jobs.iter().any(|j| j.stamp == stamp)
+    }
+
     /// Whether part `stamp` waits in the queue.
     #[cfg(test)]
     pub(crate) fn is_queued(&self, stamp: &str) -> bool {

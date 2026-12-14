@@ -440,6 +440,47 @@ pub fn write_best(dir: &Path, m: &MeetingRecord, header: &[String]) -> bool {
     true
 }
 
+/// After recorded parts were deleted from `m`: `transcript.md` from what is left (Best of both,
+/// Teams' alone as its save wrote it, or no file when nothing is), and `transcript.combined.md`,
+/// which a notes run wrote, likewise. Best effort.
+pub fn rewrite_without_parts(dir: &Path, m: &MeetingRecord, header: &[String]) {
+    let teams = teams_segments(dir);
+    let md = dir.join("transcript.md");
+    if has_ready(m) {
+        write_best(dir, m, header);
+    } else if !teams.is_empty() {
+        let text = vtt::transcript_md(&m.title, header, &teams);
+        if folder::write_file(&md, text.as_bytes()).is_err() {
+            log::warn!("meetings: transcript.md wasn't rewritten");
+        }
+    } else {
+        remove_file(&md);
+    }
+    let combined = dir.join("transcript.combined.md");
+    if !combined.exists() {
+        return;
+    }
+    let parts = parts(dir, m);
+    if teams.is_empty() || parts.is_empty() {
+        remove_file(&combined);
+        return;
+    }
+    let (lines, ..) = lines_of(m, &teams, &parts, Source::Combined);
+    let text = vtt::transcript_md(&m.title, &[], &to_segments(&lines));
+    if folder::write_file(&combined, text.as_bytes()).is_err() {
+        log::warn!("meetings: transcript.combined.md wasn't rewritten");
+    }
+}
+
+fn remove_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("meetings: {} wasn't removed", path.display());
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

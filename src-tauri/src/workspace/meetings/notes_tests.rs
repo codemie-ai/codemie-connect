@@ -3554,3 +3554,342 @@ async fn retry_that_cannot_clear_the_error_changes_nothing() {
     );
     assert!(!recorder.is_queued(STAMP), "not queued");
 }
+
+// ---------------------------------------------------------------- Delete recordings…
+
+const STAMP2: &str = "2026-11-04_141500";
+
+/// Part `stamp` of meeting `id`, recorded `at` seconds after its start and transcribed (ready):
+/// one line, `said`, its work folder holding audio, and its text in the meeting folder. Answers
+/// the meeting folder.
+fn ready_part(e: &Env, id: &str, stamp: &str, at: i64, said: &str) -> PathBuf {
+    recording_on(&e.core);
+    let start = graph::timestamp(START) + at;
+    let dir = e.core.recording_folder(id).unwrap();
+    e.core.recording_part_started(id, stamp, start).unwrap();
+    e.core
+        .recording_part_stopped(id, stamp, start + 120, crate::recording::StopReason::User)
+        .unwrap();
+    let work = crate::recording::capture::work_dir(&e.core.paths.data, stamp);
+    std::fs::create_dir_all(&work).unwrap();
+    for file in ["mic.wav", "remote.wav", "live.jsonl", "meta.json"] {
+        std::fs::write(work.join(file), "x").unwrap();
+    }
+    let out = dir.join("recording").join(stamp);
+    std::fs::create_dir_all(&out).unwrap();
+    let ms = (start + 10) * 1000;
+    let segs = json!([{"start": ms, "end": ms + 4000, "track": "remote", "voice": 1,
+        "name": "Speaker 1", "nameFrom": "unknown", "text": said, "lang": "en"}]);
+    std::fs::write(out.join("segments.json"), segs.to_string()).unwrap();
+    std::fs::write(
+        out.join("speakers.json"),
+        json!({"me": "Taylor Morgan", "voices": [{"voice": 1, "name": "Speaker 1",
+            "nameFrom": "unknown", "ringVotes": {}}]})
+        .to_string(),
+    )
+    .unwrap();
+    e.core.recording_transcribed(id, stamp, None).unwrap();
+    dir
+}
+
+async fn delete_parts(e: &Env, id: &str, stamps: Value) -> Result<Value> {
+    op(
+        &e.core,
+        Operation::MeetingRecordingDelete,
+        json!({"meetingId": id, "stamps": stamps}),
+    )
+    .await
+}
+
+fn work_of(e: &Env, stamp: &str) -> PathBuf {
+    crate::recording::capture::work_dir(&e.core.paths.data, stamp)
+}
+
+/// Deleting a ready part takes its audio (the work folder) and its text (`recording/<stamp>/`)
+/// for good, drops it from the record with the names picked for its voices, and writes the
+/// transcript again without its lines: Best of both while a part is left, then Teams' alone.
+/// Notes stay.
+#[tokio::test]
+async fn deleting_a_ready_part_removes_its_files_and_its_lines() {
+    let n = notes_env(vec![outcome("# Notes", json!([]))]);
+    let e = &n.e;
+    let dir = downloaded(e, "m1").await;
+    ready_part(e, "m1", STAMP, 0, "Please send the deck to Anna by Friday.");
+    ready_part(e, "m1", STAMP2, 900, "The budget review moves to Thursday.");
+    op(
+        &e.core,
+        Operation::MeetingVoiceName,
+        json!({"meetingId": "m1", "stamp": STAMP, "voice": 1, "name": "Marek Novak"}),
+    )
+    .await
+    .unwrap();
+    choose_claude(&e.core);
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let notes = text(&dir.join("notes.md"));
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(
+        dir.join("transcript.combined.md").is_file(),
+        "the notes run's input"
+    );
+
+    let answer = delete_parts(e, "m1", json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "parts", "count": 1}));
+    assert!(!work_of(e, STAMP).exists(), "the audio is gone");
+    assert!(
+        !dir.join("recording").join(STAMP).exists(),
+        "its text is gone"
+    );
+    assert!(work_of(e, STAMP2).is_dir(), "the other part stays");
+    assert!(dir.join("recording").join(STAMP2).is_dir());
+    let m = meeting(&e.core, "m1");
+    assert_eq!(
+        m.recordings
+            .iter()
+            .map(|p| p.stamp.as_str())
+            .collect::<Vec<_>>(),
+        [STAMP2]
+    );
+    assert!(m.voice_names.is_empty(), "{:?}", m.voice_names);
+    let md = text(&dir.join("transcript.md"));
+    assert!(
+        !md.contains("Please send the deck to Anna by Friday."),
+        "{md}"
+    );
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    let read = e
+        .core
+        .request(super::tests::read(
+            Operation::MeetingRead,
+            json!({"meetingId": "m1", "part": "transcript"}),
+        ))
+        .await
+        .unwrap();
+    assert!(!read.to_string().contains("Please send the deck"), "{read}");
+    let combined = text(&dir.join("transcript.combined.md"));
+    assert!(!combined.contains("Please send the deck"), "{combined}");
+    assert!(
+        combined.contains("The budget review moves to Thursday."),
+        "{combined}"
+    );
+
+    // The last part goes: the transcript is Teams' as it was saved, the notes stay.
+    delete_parts(e, "m1", json!([STAMP2])).await.unwrap();
+    let m = meeting(&e.core, "m1");
+    assert!(m.recordings.is_empty());
+    let md = text(&dir.join("transcript.md"));
+    assert!(!md.contains("The budget review moves to Thursday."), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    assert!(md.contains("Source: Microsoft Teams"), "{md}");
+    assert!(!dir.join("transcript.combined.md").exists());
+    assert_eq!(text(&dir.join("notes.md")), notes);
+    assert_eq!(m.docs.len(), 1);
+}
+
+/// A part being recorded or transcribed is refused with what to do, and nothing of a request
+/// that names one is removed.
+#[tokio::test]
+async fn a_part_recording_or_transcribing_is_not_deleted() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let start = graph::timestamp(START);
+    e.core
+        .recording_part_started("m1", STAMP2, start + 900)
+        .unwrap();
+    std::fs::create_dir_all(work_of(&e, STAMP2)).unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP, STAMP2]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        ("validation", "Stop the recording first.")
+    );
+    e.core
+        .recording_part_stopped(
+            "m1",
+            STAMP2,
+            start + 960,
+            crate::recording::StopReason::User,
+        )
+        .unwrap();
+    let refused = delete_parts(&e, "m1", json!([STAMP2, STAMP]))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, "Wait until this part is transcribed.");
+    // Nothing went.
+    assert!(work_of(&e, STAMP).is_dir());
+    assert!(work_of(&e, STAMP2).is_dir());
+    assert!(dir.join("recording").join(STAMP).is_dir());
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 2);
+}
+
+/// A part the recorder still works on (its pass queued) is refused even when its record says
+/// it failed.
+#[tokio::test]
+async fn a_part_the_recorder_works_on_is_not_deleted() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let recorder = crate::recording::Recorder::new(e.core.clone());
+    recorder.set_capture(crate::recording::Capture {
+        root: e.core.paths.data.clone(),
+        open: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|| Err("no devices in this test".into())),
+    });
+    e.core.set_recorder(&recorder);
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    e.core
+        .recording_part_transcribed("m1", STAMP, Some(("speech_failed".into(), "x".into())))
+        .unwrap();
+    recorder.transcribe(STAMP.into(), "m1".into());
+    assert!(recorder.is_queued(STAMP));
+    let refused = delete_parts(&e, "m1", json!([STAMP])).await.unwrap_err();
+    assert_eq!(refused.message, "Wait until this part is transcribed.");
+    assert!(work_of(&e, STAMP).is_dir());
+}
+
+/// What "Delete recordings…" names must be parts of the meeting: a list of 1 to 50 stamps.
+#[tokio::test]
+async fn deleting_an_unknown_part_is_refused() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let fifty_one: Vec<&str> = std::iter::repeat_n(STAMP, 51).collect();
+    for stamps in [
+        json!(["2026-11-04_150000"]),
+        json!([]),
+        json!(STAMP),
+        json!([STAMP, 7]),
+        json!(["../.."]),
+        json!(fifty_one),
+        Value::Null,
+    ] {
+        let refused = delete_parts(&e, "m1", stamps.clone()).await.unwrap_err();
+        assert_eq!(
+            (refused.code.as_str(), refused.message.as_str()),
+            ("validation", "Choose the parts to delete."),
+            "{stamps}"
+        );
+    }
+    assert!(work_of(&e, STAMP).is_dir());
+    assert_eq!(meeting(&e.core, "m1").recordings.len(), 1);
+}
+
+/// An ad-hoc call with every part deleted goes whole: its record and its folder.
+#[tokio::test]
+async fn an_adhoc_call_with_every_part_deleted_is_deleted() {
+    let e = env();
+    let id = new_call(&e);
+    let dir = ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    assert!(dir.starts_with(default_root(&e.core)), "{}", dir.display());
+    let answer = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(e
+        .core
+        .repo()
+        .unwrap()
+        .record(KIND, &id, None, Some("personal"))
+        .is_err());
+    assert!(!dir.exists(), "its folder is gone");
+    assert!(!work_of(&e, STAMP).exists());
+    assert!(default_root(&e.core).is_dir(), "the meetings folder stays");
+}
+
+/// An ad-hoc call with one of two parts deleted keeps the other, its folder and its record;
+/// the last part takes the call with it.
+#[tokio::test]
+async fn an_adhoc_call_keeps_its_other_parts() {
+    let e = env();
+    let id = new_call(&e);
+    ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    let dir = ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    let parts = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(parts, json!({"deleted": "parts", "count": 1}));
+    let m = adhoc_meeting(&e.core, &id);
+    assert_eq!(m.recordings.len(), 1);
+    assert_eq!(m.recordings[0].stamp, STAMP2);
+    assert!(dir.join("recording").join(STAMP2).is_dir());
+    assert!(!dir.join("recording").join(STAMP).exists());
+    let md = text(&dir.join("transcript.md"));
+    assert!(!md.contains("Please send the deck"), "{md}");
+    assert!(md.contains("The budget review moves to Thursday."), "{md}");
+}
+
+/// `meeting_recording_delete`'s answers, parts and a whole call, as the window reads them.
+#[tokio::test]
+async fn contract_fixtures_match_the_recording_delete() {
+    let e = env();
+    let id = new_call(&e);
+    ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    ready_part(&e, &id, STAMP2, 900, "The budget review moves to Thursday.");
+    let parts = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    let call = delete_parts(&e, &id, json!([STAMP2])).await.unwrap();
+    crate::plugins::testkit::contract_fixture(
+        "meeting-recording-delete.json",
+        &json!({"parts": parts, "call": call}),
+    );
+}
+
+/// The folder of a call is removed only inside the meetings folder: one elsewhere, or the
+/// meetings folder itself, stays (the record goes).
+#[tokio::test]
+async fn a_call_folder_outside_the_meetings_folder_is_never_removed() {
+    let e = env();
+    let root = default_root(&e.core);
+    std::fs::create_dir_all(&root).unwrap();
+    let elsewhere = e.core.home.clone().unwrap().join("Elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
+    for (stamp, folder) in [(STAMP, &elsewhere), (STAMP2, &root)] {
+        let id = e
+            .core
+            .ensure_adhoc_meeting(
+                stamp,
+                Some("Call"),
+                &[],
+                graph::timestamp(START),
+                crate::recording::TEAMS_CALL,
+                crate::recording::ArmBy::Record,
+            )
+            .unwrap();
+        let mut stored = e
+            .core
+            .repo()
+            .unwrap()
+            .record(KIND, &id, None, Some("personal"))
+            .unwrap();
+        stored.data["folder"] = json!(folder.to_string_lossy());
+        put(&e.core, stored);
+        ready_part(&e, &id, stamp, 0, "Please send the deck to Anna by Friday.");
+        let answer = delete_parts(&e, &id, json!([stamp])).await.unwrap();
+        assert_eq!(answer, json!({"deleted": "meeting"}));
+        assert!(folder.is_dir(), "{} stays", folder.display());
+    }
+    assert_eq!(text(&elsewhere.join("keep.txt")), "mine");
+}

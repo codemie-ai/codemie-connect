@@ -486,6 +486,14 @@ impl Recorder {
         lock(&self.inner).part.is_some()
     }
 
+    /// Whether part `stamp` is the one being recorded now.
+    pub fn records_part(&self, stamp: &str) -> bool {
+        lock(&self.inner)
+            .part
+            .as_ref()
+            .is_some_and(|p| p.stamp == stamp)
+    }
+
     pub fn quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
