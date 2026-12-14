@@ -1,7 +1,13 @@
 //! Outward actions require a short-lived, content-bound native review record.
-use super::{graph, mail_html, models::*, repository, schedules, Core};
+use super::automations::Mention;
+use super::{graph, models::*, repository, schedules, Core};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// What a reply-all destination check reads of the source mail.
+const REPLY_ALL_SELECT: &str = "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey";
+
 fn segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -776,7 +782,7 @@ impl Core {
             let provider = required(&source.data, "providerId", 2000)?;
             let use_reply_all = review["replyAll"] == true;
             let select = if use_reply_all {
-                "id,subject,from,replyTo,toRecipients,ccRecipients,changeKey"
+                REPLY_ALL_SELECT
             } else {
                 "id,subject,from,replyTo,changeKey"
             };
@@ -840,6 +846,52 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    /// Asks Microsoft again who a workflow outcome's reply-all goes to, as [`check_destination`]
+    /// does for a reviewed reply: the trigger mail's reply-all set without the user's addresses,
+    /// plus the outcome's `person`, must be `shown` (compared as sets of lower-cased addresses).
+    /// `conflict` naming who was added and who removed otherwise.
+    pub(in crate::workspace) async fn check_outcome_recipients(
+        &self,
+        c: &Connection,
+        provider_id: &str,
+        person: Option<&Mention>,
+        shown: &[String],
+    ) -> Result<()> {
+        let fresh_url = graph::endpoint(&format!(
+            "/me/messages/{}?$select={REPLY_ALL_SELECT}",
+            segment(provider_id)
+        ));
+        graph::validate_graph_url(&fresh_url)?;
+        let fresh = self.graph_reads.get(self, c, &fresh_url).await?;
+        let mut now: BTreeSet<String> = reply_all_recipients_for(&fresh, &graph::my_addresses(c))
+            .iter()
+            .filter_map(recipient_email)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if let Some(p) = person {
+            now.insert(p.email.trim().to_ascii_lowercase());
+        }
+        let shown: BTreeSet<String> = shown
+            .iter()
+            .map(|a| a.trim().to_ascii_lowercase())
+            .collect();
+        if now == shown {
+            return Ok(());
+        }
+        let mut message =
+            "The people on this thread changed since the reply was prepared, so nothing was sent."
+                .to_string();
+        let added: Vec<&str> = now.difference(&shown).map(String::as_str).collect();
+        let removed: Vec<&str> = shown.difference(&now).map(String::as_str).collect();
+        if !added.is_empty() {
+            message.push_str(&format!(" Added: {}.", added.join(", ")));
+        }
+        if !removed.is_empty() {
+            message.push_str(&format!(" Removed: {}.", removed.join(", ")));
+        }
+        Err(WorkspaceError::new("conflict", message))
     }
 }
 

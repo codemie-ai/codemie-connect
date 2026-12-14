@@ -1045,134 +1045,44 @@ impl Core {
         }
     }
 
-    /// `twin_redraft`: drafts a held reply again for everyone on the thread, after its approval
-    /// switched to reply-all. The approval stays pending with the fresh lines, its reply-all
-    /// target and their voice provenance, so the next Approve & send goes to everyone. A draft
-    /// that fails keeps the old lines and says why; approving reply-all again retries it.
-    pub(in crate::workspace) async fn run_twin_redraft_job(&self, job: &Job) -> Result<String> {
-        const NOTHING: &str = "Nothing to draft again";
-        let approval_id = job.payload["approvalId"].as_str().unwrap_or("");
-        let wid = job.workspace_id.as_deref().unwrap_or(PERSONAL);
-        let waiting = |rec: &Record| {
-            rec.data["status"].as_str().unwrap_or("pending") == "pending"
-                && rec.data["redraftPending"] == true
-        };
-        let (w, c, source, rule, target) = {
-            let r = self.repo()?;
-            if job.state == "running" {
-                r.check_claim(&job.id, job.attempts)?;
-            }
-            let approval = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid)) {
-                Ok(a) if waiting(&a) => a,
-                _ => return Ok(NOTHING.into()),
-            };
-            let w = r.workspace(wid)?;
-            let cid = job
-                .connection_id
-                .clone()
-                .or_else(|| w.connection_id.clone())
-                .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
-            let c = r.connection(&cid)?;
-            let src_id = approval.data["sourceId"]
-                .as_str()
-                .or_else(|| approval.data["triggerMessageId"].as_str())
-                .unwrap_or("");
-            let source = find_message(&r, &c.id, src_id)
-                .unwrap_or_else(|| synthetic_source_from_event(&approval, Some(&c.id)));
-            let rule = approval.data["ruleId"]
-                .as_str()
-                .and_then(|rid| {
-                    load_comm_rules(&r, &w.id)
-                        .ok()?
-                        .into_iter()
-                        .find(|ru| ru.id == rid)
-                })
-                .unwrap_or_else(|| fallback_rule_from_event(&approval));
-            let target = DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
-                .or_else(|| resolve_dispatch_surface(&source).ok())
-                .map(|s| s.with_reply_all(Some(true)));
-            (w, c, source, rule, target)
-        };
-        let drafted = self
-            .twin_redraft(job, &w, &c, source, &rule, Some(true))
-            .await;
-
+    /// Send of a workflow outcome's reply whose text differs from the one the approval holds:
+    /// the approval takes the edited text and its re-rendered `replyHtml` (same `anchorId`) and
+    /// nothing is sent; `conflict` asks the user to check it and press Send again. `Ok` when the
+    /// text is the one held (or empty, which Send refuses on its own).
+    fn review_edited_outcome_reply(
+        &self,
+        w: &Workspace,
+        approval_id: &str,
+        mention: Option<&crate::workspace::automations::Mention>,
+        messages: &[String],
+    ) -> Result<()> {
+        let text = messages.join("\n\n");
         let mut r = self.repo()?;
-        let mut cur = match r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(&w.id)) {
-            Ok(a) if waiting(&a) => a,
-            // Sent to the sender alone, or dismissed, while it was drafted: nothing to change.
-            _ => return Ok(NOTHING.into()),
-        };
-        if let Some(d) = cur.data.as_object_mut() {
-            d.remove("redraftPending");
+        let mut current = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(&w.id))?;
+        let held = extract_edited_or_stored_messages(&Value::Null, &current.data)?.join("\n\n");
+        if messages.is_empty() || text == held {
+            return Ok(());
         }
-        let result = match (drafted, target) {
-            (Ok(out), Some(surface)) if out.decision != "skip" && !out.messages.is_empty() => {
-                cur.data["holdReason"] = REDRAFTED_FOR_ALL.into();
-                cur.data["messages"] = json!(out.messages);
-                cur.data["draftMessages"] = json!(out.messages);
-                cur.data["playbookUsed"] = out.playbook_used.into();
-                cur.data["language"] = out.language.into();
-                cur.data["confidence"] = json!(out.confidence);
-                cur.data["why"] = out.why.into();
-                cur.data["riskFlags"] = json!(out.risk_flags);
-                cur.data["citations"] = json!(out.citations);
-                cur.data["replyAll"] = surface.reply_all().into();
-                cur.data["dispatchTarget"] = surface.to_target_json();
-                cur.data["provenance"]["voice"] = out.voice.unwrap_or(Value::Null);
-                Ok("Twin drafted the reply again for everyone".to_string())
-            }
-            (Err(e), _) => {
-                cur.data["holdReason"] = format!(
-                    "The reply could not be drafted again for everyone: {}",
-                    e.message
-                )
-                .into();
-                Err(e)
-            }
-            _ => {
-                cur.data["holdReason"] = REDRAFT_EMPTY.into();
-                Ok(REDRAFT_EMPTY.to_string())
-            }
-        };
-        cur.revision = id();
-        cur.updated_at = now();
-        r.put_record(&cur)?;
-        drop(r);
-        self.emit("workspace:changed");
-        result
-    }
-
-    /// Holds a pending approval again for a fresh draft: its reply-all switch would widen who
-    /// reads a reply written for one person. Nothing is sent; the drafted lines stay until the
-    /// queued `twin_redraft` job replaces them with a draft for everyone on the thread.
-    fn hold_for_fresh_draft(&self, wid: &str, cid: &str, approval_id: &str) -> Result<()> {
-        let mut r = self.repo()?;
-        let mut cur = r.record(KIND_TWIN_APPROVAL, approval_id, None, Some(wid))?;
-        if cur.data["status"].as_str().unwrap_or("pending") != "pending" {
+        if current.data["status"].as_str().unwrap_or("pending") != "pending" {
             return Err(WorkspaceError::new(
                 "conflict",
                 "This approval is already being dispatched or resolved.",
             ));
         }
-        cur.data["holdReason"] = REPLY_ALL_FRESH_DRAFT.into();
-        cur.data["redraftPending"] = true.into();
-        cur.revision = id();
-        cur.updated_at = now();
-        r.put_record(&cur)?;
-        let policy = r.policy(Some(wid), Some(cid))?;
-        r.enqueue(&new_job(
-            JOB_TWIN_REDRAFT,
-            format!("{JOB_TWIN_REDRAFT}:{approval_id}:{}", id()),
-            Some(wid.to_string()),
-            Some(cid.to_string()),
-            now(),
-            policy,
-            json!({ "approvalId": approval_id }),
-        ))?;
+        let anchor_id = current.data["anchorId"].as_str().unwrap_or_default();
+        current.data["replyHtml"] =
+            crate::workspace::automations::reply_html(&text, mention, anchor_id).into();
+        current.data["messages"] = json!([text]);
+        current.data["lastError"] = Value::Null;
+        current.revision = id();
+        current.updated_at = now();
+        r.put_record(&current)?;
         drop(r);
         self.emit("workspace:changed");
-        Ok(())
+        Err(WorkspaceError::new(
+            "conflict",
+            "Your edited reply is shown as it will be sent. Check it and press Send again.",
+        ))
     }
 
     /// `twin_approval_resolve`: resolves a held `twin_approval` (`approve_send`, `draft_only`, or `dismiss`).
@@ -1239,6 +1149,28 @@ impl Core {
         let reply_all_override = parse_optional_bool(&req.data, "replyAll")?;
         let force = req.data["forceAfterReview"].as_bool() == Some(true);
 
+        // A workflow outcome's reply always goes to everyone on the thread plus the outcome's
+        // person, is never kept as a draft, and is sent only as the user last saw it rendered.
+        if let Some(DispatchSurface::MailOutcome { mention, .. }) =
+            DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
+        {
+            if action == "draft_only" {
+                return Err(WorkspaceError::new(
+                    "validation",
+                    "Draft only isn't available for a workflow outcome's reply. Send it or dismiss it.",
+                ));
+            }
+            if action == "approve_send" {
+                if reply_all_override.is_some() {
+                    return Err(invalid_field(
+                        "replyAll",
+                        "A workflow outcome's reply always goes to everyone on the thread.",
+                    ));
+                }
+                self.review_edited_outcome_reply(&w, approval_id, mention.as_ref(), &messages)?;
+            }
+        }
+
         match action {
             "approve_send" => {
                 if messages.is_empty() {
@@ -1282,14 +1214,6 @@ impl Core {
                         resolve_dispatch_surface(&source)
                             .map(|s| s.with_reply_all(reply_all_override))
                     })?;
-                    // Task 9 of workflow-matching-outcomes sends an outcome reply; until then
-                    // it stays held.
-                    if matches!(surface, DispatchSurface::MailOutcome { .. }) {
-                        return Err(WorkspaceError::new(
-                            "validation",
-                            "Sending an outcome reply is not yet supported.",
-                        ));
-                    }
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -1380,17 +1304,11 @@ impl Core {
                     )
                 };
 
-                // A draft that used none of the user's own messages carries no 1:1 text: it goes.
-                let examples = approval.data["provenance"]["voice"]["examples"].as_u64();
-                if widened && examples != Some(0) {
-                    if approval.data["redraftPending"] == true {
-                        return Err(WorkspaceError::new("conflict", REDRAFT_PENDING));
-                    }
-                    self.hold_for_fresh_draft(&w.id, &c.id, approval_id)?;
-                    return Err(WorkspaceError::new("conflict", REPLY_ALL_FRESH_DRAFT));
-                }
-
-                if matches!(surface, DispatchSurface::Mail { .. }) && messages.len() > 1 {
+                if matches!(
+                    surface,
+                    DispatchSurface::Mail { .. } | DispatchSurface::MailOutcome { .. }
+                ) && messages.len() > 1
+                {
                     messages = vec![messages.join("\n\n")];
                 } else if messages.len() > MAX_BURST_LINES {
                     messages.truncate(MAX_BURST_LINES);
@@ -1851,6 +1769,30 @@ impl Core {
             return;
         }
 
+        // A workflow outcome's reply-all goes only to the people the approval showed: the
+        // trigger mail is read again and its reply-all set compared right before the POST.
+        if let DispatchSurface::MailOutcome {
+            provider_id,
+            mention,
+            recipients,
+            ..
+        } = &surface
+        {
+            if let Err(err) = self
+                .check_outcome_recipients(&c, provider_id, mention.as_ref(), recipients)
+                .await
+            {
+                self.release_dispatching_approval(
+                    &w.id,
+                    &approval_id,
+                    &[],
+                    messages.len(),
+                    Some(&err),
+                );
+                return;
+            }
+        }
+
         let post_url = surface.post_url();
         let mut sent_messages = Vec::new();
         let mail = self.mail_format(&source.data, &c.email, &[]);
@@ -1909,7 +1851,18 @@ impl Core {
                 }
 
                 let op_id = deterministic_request_uuid(&op_seed, idx);
-                let body = surface.post_body(line, &mail);
+                // An outcome's reply goes out as the HTML its approval showed: the text sent,
+                // with the outcome's mention, under the anchor id drawn when it was prepared.
+                let body = match &surface {
+                    DispatchSurface::MailOutcome { mention, .. } => {
+                        surface.post_body(&crate::workspace::automations::reply_html(
+                            line,
+                            mention.as_ref(),
+                            approval.data["anchorId"].as_str().unwrap_or_default(),
+                        ))
+                    }
+                    _ => surface.post_body(line),
+                };
                 match self
                     .graph_reads
                     .post(&self, &c, &post_url, &body, &op_id, &w.id, &policy)
@@ -6690,5 +6643,322 @@ mod tests {
             .unwrap()
             .record(KIND_TWIN_APPROVAL, "ap-async", None, Some("personal"))
             .is_err());
+    }
+
+    const OUTCOME_TEXT: &str = "Hi Ann,\n\n@Dana Fox will book it.\n\nTaylor";
+    const OUTCOME_ANCHOR: &str = "OWAAM0123456789ABCDEF0123456789ABCDEF";
+    const OUTCOME_LIVE_URL: &str = "https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime%20ge%201900-01-01T00:00:00Z%20and%20conversationId%20eq%20'conv-o1'&$orderby=receivedDateTime%20desc&$top=5&$select=id,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,replyTo,subject,bodyPreview,isDraft";
+    const OUTCOME_FRESH_URL: &str = "https://graph.microsoft.com/v1.0/me/messages/p-o1?$select=id,subject,from,replyTo,toRecipients,ccRecipients,changeKey";
+
+    fn outcome_mention() -> crate::workspace::automations::Mention {
+        crate::workspace::automations::Mention {
+            name: "Dana Fox".into(),
+            email: "dana@example.test".into(),
+        }
+    }
+
+    fn outcome_html(text: &str) -> String {
+        crate::workspace::automations::reply_html(text, Some(&outcome_mention()), OUTCOME_ANCHOR)
+    }
+
+    fn outcome_fresh_trigger(to: &[&str]) -> Value {
+        let to: Vec<Value> = to
+            .iter()
+            .map(|a| json!({"emailAddress": {"address": a}}))
+            .collect();
+        json!({
+            "id": "p-o1",
+            "changeKey": "ck-1",
+            "subject": "Budget for the offsite",
+            "from": {"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}},
+            "toRecipients": to,
+            "ccRecipients": [],
+        })
+    }
+
+    /// A held workflow-outcome approval (the shape a workflow outcome holds) for the mail
+    /// `p-o1`, its stored trigger mail, its held activity and the outcome workflow it came from.
+    fn test_core_with_outcome_approval() -> (TempDir, Arc<Core>, Arc<FakeGraph>) {
+        let (dir, core, _runner, graph) = base_test_core();
+        let t0 = crate::workspace::models::now();
+        {
+            let mut r = core.repo().unwrap();
+            r.put_record(&Record {
+                id: "auto-budget".into(),
+                kind: "automation".into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "rev-auto".into(),
+                updated_at: t0 - 500,
+                data: json!({"name": "Budget requests", "enabled": true,
+                    "outcomes": [{"id": "approve", "name": "Approve", "when": "a budget request",
+                        "replyInstruction": "Say yes.", "sendMode": "ask_approval",
+                        "mention": {"name": "Dana Fox", "email": "dana@example.test"}}]}),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "m-o1".into(),
+                kind: "message".into(),
+                connection_id: Some(ACCT.into()),
+                workspace_id: None,
+                source: "mail:inbox".into(),
+                revision: "rev-m-o1".into(),
+                updated_at: t0 - 110,
+                data: json!({"providerId": "p-o1", "channel": "mail",
+                    "conversationId": "conv-o1", "title": "Budget for the offsite",
+                    "from": "Ann Lee", "fromAddress": "ann@example.test", "isMine": false,
+                    "to": ["taylor@example.test", "bob@example.test"], "cc": [],
+                    "at": t0 - 110, "text": "Can you approve a 500 budget for the offsite?"}),
+            })
+            .unwrap();
+            let recipients = json!(["ann@example.test", "bob@example.test", "dana@example.test"]);
+            r.put_record(&Record {
+                id: "ap-outcome".into(),
+                kind: KIND_TWIN_APPROVAL.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: t0 - 100,
+                data: json!({
+                    "id": "ap-outcome",
+                    "status": "pending",
+                    "holdReason": "Set to ask for approval before sending",
+                    "sourceId": "m-o1",
+                    "conversationId": "mail:conv-o1",
+                    "channel": "mail",
+                    "targetKind": "fallback_dm",
+                    "targetLabel": "Budget requests",
+                    "ruleId": "workflow:auto-budget",
+                    "triggerMessageId": "m-o1",
+                    "triggerAt": t0 - 110,
+                    "triggerText": "Can you approve a 500 budget for the offsite?",
+                    "triggerSender": "Ann Lee",
+                    "precedingThread": [],
+                    "messages": [OUTCOME_TEXT],
+                    "draftMessages": [OUTCOME_TEXT],
+                    "abortedMessages": [],
+                    "outcome": "held_for_approval",
+                    "playbookUsed": "workflow",
+                    "why": "Workflow \"Budget requests\" chose \"Approve\"",
+                    "replyAll": true,
+                    "outcomeId": "approve",
+                    "outcomeName": "Approve",
+                    "outcomeReason": "Ann asks for 500, under the limit.",
+                    "recipients": recipients,
+                    "anchorId": OUTCOME_ANCHOR,
+                    "replyHtml": outcome_html(OUTCOME_TEXT),
+                    "dispatchTarget": {
+                        "kind": "mail_outcome",
+                        "providerId": "p-o1",
+                        "conversationId": "conv-o1",
+                        "mention": {"name": "Dana Fox", "email": "dana@example.test"},
+                        "recipients": recipients,
+                    },
+                    "createdAt": t0 - 100,
+                }),
+            })
+            .unwrap();
+            r.put_record(&Record {
+                id: "act-hold-outcome".into(),
+                kind: KIND_TWIN_ACTIVITY.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: id(),
+                updated_at: t0 - 100,
+                data: json!({
+                    "id": "act-hold-outcome",
+                    "sourceId": "m-o1",
+                    "conversationId": "mail:conv-o1",
+                    "channel": "mail",
+                    "targetLabel": "Budget requests",
+                    "outcome": "held_for_approval",
+                    "approvalId": "ap-outcome",
+                    "messages": [],
+                    "draftMessages": [OUTCOME_TEXT],
+                    "createdAt": t0 - 100,
+                }),
+            })
+            .unwrap();
+        }
+        graph.answer(OUTCOME_LIVE_URL, json!({"value": []}));
+        (dir, core, graph)
+    }
+
+    fn outcome_approval(core: &Core) -> Record {
+        core.repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-outcome", None, Some("personal"))
+            .unwrap()
+    }
+
+    async fn resolve_outcome(core: &Arc<Core>, mut data: Value) -> Result<Value> {
+        data["approvalId"] = "ap-outcome".into();
+        core.request(mutation(core, Operation::TwinApprovalResolve, data))
+            .await
+    }
+
+    /// Graph saw only reads (the thread check and the trigger re-read) besides the POSTs:
+    /// `GraphReads` has no PATCH or DELETE, and every recorded call is a GET of these two.
+    fn assert_only_outcome_reads(graph: &FakeGraph) {
+        for call in graph.calls() {
+            assert!(
+                call == OUTCOME_LIVE_URL || call == OUTCOME_FRESH_URL,
+                "unexpected Graph call {call}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sending_an_outcome_reply_rereads_the_trigger_and_posts_one_reply_all() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        // The same people, one in other letter case: compared as lower-cased sets.
+        graph.answer(
+            OUTCOME_FRESH_URL,
+            outcome_fresh_trigger(&["taylor@example.test", "Bob@Example.test"]),
+        );
+        let res = resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [OUTCOME_TEXT]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        settle_approval(&core, "ap-outcome").await;
+
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].url.ends_with("/me/messages/p-o1/replyAll"),
+            "{}",
+            posts[0].url
+        );
+        assert_eq!(
+            posts[0].body,
+            json!({
+                "comment": outcome_html(OUTCOME_TEXT),
+                "message": {"toRecipients": [
+                    {"emailAddress": {"address": "ann@example.test"}},
+                    {"emailAddress": {"address": "bob@example.test"}},
+                    {"emailAddress": {"address": "dana@example.test"}},
+                ]},
+            })
+        );
+        assert!(graph.calls().iter().any(|c| c == OUTCOME_FRESH_URL));
+        assert_only_outcome_reads(&graph);
+        assert!(core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-outcome", None, Some("personal"))
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_edited_outcome_reply_is_shown_for_review_before_it_is_sent() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        graph.answer(
+            OUTCOME_FRESH_URL,
+            outcome_fresh_trigger(&["taylor@example.test", "bob@example.test"]),
+        );
+        let edited = "Hi Ann,\n\n@Dana Fox will book it <today> & confirm.\n\nTaylor";
+        let err = resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [edited]}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "conflict", "{}", err.message);
+        assert!(core.sent_graph_posts().is_empty());
+        assert!(graph.calls().is_empty(), "{:?}", graph.calls());
+        let held = outcome_approval(&core);
+        assert_eq!(held.data["status"], "pending");
+        assert_eq!(held.data["messages"], json!([edited]));
+        assert_eq!(held.data["anchorId"], OUTCOME_ANCHOR);
+        assert_eq!(held.data["replyHtml"], outcome_html(edited).as_str());
+
+        // Sent as reviewed: the second Send with that text goes out.
+        let res = resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [edited]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        settle_approval(&core, "ap-outcome").await;
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].body["comment"], outcome_html(edited).as_str());
+        assert_only_outcome_reads(&graph);
+    }
+
+    #[tokio::test]
+    async fn an_outcome_reply_whose_recipients_changed_is_not_sent_and_names_the_difference() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        graph.answer(
+            OUTCOME_FRESH_URL,
+            outcome_fresh_trigger(&["taylor@example.test", "carl@example.test"]),
+        );
+        let res = resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [OUTCOME_TEXT]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        settle_approval(&core, "ap-outcome").await;
+        assert!(core.sent_graph_posts().is_empty());
+        let held = outcome_approval(&core);
+        assert_eq!(held.data["status"], "pending");
+        assert_eq!(held.data["lastError"]["code"], "conflict");
+        let message = held.data["lastError"]["message"].as_str().unwrap();
+        assert!(message.contains("Added: carl@example.test"), "{message}");
+        assert!(message.contains("Removed: bob@example.test"), "{message}");
+        assert_only_outcome_reads(&graph);
+    }
+
+    #[tokio::test]
+    async fn an_outcome_reply_refuses_the_reply_all_choice_and_draft_only() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        for reply_all in [true, false] {
+            let err = resolve_outcome(
+                &core,
+                json!({"action": "approve_send", "editedMessages": [OUTCOME_TEXT],
+                    "replyAll": reply_all}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "validation", "{}", err.message);
+        }
+        let workflow = || {
+            core.repo()
+                .unwrap()
+                .record("automation", "auto-budget", None, Some("personal"))
+                .unwrap()
+        };
+        let send_revision = || {
+            load_autopilot_settings(&core.repo().unwrap(), "personal")
+                .unwrap()
+                .send_revision
+        };
+        let (workflow_before, revision_before) = (workflow(), send_revision());
+        let err = resolve_outcome(&core, json!({"action": "draft_only"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation", "{}", err.message);
+        let workflow_after = workflow();
+        assert_eq!(workflow_after.revision, workflow_before.revision);
+        assert_eq!(workflow_after.data, workflow_before.data);
+        assert_eq!(send_revision(), revision_before);
+        assert_eq!(outcome_approval(&core).data["status"], "pending");
+        assert!(core
+            .repo()
+            .unwrap()
+            .local_records("personal", "draft")
+            .unwrap()
+            .is_empty());
+        assert!(core.sent_graph_posts().is_empty());
+        assert!(graph.calls().is_empty());
     }
 }
