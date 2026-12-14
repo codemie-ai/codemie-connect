@@ -98,12 +98,14 @@ cpal = "0.18"
 # The meeting popup's window (workspace/meeting_alert.rs): its title-bar buttons hidden, shown over
 # full-screen apps.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSControl", "NSButton", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSControl", "NSButton", "NSWindow", "NSRunningApplication", "libc"] }
+# The meeting popup gives focus back to the app in front before a click on it (meeting_alert.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"] }
 # Meeting recording: the Core Audio process tap on Teams (recording/capture/tap_macos.rs) and the
 # microphone permission (recording/permissions.rs).
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSUUID", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSUUID", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDictionary", "CFString"] }
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

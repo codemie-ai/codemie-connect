@@ -43,6 +43,13 @@ const RECORDING_ACTIONS: [&str; 6] = [
     "stop",
     "dont_record",
 ];
+/// Whether the popup's `action` hands the keyboard back to the app the person was in: every
+/// button but Join and Join & record, which leave for Teams. A click on the popup makes Connect
+/// the active app; without this, Connect's main window comes forward once the popup closes.
+fn gives_focus_back(action: &str) -> bool {
+    !matches!(action, "join" | "join_record")
+}
+
 /// The lead times Settings offers, in minutes before the start; 0 (at the start) by default.
 pub const LEAD_MIN: [i64; 6] = [0, 1, 2, 5, 10, 15];
 /// A meeting that already started still pops up this long after its start: Connect was asleep,
@@ -1190,7 +1197,48 @@ fn corner(window: &tauri::WebviewWindow, width: f64) -> Option<(f64, f64)> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowCollectionBehavior};
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSApplicationActivationOptions, NSRunningApplication, NSWindow, NSWindowButton,
+        NSWindowCollectionBehavior,
+    };
+    use objc2_core_graphics::{kCGNullWindowID, CGWindowListCopyWindowInfo, CGWindowListOption};
+    use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString};
+
+    /// The app whose window was in front before a click on the popup made Connect active: the
+    /// owner of the frontmost normal window on screen (the popup floats above them, so it isn't
+    /// one). None when that window is Connect's own: the person was in Connect.
+    pub fn app_before_click() -> Option<i32> {
+        let list = CGWindowListCopyWindowInfo(
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+            kCGNullWindowID,
+        )?;
+        // SAFETY: a CFArray of CFDictionary is toll-free bridged with NSArray of NSDictionary,
+        // and `list` outlives the borrow.
+        let windows: &NSArray<NSDictionary<NSString, AnyObject>> =
+            unsafe { &*(&*list as *const objc2_core_foundation::CFArray).cast() };
+        let me = std::process::id() as i32;
+        for w in windows.iter() {
+            let number = |key: &NSString| {
+                w.objectForKey(key)
+                    .and_then(|v| v.downcast::<NSNumber>().ok())
+                    .map(|n| n.intValue())
+            };
+            if number(ns_string!("kCGWindowLayer")) != Some(0) {
+                continue;
+            }
+            let pid = number(ns_string!("kCGWindowOwnerPID"))?;
+            return (pid != me).then_some(pid);
+        }
+        None
+    }
+
+    /// Makes app `pid` the active one again, its windows as they were.
+    pub fn activate(pid: i32) {
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        }
+    }
 
     /// Hides the title bar's buttons and lets the popup show over full-screen apps too.
     pub fn float(window: &tauri::WebviewWindow) {
@@ -1258,7 +1306,19 @@ pub async fn meeting_alert_act(
 ) -> Result<Value> {
     crate::plugins::caller::require_main_frame(&call)?;
     popup_only(&window)?;
-    core_of(&state)?.popup_act(&key, &action, now())
+    // Which app was in front before the click, read before the popup can close.
+    #[cfg(target_os = "macos")]
+    let back = gives_focus_back(&action)
+        .then(mac::app_before_click)
+        .flatten();
+    let out = core_of(&state)?.popup_act(&key, &action, now())?;
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = back {
+        let _ = window
+            .app_handle()
+            .run_on_main_thread(move || mac::activate(pid));
+    }
+    Ok(out)
 }
 
 /// The popup drew list `revision` (`meeting_alert_state`): sizes it to what it drew (`height`,

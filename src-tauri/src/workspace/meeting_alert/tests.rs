@@ -1120,3 +1120,22 @@ fn preview_says_when_the_window_does_not_open() {
     assert_eq!(rec.core.popup_preview(T).unwrap()["shown"], true);
     assert!(window.is_open());
 }
+
+/// Only Join and Join & record leave Connect for Teams; every other button gives the keyboard
+/// back to the app the person was in, so the main window doesn't come forward.
+#[test]
+fn every_button_but_join_gives_focus_back() {
+    for action in [
+        "close",
+        "record",
+        "not_now",
+        "cancel",
+        "stop",
+        "dont_record",
+    ] {
+        assert!(gives_focus_back(action), "{action}");
+    }
+    for action in ["join", "join_record"] {
+        assert!(!gives_focus_back(action), "{action}");
+    }
+}
