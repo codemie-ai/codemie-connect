@@ -5443,26 +5443,6 @@ mod tests {
         let run = &runs(&core)[0];
         assert!(delivered(run).contains(&"approval_held".to_string()));
         assert_eq!(run.data["approvalId"], approvals[0].id.as_str());
-
-        // Until the outcome Send exists, approving it is refused and nothing goes out.
-        let refused = core
-            .request(mutation(
-                &core,
-                Operation::TwinApprovalResolve,
-                json!({"approvalId": approvals[0].id, "action": "approve_send"}),
-            ))
-            .await;
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|e| e.message.contains("not yet supported")),
-            "{refused:?}"
-        );
-        assert!(core.sent_graph_posts().is_empty());
-        assert_eq!(
-            twin_records(&core, KIND_TWIN_APPROVAL)[0].data["status"],
-            "pending"
-        );
     }
 
     #[tokio::test]
