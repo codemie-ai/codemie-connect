@@ -7,7 +7,7 @@
 // renders exactly as before.
 import { escapeHtml as e } from './store.js';
 import { icon, teamsGlyph } from './icons.js';
-import { avatar, button, emptyState, segmented } from './ui.js';
+import { avatar, button, checkbox, emptyState, segmented } from './ui.js';
 import { formatTime } from './format.js';
 import { peopleOf } from './meetings-model.js';
 import { clockOf, liveMode } from './recorder-model.js';
@@ -284,6 +284,54 @@ export function recFiles(p, mc, rec) {
         : `<div class="rec-audio-row rec-audio-gone">${icon('wave')}<div><strong>Audio deleted after transcription</strong><small>Keep audio files is off</small></div></div>`;
     return `<div class="rec-files-group"><h4>${icon('mic')}Recording · part ${i + 1}</h4><code class="ws-mtg-path">recording/${e(x.stamp)}/</code></div><div class="ws-mtg-files">${rows}</div>${audio}`;
   }).join('') + (rec.parts.length ? `<p class="ws-hint ws-muted">${icon('shield')} Only text is saved with the meeting. Audio stays in Connect’s data folder on this computer — never in this folder, which may sync to OneDrive or iCloud.</p>` : '');
+}
+
+// ---------------------------------------------------------------- Delete recordings…
+
+const WHERE = { ready: 'transcribed', failed: 'failed', transcribing: 'being transcribed', recording: 'recording now' };
+// Native's refusals, said up front for a part that can't go yet.
+const WAIT = { recording: 'Stop the recording first.', transcribing: 'Wait until this part is transcribed.' };
+
+/** The parts "Delete recordings…" offers, in order: `{stamp, label, busy, why}`, as "Part 1 ·
+ *  10:45–11:05 · 20 min · transcribed" in `zone`. A part being recorded or transcribed is `busy`
+ *  (it can't go yet, `why`). `heard` is the meeting's transcript read, when there is one: a
+ *  ready part with no lines in it is "nothing was said". */
+export function deletableParts(parts, zone, heard = null) {
+  const read = Array.isArray(heard?.recording) ? heard.recording : [];
+  return parts.map((x, i) => {
+    const silent = x.state === 'ready' && read.some(r => r.stamp === x.stamp && !(r.segments || []).length);
+    const end = Number(x.end) || null;
+    const secs = end ? Math.max(0, end - Number(x.start)) : null;
+    const when = `${formatTime(Number(x.start) * 1000, zone)}${end ? `–${formatTime(end * 1000, zone)}` : ''}`;
+    const long = secs === null ? '' : ` · ${secs < 60 ? `${secs} s` : `${Math.round(secs / 60)} min`}`;
+    const where = silent ? 'nothing was said' : WHERE[x.state] || x.state;
+    return { stamp: x.stamp, label: `Part ${i + 1} · ${when}${long} · ${where}`, busy: !!WAIT[x.state], why: WAIT[x.state] || '' };
+  });
+}
+
+/** What the dialog says for the `chosen` stamps of `parts`, and its button; an ad-hoc call
+ *  (`adhoc`) with every part chosen goes whole. */
+export function deleteCopy(parts, chosen, adhoc) {
+  const whole = adhoc && parts.length > 0 && parts.every(x => chosen.includes(x.stamp));
+  return {
+    text: whole
+      ? 'The whole call is deleted: its folder, transcript and notes. This can’t be undone.'
+      : 'The audio and transcript of the chosen parts are deleted from this computer. Notes already made stay. This can’t be undone.',
+    submit: whole ? 'Delete the call' : chosen.length ? `Delete ${plural(chosen.length, 'part')}` : 'Delete parts',
+    disabled: !chosen.length,
+  };
+}
+
+/** The dialog's body: a box for each part (a busy one can't be ticked) and what happens; with
+ *  one part no list, only what happens (or why it can't go yet). */
+export function deleteBody(list, copy) {
+  const text = `<p class="ws-modal-text" data-rec-delete-text>${e(copy.text)}</p>`;
+  if (list.length === 1) {
+    const [only] = list;
+    return only.busy ? `<p class="ws-modal-text">${e(only.why)}</p>` : `<input type="hidden" name="stamp" value="${e(only.stamp)}">${text}`;
+  }
+  const rows = list.map(x => checkbox({ name: 'stamp', value: x.stamp, label: x.label, attrs: { disabled: x.busy } })).join('');
+  return `<div class="ws-mtg-picker"><fieldset class="ws-mtg-pick-group"><legend>Choose the parts to delete</legend>${rows}</fieldset>${text}</div>`;
 }
 
 // ---------------------------------------------------------------- the list and the header

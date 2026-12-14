@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createMeetingsController } from '../workspace/meetings-controller.js';
 import { newMeetingsView } from '../workspace/meetings-model.js';
 import { meetings } from '../workspace/view-meetings.js';
+import { deletableParts, deleteCopy } from '../workspace/view-meeting-sources.js';
 import { newTasksView } from '../workspace/tasks-model.js';
 import { buildSnapshot, withMeetings } from './fixtures/workspace-fixture.mjs';
 import { readFileSync } from 'node:fs';
@@ -58,16 +59,22 @@ const TRANSCRIPT = {
 const reads = transcript => () => ({ transcript, files: { files: [] }, docs: { 'meeting-notes': { text: '# Notes' } } });
 const page = (s, view = {}, transcript = TRANSCRIPT) => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'sync', ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads(transcript), dock: { layouts: {}, locked: false } });
 
-function harness(s) {
-  const calls = { mutate: [] };
+function harness(s, { answers = {}, dialog = null } = {}) {
+  const calls = { mutate: [], modals: [], toasts: [] };
   const prefs = [];
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
   const ctl = createMeetingsController({
     state, snap: () => s,
     store: { query: async () => null },
-    mutate: async (op, data) => { calls.mutate.push([op, data]); return { saved: true }; },
+    mutate: async (op, data) => {
+      calls.mutate.push([op, data]);
+      if (answers[op] instanceof Error) throw answers[op];
+      return answers[op] ?? { saved: true };
+    },
     render: async () => {}, now: () => NOW,
     setPref: (key, value) => prefs.push([key, value]),
+    openModal: options => { calls.modals.push(options); return dialog; },
+    toast: (message, tone) => calls.toasts.push({ message, tone }),
   });
   return { ctl, calls, state, prefs };
 }
@@ -564,4 +571,111 @@ test('a Record now call’s transcript tab, notes and live line name no Teams', 
   assert.match(at(teams, 'transcript'), /An ad-hoc call: Teams keeps no transcript of these/);
   assert.match(at(teams, 'notes'), /Ad-hoc call · no Teams transcript/);
   assert.match(at({ ...live, data: { ...live.data, adhoc: { people: [] } } }, 'transcript', { ...recorder, by: 'record' }), /recording your mic and Teams’ audio/);
+});
+
+// ---------------------------------------------------------------- Delete recordings…
+
+// Native's answers (notes_tests: contract_fixtures_match_the_recording_delete).
+const DELETED = JSON.parse(readFileSync(new URL('./fixtures/contract/meeting-recording-delete.json', import.meta.url), 'utf8'));
+const sec = (h, min, s = 0) => Math.floor(Date.UTC(2026, 11, 9, h, min, s) / 1000);
+const PARTS = [
+  part({ stamp: '2026-12-09_104500', start: sec(10, 45), end: sec(11, 5) }),
+  part({ stamp: '2026-12-09_110800', start: sec(11, 8), end: sec(11, 8, 3) }),
+  part({ stamp: '2026-12-09_111000', start: sec(11, 10), end: sec(11, 12), state: 'failed', error: { code: 'speech_failed', message: 'x' } }),
+  part({ stamp: '2026-12-09_111500', start: sec(11, 15), end: sec(11, 20), state: 'transcribing' }),
+  part({ stamp: '2026-12-09_112500', start: sec(11, 25), end: null, state: 'recording' }),
+];
+const STAMPS = PARTS.map(x => x.stamp);
+/** The dialog's boxes: [stamp, disabled]. */
+const boxes = body => [...body.matchAll(/<input type="checkbox" name="stamp" value="([^"]+)"( disabled)?/g)].map(x => [x[1], !!x[2]]);
+const formOf = stamps => {
+  const f = new FormData();
+  for (const x of stamps) f.append('stamp', x);
+  return f;
+};
+const DROP_PARTS = 'The audio and transcript of the chosen parts are deleted from this computer. Notes already made stay. This can’t be undone.';
+const DROP_CALL = 'The whole call is deleted: its folder, transcript and notes. This can’t be undone.';
+
+test('Delete recordings… is in the meeting menu only with parts and the feature on', () => {
+  const html = page(snapshot({ records: [meetingRec()] }));
+  assert.match(html, /class="ws-menu-item ws-menu-danger" data-action="meeting-rec-delete" data-id="sync">[^]*?<span>Delete recordings…<\/span>/);
+  assert.doesNotMatch(page(snapshot({ feature: false, records: [meetingRec()] })), /meeting-rec-delete/);
+  assert.doesNotMatch(page(snapshot({ records: [meetingRec({ recordings: [] })] })), /meeting-rec-delete/);
+});
+
+test('each part to delete says when, how long and where it stands, in the workspace zone', () => {
+  const t = (at, zone = 'UTC') => formatTime(at * 1000, zone);
+  const heard = { recording: [{ stamp: STAMPS[0], segments: [{ text: 'Hello.' }] }, { stamp: STAMPS[1], segments: [] }] };
+  const list = deletableParts(PARTS, 'UTC', heard);
+  assert.deepEqual(list.map(x => x.label), [
+    `Part 1 · ${t(sec(10, 45))}–${t(sec(11, 5))} · 20 min · transcribed`,
+    `Part 2 · ${t(sec(11, 8))}–${t(sec(11, 8, 3))} · 3 s · nothing was said`,
+    `Part 3 · ${t(sec(11, 10))}–${t(sec(11, 12))} · 2 min · failed`,
+    `Part 4 · ${t(sec(11, 15))}–${t(sec(11, 20))} · 5 min · being transcribed`,
+    `Part 5 · ${t(sec(11, 25))} · recording now`,
+  ]);
+  assert.deepEqual(list.map(x => x.busy), [false, false, false, true, true]);
+  // Not read yet: a ready part is transcribed.
+  assert.match(deletableParts(PARTS, 'Europe/Kyiv')[1].label, new RegExp(`^Part 2 · ${t(sec(11, 8), 'Europe/Kyiv')}–.* · transcribed$`));
+});
+
+test('the delete dialog lists the parts, keeps the busy ones, counts the button and sends the stamps', async () => {
+  const submit = { textContent: '', disabled: false };
+  const text = { textContent: '' };
+  let ticked = [];
+  const on = {};
+  const form = { querySelectorAll: () => ticked.map(value => ({ value })), querySelector: q => (q === '[type=submit]' ? submit : q === '[data-rec-delete-text]' ? text : null) };
+  const dialog = { querySelector: q => (q === 'form' ? form : null), addEventListener: (ev, fn) => { on[ev] = fn; }, classList: { add() {} } };
+  const h = harness(snapshot({ records: [meetingRec({ recordings: PARTS })] }), { answers: { meeting_recording_delete: { ...DELETED.parts, count: 2 } }, dialog });
+  await h.ctl.handle('meeting-rec-delete', control({ id: 'sync' }));
+  const modal = h.calls.modals.at(-1);
+  assert.equal(modal.variant, 'danger');
+  assert.equal(modal.initialFocus, 'cancel');
+  assert.deepEqual(boxes(modal.body), STAMPS.map((x, i) => [x, i > 2]));
+  assert.ok(modal.body.includes(DROP_PARTS), modal.body);
+  // Nothing chosen yet: the button can't be pressed.
+  assert.equal(submit.disabled, true);
+  ticked = [STAMPS[1], STAMPS[2]];
+  on.change();
+  assert.deepEqual([submit.textContent, submit.disabled, text.textContent], ['Delete 2 parts', false, DROP_PARTS]);
+  ticked = [STAMPS[1]];
+  on.change();
+  assert.equal(submit.textContent, 'Delete 1 part');
+  await assert.rejects(async () => modal.onSubmit(formOf([])), /Choose the parts to delete/);
+  await modal.onSubmit(formOf([STAMPS[1], STAMPS[2]]));
+  assert.deepEqual(h.calls.mutate, [['meeting_recording_delete', { meetingId: 'sync', stamps: [STAMPS[1], STAMPS[2]] }]]);
+  assert.deepEqual(h.calls.toasts.at(-1), { message: 'Deleted 2 parts', tone: 'success' });
+  assert.equal(h.state.meetings.selected, 'sync', 'the meeting stays open');
+});
+
+test('a refused delete says why in the dialog', async () => {
+  const refusal = Object.assign(new Error('Stop the recording first.'), { code: 'validation' });
+  const h = harness(snapshot({ records: [meetingRec({ recordings: PARTS })] }), { answers: { meeting_recording_delete: refusal } });
+  await h.ctl.handle('meeting-rec-delete', control({ id: 'sync' }));
+  await assert.rejects(async () => h.calls.modals.at(-1).onSubmit(formOf([STAMPS[0]])), /Stop the recording first\./);
+  assert.deepEqual(h.calls.toasts, []);
+});
+
+test('an ad-hoc call with every part chosen is deleted whole and the next meeting opens', async () => {
+  const id = 'call:2026-12-09_100000';
+  const call = {
+    id, kind: 'meeting', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'r',
+    data: { eventId: id, title: 'Call · 10:00', start: iso(START), end: iso(START + HOUR / 2), state: 'pending', adhoc: { people: [], anyCall: true }, docs: [], folder: '/m/call', recordings: [part()] },
+  };
+  const h = harness(snapshot({ records: [meetingRec(), call] }), { answers: { meeting_recording_delete: DELETED.call } });
+  h.state.meetings.selected = id;
+  await h.ctl.handle('meeting-rec-delete', control({ id }));
+  const modal = h.calls.modals.at(-1);
+  assert.deepEqual(boxes(modal.body), [], 'one part: no list');
+  assert.ok(modal.body.includes(DROP_CALL), modal.body);
+  assert.equal(modal.submit, 'Delete the call');
+  await modal.onSubmit(formOf([STAMP]));
+  assert.deepEqual(h.calls.mutate, [['meeting_recording_delete', { meetingId: id, stamps: [STAMP] }]]);
+  assert.deepEqual(h.calls.toasts.at(-1), { message: 'Call deleted', tone: 'success' });
+  assert.ok(h.state.meetings.selected && h.state.meetings.selected !== id, h.state.meetings.selected);
+  // Several parts: the whole call only when every part is chosen.
+  const two = [part(), part({ stamp: '2026-12-09_101500' })];
+  assert.deepEqual(deleteCopy(two, [STAMP, '2026-12-09_101500'], true), { text: DROP_CALL, submit: 'Delete the call', disabled: false });
+  assert.deepEqual(deleteCopy(two, [STAMP], true), { text: DROP_PARTS, submit: 'Delete 1 part', disabled: false });
+  assert.deepEqual(deleteCopy(two, [STAMP, '2026-12-09_101500'], false), { text: DROP_PARTS, submit: 'Delete 2 parts', disabled: false });
 });

@@ -18,6 +18,7 @@ import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
 import { plural } from './view-meeting-tabs.js';
 import { pickerBody } from './view-meeting-picker.js';
+import { deletableParts, deleteBody, deleteCopy } from './view-meeting-sources.js';
 
 const IMPORT_MAX = 5 * 1024 * 1024;
 const GLOSSARY_FOR_MS = 60_000;
@@ -453,11 +454,11 @@ export function createMeetingsController({
     setPref('codemie.meetings.hidden', JSON.stringify(v().hidden));
   }
 
-  /** The open meeting just left the list: the next row of `before` opens, else the one above. */
-  function moveOff(before) {
+  /** The open meeting just left the list (`gone`: hidden, unless hidden ones show): the next row
+   *  of `before` opens, else the one above. */
+  function moveOff(before, gone = id => !v().showHidden && isHidden(item(id), v().hidden)) {
     const view = v();
-    const gone = id => isHidden(item(id), view.hidden);
-    if (view.showHidden || !gone(view.selected)) return;
+    if (!gone(view.selected)) return;
     const at = before.indexOf(view.selected);
     const next = before.slice(at + 1).find(id => !gone(id)) || before.slice(0, Math.max(0, at)).reverse().find(id => !gone(id)) || null;
     pick(next);
@@ -884,6 +885,69 @@ export function createMeetingsController({
     });
   }
 
+  // ---------------------------------------------------------------- Delete recordings…
+
+  /** The open "Delete recordings…" dialog, its parts and whether its meeting is an ad-hoc call. */
+  let deleting = null;
+
+  /** "Delete recordings…": a box for each part (one part: no list), Cancel, and a danger button
+   *  that counts the parts ticked. Native deletes them for good; a refusal shows in the dialog.
+   *  An ad-hoc call left with no part goes whole, and the next meeting opens. */
+  function deleteRecordingsDialog(id) {
+    const r = record(id)?.data || {};
+    const parts = Array.isArray(r.recordings) ? r.recordings : [];
+    if (!parts.length) throw new Error('This meeting has no recording.');
+    const list = deletableParts(parts, snap().settings?.timeZone || 'UTC', data(id).transcript);
+    const chosen = list.length === 1 && !list[0].busy ? [list[0].stamp] : [];
+    const copy = deleteCopy(parts, chosen, !!r.adhoc);
+    const dialog = openModal({
+      title: 'Delete recordings?', subtitle: titleOf(id),
+      body: deleteBody(list, copy),
+      submit: copy.submit, variant: 'danger', initialFocus: 'cancel', guard: true,
+      onSubmit: async f => {
+        const stamps = f.getAll('stamp').map(String);
+        if (!stamps.length) throw new Error('Choose the parts to delete.');
+        const before = order();
+        let answer;
+        try {
+          answer = await mutate('meeting_recording_delete', { meetingId: id, stamps });
+        } catch (err) {
+          // A refusal stays in the dialog; a problem with a way on is its toast.
+          problem(err, id);
+          return undefined;
+        }
+        if (answer?.deleted === 'meeting') {
+          moveOff(before, x => x === id || !item(x) || (!v().showHidden && isHidden(item(x), v().hidden)));
+          await rerender();
+          toast('Call deleted', 'success');
+          return undefined;
+        }
+        toast(`Deleted ${plural(Number(answer?.count) || stamps.length, 'part')}`, 'success');
+        return undefined;
+      },
+    });
+    deleting = { dialog, parts, adhoc: !!r.adhoc };
+    dialog?.addEventListener?.('change', refreshDelete);
+    dialog?.addEventListener?.('close', () => { if (deleting?.dialog === dialog) deleting = null; });
+    refreshDelete();
+    return dialog;
+  }
+
+  /** The dialog's words and button follow the parts ticked. */
+  function refreshDelete() {
+    const form = deleting?.dialog?.querySelector?.('form');
+    if (!form) return;
+    const chosen = [...form.querySelectorAll('input[name="stamp"]:checked, input[name="stamp"][type="hidden"]')].map(x => x.value);
+    const copy = deleteCopy(deleting.parts, chosen, deleting.adhoc);
+    const submit = form.querySelector('[type=submit]');
+    if (submit) {
+      submit.textContent = copy.submit;
+      submit.disabled = copy.disabled;
+    }
+    const text = form.querySelector('[data-rec-delete-text]');
+    if (text) text.textContent = copy.text;
+  }
+
   // ---------------------------------------------------------------- the rest
 
   async function transcriptsOn() {
@@ -1066,6 +1130,7 @@ export function createMeetingsController({
           await mutate('meeting_recording_retry', { meetingId: id, stamp: el.dataset.stamp });
           toast('Transcribing your recording again', 'success');
         });
+      case 'meeting-rec-delete': return deleteRecordingsDialog(id);
       case 'meeting-auto': {
         const on = !!el.checked;
         const m = item(id);

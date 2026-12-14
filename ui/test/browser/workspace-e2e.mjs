@@ -979,6 +979,25 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       update();
       return { queued: true };
     },
+    // Delete recordings…: the parts go for good; an ad-hoc call left with none goes whole.
+    meeting_recording_delete: d => {
+      calls.push(['meeting_recording_delete', clone(d)]);
+      const m = meetingRec(d.meetingId);
+      const parts = m?.data.recordings || [];
+      const named = parts.filter(x => (d.stamps || []).includes(x.stamp));
+      if (!named.length || named.length !== new Set(d.stamps).size) fail('validation', 'Choose the parts to delete.');
+      if (named.some(x => x.state === 'recording')) fail('validation', 'Stop the recording first.');
+      if (named.some(x => x.state === 'transcribing')) fail('validation', 'Wait until this part is transcribed.');
+      m.data.recordings = parts.filter(x => !named.includes(x));
+      if (m.id.startsWith('call:') && !m.data.recordings.length) {
+        s.records = s.records.filter(r => r !== m);
+        update();
+        return { deleted: 'meeting' };
+      }
+      touch(m);
+      update();
+      return { deleted: 'parts', count: named.length };
+    },
     recording_act: d => {
       calls.push(['recording_act', clone(d)]);
       if (d.action === 'stop') { s.recorder = { state: 'idle' }; s.revision++; emit('workspace:changed'); }
