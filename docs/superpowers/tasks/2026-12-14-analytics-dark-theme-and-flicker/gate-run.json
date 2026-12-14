@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "branch": "fix/analytics-dark-theme-and-flicker",
+  "head": "a48dfc27279ba11c05fee7ad1e765288c8946d5e",
+  "runner": "npm",
+  "started_at": "2026-12-14T16:19:17Z",
+  "completed_at": "2026-12-14T16:19:31Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make fmt-check",
+      "notes": "Rust formatting only; UI-only JavaScript/CSS diff (ui/workspace, ui/test); no Rust change; caller forbade cargo runs (a security tool quarantined executables after full cargo builds)"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make lint",
+      "notes": "clippy only; UI-only JavaScript/CSS diff (ui/workspace, ui/test); no Rust change; caller forbade cargo runs (a security tool quarantined executables after full cargo builds)"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 12888,
+      "command": "npm test",
+      "exit_code": 0,
+      "notes": "JS half of `make test` (node --test ui/test/*.test.mjs): 1397 tests, 1394 pass, 0 fail, 3 skipped (Windows shim tests, unrelated). Rust half (cargo test) not run: UI-only JavaScript/CSS diff (ui/workspace, ui/test); no Rust change; caller forbade cargo runs (a security tool quarantined executables after full cargo builds)"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make build",
+      "notes": "guide Skip if: logic-only change verified by tests; UI-only JavaScript/CSS diff (ui/workspace, ui/test); no Rust change; caller forbade cargo runs (a security tool quarantined executables after full cargo builds)"
+    },
+    {
+      "id": "ci-rust-and-bundle",
+      "source": "ci",
+      "status": "N/A",
+      "command": "cargo fmt/clippy/test, tauri build (CI job test)",
+      "notes": "Not run locally: UI-only JavaScript/CSS diff (ui/workspace, ui/test); no Rust change; caller forbade cargo runs (a security tool quarantined executables after full cargo builds). Owed to CI."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "command": "reusable-secrets-detection workflow",
+      "notes": "Shared remote workflow (codemie-ai/ci-workflows); cannot run locally. Owed to CI."
+    }
+  ],
+  "failures": {}
+}

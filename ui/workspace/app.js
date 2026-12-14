@@ -1524,7 +1524,7 @@ if (analyticsUi) attachAnalyticsTips(document);
 
 /** The Analytics page's charts, drawn at the width their boxes got. */
 function drawAnalyticsCharts() {
-  const charts = analyticsCharts(state.analytics, analyticsUi.viewData());
+  const charts = analyticsCharts(state.analytics, analyticsUi.viewData({ consume: false }));
   for (const box of root.querySelectorAll('.ws-an-chart[data-chart]')) {
     const draw = charts[box.dataset.chart];
     if (draw) box.innerHTML = draw(box.clientWidth);

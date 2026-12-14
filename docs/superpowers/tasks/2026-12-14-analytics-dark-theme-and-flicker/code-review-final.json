@@ -1,0 +1,184 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001 resolved, targeted verifier ran, 0 blocking"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "CR-001 critical: chart redraw (drawAnalyticsCharts) consumes drawer enter flag; 2 advisory (CR-002 question, CR-003 minor)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001 resolved, targeted verifier ran, 0 blocking"
+    }
+  ],
+  "reviewed_head": "a48dfc27279ba11c05fee7ad1e765288c8946d5e",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001 is resolved: viewData now takes consume (default true) and drawAnalyticsCharts (app.js:1473) passes consume:false, so a chart redraw no longer clears the drawer enter flag; a controller test covers it. The one blocking finding was graded from source at HEAD d77a28e; the test run itself belongs to Stage 7.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/analytics-controller.js",
+      "line": 405,
+      "title": "Drawer enter flag cleared by chart redraw",
+      "problem": "viewData() clears ui.drawer.enter whenever it is read. It is read by render() (app.js:509) but also by drawAnalyticsCharts (app.js:1473), which the window-resize timer runs (app.js:1482). When the render that follows openSession is skipped (layoutDrag or recovering, app.js:451-455) and a resize then redraws the charts, the flag is cleared with nothing drawn, so the drawer later appears without sliding in. AC5 requires that a skipped render does not clear the flag.",
+      "impact": "The drawer's open animation is lost on that path; the trigger is a resize in the window between a skipped render and the next real one, so it is narrow, but it is a stated requirement of AC5 (partial).",
+      "recommendation": "Let drawAnalyticsCharts read the view data without consuming the flag, e.g. `viewData: ({ consume = true } = {}) => { const enter = !!ui().drawer?.enter; if (enter && consume) ui().drawer.enter = false; return { ...data, now: now(), zone, enter }; }`, and call `analyticsUi.viewData({ consume: false })` at app.js:1473. Add a controller test that a chart redraw between a skipped render and the next draw leaves `enter` set.",
+      "status": "resolved",
+      "check_notes": "analytics-controller.js:406-408 viewData takes consume (default true) and skips the clear when false; app.js:1473 passes consume:false; render() at app.js:509 still consumes. New controller test covers it.",
+      "fix": {
+        "change": "viewData takes {consume} (default true); drawAnalyticsCharts passes consume:false so a chart redraw leaves ui.drawer.enter set",
+        "test": "ui/test/analytics-controller.test.mjs: a chart redraw reads the view data without using up the drawer slide-in"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "docs/superpowers/tasks/2026-12-14-analytics-dark-theme-and-flicker/spec.md",
+      "title": "Who watches the blink in the debug app",
+      "problem": "The spec's Verification order asks for the blink to be watched in the debug app before and after the change, with the fetch running and idle, in dark and light theme, and for Settings and the meeting popup to be looked at in both themes after the root color-scheme change. Nothing in the diff records who does this or when.",
+      "impact": "Whether the blink persists with the fetch idle decides the store-redraw follow-up, and the handoff has to report it; without the by-eye run that decision is unmade.",
+      "recommendation": "Question: who runs the by-eye checks and when, and who reports whether the blink persists with the fetch idle in the handoff?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/analytics-controller.js",
+      "line": 104,
+      "title": "Superseded filter read shows stale summary on failure",
+      "problem": "A filter change (asked-for read, loading true) can be superseded by a progress step's background read. If that background read then fails with a non-needs_cli error, the asked-for read has already been dropped (read !== viewReads), no error is set, loading is cleared, and the summary for the old filters stays on screen.",
+      "impact": "Trigger is narrow: a failing analytics_view read during a background step that lands inside a filter change. Workaround: any later filter change or Refresh. The page then shows old-filter data with no dim and no error.",
+      "recommendation": "In the catch, treat a background read that superseded an asked-for one as asked-for: `else if (!background || data.loading) { data.error = messageOf(err); data.errorCode = err?.code || ''; data.summary = null; }`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: drawer tabs transparent at rest, muted text, selected tab underlined in --ws-accent, --ws-* tokens only",
+      "status": "pass",
+      "notes": "workspace.css .ws-an-dtabs rules use tokens only; no .light special case"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: :root color-scheme:dark and :root.light color-scheme:light",
+      "status": "pass",
+      "notes": "Both declarations added in workspace.css; per-element rules untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: loadView/reload take background (default false); only the two progressed() calls pass true",
+      "status": "pass",
+      "notes": "Background never sets loading; every current read clears it; failed background keeps summary"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: user-asked reloads still dim; loadApp unchanged; Refresh/Retry use startFetch",
+      "status": "pass",
+      "notes": "Non-background path of loadView is the old code"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: drawer slide-in plays once on open via modifier class driven by ui.drawer.enter; a skipped render does not clear it",
+      "status": "partial",
+      "notes": "viewData() also read by drawAnalyticsCharts (app.js:1473, resize timer), which clears the flag without a draw. See CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: progress display, end-of-fetch toast, stale-data refresh, later-read-wins and reload folding behave as today",
+      "status": "pass",
+      "notes": "Only the background flag was added to the fold"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: both themes checked: tab colours, fetch with drawer open shows no dim and no replay, reduced-motion",
+      "status": "pending-stage-7",
+      "notes": "Checks added in analytics-checks.mjs; execution evidence belongs to Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: controller tests for the five background-read cases",
+      "status": "pass",
+      "notes": "One test per case plus a drawer-enter test and a modifier-class test"
+    },
+    {
+      "kind": "spec",
+      "item": "Verification order 1-2, 4: watch the blink in the debug app; look at Settings and the meeting popup in both themes",
+      "status": "na",
+      "notes": "Process step done by a person; nothing in the diff records it. See CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no change to render() in app.js, store tell(), workspace:changed, no native change",
+      "status": "pass",
+      "notes": "Diff touches only analytics UI files, workspace.css and tests"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in the review range all match the Conventional Commit format <type>(<scope>): <subject> with types fix and test from commitlint type-enum, each under 100 characters"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard, not a gap"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard, not a gap. Ad hoc check of the changed UI files found no concrete security issue"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "AC5 is only partly met: a chart redraw (resize) consumes the drawer's one-shot enter flag without drawing it, which the spec forbids. 3 findings (1 blocking, 2 advisory); 1 candidate dismissed as intended per spec AC3; no defers; the Stage 7 browser run (AC7) and the by-eye blink check are not evidenced here.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

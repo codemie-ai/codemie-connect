@@ -175,8 +175,10 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     };
     return {
       analytics_status: () => { calls.push(['analytics_status', {}]); return clone(an.status); },
-      analytics_view: d => {
+      // `viewDelayMs` makes each read outlast a few frames (a check that watches the page while a read is on its way).
+      analytics_view: async d => {
         calls.push(['analytics_view', clone(d)]);
+        if (an.viewDelayMs) await new Promise(resolve => setTimeout(resolve, an.viewDelayMs));
         if (an.status.state === 'needs_cli') fail('needs_cli', 'Analytics needs a newer CodeMie CLI.');
         return clone(an.summary);
       },
