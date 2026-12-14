@@ -10,4 +10,5 @@ mod run;
 
 pub(in crate::workspace) use engine::hold_automation_sends;
 pub use engine::ROUND_TICKS;
+pub(in crate::workspace) use rules::Outcome;
 pub(in crate::workspace) use run::current_workflow_rule;
