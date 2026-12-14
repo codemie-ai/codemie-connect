@@ -28,6 +28,7 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
     summary: over.summary || summary,
     session,
     app,
+    viewDelayMs: over.viewDelayMs || 0,
     refreshRunning,
     refreshNeedsCli,
   });
@@ -383,6 +384,61 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
       });
       await e.context.close().catch(() => {});
     }
+  }
+
+  // ---------------------------------------------------------------- A11: a fetch with the drawer open
+  for (const theme of ['dark', 'light']) {
+    const { page, context, errors } = await openAnalytics(theme, 1440, 900, { viewDelayMs: 250 });
+    await ready(page);
+    await check(`A11 ${theme}: a fetch with a session open doesn't dim the page or replay the drawer, and a filter change still dims`, async () => {
+      await page.click('[data-action="analytics-view"][data-value="sessions"]');
+      await page.waitForSelector('.ws-an-srow');
+      await page.locator('.ws-an-srow').first().click();
+      await page.waitForSelector('.ws-an-tl-row[data-step]');
+      // The slide-in is over before the fetch starts; only a redraw could replay it.
+      await page.waitForTimeout(400);
+      const before = (await calls(page, 'analytics_view')).length;
+      const seen = await page.evaluate(async () => {
+        const samples = [];
+        const start = performance.now();
+        document.querySelector('.ws-an-refresh').click();
+        let started = false;
+        while (performance.now() - start < 6000) {
+          const running = !!document.querySelector('.ws-an-refresh[disabled]');
+          if (running) started = true;
+          else if (started) break;
+          samples.push({
+            opacity: Number(getComputedStyle(document.querySelector('.ws-an-body')).opacity),
+            drawer: document.getAnimations().filter(a => a.effect?.target?.closest?.('.ws-an-drawer')).length,
+            open: !!document.querySelector('.ws-an-drawer .ws-an-tl-row[data-step]'),
+          });
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return { samples, started };
+      });
+      assert(seen.started && seen.samples.length >= 8, `the fetch was watched for ${seen.samples.length} samples (started: ${seen.started})`);
+      assert(seen.samples.every(x => x.opacity === 1), `the page dimmed: ${JSON.stringify(seen.samples.map(x => x.opacity))}`);
+      assert(seen.samples.every(x => x.drawer === 0), `the drawer animated again: ${JSON.stringify(seen.samples.map(x => x.drawer))}`);
+      assert(seen.samples.every(x => x.open), 'the open session stayed in the drawer');
+      assert((await calls(page, 'analytics_view')).length - before >= 2, 'the progress steps read the summary again');
+      // A filter change is asked for: it dims until its read lands.
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.ws-an-drawer'));
+      await page.click('[data-menu="analytics-agent"] > summary');
+      await page.click('.ws-an-mi[data-action="analytics-agent"][data-value="claude"]');
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.ws-an-body')).opacity) < 1);
+      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.ws-an-body')).opacity) === 1);
+      clean(errors, `A11 ${theme}`);
+    });
+    await check(`A11 ${theme}: with reduced motion a freshly opened drawer does not slide`, async () => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.locator('.ws-an-srow').first().click();
+      await page.waitForSelector('.ws-an-drawer');
+      const name = await page.evaluate(() => getComputedStyle(document.querySelector('.ws-an-drawer')).animationName);
+      assert(name === 'none', `the drawer's animation-name is ${name}`);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    });
+    await context.close().catch(() => {});
   }
 
   // ---------------------------------------------------------------- A10: looks
