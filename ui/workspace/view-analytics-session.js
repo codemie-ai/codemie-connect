@@ -94,8 +94,8 @@ const sec = (label, body) => `<div class="ws-an-sd-sec"><div class="ws-an-sd-lab
 const stepLink = (t, html) => `<button type="button" class="ws-an-sd-link" ${act('analytics-step', t.key)} data-where="side">${html}</button>`;
 const closeButton = `<button type="button" class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon ws-an-close" data-action="analytics-close" title="Close" aria-label="Close">${icon('close')}</button>`;
 
-function shell(head, body) {
-  return `<div class="ws-an-scrim" data-action="analytics-close" aria-hidden="true"></div><aside class="ws-an-drawer" role="dialog" aria-modal="false" aria-label="Session details">${head}<div class="ws-an-db">${body}</div></aside>`;
+function shell(head, body, enter) {
+  return `<div class="ws-an-scrim" data-action="analytics-close" aria-hidden="true"></div><aside class="ws-an-drawer${enter ? ' ws-an-drawer-in' : ''}" role="dialog" aria-modal="false" aria-label="Session details">${head}<div class="ws-an-db">${body}</div></aside>`;
 }
 
 /** A thin bar of the four token kinds, then their counts. */
@@ -331,15 +331,15 @@ export function sessionDrawer(detail, ui = {}) {
   const zone = ui.zone || 'UTC';
   if (ui.error) {
     const retry = ui.id ? `<div class="ws-actions"><button type="button" class="ws-btn ws-btn-secondary" ${act('analytics-open-session', ui.id)}>${icon('refresh')}<span>Try again</span></button></div>` : '';
-    return shell(`<header class="ws-an-dh"><div class="ws-an-dh-t"><h2>Session</h2></div>${closeButton}</header>`, `<div class="ws-empty"><span class="ws-empty-icon">${icon('alert')}</span><strong>This session couldn’t be read</strong><p>${e(ui.error)}</p>${retry}</div>`);
+    return shell(`<header class="ws-an-dh"><div class="ws-an-dh-t"><h2>Session</h2></div>${closeButton}</header>`, `<div class="ws-empty"><span class="ws-empty-icon">${icon('alert')}</span><strong>This session couldn’t be read</strong><p>${e(ui.error)}</p>${retry}</div>`, ui.enter);
   }
   const s = detail?.session;
-  if (!s) return shell(`<header class="ws-an-dh"><div class="ws-an-dh-t"><h2>Session</h2></div>${closeButton}</header>`, `<div class="ws-an-state">${spinner('Reading the session')}<span>Reading the session…</span></div>`);
+  if (!s) return shell(`<header class="ws-an-dh"><div class="ws-an-dh-t"><h2>Session</h2></div>${closeButton}</header>`, `<div class="ws-an-state">${spinner('Reading the session')}<span>Reading the session…</span></div>`, ui.enter);
   const steps = stepsOf(detail);
   const tab = SESSION_TABS.some(([id]) => id === ui.tab) ? ui.tab : 'trace';
   const tabs = `<div class="ws-tabs ws-an-dtabs" role="tablist" aria-label="Session">${SESSION_TABS.map(([id, label]) => `<button type="button" role="tab" aria-selected="${tab === id}" ${act('analytics-session-tab', id)}>${e(label)}</button>`).join('')}</div>`;
   const body = tab === 'cost' ? costTab(s, ui) : tab === 'tools' ? toolsTab(s) : traceTab(s, steps, ui);
-  return shell(header(s, ui), `${strip(s, zone)}${tabs}<div class="ws-an-dbody" data-tab="${tab}">${body}</div>`);
+  return shell(header(s, ui), `${strip(s, zone)}${tabs}<div class="ws-an-dbody" data-tab="${tab}">${body}</div>`, ui.enter);
 }
 
 /** The drawer's charts for the tab shown, by `data-chart` id: the CLI's cost so far over the session. */
