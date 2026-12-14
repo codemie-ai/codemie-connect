@@ -19,6 +19,7 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+const PERSONAL: &str = "personal";
 const MAX_EVENTS: usize = 30;
 const MAX_NEEDS_REPLY: usize = 20;
 const MAX_SENDER_MAIL: usize = 20;
@@ -200,6 +201,16 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         });
     }
     let fresh = |section: &str| run.covered.and_then(|c| c.fresh(section));
+    if a.has_outcomes() {
+        input["outcomes"] = a.outcomes().iter().map(outcome_block).collect();
+        if let Some(earlier) = run
+            .source
+            .filter(|s| s.kind == "message")
+            .and_then(|s| earlier_outcome(repo, &a.id, &prompts::conversation_key(s)))
+        {
+            input["earlierOutcome"] = earlier_outcome_block(a, &earlier).into();
+        }
+    }
     // What Connect posts to `deliver.postTarget` is read by that chat's or channel's members.
     if let (Some(target), Some(c)) = (
         a.deliver.post_target.as_deref().filter(|s| !s.is_empty()),
@@ -222,7 +233,10 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         Some("meeting_soon" | "meeting_ended" | "meeting_transcript_ready")
     );
     if let Some(trigger) = run.source {
-        if trigger.kind == "message" && (a.read.trigger_conversation || run.draft) {
+        // A workflow with outcomes decides from the mail and its thread, whatever the Read set says.
+        if trigger.kind == "message"
+            && (a.read.trigger_conversation || run.draft || a.has_outcomes())
+        {
             if let Some(c) = run.account {
                 let (ctx, blocks, total) =
                     trigger_conversation(repo, run.workspace, c, trigger, reading)?;
@@ -422,6 +436,56 @@ pub fn build(repo: &Repository, run: &Run, reading: &Reading) -> Result<RunInput
         sources,
         conversation,
     })
+}
+
+/// One of the user's outcomes as Decide reads it: an `<item>` block like every other text.
+fn outcome_block(o: &super::rules::Outcome) -> Value {
+    format!(
+        "<item kind=\"outcome\">\nId: {}\nName: {}\nWhen: {}\nReply instruction: {}\n</item>",
+        prompts::sanitize_line(&o.id, 80),
+        prompts::sanitize_line(&o.name, 120),
+        prompts::sanitize_text(&o.when, PROMPT_MAX),
+        prompts::sanitize_text(&o.reply_instruction, PROMPT_MAX),
+    )
+    .into()
+}
+
+/// The outcome id (or "none") and reason of the newest `ok` run of `automation_id` whose mail
+/// was in `conversation_key`, so a later mail in the thread is decided knowing it.
+pub(super) fn earlier_outcome(
+    repo: &Repository,
+    automation_id: &str,
+    conversation_key: &str,
+) -> Option<(String, String)> {
+    let run = repo
+        .local_records(PERSONAL, "automation_run")
+        .ok()?
+        .into_iter()
+        .filter(|r| {
+            r.data["automationId"].as_str() == Some(automation_id)
+                && r.data["status"] == "ok"
+                && r.data["conversationKey"].as_str() == Some(conversation_key)
+                && r.data["outcomeReason"].is_string()
+        })
+        .max_by_key(|r| (r.data["startedAt"].as_i64().unwrap_or(0), r.id.clone()))?;
+    let id = run.data["outcomeId"].as_str().unwrap_or("none").to_string();
+    let reason = run.data["outcomeReason"].as_str()?.to_string();
+    Some((id, reason))
+}
+
+/// The earlier outcome and its reason (Claude's words about other people's mail) as an `<item>`.
+fn earlier_outcome_block(a: &Automation, (id, reason): &(String, String)) -> String {
+    let named = a
+        .outcomes()
+        .iter()
+        .find(|o| &o.id == id)
+        .map(|o| format!(" ({})", prompts::sanitize_line(&o.name, 120)))
+        .unwrap_or_default();
+    format!(
+        "<item kind=\"earlier_outcome\">\nOutcome: {}{named}\nReason: {}\n</item>",
+        prompts::sanitize_line(id, 80),
+        prompts::sanitize_text(reason, PROMPT_MAX),
+    )
 }
 
 /// Whether a run that reads only what happens (chats, messages, replies owed, Twin activity,
