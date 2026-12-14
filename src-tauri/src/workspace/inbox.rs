@@ -153,7 +153,8 @@ pub fn project_in_memory(
         .iter()
         .find(|r| r.kind == "catalog" && r.id == CHAT_LANES)
     {
-        if let Some(arr) = lanes_rec.data.as_array() {
+        // Stored as `{ "oneOnOne": [...] }` by `Repository::commit_chat_catalog`.
+        if let Some(arr) = lanes_rec.data["oneOnOne"].as_array() {
             for v in arr {
                 if let Some(cid) = v.as_str() {
                     one_to_one_ids.insert(cid.to_string());
@@ -712,5 +713,64 @@ mod tests {
         let one = std::slice::from_ref(&m);
         assert_eq!(attention_count(one, 1_999), 0);
         assert_eq!(attention_count(one, 2_001), 1);
+    }
+
+    #[test]
+    fn a_question_in_a_one_to_one_chat_needs_a_reply_when_only_the_compact_catalog_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            enabled: vec!["chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        let question = Record {
+            id: "m-dm".into(),
+            kind: "message".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "chat:chat-1".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({
+                "channel": "chat",
+                "title": "Jordan Lee",
+                "text": "Can you check the deploy logs?",
+                "from": "Jordan Lee",
+                "fromId": "u-2",
+                "isMine": false,
+                "mentionsMe": false,
+                "at": 100,
+                "conversationId": "chat-1",
+            }),
+        };
+        // The compact catalog as `Repository::commit_chat_catalog` stores it.
+        let lanes = Record {
+            id: CHAT_LANES.into(),
+            kind: "catalog".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({ "oneOnOne": ["chat-1"] }),
+        };
+        let mut records = vec![question, lanes];
+        let inputs = load_inputs(&repo, &w, &c, has_channel_messages_in(&records)).unwrap();
+        project_in_memory(&w, &c, &mut records, None, &inputs);
+        assert_eq!(records[0].data["lane"], "reply");
     }
 }
