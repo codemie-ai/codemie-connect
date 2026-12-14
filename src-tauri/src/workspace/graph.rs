@@ -23,9 +23,7 @@ const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 pub const PREFER: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50";
 /// A read that asks for message bodies as plain text instead of HTML.
 pub const PREFER_TEXT_BODY: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50, outlook.body-content-type=\"text\"";
-/// A read that asks for message bodies as HTML (the reading pane draws a message's own HTML).
-pub const PREFER_HTML_BODY: &str = "IdType=\"ImmutableId\", outlook.timezone=\"UTC\", odata.maxpagesize=50, outlook.body-content-type=\"html\"";
-const PROFILE_PATH: &str = "/me?$select=id,displayName,givenName,surname,mail,userPrincipalName,jobTitle,department,officeLocation";
+const PROFILE_PATH: &str = "/me?$select=id,displayName,givenName,surname,mail,userPrincipalName,jobTitle,department,officeLocation,proxyAddresses";
 const PHOTO_LIMIT: usize = 256 * 1024;
 const CALENDAR_REFRESH_SECONDS: i64 = 300;
 const CHAT_WINDOW_MAX_DAYS: i64 = 14;
@@ -2369,7 +2367,43 @@ fn apply_profile(c: &mut Connection, me: &Value) {
     c.job_title = text("jobTitle");
     c.department = text("department");
     c.office_location = text("officeLocation");
+    c.proxy_addresses = me["proxyAddresses"]
+        .as_array()
+        .map(|addresses| {
+            addresses
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
     c.profile_at = Some(now());
+}
+/// The signed-in account's own addresses: the lower-cased primary `mail` first, then any
+/// `smtp:`/`SMTP:` proxy/alias addresses from the profile (other schemes such as `X500:` are
+/// dropped), deduped in that order. Used for the reply-all exclusion and the recipient
+/// filter/Send checks (spec Behaviour 1, 9).
+#[allow(dead_code)] // used from Task 3 (recipient filter) and Task 8 (reply recipients)
+pub(in crate::workspace) fn my_addresses(c: &Connection) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let primary = c.email.trim().to_lowercase();
+    if !primary.is_empty() {
+        out.push(primary);
+    }
+    for raw in &c.proxy_addresses {
+        let Some((scheme, address)) = raw.split_once(':') else {
+            continue;
+        };
+        if !scheme.eq_ignore_ascii_case("smtp") {
+            continue;
+        }
+        let address = address.trim().to_lowercase();
+        if address.is_empty() || out.contains(&address) {
+            continue;
+        }
+        out.push(address);
+    }
+    out
 }
 /// JPEG/PNG only, at most 256 KB raw; anything else is treated as "no photo".
 pub fn photo_data_url(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
@@ -3026,6 +3060,27 @@ mod tests {
         }
         let legacy: Connection = serde_json::from_value(json!({"id":"a","accountKey":"k","displayName":"QA","email":"","userId":"u","generation":1,"policyRevision":1,"scopes":[],"enabled":[],"status":"connected","lastSync":null,"syncError":null})).unwrap();
         assert!(legacy.photo.is_none() && legacy.profile_at.is_none());
+    }
+    #[test]
+    fn my_addresses_is_primary_plus_proxy_smtp_aliases_deduped() {
+        let mut c = Connection {
+            email: "old@example.test".into(),
+            ..Default::default()
+        };
+        apply_profile(
+            &mut c,
+            &json!({
+                "mail": "A@x.com",
+                "proxyAddresses": ["SMTP:A@x.com", "smtp:alias@x.com", "X500:/o=..."]
+            }),
+        );
+        assert_eq!(my_addresses(&c), vec!["a@x.com", "alias@x.com"]);
+    }
+    #[test]
+    fn my_addresses_is_the_primary_alone_without_proxy_addresses() {
+        let mut c = Connection::default();
+        apply_profile(&mut c, &json!({"mail": "Solo@x.com"}));
+        assert_eq!(my_addresses(&c), vec!["solo@x.com"]);
     }
     #[test]
     fn callback_rejects_wrong_state_duplicates_and_paths() {
