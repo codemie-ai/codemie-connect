@@ -21,6 +21,7 @@ pub struct Permission {
 pub const IDS: [&str; 3] = ["microphone", "system_audio", "accessibility"];
 
 /// What is known of System Audio Recording.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS probes the tap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Probe {
     /// Sound came through a tap.
@@ -34,6 +35,7 @@ pub(crate) enum Probe {
 static PROBED: Mutex<Option<Probe>> = Mutex::new(None);
 
 /// What a probe tap that ran `cycles` IO cycles, with sound or not, says.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS probes the tap.
 pub(crate) fn probe_result(cycles: u64, heard: bool) -> Probe {
     match (cycles, heard) {
         (_, true) => Probe::Granted,
@@ -42,11 +44,13 @@ pub(crate) fn probe_result(cycles: u64, heard: bool) -> Probe {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS probes the tap.
 pub(crate) fn probed() -> Option<Probe> {
     *PROBED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Saves a probe's result; silence doesn't undo sound heard before.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS probes the tap.
 fn set_probed(p: Probe) {
     let mut probed = PROBED.lock().unwrap_or_else(|e| e.into_inner());
     if !(p == Probe::Unconfirmed && *probed == Some(Probe::Granted)) {
@@ -74,6 +78,7 @@ fn permission(id: &'static str, state: &'static str, fix: Option<&str>) -> Permi
 }
 
 /// `major.minor` of a macOS version string ("14.2.1").
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS probes the tap.
 fn version(s: &str) -> Option<(u32, u32)> {
     let mut parts = s.trim().split('.');
     let major = parts.next()?.parse().ok()?;

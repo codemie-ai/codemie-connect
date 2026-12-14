@@ -174,7 +174,7 @@ pub fn tray_tooltip(state: &TrayState) -> Option<String> {
 pub fn dotted(rgba: &[u8], w: u32, h: u32, rgb: [u8; 3], grey_glyph: bool) -> Vec<u8> {
     let mut out = rgba.to_vec();
     if grey_glyph {
-        for px in out.chunks_exact_mut(4) {
+        for px in out.as_chunks_mut::<4>().0 {
             px[0] = 0x8e;
             px[1] = 0x8e;
             px[2] = 0x93;

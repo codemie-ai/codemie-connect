@@ -46,6 +46,7 @@ const RECORDING_ACTIONS: [&str; 6] = [
 /// Whether the popup's `action` hands the keyboard back to the app the person was in: every
 /// button but Join and Join & record, which leave for Teams. A click on the popup makes Connect
 /// the active app; without this, Connect's main window comes forward once the popup closes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Only macOS hands focus back.
 fn gives_focus_back(action: &str) -> bool {
     !matches!(action, "join" | "join_record")
 }
