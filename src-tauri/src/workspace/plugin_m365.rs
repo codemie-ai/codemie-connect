@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 const SEARCH_LIMIT_MAX: usize = 50;
 const CHAT_MESSAGES_MAX: usize = 400;
 const THREAD_MAX: usize = 100;
+const SENT_TEXT_MAX: usize = 2000;
 
 fn not_connected() -> WorkspaceError {
     WorkspaceError::new(
@@ -51,6 +52,104 @@ impl Core {
             .into_iter()
             .filter(|r| r.data["channel"] == channel)
             .collect())
+    }
+
+    /// `replyContext.sent(filter)`: the user's own synced mail and chat messages (`isMine`),
+    /// newest first. `channel` is `mail`, `chat` (Teams chats and channel posts) or `all`;
+    /// `days` (1-180, default 90) and `limit` (1-200, default 100) are clamped; `person`
+    /// `{address, teamsId}` and `chatId` narrow it. Reads Connect's own records only, never
+    /// Microsoft; `to` holds names (the chat title for chats), never addresses.
+    pub(crate) fn plugin_sent(&self, filter: Value) -> Result<Value> {
+        self.plugin_connection()?;
+        let channel = filter["channel"].as_str().unwrap_or("all");
+        if !matches!(channel, "mail" | "chat" | "all") {
+            return Err(WorkspaceError::new(
+                "invalid",
+                "channel must be mail, chat or all",
+            ));
+        }
+        let days = filter["days"].as_i64().unwrap_or(90).clamp(1, 180);
+        let limit = filter["limit"].as_i64().unwrap_or(100).clamp(1, 200) as usize;
+        let since = chrono::Utc::now().timestamp() - days * 86_400;
+        let address = filter["person"]["address"]
+            .as_str()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| !a.is_empty());
+        let teams_id = filter["person"]["teamsId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let chat_id = filter["chatId"].as_str().filter(|c| !c.is_empty());
+        let mut mine: Vec<Record> = self
+            .plugin_sources_of(&["message"])?
+            .into_iter()
+            .filter(|m| {
+                let d = &m.data;
+                let is_chat = d["channel"] == "chat";
+                if d["isMine"] != true
+                    || d["deleted"] == true
+                    || d["at"].as_i64().unwrap_or(0) < since
+                    || (channel == "mail" && is_chat)
+                    || (channel == "chat" && !is_chat)
+                {
+                    return false;
+                }
+                if chat_id.is_some_and(|c| !is_chat || d["chatId"] != c) {
+                    return false;
+                }
+                if address.is_some() || teams_id.is_some() {
+                    let by_address = address.as_ref().is_some_and(|a| {
+                        ["to", "cc"].iter().any(|k| {
+                            d[*k].as_array().into_iter().flatten().any(|r| {
+                                r["emailAddress"]["address"]
+                                    .as_str()
+                                    .is_some_and(|x| x.eq_ignore_ascii_case(a))
+                            })
+                        })
+                    });
+                    let by_teams = teams_id.is_some_and(|t| {
+                        is_chat && d["chatId"].as_str().is_some_and(|c| c.contains(t))
+                    });
+                    if !by_address && !by_teams {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        mine.sort_by_key(|m| std::cmp::Reverse(m.data["at"].as_i64().unwrap_or(0)));
+        let messages: Vec<Value> = mine
+            .iter()
+            .take(limit)
+            .map(|m| {
+                let d = &m.data;
+                let is_chat = d["channel"] == "chat";
+                let to: Vec<String> = if is_chat {
+                    vec![super::prompts::sanitize_line(
+                        d["title"].as_str().unwrap_or(""),
+                        200,
+                    )]
+                } else {
+                    d["to"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| r["emailAddress"]["name"].as_str())
+                        .map(|n| super::prompts::sanitize_line(n, 200))
+                        .filter(|n| !n.is_empty() && !n.contains('@'))
+                        .collect()
+                };
+                json!({
+                    "channel": d["channel"],
+                    "at": iso(d["at"].as_i64().unwrap_or(0)),
+                    "text": super::prompts::sanitize_text(d["text"].as_str().unwrap_or(""), SENT_TEXT_MAX),
+                    "subject": if is_chat { Value::Null } else { d["title"].clone() },
+                    "to": to,
+                    "chatType": if is_chat { d["chatType"].clone() } else { Value::Null },
+                })
+            })
+            .collect();
+        Ok(json!({"messages": messages}))
     }
 
     /// The user's local day of `at`, in the workspace's time zone.

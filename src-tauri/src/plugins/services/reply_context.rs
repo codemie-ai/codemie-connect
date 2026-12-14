@@ -43,6 +43,17 @@ pub fn call(s: &Services, p: &Granted, name: &str, args: &Value) -> Result<Value
             lock(&s.reply_context).insert(p.id.clone(), Registration { sources, playbooks });
             Ok(ids)
         }
+        "replyContext.sent" => {
+            if !p.flag("replyContext", "sent") {
+                return Err(permission(format!(
+                    "{} can't read messages you sent: that isn't granted (uses.replyContext.sent)",
+                    p.id
+                )));
+            }
+            s.core()?.plugin_sent(at(args, 0).clone()).map_err(|e| {
+                HostError::new(crate::plugins::host::ErrorCode::PluginError, e.message)
+            })
+        }
         _ => Err(super::unsupported(name)),
     }
 }
@@ -211,5 +222,206 @@ mod tests {
         env.services.forget("styler");
         assert!(env.services.reply_sources("styler").is_empty());
         assert!(env.services.reply_plugins().is_empty());
+    }
+
+    mod sent_tests {
+        use super::super::super::testing::Env;
+        use super::*;
+        use crate::ai::fake::FakeRunner;
+        use crate::workspace::plugin_data::tests::{seed, source};
+        use crate::workspace::test_core;
+        use std::sync::Arc;
+
+        fn mail(
+            id: &str,
+            at: i64,
+            mine: bool,
+            text: &str,
+            to: &str,
+        ) -> crate::workspace::models::Record {
+            source(
+                id,
+                "message",
+                "mail:inbox",
+                at,
+                json!({"channel": "mail", "title": format!("Subject {id}"), "text": text,
+                    "from": "Taylor Reed", "fromAddress": "taylor@example.test",
+                    "to": [{"emailAddress": {"name": to, "address": format!("{}@example.test", to.to_lowercase())}}],
+                    "isMine": mine, "at": at, "conversationId": format!("c-{id}")}),
+            )
+        }
+
+        fn chat(
+            id: &str,
+            at: i64,
+            mine: bool,
+            chat_id: &str,
+            kind: &str,
+        ) -> crate::workspace::models::Record {
+            source(
+                id,
+                "message",
+                &format!("chat:{chat_id}"),
+                at,
+                json!({"channel": "chat", "title": "Ops", "chatType": kind, "chatId": chat_id,
+                    "text": "chat <b>text</b>", "from": "Taylor Reed", "isMine": mine, "at": at}),
+            )
+        }
+
+        fn world(records: Vec<crate::workspace::models::Record>) -> (tempfile::TempDir, Env) {
+            let dir = tempfile::Builder::new()
+                .prefix("connect-")
+                .tempdir()
+                .unwrap();
+            let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
+            seed(&core);
+            {
+                let mut r = core.repo().unwrap();
+                for rec in records {
+                    r.put_record(&rec).unwrap();
+                }
+            }
+            let env = Env::with(Some(core), super::super::super::http::Client::new());
+            env.plugin(
+                "reader",
+                json!({"replyContext": {"text": true, "sent": true}}),
+                json!([]),
+            );
+            env.plugin(
+                "textonly",
+                json!({"replyContext": {"text": true}}),
+                json!([]),
+            );
+            (dir, env)
+        }
+
+        fn sent(env: &Env, filter: Value) -> Result<Value, HostError> {
+            env.call("reader", "replyContext.sent", json!([filter]))
+        }
+
+        fn now_days(d: i64) -> i64 {
+            chrono::Utc::now().timestamp() - d * 86_400 + 60
+        }
+
+        #[test]
+        fn sent_returns_only_mine_newest_first() {
+            let (_d, env) = world(vec![
+                mail("a", now_days(3), true, "old mine", "Ann"),
+                mail("b", now_days(1), true, "new mine", "Bo"),
+                mail("c", now_days(2), false, "not mine", "Cy"),
+                chat("d", now_days(2), true, "19:ops", "group"),
+                chat("e", now_days(1), false, "19:ops", "group"),
+            ]);
+            let got = sent(&env, json!({})).unwrap();
+            let m = got["messages"].as_array().unwrap();
+            let texts: Vec<&str> = m.iter().map(|x| x["text"].as_str().unwrap()).collect();
+            assert_eq!(
+                texts,
+                vec!["new mine", "chat ‹b›text‹/b›", "old mine"],
+                "{got}"
+            );
+            assert_eq!(m[0]["channel"], "mail");
+            assert_eq!(m[0]["subject"], "Subject b");
+            assert_eq!(m[0]["to"], json!(["Bo"]));
+            assert_eq!(m[1]["channel"], "chat");
+            assert_eq!(m[1]["chatType"], "group");
+            assert_eq!(m[1]["to"], json!(["Ops"]));
+            assert!(m[0]["at"].is_string());
+        }
+
+        #[test]
+        fn filters_narrow_the_result() {
+            let (_d, env) = world(vec![
+                mail("a", now_days(3), true, "m1", "Ann"),
+                mail("b", now_days(2), true, "m2", "Bo"),
+                mail("old", now_days(100), true, "m-old", "Ann"),
+                chat("c", now_days(1), true, "19:ops", "group"),
+                chat("d", now_days(1), true, "19:other", "oneOnOne"),
+            ]);
+            let texts = |f: Value| -> Vec<String> {
+                sent(&env, f).unwrap()["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x["text"].as_str().unwrap().to_string())
+                    .collect()
+            };
+            assert_eq!(
+                texts(json!({"channel": "mail"})),
+                vec!["m2", "m1", "m-old"][..2]
+            );
+            assert_eq!(
+                texts(json!({"channel": "mail", "days": 200})).len(),
+                3,
+                "days clamps to 180"
+            );
+            assert_eq!(
+                texts(json!({"channel": "mail", "days": 0})).len(),
+                0,
+                "days clamps up to 1"
+            );
+            assert_eq!(texts(json!({"channel": "chat"})).len(), 2);
+            assert_eq!(texts(json!({"chatId": "19:other"})).len(), 1);
+            assert_eq!(
+                texts(json!({"person": {"address": "ANN@example.test"}})),
+                vec!["m1"]
+            );
+            assert_eq!(texts(json!({"limit": 2})).len(), 2);
+            assert_eq!(texts(json!({"limit": 0})).len(), 1, "limit clamps up to 1");
+            assert_eq!(
+                texts(json!({"limit": 1000})).len(),
+                4,
+                "limit clamps to 200"
+            );
+        }
+
+        #[test]
+        fn text_is_cut_and_has_no_addresses_in_to() {
+            let long = "x".repeat(5000);
+            let (_d, env) = world(vec![mail("a", now_days(1), true, &long, "Ann")]);
+            let got = sent(&env, json!({})).unwrap();
+            let m = &got["messages"][0];
+            assert_eq!(m["text"].as_str().unwrap().chars().count(), 2000);
+            assert!(!got.to_string().contains("ann@example.test"), "{got}");
+        }
+
+        #[test]
+        fn sent_is_refused_without_the_grant_and_when_signed_out() {
+            let (_d, env) = world(vec![mail("a", now_days(1), true, "hi", "Ann")]);
+            let e = env
+                .call("textonly", "replyContext.sent", json!([{}]))
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Permission);
+            let core = env.services.core().unwrap().clone();
+            {
+                let mut r = core.repo().unwrap();
+                let mut c = r
+                    .connection(crate::workspace::plugin_data::tests::ACCT)
+                    .unwrap();
+                c.status = "needs_login".into();
+                r.save_connection(&c).unwrap();
+            }
+            let e = sent(&env, json!({})).unwrap_err();
+            assert!(e.message.contains("Microsoft 365 isn't connected"), "{e}");
+        }
+
+        #[test]
+        fn a_year_of_messages_reads_fast() {
+            let mut recs = Vec::new();
+            for i in 0..12_000 {
+                recs.push(mail(
+                    &format!("m{i}"),
+                    now_days(1) - i * 1800,
+                    i % 2 == 0,
+                    "hello there",
+                    "Ann",
+                ));
+            }
+            let (_d, env) = world(recs);
+            let t = std::time::Instant::now();
+            let got = sent(&env, json!({"days": 180, "limit": 200})).unwrap();
+            println!("SENT_MS days=180 limit=200: {}", t.elapsed().as_millis());
+            assert_eq!(got["messages"].as_array().unwrap().len(), 200);
+        }
     }
 }

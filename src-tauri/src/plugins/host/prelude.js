@@ -319,6 +319,7 @@
     // `(ask, id)`) and `replyContext.playbooks`. A call the host refuses throws before any
     // of them changes, so the earlier registration stays; an accepted one replaces them all.
     replyContext: {
+      sent: direct('replyContext.sent'),
       provide: (def) => {
         const contribute = fn('ctx.replyContext.provide', def && def.contribute)
         const playbooks = def.playbooks === undefined ? undefined : fn('ctx.replyContext.provide', def.playbooks)
