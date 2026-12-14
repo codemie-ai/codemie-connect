@@ -238,7 +238,7 @@ export function createAnalyticsController({
   async function openSession(id) {
     if (!id) return undefined;
     data.session = { id, loading: true, detail: null, error: '' };
-    ui().drawer = { tab: 'trace', selected: 'session', collapsed: new Set() };
+    ui().drawer = { tab: 'trace', selected: 'session', collapsed: new Set(), enter: true };
     await redraw();
     focus(['.ws-an-drawer .ws-an-close']);
     try {
@@ -400,7 +400,13 @@ export function createAnalyticsController({
 
   return {
     data, open, handle, key, reload, loadView,
-    viewData: () => ({ ...data, now: now(), zone }),
+    // The drawer slides in on the draw that follows its opening only: a draw that is skipped never
+    // reads the flag, so it waits for the next one.
+    viewData: () => {
+      const enter = !!ui().drawer?.enter;
+      if (enter) ui().drawer.enter = false;
+      return { ...data, now: now(), zone, enter };
+    },
   };
 }
 

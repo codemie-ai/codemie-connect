@@ -432,3 +432,24 @@ test('a failing background read keeps the summary and shows no error, but needs_
   assert.equal(ctl.data.status.state, 'needs_cli');
   assert.equal(ctl.data.loading, false);
 });
+
+test('the drawer is told to slide in once per opening, and not on reloads or tab changes', async () => {
+  const { ctl, state, emit } = harness();
+  await ctl.open();
+  assert.equal(ctl.viewData().enter, false, 'no drawer, nothing to slide in');
+  const id = summary.sessions[0].sessionId;
+  await ctl.handle('analytics-open-session', control(id));
+  assert.equal(state.analytics.drawer.enter, true, 'opening sets the flag');
+  assert.equal(ctl.viewData().enter, true, 'the first draw reads it');
+  assert.equal(state.analytics.drawer.enter, false, 'and clears it');
+  assert.equal(ctl.viewData().enter, false);
+  await ctl.reload();
+  await emit(progress);
+  await ctl.handle('analytics-session-tab', control('cost'));
+  assert.equal(ctl.viewData().enter, false, 'reloads and tab changes keep the drawer where it is');
+  // A second session opened while one is open slides in again.
+  await ctl.handle('analytics-open-session', control(summary.sessions[1].sessionId));
+  assert.equal(state.analytics.drawer.enter, true);
+  assert.equal(ctl.viewData().enter, true);
+  assert.equal(ctl.viewData().enter, false);
+});
