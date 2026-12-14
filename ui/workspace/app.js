@@ -1950,10 +1950,11 @@ function liveHeard(payload) {
   }
 }
 // Back in the window (after allowing a permission in System Settings, say): read the status again.
-window.addEventListener('focus', () => { if (recordingUi?.on()) refreshRecording(); });
+// (The recovery page and a restart have no snapshot: nothing to read.)
+window.addEventListener('focus', () => { if (store?.get() && recordingUi?.on()) refreshRecording(); });
 // The recording clock moves each second without redrawing the page.
 setInterval(() => {
-  const rec = snap()?.recorder;
+  const rec = store?.get()?.snapshot?.recorder;
   if (rec?.state !== 'recording') return;
   const text = clockOf(Date.now() / 1000 - rec.since);
   for (const el of document.querySelectorAll('[data-rec-clock]')) if (el.textContent !== text) el.textContent = text;
