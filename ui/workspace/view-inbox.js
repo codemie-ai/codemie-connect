@@ -142,7 +142,9 @@ export function inboxSections(s, ctx) {
   const pending = decisions(s);
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
-  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
+  // Critical counts only unacknowledged alerts, the same rule as the Inbox badge and the menu bar.
+  const counted = key => inLane(base, key).filter(m => !(key === 'critical' && m.data.acknowledgedAt));
+  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(counted(key)).items.length]));
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
   const bulk = bulkBar(state.lane, counts[state.lane]);
   const items = collapsed.items;

@@ -2455,3 +2455,15 @@ test('Teams sticker, GIF and picture-only messages read [image] in Inbox list, r
   assert.match(sections['inbox-reader'], /<div class="ws-bubble-body">\[image\]<\/div>/);
   assert.ok(filteredMessages(s, { ...state, search: '[image]' }).some(m => m.id === chatMsg.id));
 });
+
+test('the Critical lane counts only unacknowledged alerts, like the Inbox badge and the menu bar', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const alert = s.records.find(r => r.kind === 'message' && r.data.lane === 'critical');
+  const acknowledged = { ...alert, id: `${alert.id}-ack`, data: { ...alert.data, acknowledgedAt: Math.floor(Date.now() / 1000) } };
+  s.records.push(acknowledged);
+  const list = inboxSections(s, ctx({ lane: 'critical' }))['inbox-list'];
+  const chip = list.match(/data-lane="critical"[^>]*>Critical(?:<span class="ws-count">(\d+)<\/span>)?/);
+  assert.equal(Number(chip?.[1] || 0), attentionMessages(s).filter(m => m.data.lane === 'critical').length);
+  assert.equal(Number(chip?.[1] || 0), 1, 'the acknowledged alert is not counted');
+  assert.match(list, new RegExp(`data-id="${acknowledged.id}"`), 'it still shows in the list');
+});
