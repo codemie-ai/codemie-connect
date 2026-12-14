@@ -10,7 +10,7 @@ import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
-import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME } from './platform.js';
+import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
@@ -171,9 +171,18 @@ function generalPanel(s, storage = {}) {
         ${button(`Use ${THIS_COMPUTER}’s zone`, { action: 'zone-detect', variant: 'ghost' })}
       </form>
       ${settingRow({ title: `Keep running in the ${MENU_BAR}`, text: `Closing the window keeps Connect syncing and reminding. Quit from the ${MENU_BAR} stops it.`, control: toggle({ action: 'setting-toggle', checked: s.settings.background, attrs: { 'data-key': 'background', 'aria-label': `Keep running in the ${MENU_BAR}` } }) })}
+      ${menuBarRows(s.settings.menuBar || {})}
       ${settingRow({ title: 'Launch at login', text: 'Start Connect when you sign in to your computer.', control: toggle({ action: 'setting-toggle', checked: s.settings.launchAtLogin, attrs: { 'data-key': 'launchAtLogin', 'aria-label': 'Launch at login' } }) })}
       ${settingRow({ title: 'AI reply drafts', text: 'Choose Claude Code or a CodeMie profile for drafts and summaries. Connect never sends without your review.', control: button('Claude settings', { action: 'settings-tab', iconName: 'spark', attrs: { 'data-tab': 'ai' } }) })}`,
   }) + storageCard(storage.info, storage);
+}
+
+/** The count beside the menu bar icon: whether it shows, and the sources it adds up. */
+function menuBarRows(menuBar) {
+  const show = `Show count in ${MENU_BAR}`;
+  const inbox = 'Inbox: needs you';
+  return settingRow({ title: show, text: IS_WINDOWS ? `The number of items that need you, when you point at the Connect icon in the ${MENU_BAR}.` : `The number of items that need you, beside the Connect icon in the ${MENU_BAR}.`, control: toggle({ action: 'menu-bar-toggle', checked: menuBar.show !== false, attrs: { 'data-key': 'show', 'aria-label': show } }) })
+    + settingRow({ title: inbox, text: 'Critical messages and replies the Inbox lists under Needs you.', control: toggle({ action: 'menu-bar-toggle', checked: !(menuBar.off || []).includes('inbox'), attrs: { 'data-key': 'source', 'data-source': 'inbox', 'aria-label': inbox } }) });
 }
 
 // ---------------------------------------------------------------- Microsoft 365

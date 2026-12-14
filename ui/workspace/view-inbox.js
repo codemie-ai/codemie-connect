@@ -11,12 +11,13 @@ import { listTitle } from './view-today.js';
 import { decisionCount } from './updates-model.js';
 import {
   INTENTS, TONES, LENGTHS, MAX_INSTRUCTIONS, replyBox, runningLabel, provenanceLabel, draftError, draftChoices, draftGaps, claudeAvailable, providerLabel,
-  profileName, modelLabel,
+  profileName, modelLabel, optionsSummary, QUICK_REVISIONS, wordDiff, claudeText,
 } from './draft-state.js';
 
 import { summaryOffered, askDue, addedAsks, askCommitmentId } from './summary-state.js';
 import { PILL_MODES, autopilotArmed, conversationTarget, mailRecipientCount, replyAllDefault, ruleForConversation } from './twin-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { menu, dotsSummary } from './view-meeting-tabs.js';
 
 const LANE_TONE = { critical: 'error', reply: 'info', waiting: 'warning', fyi: 'neutral', low: 'neutral', decisions: 'purple' };
 
@@ -26,6 +27,74 @@ export function filteredMessages(s, state) {
   const q = state.search.trim().toLowerCase();
   return all.filter(m => (state.channel === 'all' || (m.data.channel === 'chat' ? 'chat' : 'mail') === state.channel)
     && (!q || [m.data.title, messageText(m.data), m.data.from, m.data.fromAddress].some(v => String(v || '').toLowerCase().includes(q))));
+}
+
+/** The tab's messages under the current filters, one entry per message (chats not collapsed). */
+export function laneMessages(s, state, lane) {
+  return inLane(filteredMessages(s, state), lane);
+}
+const inLane = (messages, lane) => messages.filter(m => m.data.lane === lane);
+
+/** The Inbox lanes in the user's order, each shown or hidden (saved on this computer as
+ *  `[{key, shown}]`). Lanes the saved list doesn't know are appended, shown; unknown keys are
+ *  dropped; if nothing would show, the defaults come back. Hiding a lane hides its tab only:
+ *  messages are still sorted into it and Critical alerts still notify. */
+export function laneLayout(saved) {
+  const known = new Map(LANES);
+  const list = Array.isArray(saved) ? saved.filter(x => known.has(x?.key)) : [];
+  const seen = new Set(list.map(x => x.key));
+  const all = [...list.map(x => ({ key: x.key, label: known.get(x.key), shown: x.shown !== false, hideEmpty: x.hideEmpty === true })), ...LANES.filter(([k]) => !seen.has(k)).map(([key, label]) => ({ key, label, shown: true, hideEmpty: false }))];
+  return all.some(x => x.shown) ? all : LANES.map(([key, label]) => ({ key, label, shown: true, hideEmpty: false }));
+}
+
+/** The tabs to draw: shown lanes, less those set to hide when empty that have nothing in them.
+ *  The current lane always stays, so a tab never vanishes under the user (Mark all as done). */
+export function visibleLanes(saved, counts, current) {
+  return laneLayout(saved).filter(x => x.shown && (!x.hideEmpty || counts[x.key] > 0 || x.key === current));
+}
+
+/** The lane the Inbox opens on: the chosen one while it is shown, else the first shown. */
+export function effectiveLane(saved, lane) {
+  const shown = laneLayout(saved).filter(x => x.shown).map(x => x.key);
+  return shown.includes(lane) ? lane : shown[0];
+}
+
+/** The body of View → Lanes…: one row per lane with show/hide and move up/down. */
+export function lanesDialogBody(saved) {
+  const rows = laneLayout(saved);
+  return `<p class="ws-muted ws-lanes-note">Hidden lanes still sort your messages, and Critical alerts still notify you. A lane set to hide when empty comes back as soon as something lands in it.</p>
+    <ol class="ws-lanes-edit">${rows.map((x, i) => `<li data-lane="${e(x.key)}">
+      <input type="hidden" name="order" value="${e(x.key)}">
+      ${checkbox({ name: 'shown', value: x.key, checked: x.shown, label: x.label })}
+      <span class="ws-spacer"></span>
+      <span class="ws-lanes-empty" title="Hide this tab while it has nothing in it">${checkbox({ name: 'hideEmpty', value: x.key, checked: x.hideEmpty, label: 'Hide when empty' })}</span>
+      ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-up', title: `Move ${x.label} up`, disabled: i === 0, attrs: { 'data-dir': '-1' } })}
+      ${button('', { action: 'lanes-move', variant: 'ghost', size: 'sm', iconName: 'chevron-down', title: `Move ${x.label} down`, disabled: i === rows.length - 1, attrs: { 'data-dir': '1' } })}
+    </li>`).join('')}</ol>`;
+}
+
+/** What View → Lanes… saves: every lane in the dialog's order, shown when ticked, and whether
+ *  its tab hides while empty. */
+export function lanesFromForm(order, shown, hideEmpty = []) {
+  const on = new Set(shown);
+  const auto = new Set(hideEmpty);
+  return order.map(key => ({ key, shown: on.has(key), hideEmpty: auto.has(key) }));
+}
+
+/** Tabs that offer "Mark all as done"; Critical needs a review and Decisions holds no messages. */
+const MARK_ALL_LANES = ['reply', 'waiting', 'fyi', 'low'];
+
+/** Bulk actions on everything the tab shows, read by the bar above the list. A new bulk action is
+ *  one entry here: `primary` puts it on the bar as well as in its ⋯ menu, and `m365` files it under
+ *  the group for actions that also change Outlook or Teams. */
+export const BULK_ACTIONS = [
+  { action: 'inbox-mark-all', label: 'Mark all as done', iconName: 'check-circle', primary: true, m365: false, lanes: MARK_ALL_LANES },
+];
+
+/** Ids "Mark all as done" archives: every message the tab shows that is not archived yet. */
+export function markAllIds(s, state) {
+  if (!MARK_ALL_LANES.includes(state.lane)) return [];
+  return laneMessages(s, state, state.lane).filter(m => m.data.lifecycle !== 'archived').map(m => m.id);
 }
 
 /** Inbox's sections (spec "Page sections"): the messages, pinned to Today as "Needs your reply"
@@ -46,6 +115,24 @@ export function inbox(s, ctx) {
   return renderDock('inbox', INBOX_DOCK, layout, id => sections[id], { locked: !!ctx.dock?.locked });
 }
 
+/** The bar above the list: how many conversations the tab shows, its primary bulk actions, and a ⋯
+ *  menu holding every bulk action that applies, grouped by whether it stays in Connect. Hidden when
+ *  no action applies to this tab or the tab is empty. */
+function bulkBar(lane, count) {
+  const actions = BULK_ACTIONS.filter(a => a.lanes.includes(lane));
+  if (!actions.length || !count) return '';
+  const item = a => button(a.label, { action: a.action, iconName: a.iconName, variant: 'ghost', size: 'sm' });
+  const group = (title, list) => list.length ? `<p class="ws-menu-label">${e(title)}</p>${list.map(item).join('')}` : '';
+  const scope = `All ${count} in ${laneLabel(lane)}`;
+  return `<div class="ws-inbox-bulk" role="toolbar" aria-label="Bulk actions">
+    <span class="ws-inbox-bulk-count"><strong>${count}</strong> ${count === 1 ? 'conversation' : 'conversations'}</span>
+    ${actions.filter(a => a.primary).map(a => button(a.label, { action: a.action, iconName: a.iconName, variant: 'ghost', size: 'sm', title: `${a.label}: ${scope.toLowerCase()}, in Connect` })).join('')}
+    <details class="ws-menu ws-menu-right" data-menu="inbox-bulk"><summary class="ws-btn ws-btn-ghost ws-btn-sm ws-btn-icon" aria-label="More bulk actions" title="More bulk actions">${icon('dots')}</summary><div class="ws-menu-panel">
+      ${group(`${scope} · in Connect`, actions.filter(a => !a.m365))}${actions.some(a => a.m365) && actions.some(a => !a.m365) ? '<hr>' : ''}${group('Also changes Outlook / Teams', actions.filter(a => a.m365))}
+    </div></details>
+  </div>`;
+}
+
 /** The body of each Inbox section: the list with its search, lanes and filters, and the reader. */
 export function inboxSections(s, ctx) {
   const { state, auth, banners } = ctx;
@@ -55,8 +142,12 @@ export function inboxSections(s, ctx) {
   const pending = decisions(s);
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
-  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(base.filter(m => m.data.lane === key)).items.length]));
-  const collapsed = collapseChats(state.lane === 'decisions' ? [] : base.filter(m => m.data.lane === state.lane));
+  const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
+  // The Critical badge counts only unacknowledged alerts, the same rule as the Inbox badge and the
+  // menu bar; hiding an empty tab and the bulk bar go by the rows the list holds.
+  const counts = { ...rows, critical: collapseChats(inLane(base, 'critical').filter(m => !m.data.acknowledgedAt)).items.length };
+  const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
+  const bulk = bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
@@ -72,18 +163,25 @@ export function inboxSections(s, ctx) {
   return {
     'inbox-list': `<div class="ws-inbox-pane">
       <header class="ws-inbox-head">
-        <div class="ws-inbox-title"><h1>Inbox</h1>${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', title: 'Refresh Outlook and Teams' })}</div>
-        <label class="ws-search">${icon('search')}<input id="inbox-search" type="search" value="${e(state.search)}" placeholder="Search people, subjects, text" aria-label="Search Inbox" autocomplete="off"></label>
-        <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${LANES.map(([key, label]) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+        <div class="ws-inbox-title"><h1>Inbox</h1>
+          <label class="ws-search">${icon('search')}<input id="inbox-search" type="search" value="${e(state.search)}" placeholder="Search" aria-label="Search Inbox" autocomplete="off"></label>
+          ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', size: 'sm', title: 'Refresh Outlook and Teams' })}</div>
         <div class="ws-inbox-filters">
           ${segmented([['all', 'All'], ['mail', 'Outlook'], ['chat', 'Teams']], state.channel, 'channel', 'channel', 'Source')}
-          <details class="ws-menu ws-menu-right"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
+          <details class="ws-menu ws-menu-right" data-menu="inbox-view"><summary class="ws-btn ws-btn-ghost ws-btn-sm">${icon('sliders')}<span>View</span></summary><div class="ws-menu-panel">
             ${checkbox({ label: 'Show archived', action: 'show-archived', checked: state.showArchived })}
             ${checkbox({ label: 'Include snoozed', action: 'show-snoozed', checked: state.showSnoozed })}
-            <hr>${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
+            <hr>${button('Lanes…', { action: 'inbox-lanes', variant: 'ghost', iconName: 'list', title: 'Choose which lanes show and their order' })}
+            ${button('Queue rules…', { action: 'settings-tab', variant: 'ghost', iconName: 'sliders', attrs: { 'data-tab': 'queues' } })}
           </div></details>
         </div>
+        <div class="ws-lanes-strip">
+          <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
+        </div>
       </header>
+      ${bulk}
       ${banners}
       ${list}
     </div>`,
@@ -98,7 +196,6 @@ function listRow(s, m, zone, isSelected, count = 0, drafting = false) {
   const flags = [
     drafting ? `<span class="ws-flag-ai">${icon('spark')}Drafting…</span>` : '',
     snoozed ? `<span>${icon('snooze')}Snoozed</span>` : '',
-    d.acknowledgedAt ? `<span>${icon('check')}Acknowledged</span>` : '',
     d.hasAttachments ? `<span title="Attachment">${icon('attachment')}Attachment</span>` : '',
     d.flagged ? `<span>${icon('flag')}Flagged</span>` : '',
   ].join('');
@@ -135,37 +232,72 @@ function reader(s, m, zone, state = {}) {
   const d = m.data;
   const isChat = d.channel === 'chat';
   const fullThread = conversation(s, m);
-  const thread = fullThread.slice(-12);
+  // The reader's own copy, newest first under the reply box; `conversation()` stays oldest first.
+  const thread = fullThread.slice(-12).reverse();
   const unavailable = d.unavailable || d.deleted;
-  const recipients = (d.to || []).map(r => r.emailAddress?.name || r.emailAddress?.address).filter(Boolean);
-  const laneOptions = LANES.filter(([k]) => k !== 'decisions');
+  const toLine = recipientLine(d.to, s.connection?.email);
+  const archived = d.lifecycle === 'archived';
+  // Why it's in this lane: quiet text beside the lane badge it explains, not a row of its own.
+  const why = d.reason || (d.lane === 'critical' ? 'matched a critical rule' : '');
+  // A rule's match opens the rules, so a wrong one is one click from being fixed.
+  const fromRule = d.lane === 'critical' && d.criticalRule && d.criticalRule !== 'manual';
+  const reason = !why ? '' : fromRule
+    ? `<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues" title="Why it's here: ${e(why)}. Edit your Critical rules">${e(why)}</button>`
+    : `<span class="ws-read-reason" title="Why it's here: ${e(why)}">${e(why)}</span>`;
   return `<article class="ws-read" data-message-id="${e(m.id)}">
     <header class="ws-read-head">
-      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${badge(isChat ? 'Teams' : 'Outlook', 'neutral')}${d.lifecycle === 'archived' ? badge('Archived', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
+      <div class="ws-read-badges">${badge(laneLabel(d.lane), LANE_TONE[d.lane] || 'neutral')}${reason}${archived ? badge('Done in Connect', 'neutral', 'archive') : ''}${d.snoozedUntil > Date.now() / 1000 ? badge(`Snoozed until ${formatDateTime(d.snoozedUntil, zone)}`, 'warning', 'snooze') : ''}${twinPill(s, m)}</div>
       <h2>${e(isChat && messageTitle(m, s) === d.from ? `Chat with ${d.from}` : messageTitle(m, s))}</h2>
       <div class="ws-read-from">
-        ${avatar({ name: d.from || '?', size: 40, seed: d.fromAddress || d.fromId || d.from })}
-        <div><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${d.fromAddress ? `<span>${e(d.fromAddress)}</span>` : ''}${recipients.length ? `<span class="ws-muted">To ${e(recipients.slice(0, 4).join(', '))}${recipients.length > 4 ? ` +${recipients.length - 4}` : ''}</span>` : ''}</div>
+        <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 32, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph" title="${isChat ? 'Teams' : 'Outlook'}">${isChat ? teamsGlyph : outlookGlyph}</span></span>
+        <div class="ws-read-who">
+          <span class="ws-read-sender"><strong>${e(d.isMine ? 'You' : d.from || 'Unknown sender')}</strong>${!d.isMine && d.fromAddress && d.fromAddress !== d.from ? `<span class="ws-read-addr" title="${e(d.fromAddress)}">${e(d.fromAddress)}</span>` : ''}</span>
+          ${toLine ? `<span class="ws-read-to" title="${e(toLine.all)}">to ${e(toLine.text)}</span>` : ''}
+        </div>
         <time>${e(formatDateTime(d.at, zone))}</time>
       </div>
-      <div class="ws-read-actions">
-        ${d.url ? button(isChat ? 'Open in Teams' : 'Open in Outlook', { action: 'source', iconName: 'external', variant: 'primary', attrs: { 'data-kind': 'message', 'data-id': m.id } }) : ''}
-        ${button(d.lifecycle === 'archived' ? 'Restore' : 'Done', { action: 'message-archive', iconName: d.lifecycle === 'archived' ? 'inbox' : 'check', attrs: { 'data-id': m.id }, title: d.lifecycle === 'archived' ? 'Move back to the Inbox' : 'Archive in Connect' })}
-        <details class="ws-menu"><summary class="ws-btn ws-btn-secondary">${icon('snooze')}<span>Snooze</span></summary><div class="ws-menu-panel">${SNOOZE.map(([value, label]) => `<button type="button" class="ws-menu-item" data-action="message-snooze" data-id="${e(m.id)}" data-preset="${value}">${e(label)}</button>`).join('')}</div></details>
-        ${summaryButton(s, m, state, { thread: fullThread, unavailable })}
-        <span class="ws-read-lane">${select(laneOptions, d.lane, { 'data-action': 'message-lane', 'data-id': m.id, 'aria-label': 'Move to lane' })}${button('', { action: 'commitment', iconName: 'check-circle', variant: 'ghost', title: 'Add a task from this message', attrs: { 'data-id': m.id } })}</span>
-        ${d.lane === 'critical' && !d.acknowledgedAt ? button('Acknowledge', { action: 'message-ack', variant: 'danger', iconName: 'bell', attrs: { 'data-id': m.id } }) : ''}
-      </div>
+      ${readerActions(s, m, state, { isChat, archived, thread: fullThread, unavailable })}
+      ${summarySection(s, m, zone, state)}
     </header>
     ${unavailable ? `<p class="ws-inline-note ws-warning">${icon('alert')}This item moved or was deleted in Microsoft 365. The cached text stays for your decisions.</p>` : ''}
-    ${d.reason ? `<p class="ws-inline-note">${icon('info')}<span><strong>Why it's here:</strong> ${e(d.reason)}</span></p>` : ''}
-    ${summarySection(s, m, zone, state)}
+    ${replyForm(s, m, zone, state)}
     <div class="ws-thread">${thread.map(t => `<div class="ws-bubble${t.id === m.id ? ' ws-current' : ''}${t.data.isMine ? ' ws-mine' : ''}">
       <div class="ws-bubble-head">${avatar({ name: t.data.isMine ? (s.connection?.displayName || 'You') : t.data.from || '?', photo: t.data.isMine ? s.connection?.photo : null, size: 24, seed: t.data.fromAddress || t.data.fromId || t.data.from })}<strong>${e(t.data.isMine ? 'You' : t.data.from || 'Unknown')}</strong><time>${e(formatDateTime(t.data.at, zone))}</time></div>
       <div class="ws-bubble-body">${e(messageText(t.data) || '(No preview available — open the original for full content.)')}</div>
     </div>`).join('')}</div>
-    ${replyForm(s, m, zone, state)}
   </article>`;
+}
+
+/** Actions the reader's row shows when it is wide enough, in this order, and folds into its •••
+ *  menu otherwise (container queries on `.ws-read-actions`, workspace.css): an action is in one
+ *  place at a time. A plugin's actions will join this list (`message.menu`). */
+const READER_EXTRAS = [
+  { label: 'Add a task', action: 'commitment', iconName: 'check-circle', title: 'Add a task from this message' },
+  { label: 'Copy link', action: 'message-copy-link', iconName: 'link', title: 'Copy the link to this message', needsUrl: true },
+];
+
+/** The reader's one row of actions, in a fixed order whatever the message: Done (primary),
+ *  Snooze ▾, Move to ▾, Summarize, the extras that fit, then Open in Outlook/Teams and •••. */
+function readerActions(s, m, state, { isChat, archived, thread, unavailable }) {
+  const d = m.data;
+  const id = { 'data-id': m.id };
+  const extras = READER_EXTRAS.filter(x => !x.needsUrl || d.url);
+  const snooze = menu(`snooze-${m.id}`, `<summary class="ws-btn ws-btn-secondary" title="Snooze">${icon('snooze')}<span>Snooze</span>${icon('chevron-down')}</summary>`,
+    SNOOZE.map(([value, label]) => [label, 'message-snooze', { ...id, 'data-preset': value }, 'clock']), { right: false });
+  const move = menu(`lane-${m.id}`, `<summary class="ws-btn ws-btn-secondary" title="Move to another lane">${icon('swap')}<span>Move to</span>${icon('chevron-down')}</summary>`,
+    [['#', 'Move to lane'], ...LANES.filter(([k]) => k !== 'decisions').map(([k, label]) => [label, 'message-lane', { ...id, 'data-lane': k, 'aria-checked': String(k === d.lane) }])], { right: false });
+  const more = menu(`more-${m.id}`, dotsSummary('More for this message'),
+    extras.map((x, i) => [x.label, x.action, { ...id, 'data-extra': String(i + 1) }, x.iconName]));
+  return `<div class="ws-read-actions">
+    ${button(archived ? 'Restore' : 'Done', { action: 'message-archive', variant: 'primary', iconName: archived ? 'inbox' : 'check', attrs: id, title: archived ? 'Move back to the Inbox' : 'Done in Connect' })}
+    ${snooze}
+    ${move}
+    ${summaryControl(s, m, state, { thread, unavailable })}
+    ${extras.map((x, i) => button(x.label, { action: x.action, variant: 'ghost', iconName: x.iconName, title: x.title, attrs: { ...id, 'data-extra': String(i + 1) } })).join('')}
+    <span class="ws-spacer"></span>
+    ${d.url ? button(isChat ? 'Open in Teams' : 'Open in Outlook', { action: 'source', variant: 'ghost', iconName: 'external', title: isChat ? 'Open in Teams' : 'Open in Outlook', attrs: { 'data-kind': 'message', ...id } }) : ''}
+    ${more}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- thread summary (DESIGN 6.5)
@@ -182,12 +314,25 @@ function summaryParts(s, m, state) {
   return { key, summary, job, running, failure };
 }
 
-/** Summarize: only on a long conversation with no summary yet (a summary shows its card instead). */
-function summaryButton(s, m, state, { thread, unavailable }) {
-  if (unavailable || !claudeAvailable(state.ai) || !summaryOffered(thread)) return '';
-  const { summary, running, failure } = summaryParts(s, m, state);
-  if (summary || running || failure) return '';
-  return button('Summarize', { action: 'ai-summarize', variant: 'magic', iconName: 'spark', title: 'Summarize this conversation with Claude', attrs: { 'data-id': m.id } });
+/** Summarize keeps its place in the row; its label follows the summary's life: Summarize →
+ *  Summarizing… → Summary ▴/▾ (shows or hides its panel under the row) → Summary · new when
+ *  messages arrived since. On a short conversation it is there but disabled, so the row never
+ *  changes length. */
+function summaryControl(s, m, state, { thread, unavailable }) {
+  if (unavailable || !claudeAvailable(state.ai)) return '';
+  const { key, summary, running, failure } = summaryParts(s, m, state);
+  const base = { action: 'ai-summarize', variant: 'magic', iconName: 'spark', attrs: { 'data-id': m.id } };
+  // Running: it stays, says so, and cannot start a second run.
+  if (running) return button('Summarizing…', { ...base, disabled: true, className: 'ws-busy', title: 'Claude is summarizing; the result opens below', attrs: { ...base.attrs, 'aria-busy': 'true' } });
+  // Failed: the note below carries the one action that fixes it; dismissing it frees the button.
+  if (failure && !summary) return button('Summarize', { ...base, disabled: true, title: 'See the note below' });
+  if (summary) {
+    const open = !state.summaryUi?.[key]?.collapsed;
+    const label = summary.data.stale ? 'Summary · new' : 'Summary';
+    return button(label, { ...base, action: 'summary-toggle', iconRight: open ? 'chevron-up' : 'chevron-down', title: `${open ? 'Hide' : 'Show'} the summary${summary.data.stale ? '; new messages since it was made' : ''}`, attrs: { 'data-key': key, 'aria-expanded': String(open), 'aria-controls': 'summary-body' } });
+  }
+  if (!summaryOffered(thread)) return button('Summarize', { ...base, disabled: true, title: 'Short conversation: nothing to summarize yet' });
+  return button('Summarize', { ...base, title: 'Summarize this conversation with Claude' });
 }
 
 function summarySection(s, m, zone, state) {
@@ -210,12 +355,11 @@ function summarySection(s, m, zone, state) {
   }).join('');
   const p = d.provenance || {};
   const refresh = (variant) => button('Refresh', { action: 'ai-summarize', variant, size: 'sm', iconName: 'refresh', title: 'Summarize again with the newest messages', disabled: running, attrs: { 'data-id': m.id } });
-  return `<section class="ws-summary${d.stale ? ' ws-summary-stale' : ''}" aria-label="Thread summary" data-key="${e(key)}">
+  return `<section class="ws-summary${d.stale ? ' ws-summary-stale' : ''}" aria-label="Thread summary" data-key="${e(key)}" id="summary-body"${open ? '' : ' hidden'}>
     <header class="ws-summary-head">
       <h3>${icon('spark')}Summary</h3>
-      <button type="button" class="ws-summary-toggle" data-action="summary-toggle" data-key="${e(key)}" aria-expanded="${open}" aria-controls="summary-body" aria-label="Summary" title="Collapse or expand the summary">${icon('chevron-down')}</button>
     </header>
-    <div class="ws-summary-body" id="summary-body"${open ? '' : ' hidden'}>
+    <div class="ws-summary-body">
       <p class="ws-summary-text">${e(d.text)}</p>
       ${d.asks?.length ? `<div class="ws-summary-asks"><span class="ws-field-label">Asked of you</span><ul>${asks}</ul></div>` : ''}
       ${running ? runningRow(job, { verb: 'Summarizing', hint: '' }) : ''}
@@ -271,24 +415,27 @@ function replyForm(s, m, zone, state) {
   // A failure older than the draft that followed it is history; a dismissed one stays dismissed.
   const failure = !running && job && !(state.draftDismissed || []).includes(job.id) && !(ai && (ai.updatedAt || 0) > (job.dueAt || 0)) ? draftError(job, state.ai) : null;
   const showAi = !!ai && !box.confirm && (box.fromAi || ui.seen === ai.revision);
-  // Own Outlook messages cannot be answered through Review & send, so there is nothing to draft.
-  const draftable = isChat || !d.isMine;
-  const popover = draftable && state.draftPopover?.key === key ? draftPopover(m, state) : '';
+  // Your own Outlook message is followed up: Review & send addresses its To and Cc, without you.
+  const followUp = !isChat && d.isMine === true;
+  const popover = state.draftPopover?.key === key ? draftPopover(m, state) : '';
   // Outlook mail to several people: who the reply goes to, as native would choose unless changed.
-  const people = !isChat && !d.isMine && canSend ? mailRecipientCount(d) : 0;
+  const people = !isChat && !followUp && canSend ? mailRecipientCount(d) : 0;
   const replyAll = people >= 2 ? (state.replyAllChoice?.id === m.id ? state.replyAllChoice.all === true : replyAllDefault(people)) : null;
+  const goesTo = followUp && canSend ? followUpNames(d, s.connection?.email) : [];
   return `<form class="ws-reply${showAi || running ? ' ws-reply-ai' : ''}" data-form="reply" data-id="${e(m.id)}" data-key="${e(key)}">
       <div class="ws-reply-head">
-        <label class="ws-field-label" for="reply-body">${icon('reply')}Your reply</label>
+        <label class="ws-field-label" for="reply-body">${icon('reply')}${followUp ? 'Your follow-up' : 'Your reply'}</label>
         ${replyAll === null ? '' : `<span class="ws-reply-to">${select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: 'reply-all', 'data-action': 'inbox-reply-all', 'data-id': m.id, 'aria-label': 'Send the reply to', title: `${people} people are on To and Cc` })}</span>`}
-        ${draftable ? draftTrigger(m, state, { running, unavailable, open: !!popover }) : ''}
+        ${draftTrigger(m, state, { running, unavailable, open: !!popover })}
       </div>
+      ${goesTo.length ? `<p class="ws-muted ws-hint">Goes to ${e(goesTo.join(', '))}</p>` : ''}
       ${running ? runningRow(job) : ''}
       ${failure ? errorRow(job, failure) : ''}
       ${box.confirm ? confirmRow(m, box.confirm) : ''}
-      <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
+      <textarea id="reply-body" class="ws-textarea" name="body" maxlength="20000" placeholder="${isChat ? 'Write a Teams reply…' : followUp ? 'Write a follow-up…' : 'Write a reply…'}" ${unavailable ? 'disabled' : ''}>${e(box.text)}</textarea>
+      ${showAi ? reviseBar(m, ai, ui, running, box.text) : ''}
       ${showAi ? provenanceRow(s, m, ai, ui, zone, running) : ''}
-      ${todoPanel(box.text, ai?.data.text, showAi ? ai.data.questions : [])}
+      ${todoPanel(box.text, claudeText(ai, ui), showAi ? ai.data.questions : [])}
       <div class="ws-reply-actions">
         <span class="ws-muted ws-hint">${canSend ? 'You review every reply before it is sent.' : `Drafts stay on this device. Send from ${isChat ? 'Teams' : 'Outlook'}, or allow replies in Settings → Microsoft 365.`}</span>
         <span class="ws-actions">
@@ -301,15 +448,42 @@ function replyForm(s, m, zone, state) {
     </form>`;
 }
 
+/** Who a follow-up to your own email goes to (native's `follow_up_recipients`): its To and Cc, each once, without you. */
+/** Who a message went to, for the reader's "to" line: "you" for the user, first, then up to
+ *  three names and "+N" for the rest; `all` lists everyone for the hover. Null with no recipients. */
+export function recipientLine(to, me) {
+  const mine = String(me || '').trim().toLowerCase();
+  const people = (to || []).map(r => ({ name: r?.emailAddress?.name || r?.emailAddress?.address || '', you: !!mine && String(r?.emailAddress?.address || '').trim().toLowerCase() === mine })).filter(p => p.name);
+  if (!people.length) return null;
+  const names = [...people.filter(p => p.you).map(() => 'you'), ...people.filter(p => !p.you).map(p => p.name)];
+  const shown = names.slice(0, names.length > 4 ? 3 : 4);
+  return { text: `${shown.join(', ')}${names.length > shown.length ? ` +${names.length - shown.length}` : ''}`, all: names.join(', ') };
+}
+
+function followUpNames(d, me) {
+  const seen = new Set([String(me || '').trim().toLowerCase()]);
+  return [...(d.to || []), ...(d.cc || [])].flatMap(r => {
+    const address = String(r?.emailAddress?.address || '').trim().toLowerCase();
+    if (!address || seen.has(address)) return [];
+    seen.add(address);
+    return [r.emailAddress.name || r.emailAddress.address];
+  });
+}
+
 function draftTrigger(m, state, { running, unavailable, open }) {
   if (!claudeAvailable(state.ai)) {
     return button('Set up Claude', { action: 'ai-open-settings', variant: 'secondary', iconName: 'spark', title: `No Claude is ready to draft on ${THIS_COMPUTER} yet` });
   }
-  return button('Draft with AI', {
-    action: 'ai-draft-options', variant: 'magic', iconName: 'spark', iconRight: 'chevron-down', disabled: running || unavailable,
-    title: running ? 'Claude is already drafting this reply' : 'Draft a reply with Claude',
+  // One click drafts with the remembered options; ▾ opens the panel to say more.
+  const busy = running || unavailable;
+  const summary = optionsSummary(state.draftOptions?.[m.data.channel === 'chat' ? 'chat' : 'mail'], m.data.channel);
+  return `<span class="ws-split">${button('Draft with AI', {
+    action: 'ai-draft-now', variant: 'magic', iconName: 'spark', disabled: busy,
+    title: running ? 'Claude is already drafting this reply' : `Draft a reply now (${summary})`, attrs: { 'data-id': m.id },
+  })}${button('', {
+    action: 'ai-draft-options', variant: 'magic', iconName: 'chevron-down', disabled: busy, title: 'Draft with options…',
     attrs: { 'aria-haspopup': 'dialog', 'aria-expanded': String(open), 'aria-controls': 'draft-options', 'data-id': m.id },
-  });
+  })}</span>`;
 }
 
 const chips = (field, choices, current) => `<div class="ws-draft-chips" role="group" aria-labelledby="draft-${field}-label">${choices.map(([value, label]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-pick" data-draft-${field}="${value}" aria-pressed="${value === current}">${e(label)}</button>`).join('')}</div>`;
@@ -323,21 +497,25 @@ function draftPopover(m, state) {
   const count = (pop.instructions || '').length;
   return `<div class="ws-draft-pop" id="draft-options" role="dialog" aria-labelledby="draft-options-title" data-id="${e(m.id)}">
     <div class="ws-draft-pop-head"><strong id="draft-options-title">${icon('spark')}Draft with AI</strong><span>${m.data.channel === 'chat' ? 'Teams reply' : 'Outlook reply'}</span></div>
-    <div class="ws-draft-grid">
-      <span class="ws-field-label" id="draft-intent-label">Intent</span>${chips('intent', INTENTS, o.intent)}
-      <span class="ws-field-label" id="draft-tone-label">Tone</span>${chips('tone', TONES, o.tone)}
-      <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
-    </div>
-    ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
-    ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
     <div class="ws-draft-field">
-      <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">Instructions</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
-      ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 2, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
+      <span class="ws-draft-label-row"><label class="ws-field-label" for="draft-instructions">What should it say?</label><span class="ws-draft-count" data-draft-count>${count ? `${count.toLocaleString('en-US')} / 1,000` : 'Optional'}</span></span>
+      ${textArea(pop.instructions || '', { id: 'draft-instructions', maxlength: MAX_INSTRUCTIONS, rows: 3, placeholder: 'e.g. Say I can join on Thursday', 'aria-describedby': 'draft-privacy' })}
     </div>
+    ${pop.more ? `<div class="ws-draft-more">
+      <div class="ws-draft-grid">
+        <span class="ws-field-label" id="draft-intent-label">Intent</span>${chips('intent', INTENTS, o.intent)}
+        <span class="ws-field-label" id="draft-tone-label">Tone</span>${chips('tone', TONES, o.tone)}
+        <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
+      </div>
+      ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
+      ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
+    </div>` : ''}
     <div class="ws-draft-pop-foot">
-      <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
+      <button type="button" class="ws-draft-more-toggle" data-action="ai-draft-more" aria-expanded="${!!pop.more}">${pop.more ? 'Fewer options' : 'More options'}${icon(pop.more ? 'chevron-up' : 'chevron-down')}</button>
+      ${pop.more ? '' : `<span class="ws-draft-summary">${e(optionsSummary(o, m.data.channel))}</span>`}
       <span class="ws-actions">${button('Cancel', { action: 'ai-draft-cancel', variant: 'ghost' })}${button('Draft', { action: 'ai-draft', variant: 'magic', iconName: 'spark', title: 'Draft (⌘↵ or Ctrl+Enter)' })}</span>
     </div>
+    <span class="ws-draft-privacy" id="draft-privacy">${icon('lock')}Sent only to ${e(provider)} to write this draft.</span>
   </div>`;
 }
 
@@ -398,6 +576,23 @@ function skillCitations(options) {
   return paths.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${paths.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
 }
 
+/** Under a draft: say what should change and Claude revises the box's current text (your
+ *  edits included), or pick a quick change. After a revision, what changed is shown until the
+ *  text is edited; Undo revision (in the row below) brings the earlier text back. */
+function reviseBar(m, ai, ui, running, text) {
+  const id = { 'data-id': m.id };
+  const changed = ui.restore?.revision && text === ai.data.text ? wordDiff(ui.restore.previous, text) : null;
+  return `<div class="ws-draft-revise">
+      <div class="ws-draft-revise-row">
+        <span class="ws-draft-revise-icon" aria-hidden="true">${icon('spark')}</span>
+        <input id="draft-revise" class="ws-input" type="text" maxlength="${MAX_INSTRUCTIONS}" value="${e(ui.reviseText || '')}" placeholder="What should change? e.g. shorter, mention Thursday" aria-label="What should change in the draft" ${running ? 'disabled' : ''}>
+        ${button(running ? 'Revising…' : 'Revise', { action: 'ai-draft-revise', variant: 'magic', iconName: running ? 'spark' : 'edit', disabled: running, className: running ? 'ws-busy' : '', title: 'Revise the draft in the box (⌘↵ or Ctrl+Enter)', attrs: id })}
+      </div>
+      <div class="ws-draft-quick">${QUICK_REVISIONS.map(([label, change]) => `<button type="button" class="ws-draft-chip" data-action="ai-draft-revise" data-id="${e(m.id)}" data-change="${e(change)}"${running ? ' disabled' : ''}>${e(label)}</button>`).join('')}</div>
+      ${changed && changed.some(p => p.op !== 'same') ? `<details class="ws-draft-changes" open><summary>What changed</summary><p class="ws-draft-diff">${changed.map(p => (p.op === 'same' ? e(p.text) : `<${p.op}>${e(p.text)}</${p.op}>`)).join('')}</p></details>` : ''}
+    </div>`;
+}
+
 function provenanceRow(s, m, ai, ui, zone, running) {
   const p = ai.data.provenance || {};
   const options = ai.data.options || {};
@@ -415,8 +610,8 @@ function provenanceRow(s, m, ai, ui, zone, running) {
           ${used.length ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
         ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
         <span class="ws-draft-provenance-actions">
-          ${ui.restore ? `<span class="ws-draft-restore">${button('Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
-          ${button('Regenerate', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again with the same options', disabled: running, attrs: { 'data-id': m.id } })}
+          ${ui.restore ? `<span class="ws-draft-restore">${button(ui.restore.revision ? 'Undo revision' : 'Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
+          ${button('Start over', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again from scratch with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
       ${skill ? skillCitations(options) : ''}

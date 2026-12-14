@@ -432,9 +432,9 @@ function scheduleCard(s, m, connected, o) {
 function messageRow(s, msg, zone, canDraft) {
   const d = msg.data;
   const glyph = d.channel === 'chat' ? teamsGlyph : outlookGlyph;
-  // Own Outlook messages cannot be answered through Review & send, so they get no draft.
-  const draft = canDraft && (d.channel === 'chat' || !d.isMine)
-    ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="Draft reply to ${e(d.from || 'this message')}" title="Draft a reply with Claude">${icon('spark')}<span>Draft reply</span></button>`
+  // Your own message gets a follow-up draft, to the people it went to (as in the Inbox reader).
+  const draft = canDraft
+    ? `<button type="button" class="ws-row-action" data-action="draft-reply" data-id="${e(msg.id)}" data-key="${e(draftKeyOf(msg))}" aria-label="${d.isMine ? 'Draft a follow-up' : `Draft reply to ${e(d.from || 'this message')}`}" title="${d.isMine ? 'Draft a follow-up with Claude' : 'Draft a reply with Claude'}">${icon('spark')}<span>Draft reply</span></button>`
     : '';
   return `<div class="ws-msg-item${draft ? ' ws-has-action' : ''}"><button type="button" class="ws-msg-row" data-action="open-message" data-id="${e(msg.id)}">
     <span class="ws-msg-avatar">${avatar({ name: d.from || '?', size: 28, seed: d.fromAddress || d.fromId || d.from })}<span class="ws-msg-glyph">${glyph}</span></span>

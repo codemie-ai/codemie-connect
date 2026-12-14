@@ -14,6 +14,7 @@ pub mod inbox;
 pub(crate) mod markdown;
 pub mod meeting_alert;
 pub mod meetings;
+pub mod menu_bar;
 pub mod models;
 mod paths;
 mod pictures;
@@ -183,6 +184,12 @@ pub struct Core {
     pub(crate) claim_renew_ms: AtomicU64,
     /// The meeting recorder, as `Core` sees it ([`RecorderLink`]).
     recorder: RecorderLink,
+    /// The counter sources behind the number beside the menu bar icon (`menu_bar`).
+    menu_bar: Mutex<menu_bar::Sources>,
+    /// A `workspace:changed` since the last recount: the next round counts again.
+    menu_bar_dirty: AtomicBool,
+    /// What the tray shows now; `None` until the first recount.
+    menu_bar_shown: Mutex<Option<menu_bar::Display>>,
 }
 
 /// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
@@ -195,6 +202,9 @@ struct RecorderLink {
     plugins_changed: AtomicU64,
     /// `(changes counted, on)` when the feature was last read.
     active: Mutex<Option<(u64, bool)>>,
+    /// What the menu bar's tooltip says of the recorder (`recording::tray::tray_tooltip`); the
+    /// menu bar puts it before its count (`menu_bar::tooltip_with`).
+    tray_tip: Mutex<Option<String>>,
 }
 
 /// The recorder reads the calendar and settings through `Core`, which lists its parts on their
@@ -555,6 +565,13 @@ impl Core {
             running_claims: Default::default(),
             claim_renew_ms: AtomicU64::new(15_000),
             recorder: Default::default(),
+            menu_bar: Mutex::new({
+                let mut sources = menu_bar::Sources::default();
+                sources.register(menu_bar::INBOX, "Inbox: needs you");
+                sources
+            }),
+            menu_bar_dirty: AtomicBool::new(true),
+            menu_bar_shown: Default::default(),
         });
         if let Some(app) = &core.app {
             core.meeting_popup
@@ -959,6 +976,9 @@ impl Core {
         })
     }
     pub fn emit(&self, event: &str) {
+        if event == "workspace:changed" {
+            self.menu_bar_dirty.store(true, Ordering::SeqCst);
+        }
         self.emit_with(event, json!({"changed":true}));
     }
     /// An event with its own payload.
@@ -1085,6 +1105,11 @@ impl Core {
         if now() - *last_sync > sync_interval_with_autopilot(settings, visible, active_autopilot) {
             *last_sync = now();
             let _ = self.queue_sync();
+        }
+        if self.menu_bar_dirty.swap(false, Ordering::SeqCst) || ticks.is_multiple_of(30) {
+            if let Err(e) = self.recount_menu_bar() {
+                eprintln!("menu bar: recount failed: {}", e.message);
+            }
         }
         if ticks.is_multiple_of(30) {
             self.announce_meetings(now());
@@ -1855,6 +1880,7 @@ impl Core {
                 }
             }
             Operation::InboxDecision => self.inbox_decision(&req)?,
+            Operation::InboxBulkDecision => self.inbox_bulk_decision(&req)?,
             Operation::ActionPrepare => self.prepare_action(&req).await?,
             Operation::ActionConfirm => self.confirm_action(&req).await?,
             Operation::ScheduleSave => self.save_schedule(&req)?,
@@ -2013,6 +2039,9 @@ impl Core {
         if let Some(meetings) = data.get("meetings") {
             s.meetings.apply(meetings)?;
         }
+        if let Some(menu_bar) = data.get("menuBar") {
+            s.menu_bar.apply(menu_bar)?;
+        }
         let old_registration = (s.client_id.clone(), s.tenant.clone());
         if let Some(theme) = data["theme"].as_str() {
             if !matches!(theme, "light" | "dark" | "system") {
@@ -2164,12 +2193,7 @@ impl Core {
                     WorkspaceError::new("not_found", "Inbox item is no longer available.")
                 })?
         };
-        if !repository::source_permitted(&source, &c) || !repository::record_selected(&source, &w) {
-            return Err(WorkspaceError::new(
-                "permission_required",
-                "This source is not selected.",
-            ));
-        }
+        inbox_source_check(&source, &c, &w)?;
         let action = required(&req.data, "action", 30)?;
         let existing = self
             .repo()?
@@ -2249,6 +2273,90 @@ impl Core {
             self.acknowledge_incident(&c.id, source.data["incidentId"].as_str().unwrap_or(rid))?;
         }
         Ok(json!({"saved":true}))
+    }
+    /// Archives or restores many Inbox messages in one write. Ids that cannot change are
+    /// reported in `skipped` with a code rather than failing the whole request.
+    fn inbox_bulk_decision(&self, req: &Request) -> Result<Value> {
+        let (w, c) = self.active_workspace(req, true)?;
+        let c = c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
+        let lifecycle = match required(&req.data, "action", 30)? {
+            "archive" => "archived",
+            "restore" => "open",
+            _ => {
+                return Err(WorkspaceError::new(
+                    "validation",
+                    "Unsupported Inbox decision.",
+                ))
+            }
+        };
+        let ids = req.data["ids"]
+            .as_array()
+            .ok_or_else(|| WorkspaceError::new("validation", "Choose Inbox items."))?;
+        let mut seen = std::collections::HashSet::new();
+        let mut ids_in_order = Vec::new();
+        for v in ids {
+            let id = v
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 2000)
+                .ok_or_else(|| WorkspaceError::new("validation", "Choose Inbox items."))?;
+            if seen.insert(id) {
+                ids_in_order.push(id);
+            }
+        }
+        if ids_in_order.is_empty() {
+            return Ok(json!({"changed":[],"skipped":[]}));
+        }
+        let mut repo = self.repo()?;
+        let mut items = repo.account_workspace_records(&c.id, &w.id)?;
+        inbox::project(&repo, &w, Some(&c), &mut items)?;
+        let decisions: std::collections::HashMap<&str, &Record> = items
+            .iter()
+            .filter(|r| r.kind == "decision")
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        let messages: std::collections::HashMap<&str, &Record> = items
+            .iter()
+            .filter(|r| r.kind == "message")
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        let (mut changed, mut skipped, mut writes) = (Vec::new(), Vec::new(), Vec::new());
+        for rid in ids_in_order {
+            let Some(source) = messages.get(rid) else {
+                skipped.push(json!({"id":rid,"code":"not_found"}));
+                continue;
+            };
+            if let Err(e) = inbox_source_check(source, &c, &w) {
+                skipped.push(json!({"id":rid,"code":e.code}));
+                continue;
+            }
+            if lifecycle == "archived" && source.data["lane"] == "critical" {
+                skipped.push(json!({"id":rid,"code":"review_required"}));
+                continue;
+            }
+            let mut data = decisions.get(rid).map(|r| r.data.clone()).unwrap_or_else(
+                || json!({"lane":null,"lifecycle":"open","snoozedUntil":null,"sourceRevision":source.revision}),
+            );
+            if data["lifecycle"] == lifecycle {
+                skipped.push(json!({"id":rid,"code":"unchanged"}));
+                continue;
+            }
+            data["lifecycle"] = lifecycle.into();
+            writes.push(Record {
+                id: rid.into(),
+                kind: "decision".into(),
+                connection_id: Some(c.id.clone()),
+                workspace_id: Some(w.id.clone()),
+                source: source.source.clone(),
+                revision: id(),
+                updated_at: now(),
+                data,
+            });
+            changed.push(rid.to_string());
+        }
+        if !writes.is_empty() {
+            repo.put_records(&writes)?;
+        }
+        Ok(json!({"changed":changed,"skipped":skipped}))
     }
     fn acknowledge_incident(&self, cid: &str, rid: &str) -> Result<()> {
         let mut r = self.repo()?;
@@ -3151,7 +3259,7 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         upcoming: Vec::new(),
     };
     let menu = tray_menu_of(app.handle(), &tray_menu(&off))?;
-    let tray = TrayIconBuilder::with_id("main")
+    let tray = TrayIconBuilder::with_id(menu_bar::TRAY_ID)
         .tooltip("CodeMie Connect")
         .menu(&menu)
         .on_menu_event(|app, event| tray_menu_event(app, event.id.as_ref()));
@@ -3311,15 +3419,21 @@ fn follow_recording_in_tray(app: tauri::AppHandle) {
                 let (items, icon, tip) =
                     (tray_menu(&state), tray_icon(&state), tray_tooltip(&state));
                 shown = Some(state);
+                // The tooltip is the menu bar's: the recorder's state, then its count.
+                if let Ok(mut t) = core.recorder.tray_tip.lock() {
+                    *t = tip;
+                }
+                if let Err(e) = core.render_menu_bar() {
+                    log::warn!("recording: the tray's tooltip wasn't set: {}", e.message);
+                }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
-                    let Some(tray) = handle.tray_by_id("main") else {
+                    let Some(tray) = handle.tray_by_id(menu_bar::TRAY_ID) else {
                         return;
                     };
                     if let Ok(menu) = tray_menu_of(&handle, &items) {
                         let _ = tray.set_menu(Some(menu));
                     }
-                    let _ = tray.set_tooltip(Some(&tip));
                     set_tray_icon(&handle, &tray, icon);
                 });
             }
@@ -3361,6 +3475,18 @@ fn set_tray_icon(
 
 #[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
+
+/// Whether an Inbox message's source is permitted for the account and selected in the
+/// workspace; `permission_required` when not.
+fn inbox_source_check(source: &Record, c: &Connection, w: &Workspace) -> Result<()> {
+    if !repository::source_permitted(source, c) || !repository::record_selected(source, w) {
+        return Err(WorkspaceError::new(
+            "permission_required",
+            "This source is not selected.",
+        ));
+    }
+    Ok(())
+}
 
 /// The default layout: data and private files in one folder.
 #[cfg(any(test, feature = "test-support"))]
@@ -3442,6 +3568,7 @@ pub(crate) fn test_core_slow(
 mod tests {
     use super::paths::tests::{custom_root, open_test, synthetic_credential};
     use super::*;
+    use crate::testing::records;
     use crate::workspace::ai::tests::{mutation, ready};
 
     #[test]
@@ -4193,5 +4320,202 @@ mod tests {
         assert!(connect_capabilities(&json!({"capabilities":["everything"]})).is_err());
         assert!(connect_capabilities(&json!({"capabilities":[1]})).is_err());
         assert!(connect_capabilities(&json!({"capabilities":"calendar"})).is_err());
+    }
+
+    /// A signed-in core with mail messages `m-1`..`m-3`, a critical message `m-crit` (a manual
+    /// critical lane) and a channel message `m-chan` the account has no channel permission for.
+    fn bulk_core(dir: &Path) -> Arc<Core> {
+        let core = test_core(
+            dir,
+            Arc::new(crate::ai::fake::FakeRunner::new(vec![])),
+            ready(),
+        );
+        crate::testing::signed_in(&core);
+        let message = |id: &str, source: &str, at: i64| Record {
+            id: id.into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: source.into(),
+            revision: "1".into(),
+            updated_at: at,
+            data: json!({"channel":"mail","title":format!("Subject {id}"),"text":"For your information","from":"Sam Park","fromId":"u-2","isMine":false,"at":at,"conversationId":format!("conv-{id}")}),
+        };
+        let mut r = core.repo().unwrap();
+        for (i, id) in ["m-1", "m-2", "m-3", "m-crit"].iter().enumerate() {
+            r.put_record(&message(id, "mail:inbox", 100 + i as i64))
+                .unwrap();
+        }
+        r.put_record(&message("m-chan", "channel:team-1:chan-1", 200))
+            .unwrap();
+        r.put_record(&Record {
+            id: "m-crit".into(),
+            kind: "decision".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: Some("personal".into()),
+            source: "mail:inbox".into(),
+            revision: "1".into(),
+            updated_at: 150,
+            data: json!({"lane":"critical","lifecycle":"open","snoozedUntil":null}),
+        })
+        .unwrap();
+        drop(r);
+        core
+    }
+
+    async fn bulk(core: &Arc<Core>, ids: &[&str], action: &str) -> Result<Value> {
+        core.request(mutation(
+            core,
+            Operation::InboxBulkDecision,
+            json!({"ids": ids, "action": action}),
+        ))
+        .await
+    }
+
+    fn lifecycle(core: &Core, id: &str) -> Option<String> {
+        core.repo()
+            .unwrap()
+            .record("decision", id, Some("acct"), Some("personal"))
+            .ok()
+            .and_then(|r| r.data["lifecycle"].as_str().map(String::from))
+    }
+
+    #[tokio::test]
+    async fn bulk_archive_writes_decisions_and_reports_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &["m-1", "m-2"], "archive").await.unwrap();
+        assert_eq!(reply, json!({"changed":["m-1","m-2"],"skipped":[]}));
+        assert_eq!(lifecycle(&core, "m-1").as_deref(), Some("archived"));
+        assert_eq!(lifecycle(&core, "m-2").as_deref(), Some("archived"));
+        assert_eq!(lifecycle(&core, "m-3"), None);
+    }
+
+    #[tokio::test]
+    async fn bulk_restore_reopens_changed_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        bulk(&core, &["m-1", "m-2"], "archive").await.unwrap();
+        let reply = bulk(&core, &["m-1", "m-2"], "restore").await.unwrap();
+        assert_eq!(reply, json!({"changed":["m-1","m-2"],"skipped":[]}));
+        assert_eq!(lifecycle(&core, "m-1").as_deref(), Some("open"));
+        assert_eq!(lifecycle(&core, "m-2").as_deref(), Some("open"));
+    }
+
+    #[tokio::test]
+    async fn bulk_skips_unknown_and_unselected_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &["m-1", "gone", "m-chan"], "archive")
+            .await
+            .unwrap();
+        assert_eq!(
+            reply,
+            json!({"changed":["m-1"],"skipped":[{"id":"gone","code":"not_found"},{"id":"m-chan","code":"permission_required"}]})
+        );
+        assert_eq!(lifecycle(&core, "m-chan"), None);
+    }
+
+    #[tokio::test]
+    async fn bulk_archive_skips_critical_with_review_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &["m-crit", "m-1"], "archive").await.unwrap();
+        assert_eq!(
+            reply,
+            json!({"changed":["m-1"],"skipped":[{"id":"m-crit","code":"review_required"}]})
+        );
+        assert_eq!(lifecycle(&core, "m-crit").as_deref(), Some("open"));
+    }
+
+    #[tokio::test]
+    async fn bulk_skips_already_archived_as_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        bulk(&core, &["m-1"], "archive").await.unwrap();
+        let reply = bulk(&core, &["m-1", "m-2"], "archive").await.unwrap();
+        assert_eq!(
+            reply,
+            json!({"changed":["m-2"],"skipped":[{"id":"m-1","code":"unchanged"}]})
+        );
+        let reply = bulk(&core, &["m-3"], "restore").await.unwrap();
+        assert_eq!(
+            reply,
+            json!({"changed":[],"skipped":[{"id":"m-3","code":"unchanged"}]})
+        );
+    }
+
+    /// How far the snapshot revision moves across one bulk request. Every mutation reserves a
+    /// revision of its own, so a request that writes nothing still moves it by that baseline.
+    async fn bulk_revision_step(core: &Arc<Core>, ids: &[&str], action: &str) -> i64 {
+        let before = core.repo().unwrap().revision().unwrap();
+        bulk(core, ids, action).await.unwrap();
+        core.repo().unwrap().revision().unwrap() - before
+    }
+
+    #[tokio::test]
+    async fn bulk_empty_ids_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &[], "archive").await.unwrap();
+        assert_eq!(reply, json!({"changed":[],"skipped":[]}));
+        bulk(&core, &[], "archive").await.unwrap();
+        assert!(records(&core, "decision")
+            .iter()
+            .all(|(id, _)| id == "m-crit"));
+        // No write of its own: the same step as a request whose only id is already open.
+        assert_eq!(
+            bulk_revision_step(&core, &[], "archive").await,
+            bulk_revision_step(&core, &["m-3"], "restore").await
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_dedupes_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &["m-1", "m-1", "m-2", "m-1"], "archive")
+            .await
+            .unwrap();
+        assert_eq!(reply, json!({"changed":["m-1","m-2"],"skipped":[]}));
+    }
+
+    #[tokio::test]
+    async fn bulk_writes_are_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        // The first request settles the projected incidents; measure after it.
+        bulk(&core, &[], "archive").await.unwrap();
+        let nothing = bulk_revision_step(&core, &[], "archive").await;
+        let one = bulk_revision_step(&core, &["m-1"], "archive").await;
+        let three = bulk_revision_step(&core, &["m-1", "m-2", "m-3"], "restore").await;
+        let three_again = bulk_revision_step(&core, &["m-1", "m-2", "m-3"], "archive").await;
+        assert_eq!(one, nothing + 1, "one write, one revision");
+        assert_eq!(three, nothing + 1, "restore of one changed id among three");
+        assert_eq!(
+            three_again,
+            nothing + 1,
+            "three decisions, still one revision"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_rejects_unknown_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        for action in ["lane", "snooze", "acknowledge", "delete"] {
+            let err = bulk(&core, &["m-1"], action).await.unwrap_err();
+            assert_eq!(err.code, "validation", "{action}");
+        }
+        assert_eq!(lifecycle(&core, "m-1"), None);
+    }
+
+    /// Regenerate with `UPDATE_CONTRACT_FIXTURES=1 cargo test contract_fixtures`.
+    #[tokio::test]
+    async fn contract_fixtures_match_the_real_inbox_bulk_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = bulk_core(dir.path());
+        let reply = bulk(&core, &["m-1", "m-crit"], "archive").await.unwrap();
+        crate::plugins::testkit::contract_fixture("inbox-bulk-decision.json", &reply);
     }
 }

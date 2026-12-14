@@ -83,7 +83,7 @@ export function buildSnapshot(nowMs = Date.now(), { connected = true, zone = 'UT
     allDay('ev-birthday', 'cal-birthdays', "Priya's birthday", nowMs + 86_400_000),
   ];
   const mail = (id, lane, from, title, text, ageMin, data = {}) => record(id, 'message', 'mail:inbox', {
-    channel: 'mail', title, text, from: from.name, fromAddress: from.address, at: now - ageMin * 60, lane, reason: lane === 'reply' ? 'Direct question addressed to you' : lane === 'critical' ? 'Matches critical rule “production”' : lane === 'fyi' ? 'You are copied' : 'Automated sender exclusion',
+    channel: 'mail', title, text, from: from.name, fromAddress: from.address, at: now - ageMin * 60, lane, reason: lane === 'reply' ? 'Sent to you with a question or request; you haven\'t replied' : lane === 'critical' ? 'Critical rule: “production” in the subject or text' : lane === 'fyi' ? 'No question or request for you' : 'Sent from an automated address',
     lifecycle: 'open', conversationId: `conv-${id}`, url: 'https://outlook.office.com/mail/fixture', isRead: ageMin > 90, importance: 'normal', hasAttachments: false, flagged: false,
     to: [{ emailAddress: { name: people.me.name, address: people.me.address } }], isMine: false, ...data,
   });

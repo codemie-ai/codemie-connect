@@ -105,6 +105,8 @@ pub enum Operation {
     SyncRequest,
     CalendarWindow,
     InboxDecision,
+    /// Inbox › Mark all as done: archive or restore many messages in one write.
+    InboxBulkDecision,
     DraftSave,
     ActionPrepare,
     ActionConfirm,
@@ -272,6 +274,8 @@ pub struct Settings {
     pub ai: AiSettings,
     /// Settings › Meetings.
     pub meetings: super::meetings::model::MeetingSettings,
+    /// Settings › General › Menu bar.
+    pub menu_bar: super::menu_bar::MenuBarSettings,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -297,6 +301,7 @@ impl Default for Settings {
             focus_until: None,
             ai: AiSettings::default(),
             meetings: Default::default(),
+            menu_bar: Default::default(),
         }
     }
 }

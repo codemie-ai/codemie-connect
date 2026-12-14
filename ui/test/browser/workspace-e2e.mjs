@@ -373,6 +373,20 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
       if (d.action === 'acknowledge' || d.acknowledge) m.data.acknowledgedAt = now();
       return { saved: true };
     },
+    // Same skip rules as native: unknown ids, a Critical archive, and an unchanged lifecycle.
+    inbox_bulk_decision: d => {
+      const changed = [];
+      const skipped = [];
+      const target = d.action === 'archive' ? 'archived' : 'open';
+      for (const id of new Set(d.ids)) {
+        const m = find('message', id);
+        if (!m) skipped.push({ id, code: 'not_found' });
+        else if (d.action === 'archive' && m.data.lane === 'critical') skipped.push({ id, code: 'review_required' });
+        else if ((m.data.lifecycle || 'open') === target) skipped.push({ id, code: 'unchanged' });
+        else { m.data.lifecycle = target; changed.push(id); }
+      }
+      return { changed, skipped };
+    },
     graph_connect: d => {
       calls.push(['graph_connect', d]);
       authPending = true;
@@ -1946,14 +1960,15 @@ for (const theme of ['dark', 'light']) {
     await shot(p, `${theme}-today-polish-${width}`);
     await p.click('.ws-nav button[data-route=inbox]');
     await p.waitForSelector('.ws-read-actions');
+    // The reader's actions stay on one line inside the pane at every width: what doesn't fit is in •••.
     const rows = await p.evaluate(() => {
       const bar = document.querySelector('.ws-read-actions');
-      const tops = [...bar.querySelectorAll(':scope > *, .ws-read-lane > *')].map(el => Math.round(el.getBoundingClientRect().top));
-      const lane = bar.querySelector('.ws-read-lane').getBoundingClientRect();
-      const btn = bar.querySelector('[data-action="commitment"]').getBoundingClientRect();
-      return { sameRow: btn.top >= lane.top - 1 && btn.bottom <= lane.bottom + 1, tops };
+      const box = bar.getBoundingClientRect();
+      const shown = [...bar.children].filter(el => el.getBoundingClientRect().height > 0);
+      const tops = new Set(shown.map(el => Math.round(el.getBoundingClientRect().top)));
+      return { oneLine: tops.size === 1, inside: shown.every(el => el.getBoundingClientRect().right <= box.right + 1), labels: shown.map(el => el.textContent.trim()) };
     });
-    assert(rows.sameRow, `the commitment button wrapped away from the lane picker: ${JSON.stringify(rows)}`);
+    assert(rows.oneLine && rows.inside, `the reader's actions wrapped or overflow: ${JSON.stringify(rows)}`);
     await shot(p, `${theme}-inbox-actions-${width}`);
     await n.context.close().catch(() => {});
     const none = await open({ theme, width, height, ai: 'none', codemie: 'fresh', localPrefs: introduced });
@@ -2103,6 +2118,55 @@ for (const theme of ['dark', 'light']) {
     await page.click('.ws-lane[data-lane=fyi]');
     await page.locator('.ws-inbox-row:has-text("onerror")').click();
     assert(await page.evaluate(() => window.__xss === undefined && !document.querySelector('.ws-read img[src=x]')), 'script ran');
+  });
+
+  await check(`${theme}: View → Lanes… hides and reorders the Inbox tabs, and Reset brings them back`, async () => {
+    const tabs = () => page.locator('.ws-inbox-head .ws-lane').evaluateAll(els => els.map(el => el.dataset.lane));
+    await page.click('.ws-inbox-filters summary:has-text("View")');
+    await page.click('[data-action="inbox-lanes"]');
+    await page.waitForSelector('.ws-modal .ws-lanes-edit');
+    await page.locator('.ws-lanes-edit li[data-lane="low"] input[name="shown"]').uncheck();
+    await page.locator('.ws-lanes-edit li[data-lane="fyi"] [data-action="lanes-move"][data-dir="-1"]').click();
+    await page.locator('.ws-lanes-edit li[data-lane="fyi"] [data-action="lanes-move"][data-dir="-1"]').click();
+    await page.click('.ws-modal button[type=submit]');
+    await page.waitForSelector('.ws-modal', { state: 'detached', timeout: 3000 }).catch(() => {});
+    assert(JSON.stringify(await tabs()) === JSON.stringify(['reply', 'fyi', 'critical', 'waiting', 'decisions']), `tabs ${await tabs()}`);
+    // At least one lane must stay.
+    await page.click('.ws-inbox-filters summary:has-text("View")');
+    await page.click('[data-action="inbox-lanes"]');
+    for (const box of await page.locator('.ws-lanes-edit input[name="shown"]').all()) await box.uncheck();
+    await page.click('.ws-modal button[type=submit]');
+    assert(/at least one lane/i.test(await page.locator('.ws-modal .ws-modal-error').innerText()), 'nothing shown is refused');
+    await page.click('[data-action="lanes-reset"]');
+    await page.click('.ws-modal button[type=submit]');
+    await page.waitForSelector('.ws-modal', { state: 'detached', timeout: 3000 }).catch(() => {});
+    assert(JSON.stringify(await tabs()) === JSON.stringify(['reply', 'critical', 'waiting', 'fyi', 'low', 'decisions']), `reset ${await tabs()}`);
+  });
+
+  await check(`${theme}: Mark all as done empties the tab and Undo brings back exactly those`, async () => {
+    const lifecycle = id => page.evaluate(i => window.__workspace.store.get().snapshot.records.find(r => r.kind === 'message' && r.id === i)?.data.lifecycle, id);
+    const rows = () => page.locator('.ws-inbox-row').evaluateAll(els => els.map(el => el.dataset.id).sort());
+    await page.click('.ws-segmented button[data-channel=all]');
+    await page.click('.ws-lane[data-lane=fyi]');
+    // Archived beforehand: not part of mark-all, and Undo leaves it archived.
+    await page.evaluate(() => window.__workspace.store.mutate('inbox_decision', { id: 'm-fyi-2', action: 'archive' }));
+    await page.waitForSelector('.ws-inbox-row[data-id="m-fyi-2"]', { state: 'detached', timeout: 3000 });
+    const before = await rows();
+    assert(before.length > 1, `fyi rows ${before}`);
+    const control = page.locator('.ws-inbox-bulk > [data-action="inbox-mark-all"]');
+    assert(await page.locator('.ws-inbox-bulk-count').innerText() === `${before.length} conversations`, `bar says ${await page.locator('.ws-inbox-bulk-count').innerText()}`);
+    assert((await control.innerText()).trim() === 'Mark all as done', `control says ${await control.innerText()}`);
+    await control.click();
+    await page.waitForSelector(`.ws-toast:has-text("Marked ${before.length} done.") .ws-toast-action:has-text("Undo")`, { timeout: 3000 });
+    await page.waitForSelector('.ws-inbox-row', { state: 'detached', timeout: 3000 });
+    assert(await control.count() === 0, 'the control stays on an empty tab');
+    await page.click(`.ws-toast:has-text("Marked ${before.length} done.") .ws-toast-action`);
+    await page.waitForFunction(n => document.querySelectorAll('.ws-inbox-row').length === n, before.length, { timeout: 3000 });
+    assert(JSON.stringify(await rows()) === JSON.stringify(before), `Undo brought back ${await rows()}`);
+    assert(await lifecycle('m-fyi-2') === 'archived', 'Undo restored a message archived before');
+    await shot(page, `${theme}-inbox-mark-all`);
+    await page.evaluate(() => window.__workspace.store.mutate('inbox_decision', { id: 'm-fyi-2', action: 'restore' }));
+    await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove()));
   });
 
   await check(`${theme}: Settings shows profile, automatic sources and toggles`, async () => {
@@ -2285,7 +2349,9 @@ for (const theme of ['dark', 'light']) {
     await page.keyboard.press('Enter');
     await page.waitForSelector('#draft-options');
     await page.keyboard.press('Tab');
-    assert(await page.evaluate(() => document.activeElement?.dataset.draftIntent === 'reply'), 'Tab stays inside the popover');
+    assert(await page.evaluate(() => !!document.activeElement?.closest('#draft-options')), 'Tab stays inside the popover');
+    // The panel opens on one box; intent, tone and length wait behind More options.
+    assert(await page.locator('#draft-options [data-draft-intent]').count() === 0, 'options hidden until asked for');
     const geometry = await page.evaluate(() => {
       const pop = document.getElementById('draft-options').getBoundingClientRect();
       const trigger = document.querySelector('[data-action="ai-draft-options"]').getBoundingClientRect();
@@ -2294,6 +2360,8 @@ for (const theme of ['dark', 'light']) {
     const [l, t, r, b] = geometry.pop;
     assert(l >= 0 && t >= 0 && r <= geometry.vw && b <= geometry.vh, `popover off screen ${JSON.stringify(geometry)}`);
     assert(Math.abs(r - geometry.trigger[2]) < 2 && (t >= geometry.trigger[3] || b <= geometry.trigger[1]), `popover not anchored ${JSON.stringify(geometry)}`);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent="propose_times"]');
     await page.click('[data-draft-intent="propose_times"]');
     assert(await page.locator('#draft-free-times').isChecked(), 'Propose times suggests free times');
     assert(await page.locator('#draft-use-skill').isChecked(), 'a set-up Reply skill is used by default');
@@ -2329,6 +2397,21 @@ for (const theme of ['dark', 'light']) {
     assert(!/^\s*(Hi|Hello|Dear) |Best regards|Kind regards/i.test(await page.locator('#reply-body').inputValue()), 'a Teams draft reads like a letter');
     await page.waitForTimeout(250);
     await shot(page, `${theme}-draft-result`);
+    // Revise: what should change goes with the box's current text; the result replaces it,
+    // shows what changed, and Undo revision brings the earlier text back.
+    const before = await page.locator('#reply-body').inputValue();
+    await plan(page, { outcome: 'hold' });
+    await page.fill('#draft-revise', 'say 11:00 works');
+    await page.press('#draft-revise', 'Enter');
+    await page.waitForSelector('.ws-draft-revise [data-action="ai-draft-revise"]:has-text("Revising…")', { timeout: 4000 });
+    const revise = (await lastCall(page, 'ai_draft')).revise;
+    assert(revise?.text === before.trim() && revise?.change === 'say 11:00 works', `revise request ${JSON.stringify(revise)}`);
+    await page.evaluate(() => window.__finishDraft({ outcome: 'ok', text: 'Yes, 11:00 works for me.', questions: [] }));
+    await page.waitForFunction(() => document.getElementById('reply-body')?.value === 'Yes, 11:00 works for me.', null, { timeout: 4000 });
+    assert(await page.locator('.ws-draft-diff ins').count() > 0, 'what changed is shown');
+    await shot(page, `${theme}-draft-revised`);
+    await page.click('[data-action="ai-draft-restore"]:has-text("Undo revision")');
+    await page.waitForFunction(t => document.getElementById('reply-body')?.value === t, before, { timeout: 4000 });
     // A re-render puts keyboard focus back on the exact control, never on its sibling.
     await page.focus(`[data-action="ai-draft-choice"][data-option="Sorry, I can't make 11:00"]`);
     await page.evaluate(() => window.__workspace.render());
@@ -2537,6 +2620,8 @@ for (const theme of ['dark', 'light']) {
       localStorage.setItem('codemie.draft.options.chat', JSON.stringify({ intent: 'reply', tone: 'neutral', length: 'short', includeFreeTimes: false, useSkill: false }));
     });
     await openOptions(page);
+    await page.click('#draft-options [data-action="ai-draft-more"]');
+    await page.waitForSelector('#draft-options [data-draft-intent]');
     assert(await page.locator('#draft-use-skill').count() === 0, 'the box is offered without a status');
     await plan(page, { outcome: 'hold' });
     await page.click('#draft-options [data-action="ai-draft"]');
@@ -2615,7 +2700,7 @@ for (const theme of ['dark', 'light']) {
   await check(`${theme}: summary flow`, async () => {
     await page.click('.ws-inbox-row[data-id="m-reply-2"]');
     await page.waitForSelector('.ws-read[data-message-id="m-reply-2"]');
-    assert(await page.locator('[data-action="ai-summarize"]').count() === 0, 'Summarize on a one-message conversation');
+    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"][disabled]').count() === 1, 'Summarize keeps its place, disabled, on a one-message conversation');
     await page.click('.ws-inbox-row[data-id="m-reply-1"]');
     await page.waitForSelector('.ws-read[data-message-id="m-reply-1"] .ws-read-actions [data-action="ai-summarize"]');
     assert(/Summarize/.test(await text(page, '.ws-read-actions [data-action="ai-summarize"]')), 'label');
@@ -2626,7 +2711,7 @@ for (const theme of ['dark', 'light']) {
     await page.click('[data-action="ai-summarize"]');
     await page.waitForSelector('.ws-summary .ws-draft-running:has-text("Summarizing with CodeMie · Haiku 4.5")', { timeout: 4000 });
     assert((await lastCall(page, 'ai_summarize')).sourceId === 'm-reply-1', 'summarize request');
-    assert(await page.locator('[data-action="ai-summarize"]').count() === 0, 'a second Summarize while running');
+    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"][disabled][aria-busy="true"]:has-text("Summarizing…")').count() === 1, 'the button stays, says it is running and cannot start a second run');
     await page.waitForTimeout(1100);
     assert(/\d+ s/.test(await text(page, '.ws-summary .ws-draft-running')), 'elapsed seconds');
     assert(await page.locator('.ws-summary .ws-draft-running [data-action="ai-draft-stop"]').count() === 1, 'Stop');
@@ -2638,7 +2723,8 @@ for (const theme of ['dark', 'light']) {
     assert(await page.locator('.ws-summary [data-action="summary-ask-commit"]').count() === 2, 'asks');
     assert(/Due Fri, Nov 20/.test(await text(page, '.ws-summary')), 'formatted due date');
     assert(/Summarized with CodeMie · Haiku 4\.5 · 3 s · from 5 messages/.test(await text(page, '.ws-summary')), 'provenance');
-    assert(await page.locator('.ws-read-actions [data-action="ai-summarize"]').count() === 0, 'the button stays after a summary');
+    assert(await page.locator('.ws-read-actions [data-action="summary-toggle"][aria-expanded="true"]:has-text("Summary")').count() === 1, 'after a summary the button toggles its panel');
+    assert(await page.evaluate(() => document.querySelector('.ws-read-actions').compareDocumentPosition(document.querySelector('.ws-summary')) & Node.DOCUMENT_POSITION_FOLLOWING), 'the panel opens under the action row');
     // The card sits above the thread.
     assert(await page.evaluate(() => document.querySelector('.ws-summary').compareDocumentPosition(document.querySelector('.ws-thread')) & Node.DOCUMENT_POSITION_FOLLOWING), 'card below the thread');
     await page.waitForTimeout(250);
@@ -2653,9 +2739,12 @@ for (const theme of ['dark', 'light']) {
     await page.click('.ws-nav button[data-route=inbox]');
     await page.waitForSelector('.ws-summary .ws-summary-added');
     // Collapse and expand.
-    await page.click('[data-action="summary-toggle"]');
+    await page.click('.ws-read-actions [data-action="summary-toggle"]');
+    await page.waitForSelector('#summary-body', { state: 'hidden', timeout: 3000 }).catch(() => {});
     assert(await page.locator('#summary-body').isHidden(), 'collapsed');
-    await page.click('[data-action="summary-toggle"]');
+    assert(await page.locator('.ws-read-actions [data-action="summary-toggle"][aria-expanded="false"]').count() === 1, 'the button says the panel is hidden');
+    await page.click('.ws-read-actions [data-action="summary-toggle"]');
+    await page.waitForSelector('#summary-body', { state: 'visible', timeout: 3000 }).catch(() => {});
     assert(await page.locator('#summary-body').isVisible(), 'expanded');
   });
 

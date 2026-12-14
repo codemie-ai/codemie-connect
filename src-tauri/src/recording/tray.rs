@@ -145,12 +145,13 @@ pub fn tray_icon(state: &TrayState) -> TrayIcon {
     }
 }
 
-/// The tooltip: "CodeMie Connect: ● Recording · Weekly sync · since 10:02".
-pub fn tray_tooltip(state: &TrayState) -> String {
+/// What the tooltip says of the recorder: "CodeMie Connect: ● Recording · Weekly sync · since
+/// 10:02". `None` when there is nothing to say, and the tooltip stays as it is.
+pub fn tray_tooltip(state: &TrayState) -> Option<String> {
     if !shown(state) {
-        return "CodeMie Connect".into();
+        return None;
     }
-    match &state.recorder {
+    Some(match &state.recorder {
         RecorderState::Recording { .. } => format!(
             "CodeMie Connect: ● Recording · {} · since {}",
             state.title, state.since
@@ -164,8 +165,8 @@ pub fn tray_tooltip(state: &TrayState) -> String {
             state.title,
             (progress * 100.0).floor() as i64
         ),
-        RecorderState::Idle { call: None } => "CodeMie Connect".into(),
-    }
+        RecorderState::Idle { call: None } => return None,
+    })
 }
 
 /// The icon's pixels with a dot of `rgb` in its lower right corner (RGBA, `w` × `h`). The glyph
@@ -240,8 +241,8 @@ mod tests {
         );
         assert_eq!(tray_icon(&s), TrayIcon::Recording);
         assert_eq!(
-            tray_tooltip(&s),
-            "CodeMie Connect: ● Recording · Weekly sync · since 10:02"
+            tray_tooltip(&s).as_deref(),
+            Some("CodeMie Connect: ● Recording · Weekly sync · since 10:02")
         );
         // Not recording: Quit says so plainly.
         let idle = tray_menu(&state(true, RecorderState::default()));
@@ -362,7 +363,7 @@ mod tests {
                 ]
             );
             assert_eq!(tray_icon(&s), TrayIcon::Plain);
-            assert_eq!(tray_tooltip(&s), "CodeMie Connect");
+            assert_eq!(tray_tooltip(&s), None);
         }
     }
 
@@ -385,8 +386,8 @@ mod tests {
         );
         assert_eq!(tray_icon(&s), TrayIcon::Recording);
         assert_eq!(
-            tray_tooltip(&s),
-            "CodeMie Connect: ● Recording · Weekly sync · since 10:02"
+            tray_tooltip(&s).as_deref(),
+            Some("CodeMie Connect: ● Recording · Weekly sync · since 10:02")
         );
     }
 }

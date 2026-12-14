@@ -15,10 +15,10 @@ import { GRID, todayOf } from './today-grid.js';
 import { activateTab, loadDock, saveDock, setCollapsed, visibleTabs } from './dock-model.js';
 import { attachDock } from './dock-controller.js';
 import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from './view-calendar.js';
-import { inbox, filteredMessages, snoozeUntil, draftChecks, INBOX_DOCK } from './view-inbox.js';
+import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
-  replySkillReady, withSkillOption,
+  replySkillReady, withSkillOption, claudeText,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
@@ -97,7 +97,7 @@ const store = invoke ? createStore(watched, { optimistic: OPTIMISTIC, deltas: tr
 const state = {
   route: 'today', settingsTab: 'general', settingsQuery: '',
   calendarMode: localPref('codemie.calendar.mode', 'week'), calendarDate: new Date(),
-  lane: 'reply', channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
+  lanePrefs: localJson('codemie.inbox.lanes', null), lane: effectiveLane(localJson('codemie.inbox.lanes', null), 'reply'), channel: 'all', search: '', showArchived: false, showSnoozed: false, inboxLimit: 200, selectedMessage: null, selectedKey: null,
   // The composer's Reply all choice ({id, all}) for the message open, when the person made one.
   replyAllChoice: null,
   appVersion: '', updateStatus: '', updateBusy: false,
@@ -365,6 +365,7 @@ function captureScroll() {
     panels: q('.ws-settings-panels')?.scrollTop || 0,
     tab: q('.ws-settings-nav [aria-current=page]')?.dataset.tab,
     board: q('.ws-task-board')?.scrollLeft || 0,
+    lanes: q('.ws-inbox-head .ws-lanes')?.scrollLeft || 0,
     drawer: q('.ws-task-drawer-body')?.scrollTop || 0,
     drawerId: state.tasks.drawer,
     // The Analytics session drawer and its side panel keep their place while the same session shows.
@@ -391,6 +392,7 @@ function restoreScroll(saved) {
   if (q('.ws-main')) q('.ws-main').scrollTop = saved.main;
   if (q('.ws-main-nav')) q('.ws-main-nav').scrollTop = saved.menu;
   if (q('.ws-task-board')) q('.ws-task-board').scrollLeft = saved.board;
+  if (q('.ws-inbox-head .ws-lanes')) q('.ws-inbox-head .ws-lanes').scrollLeft = saved.lanes || 0;
   if (q('.ws-task-drawer-body') && saved.drawerId === state.tasks.drawer) q('.ws-task-drawer-body').scrollTop = saved.drawer;
   if (saved.inspectorId && q('.ws-drawer[data-event]')?.dataset.event === saved.inspectorId) q('.ws-drawer-body').scrollTop = saved.inspector;
   if (saved.anSession && saved.anSession === analyticsUi?.data.session?.id) {
@@ -569,6 +571,7 @@ async function render() {
     }
   }
   placeDraftPopover();
+  syncLaneEdges(true);
   // Plugins' call slots follow the meeting the Meetings page shows (Echo's call page), told when
   // it changes.
   const call = state.route === 'meetings' ? shownCall(s, ctx) : null;
@@ -1253,7 +1256,10 @@ function renderAround(container, next, keep) {
 // ---------------------------------------------------------------- reply drafts (DESIGN 6.4)
 
 const draftUi = key => (state.drafts[key] ||= {});
+const claudeTextOf = key => claudeText(latestDraft(snap(), key), state.drafts[key]);
 const rememberedOptions = channel => readOptions(localPref(optionsKey(channel), null), channel);
+const syncDraftOptions = () => { state.draftOptions = { mail: rememberedOptions('mail'), chat: rememberedOptions('chat') }; };
+syncDraftOptions();
 
 /** Whether a draft would use the Reply skill (spec 5.2); null when the status could not be read. */
 const replySkillStatus = () => store.query('skill_pack_status', {}).then(replySkillReady, () => null);
@@ -1303,10 +1309,12 @@ function rememberDraftBaseline(s) {
 }
 
 /** Queues a draft; the first draft without a chosen Claude opens the chooser, then retries once. */
-async function startDraft(m, options, instructions = '') {
+async function startDraft(m, options, instructions = '', revise = null) {
   if (!m) throw new Error('This conversation is no longer available. Refresh and try again.');
+  // A fresh draft is not a revision: its result offers no Undo revision.
+  if (!revise) draftUi(draftKeyOf(m)).revising = null;
   try {
-    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions)));
+    await withClaudeChoice(() => mutate('ai_draft', draftRequest(m, options, instructions, revise)));
   } catch (err) {
     // Closing the chooser is an answer, not an error.
     if (err?.code === 'needs_choice' || err?.class === 'needs_choice') return;
@@ -1349,7 +1357,7 @@ function syncReplyBox(field) {
   const form = field.closest('form');
   const checks = form?.querySelector('[data-draft-checks]');
   if (!checks || !store?.get()) return;
-  checks.innerHTML = draftChecks(field.value, latestDraft(snap(), form.dataset.key)?.data.text);
+  checks.innerHTML = draftChecks(field.value, claudeTextOf(form.dataset.key));
   checks.closest('.ws-draft-todo').hidden = !checks.innerHTML.trim() && !form.querySelector('.ws-draft-questions');
 }
 
@@ -1361,13 +1369,17 @@ function placeDraftPopover() {
   const t = trigger.getBoundingClientRect();
   const margin = 12;
   const gap = 6;
-  const height = pop.offsetHeight;
+  // Its full height even while a cap from an earlier placement makes it scroll.
+  const height = Math.max(pop.offsetHeight, pop.scrollHeight + 2);
   const below = innerHeight - t.bottom - gap - margin;
   const above = t.top - gap - margin;
-  const top = below >= height || below >= above ? t.bottom + gap : t.top - gap - Math.min(height, above);
-  pop.style.top = `${Math.max(margin, Math.min(top, innerHeight - margin - Math.min(height, innerHeight - 2 * margin)))}px`;
+  // Where neither side fits it, the popover takes the roomier side and scrolls inside.
+  const under = below >= height || below >= above;
+  const room = Math.max(0, under ? below : above);
+  const top = under ? t.bottom + gap : t.top - gap - Math.min(height, room);
+  pop.style.top = `${Math.max(margin, top)}px`;
   pop.style.left = `${Math.max(margin, Math.min(t.right - pop.offsetWidth, innerWidth - margin - pop.offsetWidth))}px`;
-  pop.style.maxHeight = `${innerHeight - 2 * margin}px`;
+  pop.style.maxHeight = `${room}px`;
 }
 
 async function openDraftPopover(m) {
@@ -2153,6 +2165,25 @@ function scheduleDialog() {
   });
 }
 
+/** View → Lanes…: show, hide and order the Inbox lanes, saved on this computer. */
+function lanesDialog() {
+  openModal({
+    title: 'Inbox lanes',
+    subtitle: 'Choose which lanes show as tabs, and their order.',
+    body: lanesDialogBody(state.lanePrefs),
+    submit: 'Save',
+    footerExtra: button('Reset to default', { action: 'lanes-reset', variant: 'ghost' }),
+    onSubmit: async f => {
+      const shown = f.getAll('shown');
+      if (!shown.length) throw new Error('Keep at least one lane shown.');
+      state.lanePrefs = lanesFromForm(f.getAll('order'), shown, f.getAll('hideEmpty'));
+      setLocalPref('codemie.inbox.lanes', JSON.stringify(state.lanePrefs));
+      state.lane = effectiveLane(state.lanePrefs, state.lane);
+      return render();
+    },
+  });
+}
+
 function ruleDialog() {
   openModal({
     title: 'Add a critical rule',
@@ -2228,6 +2259,11 @@ function selectMessage(id) {
   const m = getRecord('message', id);
   state.selectedKey = m ? messageKey(m) : null;
   state.selectedMessage = id;
+  // Opening a Critical message (a click or the arrow keys, never the automatic first row) is the
+  // sign it was seen: it acknowledges the incident and cancels its repeat reminder.
+  for (const x of m ? rowMessages(id) : []) {
+    if (x.data.lane === 'critical' && !x.data.acknowledgedAt) store.mutate('inbox_decision', { id: x.id, action: 'acknowledge' }).catch(fail);
+  }
   return render().then(() => root.querySelector('.ws-inbox-row.ws-selected')?.scrollIntoView({ block: 'nearest' }));
 }
 
@@ -2363,6 +2399,13 @@ async function handle(action, el, ev) {
     case 'theme-toggle': return mutate('settings_update', { theme: document.documentElement.classList.contains('dark') ? 'light' : 'dark' });
     case 'terminal-toggle': return terminalDock?.toggle();
     case 'setting-toggle': return mutate('settings_update', { [el.dataset.key]: el.checked }).catch(err => { el.checked = !el.checked; throw err; });
+    case 'menu-bar-toggle': {
+      if (el.dataset.key === 'show') return mutate('settings_update', { menuBar: { show: el.checked } }).catch(err => { el.checked = !el.checked; throw err; });
+      const id = el.dataset.source;
+      const off = (snap()?.settings?.menuBar?.off || []).filter(x => x !== id);
+      if (!el.checked) off.push(id);
+      return mutate('settings_update', { menuBar: { off } }).catch(err => { el.checked = !el.checked; throw err; });
+    }
     case 'zone-detect': await mutate('settings_update', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }); return toast('Time zone updated.', 'success');
     case 'focus': {
       const minutes = Number(el.dataset.minutes || 0);
@@ -2411,6 +2454,27 @@ async function handle(action, el, ev) {
 
     // Inbox
     case 'lane': state.lane = el.dataset.lane; state.selectedMessage = null; return render();
+    case 'lanes-reset': {
+      const list = el.closest('form').querySelector('.ws-lanes-edit');
+      list.outerHTML = lanesDialogBody(null).replace(/^[^]*?(?=<ol)/, '');
+      return undefined;
+    }
+    case 'inbox-lanes': el.closest('details')?.removeAttribute('open'); return lanesDialog();
+    // In the Lanes dialog: move a row up or down, then keep the ends' arrows disabled.
+    case 'lanes-move': {
+      const li = el.closest('li');
+      const to = Number(el.dataset.dir) < 0 ? li.previousElementSibling : li.nextElementSibling?.nextElementSibling;
+      li.parentElement.insertBefore(li, to || null);
+      const rows = [...li.parentElement.children];
+      rows.forEach((row, i) => {
+        row.querySelector('[data-dir="-1"]').disabled = i === 0;
+        row.querySelector('[data-dir="1"]').disabled = i === rows.length - 1;
+      });
+      el.focus();
+      return undefined;
+    }
+    // Instant, not smooth: every click re-renders right after, keeping the strip where it is then.
+    case 'lanes-scroll': { const strip = el.parentElement.querySelector('.ws-lanes'); strip.scrollLeft += Number(el.dataset.dir) * strip.clientWidth * 0.7; syncLaneEdges(); return undefined; }
     case 'channel': state.channel = el.dataset.channel; state.selectedMessage = null; return render();
     case 'select-message': return selectMessage(id);
     case 'open-message': {
@@ -2433,6 +2497,13 @@ async function handle(action, el, ev) {
       await decideRow(id, { action: restore ? 'restore' : 'archive' });
       return toast(restore ? 'Moved back to the Inbox.' : 'Marked done.', 'success');
     }
+    // Every message the tab shows, archived in one write; Undo restores exactly what changed.
+    case 'inbox-mark-all': {
+      el.closest('details')?.removeAttribute('open');
+      const r = await mutate('inbox_bulk_decision', { ids: markAllIds(snap(), state), action: 'archive' });
+      if (!r.changed.length) return toast('Nothing to mark done.', 'info');
+      return toast(`Marked ${r.changed.length} done.`, 'success', { label: 'Undo', run: () => mutate('inbox_bulk_decision', { ids: r.changed, action: 'restore' }) });
+    }
     case 'message-snooze': {
       const until = snoozeUntil(el.dataset.preset);
       el.closest('details')?.removeAttribute('open');
@@ -2448,16 +2519,21 @@ async function handle(action, el, ev) {
     case 'inbox-reply-all':
       state.replyAllChoice = { id, all: el.value === 'all' };
       return undefined;
+    // The reader's Move to ▾ menu. Moving a Critical message out is itself the sign it was seen,
+    // so it acknowledges the incident (stops its pending reminder) with no extra step.
     case 'message-lane': {
-      const m = getRecord('message', id);
-      const lane = el.value;
-      const run = () => decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
-      if (m?.data.lane === 'critical' && lane !== 'critical') {
-        el.value = m.data.lane;
-        return confirmModal({ title: 'Acknowledge and move?', text: 'Acknowledging stops this incident’s pending reminders. The move applies to Connect.', confirm: 'Acknowledge and move', onConfirm: run });
-      }
-      await run();
+      el.closest('details')?.removeAttribute('open');
+      const lane = el.dataset.lane || el.value;
+      if (getRecord('message', id)?.data.lane === lane) return undefined;
+      await decideRow(id, { action: 'lane', lane }, x => (x.data.lane === 'critical' && lane !== 'critical' ? { acknowledge: true } : {}));
       return toast(`Moved to ${LANES.find(([k]) => k === lane)?.[1] || lane}.`, 'success');
+    }
+    case 'message-copy-link': {
+      el.closest('details')?.removeAttribute('open');
+      const url = getRecord('message', id)?.data.url;
+      if (!url) return toast('This message has no link to copy.', 'info');
+      await navigator.clipboard.writeText(url);
+      return toast('Link copied.', 'success');
     }
     case 'message-ack': await decideRow(id, { action: 'acknowledge' }); return;
     case 'commitment': return commitmentDialog(id ? getRecord('message', id) : null);
@@ -2496,12 +2572,45 @@ async function handle(action, el, ev) {
     case 'ai-draft-free-times': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, includeFreeTimes: el.checked }; return;
     case 'ai-draft-skill': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useSkill: el.checked }; return;
     case 'ai-draft-cancel': return closeDraftPopover();
+    // The main half of Draft with AI: draft now with the remembered options.
+    case 'ai-draft-now': {
+      const m = getRecord('message', id);
+      if (state.draftPopover) await closeDraftPopover(false);
+      await startDraft(m, withSkillOption(rememberedOptions(m?.data.channel), await replySkillStatus()));
+      document.getElementById('reply-body')?.focus({ preventScroll: true });
+      return;
+    }
+    case 'ai-draft-more': {
+      if (!state.draftPopover) return;
+      state.draftPopover.more = !state.draftPopover.more;
+      return render();
+    }
+    // Revise the draft in the box: what the field (or a quick chip) says should change.
+    case 'ai-draft-revise': {
+      const m = getRecord('message', id);
+      const key = draftKeyOf(m);
+      const field = document.getElementById('reply-body');
+      const input = document.getElementById('draft-revise');
+      const change = (el.dataset.change || input?.value || '').trim();
+      if (!change) { input?.focus(); return; }
+      const text = field?.value ?? '';
+      if (!text.trim()) return toast('There is no draft to revise yet.', 'info');
+      const ui = draftUi(key);
+      // The box as it is now is where the revision starts; its result replaces it and offers Undo.
+      ui.revising = text;
+      ui.baseline = text;
+      if (!el.dataset.change) ui.reviseText = '';
+      if (text !== savedReply(s, m)?.data.text) await saveReply(m, text);
+      const options = latestDraft(s, key)?.data.options || rememberedOptions(m.data.channel);
+      return startDraft(m, options, '', { text, change });
+    }
     case 'ai-draft': {
       const pop = state.draftPopover;
       if (!pop) return;
       const m = getRecord('message', pop.id);
       // A skill choice made earlier is kept while the box is not shown.
       setLocalPref(optionsKey(m?.data.channel), JSON.stringify({ ...rememberedOptions(m?.data.channel), ...pop.options }));
+      syncDraftOptions();
       closeDraftPopover(false);
       await startDraft(m, pop.options, pop.instructions);
       document.getElementById('reply-body')?.focus({ preventScroll: true });
@@ -2534,12 +2643,11 @@ async function handle(action, el, ev) {
       dismissDraftError(id);
       return startSummary(getRecord('message', job?.payload?.request?.sourceId) || getRecord('message', state.selectedMessage));
     }
+    // The reader's Summary ▴/▾ button shows or hides the summary panel under the row.
     case 'summary-toggle': {
       const ui = (state.summaryUi[el.dataset.key] ||= {});
       ui.collapsed = !ui.collapsed;
-      el.setAttribute('aria-expanded', String(!ui.collapsed));
-      document.getElementById('summary-body')?.toggleAttribute('hidden', ui.collapsed);
-      return;
+      return render();
     }
     case 'summary-ask-commit': {
       const key = el.dataset.key;
@@ -2581,7 +2689,7 @@ async function handle(action, el, ev) {
       const field = document.getElementById('reply-body');
       if (!field) return;
       const index = Number(el.dataset.index);
-      const aiText = latestDraft(s, field.closest('form').dataset.key)?.data.text;
+      const aiText = claudeTextOf(field.closest('form').dataset.key);
       if (action === 'ai-draft-gap') {
         const gap = draftGaps(field.value, aiText)[index];
         field.focus();
@@ -2600,7 +2708,7 @@ async function handle(action, el, ev) {
       const m = getRecord('message', id);
       const text = document.getElementById('reply-body')?.value || '';
       if (!text.trim()) throw new Error('Write a reply first.');
-      const open = unfinishedParts(text, latestDraft(s, draftKeyOf(m))?.data.text);
+      const open = unfinishedParts(text, claudeTextOf(draftKeyOf(m)));
       if (open.length) return confirmUnfinished(open, { submit: 'Copy anyway', then: () => copyReply(m, text) });
       return copyReply(m, text);
     }
@@ -2665,7 +2773,7 @@ async function submitForm(form) {
       if (replyInFlight.has(key)) return undefined;
       if ([...sending.values()].some(w => w.sourceId === id)) return toast('Your reply is on its way.', 'info');
       const body = String(f.get('body') || '');
-      const open = unfinishedParts(body, latestDraft(snap(), key)?.data.text);
+      const open = unfinishedParts(body, claudeTextOf(key));
       if (open.length) return confirmUnfinished(open, { submit: 'Review anyway', then: () => prepareReply(id, body) });
       replyInFlight.add(key);
       try {
@@ -2860,6 +2968,10 @@ document.addEventListener('input', ev => {
     const count = ev.target.closest('form')?.querySelector('[data-auto-count]');
     if (count) count.textContent = `${ev.target.value.length.toLocaleString('en-US')} / 4,000`;
   }
+  if (ev.target.id === 'draft-revise') {
+    const key = ev.target.closest('form')?.dataset.key;
+    if (key) draftUi(key).reviseText = ev.target.value;
+  }
   if (ev.target.id === 'draft-instructions' && state.draftPopover) {
     state.draftPopover.instructions = ev.target.value;
     const count = document.querySelector('[data-draft-count]');
@@ -2918,6 +3030,40 @@ document.addEventListener('dragstart', released, true);
 window.addEventListener('resize', placeDraftPopover);
 window.addEventListener('resize', measureToday);
 document.addEventListener('scroll', placeDraftPopover, true);
+// Enter in "What should change?" revises the draft, as its Revise button does.
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter' || ev.isComposing || ev.target?.id !== 'draft-revise') return;
+  ev.preventDefault();
+  ev.target.closest('.ws-draft-revise')?.querySelector('.ws-draft-revise-row [data-action="ai-draft-revise"]')?.click();
+});
+
+/** The Inbox lane strip: marks which side has hidden lanes (for the fade and the ‹ › buttons) and,
+ *  after a render that changed the lane, brings the selected lane into view. */
+let revealedLane = null;
+function syncLaneEdges(reveal = false) {
+  const strip = root.querySelector('.ws-lanes-strip');
+  const lanes = strip?.querySelector('.ws-lanes');
+  if (!lanes) return;
+  // Only when the lane changed (or the strip first shows): the user's own scrolling is left alone.
+  if (reveal && revealedLane !== state.lane) {
+    revealedLane = state.lane;
+    const on = lanes.querySelector('[aria-selected=true]');
+    if (on && (on.offsetLeft < lanes.scrollLeft || on.offsetLeft + on.offsetWidth > lanes.scrollLeft + lanes.clientWidth)) {
+      lanes.scrollLeft = on.offsetLeft - (lanes.clientWidth - on.offsetWidth) / 2;
+    }
+  }
+  strip.classList.toggle('ws-more-left', lanes.scrollLeft > 2);
+  strip.classList.toggle('ws-more-right', lanes.scrollLeft + lanes.clientWidth < lanes.scrollWidth - 2);
+}
+document.addEventListener('scroll', ev => { if (ev.target?.matches?.('.ws-inbox-head .ws-lanes')) syncLaneEdges(); }, true);
+window.addEventListener('resize', () => syncLaneEdges());
+// A mouse wheel turns vertically: over the lane strip it scrolls the strip sideways instead.
+document.addEventListener('wheel', ev => {
+  const lanes = ev.target.closest?.('.ws-inbox-head .ws-lanes');
+  if (!lanes || lanes.scrollWidth <= lanes.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+  ev.preventDefault();
+  lanes.scrollLeft += ev.deltaY;
+}, { passive: false });
 
 // ⋯ and the other ws-menu menus: one open at a time; a click anywhere else closes it, and so
 // does Escape, which puts focus back on its button.
