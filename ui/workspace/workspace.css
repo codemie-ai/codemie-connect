@@ -3940,7 +3940,9 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .ws-tl-items{display:grid;gap:6px;margin-top:12px}
 
 /* ---------------------------------------------------------------- Meeting recording (prototypes/meeting-recording) */
-@keyframes rec-pulse{50%{opacity:.4}}
+/* The live dot breathes slowly; red is kept for it (and the danger button), the controls around
+   it stay neutral, on a faint red tint while a meeting records. */
+@keyframes rec-breathe{0%,100%{opacity:1}50%{opacity:.45}}
 @keyframes rec-in{from{opacity:0;transform:translateY(4px);background:color-mix(in srgb,var(--ws-green) 10%,transparent)}}
 @keyframes rec-flash{0%,40%{background:color-mix(in srgb,var(--ws-amber) 16%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-amber) 50%,transparent)}100%{background:transparent;box-shadow:0 0 0 1px transparent}}
 @keyframes rec-level{from{height:3px}to{height:20px}}
@@ -3961,22 +3963,22 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-ctl-bar{flex:0 0 72px}
 
 .rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ws-faint);flex:none}
-.rec-dot-live{background:var(--ws-red);box-shadow:0 0 0 3px color-mix(in srgb,var(--ws-red) 22%,transparent);animation:rec-pulse 1.6s ease-in-out infinite}
+.rec-dot-live{background:var(--ws-red);animation:rec-breathe 2.4s ease-in-out infinite}
 .rec-dot-armed,.rec-dot-green{background:var(--ws-green)}
 .rec-amber{color:var(--ws-amber)}
 
 /* The red pill: the time and title open the popover; Stop is its own button. */
-.rec-pill{display:inline-flex;align-items:stretch;height:32px;min-width:0;border:1px solid color-mix(in srgb,var(--ws-red) 55%,transparent);border-radius:16px;background:color-mix(in srgb,var(--ws-red) 13%,var(--ws-card));color:var(--ws-text)}
+.rec-pill{display:inline-flex;align-items:stretch;height:32px;min-width:0;border:1px solid var(--ws-border-strong);border-radius:16px;background:color-mix(in srgb,var(--ws-red) 6%,var(--ws-card));color:var(--ws-text)}
 .rec-pop{display:flex;min-width:0}
 .rec-pill-main{display:inline-flex;align-items:center;gap:8px;min-width:0;padding:0 8px 0 12px;border-radius:16px 0 0 16px;font-size:12px;font-weight:600;white-space:nowrap;list-style:none;cursor:pointer}
 .rec-pill-main::-webkit-details-marker{display:none}
-.rec-pill-main:hover,.rec-pop[open]>.rec-pill-main{background:color-mix(in srgb,var(--ws-red) 10%,transparent)}
-.rec-pill-main time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ws-red)}
+.rec-pill-main:hover,.rec-pop[open]>.rec-pill-main{background:color-mix(in srgb,var(--ws-red) 8%,transparent)}
+.rec-pill-main time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--ws-text)}
 .rec-pill-title{min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .rec-pill-caret{width:12px!important;height:12px!important;color:var(--ws-muted)}
-.rec-pill-stop{display:inline-flex;align-items:center;gap:6px;padding:0 13px 0 10px;border:0;border-left:1px solid color-mix(in srgb,var(--ws-red) 35%,transparent);border-radius:0 16px 16px 0;background:none;font-size:12px;font-weight:600;color:var(--ws-text)}
-.rec-pill-stop:hover{background:color-mix(in srgb,var(--ws-red) 14%,transparent)}
-.rec-pill-stop .ws-icon{width:12px;height:12px;color:var(--ws-red)}
+.rec-pill-stop{display:inline-flex;align-items:center;gap:6px;padding:0 13px 0 10px;border:0;border-left:1px solid var(--ws-border-strong);border-radius:0 16px 16px 0;background:none;font-size:12px;font-weight:600;color:var(--ws-text)}
+.rec-pill-stop:hover{background:color-mix(in srgb,var(--ws-red) 8%,transparent)}
+.rec-pill-stop .ws-icon{width:12px;height:12px;color:var(--ws-text-2)}
 .rec-pill-compact .rec-pill-main{padding-right:6px}
 
 /* The popover under the pill. */
@@ -4035,8 +4037,8 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 /* The labelled Record button (spec addendum 2026-12-13): a red dot and "Record" in a pill tinted
    red, a little more noticeable than the icon buttons beside it. */
 .rec-dot-red{background:var(--ws-red)}
-.rec-mic-label{gap:6px;padding:0 7px 0 11px;border-radius:14px;border-color:color-mix(in srgb,var(--ws-red) 38%,var(--ws-border));background:color-mix(in srgb,var(--ws-red) 7%,transparent);color:var(--ws-text);cursor:pointer}
-.rec-mic-label:hover,.rec-mic-menu[open]>.rec-mic-label{border-color:color-mix(in srgb,var(--ws-red) 60%,var(--ws-border));background:color-mix(in srgb,var(--ws-red) 13%,transparent);color:var(--ws-text)}
+.rec-mic-label{gap:6px;padding:0 7px 0 11px;border-radius:14px;border-color:var(--ws-border-strong);background:transparent;color:var(--ws-text);cursor:pointer}
+.rec-mic-label:hover,.rec-mic-menu[open]>.rec-mic-label{border-color:var(--ws-input-hover);background:var(--ws-hover);color:var(--ws-text)}
 .rec-mic-label .rec-mic-caret{width:12px;height:12px;color:var(--ws-muted)}
 /* With a control in the centre (a meeting soon, a Teams call, a pass transcribing) the labelled
    button leaves the centre too little room: the passive sync status keeps only its icon
@@ -4054,8 +4056,10 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 :root:has(.ws-modal[open],#cm-sheet-host .cm-sheet) .rec-hint{display:none}
 /* Record a call in the Meetings list's header; a list too narrow for the label beside the title
    keeps only the red dot, with the tooltip. */
-.rec-call-btn{margin-right:4px}
-@container (max-width:360px){.rec-call-btn{width:24px;padding:0}.rec-call-label{display:none}}
+/* Outlined in the neutral border, as the secondary button's light-theme hover would turn it blue. */
+.ws-btn.rec-call-btn{margin-right:4px;border-color:var(--ws-border-strong);border-radius:12px;background:transparent;color:var(--ws-text)}
+.ws-btn.rec-call-btn:hover{border-color:var(--ws-input-hover);background:var(--ws-hover);color:var(--ws-text)}
+@container (max-width:360px){.ws-btn.rec-call-btn{width:24px;padding:0;border-radius:50%}.rec-call-label{display:none}}
 /* ---------------------------------------------------------------- Settings › Recording */
 .rec-perms{margin-top:2px;border-top:1px solid var(--ws-border);padding-top:6px}
 .rec-perms-head{display:flex;align-items:center;justify-content:space-between;padding:4px 0}
@@ -4139,13 +4143,13 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-src-marks .ws-icon,.rec-src-marks .ws-product{width:13px;height:13px}
 .rec-src-marks .ws-product{filter:grayscale(1);opacity:.75}
 .rec-tag{display:inline-block;padding:0 5px;border-radius:4px;background:var(--ws-raised);color:var(--ws-text-2);font-size:10.5px;line-height:16px;font-weight:500;white-space:nowrap}
-.rec-blink{animation:rec-pulse 1.6s ease-in-out infinite}
-.rec-row-live{border-color:color-mix(in srgb,var(--ws-red) 30%,transparent)}
-.rec-head-chip{display:inline-flex;align-items:center;gap:7px;height:24px;padding:0 2px 0 10px;border-radius:12px;background:var(--ws-red-bg);color:var(--ws-red);font-size:11px;font-weight:600;white-space:nowrap}
+.rec-blink{animation:rec-breathe 2.4s ease-in-out infinite}
+/* The row being recorded: a small tag in the row's meta line, only its dot red. */
+.rec-row-status{display:inline-flex;align-items:center;gap:5px;padding:0 6px 0 5px;border-radius:4px;background:color-mix(in srgb,var(--ws-red) 9%,var(--ws-card));color:var(--ws-text);font-weight:500;vertical-align:top}
+.rec-row-status .rec-dot{width:6px;height:6px}
+.rec-head-chip{display:inline-flex;align-items:center;gap:7px;height:24px;padding:0 10px 0 9px;border:1px solid var(--ws-border);border-radius:12px;background:color-mix(in srgb,var(--ws-red) 7%,var(--ws-card));color:var(--ws-text);font-size:11px;font-weight:600;white-space:nowrap}
 .rec-head-chip time{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
-.rec-head-chip .rec-dot{width:7px;height:7px;box-shadow:none}
-.rec-head-stop{height:20px;padding:0 9px;border:0;border-radius:10px;background:color-mix(in srgb,var(--ws-red) 16%,transparent);color:var(--ws-red);font-size:11px;font-weight:600}
-.rec-head-stop:hover{background:color-mix(in srgb,var(--ws-red) 26%,transparent)}
+.rec-head-chip .rec-dot{width:7px;height:7px}
 .rec-src-switch{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
 .rec-src-only{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card-2);font-size:12px;font-weight:600}
 .rec-src-only .ws-icon{width:14px;height:14px;color:var(--ws-muted)}
@@ -4211,11 +4215,16 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-audio-row strong{font-size:13px;font-weight:600}
 .rec-audio-row small{font-size:11.5px;color:var(--ws-muted)}
 .rec-audio-gone strong{font-weight:500;color:var(--ws-text-2)}
-.rec-part-note{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--ws-amber) 45%,transparent);border-radius:8px;background:var(--ws-amber-bg);font-size:12px;line-height:17px;color:var(--ws-text-2)}
+.rec-part-note{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 10px;border:1px solid var(--ws-border);border-radius:8px;background:color-mix(in srgb,var(--ws-amber) 7%,var(--ws-card));font-size:12px;line-height:17px;color:var(--ws-text-2)}
 .rec-part-note>.ws-icon{width:14px;height:14px;flex:none;margin-top:1px;color:var(--ws-amber)}
 .rec-part-note>span:not(.rec-dot){flex:1;min-width:0}
 .rec-part-note>.rec-dot{margin-top:5px}
-.rec-note-close{flex:none;margin:-4px -6px -4px 0}
+.rec-note-close{flex:none;margin:-4px -6px -4px 0;color:var(--ws-muted)}
+.rec-part-live{background:color-mix(in srgb,var(--ws-red) 5%,var(--ws-card))}
 .rec-part-note strong{color:var(--ws-text);font-weight:600}
 .rec-part-busy{border-color:var(--ws-border);background:var(--ws-card-2)}
 .rec-part-busy>.ws-icon{color:var(--ws-purple)}
+/* Delete recordings…: the parts on one soft panel, a hairline between them. */
+.rec-del-list{display:grid;padding:2px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.rec-del-list>.ws-check{padding:8px 2px}
+.rec-del-list>.ws-check+.ws-check{border-top:1px solid var(--ws-border)}

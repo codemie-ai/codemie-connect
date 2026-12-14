@@ -83,7 +83,7 @@ export function partNotes(rec, mc, closed = []) {
 export function recWaiting(p, mc) {
   const rec = mc.rec;
   const now = recordingNow(rec)
-    ? `<div class="rec-part-note" role="status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span><span><strong>Recording now</strong> · ${liveMode(rec.recorder, p.s.settings?.meetings?.recording) === 'after' ? 'the transcript is made' : 'the live transcript is in the Transcript tab; the full one is made'} on ${e(THIS_COMPUTER)} when the call ends</span></div>`
+    ? `<div class="rec-part-note rec-part-live" role="status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span><span><strong>Recording now</strong> · ${liveMode(rec.recorder, p.s.settings?.meetings?.recording) === 'after' ? 'the transcript is made' : 'the live transcript is in the Transcript tab; the full one is made'} on ${e(THIS_COMPUTER)} when the call ends</span></div>`
     : '';
   const failed = !rec.parts.some(x => x.state === 'recording' || x.state === 'transcribing');
   const next = failed ? '' : '<p class="ws-muted ws-hint rec-pad">Notes can be made once your recording is transcribed.</p>';
@@ -303,9 +303,9 @@ export function deletableParts(parts, zone, heard = null) {
     const end = Number(x.end) || null;
     const secs = end ? Math.max(0, end - Number(x.start)) : null;
     const when = `${formatTime(Number(x.start) * 1000, zone)}${end ? `–${formatTime(end * 1000, zone)}` : ''}`;
-    const long = secs === null ? '' : ` · ${secs < 60 ? `${secs} s` : `${Math.round(secs / 60)} min`}`;
+    const long = secs === null ? '' : `${secs < 60 ? `${secs} s` : `${Math.round(secs / 60)} min`} · `;
     const where = silent ? 'nothing was said' : WHERE[x.state] || x.state;
-    return { stamp: x.stamp, label: `Part ${i + 1} · ${when}${long} · ${where}`, busy: !!WAIT[x.state], why: WAIT[x.state] || '' };
+    return { stamp: x.stamp, label: `Part ${i + 1} · ${when}`, hint: `${long}${where}`, busy: !!WAIT[x.state], why: WAIT[x.state] || '' };
   });
 }
 
@@ -330,8 +330,8 @@ export function deleteBody(list, copy) {
     const [only] = list;
     return only.busy ? `<p class="ws-modal-text">${e(only.why)}</p>` : `<input type="hidden" name="stamp" value="${e(only.stamp)}">${text}`;
   }
-  const rows = list.map(x => checkbox({ name: 'stamp', value: x.stamp, label: x.label, attrs: { disabled: x.busy } })).join('');
-  return `<div class="ws-mtg-picker"><fieldset class="ws-mtg-pick-group"><legend>Choose the parts to delete</legend>${rows}</fieldset>${text}</div>`;
+  const rows = list.map(x => checkbox({ name: 'stamp', value: x.stamp, label: x.label, hint: x.hint, attrs: { disabled: x.busy } })).join('');
+  return `<div class="ws-mtg-picker"><fieldset class="ws-mtg-pick-group"><legend>Choose the parts to delete</legend><div class="rec-del-list">${rows}</div></fieldset>${text}</div>`;
 }
 
 // ---------------------------------------------------------------- the list and the header
@@ -346,9 +346,9 @@ export function sourceMarks(rec) {
 /** Whether the recorder records this meeting now. */
 export const recordingNow = rec => rec?.recorder?.state === 'recording';
 
-/** The header's "● Recording 12:34 · Stop" chip while the meeting records. */
+/** The header's "● Recording 12:34" chip while the meeting records (Stop is the top bar's). */
 export function headChip(p, rec) {
   if (!recordingNow(rec)) return '';
   const secs = Math.max(0, Math.floor(p.now / 1000) - Number(rec.recorder.since || 0));
-  return `<span class="rec-head-chip" role="group" aria-label="Recording"><span class="rec-dot rec-dot-live"></span><span>Recording <time data-rec-clock>${clockOf(secs)}</time></span><button type="button" class="rec-head-stop" data-action="rec-stop" title="Stop recording">Stop</button></span>`;
+  return `<span class="rec-head-chip" role="status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span><span>Recording <time data-rec-clock>${clockOf(secs)}</time></span></span>`;
 }

@@ -327,10 +327,11 @@ const sayings = [
 const recording = (extra = {}) => meetingRec({ recordings: [part({ stamp: '2026-12-09_120000', state: 'recording', end: null })], transcriptIds: [], external: null, ...extra });
 const liveTab = (recorder, transcript, opts = {}) => page(snapshot({ records: [opts.record || recording()], recorder, feature: opts.feature }), { tab: 'transcript' }, transcript);
 
-test('the header chip counts hours and Stop is the top bar’s own action', () => {
+test('the header chip counts hours and leaves Stop to the top bar', () => {
   const html = page(snapshot({ records: [recording()], recorder: live({ since: Math.floor((NOW - 3_725_000) / 1000) }) }));
   assert.ok(html.includes('Recording <time data-rec-clock>1:02:05</time>'), 'as the top bar’s clock');
-  assert.match(html, /<button type="button" class="rec-head-stop" data-action="rec-stop"/);
+  assert.match(html, /<span class="rec-head-chip" role="status">/);
+  assert.doesNotMatch(html.match(/<span class="rec-head-chip"[^]*?<\/time><\/span><\/span>/)[0], /rec-stop|<button/, 'no second Stop');
   // Only the meeting being recorded shows it.
   const other = page(snapshot({ records: [recording()], recorder: live({ meetingId: 'elsewhere' }) }));
   assert.doesNotMatch(other, /rec-head-chip/);
@@ -607,7 +608,7 @@ test('each part to delete says when, how long and where it stands, in the worksp
   const t = (at, zone = 'UTC') => formatTime(at * 1000, zone);
   const heard = { recording: [{ stamp: STAMPS[0], segments: [{ text: 'Hello.' }] }, { stamp: STAMPS[1], segments: [] }] };
   const list = deletableParts(PARTS, 'UTC', heard);
-  assert.deepEqual(list.map(x => x.label), [
+  assert.deepEqual(list.map(x => `${x.label} · ${x.hint}`), [
     `Part 1 · ${t(sec(10, 45))}–${t(sec(11, 5))} · 20 min · transcribed`,
     `Part 2 · ${t(sec(11, 8))}–${t(sec(11, 8, 3))} · 3 s · nothing was said`,
     `Part 3 · ${t(sec(11, 10))}–${t(sec(11, 12))} · 2 min · failed`,
@@ -616,7 +617,7 @@ test('each part to delete says when, how long and where it stands, in the worksp
   ]);
   assert.deepEqual(list.map(x => x.busy), [false, false, false, true, true]);
   // Not read yet: a ready part is transcribed.
-  assert.match(deletableParts(PARTS, 'Europe/Kyiv')[1].label, new RegExp(`^Part 2 · ${t(sec(11, 8), 'Europe/Kyiv')}–.* · transcribed$`));
+  assert.match(((x) => `${x.label} · ${x.hint}`)(deletableParts(PARTS, 'Europe/Kyiv')[1]), new RegExp(`^Part 2 · ${t(sec(11, 8), 'Europe/Kyiv')}–.* · transcribed$`));
 });
 
 test('the delete dialog lists the parts, keeps the busy ones, counts the button and sends the stamps', async () => {

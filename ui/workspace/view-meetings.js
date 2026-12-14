@@ -252,11 +252,11 @@ function row(p, m, { withDay = false } = {}) {
   const time = formatTime(m.start, p.zone);
   const when = withDay ? `${relDay(m.start, p.zone, p.now) || shortDay(m.start, p.zone)}, ${time}` : time;
   const live = recordingNow(mc.rec);
-  const cls = ['ws-mtg-row', on && 'ws-mtg-on', m.state === 'upcoming' && 'ws-mtg-future', hid && 'ws-mtg-hid', live && 'rec-row-live'].filter(Boolean).join(' ');
+  const cls = ['ws-mtg-row', on && 'ws-mtg-on', m.state === 'upcoming' && 'ws-mtg-future', hid && 'ws-mtg-hid'].filter(Boolean).join(' ');
   // In the Needs you card the status (why it's there) comes first, so a narrow list cuts the date, not the status.
   const at = `<span class="ws-mtg-row-time">${e(when)}</span>`;
   // While recording is on: a call recorded now says so, and the sources it was transcribed from show.
-  const status = live ? '<em class="ws-tone-error"><span class="rec-dot rec-dot-live"></span>Recording now</em>' : rowStatus(m, mc);
+  const status = live ? '<span class="rec-row-status"><span class="rec-dot rec-dot-live" aria-hidden="true"></span>Recording now</span>' : rowStatus(m, mc);
   const tags = mc.rec ? `${mc.r.adhoc ? '<span class="rec-tag">Ad-hoc call</span><i>·</i>' : ''}` : '';
   const meta = withDay ? `${tags}${status}<i>·</i>${at}` : `${tags}${at}<i>·</i>${status}`;
   return `<button type="button" class="${cls}" role="option" aria-selected="${on}" data-action="meeting-select" data-id="${e(m.id)}">

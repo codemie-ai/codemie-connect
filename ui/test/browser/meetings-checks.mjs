@@ -858,7 +858,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
     const text = (pg, selector) => pg.locator(selector).first().innerText();
     const shots = process.env.RECORDING_SHOTS || OUT;
     const snap = async name => { await page.evaluate(() => document.querySelectorAll('.ws-toast').forEach(t => t.remove())); await page.screenshot({ path: `${shots}/${name}.png` }); };
-    await check('recording: live lines in the Transcript tab and the popover, the chip’s Stop and its clock', async () => {
+    await check('recording: live lines in the Transcript tab and the popover, the top bar’s Stop and the chip’s clock', async () => {
       await page.waitForSelector('.ws-dock[data-page="meetings"]');
       assert(await page.locator('.rec-head-chip, .rec-live').count() === 0, 'nothing of it before the recording');
       const since = Math.floor(Date.now() / 1000) - 754;
@@ -929,9 +929,10 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
         if (name) await snap(name);
       }
       assert(await page.locator('[data-live-lines]').count() === 0, 'no lines when the transcript comes after the call');
-      // Stop in the header: the top bar's own action.
+      // No Stop in the header: the top bar's Stop ends it.
+      assert(await page.locator('.rec-head-chip [data-action="rec-stop"]').count() === 0, 'no second Stop in the header');
       const stops = (await calls(page, 'recording_act')).length;
-      await page.click('.rec-head-chip [data-action="rec-stop"]');
+      await page.click('.rec-pill-stop[data-action="rec-stop"]');
       await page.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'recording_act').length > n, stops);
       assert((await lastCall(page, 'recording_act')).action === 'stop', JSON.stringify(await lastCall(page, 'recording_act')));
       await page.waitForFunction(() => !document.querySelector('.rec-head-chip') && !document.querySelector('.rec-live'));
