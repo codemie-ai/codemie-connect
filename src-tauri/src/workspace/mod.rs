@@ -22,6 +22,7 @@ mod plugin_calls;
 pub(crate) mod plugin_data;
 mod plugin_m365;
 pub mod prompts;
+pub(crate) mod reply_context;
 pub mod repository;
 pub mod schedules;
 mod slots;
