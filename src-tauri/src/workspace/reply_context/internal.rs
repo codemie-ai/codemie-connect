@@ -1,7 +1,5 @@
 //! Decides whether a reply's recipients are inside the user's organisation. Pure and fail-closed:
 //! anything unknown counts as external. Fed from the catalogs by the gather.
-// Task 12 consumes these items; until then nothing outside the tests does.
-#![allow(dead_code)]
 
 use crate::workspace::org::Org;
 use serde_json::Value;
@@ -15,6 +13,7 @@ pub(crate) enum Verdict {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)] // built from the catalogs by the slice-2 draft paths
 pub(crate) enum Recipients {
     Mail {
         /// Every To/Cc domain.

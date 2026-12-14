@@ -2,8 +2,6 @@
 //! `playbooks()` returns. Over-long text is cut at a line end, extra items and
 //! unknown fields are dropped, malformed input is `Invalid`. Nothing here keeps
 //! state: `playbooks()` results are never cached.
-// Tasks 8 and 12 consume these items; until then nothing outside the tests does.
-#![allow(dead_code)]
 
 use serde_json::{Map, Value};
 

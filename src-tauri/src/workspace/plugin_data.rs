@@ -48,7 +48,6 @@ pub trait PluginCaller: Send + Sync {
     /// the plugin's current installed record grants it. A plugin that isn't loaded, or while a
     /// reload is pending, answers `NotLoaded` at once; a call still queued at the deadline never
     /// starts, and one already started is left to the host's own limit.
-    #[allow(dead_code)] // the reply-context gather calls it
     fn ask_reply_source(
         &self,
         _plugin: &str,
