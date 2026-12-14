@@ -22,7 +22,7 @@ fn extract_calendar_id_from_url(url: &str) -> Option<String> {
     }
     None
 }
-fn address(s: &str) -> Result<&str> {
+pub(in crate::workspace) fn address(s: &str) -> Result<&str> {
     if s.len() > 254
         || s.contains(['\r', '\n', '<', '>', ' '])
         || !s

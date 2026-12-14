@@ -397,7 +397,7 @@ fn plan_reply(
     parsed: &ParsedWorkflowOutput,
     run_started: i64,
 ) -> Result<ReplyPlan> {
-    let mode = a.deliver.write_reply_mode.as_deref();
+    let mode = a.send_mode_for(None);
     // As `current_workflow_rule` decides it at the gate: an automation that is off (a Run now)
     // sends nothing on its own.
     let rule_mode = if a.enabled && mode == Some("auto_confident") {
@@ -606,10 +606,7 @@ pub(in crate::workspace) fn current_workflow_rule(
             .as_deref()
             .and_then(|t| parse_post_target_surface(t, 0).ok())
             .is_some_and(|(_, _, conv_id)| conv_id == rule.target_ref);
-    let mode = if a.enabled
-        && a.deliver.write_reply_mode.as_deref() == Some("auto_confident")
-        && same_target
-    {
+    let mode = if a.enabled && a.send_mode_for(None) == Some("auto_confident") && same_target {
         ActionMode::Auto
     } else {
         ActionMode::Draft
