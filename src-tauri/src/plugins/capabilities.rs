@@ -72,6 +72,7 @@ pub const CATALOG: &[(&str, Support)] = &[
     ),
     ("skills", Support::Supported),
     ("m365", Support::Supported),
+    ("replyContext", Support::Supported),
 ];
 
 pub fn support_of(key: &str) -> Option<Support> {
@@ -217,6 +218,22 @@ pub fn sheet(m: &Manifest) -> Result<Vec<SheetLine>, ManifestError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // `replyContext` also states which of its two reads it asks for, one line each.
+    if let Some(v) = m.uses.get("replyContext") {
+        for (sub, text) in REPLY_CONTEXT_READS {
+            let on = flag(v, sub).map_err(|why| ManifestError::BadValue {
+                key: "replyContext".into(),
+                why,
+            })?;
+            if on {
+                lines.push(SheetLine {
+                    key: format!("replyContext.{sub}"),
+                    text: (*text).into(),
+                    support: Support::Supported,
+                });
+            }
+        }
+    }
     // What stops an install first, then what won't work, what works with limits, what works.
     let rank = |s: &Support| match s {
         Support::Blocking(_) => 0,
@@ -369,9 +386,16 @@ const NEVER: &[&str] = &[
 /** What `m365.read` names mean. */
 const M365_READS: &[(&str, &str)] = &[("mail", "your Outlook mail"), ("chats", "Teams chats")];
 
+/** What `replyContext.text` and `replyContext.sent` mean, in the sheet's words. */
+const REPLY_CONTEXT_READS: &[(&str, &str)] = &[
+    ("text", "Reads the message you're replying to."),
+    ("sent", "Reads messages you sent."),
+];
+
 fn describe(key: &str, v: &Value) -> Result<String, String> {
     match key {
         "knowledge" => Ok("Read and edit your Knowledge vaults".into()),
+        "replyContext" => Ok("Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject".into()),
         "claude" => Ok("Ask Claude questions on your behalf".into()),
         "schedule" => Ok("Work on its own on a schedule while Connect is open".into()),
         "deliver" => {
@@ -702,6 +726,34 @@ mod tests {
     }
 
     #[test]
+    fn reply_context_sheet_has_three_lines() {
+        let m = manifest_with(json!({"replyContext": {"text": true, "sent": true}}));
+        let lines = sheet(&m).unwrap();
+        let got: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|l| (l.key.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("replyContext", "Helps write your replies: adds style, playbooks, rules and facts to drafts; sees who you're replying to and the subject"),
+                ("replyContext.sent", "Reads messages you sent."),
+                ("replyContext.text", "Reads the message you're replying to."),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.support == Support::Supported));
+        // Sub-lines appear only when their flag is truthy.
+        let only = sheet(&manifest_with(
+            json!({"replyContext": {"text": true, "sent": false}}),
+        ))
+        .unwrap();
+        let keys: Vec<&str> = only.iter().map(|l| l.key.as_str()).collect();
+        assert_eq!(keys, vec!["replyContext", "replyContext.text"]);
+        let bare = sheet(&manifest_with(json!({"replyContext": {}}))).unwrap();
+        assert_eq!(bare.len(), 1);
+    }
+
+    #[test]
     fn sheet_marks_partial_unsupported_and_blocking() {
         let m = manifest_with(json!({
             "network": {"hosts": ["api.github.com", "github.com"]},
@@ -763,7 +815,7 @@ mod tests {
             "files": {"read": ["~/Library/x.json"]}, "work": {},
             "signin": {"hosts": ["github.com"], "keep": true},
             "scripts": [{"skill": "reader", "script": "scripts/read.mjs"}], "ai": {"wrapper": {"name": "A", "command": "acme"}},
-            "skills": true, "m365": {"read": ["mail"]},
+            "skills": true, "m365": {"read": ["mail"]}, "replyContext": {},
         });
         assert_eq!(samples.as_object().unwrap().len(), CATALOG.len());
         let lines = sheet(&manifest_with(samples)).unwrap();
