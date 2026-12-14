@@ -10,7 +10,7 @@ import { storageCard } from './settings-storage.js';
 import { pluginsPage } from './settings-plugins.js';
 import { layoutPanel } from './settings-layout.js';
 import { meetingsSettingsHeader, meetingsSettingsPanel, newMeetingsSettingsView, TAB_TEXT as MEETINGS_TAB_TEXT } from './view-settings-meetings.js';
-import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME } from './platform.js';
+import { MOD_THEN_SHIFT, THIS_COMPUTER, MENU_BAR, OS_NAME, IS_WINDOWS } from './platform.js';
 import { agentUpdates, agentsManaged, cliBusyText, cliFacts, decisionCount, failureText, newerApp, unsignedText } from './updates-model.js';
 import { cliOldNotice } from './codemie/model.js';
 
@@ -173,7 +173,7 @@ function generalPanel(s, storage = {}) {
 function menuBarRows(menuBar) {
   const show = `Show count in ${MENU_BAR}`;
   const inbox = 'Inbox: needs you';
-  return settingRow({ title: show, text: `The number of items that need you, beside the Connect icon in the ${MENU_BAR}.`, control: toggle({ action: 'menu-bar-toggle', checked: menuBar.show !== false, attrs: { 'data-key': 'show', 'aria-label': show } }) })
+  return settingRow({ title: show, text: IS_WINDOWS ? `The number of items that need you, when you point at the Connect icon in the ${MENU_BAR}.` : `The number of items that need you, beside the Connect icon in the ${MENU_BAR}.`, control: toggle({ action: 'menu-bar-toggle', checked: menuBar.show !== false, attrs: { 'data-key': 'show', 'aria-label': show } }) })
     + settingRow({ title: inbox, text: 'Critical messages and replies the Inbox lists under Needs you.', control: toggle({ action: 'menu-bar-toggle', checked: !(menuBar.off || []).includes('inbox'), attrs: { 'data-key': 'source', 'data-source': 'inbox', 'aria-label': inbox } }) });
 }
 
