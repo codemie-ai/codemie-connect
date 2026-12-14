@@ -1,0 +1,376 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001..CR-003 resolved; 4 minor advisory left fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "3 blocking: tray text cached before tray exists; 2 regression-test gaps"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001..CR-003 resolved; 4 minor advisory left fix-later"
+    }
+  ],
+  "reviewed_head": "975516d2c50c9b7c7c7121c4cb183476a04de7f5",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check of fix set CR-001..CR-003: all 3 resolved by reading menu_bar.rs at HEAD plus the working-tree fix-up; CR-003's location (mod.rs) is not in changed_files, its gap is closed by a menu_bar.rs test that drives background_round, so confidence is medium. No new findings; advisories CR-004..CR-007 were outside the fix set; tests were not executed here (Stage 7). Brief written to code-review-brief.local.md.",
+  "confidence": "high",
+  "check_confidence": "medium",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 157,
+      "title": "Recount filter has no regression test",
+      "problem": "recount_menu_bar filters projected messages with record_selected && source_permitted before attention_count, but the only recount test (recount_counts_the_active_workspace_inbox) uses a connection with mail+chats enabled and workspace sources {all:true}, so the filter is never exercised. regression-gap: grep shows only two tests call recount_menu_bar.",
+      "impact": "If the filter is dropped or loosened, chats from a disabled source still get a lane (project_in_memory's lane loop checks record_selected only), so the tray would count items the Inbox Needs-you list does not show, breaking AC2 parity; the current tests would still pass. Consumer: tray title/tooltip from render_menu_bar.",
+      "recommendation": "Add a recount test where the connection has `enabled: vec![\"mail\".into()]` (chats off) or the workspace has `sources: {\"mail\": true}`, store a reply-lane chat message plus a mail reply, and assert `Count::Known(n)` excludes the chat.",
+      "status": "resolved",
+      "check_notes": "recount_leaves_out_a_source_the_account_turned_off: connection enabled=[mail], mail reply + chat reply, asserts Count::Known(1); exercises record_selected && source_permitted filter",
+      "fix": {
+        "change": "Added a recount test with chats turned off on the account; a reply-lane chat is left out of the Inbox count (mutation check: dropping source_permitted makes it fail)",
+        "test": "workspace::menu_bar::tests::recount_leaves_out_a_source_the_account_turned_off"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 195,
+      "title": "Tray text cached without reaching the tray",
+      "problem": "render_menu_bar sets `*shown = Some(next)` even when tray_by_id(TRAY_ID) finds no tray or set_title/set_tooltip fail (results discarded with `let _`). Core::start (paths.rs:148) spawns the background loop, whose first round recounts immediately (menu_bar_dirty starts true), before lib.rs:210 setup_tray builds the tray, so the first render can be cached without drawing.",
+      "impact": "Later renders return early while the displayed text is unchanged, so after a launch race the tray shows no number (AC1) until the Inbox total changes, possibly for hours; a failed set_title is likewise never retried.",
+      "recommendation": "Only record `*shown = Some(next)` when the tray was found and set_title/set_tooltip succeeded, e.g. `let Some(tray) = ... else { return Ok(()) }; if tray.set_title(..).is_ok() && tray.set_tooltip(..).is_ok() { *shown = Some(next); }`, so the next dirty or 30-tick round retries.",
+      "status": "resolved",
+      "check_notes": "render_menu_bar returns early without caching when tray_by_id is None, and sets shown only when set_title and set_tooltip both succeed; a_render_that_reaches_no_tray_is_retried asserts shown stays None",
+      "fix": {
+        "change": "render_menu_bar remembers the tray text only when the tray was found and set_title and set_tooltip both succeeded, so a launch race or failed set is retried; display computation moved to Core::menu_bar_display",
+        "test": "workspace::menu_bar::tests::a_render_that_reaches_no_tray_is_retried"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 740,
+      "title": "Background recount wiring is untested",
+      "problem": "No test drives background_round, so nothing checks that workspace:changed (sync, settings_update of menuBar) leads to a recount and a tray re-render. emit_changed_marks_the_menu_bar_dirty only asserts the AtomicBool flips, never that the round consumes it. regression-gap: background_round( has no test caller.",
+      "impact": "Removing the recount block, inverting the swap, or a path that stops marking the bar dirty would leave the tray stale and the Settings switches without effect (AC5, AC8, AC12) while all tests pass. Consumer: Core::background_round spawned from the loop in Core::start.",
+      "recommendation": "Add a test that sets up a core with an account and a reply message, calls emit(\"workspace:changed\") (or a settings_update with menuBar.show=false), runs one background_round, and asserts menu_bar_shown changed (title Some(\"1\"), then None after show=false) and menu_bar_dirty was consumed.",
+      "status": "resolved",
+      "check_notes": "the_background_round_recounts_after_a_change drives background_round (tick 1): first round counts, no recount without dirty, emit and settings_update menuBar.show=false mark+consume the flag and re-render; mod.rs unchanged",
+      "fix": {
+        "change": "Added a test that drives background_round: first round counts, an unchanged round does not recount, workspace:changed and a menuBar settings_update mark the flag and the next round consumes it and recounts",
+        "test": "workspace::menu_bar::tests::the_background_round_recounts_after_a_change"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/inbox.rs",
+      "line": 471,
+      "title": "Non-string conversationId keys differ from JS",
+      "problem": "attention_count's key closure uses `conversationId.as_str().unwrap_or(\"\")`, so a numeric conversationId falls back to m.source, while JS messageKey (selectors.js:33) stringifies the number. Chats could collapse differently from attentionMessages.",
+      "impact": "Reachability unconfirmed: providers store conversationId as a string in the paths read, and no trigger producing a non-string value was found. Only a malformed record would make the tray and the Inbox badge disagree.",
+      "recommendation": "Stringify non-string, truthy conversationId values the way JS does (e.g. a number via to_string) and add that case to the shared parity fixture.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/menu_bar.rs",
+      "line": 131,
+      "title": "Full mailbox recount on every dirty tick",
+      "problem": "Each workspace:changed (every sync job, every request) plus every 30th tick makes recount_menu_bar read all of the connection's message records under the repository lock and run project_in_memory on the tick thread. Slow runs are only logged (SLOW_MS), never debounced.",
+      "impact": "Narrow trigger: a large mailbox during a sync burst can repeat the full read about once a second, delaying the loop and UI requests; the design follows the story's recount-on-change rule and the logging makes it visible.",
+      "recommendation": "Debounce: recount when dirty and the last recount is older than a few seconds (keeping the 30-tick forced round), or measure with the SLOW_MS log on a large mailbox before changing it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 740,
+      "title": "Failed recount leaves a stale count",
+      "problem": "When recount_menu_bar errors (repo unavailable, snapshot_scope or load_inputs failure), the round only logs it; the Inbox source keeps its last Known count and the dirty flag is already cleared.",
+      "impact": "Narrow trigger: only a persistent storage error. The tray then keeps showing the last number until the error clears; the 30-tick round retries.",
+      "recommendation": "On error, report Count::Unknown for INBOX and re-render (or re-set menu_bar_dirty) so a broken count is not shown as current.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 2263,
+      "title": "Menu-bar toggle handler has no test",
+      "problem": "No UI test runs the menu-bar-toggle action that builds menuBar.off from the snapshot and the checkbox state; settings-menu tests only check rendered markup. regression-gap.",
+      "impact": "No behaviour consequence today: the handler is correct as read. A later edit that leaves 'inbox' in off when re-enabling would ship undetected. Consumer: Settings > General source switch.",
+      "recommendation": "Add a handler-level test: checked=true with off ['inbox'] sends {menuBar:{off:[]}}; checked=false sends off ['inbox']; key=show sends {menuBar:{show:false}}.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Design 1: counter sources list (id, label, count unknown or whole number) with register and report; total = sum of known counts of sources whose switch is on",
+      "status": "pass",
+      "notes": "menu_bar.rs Sources::register/report/total, Count::{Unknown,Known}; unit tests the_total_sums_the_sources_that_are_on, re_registering_keeps_the_count..."
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: one function computes the total, a separate one renders it; menu bar code reads only the source list",
+      "status": "pass",
+      "notes": "Sources::total vs display()/render_menu_bar in menu_bar.rs; render reads only self.menu_bar + settings"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: native Rust port of attentionMessages (visible, not snoozed, unacknowledged critical then reply, each chat collapsed once) over the active workspace's",
+      "status": "pass",
+      "notes": "inbox.rs attention_count mirrors selectors.js visibleMessages/messageKey/attentionMessages; recount_menu_bar uses snapshot_scope().active with record_selected && source_permitted, same filter as repos"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: recount after each native workspace:changed and on a 30 s background-loop tick; window sends no count; background throttling unchanged",
+      "status": "pass",
+      "notes": "mod.rs emit() sets menu_bar_dirty on workspace:changed; tick loop (1 s sleep) recounts on dirty or ticks%30; no UI count path; sync_interval untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: count is unknown until the first recount after launch",
+      "status": "pass",
+      "notes": "Core::new registers INBOX as Count::Unknown, menu_bar_shown None; Unknown adds 0 (an_unknown_inbox_adds_nothing_and_shows_no_title)"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: tray built with an id and looked up when the total or a menu bar setting changes; title/tooltip set only when the displayed text differs",
+      "status": "pass",
+      "notes": "setup_tray uses TrayIconBuilder::with_id(TRAY_ID); render_menu_bar compares against menu_bar_shown before set_title/set_tooltip; settings_update emits workspace:changed -> dirty -> recount"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 3: number only when overall switch on and total >= 1; above 99 shows 99+; tooltip 'N need you' with exact N; otherwise no title and tooltip 'CodeMie Conn",
+      "status": "pass",
+      "notes": "menu_bar.rs display(); tests zero_shows_no_title..., above_99_reads_99_plus..., show_off_hides_the_count"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: Settings menu bar section with 'Show count in menu bar' switch and a source list below, 'Inbox: needs you' first, each with its own switch (hardcoded ",
+      "status": "pass",
+      "notes": "view-settings.js menuBarRows; settings-menu.test.mjs checks order and data-source=inbox"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: nested Settings.menuBar {show (absent=true), off (absent=[])} with its own update_settings branch and apply like MeetingSettings",
+      "status": "pass",
+      "notes": "MenuBarSettings serde default + Default show:true; models.rs menu_bar field; mod.rs update_settings menuBar branch calls MenuBarSettings::apply; refusal test"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4: switches change through the store's mutate; overall switch and Inbox source default on",
+      "status": "pass",
+      "notes": "app.js menu-bar-toggle case calls mutate('settings_update', {menuBar:...}); defaults covered by settings_stored_before_the_menu_bar_existed_read_as_on and UI test"
+    },
+    {
+      "kind": "spec",
+      "item": "Platform note: on Windows only the tooltip carries 'N need you', under the same switches",
+      "status": "pass",
+      "notes": "render_menu_bar always sets tooltip alongside title; set_title result ignored where unsupported"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: counter on with 3 Inbox items shows '3' beside the menu bar icon",
+      "status": "pending-stage-7",
+      "notes": "recount_counts_the_active_workspace_inbox asserts Display title '3'; on-screen tray needs real-app run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: once settled, Inbox source contribution equals the Inbox sidebar badge",
+      "status": "pass",
+      "notes": "shared fixture ui/test/fixtures/attention-parity.json read by attention-parity.test.mjs and inbox.rs attention_count_matches_the_shared_fixture; same scope filter as snapshot"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: with nothing needing the user, only the icon shows (no '0', no empty space)",
+      "status": "pending-stage-7",
+      "notes": "display(0) gives title None; empty-space check is real-app per spec risks"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: while a number shows, tooltip and screen reader read 'N need you'",
+      "status": "pending-stage-7",
+      "notes": "display() tooltip format!(\"{total} need you\"); screen-reader reading needs real-app run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: reply/acknowledge/complete updates the number within a few seconds without refresh",
+      "status": "pass",
+      "notes": "request path emits workspace:changed (mod.rs ~1624) -> menu_bar_dirty -> recount next 1 s tick; emit_changed_marks_the_menu_bar_dirty"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: hidden >=15 min with Background on, new item shows within one hidden sync interval and snooze end within 60 s, checked in a real-app run",
+      "status": "pending-stage-7",
+      "notes": "30-tick recount catches snooze ends (a_snooze_ending_counts_again); sync job completion emits workspace:changed; real-app run owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Settings shows 'Show count in menu bar' then sources list with 'Inbox: needs you' first, each with a switch",
+      "status": "pass",
+      "notes": "view-settings.js menuBarRows; settings-menu.test.mjs 'General shows the menu bar count switch before its Inbox source'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: turning 'Inbox: needs you' off removes the number straight away and survives restart",
+      "status": "pass",
+      "notes": "off list persisted via settings_update (settings_update_persists_the_menu_bar_source_switches); total excludes off sources; recount on next tick"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: with every source off only the icon shows and the sidebar badge is unchanged",
+      "status": "pass",
+      "notes": "every_source_off_shows_no_title; sidebar attentionMessages untouched by diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: after launch no number shows until the first Inbox count is ready",
+      "status": "pass",
+      "notes": "INBOX starts Count::Unknown; tray built with no title; recount_without_an_account_is_unknown"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: test-only source count 2 beside Inbox 3 totals 5; test source off gives 3; menu bar code unchanged",
+      "status": "pass",
+      "notes": "menu_bar.rs the_total_sums_the_sources_that_are_on"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: overall switch off shows only the icon whatever the counts, and survives restart",
+      "status": "pass",
+      "notes": "display() returns no title when !show; settings_update_persists_the_menu_bar_show_switch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: above 99 shows '99+' and the tooltip gives the exact number",
+      "status": "pass",
+      "notes": "above_99_reads_99_plus_and_the_tooltip_keeps_the_exact_count asserts '99+' and '142 need you'"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no plugin counters, Dock badge, icon drawing, per-source numbers, Inbox rule change, tray menu change, sync-floor change, registered-list Settings ro",
+      "status": "pass",
+      "notes": "diff touches none of these; tray menu items and sync_interval unchanged; Settings row hardcoded"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder note: regenerate contract fixtures for the Settings shape change and commit them",
+      "status": "pass",
+      "notes": "ui/test/fixtures/contract/changes-since.json gains menuBar in all 3 settings objects (only contract fixture holding settings)"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder note: native unit tests for hidden at 0, 99+, overall switch, unknown counts, AC11 test source",
+      "status": "pass",
+      "notes": "menu_bar.rs tests module covers each"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder note: one shared fixture (critical, acknowledged, reply, snoozed and ending, multi-message chats) read by node:test and cargo test",
+      "status": "pass",
+      "notes": "attention-parity.json includes each case; both tests assert fixture.expected"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder note: settings_update with menuBar keys changes stored Settings and survives reload; Settings without menuBar decodes with count on",
+      "status": "pass",
+      "notes": "settings_update_persists_* re-read via repo().settings(); settings_stored_before_the_menu_bar_existed_read_as_on"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder note: time the recount using the critical round's narrower read, not the full snapshot projection",
+      "status": "pass",
+      "notes": "recount_menu_bar uses provider_records + workspace_decisions + chat catalog + load_inputs as mod.rs critical round; logs ms on first run or >250 ms"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 5 subjects in 388332bd..HEAD use feat(menubar): <subject>, a type-enum type, each under 100 chars, per git-workflow.md Commit Message Format R1; R2 Jira key applies to the PR title only"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard, not adjudicated"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; spot-check of src-tauri/src/workspace/menu_bar.rs (settings apply validation, recount, tray render) and mod.rs tray wiring found no concrete security issue: tray shows only a count, no tokens or secrets reach the tray or logs, no new Tauri command added"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 3 blocking majors: tray text cached before the tray exists or when set_title fails (launch race leaves the count undrawn), and two regression-test gaps (recount source filter, background_round recount wiring). 7 findings (4 advisory), 0 deferred, 9 dismissed as noise (code-review-dismissed.local.md); code-quality and security guides absent (na, not a gap).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

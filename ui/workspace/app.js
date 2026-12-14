@@ -2296,6 +2296,13 @@ async function handle(action, el, ev) {
     case 'theme-toggle': return mutate('settings_update', { theme: document.documentElement.classList.contains('dark') ? 'light' : 'dark' });
     case 'terminal-toggle': return terminalDock?.toggle();
     case 'setting-toggle': return mutate('settings_update', { [el.dataset.key]: el.checked }).catch(err => { el.checked = !el.checked; throw err; });
+    case 'menu-bar-toggle': {
+      if (el.dataset.key === 'show') return mutate('settings_update', { menuBar: { show: el.checked } }).catch(err => { el.checked = !el.checked; throw err; });
+      const id = el.dataset.source;
+      const off = (snap()?.settings?.menuBar?.off || []).filter(x => x !== id);
+      if (!el.checked) off.push(id);
+      return mutate('settings_update', { menuBar: { off } }).catch(err => { el.checked = !el.checked; throw err; });
+    }
     case 'zone-detect': await mutate('settings_update', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }); return toast('Time zone updated.', 'success');
     case 'focus': {
       const minutes = Number(el.dataset.minutes || 0);

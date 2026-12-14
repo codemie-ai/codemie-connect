@@ -153,7 +153,8 @@ pub fn project_in_memory(
         .iter()
         .find(|r| r.kind == "catalog" && r.id == CHAT_LANES)
     {
-        if let Some(arr) = lanes_rec.data.as_array() {
+        // Stored as `{ "oneOnOne": [...] }` by `Repository::commit_chat_catalog`.
+        if let Some(arr) = lanes_rec.data["oneOnOne"].as_array() {
             for v in arr {
                 if let Some(cid) = v.as_str() {
                     one_to_one_ids.insert(cid.to_string());
@@ -468,6 +469,58 @@ pub fn project_in_memory(
     }
 }
 
+/// The Inbox "needs you" count: a port of `attentionMessages` (ui/workspace/selectors.js), kept
+/// equal by `ui/test/fixtures/attention-parity.json`. Unacknowledged critical messages plus
+/// replies, one per Teams chat, a chat with a critical message counted once. `messages` must be
+/// projected already (`data.lane` set).
+pub fn attention_count(messages: &[Record], now: i64) -> u32 {
+    // JavaScript truthiness, as the window reads these fields.
+    fn truthy(v: &Value) -> bool {
+        match v {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+    let key = |m: &Record| -> String {
+        if m.data["channel"] == "chat" {
+            let conversation = m.data["conversationId"].as_str().unwrap_or("");
+            let id = if conversation.is_empty() {
+                m.source.as_str()
+            } else {
+                conversation
+            };
+            format!("chat:{id}")
+        } else {
+            m.id.clone()
+        }
+    };
+    let visible = messages.iter().filter(|m| {
+        m.kind == "message"
+            && !truthy(&m.data["deleted"])
+            && m.data["lifecycle"] != "archived"
+            && !m.data["snoozedUntil"]
+                .as_f64()
+                .is_some_and(|until| until > now as f64)
+    });
+    let mut critical = HashSet::new();
+    let mut reply = HashSet::new();
+    for m in visible {
+        match m.data["lane"].as_str() {
+            Some("critical") if !truthy(&m.data["acknowledgedAt"]) => {
+                critical.insert(key(m));
+            }
+            Some("reply") => {
+                reply.insert(key(m));
+            }
+            _ => {}
+        }
+    }
+    (critical.len() + reply.difference(&critical).count()) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +687,90 @@ mod tests {
 
         assert_eq!(by_id("m-noise").data["lifecycle"], "filtered");
         assert_ne!(by_id("m-noise").data["lane"], "reply");
+    }
+
+    fn parity_fixture() -> (Vec<Record>, u32) {
+        let doc: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/test/fixtures/attention-parity.json"
+        )))
+        .unwrap();
+        let records = serde_json::from_value(doc["records"].clone()).unwrap();
+        (records, doc["expected"].as_u64().unwrap() as u32)
+    }
+
+    #[test]
+    fn attention_count_matches_the_shared_fixture() {
+        let (records, expected) = parity_fixture();
+        assert_eq!(attention_count(&records, now()), expected);
+    }
+
+    #[test]
+    fn a_snooze_ending_counts_again() {
+        let (records, _) = parity_fixture();
+        let mut m = records.into_iter().find(|r| r.id == "reply-mail").unwrap();
+        m.data["snoozedUntil"] = 2_000.into();
+        let one = std::slice::from_ref(&m);
+        assert_eq!(attention_count(one, 1_999), 0);
+        assert_eq!(attention_count(one, 2_001), 1);
+    }
+
+    #[test]
+    fn a_question_in_a_one_to_one_chat_needs_a_reply_when_only_the_compact_catalog_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = Repository::open(&dir.path().join("db")).unwrap();
+        let c = Connection {
+            id: "conn-1".into(),
+            account_key: "acct-1".into(),
+            display_name: "Alex Taylor".into(),
+            email: "alex@example.test".into(),
+            user_id: "me-id".into(),
+            generation: 1,
+            policy_revision: 1,
+            enabled: vec!["chats".into()],
+            status: "connected".into(),
+            ..Default::default()
+        };
+        repo.save_connection(&c).unwrap();
+        let mut s = repo.settings().unwrap();
+        s.active_connection = Some(c.id.clone());
+        repo.settings_update(&s).unwrap();
+        repo.auto_bind(&c.id).unwrap();
+        let w = repo.workspace("personal").unwrap();
+        let question = Record {
+            id: "m-dm".into(),
+            kind: "message".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "chat:chat-1".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({
+                "channel": "chat",
+                "title": "Jordan Lee",
+                "text": "Can you check the deploy logs?",
+                "from": "Jordan Lee",
+                "fromId": "u-2",
+                "isMine": false,
+                "mentionsMe": false,
+                "at": 100,
+                "conversationId": "chat-1",
+            }),
+        };
+        // The compact catalog as `Repository::commit_chat_catalog` stores it.
+        let lanes = Record {
+            id: CHAT_LANES.into(),
+            kind: "catalog".into(),
+            connection_id: Some(c.id.clone()),
+            workspace_id: None,
+            source: "catalog".into(),
+            revision: "1".into(),
+            updated_at: 100,
+            data: json!({ "oneOnOne": ["chat-1"] }),
+        };
+        let mut records = vec![question, lanes];
+        let inputs = load_inputs(&repo, &w, &c, has_channel_messages_in(&records)).unwrap();
+        project_in_memory(&w, &c, &mut records, None, &inputs);
+        assert_eq!(records[0].data["lane"], "reply");
     }
 }
