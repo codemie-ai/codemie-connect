@@ -213,7 +213,8 @@ pub fn validate_graph_url(input: &str) -> Result<Url> {
     let allowed_prefix = path == "/v1.0/me"
         || path.starts_with("/v1.0/me/")
         || path.starts_with("/v1.0/chats/")
-        || path.starts_with("/v1.0/teams/");
+        || path.starts_with("/v1.0/teams/")
+        || path == "/v1.0/organization";
     if raw_has_traversal
         || u.scheme() != "https"
         || u.host_str() != Some("graph.microsoft.com")
@@ -291,6 +292,10 @@ impl Core {
                     capabilities,
                 )
                 .await;
+            if result.is_ok() {
+                // Sign-in changed the connection: read its organisation in the background.
+                this.refresh_org();
+            }
             let mut active = this.auth_attempt.lock().await;
             if active.as_deref() == Some(&attempt) {
                 *active = None;
