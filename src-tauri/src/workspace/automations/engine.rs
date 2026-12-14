@@ -234,6 +234,7 @@ impl Core {
                 || wants_transcript
                 || wants_overdue
                 || max_look_back.is_some()
+                || !state.held_back.is_empty()
             {
                 let since = state
                     .last_meeting_check
@@ -1235,6 +1236,48 @@ mod engine_tests {
         let before = core.repo().unwrap().revision().unwrap();
         core.automations_after_sync().unwrap();
         assert_eq!(core.repo().unwrap().revision().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_with_outcomes_starts_a_held_back_mail_on_a_later_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        for id in ["b1", "b2"] {
+            core.repo()
+                .unwrap()
+                .put_record(&mail(id, "pat@epam.com", false))
+                .unwrap();
+        }
+        // Two budget mails in one round, in two threads: one starts, the other is held back.
+        core.automations_after_sync().unwrap();
+        assert_eq!(jobs_of(&core).len(), 1);
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        // The background round (no new mail, no state-derived trigger) offers it again.
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        let mut keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "automation:auto-event:event:b1",
+                "automation:auto-event:event:b2"
+            ]
+        );
     }
 
     #[tokio::test]

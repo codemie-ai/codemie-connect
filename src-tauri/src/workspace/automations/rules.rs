@@ -379,9 +379,28 @@ pub struct State {
     pub fired_source_at: BTreeMap<String, i64>,
     pub runs: Vec<i64>,
     pub skipped: Vec<Skip>,
+    /// For workflows with outcomes: new messages that matched but were held back (cooldown, a
+    /// run in progress, the hourly cap), by `(automation_id:source_id)`. Each round offers them
+    /// again until one starts or [`TRACKING_RETENTION_SECS`] passes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_back: BTreeMap<String, HeldBack>,
+    /// For workflows with outcomes: the last event run per `(automation_id:conversation_key)`,
+    /// so the cooldown holds back only the same conversation (pruned after the cooldown).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fired_conversation: BTreeMap<String, i64>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
     #[serde(skip)]
     pub in_progress: BTreeSet<String>,
+}
+
+/// A matched message a workflow with outcomes could not start for yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldBack {
+    /// When it was first held back.
+    pub at: i64,
+    /// Its conversation key, for the per-conversation cooldown.
+    pub conversation: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -402,6 +421,9 @@ pub struct MessageIn {
     pub is_mine: bool,
     pub flagged: bool,
     pub at: i64,
+    /// The conversation key (`prompts::conversation_key`); empty means the message is its
+    /// own conversation.
+    pub conversation: String,
     /// Where it arrived, as a trigger's `scope` names it: `dm`, `group`, `channel`, `mail`,
     /// or empty when the record does not say.
     pub surface: String,
@@ -1045,14 +1067,28 @@ impl State {
             self.seen_transcripts.clear();
             self.seen_transcript_at.clear();
             self.transcripts_ready_at.clear();
+            self.held_back.clear();
             self.connection_id = Some(connection_id.into());
         }
     }
     /// Why a run must not start now, if it must not.
     pub fn refusal(&self, id: &str, event: bool, now: i64) -> Option<&'static str> {
+        let cooling = event && self.fired.get(id).is_some_and(|t| now - t < COOLDOWN_SECS);
+        self.refusal_with(id, cooling, now)
+    }
+    /// [`Self::refusal`] for an event run of a workflow with outcomes: the cooldown holds back
+    /// only the same conversation.
+    fn conversation_refusal(&self, id: &str, conversation: &str, now: i64) -> Option<&'static str> {
+        let cooling = self
+            .fired_conversation
+            .get(&format!("{id}:{conversation}"))
+            .is_some_and(|t| now - t < COOLDOWN_SECS);
+        self.refusal_with(id, cooling, now)
+    }
+    fn refusal_with(&self, id: &str, cooling: bool, now: i64) -> Option<&'static str> {
         if self.in_progress.contains(id) {
             Some("An earlier run of this automation is still in progress.")
-        } else if event && self.fired.get(id).is_some_and(|t| now - t < COOLDOWN_SECS) {
+        } else if cooling {
             Some("This automation already ran in the last 10 minutes.")
         } else if self.runs.iter().filter(|t| now - **t < 3600).count() >= HOURLY_CAP {
             Some("Connect already started 30 automation runs this hour.")
@@ -1074,6 +1110,9 @@ impl State {
         let prefix = format!("{id}:");
         self.fired_sources.retain(|k| !k.starts_with(&prefix));
         self.fired_source_at.retain(|k, _| !k.starts_with(&prefix));
+        self.held_back.retain(|k, _| !k.starts_with(&prefix));
+        self.fired_conversation
+            .retain(|k, _| !k.starts_with(&prefix));
         self.skipped.retain(|s| s.automation_id != id);
     }
     pub fn skip(&mut self, id: &str, source: &str, reason: &str, now: i64) {
@@ -1108,6 +1147,19 @@ impl State {
         }
         self.fired_source_at
             .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+        self.held_back
+            .retain(|_, h| now - h.at <= TRACKING_RETENTION_SECS);
+        self.fired_conversation
+            .retain(|_, at| now - *at < COOLDOWN_SECS);
+    }
+    /// Starts the event run of a workflow with outcomes for `source` in `conversation`: the
+    /// source is run (never offered again) and the conversation cools down.
+    fn started_in_conversation(&mut self, id: &str, key: String, conversation: &str, now: i64) {
+        self.held_back.remove(&key);
+        self.remember_source(key, now);
+        self.fired_conversation
+            .insert(format!("{id}:{conversation}"), now);
+        self.started(id, now);
     }
     /// Migrates legacy `seen_transcripts` and prunes entries older than [`TRACKING_RETENTION_SECS`].
     pub fn prune_seen_transcripts(&mut self, now: i64) {
@@ -1405,6 +1457,76 @@ pub fn match_event_batch(
                 event,
                 EventKind::TaskOverdue | EventKind::MeetingSoon | EventKind::MeetingTranscriptReady
             );
+        // A workflow with outcomes cools down per conversation, and a new message it holds
+        // back is kept and offered again every round (oldest first) instead of being dropped,
+        // until it starts or the tracking retention ends (spec Behaviour 3 and 4).
+        if a.has_outcomes() {
+            let conversation_of = |source: &str| {
+                batch
+                    .new_messages
+                    .iter()
+                    .chain(batch.newly_flagged)
+                    .chain(batch.unanswered_messages)
+                    .find(|m| m.id == source)
+                    .map(|m| m.conversation.as_str())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or(source)
+                    .to_string()
+            };
+            let prefix = format!("{}:", a.id);
+            let mut held: Vec<(String, HeldBack)> = state
+                .held_back
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix))
+                .map(|(k, h)| (k.clone(), h.clone()))
+                .collect();
+            held.sort_by(|(ka, a), (kb, b)| (a.at, ka).cmp(&(b.at, kb)));
+            for (key, h) in held {
+                if state.has_fired_source(&key) {
+                    state.held_back.remove(&key);
+                    continue;
+                }
+                if state
+                    .conversation_refusal(&a.id, &h.conversation, now)
+                    .is_some()
+                {
+                    continue;
+                }
+                let source = key[prefix.len()..].to_string();
+                state.started_in_conversation(&a.id, key, &h.conversation, now);
+                out.push((a.id.clone(), source));
+            }
+            for source in sources {
+                let key = format!("{}:{source}", a.id);
+                if state.has_fired_source(&key) || state.held_back.contains_key(&key) {
+                    continue;
+                }
+                let conversation = conversation_of(source);
+                if let Some(reason) = state.conversation_refusal(&a.id, &conversation, now) {
+                    let noted = from_state
+                        && state
+                            .skipped
+                            .iter()
+                            .any(|s| s.automation_id == a.id && s.source_id == source);
+                    if !noted {
+                        state.skip(&a.id, source, reason, now);
+                    }
+                    if !from_state {
+                        state.held_back.insert(
+                            key,
+                            HeldBack {
+                                at: now,
+                                conversation,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                state.started_in_conversation(&a.id, key, &conversation, now);
+                out.push((a.id.clone(), source.to_string()));
+            }
+            continue;
+        }
         for source in sources {
             let key = format!("{}:{source}", a.id);
             if state.has_fired_source(&key) {
@@ -1520,6 +1642,7 @@ impl MessageIn {
             is_mine: r.data["isMine"] == true,
             flagged: r.data["flagged"] == true,
             at: r.data["at"].as_i64().unwrap_or(0),
+            conversation: crate::workspace::prompts::conversation_key(r),
             surface: surface.into(),
             mentions_me: r.data["mentionsMe"] == true,
             mention_text: relevance_text_for_message(r),
@@ -3047,5 +3170,152 @@ mod tests {
         assert!(state.fired_source_at.contains_key("auto-1:task-open"));
         assert!(!state.seen_transcript_at.contains_key("mtg-old"));
         assert!(state.seen_transcript_at.contains_key("mtg-recent"));
+    }
+
+    /// A mail workflow with outcomes (`budget` mail from example.test).
+    fn outcome_workflow() -> Automation {
+        let mut a = event(
+            "budget",
+            EventKind::MailFrom,
+            &["@example.test"],
+            &["budget"],
+        );
+        a.outcomes = vec![outcome("approve", "ask_approval", None)];
+        a
+    }
+    fn mail_in(id: &str, conversation: &str) -> MessageIn {
+        MessageIn {
+            conversation: conversation.into(),
+            ..mail(id, "ann@example.test", "Budget request", "Please approve.")
+        }
+    }
+    fn offered(
+        a: &[Automation],
+        messages: &[MessageIn],
+        state: &mut State,
+        now: i64,
+    ) -> Vec<String> {
+        match_event_batch(
+            a,
+            &EventBatch {
+                new_messages: messages,
+                ..EventBatch::default()
+            },
+            state,
+            now,
+        )
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect()
+    }
+
+    #[test]
+    fn mail_record_carries_its_conversation_key() {
+        let m = MessageIn::from_record(&Record {
+            id: "m-1".into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: serde_json::json!({"channel": "mail", "conversationId": "conv-1"}),
+        });
+        assert_eq!(m.conversation, "mail:conv-1");
+    }
+
+    #[test]
+    fn outcome_workflow_offers_two_mails_of_one_round_from_different_conversations() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        let round = [mail_in("m-1", "mail:c1"), mail_in("m-2", "mail:c2")];
+        // The first starts; the second is held back by the run in progress, not dropped.
+        assert_eq!(offered(&a, &round, &mut state, now), ["m-1"]);
+        // Still running: the second stays held back.
+        assert!(offered(&a, &[], &mut state, now + 15).is_empty());
+        // The first run ends: the second is offered on the next round with no cooldown
+        // wait, because it is another conversation.
+        state.in_progress.clear();
+        assert_eq!(offered(&a, &[], &mut state, now + 30), ["m-2"]);
+        state.in_progress.clear();
+        assert!(offered(&a, &round, &mut state, now + 45).is_empty());
+        // Held back once: noted once.
+        let held: Vec<&str> = state.skipped.iter().map(|s| s.source_id.as_str()).collect();
+        assert_eq!(held, ["m-2"]);
+    }
+
+    #[test]
+    fn outcome_workflow_cools_down_per_conversation_then_offers_the_follow_up() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        assert_eq!(
+            offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now),
+            ["m-1"]
+        );
+        state.in_progress.clear();
+        // A follow-up in the same thread within 10 minutes is held back.
+        assert!(offered(&a, &[mail_in("m-2", "mail:c1")], &mut state, now + 60).is_empty());
+        // Another thread is not.
+        assert_eq!(
+            offered(&a, &[mail_in("m-3", "mail:c2")], &mut state, now + 90),
+            ["m-3"]
+        );
+        state.in_progress.clear();
+        assert!(offered(&a, &[], &mut state, now + COOLDOWN_SECS - 1).is_empty());
+        // After the cooldown the follow-up is offered.
+        assert_eq!(offered(&a, &[], &mut state, now + COOLDOWN_SECS), ["m-2"]);
+    }
+
+    #[test]
+    fn outcome_workflow_drops_a_held_back_mail_after_the_retention() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        state.in_progress.insert("budget".into());
+        assert!(offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now).is_empty());
+        assert!(!state.held_back.is_empty());
+        state.in_progress.clear();
+        let later = now + TRACKING_RETENTION_SECS + 1;
+        assert!(offered(&a, &[], &mut state, later).is_empty());
+        assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn outcome_workflow_never_offers_a_run_mail_again_after_a_restart() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        let round = [mail_in("m-1", "mail:c1"), mail_in("m-2", "mail:c2")];
+        assert_eq!(offered(&a, &round, &mut state, now), ["m-1"]);
+        // Restart: the state is saved and loaded; nothing is in progress any more.
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        assert!(state.in_progress.is_empty());
+        // The held-back mail survived; the one already run is never offered again.
+        assert_eq!(offered(&a, &round, &mut state, now + 30), ["m-2"]);
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        let later = now + 3 * COOLDOWN_SECS;
+        assert!(offered(&a, &round, &mut state, later).is_empty());
+        assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn held_back_mail_is_cleared_by_forget_and_by_another_account() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        state.in_progress.insert("budget".into());
+        offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, 100_000);
+        assert_eq!(state.held_back.len(), 1);
+        state.forget("budget");
+        assert!(state.held_back.is_empty());
+        state.in_progress.insert("budget".into());
+        offered(&a, &[mail_in("m-2", "mail:c1")], &mut state, 100_000);
+        assert_eq!(state.held_back.len(), 1);
+        state.connection_id = Some("acct-1".into());
+        state.follow_account("acct-2");
+        assert!(state.held_back.is_empty());
     }
 }
