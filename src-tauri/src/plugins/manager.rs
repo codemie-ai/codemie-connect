@@ -11,6 +11,8 @@ use super::services::events::HostEvents;
 use super::services::signin::{self, GhCli};
 use super::services::today::{validate_widget_data, widget_record, work_record};
 use super::services::{http, lock, FolderPicker, Granted, Outside, Services};
+use crate::workspace::plugin_data::AskError;
+use crate::workspace::reply_context::validate::{validate_playbooks, PlaybookItem};
 use crate::workspace::Core;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -101,6 +103,44 @@ impl crate::workspace::plugin_data::PluginCaller for ManagerCaller {
         self.0
             .upgrade()
             .map_or(0, |manager| manager.services.scripts.in_flight())
+    }
+
+    fn ask_reply_source(
+        &self,
+        plugin: &str,
+        source_id: &str,
+        ask: Value,
+        deadline: Instant,
+    ) -> BoxFuture<'static, Result<Value, AskError>> {
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Err(AskError::NotLoaded) });
+        };
+        let (plugin, source_id) = (plugin.to_string(), source_id.to_string());
+        Box::pin(async move {
+            manager
+                .ask_reply_source(&plugin, &source_id, ask, deadline)
+                .await
+        })
+    }
+
+    fn list_playbooks(
+        &self,
+        plugin: &str,
+        deadline: Instant,
+    ) -> BoxFuture<'static, Result<Vec<PlaybookItem>, AskError>> {
+        let Some(manager) = self.0.upgrade() else {
+            return Box::pin(async { Err(AskError::NotLoaded) });
+        };
+        let plugin = plugin.to_string();
+        Box::pin(async move { manager.list_playbooks(&plugin, deadline).await })
+    }
+}
+
+/// A host error as a reply-context ask's.
+fn ask_error(e: HostError) -> AskError {
+    match e.code {
+        ErrorCode::Timeout => AskError::Timeout,
+        _ => AskError::Error(e.to_string()),
     }
 }
 
@@ -365,6 +405,62 @@ impl PluginManager {
         } else {
             self.host.call_with_files(id, command, args, handed).await
         }
+    }
+
+    /// Asks one reply-context source of `plugin` by `deadline` (`PluginCaller::ask_reply_source`).
+    /// Never waits for a reload: a plugin not loaded, or any reload pending, is `NotLoaded` at
+    /// once. `ask.text` goes only while the installed record, read now, grants it.
+    pub(crate) async fn ask_reply_source(
+        &self,
+        plugin: &str,
+        source_id: &str,
+        mut ask: Value,
+        deadline: Instant,
+    ) -> Result<Value, AskError> {
+        let text = self.reply_ready(plugin)?;
+        if !text {
+            if let Some(o) = ask.as_object_mut() {
+                o.remove("text");
+            }
+        }
+        let provider = format!("replyContext.source:{source_id}");
+        self.host
+            .ask_by(plugin, &provider, ask, deadline)
+            .await
+            .map_err(ask_error)
+    }
+
+    /// The plugin's `playbooks()` listing by `deadline`, validated; nothing is cached.
+    pub(crate) async fn list_playbooks(
+        &self,
+        plugin: &str,
+        deadline: Instant,
+    ) -> Result<Vec<PlaybookItem>, AskError> {
+        self.reply_ready(plugin)?;
+        if !self.services.reply_has_playbooks(plugin) {
+            return Ok(Vec::new());
+        }
+        self.host
+            .ask_by(plugin, "replyContext.playbooks", json!({}), deadline)
+            .await
+            .map(validate_playbooks)
+            .map_err(ask_error)
+    }
+
+    /// Whether `plugin` may be asked for reply context now, without waiting, and whether its
+    /// current installed record grants `replyContext.text`.
+    fn reply_ready(&self, plugin: &str) -> Result<bool, AskError> {
+        if self.reloads_pending() > 0 || !lock(&self.loaded).contains_key(plugin) {
+            return Err(AskError::NotLoaded);
+        }
+        let reg = Registry::load(&self.paths).map_err(|e| AskError::Error(e.message))?;
+        let p = reg
+            .installed
+            .get(plugin)
+            .filter(|p| p.enabled)
+            .ok_or(AskError::NotLoaded)?;
+        let granted = Granted::of(&self.paths, plugin, p).map_err(AskError::Error)?;
+        Ok(granted.flag("replyContext", "text"))
     }
 
     /// The user pressed Choose folder for a marketplace on this computer: the folder they chose.
@@ -1803,6 +1899,196 @@ mod tests {
         too_many_heat.push(json!({"key": "w13", "label": "W13", "kind": "heat"}));
         assert!(
             widget_record(&p, "matrix", &json!({"columns": too_many_heat, "rows": []})).is_err()
+        );
+    }
+
+    /// A reply-context plugin: `contribute` answers `ask.text` (or `none`), `slow` spins for
+    /// 800 ms in the plugin's thread, and `ran` counts the asks that started.
+    const REPLY: &str = r#"
+        export function apply(ctx) {
+          let ran = 0, done = 0
+          let list = []
+          const spin = (ms) => { const end = Date.now() + ms; while (Date.now() < end) {} }
+          ctx.replyContext.provide({
+            sources: [{ id: 'style', name: 'Style' }, { id: 'slow', name: 'Slow' }],
+            contribute: (ask, id) => {
+              ran++
+              if (id === 'slow') spin(800)
+              done++
+              return ask.text === undefined ? 'none' : ask.text
+            },
+            playbooks: () => list,
+          })
+          ctx.command('busy', () => { spin(800); return 'busy' })
+          ctx.command('ran', () => ran)
+          ctx.command('done', () => done)
+          ctx.command('list', (l) => { list = l; return l.length })
+        }
+    "#;
+
+    fn reply_manifest() -> Value {
+        json!({"uses": {"replyContext": {"text": true}}})
+    }
+
+    fn caller(s: &Setup) -> ManagerCaller {
+        ManagerCaller(Arc::downgrade(&s.manager))
+    }
+
+    fn soon(ms: u64) -> Instant {
+        Instant::now() + Duration::from_millis(ms)
+    }
+
+    use crate::workspace::plugin_data::PluginCaller;
+
+    #[tokio::test]
+    async fn not_loaded_or_reload_pending_answers_at_once() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.install("idle", "1.0.0", reply_manifest(), REPLY, false);
+        s.manager.reload().await;
+        let c = caller(&s);
+        let started = Instant::now();
+        let off = c
+            .ask_reply_source("idle", "style", json!({}), soon(5000))
+            .await;
+        assert_eq!(off, Err(AskError::NotLoaded));
+        assert_eq!(
+            c.list_playbooks("idle", soon(5000)).await,
+            Err(AskError::NotLoaded)
+        );
+        // A reload asked for and not run yet: refused at once, never waiting for it.
+        let pending = s.manager.ask_reload();
+        let during = c
+            .ask_reply_source("styler", "style", json!({}), soon(5000))
+            .await;
+        assert_eq!(during, Err(AskError::NotLoaded));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(pending);
+        assert_eq!(
+            c.ask_reply_source("styler", "style", json!({}), soon(5000))
+                .await,
+            Ok(json!("none"))
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_queued_call_never_starts() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.manager.reload().await;
+        let c = caller(&s);
+        // Already past its deadline: refused without asking.
+        let past = c
+            .ask_reply_source("styler", "style", json!({}), Instant::now())
+            .await;
+        assert_eq!(past, Err(AskError::Timeout));
+        // Queued behind an 800 ms turn: claimed at its 200 ms deadline, so it never runs.
+        let manager = s.manager.clone();
+        let busy = tokio::spawn(async move { manager.call("styler", "busy", Value::Null).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = Instant::now();
+        let queued = c
+            .ask_reply_source("styler", "style", json!({}), soon(200))
+            .await;
+        assert_eq!(queued, Err(AskError::Timeout));
+        assert!(started.elapsed() < Duration::from_millis(600));
+        assert_eq!(busy.await.unwrap(), Ok(json!("busy")));
+        assert_eq!(
+            s.manager.call("styler", "ran", Value::Null).await,
+            Ok(json!(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn started_call_is_left_to_the_host_limit() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.manager.reload().await;
+        let c = caller(&s);
+        let started = Instant::now();
+        let late = c
+            .ask_reply_source("styler", "slow", json!({}), soon(200))
+            .await;
+        assert_eq!(late, Err(AskError::Timeout));
+        assert!(started.elapsed() < Duration::from_millis(600));
+        // The call goes on and finishes; the plugin is not stopped (its state is kept).
+        assert_eq!(
+            s.manager.call("styler", "done", Value::Null).await,
+            Ok(json!(1))
+        );
+        assert_eq!(
+            c.ask_reply_source("styler", "style", json!({"text": "hi"}), soon(5000))
+                .await,
+            Ok(json!("hi"))
+        );
+    }
+
+    #[tokio::test]
+    async fn text_is_stripped_right_after_the_grant_is_withdrawn() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.manager.reload().await;
+        let c = caller(&s);
+        let ask = json!({"text": "hello there", "to": "a"});
+        assert_eq!(
+            c.ask_reply_source("styler", "style", ask.clone(), soon(5000))
+                .await,
+            Ok(json!("hello there"))
+        );
+        // Withdrawn, and no reload has run: the current record decides, not the loaded grant.
+        crate::plugins::install::set_grant(
+            &s.manager.paths,
+            "styler",
+            "replyContext.text",
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            c.ask_reply_source("styler", "style", ask, soon(5000)).await,
+            Ok(json!("none"))
+        );
+    }
+
+    #[tokio::test]
+    async fn list_playbooks_validates_and_never_caches() {
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.install(
+            "bare",
+            "1.0.0",
+            reply_manifest(),
+            r#"export function apply(ctx) {
+                 ctx.replyContext.provide({ contribute: () => 'x' })
+               }"#,
+            true,
+        );
+        s.manager.reload().await;
+        let c = caller(&s);
+        assert_eq!(c.list_playbooks("bare", soon(5000)).await, Ok(vec![]));
+        let mut sixty: Vec<Value> = (0..60)
+            .map(|i| json!({"slug": format!("p{i}"), "name": format!("Playbook {i}")}))
+            .collect();
+        sixty[3] = json!({"slug": "broken"});
+        s.manager
+            .call("styler", "list", json!(sixty))
+            .await
+            .unwrap();
+        let first = c.list_playbooks("styler", soon(5000)).await.unwrap();
+        assert_eq!(first.len(), 50);
+        assert!(first.iter().all(|p| p.slug != "broken"));
+        s.manager
+            .call(
+                "styler",
+                "list",
+                json!([{"slug": "new", "name": "New one"}]),
+            )
+            .await
+            .unwrap();
+        let second = c.list_playbooks("styler", soon(5000)).await.unwrap();
+        assert_eq!(
+            second.iter().map(|p| p.slug.as_str()).collect::<Vec<_>>(),
+            ["new"]
         );
     }
 }

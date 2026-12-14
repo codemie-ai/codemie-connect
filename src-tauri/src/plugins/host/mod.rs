@@ -213,6 +213,21 @@ struct Entry {
     pause: Option<Duration>,
 }
 
+/// A call queued on a plugin's thread, waiting for its answer.
+struct Sent {
+    id: String,
+    name: String,
+    answer: oneshot::Receiver<Result<Value, HostError>>,
+    /// Set by whoever takes the call first: the plugin's thread to run it, or a caller that
+    /// gave up waiting.
+    claimed: Arc<AtomicBool>,
+    serial: u64,
+    waiting: Arc<AtomicUsize>,
+    progress: Arc<AtomicU64>,
+    sent_at: u64,
+    sent: Instant,
+}
+
 /// The plugins' host halves: one QuickJS runtime per plugin, each on its own thread, driven by
 /// messages. Callers wait for answers asynchronously, so a Tauri command may await them on the
 /// async runtime.
@@ -318,6 +333,45 @@ impl PluginHost {
         self.request(id, Kind::Provider, provider, args).await
     }
 
+    /// Asks one of the plugin's providers by `deadline`. A call still queued when the deadline
+    /// passes is claimed, so it never starts; one already started is left to finish under the
+    /// host's own limit (a caller is still waiting for it, out of sight, and stops the plugin
+    /// only as `request` would), and the plugin is not stopped for the deadline. A deadline
+    /// already past asks nothing.
+    pub async fn ask_by(
+        self: &Arc<Self>,
+        id: &str,
+        provider: &str,
+        args: Value,
+        deadline: Instant,
+    ) -> Result<Value, HostError> {
+        refuse_reentry()?;
+        let late = || {
+            HostError::new(
+                ErrorCode::Timeout,
+                format!("“{provider}” didn't answer by its deadline"),
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(late());
+        }
+        let sent = self.send(id, Kind::Provider, provider, args)?;
+        let claimed = sent.claimed.clone();
+        let host = Arc::clone(self);
+        let mut waiting = tokio::spawn(async move { host.wait(sent).await });
+        tokio::select! {
+            biased;
+            done = &mut waiting => done.unwrap_or_else(|_| Err(stopped(id))),
+            () = tokio::time::sleep_until(deadline.into()) => {
+                if !claimed.swap(true, Ordering::SeqCst) {
+                    // Still queued: claimed here, so it never starts.
+                    waiting.abort();
+                }
+                Err(late())
+            }
+        }
+    }
+
     async fn request(
         &self,
         id: &str,
@@ -326,32 +380,60 @@ impl PluginHost {
         args: Value,
     ) -> Result<Value, HostError> {
         refuse_reentry()?;
+        let sent = self.send(id, kind, name, args)?;
+        self.wait(sent).await
+    }
+
+    /// Queues a call on the plugin's thread.
+    fn send(&self, id: &str, kind: Kind, name: &str, args: Value) -> Result<Sent, HostError> {
         let (reply, answer) = oneshot::channel();
         let claimed = Arc::new(AtomicBool::new(false));
-        let (serial, waiting, progress, sent_at) = {
-            let mut plugins = self.plugins();
-            let Some(entry) = plugins.get_mut(id) else {
-                return Err(HostError::new(
-                    ErrorCode::NotFound,
-                    format!("no plugin “{id}” is loaded"),
-                ));
-            };
-            let worker = self.worker(entry)?;
-            worker.send(Msg::Call {
-                kind,
-                name: name.to_string(),
-                args,
-                reply,
-                claimed: claimed.clone(),
-            });
-            let progress = worker.progress.clone();
-            let sent_at = progress.load(Ordering::SeqCst);
-            (worker.serial, worker.waiting.clone(), progress, sent_at)
+        let mut plugins = self.plugins();
+        let Some(entry) = plugins.get_mut(id) else {
+            return Err(HostError::new(
+                ErrorCode::NotFound,
+                format!("no plugin “{id}” is loaded"),
+            ));
         };
-        let sent = Instant::now();
+        let worker = self.worker(entry)?;
+        worker.send(Msg::Call {
+            kind,
+            name: name.to_string(),
+            args,
+            reply,
+            claimed: claimed.clone(),
+        });
+        let progress = worker.progress.clone();
+        let sent_at = progress.load(Ordering::SeqCst);
+        Ok(Sent {
+            id: id.to_string(),
+            name: name.to_string(),
+            answer,
+            claimed,
+            serial: worker.serial,
+            waiting: worker.waiting.clone(),
+            progress,
+            sent_at,
+            sent: Instant::now(),
+        })
+    }
+
+    /// Waits for a queued call's answer under the call limit.
+    async fn wait(&self, sent: Sent) -> Result<Value, HostError> {
+        let Sent {
+            id,
+            name,
+            answer,
+            claimed,
+            serial,
+            waiting,
+            progress,
+            sent_at,
+            sent,
+        } = sent;
         match self.answer_of(answer, &waiting).await {
             Some(Ok(outcome)) => outcome,
-            Some(Err(_)) => Err(stopped(id)),
+            Some(Err(_)) => Err(stopped(&id)),
             None => {
                 let e = HostError::new(
                     ErrorCode::Timeout,
@@ -367,7 +449,7 @@ impl PluginHost {
                 let stuck = progress.load(Ordering::SeqCst) == sent_at
                     && sent.elapsed() >= self.limits.turn_max();
                 if started || stuck {
-                    self.stop_late(id, serial, &e);
+                    self.stop_late(&id, serial, &e);
                 }
                 Err(e)
             }
