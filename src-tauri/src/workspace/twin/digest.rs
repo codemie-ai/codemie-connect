@@ -1273,13 +1273,23 @@ impl Core {
                         approval.data["conversationId"].as_str().unwrap_or(""),
                         Some(&source),
                     );
-                    let drafted =
-                        DispatchSurface::from_target_json(&approval.data["dispatchTarget"], None)
-                            .map(Ok)
-                            .unwrap_or_else(|| resolve_dispatch_surface(&source))?;
-                    // Drafted for the sender alone, now reply-all: its examples were 1:1.
-                    let widened = !drafted.reply_all() && reply_all_override == Some(true);
-                    let surface = drafted.with_reply_all(reply_all_override);
+                    let surface = DispatchSurface::from_target_json(
+                        &approval.data["dispatchTarget"],
+                        reply_all_override,
+                    )
+                    .map(Ok)
+                    .unwrap_or_else(|| {
+                        resolve_dispatch_surface(&source)
+                            .map(|s| s.with_reply_all(reply_all_override))
+                    })?;
+                    // Task 9 of workflow-matching-outcomes sends an outcome reply; until then
+                    // it stays held.
+                    if matches!(surface, DispatchSurface::MailOutcome { .. }) {
+                        return Err(WorkspaceError::new(
+                            "validation",
+                            "Sending an outcome reply is not yet supported.",
+                        ));
+                    }
 
                     if !graph::permitted(&c, surface.required_capability()) {
                         return Err(WorkspaceError::new(
@@ -2444,6 +2454,12 @@ impl Core {
             .unwrap_or_else(|| {
                 resolve_dispatch_surface(&source).map(|s| s.with_reply_all(reply_all_override))
             })?;
+            if matches!(surface, DispatchSurface::MailOutcome { .. }) {
+                return Err(WorkspaceError::new(
+                    "validation",
+                    "Sending an outcome reply is not yet supported.",
+                ));
+            }
 
             if !graph::permitted(&c, surface.required_capability()) {
                 return Err(WorkspaceError::new(

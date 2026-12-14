@@ -51,7 +51,7 @@ pub fn channel_reply_endpoint(team_id: &str, channel_id: &str, root_message_id: 
     ))
 }
 
-fn recipient_email(entry: &Value) -> Option<&str> {
+pub(in crate::workspace) fn recipient_email(entry: &Value) -> Option<&str> {
     entry["emailAddress"]["address"]
         .as_str()
         .or_else(|| entry["address"].as_str())
@@ -220,14 +220,13 @@ pub(super) fn reply_recipients(message: &Value) -> Vec<Value> {
 }
 
 fn reply_all_recipients(message: &Value, me_email: &str) -> Vec<Value> {
-    let (to, cc) = reply_all_to_and_cc(message, me_email);
-    to.into_iter().chain(cc).collect()
+    reply_all_recipients_for(message, &[me_email.to_string()])
 }
 
-/// Reply all's To (the sender or `replyTo`, then the message's To) and Cc, each address once and
-/// the user's own left out, as Outlook addresses it.
-fn reply_all_to_and_cc(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Value>) {
-    let me = me_email.trim();
+/// Who a reply-all to `message` goes to: [`reply_recipients`], then its To and Cc, each address
+/// once (compared lower-cased) and every one of `me` (the user's addresses) left out of To and Cc.
+pub(in crate::workspace) fn reply_all_recipients_for(message: &Value, me: &[String]) -> Vec<Value> {
+    let is_me = |addr: &str| me.iter().any(|m| addr.eq_ignore_ascii_case(m.trim()));
     let mut seen = std::collections::HashSet::new();
     let mut to = Vec::new();
     for entry in reply_recipients(message) {
@@ -244,7 +243,7 @@ fn reply_all_to_and_cc(message: &Value, me_email: &str) -> (Vec<Value>, Vec<Valu
         if let Some(list) = message[key].as_array() {
             for entry in list {
                 if let Some(addr) = recipient_email(entry) {
-                    if !addr.eq_ignore_ascii_case(me) && seen.insert(addr.to_ascii_lowercase()) {
+                    if !is_me(addr) && seen.insert(addr.to_ascii_lowercase()) {
                         out.push(entry.clone());
                     }
                 }

@@ -11,7 +11,7 @@ use crate::workspace::ai::wire_name;
 use crate::workspace::ai_jobs::{
     ai_draft_record, provenance, stored_job, DraftOf, MAIL_READ_DEADLINE,
 };
-use crate::workspace::mail_html::MailFormat;
+use crate::workspace::automations::Mention;
 use crate::workspace::models::{
     id, now, Connection, Job, Purpose, Record, Result, Workspace, WorkspaceError,
 };
@@ -138,6 +138,15 @@ pub(in crate::workspace) enum DispatchSurface {
         conversation_id: String,
         reply_all: bool,
     },
+    /// A workflow outcome's reply: always a reply-all to the trigger mail, addressed to exactly
+    /// `recipients` (the reply-all set without the user's addresses, plus the outcome's person),
+    /// with the outcome's fixed `mention`. Only ever held for the user's Send.
+    MailOutcome {
+        provider_id: String,
+        conversation_id: String,
+        mention: Option<Mention>,
+        recipients: Vec<String>,
+    },
 }
 
 pub(in crate::workspace) enum LiveCollision {
@@ -178,6 +187,9 @@ pub(in crate::workspace) struct GatedReply<'a> {
     pub(in crate::workspace) surface: &'a DispatchSurface,
     pub(in crate::workspace) time_zone: &'a str,
     pub(in crate::workspace) target: ReplyTarget,
+    /// Fields a held approval carries besides the reply (a workflow outcome's `outcomeId`,
+    /// `outcomeName`, `outcomeReason`, `recipients`, `anchorId`, `replyHtml`).
+    pub(in crate::workspace) approval_fields: Option<&'a Value>,
 }
 
 /// What the shared gate did with a reply, and the approval it held it in, if any.
@@ -1233,13 +1245,14 @@ impl DispatchSurface {
         match self {
             Self::Chat { .. } => "chat_send",
             Self::Channel { .. } => "channel_send",
-            Self::Mail { .. } => "mail_send",
+            Self::Mail { .. } | Self::MailOutcome { .. } => "mail_send",
         }
     }
 
     pub(in crate::workspace) fn reply_all(&self) -> bool {
         match self {
             Self::Mail { reply_all, .. } => *reply_all,
+            Self::MailOutcome { .. } => true,
             _ => false,
         }
     }
@@ -1303,6 +1316,22 @@ impl DispatchSurface {
                     reply_all,
                 })
             }
+            // Always reply-all: the override does not apply.
+            "mail_outcome" => {
+                let provider_id = val["providerId"].as_str()?.trim();
+                let conversation_id = val["conversationId"].as_str()?.trim();
+                if provider_id.is_empty() || conversation_id.is_empty() {
+                    return None;
+                }
+                Some(Self::MailOutcome {
+                    provider_id: provider_id.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                    mention: serde_json::from_value(val["mention"].clone())
+                        .ok()
+                        .flatten(),
+                    recipients: serde_json::from_value(val["recipients"].clone()).ok()?,
+                })
+            }
             _ => None,
         }
     }
@@ -1325,6 +1354,9 @@ impl DispatchSurface {
             )),
             Self::Mail {
                 conversation_id, ..
+            }
+            | Self::MailOutcome {
+                conversation_id, ..
             } => {
                 let escaped_quotes = conversation_id.replace('\'', "''");
                 let encoded_conv: String =
@@ -1342,10 +1374,12 @@ impl DispatchSurface {
     /// now (mail sync stores neither the headers nor every recipient of a list).
     pub(in crate::workspace) fn mail_trigger_url(&self) -> Option<String> {
         match self {
-            Self::Mail { provider_id, .. } => Some(graph::endpoint(&format!(
-                "/me/messages/{}?$select=internetMessageHeaders,toRecipients,ccRecipients",
-                segment(provider_id)
-            ))),
+            Self::Mail { provider_id, .. } | Self::MailOutcome { provider_id, .. } => {
+                Some(graph::endpoint(&format!(
+                    "/me/messages/{}?$select=internetMessageHeaders,toRecipients,ccRecipients",
+                    segment(provider_id)
+                )))
+            }
             Self::Chat { .. } | Self::Channel { .. } => None,
         }
     }
@@ -1365,6 +1399,9 @@ impl DispatchSurface {
                 reply_all,
                 ..
             } => actions::mail_reply_endpoint(provider_id, *reply_all),
+            Self::MailOutcome { provider_id, .. } => {
+                actions::mail_reply_endpoint(provider_id, true)
+            }
         }
     }
 
@@ -1375,7 +1412,16 @@ impl DispatchSurface {
             Self::Chat { .. } | Self::Channel { .. } => {
                 json!({ "body": { "contentType": "text", "content": text } })
             }
-            Self::Mail { .. } => json!({ "comment": mail.compose(text).html }),
+            Self::Mail { .. } => json!({ "comment": text }),
+            Self::MailOutcome { recipients, .. } => json!({
+                "comment": text,
+                "message": {
+                    "toRecipients": recipients
+                        .iter()
+                        .map(|a| json!({ "emailAddress": { "address": a } }))
+                        .collect::<Vec<_>>(),
+                },
+            }),
         }
     }
 
@@ -1384,7 +1430,10 @@ impl DispatchSurface {
     /// under MAPI `PS_INTERNET_HEADERS`, preventing two auto-responders from looping.
     pub(in crate::workspace) fn post_auto_body(&self, text: &str, mail: &MailFormat) -> Value {
         match self {
-            Self::Chat { .. } | Self::Channel { .. } => self.post_body(text, mail),
+            // An outcome's reply is never sent on its own.
+            Self::Chat { .. } | Self::Channel { .. } | Self::MailOutcome { .. } => {
+                self.post_body(text)
+            }
             Self::Mail { .. } => json!({
                 "comment": mail.compose(text).html,
                 "message": {
@@ -1426,6 +1475,18 @@ impl DispatchSurface {
                 "conversationId": conversation_id,
                 "replyAll": reply_all,
             }),
+            Self::MailOutcome {
+                provider_id,
+                conversation_id,
+                mention,
+                recipients,
+            } => json!({
+                "kind": "mail_outcome",
+                "providerId": provider_id,
+                "conversationId": conversation_id,
+                "mention": mention,
+                "recipients": recipients,
+            }),
         }
     }
 }
@@ -1466,7 +1527,7 @@ pub(in crate::workspace) fn evaluate_live_graph_items(
         }
 
         let (item_at, is_from_me) = match surface {
-            DispatchSurface::Mail { .. } => {
+            DispatchSurface::Mail { .. } | DispatchSurface::MailOutcome { .. } => {
                 let ts = graph::timestamp(
                     item["sentDateTime"]
                         .as_str()
@@ -1629,6 +1690,7 @@ pub(in crate::workspace) fn write_approval_and_activity(
     output: &TwinModelOutput,
     hold_reason: &str,
     created_at: i64,
+    extra: Option<&Value>,
 ) -> Result<Record> {
     let approval_id = id();
     let trigger_at = source.data["at"].as_i64().unwrap_or(0);
@@ -1672,8 +1734,10 @@ pub(in crate::workspace) fn write_approval_and_activity(
             "createdAt": created_at,
         }),
     };
-    if let Some(voice) = &output.voice {
-        approval.data["provenance"] = json!({ "voice": voice });
+    if let Some(fields) = extra.and_then(Value::as_object) {
+        for (key, value) in fields {
+            approval.data[key] = value.clone();
+        }
     }
     r.put_record(&approval)?;
 
@@ -1785,7 +1849,7 @@ pub(in crate::workspace) fn persist_live_inbound_message(
     let mut item = raw_item.clone();
     item["id"] = provider_id.into();
     let complete = match surface {
-        DispatchSurface::Mail { .. } => {
+        DispatchSurface::Mail { .. } | DispatchSurface::MailOutcome { .. } => {
             item["toRecipients"].is_array() && item["ccRecipients"].is_array()
         }
         DispatchSurface::Chat { .. } | DispatchSurface::Channel { .. } => {
@@ -1794,6 +1858,9 @@ pub(in crate::workspace) fn persist_live_inbound_message(
     };
     let mut rec = match surface {
         DispatchSurface::Mail {
+            conversation_id, ..
+        }
+        | DispatchSurface::MailOutcome {
             conversation_id, ..
         } => {
             let mut rec = graph::normalize_mail(&c.id, &source.source, item, &c.email);
@@ -2782,6 +2849,7 @@ impl Core {
             surface: &surface,
             time_zone: &time_zone,
             target: ReplyTarget::TwinReply,
+            approval_fields: None,
         };
 
         // Stage 5: Deterministic Safety & Escalation Gate
@@ -2878,6 +2946,7 @@ impl Core {
                 &model_output,
                 reason,
                 now_ts,
+                None,
             )?;
             return Ok(TwinOutcome::HeldForApproval);
         }
@@ -2991,7 +3060,17 @@ impl Core {
         let mut r = self.repo()?;
         Self::check_send_guards(&r, g)?;
         let approval = write_approval_and_activity(
-            &mut r, g.w, g.source, g.thread, g.rule, g.conv_id, g.surface, output, reason, at,
+            &mut r,
+            g.w,
+            g.source,
+            g.thread,
+            g.rule,
+            g.conv_id,
+            g.surface,
+            output,
+            reason,
+            at,
+            g.approval_fields,
         )?;
         Ok(GateResult {
             outcome: TwinOutcome::HeldForApproval,

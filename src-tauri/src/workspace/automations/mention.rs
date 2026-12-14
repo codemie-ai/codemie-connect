@@ -6,7 +6,6 @@ use rand::RngCore;
 
 /// A fresh Outlook mention-anchor id: `OWAAM` followed by 32 uppercase hex digits, the form
 /// the user's current assistant has used in real sent mail.
-#[allow(dead_code)] // used from Task 8
 pub fn new_anchor_id() -> String {
     let mut bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut bytes);
@@ -21,7 +20,6 @@ pub fn new_anchor_id() -> String {
 /// (name and email escaped); any later occurrence, and any other `@text` such as
 /// `@Other Person`, is left as escaped plain text. If the mention never appears verbatim and
 /// a mention was given, a first paragraph holding only the anchor is added ahead of the rest.
-#[allow(dead_code)] // used from Task 8
 pub fn reply_html(text: &str, mention: Option<&Mention>, anchor_id: &str) -> String {
     let needle = mention.map(|m| format!("@{}", m.name));
     let mut used = false;
