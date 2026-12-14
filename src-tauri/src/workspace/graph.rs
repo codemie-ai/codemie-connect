@@ -950,9 +950,18 @@ impl Core {
         let mut data = previous
             .map(|r| r.data)
             .unwrap_or_else(|| json!({"hasMore":false}));
+        let at = now();
+        let incoming: Vec<Value> = incoming
+            .iter()
+            .map(|chat| {
+                let mut chat = chat.clone();
+                chat["memberVerdict"] = member_verdict(&chat, at);
+                chat
+            })
+            .collect();
         let mut values = merge_chats(
             data["values"].as_array().cloned().unwrap_or_default(),
-            incoming,
+            &incoming,
             true,
         );
         // Recent chats Microsoft returned without members must not retrigger a refresh every round.
@@ -1321,6 +1330,7 @@ impl Core {
                     "channelName": channel_name,
                     "displayName": channel_name,
                     "membershipType": membership,
+                    "tenantId": team["tenantId"],
                     "label": format!("{team_name} · #{channel_name}"),
                 }));
                 team_channels.push(json!({
@@ -1332,6 +1342,7 @@ impl Core {
             teams.push(json!({
                 "id": team_id,
                 "displayName": team_name,
+                "tenantId": team["tenantId"],
                 "channels": team_channels,
             }));
         }
@@ -2248,7 +2259,33 @@ fn slim_chat(item: &Value) -> Value {
             .as_u64()
             .map_or_else(|| members.len().into(), Value::from);
     }
+    if item["memberVerdict"].is_object() {
+        chat["memberVerdict"] = item["memberVerdict"].clone();
+    }
     chat
+}
+/// Summary of every member Graph returned, kept so the organisation check needs no member list.
+/// Null for an empty or missing list: no summary means the chat is judged external.
+fn member_verdict(item: &Value, at: i64) -> Value {
+    let Some(members) = item["members"].as_array().filter(|m| !m.is_empty()) else {
+        return Value::Null;
+    };
+    let mut tenants: Vec<&str> = members
+        .iter()
+        .filter_map(|m| m["tenantId"].as_str().filter(|t| !t.is_empty()))
+        .collect();
+    tenants.sort_unstable();
+    tenants.dedup();
+    json!({
+        "tenants": tenants,
+        "missingTenant": members
+            .iter()
+            .any(|m| m["tenantId"].as_str().is_none_or(str::is_empty)),
+        "judged": members.len(),
+        "graphCount": item["members@odata.count"].as_u64(),
+        "at": at,
+        "v": 1,
+    })
 }
 fn merge_chats(values: Vec<Value>, incoming: &[Value], members_only: bool) -> Vec<Value> {
     let mut values: Vec<Value> = values.iter().map(slim_chat).collect();
@@ -2261,13 +2298,16 @@ fn merge_chats(values: Vec<Value>, incoming: &[Value], members_only: bool) -> Ve
             if members_only {
                 existing["members"] = item["members"].clone();
                 existing["memberCount"] = item["memberCount"].clone();
+                existing["memberVerdict"] = item["memberVerdict"].clone();
             } else {
                 let members = existing["members"].clone();
                 let count = existing["memberCount"].clone();
+                let verdict = existing["memberVerdict"].clone();
                 *existing = item.clone();
                 if !existing["members"].is_array() && members.is_array() {
                     existing["members"] = members;
                     existing["memberCount"] = count;
+                    existing["memberVerdict"] = verdict;
                 }
             }
         } else {
@@ -2527,6 +2567,46 @@ mod tests {
             "count survives later discovery rounds"
         );
         assert_eq!(again[0]["lastMessagePreview"]["id"], "q");
+    }
+    #[test]
+    fn merge_chats_keeps_member_verdict() {
+        let verdict = json!({"tenants":["t"],"missingTenant":false,"judged":1,"graphCount":null,"at":"2026-12-14T10:00:00Z","v":1});
+        let incoming = vec![
+            json!({"id":"c","chatType":"group","members":[{"userId":"u"}],"memberVerdict":verdict}),
+        ];
+        let added = merge_chats(Vec::new(), &incoming, false);
+        assert_eq!(added[0]["memberVerdict"], verdict, "new chat");
+        let only = merge_chats(vec![json!({"id":"c","chatType":"group"})], &incoming, true);
+        assert_eq!(only[0]["memberVerdict"], verdict, "members-only branch");
+        let discovery = merge_chats(
+            added,
+            &[json!({"id":"c","lastMessagePreview":{"id":"q"}})],
+            false,
+        );
+        assert_eq!(discovery[0]["memberVerdict"], verdict, "discovery keeps it");
+    }
+    #[test]
+    fn member_verdict_summarises_every_member_and_skips_empty_lists() {
+        let members: Vec<Value> = (0..40)
+            .map(|i| json!({"userId":format!("u{i}"),"tenantId": if i == 39 {"b"} else {"a"}}))
+            .collect();
+        let v = member_verdict(&json!({"members":members,"members@odata.count":41}), 1700);
+        assert_eq!(
+            v["tenants"],
+            json!(["a", "b"]),
+            "member 39 is past the slim cut"
+        );
+        assert_eq!(v["missingTenant"], false);
+        assert_eq!(v["judged"], 40);
+        assert_eq!(v["graphCount"], 41);
+        assert_eq!(v["at"], 1700);
+        assert_eq!(v["v"], 1);
+        let v = member_verdict(&json!({"members":[{"userId":"x"},{"tenantId":""}]}), 1700);
+        assert_eq!(v["missingTenant"], true);
+        assert_eq!(v["tenants"], json!([]));
+        assert!(v["graphCount"].is_null());
+        assert!(member_verdict(&json!({"members":[]}), 1700).is_null());
+        assert!(member_verdict(&json!({}), 1700).is_null());
     }
     #[test]
     fn a_teams_message_that_is_only_an_emoji_keeps_it() {
