@@ -44,6 +44,11 @@ pub struct Automation {
     pub template_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// When non-empty, the Decide step picks one of these per mail instead of today's single
+    /// reply; the record's old reply fields (`writeReplyMode`, `postTarget`, `draftReply`,
+    /// `report`) may not be set at the same time (`validate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<Outcome>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82,8 +87,49 @@ pub enum Trigger {
         /// (the Twin's `mentionsMe` and its name aliases).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mention_or_name: bool,
+        /// Narrows a mail trigger to messages addressed to one of the user's addresses
+        /// (`to`) or also Cc (`to_or_cc`); valid only when `event` is `mail_from`.
+        #[serde(default, skip_serializing_if = "RecipientFilter::is_default")]
+        recipient_filter: RecipientFilter,
+        /// Narrows keyword matching to the mail subject only; valid only when `event` is
+        /// `mail_from`.
+        #[serde(default, skip_serializing_if = "KeywordScope::is_default")]
+        keyword_scope: KeywordScope,
     },
     Manual,
+}
+
+/// `trigger.recipientFilter`: which of the user's addresses must appear, and where, for a mail
+/// trigger to fire. Valid only on a `mail_from` trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientFilter {
+    #[default]
+    Anywhere,
+    To,
+    ToOrCc,
+}
+
+impl RecipientFilter {
+    fn is_default(&self) -> bool {
+        matches!(self, RecipientFilter::Anywhere)
+    }
+}
+
+/// `trigger.keywordScope`: what text a mail trigger's keywords match against. Valid only on a
+/// `mail_from` trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeywordScope {
+    #[default]
+    SubjectAndBody,
+    Subject,
+}
+
+impl KeywordScope {
+    fn is_default(&self) -> bool {
+        matches!(self, KeywordScope::SubjectAndBody)
+    }
 }
 
 #[derive(Deserialize)]
@@ -119,6 +165,10 @@ enum RawTrigger {
         scope: Option<String>,
         #[serde(default, alias = "mention_or_name")]
         mention_or_name: bool,
+        #[serde(default, alias = "recipient_filter")]
+        recipient_filter: RecipientFilter,
+        #[serde(default, alias = "keyword_scope")]
+        keyword_scope: KeywordScope,
     },
     Manual,
 }
@@ -150,6 +200,8 @@ impl<'de> Deserialize<'de> for Trigger {
                 before_mins,
                 scope,
                 mention_or_name,
+                recipient_filter,
+                keyword_scope,
             } => Ok(Trigger::Event {
                 event,
                 senders,
@@ -159,6 +211,8 @@ impl<'de> Deserialize<'de> for Trigger {
                 before_mins,
                 scope: scope.filter(|s| !s.trim().is_empty()),
                 mention_or_name,
+                recipient_filter,
+                keyword_scope,
             }),
             RawTrigger::Manual => Ok(Trigger::Manual),
         }
@@ -228,6 +282,30 @@ pub struct Deliver {
     pub stage_vault_note: bool,
 }
 
+/// The person an outcome's reply @mentions, named only here (never from the mail or the run).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Mention {
+    pub name: String,
+    pub email: String,
+}
+
+/// One branch the Decide step may pick for a mail trigger, in place of today's single reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Outcome {
+    /// Stable, so later steps (checks, the editor) can reference this outcome.
+    pub id: String,
+    pub name: String,
+    /// What Decide matches this outcome against.
+    pub when: String,
+    pub reply_instruction: String,
+    /// Only `ask_approval` is accepted for now (`validate`).
+    pub send_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<Mention>,
+}
+
 impl Default for Trigger {
     fn default() -> Self {
         Trigger::Schedule {
@@ -253,6 +331,7 @@ impl Default for Automation {
             catch_up: false,
             template_id: None,
             category: None,
+            outcomes: Vec::new(),
         }
     }
 }
@@ -450,10 +529,40 @@ impl Automation {
             }
             Trigger::Manual => {}
         }
+        for o in &mut self.outcomes {
+            o.id = o.id.trim().to_string();
+            o.name = o.name.trim().to_string();
+            o.when = o.when.trim().to_string();
+            o.reply_instruction = o.reply_instruction.trim().to_string();
+            o.send_mode = o.send_mode.trim().to_string();
+            if let Some(m) = &mut o.mention {
+                m.name = m.name.trim().to_string();
+                m.email = m.email.trim().to_string();
+            }
+        }
     }
     /// Reply drafts and reply actions apply when a message started the run.
     pub fn replies_to_message(&self) -> bool {
         matches!(self.trigger, Trigger::Event { event, .. } if is_message_event(event))
+    }
+    /// The outcomes the Decide step may pick from; empty for a record with today's single reply.
+    pub fn outcomes(&self) -> &[Outcome] {
+        &self.outcomes
+    }
+    /// Whether this record uses outcomes instead of the implicit default outcome.
+    pub fn has_outcomes(&self) -> bool {
+        !self.outcomes.is_empty()
+    }
+    /// The send mode for `outcome_id`, or the implicit default outcome's mode (the record's
+    /// `writeReplyMode`) when there are no outcomes. `None` when outcomes exist but `outcome_id`
+    /// names none of them.
+    pub fn send_mode_for(&self, outcome_id: Option<&str>) -> Option<&str> {
+        if self.outcomes.is_empty() {
+            return self.deliver.write_reply_mode.as_deref();
+        }
+        outcome_id
+            .and_then(|id| self.outcomes.iter().find(|o| o.id == id))
+            .map(|o| o.send_mode.as_str())
     }
 }
 
@@ -609,6 +718,8 @@ pub fn validate(a: &Automation) -> Result<()> {
             before_mins,
             scope,
             mention_or_name,
+            recipient_filter,
+            keyword_scope,
         } => {
             let from_people = matches!(event, EventKind::MailFrom | EventKind::ChatFrom);
             if from_people && senders.is_empty() {
@@ -706,8 +817,54 @@ pub fn validate(a: &Automation) -> Result<()> {
                     "Only a message trigger can wait for an @mention or your name.",
                 ));
             }
+            if !matches!(event, EventKind::MailFrom)
+                && (!recipient_filter.is_default() || !keyword_scope.is_default())
+            {
+                return Err(invalid_at(
+                    "recipientFilter",
+                    "Recipient filter and keyword scope are only available on an email trigger.",
+                ));
+            }
         }
         Trigger::Manual => {}
+    }
+    if a.has_outcomes() {
+        if a.deliver.write_reply_mode.is_some()
+            || a.deliver.post_target.is_some()
+            || a.deliver.draft_reply
+            || a.deliver.report
+        {
+            return Err(invalid_at(
+                "outcomes",
+                "An automation with outcomes cannot also use reply mode, post target, draft reply, or report.",
+            ));
+        }
+        let mut seen_ids = HashSet::new();
+        for o in a.outcomes() {
+            if !seen_ids.insert(o.id.as_str()) {
+                return Err(invalid_at(
+                    "outcomes",
+                    format!("Outcome id \"{}\" is used more than once.", o.id),
+                ));
+            }
+            if o.send_mode != "ask_approval" {
+                return Err(invalid_at(
+                    "outcomes",
+                    "Choose ask_approval for the outcome's send mode.",
+                ));
+            }
+            if let Some(m) = &o.mention {
+                if crate::workspace::actions::address(&m.email).is_err() {
+                    return Err(invalid_at(
+                        "outcomes",
+                        format!(
+                            "\"{}\" is not a valid email address for the outcome's mention.",
+                            m.email
+                        ),
+                    ));
+                }
+            }
+        }
     }
     if a.deliver.draft_reply && !a.replies_to_message() {
         return Err(invalid_at(
@@ -1093,6 +1250,7 @@ pub fn match_event_batch(
             before_mins,
             scope,
             mention_or_name,
+            ..
         } = &a.trigger
         else {
             continue;
@@ -1395,6 +1553,8 @@ mod tests {
                 before_mins: None,
                 scope: None,
                 mention_or_name: false,
+                recipient_filter: RecipientFilter::default(),
+                keyword_scope: KeywordScope::default(),
             },
             ..Automation::default()
         }
@@ -1547,6 +1707,193 @@ mod tests {
         );
         tasks_only.deliver.report = true;
         assert!(validate(&tasks_only).is_ok());
+    }
+
+    fn outcome(id: &str, send_mode: &str, mention: Option<Mention>) -> Outcome {
+        Outcome {
+            id: id.into(),
+            name: format!("Outcome {id}"),
+            when: "the mail asks for a budget increase".into(),
+            reply_instruction: "Say we will look into it.".into(),
+            send_mode: send_mode.into(),
+            mention,
+        }
+    }
+
+    #[test]
+    fn validate_rejects_recipient_filter_and_keyword_scope_on_a_non_mail_trigger() {
+        let mut chat = event("e", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        let Trigger::Event {
+            recipient_filter, ..
+        } = &mut chat.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        *recipient_filter = RecipientFilter::To;
+        let err = validate(&chat).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("recipientFilter"));
+
+        let mut chat2 = event("e2", EventKind::ChatFrom, &["Ann Lee"], &[]);
+        let Trigger::Event { keyword_scope, .. } = &mut chat2.trigger else {
+            panic!("expected event trigger");
+        };
+        *keyword_scope = KeywordScope::Subject;
+        assert_eq!(
+            validate(&chat2).unwrap_err().field.as_deref(),
+            Some("recipientFilter")
+        );
+
+        // Valid on a mail_from trigger.
+        let mut mail_trigger = event("e3", EventKind::MailFrom, &["@example.org"], &[]);
+        let Trigger::Event {
+            recipient_filter,
+            keyword_scope,
+            ..
+        } = &mut mail_trigger.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        *recipient_filter = RecipientFilter::ToOrCc;
+        *keyword_scope = KeywordScope::Subject;
+        assert!(validate(&mail_trigger).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_send_mode_other_than_ask_approval() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "auto_confident", None)];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes"));
+
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_mention_email_that_fails_the_address_check() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome(
+            "o1",
+            "ask_approval",
+            Some(Mention {
+                name: "Ann Lee".into(),
+                email: "not-an-address".into(),
+            }),
+        )];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes"));
+
+        a.outcomes = vec![outcome(
+            "o1",
+            "ask_approval",
+            Some(Mention {
+                name: "Ann Lee".into(),
+                email: "ann@example.org".into(),
+            }),
+        )];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_outcomes_alongside_the_old_reply_fields() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+
+        let mut write_mode = a.clone();
+        write_mode.deliver.write_reply_mode = Some("ask_approval".into());
+        assert_eq!(
+            validate(&write_mode).unwrap_err().field.as_deref(),
+            Some("outcomes")
+        );
+
+        let mut post_target = a.clone();
+        post_target.deliver.post_target = Some("chat:19:team".into());
+        assert_eq!(
+            validate(&post_target).unwrap_err().field.as_deref(),
+            Some("outcomes")
+        );
+
+        let mut draft_reply = a.clone();
+        draft_reply.deliver.draft_reply = true;
+        assert_eq!(
+            validate(&draft_reply).unwrap_err().field.as_deref(),
+            Some("outcomes")
+        );
+
+        let mut report = a.clone();
+        report.deliver.report = true;
+        assert_eq!(
+            validate(&report).unwrap_err().field.as_deref(),
+            Some("outcomes")
+        );
+
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_outcome_ids() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o1", "ask_approval", None),
+        ];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes"));
+
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o2", "ask_approval", None),
+        ];
+        assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn send_mode_for_reads_the_implicit_default_outcome_or_the_named_outcome() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        // No outcomes: the implicit default outcome is the record's writeReplyMode.
+        assert_eq!(a.send_mode_for(None), None);
+        assert!(!a.has_outcomes());
+        a.deliver.write_reply_mode = Some("ask_approval".into());
+        assert_eq!(a.send_mode_for(None), Some("ask_approval"));
+        assert_eq!(a.send_mode_for(Some("whatever")), Some("ask_approval"));
+
+        // With outcomes: the named outcome's mode, or none for an id that matches none.
+        a.deliver.write_reply_mode = None;
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome("o2", "ask_approval", None),
+        ];
+        assert!(a.has_outcomes());
+        assert_eq!(a.outcomes().len(), 2);
+        assert_eq!(a.send_mode_for(Some("o2")), Some("ask_approval"));
+        assert_eq!(a.send_mode_for(Some("missing")), None);
+        assert_eq!(a.send_mode_for(None), None);
+    }
+
+    #[test]
+    fn a_record_without_the_new_fields_round_trips_unchanged() {
+        let old = serde_json::json!({
+            "id": "a1", "name": "Budget replies", "enabled": true,
+            "trigger": {"kind": "event", "event": "mail_from", "senders": ["@example.org"]},
+            "prompt": "Draft a reply.",
+            "deliver": {"writeReplyMode": "ask_approval"}
+        });
+        let parsed: Automation = serde_json::from_value(old.clone()).unwrap();
+        assert!(!parsed.has_outcomes());
+        let Trigger::Event {
+            recipient_filter,
+            keyword_scope,
+            ..
+        } = &parsed.trigger
+        else {
+            panic!("expected event trigger");
+        };
+        assert!(recipient_filter.is_default());
+        assert!(keyword_scope.is_default());
+        let reserialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(reserialized["trigger"].get("recipientFilter"), None);
+        assert_eq!(reserialized["trigger"].get("keywordScope"), None);
+        assert_eq!(reserialized.get("outcomes"), None);
     }
 
     #[test]
@@ -2001,6 +2348,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2017,6 +2366,8 @@ mod tests {
                     before_mins: None, // default 15 mins
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2033,6 +2384,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2049,6 +2402,8 @@ mod tests {
                     before_mins: None,
                     scope: None,
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2065,6 +2420,8 @@ mod tests {
                     before_mins: None,
                     scope: Some("mine".into()),
                     mention_or_name: false,
+                    recipient_filter: RecipientFilter::default(),
+                    keyword_scope: KeywordScope::default(),
                 },
                 ..Automation::default()
             },
@@ -2414,6 +2771,8 @@ mod tests {
                 before_mins: None,
                 scope: None,
                 mention_or_name: false,
+                recipient_filter: RecipientFilter::default(),
+                keyword_scope: KeywordScope::default(),
             },
             prompt: "Check".into(),
             ..Automation::default()
