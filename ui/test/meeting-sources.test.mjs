@@ -60,14 +60,16 @@ const page = (s, view = {}, transcript = TRANSCRIPT) => meetings(s, { state: { m
 
 function harness(s) {
   const calls = { mutate: [] };
+  const prefs = [];
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
   const ctl = createMeetingsController({
     state, snap: () => s,
     store: { query: async () => null },
     mutate: async (op, data) => { calls.mutate.push([op, data]); return { saved: true }; },
     render: async () => {}, now: () => NOW,
+    setPref: (key, value) => prefs.push([key, value]),
   });
-  return { ctl, calls, state };
+  return { ctl, calls, state, prefs };
 }
 const control = (dataset = {}) => ({ dataset, closest: () => null });
 
@@ -188,6 +190,29 @@ test('problem_part_shows_its_reason', () => {
   const f = page(snapshot({ records: [meetingRec({ recordings: [failed] })] }), { tab: 'files' });
   assert.ok(f.includes('The speech engine stopped.'));
   assert.match(f, /data-action="meeting-rec-retry" data-id="sync" data-stamp="2026-12-09_100000"/);
+});
+
+test('the same problem in several parts is one note that can be closed', () => {
+  const nothing = { track: 'remote', reason: 'nothing was captured' };
+  const parts = ['2026-12-09_100000', '2026-12-09_101200', '2026-12-09_101300'].map((stamp, i) => part({ stamp, problems: i ? [nothing] : [] }));
+  const s = snapshot({ records: [meetingRec({ recordings: parts })] });
+  const html = page(s, { tab: 'transcript' });
+  assert.equal(html.split('Call audio wasn’t captured').length - 1, 1, 'one note, not one per part');
+  assert.ok(html.includes('Call audio wasn’t captured (parts 2 and 3)'));
+  assert.match(html, /data-action="meeting-rec-note-close" data-keys="2026-12-09_101200:remote 2026-12-09_101300:remote"/);
+  // Closed, it stays closed on every tab; a new part with the problem shows it again.
+  const closed = { recNotesClosed: ['2026-12-09_101200:remote', '2026-12-09_101300:remote'] };
+  assert.ok(!page(s, { tab: 'transcript', ...closed }).includes('wasn’t captured'));
+  assert.ok(!page(s, { tab: 'files', ...closed }).includes('wasn’t captured'));
+  const more = snapshot({ records: [meetingRec({ recordings: [...parts, part({ stamp: '2026-12-09_102000', problems: [nothing] })] })] });
+  assert.ok(page(more, { tab: 'transcript', ...closed }).includes('Call audio wasn’t captured (part 4)'));
+});
+
+test('closing a part note remembers it', async () => {
+  const h = harness(snapshot({ records: [meetingRec({ recordings: [part({ problems: [{ track: 'mic', reason: 'x' }] })] })] }));
+  await h.ctl.handle('meeting-rec-note-close', control({ keys: `${STAMP}:mic` }));
+  assert.deepEqual(h.state.meetings.recNotesClosed, [`${STAMP}:mic`]);
+  assert.deepEqual(h.prefs.at(-1), ['codemie.meetings.recNotesClosed', JSON.stringify([`${STAMP}:mic`])]);
 });
 
 test('retry_clears_the_error_and_transcribes_again', async () => {

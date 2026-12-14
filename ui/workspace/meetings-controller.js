@@ -995,6 +995,12 @@ export function createMeetingsController({
       case 'meeting-unfold-all': view.folded = {}; return render();
       case 'meeting-needs-fold': view.needsFolded = !view.needsFolded; return render();
       case 'meeting-hide': return hide(id);
+      case 'meeting-rec-note-close': {
+        const keys = String(el.dataset.keys || '').split(' ').filter(Boolean);
+        view.recNotesClosed = [...new Set([...(view.recNotesClosed || []), ...keys])].slice(-200);
+        setPref('codemie.meetings.recNotesClosed', JSON.stringify(view.recNotesClosed));
+        return render();
+      }
       case 'meeting-hide-series': return hide(id, { series: true });
       case 'meeting-unhide': return unhide(id);
       case 'meeting-tab': {

@@ -88,7 +88,7 @@ export function isHidden(m, hidden) {
 }
 
 /** The Meetings page's view state (only view state lives in the window: meetings are native's). */
-export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } = {}) => ({
+export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '', recNotesClosed = [] } = {}) => ({
   filter: 'all', q: '', selected: null, tab: 'notes', showNone: false, compare: false, focusLine: null,
   // Hidden meetings (a preference) and whether they show greyed; the search field; folded days
   // (day key → true) and the folded Needs you card, for the session; the row's right-click menu.
@@ -99,6 +99,9 @@ export const newMeetingsView = ({ hidden = null, gapSeen = 0, batchVault = '' } 
   // The vault the "Make notes for…" picker last sent notes to (`codemie.meetings.batchVault`, a
   // preference): '' each meeting's own, a vault id, or 'off'.
   batchVault: typeof batchVault === 'string' ? batchVault : '',
+  // The recording problem notes the person closed, as `stamp:track` keys
+  // (`codemie.meetings.recNotesClosed`, a preference; the newest 200).
+  recNotesClosed: Array.isArray(recNotesClosed) ? recNotesClosed.filter(k => typeof k === 'string').slice(-200) : [],
   // The document editor ({meetingId, docId, version, rev, draft, conflict, mine}), the document
   // shown per meeting, the second one in Side by side, an earlier version being read, the
   // transcript's search and speaker filter, and the meeting whose whole guest list is shown.

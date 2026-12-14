@@ -4213,7 +4213,9 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-audio-gone strong{font-weight:500;color:var(--ws-text-2)}
 .rec-part-note{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--ws-amber) 45%,transparent);border-radius:8px;background:var(--ws-amber-bg);font-size:12px;line-height:17px;color:var(--ws-text-2)}
 .rec-part-note>.ws-icon{width:14px;height:14px;flex:none;margin-top:1px;color:var(--ws-amber)}
-.rec-part-note>span{flex:1;min-width:0}
+.rec-part-note>span:not(.rec-dot){flex:1;min-width:0}
+.rec-part-note>.rec-dot{margin-top:5px}
+.rec-note-close{flex:none;margin:-4px -6px -4px 0}
 .rec-part-note strong{color:var(--ws-text);font-weight:600}
 .rec-part-busy{border-color:var(--ws-border);background:var(--ws-card-2)}
 .rec-part-busy>.ws-icon{color:var(--ws-purple)}

@@ -38,21 +38,44 @@ const sourceGlyph = id => (id === 'combined' ? icon('merge') : id === 'teams' ? 
 
 // ---------------------------------------------------------------- parts: problems, failures, progress
 
-/** One note per part that needs saying: a track not captured (with why), a failed pass (with its
- *  error and Retry), or a pass running (with how far it is). */
-export function partNotes(rec, mc) {
-  return rec.parts.map((x, i) => {
-    const n = rec.parts.length > 1 ? ` (part ${i + 1})` : '';
-    const problems = (x.problems || []).map(pr => `<div class="rec-part-note" role="status">${icon('alert')}<span><strong>${e(TRACK[pr.track] || TRACK.both)}${e(n)}</strong> · ${e(pr.reason)}</span></div>`).join('');
+/** " (part 2)", " (parts 2 and 3)", " (parts 2, 3 and 4)": which of several parts; '' for one. */
+function partsLabel(numbers, many) {
+  if (!many) return '';
+  if (numbers.length === 1) return ` (part ${numbers[0]})`;
+  return ` (parts ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)})`;
+}
+
+/** What the meeting's parts need saying. A track not captured is one note per track and reason
+ *  across the parts, closable (`closed`: the `stamp:track` keys closed before); a failed pass is
+ *  one note per part with its error and Retry; a pass running says how far it is. */
+export function partNotes(rec, mc, closed = []) {
+  const many = rec.parts.length > 1;
+  const shut = new Set(closed);
+  const groups = new Map();
+  rec.parts.forEach((x, i) => {
+    for (const pr of x.problems || []) {
+      const key = `${x.stamp}:${pr.track}`;
+      if (shut.has(key)) continue;
+      const id = `${pr.track}\n${pr.reason}`;
+      const g = groups.get(id) || { pr, numbers: [], keys: [] };
+      g.numbers.push(i + 1);
+      g.keys.push(key);
+      groups.set(id, g);
+    }
+  });
+  const problems = [...groups.values()].map(({ pr, numbers, keys }) => `<div class="rec-part-note" role="status">${icon('alert')}<span><strong>${e(TRACK[pr.track] || TRACK.both)}${e(partsLabel(numbers, many))}</strong> · ${e(pr.reason)}</span><button type="button" class="ws-btn ws-btn-ghost ws-btn-icon ws-btn-sm rec-note-close" data-action="meeting-rec-note-close" data-keys="${e(keys.join(' '))}" aria-label="Close this note" title="Close">${icon('close')}</button></div>`).join('');
+  const passes = rec.parts.map((x, i) => {
+    const n = partsLabel([i + 1], many);
     if (x.state === 'failed') {
-      return `${problems}<div class="rec-part-note" role="alert">${icon('alert')}<span><strong>The recording wasn’t transcribed${e(n)}</strong> · ${e(x.error?.message || 'Connect couldn’t transcribe this part.')}</span>${button('Retry', { action: 'meeting-rec-retry', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-stamp': x.stamp } })}</div>`;
+      return `<div class="rec-part-note" role="alert">${icon('alert')}<span><strong>The recording wasn’t transcribed${e(n)}</strong> · ${e(x.error?.message || 'Connect couldn’t transcribe this part.')}</span>${button('Retry', { action: 'meeting-rec-retry', size: 'sm', attrs: { 'data-id': mc.m.id, 'data-stamp': x.stamp } })}</div>`;
     }
     if (x.state === 'transcribing') {
       const pct = rec.recorder?.state === 'transcribing' && rec.recorder.stamp === x.stamp ? Math.round(Number(rec.recorder.progress || 0) * 100) : null;
-      return `${problems}<div class="rec-part-note rec-part-busy" role="status">${icon('wave')}<span><strong>Transcribing your recording${pct === null ? '' : ` · ${pct}%`}</strong>${e(n)} · on this computer</span></div>`;
+      return `<div class="rec-part-note rec-part-busy" role="status">${icon('wave')}<span><strong>Transcribing your recording${pct === null ? '' : ` · ${pct}%`}</strong>${e(n)} · on this computer</span></div>`;
     }
-    return problems;
+    return '';
   }).join('');
+  return `${problems}${passes}`;
 }
 
 /** The Notes tab of a recorded meeting with no transcript yet (no part ready, nothing from
@@ -64,7 +87,7 @@ export function recWaiting(p, mc) {
     : '';
   const failed = !rec.parts.some(x => x.state === 'recording' || x.state === 'transcribing');
   const next = failed ? '' : '<p class="ws-muted ws-hint rec-pad">Notes can be made once your recording is transcribed.</p>';
-  return `<div class="rec-wait">${now}${partNotes(rec, mc)}${next}</div>`;
+  return `<div class="rec-wait">${now}${partNotes(rec, mc, p.v?.recNotesClosed)}${next}</div>`;
 }
 
 // ---------------------------------------------------------------- Transcript

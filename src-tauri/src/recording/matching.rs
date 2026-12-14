@@ -63,6 +63,22 @@ pub fn meeting_for_call(
         .map_or(Match::Other, |(e, _)| Match::Meeting(e.id.clone()))
 }
 
+/// The meeting on at `now` among `events`, for Record now: one from [`MATCH_EARLY_MIN`] before
+/// its start until its end, never after it (a Teams call's [`MATCH_LATE_MIN`] window is for a call
+/// joined late, which Record now isn't). A meeting already started wins over one about to start;
+/// among those, the latest start, then the soonest.
+pub fn meeting_on_now(now: i64, events: &[Record]) -> Option<String> {
+    let early = MATCH_EARLY_MIN * 60;
+    events
+        .iter()
+        .filter_map(|e| {
+            let (from, to) = (time(&e.data["start"])?, time(&e.data["end"])?);
+            (now >= from - early && now < to).then_some((e, from))
+        })
+        .min_by_key(|(_, from)| (*from > now, (from - now).abs()))
+        .map(|(e, _)| e.id.clone())
+}
+
 /// Lowercase words, one space apart, for comparing a window title with a meeting's.
 fn words(s: &str) -> String {
     s.split_whitespace()
@@ -108,6 +124,36 @@ mod tests {
 
     fn meeting(id: &str) -> Match {
         Match::Meeting(id.into())
+    }
+
+    #[test]
+    fn on_now_is_a_meeting_from_10_min_before_until_its_end() {
+        // 10:00–10:15.
+        let events = [event("sync", "Sync", TEN, 15)];
+        assert_eq!(meeting_on_now(TEN - 10 * 60, &events), Some("sync".into()));
+        assert_eq!(meeting_on_now(TEN + 14 * 60, &events), Some("sync".into()));
+        assert_eq!(meeting_on_now(TEN - 10 * 60 - 1, &events), None);
+        assert_eq!(meeting_on_now(TEN + 15 * 60, &events), None);
+        // A Teams call joined at 10:27 would still be this meeting; Record now isn't.
+        assert_eq!(meeting_on_now(TEN + 27 * 60, &events), None);
+    }
+
+    #[test]
+    fn on_now_prefers_a_meeting_already_started_then_the_latest_start() {
+        // A workshop 10:00–11:00 and a review 10:30–11:00.
+        let events = [
+            event("ws", "Workshop", TEN, 60),
+            event("review", "Review", TEN + 30 * 60, 30),
+        ];
+        // 10:25: the workshop is on; the review only starts in 5 minutes.
+        assert_eq!(meeting_on_now(TEN + 25 * 60, &events), Some("ws".into()));
+        // 10:31: both are on; the review started last.
+        assert_eq!(
+            meeting_on_now(TEN + 31 * 60, &events),
+            Some("review".into())
+        );
+        // 9:55: neither has started; the workshop starts in 5 minutes.
+        assert_eq!(meeting_on_now(TEN - 5 * 60, &events), Some("ws".into()));
     }
 
     #[test]

@@ -409,18 +409,20 @@ impl Drop for Closing<'_> {
 /// What the meeting shows about track `t`, if anything: it failed, or it holds nothing (its
 /// device never opened: no System Audio Recording permission, a microphone that won't open). A
 /// reopen that failed on a track that did capture isn't one: Teams' processes change as a call
-/// ends, and the last reopen may fail on a good track.
-fn track_problem(t: &capture::TrackStats) -> Option<String> {
+/// ends, and the last reopen may fail on a good track. In Record now's part (`any`) the call
+/// audio is whatever the computer plays, so an empty one that opened is silence, not a problem.
+fn track_problem(t: &capture::TrackStats, any: bool) -> Option<String> {
     if let Some(e) = &t.error {
         return Some(e.clone());
     }
     if t.samples > 0 {
         return None;
     }
-    Some(match &t.open_error {
-        Some(e) => format!("its device didn't open: {e}"),
-        None => "nothing was captured".into(),
-    })
+    match &t.open_error {
+        Some(e) => Some(format!("its device didn't open: {e}")),
+        None if any && t.name == "remote" => None,
+        None => Some("nothing was captured".into()),
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -740,13 +742,10 @@ impl Recorder {
                 return id;
             }
         }
-        match meeting_for_call(now, &self.sink.calendar_now(now), None, None) {
-            Match::Meeting(id) => id,
-            Match::Other | Match::Unmatched => {
-                self.sink
-                    .ensure_adhoc(&stamp(at), None, &[], at, &call_label(apps), ArmBy::Any)
-            }
-        }
+        matching::meeting_on_now(now, &self.sink.calendar_now(now)).unwrap_or_else(|| {
+            self.sink
+                .ensure_adhoc(&stamp(at), None, &[], at, &call_label(apps), ArmBy::Any)
+        })
     }
 
     /// Record during `call`: a part of it starts now, into `meeting` when given.
@@ -1082,7 +1081,7 @@ impl Recorder {
         };
         // The reader is gone and the files closed: the mic follows the manual mute alone.
         for t in captured.iter().flat_map(|m| m.tracks.iter()) {
-            if let Some(reason) = track_problem(t) {
+            if let Some(reason) = track_problem(t, part.by == ArmBy::Any) {
                 self.sink.emit(RecorderEvent::Problem {
                     stamp: part.stamp.clone(),
                     meeting_id: part.meeting_id.clone(),
@@ -2708,21 +2707,51 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            track_problem(&t(48_000, None, Some("Teams went away"))),
+            track_problem(&t(48_000, None, Some("Teams went away")), false),
             None
         );
-        assert_eq!(track_problem(&t(48_000, None, None)), None);
+        assert_eq!(track_problem(&t(48_000, None, None), false), None);
         assert_eq!(
-            track_problem(&t(0, None, Some("not allowed"))).as_deref(),
+            track_problem(&t(0, None, Some("not allowed")), false).as_deref(),
             Some("its device didn't open: not allowed")
         );
         assert_eq!(
-            track_problem(&t(0, None, None)).as_deref(),
+            track_problem(&t(0, None, None), false).as_deref(),
             Some("nothing was captured")
         );
         assert_eq!(
-            track_problem(&t(48_000, Some("couldn't write the audio: full"), None)).as_deref(),
+            track_problem(
+                &t(48_000, Some("couldn't write the audio: full"), None),
+                false
+            )
+            .as_deref(),
             Some("couldn't write the audio: full")
+        );
+    }
+
+    /// Record now's call audio is whatever the computer plays: with nothing playing the tap has
+    /// nothing to give, which is silence, not a failure. A device that didn't open still is one.
+    #[test]
+    fn an_any_call_part_with_nothing_playing_is_no_problem() {
+        let t = |samples, open: Option<&str>| capture::TrackStats {
+            name: "remote".into(),
+            samples,
+            open_error: open.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(track_problem(&t(0, None), true), None);
+        assert_eq!(
+            track_problem(&t(0, Some("not allowed")), true).as_deref(),
+            Some("its device didn't open: not allowed")
+        );
+        // The microphone holding nothing is still a problem: it writes silence while no app has it.
+        let mic = capture::TrackStats {
+            name: "mic".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            track_problem(&mic, true).as_deref(),
+            Some("nothing was captured")
         );
     }
 
@@ -2904,6 +2933,20 @@ mod tests {
             Rig::started(&rig.told()),
             [(stamp(FREE + 2), "other".to_string())]
         );
+    }
+
+    /// Record now after a meeting has ended makes a new call, even within 30 minutes of the
+    /// meeting's start: that window is for a Teams call joined late, and Record now isn't one.
+    /// Sync 10:00–10:15, Record now at 10:27.
+    #[test]
+    fn record_any_after_the_meeting_ended_makes_a_new_call() {
+        let rig = Rig::at(TEN + 27 * 60);
+        let mut sync = event("sync", "Sync", TEN, 15);
+        sync.data.as_object_mut().unwrap().remove("joinUrl");
+        *lock(&rig.sink.events) = vec![sync];
+        rig.rec.record_any(None).unwrap();
+        assert_eq!(lock(&rig.sink.adhoc).len(), 1);
+        assert_ne!(Rig::started(&rig.told())[0].1, "sync");
     }
 
     /// Stop, then Record now again late in a meeting: the new part joins the meeting the last one

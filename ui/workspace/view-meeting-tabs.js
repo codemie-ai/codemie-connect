@@ -514,7 +514,7 @@ export function transcriptTab(p, mc) {
   // (or Best of both's) unless Teams' are picked.
   const rec = mc.rec?.parts.length ? mc.rec : null;
   const recView = rec?.ready ? trView(p, rec) : null;
-  const recTop = rec ? `${partNotes(rec, mc)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
+  const recTop = rec ? `${partNotes(rec, mc, p.v.recNotesClosed)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
   if (recView && recView !== 'teams') return `<div class="ws-mtg-transcript">${recTop}${recTranscript(p, mc, rec, recView)}</div>`;
   // Recording now, being transcribed or failed, and nothing else to show yet: the live lines, the
   // progress, or the failure with Retry are the transcript.
@@ -718,7 +718,7 @@ export function filesTab(p, mc) {
   return `<section class="ws-card ws-mtg-files-card">
     <header class="ws-card-header"><div class="ws-mtg-card-head"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('folder')}</span><span class="ws-mtg-folder-name">${e(name)}</span></h2><p><code class="ws-mtg-path">${e(root)}</code></p></div>
       <div class="ws-card-actions">${button('Copy path', { action: 'meeting-copy-folder', iconName: 'copy', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}${button('Show in Finder', { action: 'meeting-reveal', iconName: 'folder-open', size: 'sm', attrs: { 'data-id': m.id } })}</div></header>
-    <div class="ws-card-body">${rec ? partNotes(rec, mc) : ''}<div class="ws-mtg-files">${files && !files.length ? '<p class="ws-muted ws-hint">The folder is empty.</p>' : rows}</div>${rec ? recFiles(p, mc, rec) : ''}</div>
+    <div class="ws-card-body">${rec ? partNotes(rec, mc, p.v.recNotesClosed) : ''}<div class="ws-mtg-files">${files && !files.length ? '<p class="ws-muted ws-hint">The folder is empty.</p>' : rows}</div>${rec ? recFiles(p, mc, rec) : ''}</div>
     <footer class="ws-card-footer"><p class="ws-hint ws-muted">${icon('info')} The same layout as Echo’s call folders, so existing folders and tools keep working.</p></footer>
   </section>`;
 }
