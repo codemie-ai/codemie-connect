@@ -453,3 +453,13 @@ test('the drawer is told to slide in once per opening, and not on reloads or tab
   assert.equal(ctl.viewData().enter, true);
   assert.equal(ctl.viewData().enter, false);
 });
+
+test('a chart redraw reads the view data without using up the drawer slide-in', async () => {
+  const { ctl, state } = harness();
+  await ctl.open();
+  await ctl.handle('analytics-open-session', control(summary.sessions[0].sessionId));
+  assert.equal(ctl.viewData({ consume: false }).enter, true, 'a redraw sees the flag');
+  assert.equal(state.analytics.drawer.enter, true, 'and leaves it for the next draw');
+  assert.equal(ctl.viewData().enter, true, 'the next real draw still slides the drawer in');
+  assert.equal(state.analytics.drawer.enter, false);
+});

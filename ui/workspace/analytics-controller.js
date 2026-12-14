@@ -401,10 +401,11 @@ export function createAnalyticsController({
   return {
     data, open, handle, key, reload, loadView,
     // The drawer slides in on the draw that follows its opening only: a draw that is skipped never
-    // reads the flag, so it waits for the next one.
-    viewData: () => {
+    // reads the flag, so it waits for the next one. A chart redraw passes `consume: false`: it draws
+    // no drawer, so it must leave the flag for the render that does.
+    viewData: ({ consume = true } = {}) => {
       const enter = !!ui().drawer?.enter;
-      if (enter) ui().drawer.enter = false;
+      if (enter && consume) ui().drawer.enter = false;
       return { ...data, now: now(), zone, enter };
     },
   };
