@@ -194,6 +194,10 @@ test('not live-capable popover says transcript after the call', () => {
   // Adaptive on a computer the test found too slow says the same.
   const slow = recorderView(state({ recorder: recording(), liveCapable: false }), NOW);
   assert.match(recorderControl(slow), /Transcript after the call/);
+  // "During the call" is live whatever the speed test found.
+  const during = state({ recorder: recording(), liveCapable: false });
+  during.snapshot.settings.meetings.recording.live = 'during';
+  assert.equal(recorderView(during, NOW).live, 'live');
 });
 
 test('paused while sharing', () => {

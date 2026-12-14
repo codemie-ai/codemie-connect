@@ -4,7 +4,7 @@
 // from, the "Teams transcript is here" banner, task source chips and evidence, recording parts in
 // Files, and the list's source marks, live row and header chip. Pure; everything here shows only
 // while the recording feature is on (`featureOn(state, 'recording')`), so without it a meeting
-// renders exactly as before.
+// renders exactly as before, except that its saved recorded transcripts stay readable.
 import { escapeHtml as e } from './store.js';
 import { icon, teamsGlyph } from './icons.js';
 import { avatar, button, checkbox, emptyState, segmented } from './ui.js';
@@ -19,19 +19,21 @@ const HOW = { me: 'you', picked: 'picked by you', teamsTranscript: 'from Teams t
 // `remote` is Teams' audio or, for Record now's part, the call's: "Call audio", as Settings calls it.
 const TRACK = { mic: 'Your microphone wasn’t captured', remote: 'Call audio wasn’t captured', both: 'Nothing was captured' };
 
-/** What the meeting has recorded, or null while the feature is off or nothing was recorded. */
+/** What the meeting has recorded, or null when nothing was recorded. With the feature off only
+ *  the saved transcripts stay (`off`: no live lines, no controls), and only when a part is ready. */
 export function recOf(p, mc) {
-  if (!p.s?.features?.includes('recording')) return null;
+  const on = !!p.s?.features?.includes('recording');
   const parts = Array.isArray(mc.r.recordings) ? mc.r.recordings : [];
   const t = mc.data.transcript || {};
   const ready = parts.some(x => x.state === 'ready');
+  if (!on && !ready) return null;
   const recLines = (Array.isArray(t.recording) ? t.recording : []).flatMap(x => (x.segments || []).map(seg => ({ ...seg, stamp: x.stamp })));
   const teams = (Array.isArray(mc.r.transcriptIds) && mc.r.transcriptIds.length > 0) || !!mc.r.imported;
   const sources = [teams && 'teams', ready && 'recording'].filter(Boolean);
-  const recorder = p.s.recorder?.meetingId === mc.m.id ? p.s.recorder : null;
+  const recorder = on && p.s.recorder?.meetingId === mc.m.id ? p.s.recorder : null;
   // The live lines read for the part being recorded now (a read of an earlier part's isn't shown).
   const liveLines = recorder && t.live?.stamp === recorder.stamp && Array.isArray(t.live.lines) ? t.live.lines : [];
-  return { parts, ready, recLines, speakers: t.recording || [], combined: Array.isArray(t.combined) ? t.combined : null, sources, teams, recorder, liveLines };
+  return { parts, ready, recLines, speakers: t.recording || [], combined: Array.isArray(t.combined) ? t.combined : null, sources, teams, recorder, liveLines, off: !on };
 }
 
 const sourceGlyph = id => (id === 'combined' ? icon('merge') : id === 'teams' ? teamsGlyph : icon('mic'));
@@ -106,7 +108,7 @@ function speakersBar(p, mc, rec, lines) {
   const people = peopleOf(p.s, mc.d).filter(x => x.name);
   const chip = ({ key, l, chars }) => {
     const share = Math.round((chars / total) * 100);
-    if (l.nameFrom === 'unknown' && l.voice != null) {
+    if (l.nameFrom === 'unknown' && l.voice != null && !rec.off) {
       const spoke = lines.filter(x => x.stamp === l.stamp && x.voice === l.voice);
       const items = people.map(x => `<button type="button" class="ws-menu-item rec-who-item" data-action="meeting-voice-name" data-id="${e(mc.m.id)}" data-stamp="${e(l.stamp)}" data-voice="${e(l.voice)}" data-name="${e(x.name)}">${avatar({ name: x.name, size: 22 })}<span class="rec-who-copy"><strong>${e(x.name)}</strong><small>Invited</small></span></button>`).join('');
       return `<details class="ws-menu rec-who" data-menu="who-${e(mc.m.id)}-${e(key)}"><summary class="ws-mtg-spk rec-spk rec-spk-unknown" title="${e(`${l.name} · not named yet · ${share}% of the talking`)}"><span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span><span>${e(l.name)}</span><small class="rec-how rec-how-ask">Who’s this?</small></summary>

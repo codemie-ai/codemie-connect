@@ -415,9 +415,9 @@ function meetingMenu(p, mc, slots = []) {
     m.ev ? ['Show in calendar', 'meeting-calendar', id, 'calendar'] : null,
     fromPlugins.length ? '-' : null,
     ...fromPlugins,
-    view || mc.rec?.parts.length ? '-' : null,
+    view || (mc.rec?.parts.length && !mc.rec.off) ? '-' : null,
     view ? [`Delete “${view.name}”…`, 'doc-delete', { ...id, 'data-doc': view.id }, 'trash', true] : null,
-    mc.rec?.parts.length ? ['Delete recordings…', 'meeting-rec-delete', id, 'trash', true] : null,
+    mc.rec?.parts.length && !mc.rec.off ? ['Delete recordings…', 'meeting-rec-delete', id, 'trash', true] : null,
   ]);
 }
 

@@ -231,14 +231,16 @@ test('retry_clears_the_error_and_transcribes_again', async () => {
 test('feature_off_meeting_view_unchanged', () => {
   const plain = meetingRec({ recordings: undefined, docs: [doc(null)] });
   delete plain.data.recordings;
-  const recorded = meetingRec({ teamsAfterNotes: true, recordings: [part({ problems: [{ track: 'remote', reason: 'x' }] })] });
+  // A part not ready has no saved transcript to keep: with the feature off it shows nothing.
+  const recorded = meetingRec({ teamsAfterNotes: true, recordings: [part({ state: 'failed', problems: [{ track: 'remote', reason: 'x' }] })] });
   const records = extra => [extra, task('t1', { source: 'recording', evidence: [{ source: 'teams', at: 3, quote: 'q' }] })];
   const plainTask = task('t1');
   // A task found in a recording quotes its own words, not Teams' line of the same number.
   const quoteOf = html => html.match(/<button type="button" class="ws-mtg-quote"[^]*?<\/button>/)?.[0] || '';
   for (const tab of ['notes', 'transcript', 'tasks', 'files']) {
     const off = page(snapshot({ feature: false, records: records(recorded) }), { tab }, { segments: TRANSCRIPT.segments, recording: TRANSCRIPT.recording, combined: TRANSCRIPT.combined });
-    const today = page(snapshot({ feature: false, records: [plain, plainTask] }), { tab }, { segments: TRANSCRIPT.segments });
+    // A recording task's line isn't Teams' line: it sits under none of them.
+    const today = page(snapshot({ feature: false, records: [plain, tab === 'transcript' ? task('t1', { line: null }) : plainTask] }), { tab }, { segments: TRANSCRIPT.segments });
     assert.equal(off.replace(quoteOf(off), ''), today.replace(quoteOf(today), ''), tab);
     if (tab === 'tasks') {
       assert.ok(quoteOf(off).includes('I will send the deck.'), quoteOf(off));
@@ -247,6 +249,23 @@ test('feature_off_meeting_view_unchanged', () => {
       assert.doesNotMatch(quoteOf(today), /data-src/);
     }
   }
+});
+
+test('feature off keeps a ready recorded transcript readable, without its controls', () => {
+  const only = meetingRec({ transcriptIds: [], external: null, recordings: [part({ problems: [{ track: 'remote', reason: 'x' }] })] });
+  const html = page(snapshot({ feature: false, records: [only] }), { tab: 'transcript' });
+  assert.match(html, /Shall we start\?/, 'the saved lines');
+  assert.doesNotMatch(html, /rec-part-note|meeting-voice-name|Who’s this\?/, 'no notes or naming');
+  // Nothing ready: nothing, as before.
+  const none = meetingRec({ transcriptIds: [], external: null, recordings: [part({ state: 'failed' })] });
+  assert.doesNotMatch(page(snapshot({ feature: false, records: [none] }), { tab: 'transcript' }), /Shall we start\?/);
+});
+
+test('on the Teams transcript only Teams-sourced tasks sit under its lines', () => {
+  const html = page(snapshot({ records: [meetingRec({ recordings: undefined }), task('t1', { text: 'Teams task', line: 0 }), task('t2', { text: 'Recording task', line: 0, source: 'recording' }), task('t3', { text: 'Both task', line: 0, source: 'combined' })] }), { tab: 'transcript' }, { segments: TRANSCRIPT.segments });
+  const line = html.match(/id="meeting-line-0"[^]*?(?=id="meeting-line-1"|$)/)[0];
+  assert.match(line, /Teams task/);
+  assert.doesNotMatch(line, /Recording task|Both task/);
 });
 
 // ---------------------------------------------------------------- the native shapes (fixture)

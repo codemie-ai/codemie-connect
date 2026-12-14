@@ -60,8 +60,9 @@ export function problemOf(status) {
 }
 
 /** The live transcript's mode while recording: `live`, `paused` or `after` (the transcript comes
- *  when the call ends, as the recorder says or as this computer can't keep up). */
-export const liveMode = (recorder, settings) => (recorder?.live?.mode === 'paused' ? 'paused' : recorder?.live?.mode === 'after' || settings?.liveCapable === false ? 'after' : 'live');
+ *  when the call ends, as the recorder says or as this computer can't keep up). A computer the
+ *  setup test found too slow only counts on Adaptive: "During the call" is live regardless. */
+export const liveMode = (recorder, settings) => (recorder?.live?.mode === 'paused' ? 'paused' : recorder?.live?.mode === 'after' || (settings?.liveCapable === false && settings?.live !== 'during') ? 'after' : 'live');
 
 /** Whether Record now can start (spec addendum 2026-12-13): the feature on and nothing recording
  *  or waiting for the next call. The top bar's labelled Record button, its hint and the Meetings

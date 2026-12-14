@@ -337,7 +337,7 @@ export function notesTab(p, mc) {
   const saving = run?.kind === 'transcript_download';
   if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
   // Recorded, not transcribed yet, and nothing from Teams: where the recording stands.
-  if (m.recWait && mc.rec && ['pending', 'none', 'offline', 'upcoming'].includes(m.state)) return recWaiting(p, mc);
+  if (m.recWait && mc.rec && !mc.rec.off && ['pending', 'none', 'offline', 'upcoming'].includes(m.state)) return recWaiting(p, mc);
   if (!m.recorded && ['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
   // Each step's failure has its own banner and its own way on: a save's (also a Download again
   // on saved notes) and a notes run's.
@@ -514,7 +514,7 @@ export function transcriptTab(p, mc) {
   // (or Best of both's) unless Teams' are picked.
   const rec = mc.rec?.parts.length ? mc.rec : null;
   const recView = rec?.ready ? trView(p, rec) : null;
-  const recTop = rec ? `${partNotes(rec, mc, p.v.recNotesClosed)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
+  const recTop = rec ? `${rec.off ? '' : partNotes(rec, mc, p.v.recNotesClosed)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
   if (recView && recView !== 'teams') return `<div class="ws-mtg-transcript">${recTop}${recTranscript(p, mc, rec, recView)}</div>`;
   // Recording now, being transcribed or failed, and nothing else to show yet: the live lines, the
   // progress, or the failure with Retry are the transcript.
@@ -534,7 +534,8 @@ export function transcriptTab(p, mc) {
   const q = String(p.v.tq || '').trim();
   const pairs = p.glossary?.pairs || [];
   const tasksAt = new Map();
-  for (const t of mc.tasks) if (Number.isInteger(t.data.line)) tasksAt.set(t.data.line, [...(tasksAt.get(t.data.line) || []), t]);
+  // Only the tasks whose line is in Teams' transcript: a recording's or Best of both's number lines of their own.
+  for (const t of mc.tasks) if (Number.isInteger(t.data.line) && (t.data.source || 'teams') === 'teams') tasksAt.set(t.data.line, [...(tasksAt.get(t.data.line) || []), t]);
   const me = meOf(p.s);
   const base = transcriptBase(mc);
   const shown = lines.map((seg, i) => ({ seg, i })).filter(({ seg }) => (!p.v.speaker || voiceKey(seg) === p.v.speaker) && (!q || String(seg.text || '').toLowerCase().includes(q.toLowerCase())));
