@@ -971,9 +971,14 @@ impl Core {
                 if a.read.trigger_conversation || wants_draft || a.has_outcomes() =>
             {
                 let window = prompts::draft_window(&*self.repo()?, &w, c, s)?;
-                let mut texts = self
-                    .full_mail_texts(c, &window, &started.cancel, MAIL_READ_DEADLINE)
+                let reads = self
+                    .read_mail_texts(c, &window, &started.cancel, MAIL_READ_DEADLINE)
                     .await?;
+                // A workflow with outcomes never decides from the preview (spec Behaviour 8).
+                if a.has_outcomes() && reads.previews.contains(&s.id) {
+                    return self.unreadable_trigger(job, a, log, s);
+                }
+                let mut texts = reads.texts;
                 let pics = self
                     .conversation_pictures_from(
                         c,
@@ -1592,6 +1597,38 @@ impl Core {
         let result = format!("Skipped: {reason}");
         r.commit_automation_run(&current, &record, None, None, &result)?;
         Ok(result)
+    }
+
+    /// A workflow with outcomes could not read the trigger mail in full: no decision. An event
+    /// run's mail is offered once more on the next round (a skipped run); after that, or for
+    /// any other run, it fails, which raises the usual failure notification.
+    fn unreadable_trigger(
+        &self,
+        job: &Job,
+        a: &Automation,
+        log: &RunLog,
+        source: &Record,
+    ) -> Result<String> {
+        let subject = source.data["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("the mail");
+        if log.trigger["kind"] == "event"
+            && self.offer_unread_again(&a.id, &source.id, &prompts::conversation_key(source))?
+        {
+            return self.commit_skipped(
+                job,
+                log,
+                &format!(
+                    "Connect could not read {subject} in full, so it decided nothing from its preview. It tries once more on the next sync."
+                ),
+            );
+        }
+        Err(WorkspaceError::new(
+            "mail_unreadable",
+            format!("Connect could not read {subject} in full, so it gave up on this mail."),
+        ))
     }
 
     /// Whether this run reached a POST (`dispatchStartedAt` on the stored job).
@@ -2757,6 +2794,14 @@ mod tests {
         );
     }
 
+    /// Graph has the full text of mail `id`.
+    fn full_text(graph: &FakeGraph, id: &str, text: &str) {
+        graph.answer(
+            &format!("https://graph.microsoft.com/v1.0/me/messages/p-{id}?$select=uniqueBody"),
+            json!({"uniqueBody": {"contentType": "text", "content": text}}),
+        );
+    }
+
     fn run_of(core: &Core, id: &str) -> Record {
         core.repo()
             .unwrap()
@@ -2867,6 +2912,7 @@ mod tests {
         );
         other.data["conversationId"] = "conv-2".into();
         put(&core, other);
+        full_text(&graph, "m2", "Budget for a new team");
         let unknown = queue_mail_run(&core, "auto-budget", "m2");
         run_next(&core).await;
 
@@ -2923,9 +2969,116 @@ mod tests {
         let mut other = mail("m3", BASE + 90, "Ann Lee", "ann@example.test", "New topic");
         other.data["conversationId"] = "conv-9".into();
         put(&core, other);
+        full_text(&graph, "m3", "New topic");
         queue_mail_run(&core, "auto-budget", "m3");
         run_next(&core).await;
         assert!(fake.calls()[2].input.get("earlierOutcome").is_none());
+    }
+
+    /// Queues an event run of `id` for `source` under `key`.
+    fn queue_event_run(core: &Core, id: &str, source: &str, key: &str) -> String {
+        let mut r = core.repo().unwrap();
+        let policy = r.policy(Some("personal"), None).unwrap();
+        let job = crate::workspace::new_job(
+            "automation_run",
+            key.into(),
+            Some("personal".into()),
+            None,
+            now(),
+            policy,
+            json!({"automationId": id, "title": "Budget requests",
+                "trigger": {"kind": "event", "event": "mail_from", "sourceId": source}}),
+        );
+        r.enqueue(&job).unwrap();
+        job.id
+    }
+
+    fn automation_state(core: &Core) -> Value {
+        core.repo()
+            .unwrap()
+            .record("automation_state", "state", None, Some("personal"))
+            .map(|r| r.data)
+            .unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn an_outcome_run_never_decides_from_the_preview_and_gives_up_after_one_retry() {
+        for unreadable in ["throttled", "empty"] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = Arc::new(FakeRunner::new(vec![]));
+            let graph = Arc::new(FakeGraph::default());
+            let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+            seed(&core);
+            let mut workflow = budget_workflow();
+            workflow["deliver"]["notify"] = true.into();
+            save(&core, workflow).await;
+            put(
+                &core,
+                mail("m1", BASE, "Ann Lee", "ann@example.test", "Can I get 500?"),
+            );
+            let url = "https://graph.microsoft.com/v1.0/me/messages/p-m1?$select=uniqueBody";
+            if unreadable == "throttled" {
+                graph.fail(
+                    url,
+                    WorkspaceError::new("throttled", "Microsoft asked Connect to slow down."),
+                );
+            } else {
+                graph.answer(
+                    url,
+                    json!({"uniqueBody": {"contentType": "text", "content": ""}}),
+                );
+            }
+            let first = queue_event_run(
+                &core,
+                "auto-budget",
+                "m1",
+                "automation:auto-budget:event:m1",
+            );
+            let done = run_next(&core).await;
+            assert_eq!(done.state, "succeeded", "{unreadable}: {:?}", done.result);
+            assert!(
+                fake.calls().is_empty(),
+                "{unreadable}: no decision from the preview"
+            );
+            let run = run_of(&core, &first);
+            assert_eq!(run.data["status"], "skipped");
+            let reason = run.data["reason"].as_str().unwrap();
+            assert!(reason.contains("could not read Q3 budget"), "{reason}");
+            // Offered once more on the next round.
+            let state = automation_state(&core);
+            assert!(state["heldBack"]["auto-budget:m1"].is_object(), "{state}");
+            assert!(state["unreadRetry"]["auto-budget:m1"].is_i64(), "{state}");
+            assert!(failure_notes_of(&core).is_empty());
+            nothing_prepared(&core);
+
+            // The retry cannot read it either: given up, with the failure notification.
+            let second = queue_event_run(
+                &core,
+                "auto-budget",
+                "m1",
+                "automation:auto-budget:event:m1:retry",
+            );
+            let done = run_next(&core).await;
+            assert_eq!(done.state, "failed", "{unreadable}");
+            assert!(fake.calls().is_empty());
+            let run = run_of(&core, &second);
+            assert_eq!(run.data["status"], "failed");
+            let message = run.data["error"]["message"].as_str().unwrap();
+            assert!(message.contains("could not read Q3 budget"), "{message}");
+            let notes = failure_notes_of(&core);
+            assert_eq!(notes.len(), 1, "{unreadable}");
+            assert_eq!(notes[0].payload["title"], "Budget requests didn't run");
+            // Given up: the marker of its one more try stays, so it is never offered again.
+            assert!(automation_state(&core)["unreadRetry"]["auto-budget:m1"].is_i64());
+            nothing_prepared(&core);
+        }
+    }
+
+    fn failure_notes_of(core: &Core) -> Vec<Job> {
+        jobs_of(core, "notification")
+            .into_iter()
+            .filter(|j| j.key.starts_with("automation:auto-budget:failed:"))
+            .collect()
     }
 
     /// Queues a run of `id` the way the schedule does at `slot`.
