@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Options: budget-request workflow (checks and outcomes)</title>
+<style>
+/* Tokens copied from ui/codemie-tokens.css and ui/workspace/workspace.css (dark theme, the default). */
+:root{
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --font-ui:var(--font-mono);
+  --ws-bg:#1A1A1A;--ws-header:#1C1C1C;
+  --ws-card:#212224;--ws-card-2:#1C1D1F;--ws-raised:#2E3033;--ws-hover:#2A2B2E;--ws-selected:#2E3240;
+  --ws-border:#333436;--ws-border-strong:#47484A;
+  --ws-input:#1A1A1A;--ws-input-border:#47484A;--ws-input-hover:#6A6B6E;--ws-input-focus:#F2F0EF;
+  --ws-text:#FFFFFF;--ws-text-2:#F2F0EF;--ws-muted:#BBBBBB;--ws-faint:#8A8A8A;
+  --ws-accent:#4F9CF9;--ws-link:#7FB6FF;--ws-focus:#FFFFFF;
+  --ws-primary-fill:#20222E;--ws-primary-fill-h:#262941;--ws-primary-border:linear-gradient(90deg,#993EC7,#5677C8);--ws-primary-text:#F2F0EF;
+  --ws-secondary-bg:#212224;--ws-secondary-border:#333436;--ws-secondary-text:#F2F0EF;
+  --ws-switch-on:linear-gradient(to right,#672C92,#547CCC);--ws-switch-off-bg:linear-gradient(to right,#BBB,#666);
+  --ws-check:#FFFFFF;--ws-check-fill:#FFFFFF;--ws-check-mark:#1A1A1A;
+  --ws-scrim:rgba(0,0,0,.5);--ws-shadow:0 20px 48px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:#141414;color:var(--ws-text);font-family:var(--font-ui);font-size:14px;line-height:20px;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--ws-link)}
+
+/* ---------- options page chrome (not part of the product) ---------- */
+.banner{padding:14px 24px;border-bottom:1px solid var(--ws-border);background:#101010;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.banner h1{margin:0 0 4px;font-size:15px;line-height:22px;color:var(--ws-text);font-weight:600}
+.banner p{margin:2px 0}
+.q{padding:20px 24px 32px}
+.q>h2{margin:0 0 4px;font-size:14px;font-weight:600}
+.q>p.qtext{margin:0 0 16px;color:var(--ws-muted);font-size:12px;max-width:1100px}
+.opts{display:flex;gap:20px;overflow-x:auto;padding-bottom:12px;align-items:flex-start}
+.opt{flex:0 0 768px;border:1px dashed #555;border-radius:12px;background:#171717;padding:12px}
+.opt-head{display:flex;align-items:baseline;gap:12px;margin:0 0 10px;font-size:12px;color:var(--ws-muted)}
+.opt-head b{color:var(--ws-text);font-size:13px}
+.opt-head .sp{flex:1}
+.opt-head .back{display:none}
+.opt-sum{margin:0 0 10px;font-size:12px;line-height:18px;color:var(--ws-muted)}
+
+/* Full screen: the targeted card alone over the viewport, with the app outline around the editor. */
+.opt:target{position:fixed;inset:0;z-index:100;border:0;border-radius:0;padding:0;background:var(--ws-bg);display:flex;flex-direction:column;overflow:hidden}
+.opt:target .opt-head{margin:0;padding:8px 16px;background:#101010;border-bottom:1px solid var(--ws-border)}
+.opt:target .opt-head .open{display:none}
+.opt:target .opt-head .back{display:inline}
+.opt:target .opt-sum{display:none}
+.screen{position:relative}
+.shell-side,.shell-top,.shell-page,.scrim{display:none}
+.opt:target .screen{flex:1;min-height:0;display:grid;grid-template-columns:196px 1fr;grid-template-rows:56px 1fr}
+.opt:target .shell-side{display:flex;grid-row:1/-1;flex-direction:column;gap:4px;padding:18px 12px;border-right:1px solid var(--ws-border);background:#0c0c0c}
+.opt:target .shell-top{display:flex;align-items:center;padding:0 24px;border-bottom:1px solid var(--ws-border);background:var(--ws-header);font-weight:600}
+.opt:target .shell-page{display:grid;gap:14px;align-content:start;padding:24px;opacity:.55}
+.opt:target .scrim{display:block;position:absolute;inset:0;background:var(--ws-scrim);z-index:1}
+.opt:target .modal{position:absolute;z-index:2;left:50%;top:32px;max-height:calc(100% - 64px);transform:translateX(-50%);display:flex;flex-direction:column;box-shadow:var(--ws-shadow)}
+.opt:target .opt.sub{display:none}
+.opt.sub{margin-top:14px;background:#131313}
+.tag{font-size:10px;letter-spacing:.3px;text-transform:uppercase;border:1px solid var(--ws-border-strong);border-radius:10px;padding:0 7px;line-height:16px;color:var(--ws-muted)}
+.tag.off{color:var(--ws-faint);border-style:dashed}
+.opt:target .modal-body{overflow-y:auto}
+.side-brand{font-weight:700;margin:0 6px 12px}
+.side-group{margin:10px 6px 2px;font-size:10px;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-faint)}
+.side-item{padding:6px 10px;border-radius:8px;color:#CCCCCC;font-size:13px}
+.side-item.on{background:var(--ws-selected);color:#fff}
+.ghost{height:16px;border-radius:6px;background:var(--ws-raised)}
+.ghost-card{height:96px;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card)}
+
+/* ---------- product look: modal and form (workspace.css .ws-modal, .ws-auto-*) ---------- */
+.modal{width:720px;max-width:100%;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-card)}
+.modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 12px 0 16px}
+.modal-header h2{margin:0;font-size:16px;line-height:24px;font-weight:600}
+.modal-header p{margin:2px 0 0;font-size:12px;line-height:18px;color:var(--ws-muted)}
+.modal-body{display:grid;gap:18px;padding:16px 16px 4px;min-height:0}
+.modal-footer{display:flex;align-items:center;gap:12px;padding:16px}
+.modal-footer .sp{flex:1}
+.x{width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--ws-muted)}
+.sec{display:grid;gap:12px;min-width:0;margin:0;padding:12px 16px 16px;border:1px solid var(--ws-border);border-radius:10px}
+.sec>legend{margin-left:-6px;padding:0 6px;font-size:11px;line-height:16px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+.field{display:grid;gap:6px;min-width:0;align-content:start}
+.label{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;font-weight:600;color:var(--ws-muted)}
+.hint{font-size:12px;line-height:16px;color:var(--ws-muted)}
+.input,.select,.textarea{width:100%;height:32px;padding:0 12px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-text);font-size:14px}
+.select{appearance:none;-webkit-appearance:none;font-size:13px;padding-right:30px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23BBB' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center}
+.textarea{height:auto;min-height:64px;padding:8px 12px;resize:vertical;font-family:var(--font-sans);font-size:13px;line-height:20px}
+.input:hover,.select:hover,.textarea:hover{border-color:var(--ws-input-hover)}
+.input:focus,.select:focus,.textarea:focus{outline:none;border-color:var(--ws-input-focus)}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.label-row{display:flex;justify-content:space-between;align-items:center}
+.count{font-size:11px;color:var(--ws-faint)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;padding:0 12px;border-radius:8px;border:1px solid var(--ws-secondary-border);background:var(--ws-secondary-bg);color:var(--ws-secondary-text);font-size:12px;font-weight:600;white-space:nowrap}
+.btn:hover{background:#333436}
+.btn-primary{border:1px solid transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box;color:var(--ws-primary-text)}
+.btn-sm{height:24px;padding:0 10px;font-size:11px}
+.btn-ghost{border-color:transparent;background:transparent;color:var(--ws-muted)}
+.seg{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--ws-border);background:var(--ws-card-2);width:max-content;max-width:100%}
+.seg button{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ws-muted);font-size:12px;font-weight:600}
+.seg button[aria-pressed=true]{color:var(--ws-primary-text);background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+.sw{display:grid;gap:2px}
+.sw label{display:inline-flex;align-items:center;gap:10px;font-size:13px;cursor:pointer}
+.sw small{padding-left:42px;font-size:12px;line-height:16px;color:var(--ws-muted)}
+.track{position:relative;width:32px;height:16px;border-radius:16px;background:var(--ws-switch-off-bg);flex:0 0 32px}
+.track::after{content:"";position:absolute;left:2px;top:3px;width:10px;height:10px;border-radius:50%;background:#fff;transition:transform .15s}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.sw input:checked+.track{background:var(--ws-switch-on)}
+.sw input:checked+.track::after{transform:translateX(16px)}
+.checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px}
+.cb{display:flex;gap:10px;align-items:flex-start;font-size:13px;cursor:pointer}
+.cb input{margin:3px 0 0;accent-color:#fff}
+.cb small{display:block;color:var(--ws-muted);font-size:12px;line-height:16px}
+.cb.locked{cursor:default;opacity:.8}
+.privacy{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--ws-muted)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;border:1px solid var(--ws-border);background:var(--ws-raised);font-size:12px;white-space:nowrap}
+.chip.result{height:20px;padding:0 8px;font-size:11px;color:var(--ws-muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.mention{display:flex;align-items:center;gap:6px;min-height:32px;padding:3px 6px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input)}
+.mention .chip{height:24px}
+.mention input{flex:1;border:0;background:transparent;outline:none;font-size:13px;min-width:80px}
+.avatar{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:#3b3f55;font-size:10px;font-weight:700}
+.muted{color:var(--ws-muted)}
+.faint{color:var(--ws-faint)}
+.ico{width:14px;height:14px;flex:0 0 14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.soon{font-size:10px;letter-spacing:.3px;text-transform:uppercase;color:var(--ws-faint);border:1px solid var(--ws-border);border-radius:10px;padding:0 6px;height:18px;display:inline-flex;align-items:center}
+.inline-note{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:8px;background:var(--ws-card-2);border:1px solid var(--ws-border);font-size:12px;line-height:18px;color:var(--ws-muted)}
+
+/* check step card (all variants) */
+.check-card{display:grid;gap:10px;padding:12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.check-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.check-title .sp{flex:1}
+
+/* Option A: collapsible outcome cards */
+.oc{border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.oc>summary{list-style:none;display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer}
+.oc>summary::-webkit-details-marker{display:none}
+.oc>summary .chev{transition:transform .15s;color:var(--ws-muted)}
+.oc[open]>summary .chev{transform:rotate(90deg)}
+.oc>summary b{font-size:13px}
+.oc>summary .sp{flex:1}
+.oc>summary .meta{font-size:11px;color:var(--ws-muted)}
+.oc-body{display:grid;gap:12px;padding:4px 12px 14px;border-top:1px solid var(--ws-border);padding-top:12px}
+.fallback{font-size:12px;color:var(--ws-muted);display:flex;gap:6px;align-items:center}
+
+/* Option B: vertical step pipeline */
+.pipe{position:relative;display:grid;gap:4px}
+.pipe::before{content:"";position:absolute;left:13px;top:14px;bottom:14px;width:2px;background:var(--ws-border-strong)}
+.step{position:relative;padding-left:38px}
+.step .dot{position:absolute;left:2px;top:9px;width:24px;height:24px;border-radius:50%;background:var(--ws-raised);border:2px solid var(--ws-border-strong);display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--ws-text)}
+.step-card{border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.step-head{display:flex;align-items:center;gap:10px;padding:9px 12px;cursor:pointer}
+.step-head .kind{font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted);width:62px;flex:0 0 62px}
+.step-head .what{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step-body{display:none;gap:12px;padding:12px;border-top:1px solid var(--ws-border)}
+.step.open .step-body{display:grid}
+.step.open .step-head .edit{display:none}
+.step:not(.open) .step-head .done{display:none}
+.branches{position:relative;display:grid;gap:10px;margin-left:24px;padding-left:24px}
+.branches::before{content:"";position:absolute;left:0;top:-10px;bottom:20px;width:2px;background:var(--ws-border-strong)}
+.branches .step{padding-left:0}
+.branches .step::before{content:"";position:absolute;left:-24px;top:20px;width:22px;height:2px;background:var(--ws-border-strong)}
+.branches .dot{display:none}
+.describe{display:grid;gap:8px;padding:12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card-2)}
+.describe-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.label-tools{display:inline-flex;align-items:center;gap:8px}
+.btn.ai{color:var(--ws-link)}
+.assist{display:grid;gap:10px;padding:10px 12px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-card)}
+.assist-cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.assist-h{display:block;margin-bottom:4px;font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ws-muted)}
+.assist p{margin:0;font-family:var(--font-sans);font-size:13px;line-height:20px}
+.assist-mine{color:var(--ws-muted)}
+.assist-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.add-step{position:relative;padding-left:38px;height:22px}
+.add-btn{display:inline-flex;align-items:center;height:22px;padding:0;border:0;background:transparent;color:var(--ws-faint);font-size:11px;font-weight:600}
+.add-btn:hover,.add-btn[aria-expanded=true]{color:var(--ws-text)}
+.add-btn .plus{position:absolute;left:5px;top:2px;width:18px;height:18px;border-radius:50%;background:#171717;border:1px solid var(--ws-border-strong);display:grid;place-items:center;color:var(--ws-muted)}
+.add-btn .plus .ico{width:10px;height:10px;flex:0 0 10px}
+.step-menu{position:absolute;left:38px;top:24px;z-index:5;width:310px;display:grid;padding:4px;border:1px solid var(--ws-border-strong);border-radius:8px;background:var(--ws-raised);box-shadow:var(--ws-shadow)}
+.step-menu button{display:grid;gap:2px;text-align:left;padding:6px 10px;border:0;border-radius:6px;background:transparent;font-size:12px}
+.step-menu button:hover:not(:disabled){background:var(--ws-hover)}
+.step-menu small{color:var(--ws-muted);font-size:11px;line-height:15px}
+.step-menu button:disabled{opacity:.45;cursor:not-allowed}
+.tp{display:grid;gap:12px}
+.days{display:flex;gap:4px;flex-wrap:wrap}
+.day{position:relative}
+.day input{position:absolute;opacity:0;width:0;height:0}
+.day span{display:inline-grid;place-items:center;min-width:44px;height:28px;padding:0 8px;border:1px solid var(--ws-input-border);border-radius:8px;font-size:12px;color:var(--ws-muted);cursor:pointer}
+.day input:checked+span{color:var(--ws-primary-text);border-color:transparent;background:linear-gradient(var(--ws-primary-fill),var(--ws-primary-fill)) padding-box,var(--ws-primary-border) border-box}
+.chat-list{display:grid;gap:6px;padding:8px 10px;border:1px solid var(--ws-border);border-radius:8px}
+
+/* Option C: outcome tabs */
+.tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--ws-border)}
+.tabs button{height:32px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ws-muted);font-size:12px;font-weight:600}
+.tabs button[aria-selected=true]{color:var(--ws-text);border-bottom-color:var(--ws-accent)}
+.tabs button.add{color:var(--ws-link)}
+.tabpanel{display:grid;gap:12px;padding-top:4px}
+.chip-btn{cursor:pointer}
+.chip-btn[aria-expanded=true]{border-color:var(--ws-input-focus)}
+.chip .rm{color:var(--ws-faint)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 16 16"><path d="M6 2v3M10 2v3M4 5h8v3a4 4 0 01-8 0zM8 12v2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5h0"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="6" r="1.5"/><path d="M4 4.5v7M12 7.5c0 3-8 2-8 4"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 16 16"><path d="M6 4h0M10 4h0M6 8h0M10 8h0M6 12h0M10 12h0" stroke-width="2.4"/></symbol>
+</svg>
+
+<header class="banner">
+  <h1>Budget-request workflow: plugin checks and outcome branches in the Workflow form (options)</h1>
+  <p>Style: ui/codemie-tokens.css, ui/workspace/workspace.css (tokens, modal, form controls), ui/workspace/view-automations.js (Workflow editor fields and wording)</p>
+  <p>Fonts: ui-monospace (SF Mono / Menlo) stands in for GeistMono; the system UI font stands in for Geist.</p>
+  <p>Every option is filled with the same budget-request example. "Open full screen" shows the editor dialog at its real width over the Automations page.</p>
+  <p>Q1 answered: Option B (step pipeline). Options A and C stay as they were, marked "not chosen". Under B, a second frame shows a short daily-summary workflow in the same pipeline.</p>
+</header>
+
+<section class="q" id="q1">
+  <h2>Q1 (design): How should the new check step and outcome branches appear in the Workflow form?</h2>
+  <p class="qtext">Trigger: new Outlook mail, subject contains "budget", I'm in To. Reads: the thread, the sender's mail from the last 30 days, the knowledge vault. Check: CodeMie project exists (plugin: CodeMie tools). Outcomes: All good, Projects misaligned, No owner approval.</p>
+  <div class="opts">
+
+    <article class="opt" id="q1-a">
+      <div class="opt-head"><b>Q1 · Option A</b><span class="tag off">Not chosen</span><span>Same single form, two new sections: Checks and Outcomes</span><span class="sp"></span><a class="open" href="#q1-a">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-sum">The editor as today (When, Read, Instructions, Claude, Deliver and act) with "Checks" and "Outcomes" added below Instructions. Outcomes are collapsible cards; click a card's header to open or fold it.</p>
+      <div class="screen" data-variant="a"></div>
+    </article>
+
+    <article class="opt" id="q1-b">
+      <div class="opt-head"><b>Q1 · Option B</b><span class="tag">Chosen</span><span>Vertical step pipeline</span><span class="sp"></span><a class="open" href="#q1-b">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-sum">"Describe the flow" on top: write it in plain words, then "✦ Build steps" fills the pipeline below (When → Match → Read → Check → Decide → one card per outcome → Do). Only the steps in use are shown; "+ Add step" between steps adds a Check, Outcomes or Read. Each step shows a one-line summary; click it to edit it in place. "✦ Help me write" sits by every free-text field; the "All good" reply instruction shows it open. In When, pick Schedule to see days, time and "every N min until".</p>
+      <div class="screen" data-variant="b"></div>
+
+      <article class="opt sub" id="q1-b-daily">
+        <div class="opt-head"><b>Q1 · Option B · a simple flow</b><span>Daily summary in the same pipeline</span><span class="sp"></span><a class="open" href="#q1-b-daily">Open full screen</a><a class="back" href="#q1">Back</a></div>
+        <p class="opt-sum">A short workflow stays short: When (weekdays 09:00) → Read (Teams chats) → Do (a card on Today). No Match, Check or Outcomes until you add them.</p>
+        <div class="screen" data-variant="daily"></div>
+      </article>
+    </article>
+
+    <article class="opt" id="q1-c">
+      <div class="opt-head"><b>Q1 · Option C</b><span class="tag off">Not chosen</span><span>Form unchanged on top, outcome tabs at the bottom</span><span class="sp"></span><a class="open" href="#q1-c">Open full screen</a><a class="back" href="#q1">Back</a></div>
+      <p class="opt-sum">The existing sections stay as they are. A "Decide" section holds the instructions with checks as chips (click a chip to edit it), and below it a tab per outcome plus "+ Outcome".</p>
+      <div class="screen" data-variant="c"></div>
+    </article>
+
+  </div>
+</section>
+
+<script>
+(function () {
+  var I = function (id, extra) { return '<svg class="ico' + (extra ? ' ' + extra : '') + '"><use href="#i-' + id + '"/></svg>'; };
+  var esc = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); };
+
+  var field = function (label, control, hint) {
+    return '<label class="field"><span class="label">' + label + '</span>' + control + (hint ? '<span class="hint">' + hint + '</span>' : '') + '</label>';
+  };
+  var input = function (v, ph) { return '<input class="input" value="' + esc(v || '') + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '>'; };
+  var select = function (opts, sel) {
+    return '<select class="select">' + opts.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
+  };
+  var area = function (v, rows, ph) { return '<textarea class="textarea" rows="' + (rows || 3) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '>' + esc(v || '') + '</textarea>'; };
+  var seg = function (items, on, disabled) {
+    return '<div class="seg" role="group">' + items.map(function (t, i) {
+      var d = disabled && disabled.indexOf(i) >= 0;
+      return '<button type="button" aria-pressed="' + (i === on) + '"' + (d ? ' disabled' : '') + '>' + t + '</button>';
+    }).join('') + '</div>';
+  };
+  var sw = function (label, hint, on) {
+    return '<div class="sw"><label><input type="checkbox"' + (on ? ' checked' : '') + '><span class="track"></span><span>' + label + '</span></label>' + (hint ? '<small>' + hint + '</small>' : '') + '</div>';
+  };
+  var cb = function (label, hint, on, locked) {
+    return '<label class="cb' + (locked ? ' locked' : '') + '"><input type="checkbox"' + (on ? ' checked' : '') + (locked ? ' disabled' : '') + '><span>' + label + (hint ? '<small>' + hint + '</small>' : '') + '</span></label>';
+  };
+  var sec = function (legend, body) { return '<fieldset class="sec"><legend>' + legend + '</legend>' + body + '</fieldset>'; };
+
+  // ---------------- the example ----------------
+  var PROMPT = 'Budget requests sent to me. Find the EPAM project code and the CodeMie project code in the mail and check they name the same project. Check that the budget owner approved in the thread, or that the requester is the budget owner (then it is approved). Use the recent threads with the sender and my communication preferences in the knowledge vault to write in my voice.';
+  var OUTCOMES = [
+    { name: 'All good', when: 'The EPAM and CodeMie project codes match, the budget owner approved in the thread or is the requester, and the check says the CodeMie project exists.',
+      reply: 'Confirm the budget request is approved and ask Oleksandr to go ahead with it. Short, in my usual tone.', to: 'Reply all on the thread', mention: 'Oleksandr Bondar' },
+    { name: 'Projects misaligned', when: 'The EPAM project and the CodeMie project differ, or the check says the CodeMie project does not exist.',
+      reply: 'Ask the author to create a project in CodeMie named after the EPAM project (give its name), then reply on this thread.', to: 'Reply to the sender', mention: '' },
+    { name: 'No owner approval', when: 'There is no approval from the budget owner in the thread, and the requester is not the budget owner.',
+      reply: 'Ask the budget owner to approve this request on the thread. Name them if the mail says who they are.', to: 'Reply all on the thread', mention: '' }
+  ];
+
+  var nameRow = function () { return field('Name', input('Budget requests')); };
+  var trigger = function () {
+    return seg(['Schedule', 'Message', 'Calendar &amp; meetings', 'Tasks &amp; flags', 'On demand'], 1) +
+      field('Message', select(['Outlook mail from…', 'A Teams chat message from…', 'A message in a team channel', 'A critical item'], 'Outlook mail from…')) +
+      field('From', input('@epam.com', 'name@example.com, @example.com'), 'Addresses or domains, separated by commas. For example ann@example.com, @example.com');
+  };
+  var match = function () {
+    return '<div class="field"><span class="label">Only when I’m in</span>' + seg(['Anywhere', 'To', 'To or Cc'], 1) + '<span class="hint">Checked against your own addresses from your account.</span></div>' +
+      field('Only when it mentions (optional)', input('budget', 'budget, Q3'), 'Words or phrases, separated by commas. Leave it empty to match everything.') +
+      '<div class="field"><span class="label">Look for them in</span>' + seg(['Subject only', 'Subject and text'], 0) + '</div>' +
+      sw('Only when it @mentions me or uses my name', 'Your names come from Autopilot’s settings and your account.', false) +
+      sw('Only when I haven’t answered', 'Waits this long after it arrives, then runs if you haven’t replied.', false);
+  };
+  var read = function () {
+    return '<p class="privacy">' + I('lock') + '<span>Claude reads only what you tick. Each run sends it to CodeMie · prod.</span></p>' +
+      '<div class="checks">' +
+      cb('The message that started it', 'A reply needs the message it answers, so it is always read.', true, true) +
+      cb('The sender’s mail from the last 30 days', 'Other Outlook messages from the same person.', true) +
+      cb('Today’s calendar', 'Your meetings today with times and places.', false) +
+      cb('Needs your reply', 'Outlook and Teams messages waiting for your answer.', false) +
+      cb('Waiting on others', 'Threads where you wait for someone’s answer.', false) +
+      cb('Knowledge vault or reply skill', 'Your vault’s index and notes, or the reply skill’s context cards.', true) +
+      '</div>';
+  };
+  var checkFields = function () {
+    return '<div class="row">' + field('Plugin', select(['CodeMie tools'], 'CodeMie tools')) + field('Check', select(['CodeMie project exists'], 'CodeMie project exists')) + '</div>' +
+      field('Checks', select(['The CodeMie project code Claude finds in the mail', 'The EPAM project code Claude finds in the mail'], 'The CodeMie project code Claude finds in the mail')) +
+      '<div class="field"><span class="label">Result</span><div class="chips"><span class="chip result">yes</span><span class="chip result">no</span><span class="chip result">error</span></div>' +
+      '<span class="hint">Runs the plugin’s script, not Claude. Claude sees the result with what it reads before it picks an outcome.</span></div>';
+  };
+  var checkCard = function (withRemove) {
+    return '<div class="check-card"><div class="check-title">' + I('plug') + '<span>CodeMie project exists</span><span class="faint" style="font-weight:400">· CodeMie tools</span><span class="sp"></span>' +
+      (withRemove ? '<button type="button" class="btn btn-sm btn-ghost">Remove</button>' : '') + '</div>' + checkFields() + '</div>';
+  };
+  var instructions = function (label) {
+    return '<div class="field"><span class="label-row"><span class="label">' + (label || 'Instructions') + '</span><span class="count">' + PROMPT.length + ' / 4,000</span></span>' + area(PROMPT, 4) + '</div>';
+  };
+  var claude = function () {
+    return sec('Claude', '<div class="row">' + field('Profile', select(['Default · CodeMie · prod', 'Claude Code'], 'Default · CodeMie · prod')) + field('Model', '<select class="select" disabled><option>Model of the default route</option></select>') + '</div>');
+  };
+  var deliver = function () {
+    return sec('Deliver and act',
+      sw('A notification', 'Quiet hours and focus sessions hold it back.', true) +
+      sw('A card on Today', 'The latest result shows in Automation results on Today.', false) +
+      sw('Publish a report', 'In Reports &amp; Briefings, with figures, sections and suggested tasks.', false) +
+      '<p class="inline-note">' + I('info') + '<span>Replies come from the outcomes: each outcome writes its own reply.</span></p>');
+  };
+  var mentionBox = function (who) {
+    return '<div class="mention">' + (who ? '<span class="chip"><span class="avatar">OB</span>' + esc(who) + ' <span class="rm">' + I('x') + '</span></span>' : '') +
+      '<input placeholder="' + (who ? '' : 'Nobody, or type a name') + '"></div>';
+  };
+  // A free-text field with "✦ Help me write" (Option B). `demo` = the rough text, shown with the rewrite open.
+  var aiField = function (label, value, rows, ph, demo, extra) {
+    var shown = demo || value;
+    return '<div class="field" data-ai><span class="label-row"><span class="label">' + label + '</span><span class="label-tools">' + (extra || '') +
+      '<button type="button" class="btn btn-sm btn-ghost ai" data-help aria-expanded="' + !!demo + '">✦ Help me write</button></span></span>' +
+      area(shown, rows, ph) +
+      '<div class="assist"' + (demo ? '' : ' hidden') + ' data-clearer="' + esc(demo ? value : '') + '">' +
+      '<div class="assist-cols"><div><span class="assist-h">Your text</span><p class="assist-mine">' + esc(demo || '') + '</p></div>' +
+      '<div><span class="assist-h">✦ Clearer</span><p class="assist-new">' + esc(demo ? value : '') + '</p></div></div>' +
+      '<div class="assist-foot"><button type="button" class="btn btn-sm btn-primary" data-accept>Accept</button><button type="button" class="btn btn-sm" data-keep>Keep mine</button>' +
+      '<span class="hint">Claude rewrites it. Your text stays until you accept.</span></div></div></div>';
+  };
+  var outcomeFields = function (o, help, demo) {
+    return field('Name', input(o.name, 'e.g. All good')) +
+      (help ? aiField('When it applies', o.when, 2, 'What Claude should find in the mail, the thread and the check result')
+        : field('When it applies', area(o.when, 2, 'What Claude should find in the mail, the thread and the check result'))) +
+      (help ? aiField('Reply instruction', o.reply, 2, 'What the reply says', demo)
+        : field('Reply instruction', area(o.reply, 2, 'What the reply says'))) +
+      '<div class="row">' + field('Reply', select(['Reply all on the thread', 'Reply to the sender'], o.to)) +
+      '<div class="field"><span class="label">@mention</span>' + mentionBox(o.mention) + '<span class="hint">Added to To and mentioned in the reply.</span></div></div>' +
+      '<div class="field"><span class="label">Sending</span><div class="chips">' + seg(['Ask me', 'Send automatically'], 0, [1]) + '<span class="soon">Coming later</span></div>' +
+      '<span class="hint">Held in Needs you until you approve it.</span></div>';
+  };
+  var outcomeMeta = function (o) { return esc(o.to) + (o.mention ? ' · @' + esc(o.mention.split(' ')[0]) : '') + ' · Ask me'; };
+  var fallback = '<p class="fallback">' + I('info') + '<span>When no outcome applies: no reply; the run is logged in Workflow runs.</span></p>';
+
+  var modal = function (title, body, sub, primary) {
+    return '<div class="modal"><header class="modal-header"><div><h2>' + title + '</h2><p>' + (sub || 'Runs on new Outlook mail. It is on.') + '</p></div><button class="x" type="button" aria-label="Close">' + I('x') + '</button></header>' +
+      '<div class="modal-body">' + body + '</div>' +
+      '<footer class="modal-footer"><button class="btn btn-ghost" type="button">Delete</button><span class="sp"></span><button class="btn" type="button">Cancel</button><button class="btn btn-primary" type="button">' + (primary || 'Save changes') + '</button></footer></div>';
+  };
+  var shell = function (m) {
+    var nav = '<div class="side-brand">CodeMie Connect</div><div class="side-item">Today</div><div class="side-group">Work</div><div class="side-item">Inbox</div><div class="side-item">Calendar</div><div class="side-item">Meetings</div><div class="side-item">Tasks</div><div class="side-group">AI</div><div class="side-item on">Automations</div><div class="side-item">Analytics</div>';
+    var page = '<div class="ghost" style="width:180px"></div><div class="ghost-card"></div><div class="ghost-card"></div><div class="ghost" style="width:220px"></div><div class="ghost-card"></div>';
+    return '<aside class="shell-side">' + nav + '</aside><div class="shell-top">Automations</div><div class="shell-page">' + page + '</div><div class="scrim"></div>' + m;
+  };
+
+  // ---------------- Option A ----------------
+  var outcomeCardA = function (o, open) {
+    return '<details class="oc"' + (open ? ' open' : '') + '><summary>' + I('chev', 'chev') + '<b>' + esc(o.name || 'New outcome') + '</b><span class="sp"></span><span class="meta">' + (o.name ? outcomeMeta(o) : 'Not set up') + '</span></summary>' +
+      '<div class="oc-body">' + outcomeFields(o) + '<div><button type="button" class="btn btn-sm btn-ghost">Remove outcome</button></div></div></details>';
+  };
+  var variantA = function () {
+    return modal('Edit workflow',
+      nameRow() +
+      sec('When', trigger() + match()) +
+      sec('Read', read()) +
+      instructions() +
+      sec('Checks', '<p class="hint" style="margin:0">Steps a plugin runs before Claude decides. Their results go to Claude.</p>' + checkCard(true) +
+        '<div><button type="button" class="btn btn-sm">' + I('plus') + 'Add check</button></div>') +
+      sec('Outcomes', '<p class="hint" style="margin:0">Claude picks the one outcome that applies and writes its reply.</p>' +
+        '<div class="oc-list" style="display:grid;gap:8px">' + outcomeCardA(OUTCOMES[0], true) + outcomeCardA(OUTCOMES[1]) + outcomeCardA(OUTCOMES[2]) + '</div>' +
+        '<div><button type="button" class="btn btn-sm" data-add="a">' + I('plus') + 'Add outcome</button></div>' + fallback) +
+      claude() + deliver());
+  };
+
+  // ---------------- Option B ----------------
+  var step = function (n, kind, what, body, open, key) {
+    return '<div class="step' + (open ? ' open' : '') + '"' + (key ? ' data-kind="' + key + '"' : '') + '><span class="dot">' + n + '</span><div class="step-card"><div class="step-head" data-toggle><span class="kind">' + kind + '</span><span class="what">' + what + '</span>' +
+      '<button type="button" class="btn btn-sm btn-ghost edit">Edit</button><button type="button" class="btn btn-sm done">Done</button></div><div class="step-body">' + body + '</div></div></div>';
+  };
+  var outcomeStepB = function (o, open, demo) {
+    return '<div class="step' + (open ? ' open' : '') + '"><div class="step-card"><div class="step-head" data-toggle>' + I('branch') + '<span class="what"><b>' + esc(o.name || 'New outcome') + '</b> <span class="muted">· ' + (o.name ? outcomeMeta(o) : 'Not set up') + '</span></span>' +
+      '<button type="button" class="btn btn-sm btn-ghost edit">Edit</button><button type="button" class="btn btn-sm done">Done</button></div><div class="step-body">' + outcomeFields(o, true, demo) + '</div></div></div>';
+  };
+
+  var FLOW = 'Check budget mails where I’m in To.\n' +
+    'Check the EPAM and CodeMie project codes match and the budget owner approved. If the requester is the budget owner, it’s auto-approved.\n' +
+    'Check the CodeMie project exists.\n' +
+    'All good → reply and @mention Oleksandr.\n' +
+    'Projects misaligned → ask the author to create a CodeMie project named after the EPAM project.\n' +
+    'No owner approval → ask for approval.\n' +
+    'Read the recent threads and my knowledge.';
+  var ROUGH = 'its approved, tell oleksandr to go ahead. keep it short';
+
+  var describe = function (text, rows) {
+    return '<div class="describe"><span class="label-row"><span class="label">Describe the flow</span><span class="hint">In your own words</span></span>' +
+      area(text, rows) +
+      '<div class="describe-foot"><button type="button" class="btn btn-primary" data-build>✦ Build steps</button>' +
+      '<span class="hint" data-build-status>Fills the steps below. Nothing is saved until you press Save.</span></div></div>';
+  };
+  var addCtl = function () {
+    var items = [['check', 'Check', 'A plugin checks something; Claude sees the result.'], ['outcomes', 'Outcomes', 'Claude picks one branch, each with its own reply.'], ['read', 'Read', 'What Claude reads: the thread, chats, your knowledge.']];
+    return '<div class="add-step"><button type="button" class="add-btn" data-addstep aria-expanded="false"><span class="plus">' + I('plus') + '</span>Add step</button>' +
+      '<div class="step-menu" hidden>' + items.map(function (m) { return '<button type="button" data-insert="' + m[0] + '"><b>' + m[1] + '</b><small>' + m[2] + '</small></button>'; }).join('') + '</div></div>';
+  };
+  var PICK = [['mail', 'New mail'], ['chat', 'Teams message'], ['schedule', 'Schedule'], ['meeting', 'Calendar &amp; meetings'], ['flag', 'Tasks &amp; flags'], ['manual', 'On demand']];
+  var schedule = function () {
+    return '<div class="field"><span class="label">Days</span><div class="days">' + ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(function (d, i) {
+      return '<label class="day"><input type="checkbox"' + (i < 5 ? ' checked' : '') + '><span>' + d + '</span></label>'; }).join('') + '</div></div>' +
+      '<div class="row">' + field('Runs', '<select class="select" data-runs><option>At a set time</option><option>Again and again</option></select>') +
+      '<label class="field"><span class="label" data-time-label>Time</span><input class="input" type="time" value="09:00"></label></div>' +
+      '<div class="row" data-interval hidden>' + field('Every', select(['15 min', '30 min', '1 h', '2 h', '4 h'], '30 min')) +
+      field('Until (optional)', '<input class="input" type="time">', 'Leave empty to run until midnight.') + '</div>' +
+      '<p class="hint" style="margin:0">In your workspace time zone (Settings → General).</p>';
+  };
+  var triggerB = function (sel) {
+    var panels = {
+      mail: field('From', input('@epam.com', 'name@example.com, @example.com'), 'Addresses or domains, separated by commas. For example ann@example.com, @example.com'),
+      chat: field('From', input('', 'Ann Lee'), 'Names as Teams shows them, separated by commas.'),
+      schedule: schedule(),
+      meeting: field('Meeting', select(['Before a meeting starts', 'When a meeting ends'], 'Before a meeting starts')),
+      flag: field('Event', select(['A task is overdue', 'I flag a message'], 'A task is overdue')),
+      manual: '<p class="hint" style="margin:0">Runs only when you choose Run now, here or in Reports &amp; Briefings.</p>'
+    };
+    return '<div class="field"><span class="label">What starts it</span><div class="seg" role="group" data-picker>' +
+      PICK.map(function (p) { return '<button type="button" data-pick="' + p[0] + '" aria-pressed="' + (p[0] === sel) + '">' + p[1] + '</button>'; }).join('') + '</div></div>' +
+      PICK.map(function (p) { return '<div class="tp" data-tp="' + p[0] + '"' + (p[0] === sel ? '' : ' hidden') + '>' + panels[p[0]] + '</div>'; }).join('');
+  };
+  var profileRow = function () {
+    return '<div class="row">' + field('Profile', select(['Default · CodeMie · prod', 'Claude Code'], 'Default · CodeMie · prod')) + field('Model', '<select class="select" disabled><option>Model of the default route</option></select>') + '</div>';
+  };
+  var variantB = function () {
+    return modal('Edit workflow',
+      nameRow() +
+      describe(FLOW, 7) +
+      '<p class="hint" style="margin:0">Only the steps this workflow uses are shown. Add one with + Add step.</p>' +
+      '<div class="pipe">' +
+      step(1, 'When', 'New mail · Outlook, from @epam.com', triggerB('mail'), true, 'when') + addCtl() +
+      step(2, 'Match', 'I’m in To · subject mentions “budget”', match(), false, 'match') + addCtl() +
+      step(3, 'Read', 'The thread · the sender’s mail, 30 days · knowledge vault', read(), false, 'read') + addCtl() +
+      step(4, 'Check', I('plug') + ' CodeMie project exists <span class="muted">· CodeMie tools → yes / no / error</span>', checkFields() + '<div><button type="button" class="btn btn-sm">' + I('plus') + 'Add check</button></div>', false, 'check') + addCtl() +
+      step(5, 'Decide', 'Claude picks one of 3 outcomes', aiField('Instructions for deciding', PROMPT, 4, '', '', '<span class="count">' + PROMPT.length + ' / 4,000</span>') + profileRow(), false, 'outcomes') +
+      '</div>' +
+      '<div class="branches">' + outcomeStepB(OUTCOMES[0], true, ROUGH) + outcomeStepB(OUTCOMES[1]) + outcomeStepB(OUTCOMES[2]) +
+      '<div class="step"><button type="button" class="btn btn-sm" data-add="b">' + I('plus') + 'Add outcome</button></div></div>' +
+      fallback +
+      '<div class="pipe">' + addCtl() + step(6, 'Do', 'A notification', sw('A notification', 'Quiet hours and focus sessions hold it back.', true) + sw('A card on Today', 'The latest result shows in Automation results on Today.', false) + sw('Publish a report', 'In Reports &amp; Briefings.', false), false, 'do') + addCtl() + '</div>',
+      'Runs on new Outlook mail. It is on.', 'Save');
+  };
+
+  // ---------------- Option B: a simple daily summary ----------------
+  var DAILY = 'Summarise yesterday’s messages in the chats I chose: decisions, questions to me and links worth opening. Short bullets, newest first.';
+  var readDaily = function () {
+    var chats = [['CodeMie core team', 'Group chat', true], ['Oleksandr Bondar', '1:1 chat', true], ['Budget approvals', 'Group chat', true], ['Release planning', 'Group chat', false]];
+    return '<p class="privacy">' + I('lock') + '<span>Claude reads only what you tick. Each run sends it to CodeMie · prod.</span></p>' +
+      '<div class="field"><span class="label-row"><span class="label">Teams chats I choose</span><span class="count">3 chosen</span></span>' +
+      '<span class="hint">Every message of the period, read from Microsoft when it runs.</span>' +
+      '<div class="row">' + field('Find a chat', input('', 'Name or topic')) + field('Period', select(['Last day', 'Last 2 days', 'Last 7 days'], 'Last day')) + '</div>' +
+      '<div class="chat-list">' + chats.map(function (c) { return cb(c[0], c[1], c[2]); }).join('') + '</div></div>';
+  };
+  var variantDaily = function () {
+    return modal('Edit workflow',
+      field('Name', input('Daily chats summary')) +
+      describe('Weekdays at 9: read my Teams chats from the last day and put a summary card on Today.', 2) +
+      '<div class="pipe">' +
+      step(1, 'When', 'Weekdays at 09:00', triggerB('schedule'), false, 'when') + addCtl() +
+      step(2, 'Read', 'Teams chats · 3 chosen, last day', readDaily(), false, 'read') + addCtl() +
+      step(3, 'Do', 'A card on Today', aiField('Instructions', DAILY, 3) + profileRow() +
+        sw('A card on Today', 'The latest result shows in Automation results on Today.', true) + sw('A notification', 'Quiet hours and focus sessions hold it back.', false) + sw('Publish a report', 'In Reports &amp; Briefings.', false), false, 'do') + addCtl() +
+      '</div>',
+      'Runs weekdays at 09:00. It is on.', 'Save');
+  };
+  var newStep = function (key) {
+    if (key === 'check') return step(0, 'Check', I('plug') + ' New check <span class="muted">· choose a plugin</span>',
+      '<div class="row">' + field('Plugin', select(['Choose a plugin…', 'CodeMie tools'], 'Choose a plugin…')) + field('Check', '<select class="select" disabled><option>Choose a plugin first</option></select>') + '</div>', true, 'check');
+    if (key === 'read') return step(0, 'Read', 'Choose what Claude reads', read(), true, 'read');
+    return step(0, 'Decide', 'Claude picks one outcome', aiField('Instructions for deciding', '', 3, 'What Claude looks for before it picks an outcome') +
+      '<div class="check-card">' + outcomeFields({ name: '', when: '', reply: '', to: 'Reply all on the thread', mention: '' }, true) + '</div>', true, 'outcomes');
+  };
+  var renumber = function (m) {
+    Array.prototype.forEach.call(m.querySelectorAll('.step > .dot'), function (d, i) { d.textContent = i + 1; });
+  };
+
+  // ---------------- Option C ----------------
+  var variantC = function () {
+    var tabs = OUTCOMES.map(function (o, i) { return '<button type="button" role="tab" aria-selected="' + (i === 0) + '" data-tab="' + i + '">' + esc(o.name) + '</button>'; }).join('') +
+      '<button type="button" class="add" data-add="c">+ Outcome</button>';
+    var panels = OUTCOMES.map(function (o, i) { return '<div class="tabpanel" role="tabpanel"' + (i ? ' hidden' : '') + '>' + outcomeFields(o) + '</div>'; }).join('');
+    return modal('Edit workflow',
+      nameRow() +
+      sec('When', trigger() + match()) +
+      sec('Read', read()) +
+      sec('Decide', instructions() +
+        '<div class="field"><span class="label">Checks before Claude decides</span><div class="chips">' +
+        '<span class="chip chip-btn" role="button" tabindex="0" aria-expanded="false" data-chip>' + I('plug') + 'CodeMie project exists · CodeMie tools <span class="rm">' + I('x') + '</span></span>' +
+        '<button type="button" class="btn btn-sm">' + I('plus') + 'Add check</button></div>' +
+        '<div class="check-card" data-chip-panel hidden>' + checkFields() + '</div></div>' +
+        '<p class="hint" style="margin:0">Claude picks the one outcome below that applies and writes its reply.</p>') +
+      claude() + deliver() +
+      sec('Outcomes', '<div class="tabs" role="tablist">' + tabs + '</div><div class="panels">' + panels + '</div>' + fallback));
+  };
+
+  var V = { a: variantA, b: variantB, c: variantC, daily: variantDaily };
+  document.querySelectorAll('.screen').forEach(function (s) { s.innerHTML = shell(V[s.dataset.variant]()); });
+
+  // ---------------- behaviour ----------------
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    var inMenu = t.closest('.add-step');
+    Array.prototype.forEach.call(document.querySelectorAll('.add-step'), function (a) {
+      if (a !== inMenu) { a.querySelector('.step-menu').hidden = true; a.querySelector('[data-addstep]').setAttribute('aria-expanded', 'false'); }
+    });
+
+    var addstep = t.closest('[data-addstep]');
+    if (addstep) {
+      var menu = addstep.nextElementSibling, m = addstep.closest('.modal');
+      menu.hidden = !menu.hidden;
+      addstep.setAttribute('aria-expanded', String(!menu.hidden));
+      ['read', 'outcomes'].forEach(function (k) {
+        var b = menu.querySelector('[data-insert="' + k + '"]');
+        b.disabled = !!m.querySelector('.step[data-kind="' + k + '"]');
+        b.title = b.disabled ? 'Already in this workflow' : '';
+      });
+      return;
+    }
+    var ins = t.closest('[data-insert]');
+    if (ins && !ins.disabled) {
+      var ctl = ins.closest('.add-step'), modalEl = ctl.closest('.modal');
+      ctl.querySelector('.step-menu').hidden = true;
+      ctl.insertAdjacentHTML('afterend', newStep(ins.dataset.insert) + addCtl());
+      renumber(modalEl);
+      return;
+    }
+
+    var help = t.closest('[data-help]');
+    if (help) {
+      var f = help.closest('[data-ai]'), box = f.querySelector('.assist'), ta = f.querySelector('textarea');
+      if (box.hidden) {
+        var mine = ta.value.trim(), clearer = box.dataset.clearer && mine !== box.dataset.clearer ? box.dataset.clearer : '';
+        box.querySelector('.assist-mine').textContent = mine || 'Nothing written yet.';
+        box.querySelector('.assist-new').textContent = !mine ? 'Write a few words first; Claude turns them into a clear instruction.' : (clearer || mine);
+        box.querySelector('[data-accept]').disabled = !mine;
+        box.querySelector('.assist-foot .hint').textContent = mine && !clearer ? 'Already clear. Nothing to change.' : 'Claude rewrites it. Your text stays until you accept.';
+      }
+      box.hidden = !box.hidden;
+      help.setAttribute('aria-expanded', String(!box.hidden));
+      return;
+    }
+    if (t.closest('[data-accept]') || t.closest('[data-keep]')) {
+      var fa = t.closest('[data-ai]'), bx = fa.querySelector('.assist');
+      if (t.closest('[data-accept]')) fa.querySelector('textarea').value = bx.querySelector('.assist-new').textContent;
+      bx.hidden = true;
+      fa.querySelector('[data-help]').setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    var build = t.closest('[data-build]');
+    if (build) {
+      var st = build.parentNode.querySelector('[data-build-status]'), mm = build.closest('.modal');
+      var n = mm.querySelectorAll('.step > .dot').length, oc = mm.querySelectorAll('.branches > .step .step-head').length;
+      st.textContent = 'Built ' + n + ' steps' + (oc ? ' and ' + oc + ' outcomes' : '') + ' from your description. Check them below; nothing is saved until you press Save.';
+      return;
+    }
+
+    var head = t.closest('[data-toggle]');
+    if (head && !t.closest('input,select,textarea')) { head.closest('.step').classList.toggle('open'); return; }
+
+    var tab = t.closest('[role=tab]');
+    if (tab) {
+      var list = tab.parentNode, panels = list.nextElementSibling.children, i = +tab.dataset.tab;
+      Array.prototype.forEach.call(list.querySelectorAll('[role=tab]'), function (b) { b.setAttribute('aria-selected', String(b === tab)); });
+      Array.prototype.forEach.call(panels, function (p, j) { p.hidden = j !== i; });
+      return;
+    }
+
+    var chip = t.closest('[data-chip]');
+    if (chip) {
+      var panel = chip.closest('.field').querySelector('[data-chip-panel]');
+      panel.hidden = !panel.hidden;
+      chip.setAttribute('aria-expanded', String(!panel.hidden));
+      return;
+    }
+
+    var seg = t.closest('.seg button');
+    if (seg && !seg.disabled) {
+      Array.prototype.forEach.call(seg.parentNode.children, function (b) { b.setAttribute('aria-pressed', String(b === seg)); });
+      if (seg.dataset.pick) {
+        Array.prototype.forEach.call(seg.closest('.step-body').querySelectorAll('[data-tp]'), function (p) { p.hidden = p.dataset.tp !== seg.dataset.pick; });
+      }
+      return;
+    }
+
+    var add = t.closest('[data-add]');
+    if (add) {
+      var blank = { name: '', when: '', reply: '', to: 'Reply all on the thread', mention: '' };
+      if (add.dataset.add === 'a') {
+        add.closest('.sec').querySelector('.oc-list').insertAdjacentHTML('beforeend', outcomeCardA(blank, true));
+      } else if (add.dataset.add === 'b') {
+        add.closest('.step').insertAdjacentHTML('beforebegin', outcomeStepB(blank, true));
+      } else {
+        var tl = add.parentNode, pn = tl.nextElementSibling, n = tl.querySelectorAll('[role=tab]').length;
+        add.insertAdjacentHTML('beforebegin', '<button type="button" role="tab" aria-selected="false" data-tab="' + n + '">New outcome</button>');
+        pn.insertAdjacentHTML('beforeend', '<div class="tabpanel" role="tabpanel" hidden>' + outcomeFields(blank) + '</div>');
+        tl.querySelector('[data-tab="' + n + '"]').click();
+      }
+    }
+  });
+  document.addEventListener('change', function (ev) {
+    var r = ev.target.closest('[data-runs]');
+    if (!r) return;
+    var tp = r.closest('.tp'), again = r.selectedIndex === 1;
+    tp.querySelector('[data-interval]').hidden = !again;
+    tp.querySelector('[data-time-label]').textContent = again ? 'From' : 'Time';
+  });
+})();
+</script>
+</body>
+</html>

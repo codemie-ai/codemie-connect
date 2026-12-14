@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Rebuild the workflow editor as a When/Match/Read/Check/Decide/Outcomes step pipeline with + Add step, a one-pass 'Describe the flow' AI builder validated against the automation save that never guesses addresses, and per-field 'Help me write' with Accept/Keep mine.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the automations editor UI (view-automations, automations-controller) rebuilt as a step pipeline, plus two new native Claude-run operations (Build steps, Help me write) with prompt/schema in prompts, routed through workspace_request and reusing the rules normalize/validate path; 3-4 components across UI, API and service." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing tool-free draft/summary runs with a structured schema (AUTOMATION_SCHEMA/parse_automation) and AutomationSave validation. That pattern does not cover validating LLM-produced recipients/senders/checks against known data so nothing is guessed (AC3), so the divergence bumps risk from M to L. AC3/AC7 enumerate error/unresolved cases; rules.rs validation tests and FakeRunner cover the error-path shape, so no further bump." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 8-10 modified (view-automations.js, automations-controller.js, app/shell styles, prompts.rs, models.rs Operation list, engine.rs or ai_jobs dispatch, rules.rs helpers, contract fixtures, UI and Rust tests) and 2-3 new (pipeline/step UI module, builder run module) across ui/workspace, src-tauri/src/workspace and ui/test." },
+    { "dimension": "requirements_clarity", "reason": "Seven concrete ACs, a chosen mockup (Q1 option B), explicit out-of-scope and no open questions; minor detail left on how unresolved fields are marked. Calibration: the bundled M example (epmcdme-10203, total 15) has vaguer requirements but lower risk; this task sits mid-M at 18, consistent with that band." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
