@@ -287,6 +287,8 @@ function settingsCard(p, status) {
   return fields || rows ? card({ title: 'Its settings', iconName: 'settings', body: `${fields}${rows}` }) : '';
 }
 
+const REPLY_TEXT_KEY = 'replyContext.text';
+
 /** An installed plugin: turning it on or off, its update, sign-ins, the addresses only the user
  *  gives it, its other settings (or which of its sections sets them), its own Settings card
  *  (drawn in its frame), its sections and palette actions, and Remove. `status` is what its
@@ -322,9 +324,14 @@ export function installedDetail(ui, id, status) {
   const sections = (status?.sections || []).map(s => button(s.label, { action: 'plugin-section', iconName: 'settings', attrs: { 'data-plugin-id': p.id, 'data-section': s.id } })).join('');
   const actions = (status?.palette || []).map((a, i) => button(a.label, { action: 'plugin-palette', variant: 'ghost', iconName: 'play', attrs: { 'data-plugin-id': p.id, 'data-index': String(i) } })).join('');
   const own = p.enabled && status?.card ? `<div class="ws-plugin-card-slot" data-plugin-slot="${e(p.id)}"></div>` : '';
+  const replyText = (p.agreed || []).includes(REPLY_TEXT_KEY) ? settingRow({
+    iconName: 'shield', title: 'Reads the message you’re replying to',
+    text: 'Without it, drafts get who you’re replying to and the subject only.',
+    control: toggle({ action: 'plugin-reply-text', checked: !(p.withdrawn || []).includes(REPLY_TEXT_KEY), attrs: { 'data-plugin-id': p.id, 'aria-label': `${p.name} reads the message you’re replying to`, disabled: !!busy[`grant:${p.id}`] } }),
+  }) : '';
   const access = card({
     title: 'Access', iconName: 'shield',
-    body: `${unverified()}${signins}${addresses}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
+    body: `${unverified()}${signins}${addresses}${replyText}${p.agreed?.length ? `<p class="ws-muted ws-hint">You agreed to: ${p.agreed.map(k => `<code>${e(k)}</code>`).join(' ')}</p>` : '<p class="ws-muted ws-hint">It has no permissions agreed yet.</p>'}`,
   });
   return `${backButton()}
     <section class="ws-card ws-plugin-detail" data-plugin-id="${e(p.id)}">${head}<div class="ws-card-body">
@@ -535,6 +542,23 @@ export function createPluginsController({ request, render, openModal, toast, ins
     }
   }
 
+  async function setReplyText(id, on, el) {
+    const name = ui.installed.find(p => p.id === id)?.name || id;
+    const run = (agreed, sheetHash) => withBusy(`grant:${id}`, async () => {
+      const data = { id, key: REPLY_TEXT_KEY, on };
+      const answer = await request('set_grant', agreed ? { ...data, agreed, sheetHash } : data);
+      // Only the one withdrawn line is asked again, not the whole sheet.
+      if (answer?.status === 'needs_consent') return needsConsent({ ...answer, sheet: answer.lines }, run, 'Turn on');
+      await afterChange(on ? `${name} reads the message you’re replying to.` : `${name} no longer reads the message you’re replying to.`);
+    });
+    try {
+      await run();
+    } catch (err) {
+      if (el) el.checked = !on;
+      throw err;
+    }
+  }
+
   function remove(id) {
     const p = ui.installed.find(x => x.id === id);
     if (!p) return;
@@ -664,6 +688,7 @@ export function createPluginsController({ request, render, openModal, toast, ins
         case 'plugin-install': await install(el.dataset.market, id); return true;
         case 'plugin-update': await update(id); return true;
         case 'plugin-enable': await setEnabled(id, el.checked, el); return true;
+        case 'plugin-reply-text': await setReplyText(id, el.checked, el); return true;
         case 'plugin-remove': remove(id); return true;
         case 'plugin-signin': await signIn(id, el.dataset.host, true); return true;
         case 'plugin-signout': await signIn(id, el.dataset.host, false); return true;
