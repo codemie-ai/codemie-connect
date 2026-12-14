@@ -69,7 +69,7 @@ export function meetingContext(p, m) {
     imported: !!r.imported,
     fromTeams: Array.isArray(r.transcriptIds) && r.transcriptIds.length > 0 && !!r.external,
     run: m.run,
-    // Its recordings and sources while the recording feature is on, else null (see view-meeting-sources.js).
+    // Its recordings and sources; with the recording feature off, only a ready part's (`off: true`), else null (see recOf).
     rec: recOf(p, { m, r, data }),
   };
 }
@@ -359,7 +359,8 @@ export function notesTab(p, mc) {
   const knVaultName = lastKn ? ((p.knowledge?.vaults || []).find(v => v.id === lastKn.vault)?.name || lastKn.vaultName || lastKn.vault || 'Knowledge') : '';
   const knBar = lastKn ? `<div class="ws-kn-banner">${icon('knowledge')}<span>Saved in <strong>${e(knVaultName)}</strong>${lastKn.path ? ` · <code>${e(lastKn.path)}</code>` : ''}${lastKn.raw ? ` · <code>${e(lastKn.raw)}</code>` : ''}</span><span class="ws-spacer"></span>${button('Open in Knowledge', { action: 'meeting-kn-open', variant: 'ghost', size: 'sm', iconRight: 'external', attrs: { 'data-id': m.id, 'data-vault': lastKn.vault || '', 'data-path': lastKn.path || '' } })}</div>` : '';
   // A recorded meeting: the late Teams transcript's banner and what the notes were made from.
-  const rec = mc.rec?.ready ? mc.rec : null;
+  // Both offer a remake from the recording, so neither shows while Meeting Recorder is off.
+  const rec = mc.rec?.ready && !mc.rec.off ? mc.rec : null;
   const recBar = rec ? teamsBanner(mc, rec) : '';
   if (compare) {
     const right = docs.find(d => d.id === p.v.compareWith?.[m.id] && d.id !== view.id) || docs.find(d => d.id !== view.id);

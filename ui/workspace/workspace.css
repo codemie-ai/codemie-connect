@@ -4221,7 +4221,7 @@ button.ws-reports-event:hover{border-color:var(--ws-accent);background:var(--ws-
 .rec-perm-note{display:flex!important;align-items:center;gap:6px;margin-top:4px;font-size:12px;color:var(--ws-muted)}
 .rec-perm-fix{margin-top:2px;font-size:12px;color:var(--ws-muted)}
 /* Meeting recording: sources in the meeting tabs (prototypes/meeting-recording, states 8, 12–13). */
-.rec-src-marks{display:inline-flex;align-items:center;gap:5px;color:var(--ws-faint)}
+.rec-src-marks{display:inline-flex;align-items:center;gap:5px;margin-left:6px;color:var(--ws-faint)}
 .rec-src-marks .ws-icon,.rec-src-marks .ws-product{width:13px;height:13px}
 .rec-src-marks .ws-product{filter:grayscale(1);opacity:.75}
 .rec-tag{display:inline-block;padding:0 5px;border-radius:4px;background:var(--ws-raised);color:var(--ws-text-2);font-size:10.5px;line-height:16px;font-weight:500;white-space:nowrap}

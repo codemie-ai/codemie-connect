@@ -256,6 +256,11 @@ test('feature off keeps a ready recorded transcript readable, without its contro
   const html = page(snapshot({ feature: false, records: [only] }), { tab: 'transcript' });
   assert.match(html, /Shall we start\?/, 'the saved lines');
   assert.doesNotMatch(html, /rec-part-note|meeting-voice-name|Who’s this\?/, 'no notes or naming');
+  // No remake from a recording the recorder can't read: no Remake from, no late-Teams banner.
+  const late = meetingRec({ teamsAfterNotes: true, recordings: [part()] });
+  const notes = page(snapshot({ feature: false, records: [late] }), { tab: 'notes' });
+  assert.doesNotMatch(notes, /meeting-remake|Remake from|The Teams transcript is here|rec-madefrom/, 'no remake while off');
+  assert.match(page(snapshot({ records: [late] }), { tab: 'notes' }), /Remake from[^]*The Teams transcript is here|The Teams transcript is here[^]*Remake from/, 'both while on');
   // Nothing ready: nothing, as before.
   const none = meetingRec({ transcriptIds: [], external: null, recordings: [part({ state: 'failed' })] });
   assert.doesNotMatch(page(snapshot({ feature: false, records: [none] }), { tab: 'transcript' }), /Shall we start\?/);

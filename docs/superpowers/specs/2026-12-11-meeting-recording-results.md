@@ -132,6 +132,8 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
 - Zoom holding the mic (its Settings › Audio mic test, no meeting) gave "Zoom call · HH:MM". Once Zoom let go, the recording stopped by itself, and its end was set to the moment of release.
 - Both themes.
 
+**Checked in the browser on 2026-12-15** (the browser run's test bridge, both themes, not the real app): Settings › Recording (a model download, a setting saved, Check again, Allow), Set up again through every step to done, a recorded Teams meeting's Best of both, Teams and Recording sources with Who's this?, a ready recorded transcript with Meeting Recorder off (readable, no controls), and Delete recordings… on a calendar meeting (the part goes) and on a call (the call goes).
+
 Still open:
 - real Zoom and Google Meet calls with other people;
 - the tray;
@@ -155,7 +157,7 @@ Still open:
 - **Adaptive keeps the transcript to the end of the call on Windows** until the speech threads' priority there is measured (the library's worker threads keep normal priority). During still runs it live.
 - **A GPU that took Connect down stays off on that computer** until `<data>/models/gpu.attempt` is deleted: the models run on the CPU (slower; on Apple Silicon the final pass is then over budget). A GPU failure that returns an error only moves to the CPU until the models next unload for being idle.
 - **A final pass waits for the whole of a Teams call**, recorded or not, inside the diarizer too: a long day of calls back to back leaves the transcripts for after the last one. A part recorded while a pass holds the models has no live transcript (it says paused) and gets its transcript after the call.
-- **Plugins hear `transcribed` twice for a recorded part**: once with the part's stamp (as `recording_started` names it), and once with the meeting folder each time transcript.md is rewritten. Only the second resolves through `echo.read('source')` for a calendar meeting.
+- **Plugins hear `transcribed` twice for a recorded part**: once with the part's stamp (as `recording_started` names it), and once with the meeting folder each time transcript.md is rewritten. Both resolve through `echo.read('source')`: a part's stamp reads as the meeting it was recorded into.
 - **Minor findings of the final review still open** (fixed later, or ruled on):
   - a queued part with no `meta.json` is dropped without a `Transcribed`, so it shows "transcribing" until the next start (B-M10);
   - a live pass that failed is tried again every tick for the rest of the call (B-M3);
@@ -174,6 +176,7 @@ Still open:
 - **An app that holds the microphone all the time** (a noise-removal tool, say) keeps an any-call recording going until you press Stop.
 - **Without Microsoft 365 connected, a Record now call can't be opened in Connect** (RA17). The meeting read needs a Microsoft connection, so the live and the finished transcript show nothing, though the meeting folder's files are right. Either hide Record now when signed out, or let local calls be read without a connection.
 - **An any-call recording keeps the minute after the call** (RA21). The part's end is set back to when the app let go of the mic, but both tracks run until the stop 60 s later, so room or system sound from that minute can reach the transcript's tail. A sketch of the cut: `close` sets a new `SessionMeta.cut: Option<i64>` for `ArmBy::Any` with `CallEnded`, so crash recovery sees it. Then the speech thread's `finish`, before anything else (cutting in `close` would race the live pass), truncates both WAVs through a destructive variant of `capture/wav.rs::repair_wav` and drops the `live.jsonl` lines past the cut.
+- **A call transcribed after a switch to another workspace or account** keeps its recorded transcript, but gets no automatic notes, and plugins don't hear `transcribed` for it: both look the meeting up in the active workspace. Make notes for it from its page after switching back.
 - **Plugins see Record now calls as Teams calls** (RA20). The plugin read API reports app and channel "teams" for every ad-hoc call, so Knowledge files them as Teams calls. This was left for compatibility.
 - **A Record now part that joins a calendar meeting** still writes "teams" and "Source: Microsoft Teams" in that meeting's folder files, because a meeting doesn't store its parts' kind.
 - **A Record now meeting whose recording failed or recorded nothing** explains Teams transcripts on its page (RA18).
