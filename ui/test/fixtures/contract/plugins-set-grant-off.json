@@ -1,0 +1,28 @@
+{
+  "addresses": [],
+  "agreed": [
+    "replyContext",
+    "replyContext.sent",
+    "replyContext.text"
+  ],
+  "client": "client.js",
+  "commit": "1c0ffee2e5b04d6c8a1f2e3d4c5b6a7980abcdef",
+  "enabled": true,
+  "hash": "5d5f1db05f08e2ca11c9585db1f3e00f45cd0a3c41d62326503d9d340cff9c13",
+  "id": "writer",
+  "installedAt": "2026-11-17T09:30:00Z",
+  "market": "acme",
+  "name": "Writer",
+  "namespace": "acme",
+  "problem": null,
+  "settings": [],
+  "signin": [],
+  "source": "https://github.com/acme-corp/connect-plugins#stable",
+  "summary": "The writer test plugin",
+  "update": null,
+  "version": "1.0.0",
+  "widgets": [],
+  "withdrawn": [
+    "replyContext.text"
+  ]
+}

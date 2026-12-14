@@ -163,11 +163,19 @@ impl Granted {
         if m.id != id {
             return Err(format!("its manifest names it “{}”", m.id));
         }
-        let uses = m
+        let mut uses: Map<String, Value> = m
             .uses
             .into_iter()
             .filter(|(k, _)| installed.agreed.iter().any(|a| a == k))
             .collect();
+        // A withdrawn `<key>.<field>` is switched off inside `uses.<key>`.
+        for w in &installed.withdrawn {
+            if let Some((key, field)) = w.split_once('.') {
+                if let Some(Value::Object(o)) = uses.get_mut(key) {
+                    o.remove(field);
+                }
+            }
+        }
         let (namespace, owns_namespace) = resolve_namespace(paths, installed);
         Ok(Granted {
             id: id.to_string(),

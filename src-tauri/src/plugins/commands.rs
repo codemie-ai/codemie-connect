@@ -13,6 +13,7 @@
 //! | `install` | `{market, id, agreed, sheetHash}` | `{status: "installed", plugin: Installed}` |
 //! | `update` | `{id, agreed?, sheetHash?}` | the same, or `{status: "needs_consent", id, name, version, lines, sheet, sheetHash}` |
 //! | `set_enabled` | `{id, enabled, agreed?, sheetHash?}` | `Installed`, or turning it on with lines not agreed to: `{status: "needs_consent", …}` as `update` |
+//! | `set_grant` | `{id, key, on, agreed?, sheetHash?}` | `Installed`; `key` is only `replyContext.text`. `on: true` for a withdrawn key: `{status: "needs_consent", …}` with that one line; send it back as `agreed: [key]` with that `sheetHash` |
 //! | `set_addresses` | `{id, key, value}` | `Installed`: the addresses the user typed for a `hosts_from` setting |
 //! | `set_setting` | `{id, key, value}` | `Installed`: a text or on/off setting the user set (`null` or `""` clears it) |
 //! | `client_storage` | `{id, items?}` | `{items}`: what its client half keeps (read, or replaced with `items`) |
@@ -139,6 +140,7 @@ pub async fn plugins_request(
         "install"
             | "update"
             | "set_enabled"
+            | "set_grant"
             | "remove"
             | "registry_reset"
             | "market_refresh"
@@ -299,6 +301,17 @@ struct InstallArg {
 #[serde(rename_all = "camelCase")]
 struct UpdateArg {
     id: String,
+    #[serde(default)]
+    agreed: Option<Vec<String>>,
+    #[serde(default)]
+    sheet_hash: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrantArg {
+    id: String,
+    key: String,
+    on: bool,
     #[serde(default)]
     agreed: Option<Vec<String>>,
     #[serde(default)]
@@ -602,6 +615,14 @@ fn dispatch_with(
                 asked => outcome(paths, asked),
             }
         }
+        "set_grant" => {
+            let a: GrantArg = arg(data)?;
+            let agreement = agreement_of(&a.agreed, &a.sheet_hash)?;
+            match install::set_grant(paths, &a.id, &a.key, a.on, agreement)? {
+                Outcome::Installed(id) => to_json(installed_view(paths, &id)?),
+                asked => outcome(paths, asked),
+            }
+        }
         "set_addresses" => {
             let a: AddressArg = arg(data)?;
             extras::set_addresses(paths, &a.id, &a.key, &a.value)?;
@@ -805,6 +826,8 @@ struct InstalledView {
     hash: String,
     enabled: bool,
     agreed: Vec<String>,
+    /// Sheet keys the user switched off (`set_grant`).
+    withdrawn: Vec<String>,
     installed_at: String,
     /// The newer version its marketplace offers.
     update: Option<String>,
@@ -858,6 +881,7 @@ fn view_of(paths: &PluginPaths, reg: &Registry, id: &str) -> Result<InstalledVie
         hash: p.hash.clone(),
         enabled: p.enabled,
         agreed: p.agreed.clone(),
+        withdrawn: p.withdrawn.clone(),
         installed_at: p.installed_at.clone(),
         update,
         problem: manifest
@@ -1004,10 +1028,15 @@ mod tests {
         next["summary"] = json!("Built for a newer plugin engine");
         next["engine"] = json!(">=1.1");
         next["uses"] = json!({"work": {}});
+        let mut writer = manifest("writer", "1.0.0");
+        writer["requires"] = json!(["reply_context"]);
+        writer["provides"] = json!(["reply-context"]);
+        writer["uses"] = json!({"replyContext": {"text": true, "sent": true}});
         for (id, m) in [
             ("standup", standup("1.0.0")),
             ("vault-notes", vault),
             ("next-gen", next),
+            ("writer", writer),
         ] {
             testkit::write_plugin(&upstream.join("plugins").join(id), m);
         }
@@ -1018,6 +1047,7 @@ mod tests {
                 ("standup", "./plugins/standup"),
                 ("vault-notes", "./plugins/vault-notes"),
                 ("next-gen", "./plugins/next-gen"),
+                ("writer", "./plugins/writer"),
             ],
         );
         let git = FakeGit::new(&upstream, "9f3c2a17e5b04d6c8a1f2e3d4c5b6a7980123456");
@@ -1097,6 +1127,40 @@ mod tests {
         assert_eq!(needs["lines"][0]["key"], "folders");
         assert_ne!(needs["sheetHash"], inspect["sheetHash"]);
 
+        // The user switches off the message text of a reply-context plugin, and back on.
+        let writer_sheet = run("inspect", json!({"market": "acme", "id": "writer"})).unwrap();
+        let writer_keys: Vec<Value> = writer_sheet["sheet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["key"].clone())
+            .collect();
+        run(
+            "install",
+            json!({"market": "acme", "id": "writer", "agreed": writer_keys, "sheetHash": writer_sheet["sheetHash"]}),
+        )
+        .unwrap();
+        let grant_off = run(
+            "set_grant",
+            json!({"id": "writer", "key": "replyContext.text", "on": false}),
+        )
+        .unwrap();
+        assert_eq!(grant_off["withdrawn"], json!(["replyContext.text"]));
+        let grant_asks = run(
+            "set_grant",
+            json!({"id": "writer", "key": "replyContext.text", "on": true}),
+        )
+        .unwrap();
+        assert_eq!(grant_asks["status"], "needs_consent");
+        assert_eq!(grant_asks["lines"].as_array().unwrap().len(), 1);
+        let refused = run(
+            "set_grant",
+            json!({"id": "writer", "key": "replyContext.sent", "on": false}),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "invalid");
+        run("remove", json!({"id": "writer", "deleteData": true})).unwrap();
+
         // The list can't be read: every request says so until it is reset, which takes the
         // installed copy back, off and with no agreement; turning it on asks for one.
         std::fs::write(env.paths.registry(), "{").unwrap();
@@ -1123,6 +1187,8 @@ mod tests {
             ("plugins-inspect.json", inspect),
             ("plugins-host-phrases.json", phrases),
             ("plugins-installed.json", installed_list),
+            ("plugins-set-grant-off.json", grant_off),
+            ("plugins-set-grant-needs-consent.json", grant_asks),
             ("plugins-update-needs-consent.json", needs),
             ("plugins-registry-unreadable.json", unreadable),
             ("plugins-registry-reset.json", reset),

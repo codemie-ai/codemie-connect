@@ -110,6 +110,7 @@ struct LoadedFrom {
     version: String,
     hash: String,
     agreed: Vec<String>,
+    withdrawn: Vec<String>,
 }
 
 impl LoadedFrom {
@@ -118,6 +119,7 @@ impl LoadedFrom {
             version: p.version.clone(),
             hash: p.hash.clone(),
             agreed: p.agreed.clone(),
+            withdrawn: p.withdrawn.clone(),
         }
     }
 }
@@ -955,6 +957,7 @@ mod tests {
                         enabled,
                         agreed,
                         agreed_text: Default::default(),
+                        withdrawn: Vec::new(),
                         namespace: None,
                         installed_at: crate::plugins::registry::now(),
                     },

@@ -23,6 +23,7 @@
     "summary": "A morning digest of your team's updates on Today",
     "update": "1.1.0",
     "version": "1.0.0",
-    "widgets": []
+    "widgets": [],
+    "withdrawn": []
   }
 ]
