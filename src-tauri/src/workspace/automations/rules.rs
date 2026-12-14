@@ -388,6 +388,11 @@ pub struct State {
     /// so the cooldown holds back only the same conversation (pruned after the cooldown).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fired_conversation: BTreeMap<String, i64>,
+    /// For workflows with outcomes: mails whose full text a run could not read, by
+    /// `(automation_id:source_id)`, with when. Each gets one more run; a second unreadable run
+    /// gives up (pruned after [`TRACKING_RETENTION_SECS`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_retry: BTreeMap<String, i64>,
     /// Automations with a queued or running run; filled from the job queue, never stored.
     #[serde(skip)]
     pub in_progress: BTreeSet<String>,
@@ -1113,6 +1118,7 @@ impl State {
         self.held_back.retain(|k, _| !k.starts_with(&prefix));
         self.fired_conversation
             .retain(|k, _| !k.starts_with(&prefix));
+        self.unread_retry.retain(|k, _| !k.starts_with(&prefix));
         self.skipped.retain(|s| s.automation_id != id);
     }
     pub fn skip(&mut self, id: &str, source: &str, reason: &str, now: i64) {
@@ -1151,6 +1157,46 @@ impl State {
             .retain(|_, h| now - h.at <= TRACKING_RETENTION_SECS);
         self.fired_conversation
             .retain(|_, at| now - *at < COOLDOWN_SECS);
+        self.unread_retry
+            .retain(|_, at| now - *at <= TRACKING_RETENTION_SECS);
+    }
+    /// A run of workflow `id` could not read the full text of mail `source`. The first time it
+    /// is held back to be offered again on the next round (its conversation's cooldown lifted,
+    /// since nothing was decided) and `true`; the second time `false`: it is given up.
+    pub fn offer_unread_again(
+        &mut self,
+        id: &str,
+        source: &str,
+        conversation: &str,
+        now: i64,
+    ) -> bool {
+        let key = format!("{id}:{source}");
+        if self.unread_retry.contains_key(&key) {
+            return false;
+        }
+        self.unread_retry.insert(key.clone(), now);
+        self.fired_source_at.remove(&key);
+        self.fired_sources.retain(|k| *k != key);
+        self.fired_conversation
+            .remove(&format!("{id}:{conversation}"));
+        self.held_back.insert(
+            key,
+            HeldBack {
+                at: now,
+                conversation: conversation.into(),
+            },
+        );
+        true
+    }
+    /// The job key of the event run of `id` for `source`. The one more run of an unreadable
+    /// mail gets its own, since the first run's job keeps the plain key.
+    pub fn run_key(&self, id: &str, source: &str) -> String {
+        let key = format!("automation:{id}:event:{source}");
+        if self.unread_retry.contains_key(&format!("{id}:{source}")) {
+            format!("{key}:retry")
+        } else {
+            key
+        }
     }
     /// Starts the event run of a workflow with outcomes for `source` in `conversation`: the
     /// source is run (never offered again) and the conversation cools down.
@@ -3317,5 +3363,42 @@ mod tests {
         state.connection_id = Some("acct-1".into());
         state.follow_account("acct-2");
         assert!(state.held_back.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_mail_is_offered_once_more_then_given_up() {
+        let a = [outcome_workflow()];
+        let mut state = State::default();
+        let now = 100_000;
+        assert_eq!(
+            offered(&a, &[mail_in("m-1", "mail:c1")], &mut state, now),
+            ["m-1"]
+        );
+        assert_eq!(
+            state.run_key("budget", "m-1"),
+            "automation:budget:event:m-1"
+        );
+        state.in_progress.clear();
+        // The run could not read it: one more try, on the next round, cooldown or not.
+        assert!(state.offer_unread_again("budget", "m-1", "mail:c1", now + 5));
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved).unwrap();
+        assert_eq!(offered(&a, &[], &mut state, now + 15), ["m-1"]);
+        // The retry is its own run.
+        assert_eq!(
+            state.run_key("budget", "m-1"),
+            "automation:budget:event:m-1:retry"
+        );
+        state.in_progress.clear();
+        // Unreadable again: given up, never offered again.
+        assert!(!state.offer_unread_again("budget", "m-1", "mail:c1", now + 30));
+        assert!(offered(&a, &[], &mut state, now + 45).is_empty());
+        assert!(offered(&a, &[], &mut state, now + 3 * COOLDOWN_SECS).is_empty());
+        // Cleared with the automation, and out of saved state for everyone else.
+        state.forget("budget");
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("unreadRetry")
+            .is_none());
     }
 }

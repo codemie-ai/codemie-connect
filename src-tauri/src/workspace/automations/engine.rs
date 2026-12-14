@@ -306,7 +306,7 @@ impl Core {
                         enqueue_run(
                             &mut r,
                             a,
-                            format!("automation:{aid}:event:{source}"),
+                            state.run_key(&aid, &source),
                             json!({"kind": "event", "event": event_name(a), "sourceId": source}),
                         )?;
                     }
@@ -318,6 +318,25 @@ impl Core {
             save_state(&mut r, &state)?;
         }
         Ok(())
+    }
+
+    /// A run of workflow `id` could not read mail `source` in full: `true` when it is offered
+    /// once more on the next round, `false` when that was its one more try (see
+    /// [`State::offer_unread_again`]).
+    pub(super) fn offer_unread_again(
+        &self,
+        id: &str,
+        source: &str,
+        conversation: &str,
+    ) -> Result<bool> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = self.repo()?;
+        let mut state = load_state(&r, &[]);
+        let again = state.offer_unread_again(id, source, conversation, now());
+        if again {
+            save_state(&mut r, &state)?;
+        }
+        Ok(again)
     }
 
     fn ended_meetings_since(&self, r: &Repository, since: i64, now: i64) -> Result<Vec<MeetingIn>> {
@@ -668,7 +687,7 @@ impl Core {
                                 enqueue_run(
                                     &mut r,
                                     a,
-                                    format!("automation:{aid}:event:{source}"),
+                                    state.run_key(&aid, &source),
                                     json!({"kind": "event", "event": event_name(a), "sourceId": source}),
                                 )?;
                             }
@@ -1278,6 +1297,51 @@ mod engine_tests {
                 "automation:auto-event:event:b2"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mail_is_run_once_more_on_the_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        core.repo()
+            .unwrap()
+            .put_record(&mail("b1", "pat@epam.com", false))
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        // The run could not read b1: it asks for one more try.
+        assert!(core
+            .offer_unread_again("auto-event", "b1", "mail:conv-b1")
+            .unwrap());
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        let mut keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "automation:auto-event:event:b1",
+                "automation:auto-event:event:b1:retry"
+            ]
+        );
+        // A second ask is refused: the mail is given up.
+        assert!(!core
+            .offer_unread_again("auto-event", "b1", "mail:conv-b1")
+            .unwrap());
     }
 
     #[tokio::test]
