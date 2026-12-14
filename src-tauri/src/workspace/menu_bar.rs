@@ -209,8 +209,12 @@ impl Core {
 
     /// Puts the total on the tray, only when the text changed since the tray last took it. Text
     /// the tray did not take (not built yet, a failed set) is not remembered, so the next round
-    /// tries again. The tooltip says what the recorder is doing first.
+    /// tries again. The tooltip says what the recorder is doing first. The recount and the
+    /// recorder's tray thread both draw here, so the text is read inside `menu_bar_shown`: the
+    /// last to draw has read the newest state. Nothing waits on `menu_bar_shown` while holding
+    /// the repository, the count or `tray_tip`.
     pub(super) fn render_menu_bar(&self) -> Result<()> {
+        let mut shown = self.menu_bar_shown.lock().map_err(|_| poisoned())?;
         let mut next = self.menu_bar_display()?;
         let recording = self
             .recorder
@@ -219,7 +223,6 @@ impl Core {
             .map_err(|_| poisoned())?
             .clone();
         next.tooltip = tooltip_with(&next, recording.as_deref());
-        let mut shown = self.menu_bar_shown.lock().map_err(|_| poisoned())?;
         if shown.as_ref() == Some(&next) {
             return Ok(());
         }
