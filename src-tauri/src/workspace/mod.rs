@@ -147,10 +147,9 @@ pub struct Core {
     calendar_refreshed: Mutex<std::collections::HashMap<String, i64>>,
     /// Connection id -> when finding its Teams channels last failed (unix seconds).
     channel_discovery_failed: Mutex<std::collections::HashMap<String, i64>>,
-    /// Connection id -> its organisation (`org`), read off the gather path.
-    orgs: Mutex<std::collections::HashMap<String, org::Org>>,
-    /// Connection ids whose organisation read is under way.
-    orgs_reading: Mutex<std::collections::HashSet<String>>,
+    /// This sync round's claims: message id -> (workflow id, name) of an outcome workflow whose
+    /// run was queued for it. Written by `automations_after_sync`, read once by `twin_after_sync`.
+    workflow_claims: Mutex<std::collections::HashMap<String, (String, String)>>,
     mutations: tokio::sync::Mutex<()>,
     pub stop: AtomicBool,
     /// The window runs setup or a CodeMie install; `workspace_installer_busy` is its one writer.
@@ -561,8 +560,7 @@ impl Core {
             graph_children: Default::default(),
             calendar_refreshed: Default::default(),
             channel_discovery_failed: Default::default(),
-            orgs: Default::default(),
-            orgs_reading: Default::default(),
+            workflow_claims: Default::default(),
             mutations: Default::default(),
             stop: AtomicBool::new(false),
             installer_busy: AtomicBool::new(false),

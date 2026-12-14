@@ -2046,6 +2046,14 @@ impl Core {
     /// Post-sync hook: tracks seen messages on the active connection and enqueues settling jobs
     /// for new inbound messages that match an enabled `CommRule` and pass deterministic triage.
     pub fn twin_after_sync(&self) -> Result<usize> {
+        // Mail an outcome workflow queued a run for this round (`automations_after_sync` ran
+        // first); the Twin reads the claims and never matches workflows itself.
+        let claims = std::mem::take(
+            &mut *self
+                .workflow_claims
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         if !workspace_id_active(PERSONAL) {
             return Ok(0);
         }
@@ -2204,6 +2212,40 @@ impl Core {
                 if rule.mode == ActionMode::Off
                     || too_old_to_answer(&r, &w.id, &rule.id, &msg, now_ts)?
                 {
+                    continue;
+                }
+                if let Some((_, workflow)) = claims.get(&msg.id) {
+                    let thread = prompts::reply_thread(&r, &w, &c, &msg).unwrap_or_default();
+                    let handled = TwinModelOutput {
+                        decision: "skip".into(),
+                        messages: Vec::new(),
+                        confidence: 1.0,
+                        playbook_used: rule.playbook.clone(),
+                        language: "en".into(),
+                        why: format!("Handled by workflow {workflow}."),
+                        risk_flags: Vec::new(),
+                        citations: Vec::new(),
+                    };
+                    let empty: &[String] = &[];
+                    let _ = write_activity_record(
+                        &mut r,
+                        &ActivityWrite {
+                            w: &w,
+                            source: &msg,
+                            thread: &thread,
+                            rule,
+                            conv_id: &conv_id,
+                            reply_all: false,
+                            output: &handled,
+                            sent_messages: empty,
+                            aborted_messages: empty,
+                            outcome: "skipped",
+                            halted_mid_burst: false,
+                            hold_reason: None,
+                            approval_id: None,
+                            created_at: now_ts,
+                        },
+                    );
                     continue;
                 }
                 let recent_sends = recent_auto_sends_for_conv(&r, &w.id, &conv_id)?;

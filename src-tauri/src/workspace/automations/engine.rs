@@ -552,6 +552,11 @@ impl Core {
     /// After a sync round committed: the messages first seen in it (or newly flagged) may start
     /// event automations. The first round after install only records what is already there.
     pub(in crate::workspace) fn automations_after_sync(&self) -> Result<()> {
+        // The claims are this round's only: what an earlier round queued is not the rule's concern.
+        self.workflow_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         if !workspace_id_active(PERSONAL) {
             return Ok(());
         }
@@ -695,6 +700,14 @@ impl Core {
                                     state.run_key(&aid, &source),
                                     json!({"kind": "event", "event": event_name(a), "sourceId": source}),
                                 )?;
+                                // Only a queued run of a workflow with outcomes takes the mail
+                                // from the Communication Rule (a held-back match never gets here).
+                                if a.has_outcomes() {
+                                    self.workflow_claims
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(source.clone(), (a.id.clone(), a.name.clone()));
+                                }
                             }
                         }
                     }
@@ -1260,6 +1273,143 @@ mod engine_tests {
         let before = core.repo().unwrap().revision().unwrap();
         core.automations_after_sync().unwrap();
         assert_eq!(core.repo().unwrap().revision().unwrap(), before);
+    }
+
+    /// A Communication Rule for mail from @epam.com that drafts replies.
+    fn twin_mail_rule(core: &Core) {
+        core.repo()
+            .unwrap()
+            .put_record(&Record {
+                id: "rule-epam".into(),
+                kind: crate::workspace::twin::KIND_COMM_RULE.into(),
+                connection_id: None,
+                workspace_id: Some("personal".into()),
+                source: "local".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: json!({"id": "rule-epam", "enabled": true, "targetKind": "mail",
+                    "targetRef": "@epam.com", "mode": "draft"}),
+            })
+            .unwrap();
+    }
+    /// The Twin's settling jobs, as `triggerMessageId`s.
+    fn twin_triggers(core: &Core) -> Vec<String> {
+        let mut ids: Vec<String> = core
+            .repo()
+            .unwrap()
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.kind == crate::workspace::twin::JOB_TWIN_REPLY)
+            .map(|j| {
+                j.payload["triggerMessageId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+    fn twin_activity(core: &Core) -> Vec<Record> {
+        core.repo()
+            .unwrap()
+            .local_records("personal", crate::workspace::twin::KIND_TWIN_ACTIVITY)
+            .unwrap()
+    }
+    /// One sync round's after-sync steps, in the order `execute_job` runs them.
+    fn after_sync(core: &Core) {
+        core.automations_after_sync().unwrap();
+        core.twin_after_sync().unwrap();
+    }
+    fn fresh_mail(id: &str) -> Record {
+        let mut m = mail(id, "pat@epam.com", false);
+        m.data["at"] = now().into();
+        m.updated_at = now();
+        m
+    }
+    async fn save_outcome_workflow(core: &Arc<Core>) {
+        let mut a = event_json();
+        a["deliver"] = json!({"today": true});
+        a["outcomes"] = json!([{"id": "approve", "name": "Approve", "when": "a budget request",
+            "replyInstruction": "Say yes.", "sendMode": "ask_approval"}]);
+        core.request(mutation(core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_queued_outcome_run_takes_the_mail_from_the_communication_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        after_sync(&core);
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:b1"]);
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
+        let activity = twin_activity(&core);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].data["triggerMessageId"], "b1");
+        assert_eq!(activity[0].data["outcome"], "skipped");
+        assert_eq!(
+            activity[0].data["why"],
+            "Handled by workflow Draft replies to Ann."
+        );
+        // The claim lasts one round: a later mail the workflow does not take goes to the rule.
+        let mut lunch = fresh_mail("o1");
+        lunch.data["title"] = "Lunch".into();
+        lunch.data["text"] = "Lunch on Friday?".into();
+        core.repo().unwrap().put_record(&lunch).unwrap();
+        after_sync(&core);
+        assert_eq!(jobs_of(&core).len(), 1);
+        assert_eq!(twin_triggers(&core), ["o1"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_back_outcome_match_lets_the_rule_draft_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        save_outcome_workflow(&core).await;
+        after_sync(&core);
+        for id in ["b1", "b2"] {
+            core.repo().unwrap().put_record(&fresh_mail(id)).unwrap();
+        }
+        // One run starts; the other mail is held back, so the rule drafts it.
+        after_sync(&core);
+        let jobs = jobs_of(&core);
+        assert_eq!(jobs.len(), 1);
+        let queued = jobs[0].payload["trigger"]["sourceId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let held = if queued == "b1" { "b2" } else { "b1" };
+        assert_eq!(twin_triggers(&core), [held]);
+        let activity = twin_activity(&core);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].data["triggerMessageId"], queued.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_workflow_without_outcomes_never_takes_the_mail_from_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        twin_mail_rule(&core);
+        core.request(mutation(&core, Operation::AutomationSave, event_json()))
+            .await
+            .unwrap();
+        after_sync(&core);
+        core.repo().unwrap().put_record(&fresh_mail("b1")).unwrap();
+        after_sync(&core);
+        assert_eq!(jobs_of(&core).len(), 1);
+        assert_eq!(twin_triggers(&core), ["b1"]);
+        assert!(twin_activity(&core).is_empty());
     }
 
     #[tokio::test]
