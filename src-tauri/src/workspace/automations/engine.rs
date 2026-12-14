@@ -2,7 +2,7 @@
 use super::rules::*;
 use crate::workspace::models::*;
 use crate::workspace::{
-    inbox, new_job,
+    graph, inbox, new_job,
     repository::{record_selected, source_available, source_permitted, Repository},
     twin::{
         digest::bump_send_revision,
@@ -285,6 +285,10 @@ impl Core {
                     .and_then(|id| r.connection(id).ok())
                     .filter(|c| c.status == "connected");
                 let aliases = me_aliases(&r, account.as_ref(), &list)?;
+                let me_addresses = account
+                    .as_ref()
+                    .map(graph::my_addresses)
+                    .unwrap_or_default();
                 let batch = EventBatch {
                     unanswered_messages: &unanswered_messages,
                     critical_ids: Some(&critical_ids),
@@ -293,6 +297,7 @@ impl Core {
                     ready_transcripts: &ready_transcripts,
                     overdue_tasks: &overdue_tasks,
                     me_aliases: &aliases,
+                    me_addresses: &me_addresses,
                     ..EventBatch::default()
                 };
                 for (aid, source) in match_event_batch(&list, &batch, &mut state, now) {
@@ -646,11 +651,13 @@ impl Core {
                             .map(|m| m.id.clone())
                             .collect();
                         let aliases = me_aliases(&r, Some(&c), &automations)?;
+                        let me_addresses = graph::my_addresses(&c);
                         let batch = EventBatch {
                             new_messages: &inputs,
                             newly_flagged: &flagged_inputs,
                             critical_ids: Some(&critical),
                             me_aliases: &aliases,
+                            me_addresses: &me_addresses,
                             ..EventBatch::default()
                         };
                         for (aid, source) in

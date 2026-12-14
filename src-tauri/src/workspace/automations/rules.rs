@@ -395,6 +395,10 @@ pub struct MessageIn {
     pub from_name: String,
     pub title: String,
     pub text: String,
+    /// The mail message's To addresses, lower-cased (empty for a non-mail message).
+    pub to: Vec<String>,
+    /// The mail message's Cc addresses, lower-cased (empty for a non-mail message).
+    pub cc: Vec<String>,
     pub is_mine: bool,
     pub flagged: bool,
     pub at: i64,
@@ -436,6 +440,9 @@ pub struct EventBatch<'a> {
     pub overdue_tasks: &'a [TaskIn],
     /// The user's names for `mentionOrName` (Autopilot's aliases, first and display name).
     pub me_aliases: &'a [String],
+    /// The signed-in account's own addresses (`graph::my_addresses`), for a mail trigger's
+    /// `recipientFilter`. Empty (e.g. signed out) makes `To`/`ToOrCc` match nothing.
+    pub me_addresses: &'a [String],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1154,6 +1161,25 @@ fn sender_matches(senders: &[String], m: &MessageIn, chat: bool) -> bool {
     })
 }
 
+/// Whether any of `addresses` is one of `me`, compared as lower-cased sets.
+fn any_address_in(addresses: &[String], me: &[String]) -> bool {
+    addresses.iter().any(|a| {
+        let a = a.trim().to_lowercase();
+        me.iter().any(|m| m.trim().to_lowercase() == a)
+    })
+}
+
+/// Whether a mail message satisfies `trigger.recipientFilter`: `anywhere` always does; `to`
+/// needs one of `me` in To; `to_or_cc` also accepts Cc. Empty `me` makes `to`/`to_or_cc` match
+/// nothing (spec Behaviour 1).
+fn recipient_matches(filter: RecipientFilter, m: &MessageIn, me: &[String]) -> bool {
+    match filter {
+        RecipientFilter::Anywhere => true,
+        RecipientFilter::To => any_address_in(&m.to, me),
+        RecipientFilter::ToOrCc => any_address_in(&m.to, me) || any_address_in(&m.cc, me),
+    }
+}
+
 fn channel_matches(channels: &[String], m: &MessageIn) -> bool {
     if channels.is_empty() {
         return true;
@@ -1175,11 +1201,15 @@ fn channel_matches(channels: &[String], m: &MessageIn) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_matches(
     event: EventKind,
     senders: &[String],
     channels: &[String],
     keywords: &[String],
+    recipient_filter: RecipientFilter,
+    keyword_scope: KeywordScope,
+    me: &[String],
     m: &MessageIn,
     critical: &HashSet<String>,
 ) -> bool {
@@ -1211,7 +1241,13 @@ fn message_matches(
         | EventKind::MeetingTranscriptReady
         | EventKind::TaskOverdue => false,
     };
-    kind_ok && keywords_match(keywords, &format!("{} {}", m.title, m.text))
+    // `keywordScope: subject` matches keywords against the mail subject only; the default
+    // scope keeps matching subject and body (spec Behaviour 2).
+    let haystack = match keyword_scope {
+        KeywordScope::Subject => m.title.clone(),
+        KeywordScope::SubjectAndBody => format!("{} {}", m.title, m.text),
+    };
+    kind_ok && recipient_matches(recipient_filter, m, me) && keywords_match(keywords, &haystack)
 }
 
 /// Evaluates all 5-family event triggers against an [`EventBatch`] with duplicate prevention,
@@ -1250,6 +1286,8 @@ pub fn match_event_batch(
             before_mins,
             scope,
             mention_or_name,
+            recipient_filter,
+            keyword_scope,
             ..
         } = &a.trigger
         else {
@@ -1258,8 +1296,17 @@ pub fn match_event_batch(
         // A message trigger: its event, senders and keywords, where the message arrived, and
         // (when asked) an @mention or the user's name.
         let message_fires = |m: &MessageIn| {
-            message_matches(*event, senders, channels, keywords, m, critical_set)
-                && scope.as_deref().is_none_or(|s| s == m.surface)
+            message_matches(
+                *event,
+                senders,
+                channels,
+                keywords,
+                *recipient_filter,
+                *keyword_scope,
+                batch.me_addresses,
+                m,
+                critical_set,
+            ) && scope.as_deref().is_none_or(|s| s == m.surface)
                 && (!*mention_or_name
                     || m.mentions_me
                     || matches_name_alias(&m.mention_text, batch.me_aliases))
@@ -1413,6 +1460,18 @@ pub fn match_events(
     )
 }
 
+/// The lower-cased addresses of a Graph recipient array (`toRecipients`/`ccRecipients` shape:
+/// `[{"emailAddress": {"address": ...}}, ...]`), as stored on the mail record's `to`/`cc`.
+fn mail_addresses(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["emailAddress"]["address"].as_str())
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
 impl MessageIn {
     pub fn from_record(r: &Record) -> Self {
         let text = |k: &str| r.data[k].as_str().unwrap_or("").to_string();
@@ -1456,6 +1515,8 @@ impl MessageIn {
             from_name: text("from"),
             title: text("title"),
             text: text("text"),
+            to: mail_addresses(&r.data["to"]),
+            cc: mail_addresses(&r.data["cc"]),
             is_mine: r.data["isMine"] == true,
             flagged: r.data["flagged"] == true,
             at: r.data["at"].as_i64().unwrap_or(0),
@@ -2033,6 +2094,164 @@ mod tests {
         // A chat automation never fires on mail, a mail automation never on chat.
         assert!(!got.iter().any(|(a, s)| a == "chat" && s != "c1"));
         assert!(!got.iter().any(|(a, s)| a != "chat" && s == "c1"));
+    }
+
+    #[test]
+    fn from_record_lower_cases_to_and_cc_addresses() {
+        let addr = |a: &str| serde_json::json!({"emailAddress": {"address": a}});
+        let m = MessageIn::from_record(&Record {
+            id: "m1".into(),
+            kind: "message".into(),
+            connection_id: Some("acct".into()),
+            workspace_id: None,
+            source: "mail".into(),
+            revision: "v1".into(),
+            updated_at: 1,
+            data: serde_json::json!({
+                "channel": "mail",
+                "fromAddress": "sender@example.test",
+                "title": "Hi",
+                "text": "body",
+                "to": [addr("ME@Example.TEST"), addr("Other@Example.test")],
+                "cc": [addr("CC@Example.test")],
+                "at": 10,
+            }),
+        });
+        assert_eq!(
+            m.to,
+            vec![
+                "me@example.test".to_string(),
+                "other@example.test".to_string()
+            ]
+        );
+        assert_eq!(m.cc, vec!["cc@example.test".to_string()]);
+    }
+
+    #[test]
+    fn mail_trigger_recipient_filter_narrows_by_to_or_cc_case_insensitively() {
+        let addr = |a: &str| serde_json::json!({"emailAddress": {"address": a}});
+        let mail_record = |id: &str, to: &[&str], cc: &[&str]| {
+            MessageIn::from_record(&Record {
+                id: id.into(),
+                kind: "message".into(),
+                connection_id: Some("acct".into()),
+                workspace_id: None,
+                source: "mail".into(),
+                revision: "v1".into(),
+                updated_at: 1,
+                data: serde_json::json!({
+                    "channel": "mail",
+                    "fromAddress": "sender@example.test",
+                    "title": "Hello",
+                    "text": "body",
+                    "to": to.iter().map(|a| addr(a)).collect::<Vec<_>>(),
+                    "cc": cc.iter().map(|a| addr(a)).collect::<Vec<_>>(),
+                    "at": 10,
+                }),
+            })
+        };
+        let trigger_with = |filter: RecipientFilter| {
+            let mut a = event("e", EventKind::MailFrom, &["sender@example.test"], &[]);
+            let Trigger::Event {
+                recipient_filter, ..
+            } = &mut a.trigger
+            else {
+                panic!("expected event trigger");
+            };
+            *recipient_filter = filter;
+            a
+        };
+        let fires = |filter: RecipientFilter, m: &MessageIn, me: &[String]| {
+            !match_event_batch(
+                &[trigger_with(filter)],
+                &EventBatch {
+                    new_messages: std::slice::from_ref(m),
+                    me_addresses: me,
+                    ..EventBatch::default()
+                },
+                &mut State::default(),
+                100,
+            )
+            .is_empty()
+        };
+
+        // AC1: the user only in Cc.
+        let cc_only = mail_record("m1", &[], &["me@example.test"]);
+        let me = vec!["me@example.test".to_string()];
+        assert!(!fires(RecipientFilter::To, &cc_only, &me), "To: no match");
+        assert!(
+            fires(RecipientFilter::ToOrCc, &cc_only, &me),
+            "ToOrCc: match"
+        );
+        assert!(
+            fires(RecipientFilter::Anywhere, &cc_only, &me),
+            "Anywhere: match"
+        );
+
+        // An alias (the second of the user's addresses) in To matches `To`.
+        let alias_to = mail_record("m2", &["alias@example.test"], &[]);
+        let me_with_alias = vec![
+            "me@example.test".to_string(),
+            "alias@example.test".to_string(),
+        ];
+        assert!(fires(RecipientFilter::To, &alias_to, &me_with_alias));
+
+        // A mixed-case address in To still matches `To`.
+        let mixed_case_to = mail_record("m3", &["ME@Example.TEST"], &[]);
+        assert!(fires(RecipientFilter::To, &mixed_case_to, &me));
+
+        // Empty `me` (signed out): `To`/`ToOrCc` match nothing.
+        assert!(!fires(RecipientFilter::To, &alias_to, &[]));
+        assert!(!fires(RecipientFilter::ToOrCc, &cc_only, &[]));
+    }
+
+    #[test]
+    fn mail_trigger_keyword_scope_subject_matches_the_subject_only() {
+        let mail_record = |id: &str, subject: &str, body: &str| {
+            let mut m = mail("ignored", "sender@example.test", subject, body);
+            m.id = id.into();
+            m
+        };
+        let trigger_with = |scope: KeywordScope| {
+            let mut a = event(
+                "e",
+                EventKind::MailFrom,
+                &["sender@example.test"],
+                &["budget"],
+            );
+            let Trigger::Event { keyword_scope, .. } = &mut a.trigger else {
+                panic!("expected event trigger");
+            };
+            *keyword_scope = scope;
+            a
+        };
+        let fires = |scope: KeywordScope, m: &MessageIn| {
+            !match_event_batch(
+                &[trigger_with(scope)],
+                &EventBatch {
+                    new_messages: std::slice::from_ref(m),
+                    ..EventBatch::default()
+                },
+                &mut State::default(),
+                100,
+            )
+            .is_empty()
+        };
+
+        let body_only = mail_record("m1", "Hello", "Let's discuss the budget numbers");
+        let subject_only = mail_record("m2", "Budget request", "no keyword here");
+
+        // AC2: "budget" in body only.
+        assert!(
+            !fires(KeywordScope::Subject, &body_only),
+            "Subject: no match"
+        );
+        assert!(
+            fires(KeywordScope::Subject, &subject_only),
+            "Subject: match"
+        );
+        // The default scope keeps matching the body.
+        assert!(fires(KeywordScope::SubjectAndBody, &body_only));
     }
 
     #[test]

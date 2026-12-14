@@ -2332,7 +2332,6 @@ fn apply_profile(c: &mut Connection, me: &Value) {
 /// `smtp:`/`SMTP:` proxy/alias addresses from the profile (other schemes such as `X500:` are
 /// dropped), deduped in that order. Used for the reply-all exclusion and the recipient
 /// filter/Send checks (spec Behaviour 1, 9).
-#[allow(dead_code)] // used from Task 3 (recipient filter) and Task 8 (reply recipients)
 pub(in crate::workspace) fn my_addresses(c: &Connection) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let primary = c.email.trim().to_lowercase();
