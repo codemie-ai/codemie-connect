@@ -125,13 +125,20 @@ pub fn display(total: u32, s: &MenuBarSettings) -> Display {
 
 impl Core {
     /// Counts the active workspace's Inbox "needs you" messages from the stored records (not
-    /// the snapshot) and updates the tray. Unknown while no account is shown.
+    /// the snapshot) and updates the tray. Unknown while no account is shown, and while the count
+    /// or its Inbox source is off: then no mail is read (turning it on emits a change, which
+    /// recounts).
     pub(crate) fn recount_menu_bar(&self) -> Result<()> {
         let started = std::time::Instant::now();
         let work = {
             let r = self.repo()?;
+            let wanted = {
+                let s = r.settings()?.menu_bar;
+                s.show && s.is_on(INBOX)
+            };
             let scope = r.snapshot_scope()?;
             match scope.visible {
+                Some(_) if !wanted => None,
                 None => None,
                 Some(c) => {
                     let w = scope.active;
@@ -477,6 +484,43 @@ mod tests {
                 title: Some("3".into()),
                 tooltip: "3 need you".into()
             }
+        );
+    }
+
+    #[test]
+    fn recount_reads_no_mail_while_the_count_or_its_inbox_source_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        connect(&core, &["mail"]);
+        message(
+            &core,
+            "m-reply",
+            "mail:inbox",
+            "reply",
+            json!({"channel": "mail"}),
+        );
+        let set = |show: bool, off: &[&str]| {
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.menu_bar = settings(show, off);
+            r.settings_update(&s).unwrap();
+        };
+        set(false, &[]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(inbox_count(&core), Count::Unknown, "the count is off");
+        set(true, &[INBOX]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            inbox_count(&core),
+            Count::Unknown,
+            "the Inbox source is off"
+        );
+        set(true, &[]);
+        core.recount_menu_bar().unwrap();
+        assert_eq!(
+            inbox_count(&core),
+            Count::Known(1),
+            "on again, counted again"
         );
     }
 
