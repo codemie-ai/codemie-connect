@@ -314,6 +314,32 @@
       status: direct('deliver.status'),
     },
 
+    // `ctx.replyContext.provide({sources, contribute, playbooks})`. The host keeps only the
+    // declarations; the functions stay here, under `replyContext.source:<id>` (called with
+    // `(ask, id)`) and `replyContext.playbooks`. A call the host refuses throws before any
+    // of them changes, so the earlier registration stays; an accepted one replaces them all.
+    replyContext: {
+      provide: (def) => {
+        const contribute = fn('ctx.replyContext.provide', def && def.contribute)
+        const playbooks = def.playbooks === undefined ? undefined : fn('ctx.replyContext.provide', def.playbooks)
+        // The host answers with the ids it registered (the plugin's own when `sources` is left out).
+        const ids = direct('replyContext.provide')({
+          sources: def.sources,
+          contribute: true,
+          playbooks: playbooks !== undefined,
+        })
+        for (const key of providers.keys()) {
+          if (slice(key, 0, 13) === 'replyContext.') providers.delete(key)
+        }
+        for (const id of ids) {
+          providers.set(`replyContext.source:${id}`, (ask) => apply(contribute, def, [ask, id]))
+        }
+        if (playbooks !== undefined) {
+          providers.set('replyContext.playbooks', (ask) => apply(playbooks, def, [ask]))
+        }
+      },
+    },
+
     echo: { read: direct('echo.read'), dictionary: { add: direct('echo.dictionary.add') } },
     signin: {
       get: deferred('signin.get'),

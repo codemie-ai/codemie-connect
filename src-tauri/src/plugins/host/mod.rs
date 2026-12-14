@@ -646,6 +646,16 @@ pub(in crate::plugins) mod tests {
                     .cloned()
                     .unwrap_or(Value::Null)),
                 "log" | "widgets.provide" | "deliver.provide" => Ok(Value::Null),
+                // Accepts a call unless its first source is `reject`; answers the source ids, as the real one.
+                "replyContext.provide" => {
+                    if args[0]["sources"][0]["id"] == "reject" {
+                        return Err(HostError::new(ErrorCode::PluginError, "refused"));
+                    }
+                    Ok(args[0]["sources"]
+                        .as_array()
+                        .map(|l| l.iter().map(|s| s["id"].clone()).collect())
+                        .unwrap_or_else(|| json!([plugin])))
+                }
                 // A slow service, or one stuck far past the call limit.
                 "system.which" => {
                     let ms = if args[0] == "stuck" { 6000 } else { 50 };
@@ -1321,6 +1331,82 @@ pub(in crate::plugins) mod tests {
                 .unwrap()
                 .starts_with("permission|permission: "),
             "{deaf}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_context_functions_are_replaced_only_after_the_host_accepts() {
+        let s = Setup::new(quick());
+        s.load(
+            "styler",
+            r#"
+            export function apply(ctx) {
+              const def = (extra) => ({
+                sources: [{ id: 'style', name: 'Style' }],
+                contribute: (ask, id) => `${id}:${ask.to}`,
+                ...extra,
+              })
+              ctx.command('first', () => ctx.replyContext.provide(def({ playbooks: () => [{ slug: 'p' }] })))
+              ctx.command('bare', () => ctx.replyContext.provide(def({})))
+              ctx.command('refused', () =>
+                ctx.replyContext.provide(def({ sources: [{ id: 'reject' }], contribute: () => 'new' })))
+              ctx.command('nofn', () => ctx.replyContext.provide({ sources: [] }))
+              ctx.command('self', () => ctx.replyContext.provide({ contribute: () => 'x' }))
+            }
+            "#,
+        )
+        .await;
+        s.call("styler", "first", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "a"}))
+                .await,
+            Ok(json!("style:a"))
+        );
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await,
+            Ok(json!([{"slug": "p"}]))
+        );
+        // A refused call, or one without a function, changes nothing.
+        assert!(s.call("styler", "refused", Value::Null).await.is_err());
+        assert!(s.call("styler", "nofn", Value::Null).await.is_err());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({"to": "b"}))
+                .await,
+            Ok(json!("style:b"))
+        );
+        assert!(s
+            .host
+            .ask("styler", "replyContext.playbooks", Value::Null)
+            .await
+            .is_ok());
+        // An accepted call without `playbooks` clears the old one.
+        s.call("styler", "bare", Value::Null).await.unwrap();
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.playbooks", Value::Null)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        // Omitted `sources`: the source is the plugin's own id.
+        s.call("styler", "self", Value::Null).await.unwrap();
+        assert!(s
+            .host
+            .ask("styler", "replyContext.source:styler", json!({}))
+            .await
+            .is_ok());
+        assert_eq!(
+            s.host
+                .ask("styler", "replyContext.source:style", json!({}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
         );
     }
 
