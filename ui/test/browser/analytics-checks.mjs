@@ -239,6 +239,25 @@ export async function analyticsChecks({ open, check, assert, shot, settled, OUT 
       await page.click('[data-action="analytics-session-tab"][data-value="trace"]');
       await settled(page);
       assert(await page.locator(`.ws-an-tl-row[data-step="${child.key}"]`).count() === 0, 'the parent is still collapsed after the tabs');
+      // The drawer's tabs wear the theme: the page says its colour scheme, a resting tab has no
+      // button face and the selected one is underlined in the accent.
+      const look = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.background = 'var(--ws-accent)';
+        const accentColor = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const resting = document.querySelector('[data-action="analytics-session-tab"][aria-selected="false"]');
+        const selected = document.querySelector('[data-action="analytics-session-tab"][aria-selected="true"]');
+        return {
+          scheme: getComputedStyle(document.documentElement).colorScheme,
+          resting: getComputedStyle(resting).backgroundColor,
+          underline: getComputedStyle(selected, '::after').backgroundColor,
+          accentColor,
+        };
+      });
+      assert(look.scheme === theme, `color-scheme is ${look.scheme}, not ${theme}`);
+      assert(look.resting === 'rgba(0, 0, 0, 0)', `a resting tab paints ${look.resting}`);
+      assert(look.underline === look.accentColor, `the selected tab's underline is ${look.underline}, not ${look.accentColor}`);
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('.ws-an-drawer'));
     });
