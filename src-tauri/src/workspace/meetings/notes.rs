@@ -55,7 +55,7 @@ pub const NOTES_SYSTEM: &str = concat!(
     "- Spell names and terms as the glossary does.\n\n",
     "Output: only the JSON the schema asks for.\n",
     "- \"notesMarkdown\": the notes in Markdown, as <instructions> ask: headings, bullet lists, tables, bold, and front matter between --- lines when asked for. No HTML.\n",
-    "- \"tasks\": the concrete next steps someone took on in the meeting, at most 50, each once. \"title\": one imperative, self-contained action. \"owner\": the full name of the one participant who takes it on, as \"meeting.participants\" writes it (the user's own name for the user); empty when nobody did. \"due\": YYYY-MM-DD only as \"taskRules\" allow, otherwise empty. \"line\": the n of the transcript line the task comes from. \"confidence\": \"high\" when the owner is clear from the transcript, \"low\" when you had to guess. Tasks already on the board are listed; return a task only if it is new, or return it with sameAs set to that id.\n",
+    "- \"tasks\": the concrete next steps someone took on in the meeting, at most 50, each once. \"title\": one imperative, self-contained action. \"owner\": the full name of the one participant who takes it on, as \"meeting.participants\" writes it (the user's own name for the user); empty when nobody did. \"due\": YYYY-MM-DD only as \"taskRules\" allow, otherwise empty. \"line\": the n of the transcript line the task comes from. \"confidence\": \"high\" when the owner is clear from the transcript, \"low\" when you had to guess. When \"board\" lists tasks, return a task only if it is new, or return it with sameAs set to that id; otherwise sameAs is empty.\n",
 );
 
 /// The system prompt of a skill template's run: [`NOTES_SYSTEM`] and the skill's `SKILL.md`,
@@ -935,7 +935,7 @@ mod tests {
             json!([{"id": "notes-1", "title": "Send the deck", "owner": "Marek Novak", "due": "2026-11-20"}])
         );
         assert_eq!(input["deletedTasks"], json!(["Book the venue"]));
-        assert!(NOTES_SYSTEM.contains("Tasks already on the board are listed; return a task only if it is new, or return it with sameAs set to that id."));
+        assert!(NOTES_SYSTEM.contains("When \"board\" lists tasks, return a task only if it is new, or return it with sameAs set to that id; otherwise sameAs is empty."));
         assert!(NOTES_SCHEMA.contains("\"sameAs\""));
     }
 

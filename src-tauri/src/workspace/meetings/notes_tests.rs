@@ -3850,6 +3850,33 @@ async fn a_moved_meeting_folder_refuses_parts_but_not_a_whole_call() {
     assert!(!work_of(&e, STAMP2).exists());
 }
 
+/// Naming a Teams speaker keeps transcript.md Best of both: what only the recording heard
+/// stays, and the Teams line takes the name.
+#[tokio::test]
+async fn naming_a_teams_speaker_keeps_the_recorded_lines() {
+    let e = env();
+    let dir = downloaded(&e, "m1").await;
+    ready_part(
+        &e,
+        "m1",
+        STAMP,
+        0,
+        "Please send the deck to Anna by Friday.",
+    );
+    let said = "Please send the deck to Anna by Friday.";
+    assert!(text(&dir.join("transcript.md")).contains(said));
+    op(
+        &e.core,
+        Operation::MeetingSpeakers,
+        json!({"meetingId": "m1", "voice": "@1", "address": "marek.novak@example.test"}),
+    )
+    .await
+    .unwrap();
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("Marek Novak"), "{md}");
+}
+
 /// Deleting a part whose lines were in transcript.md tells plugins it changed, once; a whole
 /// call doesn't (it is gone).
 #[tokio::test]

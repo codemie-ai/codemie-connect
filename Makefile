@@ -7,6 +7,7 @@ SHELL      := /bin/bash
 TAURI_DIR  := src-tauri
 CARGO      := cargo
 NODE_BIN   := assets/macos/node/bin/node
+SPEECH_LIB := assets/macos/speech/libnemo_speech_asr_c.2.dylib
 PRODUCT    := $(shell node -p "require('./$(TAURI_DIR)/tauri.conf.json').productName" 2>/dev/null)
 VERSION    := $(shell node -p "require('./$(TAURI_DIR)/tauri.conf.json').version" 2>/dev/null)
 TARGET_DIR ?= $(TAURI_DIR)/target
@@ -33,6 +34,9 @@ setup: ## Install JS dev deps and check the Tauri CLI is present
 $(NODE_BIN):
 	scripts/stage-runtime.sh
 
+$(SPEECH_LIB):
+	scripts/stage-speech.sh
+
 stage: $(NODE_BIN) ## Stage the bundled Node runtime + CLI (once per checkout)
 
 restage: ## Re-download Node and reinstall the CLI tree from scratch
@@ -57,7 +61,7 @@ open: ## Open the last release .app build
 build: ## Stage, verify and build the .app + DMG (build-installer.sh)
 	./build-installer.sh
 
-build-fast: | $(NODE_BIN) ## Same as build, reusing the staged runtime
+build-fast: | $(NODE_BIN) $(SPEECH_LIB) ## Same as build, reusing the staged runtime (speech staged once if missing)
 	./build-installer.sh --skip-stage
 
 build-app: | $(NODE_BIN) ## Plain Tauri build with the speech runtime (downloaded on its first run), no verification (UI-only changes)

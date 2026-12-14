@@ -445,15 +445,18 @@ impl Core {
         }
         let me = self.me_alias(&t.c, &settings.meetings);
         vtt::map_speakers(&mut segments, &m.speakers, &people, &me);
-        let md = vtt::transcript_md(
-            &m.title,
-            &header_lines(&m, event.as_ref(), &settings.time_zone),
-            &segments,
-        );
+        let header = header_lines(&m, event.as_ref(), &settings.time_zone);
+        let md = vtt::transcript_md(&m.title, &header, &segments);
         let json = serde_json::to_string_pretty(&segments).map_err(storage)?;
         folder::write_file(&dir.join("segments.json"), json.as_bytes())
             .and_then(|_| folder::write_file(&dir.join("transcript.md"), md.as_bytes()))
             .map_err(|_| folder::meeting_unwritable(&dir))?;
+        if super::sources::has_ready(&m) && self.feature_active("recording") {
+            // As after a download: the recorded voices take the new name, and transcript.md
+            // stays Best of both, keeping what only the recording heard.
+            super::sources::rename_voices(&dir, &m, &segments);
+            super::sources::write_best(&dir, &m, &header);
+        }
         store(&mut *self.repo()?, &t.c, &source, &m)?;
         Ok(json!({"saved": true}))
     }

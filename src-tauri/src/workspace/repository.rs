@@ -864,6 +864,14 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Every record of `kind` with `id`, whatever its account or workspace.
+    pub fn records_with_id(&self, kind: &str, id: &str) -> Result<Vec<Record>> {
+        let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1 AND id=?2")?;
+        let rows = stmt
+            .query_map(params![kind, id], record_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
     pub fn records_of_kind(&self, kind: &str) -> Result<Vec<Record>> {
         let mut stmt = self.db.prepare("SELECT id,kind,connection_id,workspace_id,source,revision,updated_at,body FROM records WHERE kind=?1")?;
         let rows = stmt

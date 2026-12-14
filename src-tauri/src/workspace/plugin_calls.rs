@@ -387,10 +387,16 @@ impl Core {
     }
 
     /// `echo.read('source', 'call:<folder, stamp or meeting:id>', {transcript, chat})`: the call
-    /// with its minutes; a call without them is `<title>: no minutes yet`.
+    /// with its minutes; a call without them is `<title>: no minutes yet`. A recorded part's
+    /// stamp (what `recording_started` and its `transcribed` name) is the meeting it was
+    /// recorded into.
     pub(crate) fn plugin_call_source(&self, id: &str, opts: &Value) -> Result<Value> {
         let name = id.strip_prefix("call:").unwrap_or(id);
         let calls = self.plugin_call_list()?;
+        let part_stamp = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'_');
         let c = if let Some(mid) = name.strip_prefix("meeting:") {
             calls.iter().find(|c| c.event_id == mid)
         } else {
@@ -399,6 +405,11 @@ impl Core {
                 .find(|c| c.folder == name)
                 .or_else(|| calls.iter().find(|c| c.stamp == name))
                 .or_else(|| calls.iter().find(|c| c.event_id == name))
+                .or_else(|| {
+                    calls
+                        .iter()
+                        .find(|c| part_stamp && c.dir.join("recording").join(name).is_dir())
+                })
         }
         .ok_or_else(|| WorkspaceError::new("not_found", format!("no call {name}")))?;
         let text = read_bounded_utf8(&c.dir.join("notes.md"), TRANSCRIPT_MAX).ok_or_else(|| {
@@ -668,6 +679,16 @@ mod tests {
             .unwrap();
         assert_eq!(by_meeting["id"], "call:2026-11-18_093000-atlas-sync");
         assert_eq!(by_meeting["vtt"], vtt);
+
+        // A part recorded later into the meeting is named by its own stamp.
+        std::fs::create_dir_all(meeting_dir.join("recording").join("2026-11-18_094512")).unwrap();
+        let by_part = core
+            .plugin_call_source("call:2026-11-18_094512", &json!({}))
+            .unwrap();
+        assert_eq!(by_part["id"], "call:2026-11-18_093000-atlas-sync");
+        assert!(core
+            .plugin_call_source("call:../2026-11-18_094512", &json!({}))
+            .is_err());
     }
 
     #[test]

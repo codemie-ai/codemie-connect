@@ -391,8 +391,10 @@ impl Core {
         Ok(settled)
     }
 
-    /// Changes meeting `id`'s record: an ad-hoc call's in the active workspace, else the calendar
-    /// meeting's of the active account (made from its event when it has none yet).
+    /// Changes meeting `id`'s record in its own workspace or account, not the one shown now: a
+    /// recording goes on when the person switches while it runs. An ad-hoc call's is local to
+    /// its workspace; a calendar meeting's is its account's (made from its event when it has
+    /// none yet), the active account's when no account has it yet.
     fn change_recorded(
         &self,
         id: &str,
@@ -402,7 +404,16 @@ impl Core {
         let mut r = self.repo()?;
         let s = r.settings()?;
         if id.starts_with("call:") {
-            let mut stored = r.record(KIND, id, None, Some(&s.active_workspace))?;
+            let mut found = r.records_with_id(KIND, id)?;
+            found.retain(|x| x.workspace_id.is_some());
+            let at = found
+                .iter()
+                .position(|x| x.workspace_id.as_deref() == Some(s.active_workspace.as_str()))
+                .unwrap_or(0);
+            if found.is_empty() {
+                return Err(not_found());
+            }
+            let mut stored = found.swap_remove(at);
             let mut m = record::parse(&stored)?;
             change(&mut m);
             stored.data = serde_json::to_value(&m).map_err(storage)?;
@@ -411,7 +422,17 @@ impl Core {
             r.put_record(&stored)?;
             return Ok(m);
         }
-        let cid = s.active_connection.ok_or_else(not_found)?;
+        let mut owners: Vec<String> = r
+            .records_with_id(KIND, id)?
+            .into_iter()
+            .chain(r.records_with_id("event", id)?)
+            .filter_map(|x| x.connection_id)
+            .collect();
+        let cid = match s.active_connection {
+            Some(a) if owners.is_empty() || owners.contains(&a) => a,
+            _ if !owners.is_empty() => owners.swap_remove(0),
+            _ => return Err(not_found()),
+        };
         let c = r.connection(&cid)?;
         let (mut m, _, source) = self.current(&r, &c, id)?;
         change(&mut m);
@@ -427,6 +448,46 @@ mod tests {
     use crate::recording::TEAMS_CALL;
     use crate::workspace::graph;
     use serde_json::{json, Value};
+
+    /// A part stopped after the person switched to another workspace still lands on its call.
+    #[test]
+    fn a_call_keeps_its_parts_when_the_workspace_changes() {
+        let e = env();
+        let at = graph::timestamp(START);
+        let id = e
+            .core
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
+            .unwrap();
+        e.core
+            .recording_part_started(&id, "2026-11-04_140000", at)
+            .unwrap();
+        {
+            let mut r = e.core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_workspace = "elsewhere".into();
+            r.settings_update(&s).unwrap();
+        }
+        e.core
+            .recording_part_stopped(
+                &id,
+                "2026-11-04_140000",
+                at + 300,
+                crate::recording::StopReason::User,
+            )
+            .unwrap();
+        let r = e.core.repo().unwrap();
+        let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
+        assert_eq!(m.recordings.len(), 1);
+        assert_ne!(m.recordings[0].state, PartState::Recording);
+        assert!(r.record(KIND, &id, None, Some("elsewhere")).is_err());
+    }
 
     #[test]
     fn an_adhoc_call_is_a_local_meeting_made_once() {
