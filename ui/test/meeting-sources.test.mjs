@@ -673,6 +673,12 @@ test('an ad-hoc call with every part chosen is deleted whole and the next meetin
   assert.deepEqual(h.calls.mutate, [['meeting_recording_delete', { meetingId: id, stamps: [STAMP] }]]);
   assert.deepEqual(h.calls.toasts.at(-1), { message: 'Call deleted', tone: 'success' });
   assert.ok(h.state.meetings.selected && h.state.meetings.selected !== id, h.state.meetings.selected);
+  // A folder outside the meetings folder stays, and the toast says where.
+  const kept = harness(snapshot({ records: [meetingRec(), call] }), { answers: { meeting_recording_delete: { deleted: 'meeting', folderKept: '/old/call' } } });
+  kept.state.meetings.selected = id;
+  await kept.ctl.handle('meeting-rec-delete', control({ id }));
+  await kept.calls.modals.at(-1).onSubmit(formOf([STAMP]));
+  assert.deepEqual(kept.calls.toasts.at(-1), { message: 'Call deleted. Its folder isn’t in your meetings folder, so it was kept: /old/call', tone: 'success' });
   // Several parts: the whole call only when every part is chosen.
   const two = [part(), part({ stamp: '2026-12-09_101500' })];
   assert.deepEqual(deleteCopy(two, [STAMP, '2026-12-09_101500'], true), { text: DROP_CALL, submit: 'Delete the call', disabled: false });

@@ -3821,6 +3821,36 @@ async fn an_adhoc_call_with_every_part_deleted_is_deleted() {
     assert!(default_root(&e.core).is_dir(), "the meetings folder stays");
 }
 
+/// A call whose folder can't be removed stays listed, to try again: the folder goes before the
+/// record.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_whose_folder_cant_go_stays_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let id = new_call(&e);
+    let dir = ready_part(&e, &id, STAMP, 0, "Please send the deck to Anna by Friday.");
+    let locked = dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("keep.txt"), "x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = delete_parts(&e, &id, json!([STAMP])).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(failed.is_err());
+    assert!(
+        e.core
+            .repo()
+            .unwrap()
+            .record(KIND, &id, None, Some("personal"))
+            .is_ok(),
+        "the call stays listed"
+    );
+    // Again, with the folder free: the call goes.
+    let answer = delete_parts(&e, &id, json!([STAMP])).await.unwrap();
+    assert_eq!(answer, json!({"deleted": "meeting"}));
+    assert!(!dir.exists());
+}
+
 /// An ad-hoc call with one of two parts deleted keeps the other, its folder and its record;
 /// the last part takes the call with it.
 #[tokio::test]
@@ -3857,7 +3887,7 @@ async fn contract_fixtures_match_the_recording_delete() {
 }
 
 /// The folder of a call is removed only inside the meetings folder: one elsewhere, or the
-/// meetings folder itself, stays (the record goes).
+/// meetings folder itself, stays (the record goes), and the answer says where it is.
 #[tokio::test]
 async fn a_call_folder_outside_the_meetings_folder_is_never_removed() {
     let e = env();
@@ -3888,7 +3918,10 @@ async fn a_call_folder_outside_the_meetings_folder_is_never_removed() {
         put(&e.core, stored);
         ready_part(&e, &id, stamp, 0, "Please send the deck to Anna by Friday.");
         let answer = delete_parts(&e, &id, json!([stamp])).await.unwrap();
-        assert_eq!(answer, json!({"deleted": "meeting"}));
+        assert_eq!(
+            answer,
+            json!({"deleted": "meeting", "folderKept": folder.to_string_lossy()})
+        );
         assert!(folder.is_dir(), "{} stays", folder.display());
     }
     assert_eq!(text(&elsewhere.join("keep.txt")), "mine");

@@ -494,6 +494,18 @@ impl Recorder {
             .is_some_and(|p| p.stamp == stamp)
     }
 
+    /// Meeting `id` was deleted: the call on now no longer records into it and Record now
+    /// doesn't join it again; the next part makes a meeting of its own.
+    pub fn forget_meeting(&self, id: &str) {
+        let mut inner = lock(&self.inner);
+        if inner.meeting.as_deref() == Some(id) {
+            inner.meeting = None;
+        }
+        if inner.any_meeting.as_deref() == Some(id) {
+            inner.any_meeting = None;
+        }
+    }
+
     pub fn quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
@@ -1488,6 +1500,35 @@ mod tests {
         assert_eq!(*lock(&rig.sink.adhoc), [call]);
         assert_eq!(*lock(&rig.sink.labels), [TEAMS_CALL]);
         assert_eq!(*lock(&rig.sink.adhoc_by), [ArmBy::Record]);
+    }
+
+    #[test]
+    fn a_deleted_call_meeting_is_made_again_for_the_next_part() {
+        let mut rig = Rig::at(TEN + 3600);
+        rig.run(1, true);
+        rig.told();
+        rig.rec.record_now(None).unwrap();
+        Rig::started(&rig.told());
+        let call = stamp(TEN + 3600 + 1);
+        rig.run(30, true);
+        rig.rec.stop();
+        rig.run(30, true);
+        rig.told();
+        // "Delete recordings…" took the call's meeting: Record again in the same call doesn't
+        // record into the deleted record, it makes the meeting again.
+        rig.rec.forget_meeting(&format!("call:{call}"));
+        rig.rec.record_now(None).unwrap();
+        assert_eq!(
+            Rig::started(&rig.told()),
+            [(stamp(rig.now()), format!("call:{call}"))]
+        );
+        assert_eq!(*lock(&rig.sink.adhoc), [call.clone(), call]);
+        // Another meeting's id leaves the call's alone.
+        rig.rec.forget_meeting("call:other");
+        assert_eq!(
+            lock(&rig.rec.inner).meeting.as_deref(),
+            Some(format!("call:{}", stamp(TEN + 3600 + 1)).as_str())
+        );
     }
 
     #[test]

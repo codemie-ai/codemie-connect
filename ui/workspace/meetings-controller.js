@@ -919,7 +919,8 @@ export function createMeetingsController({
         if (answer?.deleted === 'meeting') {
           moveOff(before, x => x === id || !item(x) || (!v().showHidden && isHidden(item(x), v().hidden)));
           await rerender();
-          toast('Call deleted', 'success');
+          // A folder outside the meetings folder is never removed: say where it stays.
+          toast(answer.folderKept ? `Call deleted. Its folder isn’t in your meetings folder, so it was kept: ${answer.folderKept}` : 'Call deleted', 'success');
           return undefined;
         }
         toast(`Deleted ${plural(Number(answer?.count) || stamps.length, 'part')}`, 'success');

@@ -463,15 +463,27 @@ impl Core {
             })
         });
         if is_adhoc(&t.id) && m.recordings.is_empty() {
+            // The folder before the record: a folder that can't go leaves the call listed, to
+            // try again. One outside the meetings folder stays, and the answer says where.
+            let mut kept = None;
+            if let Some(d) = dir.as_deref() {
+                match self.inside_meetings_root(d, &settings.meetings) {
+                    Some(folder) => remove_dir(&folder)?,
+                    None => kept = Some(d.to_string_lossy().into_owned()),
+                }
+            }
             r.delete_local(KIND, &t.id, &settings.active_workspace)?;
-            let inside = dir
-                .as_deref()
-                .and_then(|d| self.inside_meetings_root(d, &settings.meetings));
-            if let Some(folder) = inside {
-                remove_dir(&folder)?;
+            drop(r);
+            // A call still on records its next part into a meeting of its own, not this one.
+            if let Some(recorder) = self.recorder() {
+                recorder.forget_meeting(&t.id);
             }
             // Every part went (one that couldn't would still be listed).
-            return Ok(json!({"deleted": "meeting"}));
+            let mut out = json!({"deleted": "meeting"});
+            if let Some(folder) = kept {
+                out["folderKept"] = json!(folder);
+            }
+            return Ok(out);
         }
         if let (true, Some(dir)) = (had_lines, &dir) {
             let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
