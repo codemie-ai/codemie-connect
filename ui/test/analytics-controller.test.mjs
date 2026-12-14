@@ -321,3 +321,114 @@ test('errors of the Analytics page stay on it: an unreadable folder, a CLI in an
   assert.equal(once.ctl.data.errorCode, '');
   assert.ok(once.html().includes('ws-an-kpis'));
 });
+
+// ---- Background reloads: a progress step reads again without dimming the page.
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const gated = () => {
+  let release;
+  const promise = new Promise(resolve => { release = resolve; });
+  return { promise, release };
+};
+/** A harness whose analytics_view answers what `queue` holds first (a promise to hold a read, an
+ *  Error to fail it), then the fixture's summary. */
+function queued() {
+  const queue = [];
+  const h = harness({
+    answers: {
+      analytics_view: () => {
+        if (!queue.length) return summary;
+        const next = queue.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    },
+  });
+  return { ...h, queue };
+}
+const step = done => ({ ...progress, done });
+
+test('a background step reads again without dimming the summary on screen', async () => {
+  const { ctl, queue, emit } = queued();
+  await ctl.open();
+  assert.equal(ctl.data.loading, false);
+  const held = gated();
+  queue.push(held.promise);
+  const reading = emit(step(7));
+  await settle();
+  assert.equal(ctl.data.loading, false, 'the summary is not dimmed while a progress step reads');
+  assert.equal(ctl.data.summary, summary);
+  assert.equal(ctl.data.error, '');
+  held.release(summary);
+  await reading;
+  assert.equal(ctl.data.loading, false);
+});
+
+test('a filter change while a background read is in flight dims, then shows the new answer', async () => {
+  const { ctl, queue, emit } = queued();
+  await ctl.open();
+  const held = gated();
+  const filtered = { ...summary, sessions: [] };
+  queue.push(held.promise, filtered);
+  const reading = emit(step(7));
+  await settle();
+  await ctl.handle('analytics-agent', control('claude'));
+  assert.equal(ctl.data.summary, filtered);
+  assert.equal(ctl.data.loading, false);
+  held.release(summary);
+  await reading;
+  assert.equal(ctl.data.summary, filtered, 'the older background read is dropped');
+  assert.equal(ctl.data.loading, false);
+});
+
+test('a background step during an asked-for read keeps the page dimmed until the later read lands', async () => {
+  const { ctl, queue, emit } = queued();
+  await ctl.open();
+  const first = gated();
+  const second = gated();
+  queue.push(first.promise, second.promise);
+  const filtering = ctl.handle('analytics-agent', control('claude'));
+  await settle();
+  assert.equal(ctl.data.loading, true, 'an asked-for read dims');
+  const reading = emit(step(7));
+  await settle();
+  first.release(summary);
+  await filtering;
+  await settle();
+  assert.equal(ctl.data.loading, true, 'still dimmed while the background read is the current one');
+  second.release(summary);
+  await reading;
+  assert.equal(ctl.data.loading, false);
+});
+
+test('an asked-for reload folded into a background pass makes the next pass asked-for', async () => {
+  const { ctl, queue, emit } = queued();
+  await ctl.open();
+  const first = gated();
+  const second = gated();
+  queue.push(first.promise, second.promise);
+  const reading = emit(step(7));
+  await settle();
+  assert.equal(ctl.data.loading, false);
+  const asking = ctl.reload();
+  first.release(summary);
+  await settle();
+  await settle();
+  assert.equal(ctl.data.loading, true, 'the asked-for pass dims');
+  second.release(summary);
+  await Promise.all([reading, asking]);
+  assert.equal(ctl.data.loading, false);
+});
+
+test('a failing background read keeps the summary and shows no error, but needs_cli still sets the status', async () => {
+  const { ctl, queue, emit } = queued();
+  await ctl.open();
+  queue.push(new Error('boom'));
+  await emit(step(7));
+  assert.equal(ctl.data.summary, summary);
+  assert.equal(ctl.data.error, '');
+  assert.equal(ctl.data.loading, false);
+  queue.push(Object.assign(new Error('too old'), { code: 'needs_cli' }));
+  await emit(step(8));
+  assert.equal(ctl.data.status.state, 'needs_cli');
+  assert.equal(ctl.data.loading, false);
+});
