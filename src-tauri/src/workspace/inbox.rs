@@ -276,12 +276,10 @@ pub fn project_in_memory(
         let automated = super::twin::triage::automated_address(&sender);
         let text = r.data["text"].as_str().unwrap_or("");
         let combined = format!("{} {text}", r.data["title"].as_str().unwrap_or("")).to_lowercase();
-        let matched_rule_id = compiled_rules
-            .iter()
-            .find(|(_, kw, rule_sender)| {
-                combined.contains(kw.as_str()) && rule_sender.as_ref().is_none_or(|s| s == &sender)
-            })
-            .map(|(rid, _, _)| *rid);
+        let matched_rule = compiled_rules.iter().find(|(_, kw, rule_sender)| {
+            combined.contains(kw.as_str()) && rule_sender.as_ref().is_none_or(|s| s == &sender)
+        });
+        let matched_rule_id = matched_rule.map(|(rid, _, _)| *rid);
         let conv_id = r.data["conversationId"].as_str().unwrap_or("").to_string();
         let conv_id = conv_id.as_str();
         let replied = latest_mine
@@ -340,8 +338,11 @@ pub fn project_in_memory(
             || matched_rule_id.is_some()
             || (!conv_id.is_empty() && waiting.contains_key(conv_id));
 
-        let (lane, reason) = if automated {
-            ("low", "Automated sender exclusion")
+        // Why the message is in its lane, in the user's words and as specific as Connect knows:
+        // the reader shows it beside the lane badge.
+        let mut new_response = false;
+        let (lane, reason): (&str, String) = if automated {
+            ("low", "Sent from an automated address".into())
         } else if decision.is_some_and(|d| d["lane"] == "waiting")
             && latest_inbound.get(conv_id).is_some_and(|(at, _)| {
                 *at > decision
@@ -349,14 +350,21 @@ pub fn project_in_memory(
                     .unwrap_or(i64::MAX)
             })
         {
+            new_response = true;
             (
                 "waiting",
-                "A new response is available; review it before resolving Waiting",
+                "A new reply came while you were waiting on this".into(),
             )
         } else if let Some(lane) = decision.and_then(|d| d["lane"].as_str()) {
-            (lane, "Your manual lane override")
-        } else if matched_rule_id.is_some() {
-            ("critical", "Your critical keyword and sender rule")
+            (lane, "You moved it here".into())
+        } else if let Some((_, kw, rule_sender)) = matched_rule {
+            (
+                "critical",
+                match rule_sender {
+                    Some(from) => format!("Critical rule: \u{201c}{kw}\u{201d} from {from}"),
+                    None => format!("Critical rule: \u{201c}{kw}\u{201d} in the subject or text"),
+                },
+            )
         } else if r.data["isMine"] != true
             && !replied
             && waiting
@@ -365,44 +373,53 @@ pub fn project_in_memory(
         {
             (
                 "reply",
-                "A new response in a conversation you marked Waiting",
+                "A new reply in a conversation you were waiting on".into(),
             )
         } else if r.data["isMine"] == true {
             (
                 "fyi",
-                "Sent by you; move to Waiting when you choose to follow up",
+                "You sent it; move it to Waiting to track the answer".into(),
             )
         } else if is_channel {
             if (mentions_me || twin_relevant || participated) && !replied {
                 (
                     "reply",
-                    "Watched channel thread mentioning you, matching Twin relevance, or with your participation",
+                    if mentions_me {
+                        "Mentions you in a channel thread"
+                    } else if participated {
+                        "A channel thread you posted in"
+                    } else {
+                        "Your Twin marked this thread as relevant"
+                    }
+                    .into(),
                 )
             } else if channel_relevant {
                 (
                     "fyi",
                     if replied {
-                        "A later reply from you was found"
+                        "You already replied"
                     } else {
-                        "Handled in watched channel thread"
-                    },
+                        "A channel thread you follow; nothing asked of you"
+                    }
+                    .into(),
                 )
             } else {
-                ("low", "Filtered channel chatter")
+                ("low", "Channel talk that doesn't involve you".into())
             }
         } else if direct && actionable && !replied {
             (
                 "reply",
-                "Direct source with a request or question; no later reply found",
+                "Sent to you with a question or request; you haven't replied".into(),
             )
         } else {
             (
                 "fyi",
                 if replied {
-                    "A later reply from you was found"
+                    "You already replied"
                 } else {
-                    "Selected source; no direct request rule matched"
-                },
+                    "No question or request for you"
+                }
+                .into(),
             )
         };
         let rule_id = if decision.and_then(|d| d["lane"].as_str()) == Some("critical") {
@@ -419,7 +436,7 @@ pub fn project_in_memory(
         r.data["criticalRule"] = rule_id.into();
         r.data["lane"] = lane.into();
         r.data["reason"] = reason.into();
-        r.data["responseSourceId"] = if lane == "waiting" && reason.starts_with("A new response") {
+        r.data["responseSourceId"] = if new_response {
             latest_inbound
                 .get(conv_id)
                 .map(|(_, id)| Value::String(id.clone()))

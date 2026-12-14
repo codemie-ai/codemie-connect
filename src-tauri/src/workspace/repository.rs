@@ -797,6 +797,16 @@ impl Repository {
         tx.commit()?;
         Ok(())
     }
+    /// Writes `records` in one transaction with one revision bump.
+    pub fn put_records(&mut self, records: &[Record]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for r in records {
+            put_record(&tx, r)?;
+        }
+        bump(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Writes bookkeeping a view never shows (automation state) without a revision bump.
     pub fn put_record_unversioned(&mut self, record: &Record) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -3655,12 +3665,23 @@ mod tests {
         let mut rows = vec![automated, ordinary, mine, decision];
         super::super::inbox::project(&r, &w, Some(&c), &mut rows).unwrap();
         assert_eq!(rows[0].data["lane"], "low");
+        assert_eq!(rows[0].data["reason"], "Sent from an automated address");
         assert_eq!(rows[1].data["lane"], "critical");
+        // The reason names the rule's keyword, so the user can tell which rule fired.
+        assert_eq!(
+            rows[1].data["reason"],
+            "Critical rule: \u{201c}urgent\u{201d} in the subject or text"
+        );
         assert_eq!(rows[2].data["lane"], "fyi");
+        assert_eq!(
+            rows[2].data["reason"],
+            "You sent it; move it to Waiting to track the answer"
+        );
         rows[3].id = "ordinary".into();
         rows[3].data = json!({"lane":"waiting"});
         super::super::inbox::project(&r, &w, Some(&c), &mut rows).unwrap();
         assert_eq!(rows[1].data["lane"], "waiting");
+        assert_eq!(rows[1].data["reason"], "You moved it here");
     }
     #[test]
     fn open_migrates_claude_api_pin_away() {

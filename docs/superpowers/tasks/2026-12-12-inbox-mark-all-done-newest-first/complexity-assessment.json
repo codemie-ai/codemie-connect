@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Add a bulk 'Mark all as done' action to the Inbox that archives every visible message, and show Inbox items newest first so messages needing a reply appear on top.",
+  "generated": "2026-12-12T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "The ordering request contradicts the code: the Inbox list is already newest first and pinned by a unit test, so only the reading-pane thread (conversation(), oldest first) can be what is meant. The scope of 'all' is undefined across lanes, channel/search filters, the inboxLimit cap, snoozed items and the Critical lane's acknowledge rule, and 'start from scratch' has no stored watermark, so new messages in archived conversations reappear. Several design decisions are open." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is Tasks 'Archive all' (client loop over single-item mutations plus Undo toast), which covers most of the work. Divergence: each inbox_decision reloads and projects the whole workspace, so a client loop over hundreds of messages costs N full projections with no optimistic preview; a native bulk operation may be needed. Archived decisions also feed analytics counts, repository GC and automation context. Not security-sensitive." },
+    { "dimension": "component_scope", "reason": "Inbox view, app controller and selectors, plus possibly the store REBASE_SAFE list and a native inbox_decision bulk variant in the workspace core; two to three components following established patterns." },
+    { "dimension": "file_change_estimate", "reason": "About 5-7 modified files (view-inbox.js, app.js, selectors.js, store.js, optionally mod.rs and models.rs, workspace tests and the e2e mock) across ui/ and src-tauri/." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "branch": "feat/inbox-mark-all-done",
+  "head": "c896d82d8c74fe363c4e3f8003ac94de90560618",
+  "runner": "custom",
+  "started_at": "2026-12-13T06:20:23Z",
+  "completed_at": "2026-12-13T06:24:39Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1000,
+      "command": "make fmt-check",
+      "exit_code": 0,
+      "notes": "cargo was not on this shell's PATH (/bin/bash: cargo: command not found, exit 127); ran with ~/.cargo/bin prepended to PATH; also covers CI step cargo fmt --check"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7000,
+      "command": "make lint",
+      "exit_code": 0,
+      "notes": "covers CI step cargo clippy -D warnings"
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 73000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "JS half passed (1377 tests, 0 fail, 4 skipped); cargo test --lib: 1219 passed, 4 failed in commands::runner::tests (capture_does_not_wait_for_a_descendant_holding_the_pipe, capture_kills_the_process_group_at_the_limit, stream_does_not_wait_for_a_descendant_holding_the_pipe, stream_timeout_kills_the_group_and_sends_the_sentence_last); src-tauri/src/commands/runner.rs is not in the branch diff; integration test targets after --lib did not run because cargo aborted; no Auto-fix defined"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 127000,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Skip if condition not met (tests not green, diff includes CSS); printed 'Done. All assertions passed.'; covers CI tauri build --bundles app dmg; log at build.local.log"
+    },
+    {
+      "id": "secrets",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "gitleaks detect --config .gitleaks.toml",
+      "notes": "CI job Security (codemie-ai/ci-workflows reusable-secrets-detection.yml); gitleaks not installed locally ('gitleaks not found'); install gitleaks to run it locally; only CI can settle"
+    },
+    {
+      "id": "ci-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".\\build-installer.ps1",
+      "notes": "CI job Lint & Tests (Windows) needs a Windows runner"
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "reusable-commit-lint.yml",
+      "notes": "PR title lint needs an opened PR title"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "github/codeql-action",
+      "notes": "CodeQL over GitHub Actions workflows runs only in GitHub; no workflow files changed"
+    },
+    {
+      "id": "ui",
+      "source": "guide",
+      "status": "SKIPPED",
+      "notes": "UI surface changed but no configured UI test script; end-to-end proof belongs to feature-verification, which runs for every behaviour change."
+    }
+  ],
+  "failures": {
+    "test": "test workspace::twin::triage::tests::matches_name_alias_handles_slavic_inflections_and_ignores_urls ... ok\ntest workspace::twin::triage::tests::prefilter_skips_acks_and_forces_approval_on_loop_cap_or_large_dl ... ok\ntest workspace::twin::triage::tests::topic_relevance_prompt_quarantines_untrusted_text_and_parses_output ... ok\ntest workspace::twin::engine::tests::unmounted_knowledge_vault_degrades_safely_and_forces_held_for_approval ... ok\ntest workspace::twin::pack::tests::standalone_pack_scaffolds_and_drops_missing_extra_reference_dirs_without_crashing ... ok\ntest workspace::twin::pack::tests::skill_md_is_read_from_inside_the_pack_only ... ok\ntest workspace::twin::engine::tests::stage_5_holds_for_approval_on_low_confidence_loop_guard_active_call_and_quiet_hours ... ok\ntest workspace::twin::pack::tests::resolve_pack_with_home_rejects_home_root_ancestors_and_symlinked_ssh_target ... ok\ntest workspace::twin::pack::tests::tool_settings_and_library_folders_are_refused_but_cloud_drives_in_library_are_not ... ok\ntest workspace::twin::pack::tests::standalone_context_saves_atomically_syncs_claude_home_and_blocks_symlinks ... ok\ntest workspace::twin::pack::tests::write_ledger_records_connect_files_spots_external_edits_and_protects_claude_home_sync ... ok\ntest workspace::twin::engine::tests::mail_to_a_list_or_more_than_eight_people_is_held_and_a_small_group_sends ... ok\ntest updates::tests::new_versions_are_told_once_and_only_when_someone_was_told ... ok\ntest updates::tests::quiet_hours_and_focus_hold_the_notice_until_they_end ... ok\ntest updates::tests::notifies_once_per_version ... ok\n\nfailures:\n\n---- commands::runner::tests::capture_kills_the_process_group_at_the_limit stdout ----\n\nthread 'commands::runner::tests::capture_kills_the_process_group_at_the_limit' (49330066) panicked at src/commands/runner.rs:396:14:\ncalled `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last stdout ----\n\nthread 'commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last' (49331223) panicked at src/commands/runner.rs:445:9:\n[(\"CodeMie didn't answer within 1 minutes.\", \"stderr\")]\n\n---- commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe' (49330053) panicked at src/commands/runner.rs:478:9:\nwaited for the descendant\n\n---- commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe stdout ----\n\nthread 'commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe' (49330823) panicked at src/commands/runner.rs:508:9:\nwaited for the descendant\n\n\nfailures:\n    commands::runner::tests::capture_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::capture_kills_the_process_group_at_the_limit\n    commands::runner::tests::stream_does_not_wait_for_a_descendant_holding_the_pipe\n    commands::runner::tests::stream_timeout_kills_the_group_and_sends_the_sentence_last\n\ntest result: FAILED. 1219 passed; 4 failed; 10 ignored; 0 measured; 0 filtered out; finished in 44.50s\n\nerror: test failed, to rerun pass `--lib`\nmake: *** [test-rust] Error 101\n"
+  }
+}

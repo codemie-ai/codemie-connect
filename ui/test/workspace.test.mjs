@@ -10,7 +10,7 @@ import {
   dayKey, addDaysToKey, minutesOfDay, initials, firstName, relativeAge, agoLabel, countdownLabel, durationLabel, greeting, colorFor, formatTime, formatDate,
 } from '../workspace/format.js';
 import { attentionMessages, messageTitle, messageText, connectionState, decisions, sourceCounts, conversation, collapseChats, retryable } from '../workspace/selectors.js';
-import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK } from '../workspace/view-inbox.js';
+import { snoozeUntil, filteredMessages, inbox, inboxSections, INBOX_DOCK, markAllIds, BULK_ACTIONS, laneLayout, effectiveLane, lanesDialogBody, lanesFromForm, recipientLine, visibleLanes } from '../workspace/view-inbox.js';
 import { today, todayModel, WIDGETS } from '../workspace/view-today.js';
 import { PRESETS } from '../workspace/today-grid.js';
 import { calendar, periodTitle, eventDetails, eventActions, CALENDAR_DOCK } from '../workspace/view-calendar.js';
@@ -983,6 +983,86 @@ test('Inbox reader escapes untrusted mail and offers provider actions', () => {
   assert.match(html, /Snooze/);
 });
 
+test('The reader has one action row in a fixed order, with Move to and ••• and no Acknowledge', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const m = s.records.find(r => r.kind === 'message' && r.data.lane === 'critical' && r.data.channel === 'mail' && r.data.url);
+  assert.ok(m, 'fixture has a critical Outlook message with a link');
+  const html = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  const row = html.slice(html.indexOf('class="ws-read-actions"'), html.indexOf('</details>\n  </div>', html.indexOf('class="ws-read-actions"')));
+  const order = [...row.matchAll(/<(?:button|summary)[^>]*?(?:data-action="([^"]+)"|title="([^"]+)")/g)].map(x => x[1] || x[2]).filter(a => !/^(message-snooze|message-lane|commitment-menu)$/.test(a));
+  const first = a => order.indexOf(a);
+  assert.ok(first('message-archive') === 0, `Done leads: ${order}`);
+  assert.ok(first('Snooze') > 0 && first('Move to another lane') > first('Snooze'), `Snooze then Move to: ${order}`);
+  assert.ok(first('source') > first('Move to another lane'), 'Open in Outlook comes after the triage actions');
+  assert.match(row, /data-action="message-archive"[^>]*>|class="ws-btn ws-btn-primary"[^>]*data-action="message-archive"/, 'Done is the primary');
+  assert.match(row, /class="ws-btn ws-btn-ghost"[^>]*data-action="source"/, 'Open in Outlook is quiet');
+  assert.doesNotMatch(html, /data-action="message-ack"|Acknowledge/, 'no Acknowledge button');
+  // Opening a message is what acknowledges it now, so the list doesn't repeat it on every row.
+  const seen = structuredClone(s);
+  seen.records.find(r => r.id === m.id).data.acknowledgedAt = 1;
+  const listHtml = inboxSections(seen, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  assert.doesNotMatch(listHtml, /Acknowledged/, 'no Acknowledged label on list rows');
+  assert.doesNotMatch(row, /<select/, 'the lane is a Move to menu, not a select');
+  assert.match(row, /data-action="message-lane"[^>]*data-lane="critical"[^>]*aria-checked="true"/, 'the current lane is checked');
+  for (const extra of ['commitment', 'message-copy-link']) {
+    assert.equal((row.match(new RegExp(`data-action="${extra}"`, 'g')) || []).length, 2, `${extra} is in the row and in •••, one shown at a time`);
+  }
+  assert.match(html, /class="ws-badge ws-badge-error"[^]*?<\/span><(?:span|button type="button") class="ws-read-reason[^"]*"[^>]*title="Why it's here: [^"]+/, "the reason sits beside the lane badge, not on a red line");
+  // A rule's match is a link to the rules; any other reason is plain text.
+  const ruled = structuredClone(s);
+  const rm = ruled.records.find(r => r.id === m.id);
+  rm.data.criticalRule = 'rule-1';
+  rm.data.reason = 'Critical rule: \u201cbudget\u201d in the subject or text';
+  const ruledHtml = inboxSections(ruled, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, selectedMessage: m.id, ai: {} }, auth: {}, banners: '' })['inbox-reader'];
+  assert.match(ruledHtml, /<button type="button" class="ws-read-reason ws-read-reason-link" data-action="settings-tab" data-tab="queues"[^>]*>Critical rule: “budget” in the subject or text<\/button>/);
+  assert.doesNotMatch(ruledHtml, / · seen/, 'no vague "seen" marker');
+  assert.doesNotMatch(html, /ws-read-why/, "no separate reason row");
+  assert.match(html, /class="ws-msg-glyph"/, 'the channel is the avatar glyph');
+  assert.doesNotMatch(html.slice(0, html.indexOf('<h2>')), />Outlook</, 'no Outlook badge');
+});
+
+test('Inbox lanes follow the saved order and hide hidden ones; the dialog saves both', () => {
+  // Defaults: every lane, in the built-in order.
+  assert.deepEqual(laneLayout(null).map(x => [x.key, x.shown]), [['reply', true], ['critical', true], ['waiting', true], ['fyi', true], ['low', true], ['decisions', true]]);
+  // Saved order wins; unknown keys drop; lanes the save doesn't know are appended, shown.
+  const saved = [{ key: 'critical', shown: true }, { key: 'reply', shown: true }, { key: 'low', shown: false }, { key: 'gone', shown: true }];
+  assert.deepEqual(laneLayout(saved).map(x => [x.key, x.shown]), [['critical', true], ['reply', true], ['low', false], ['waiting', true], ['fyi', true], ['decisions', true]]);
+  // Nothing shown is not allowed: the defaults come back.
+  assert.ok(laneLayout(laneLayout(null).map(x => ({ key: x.key, shown: false }))).every(x => x.shown));
+  // A hidden current lane falls back to the first shown one.
+  assert.equal(effectiveLane(saved, 'low'), 'critical');
+  assert.equal(effectiveLane(saved, 'fyi'), 'fyi');
+  // The tab strip draws only shown lanes, in order.
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const list = inboxSections(s, { state: { lane: 'critical', channel: 'all', search: '', inboxLimit: 200, lanePrefs: saved, ai: {} }, auth: {}, banners: '' })['inbox-list'];
+  const tabs = [...list.matchAll(/data-action="lane" data-lane="([a-z]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tabs, ['critical', 'reply', 'waiting', 'fyi', 'decisions']);
+  assert.match(list, /data-action="inbox-lanes"/, 'View offers Lanes…');
+  // A menu stays open through the render every click triggers only when it has an id.
+  assert.doesNotMatch(list, /<details class="ws-menu(?![^>]*data-menu=)/, 'every Inbox menu has a data-menu id');
+  // The dialog lists every lane with its tick, and saving keeps the DOM order.
+  const body = lanesDialogBody(saved);
+  assert.deepEqual([...body.matchAll(/name="order" value="([a-z]+)"/g)].map(m => m[1]), ['critical', 'reply', 'low', 'waiting', 'fyi', 'decisions']);
+  assert.match(body, /name="shown" value="low">/, 'a hidden lane is unticked');
+  assert.match(body, /data-action="lanes-move"[^>]*title="Move Critical up"[^>]*disabled/, 'the first row cannot move up');
+  assert.deepEqual(lanesFromForm(['fyi', 'reply'], ['reply'], ['fyi']), [{ key: 'fyi', shown: false, hideEmpty: true }, { key: 'reply', shown: true, hideEmpty: false }]);
+  // Hide when empty: an empty lane set so has no tab, unless it is the one open.
+  const auto = [{ key: 'reply', shown: true, hideEmpty: true }, { key: 'waiting', shown: true, hideEmpty: true }];
+  const keys = (counts, current) => visibleLanes(auto, counts, current).map(x => x.key);
+  assert.deepEqual(keys({ reply: 3, waiting: 0 }, 'critical'), ['reply', 'critical', 'fyi', 'low', 'decisions']);
+  assert.deepEqual(keys({ reply: 0, waiting: 2 }, 'reply'), ['reply', 'waiting', 'critical', 'fyi', 'low', 'decisions'], 'the open lane stays when it empties');
+  assert.match(lanesDialogBody(auto), /name="hideEmpty" value="reply" checked/);
+});
+
+test('The reader names recipients compactly: you first, three names and +N, everyone on hover', () => {
+  const r = (name, address) => ({ emailAddress: { name, address } });
+  assert.equal(recipientLine([], 'me@x.test'), null);
+  assert.deepEqual(recipientLine([r('Ann', 'ann@x.test'), r('Me', 'ME@x.test')], 'me@x.test'), { text: 'you, Ann', all: 'you, Ann' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x')], ''), { text: 'A, B, C, D', all: 'A, B, C, D' });
+  assert.deepEqual(recipientLine([r('A', 'a@x'), r('B', 'b@x'), r('C', 'c@x'), r('D', 'd@x'), r('E', 'e@x')], ''), { text: 'A, B, C +2', all: 'A, B, C, D, E' });
+  assert.equal(recipientLine([r('', 'only@x')], '').text, 'only@x', 'an address stands in for a missing name');
+});
+
 test('Inbox draws its two sections in the saved order', () => {
   // The spec's ids, minimum and default widths, and the pin to Today.
   assert.deepEqual(INBOX_DOCK.initial, [['inbox-list'], ['inbox-reader']]);
@@ -1005,6 +1085,103 @@ test('Inbox draws its two sections in the saved order', () => {
   assert.ok(html.indexOf('class="ws-reader"') < html.indexOf('class="ws-inbox-items"'));
   assert.match(html, /ws-dock-grip/);
   assert.doesNotMatch(inbox(s, { ...ctx(), dock: { layouts: { inbox: swapped }, locked: true } }), /ws-dock-grip/, 'locked: no grips');
+});
+
+// ---------------------------------------------------------------- Inbox › Mark all as done
+
+/** A snapshot whose messages are only these: three mail rows and a three-message chat in Needs
+ *  reply, one snoozed and one archived reply, and one message in each other lane. */
+function markAllSnapshot() {
+  const now = Date.now() / 1000;
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const msg = (id, lane, at, extra = {}) => ({
+    id, kind: 'message', source: extra.channel === 'chat' ? `chat:${extra.conversationId}` : 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: `Subject ${id}`, text: 'Hello', from: 'Ann Lee', at: now - 1000 + at, lane, lifecycle: 'open', conversationId: `conv-${id}`, ...extra },
+  });
+  const chat = { channel: 'chat', conversationId: 'chat:g' };
+  s.records = s.records.filter(r => r.kind !== 'message').concat([
+    msg('r1', 'reply', 100), msg('r2', 'reply', 90, { title: 'Budget review' }), msg('r3', 'reply', 85),
+    msg('c1', 'reply', 80, chat), msg('c2', 'reply', 70, chat), msg('c3', 'reply', 60, chat),
+    msg('r-snoozed', 'reply', 50, { snoozedUntil: now + 3600 }), msg('r-archived', 'reply', 40, { lifecycle: 'archived' }),
+    msg('w1', 'waiting', 30), msg('f1', 'fyi', 20), msg('l1', 'low', 10), msg('k1', 'critical', 5),
+  ]);
+  return s;
+}
+const listOf = (s, state) => inboxSections(s, ctx(state))['inbox-list'];
+const badgeOf = (html, lane) => Number(html.match(new RegExp(`data-lane="${lane}"[^>]*>[^<]*<span class="ws-count">(\\d+)<`))?.[1] || 0);
+
+test('Mark all as done shows the tab badge count on Needs reply, Waiting, FYI and Low', () => {
+  const s = markAllSnapshot();
+  for (const [lane, n] of [['reply', 4], ['waiting', 1], ['fyi', 1], ['low', 1]]) {
+    const html = listOf(s, { lane });
+    assert.equal(badgeOf(html, lane), n, `${lane} badge`);
+    assert.match(html, new RegExp(`class="ws-inbox-bulk"[^]*?<strong>${n}</strong> conversations?<`), `${lane} bar count`);
+    assert.match(html, /class="ws-inbox-bulk"[^]*?data-action="inbox-mark-all"[^>]*>[^]*?Mark all as done</, lane);
+  }
+  // "Show archived" lists archived rows: N follows the badge there too.
+  const archived = listOf(s, { lane: 'reply', showArchived: true });
+  assert.equal(badgeOf(archived, 'reply'), 1);
+  assert.match(archived, /<strong>1<\/strong> conversation</);
+});
+
+test('The bulk bar puts primary actions on the bar and every action in its ⋯ menu, by group', () => {
+  const s = markAllSnapshot();
+  const bar = html => html.slice(html.indexOf('class="ws-inbox-bulk"'), html.indexOf('</details>', html.indexOf('class="ws-inbox-bulk"')));
+  const menu = html => bar(html).slice(bar(html).indexOf('ws-menu-panel'));
+  let html = listOf(s, { lane: 'reply' });
+  assert.equal((bar(html).match(/data-action="inbox-mark-all"/g) || []).length, 2, 'on the bar and in the menu');
+  assert.match(menu(html), /All 4 in Needs reply · in Connect/);
+  assert.doesNotMatch(menu(html), /Also changes Outlook/, 'no Microsoft 365 group without such an action');
+  BULK_ACTIONS.push({ action: 'inbox-test-read', label: 'Mark all as read', iconName: 'mail', primary: false, m365: true, lanes: ['reply'] });
+  try {
+    html = listOf(s, { lane: 'reply' });
+    assert.match(menu(html), /Also changes Outlook \/ Teams<\/p>[^]*?data-action="inbox-test-read"/, 'a new entry lands in its group');
+    assert.doesNotMatch(bar(html).slice(0, bar(html).indexOf('<details')), /inbox-test-read/, 'not primary, so not on the bar');
+    assert.doesNotMatch(listOf(s, { lane: 'critical' }), /ws-inbox-bulk/, 'an action shows only on the lanes it lists');
+  } finally { BULK_ACTIONS.pop(); }
+});
+
+test('Mark all as done is absent on Critical, Decisions and an empty tab', () => {
+  const s = markAllSnapshot();
+  for (const lane of ['critical', 'decisions']) assert.doesNotMatch(listOf(s, { lane }), /inbox-mark-all|Mark all as done/, lane);
+  s.records = s.records.filter(r => r.id !== 'l1');
+  assert.doesNotMatch(listOf(s, { lane: 'low' }), /inbox-mark-all|Mark all as done/, 'no rows, no control');
+  assert.doesNotMatch(listOf(s, { lane: 'reply', search: 'nothing matches this' }), /inbox-mark-all/, 'search leaves nothing');
+});
+
+test('markAllIds covers every shown message of the tab, not just the drawn rows', () => {
+  const s = markAllSnapshot();
+  const ids = state => markAllIds(s, ctx(state).state).sort();
+  assert.deepEqual(ids({ lane: 'reply' }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'every message behind the collapsed chat row');
+  assert.deepEqual(ids({ lane: 'reply', inboxLimit: 1 }), ['c1', 'c2', 'c3', 'r1', 'r2', 'r3'], 'beyond Show more');
+  assert.deepEqual(ids({ lane: 'reply', search: 'budget' }), ['r2'], 'search filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'chat' }), ['c1', 'c2', 'c3'], 'channel filter');
+  assert.deepEqual(ids({ lane: 'reply', channel: 'mail' }), ['r1', 'r2', 'r3']);
+  assert.deepEqual(ids({ lane: 'reply', showSnoozed: true }), ['c1', 'c2', 'c3', 'r-snoozed', 'r1', 'r2', 'r3'], 'snoozed only when shown');
+  assert.deepEqual(ids({ lane: 'reply', showArchived: true }), [], 'archived rows are left alone');
+  assert.deepEqual(ids({ lane: 'waiting' }), ['w1']);
+  assert.deepEqual(ids({ lane: 'critical' }), []);
+  assert.deepEqual(ids({ lane: 'decisions' }), []);
+});
+
+test('the reader shows the newest twelve messages newest first, under the reply box', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const now = Date.now() / 1000;
+  const n = i => String(i).padStart(2, '0');
+  const thread = Array.from({ length: 14 }, (_, k) => ({
+    id: `t${n(k + 1)}`, kind: 'message', source: 'mail:inbox', connectionId: 'x', workspaceId: null,
+    data: { channel: 'mail', title: 'Long thread', text: `body-${n(k + 1)}`, from: 'Ann Lee', at: now - 1000 + k, lane: 'reply', lifecycle: 'open', conversationId: 'conv-long' },
+  }));
+  s.records = s.records.filter(r => r.kind !== 'message').concat(thread);
+  const html = inboxSections(s, ctx({ lane: 'reply', selectedMessage: 't14' }))['inbox-reader'];
+  const bodies = [...html.matchAll(/class="ws-bubble-body">body-(\d+)</g)].map(m => m[1]);
+  assert.equal(bodies.length, 12);
+  assert.equal(bodies[0], '14', 'newest first');
+  assert.equal(bodies[11], '03', 'the 12th is the third oldest');
+  assert.ok(!bodies.includes('01') && !bodies.includes('02'), 'the oldest two stay out');
+  assert.ok(html.indexOf('data-form="reply"') > 0 && html.indexOf('data-form="reply"') < html.indexOf('class="ws-thread"'), 'reply box above the thread');
+  // The conversation itself keeps its oldest-first order.
+  assert.deepEqual(conversation(s, thread[13]).map(m => m.id).slice(0, 2), ['t01', 't02']);
 });
 
 test("Calendar's sidebar toggle collapses the Calendars section", async () => {

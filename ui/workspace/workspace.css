@@ -999,9 +999,11 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 /* ------------------------------------------------------------------ Inbox */
 .ws-inbox-pane{display:flex;flex-direction:column;flex:1;min-height:0}
 .ws-inbox-pane>.ws-banner{margin:10px 12px 0}
-.ws-inbox-head{display:grid;gap:12px;padding:18px 16px 12px;border-bottom:1px solid var(--ws-border)}
-.ws-inbox-title{display:flex;align-items:center;justify-content:space-between}
-.ws-inbox-title h1{font-size:20px;line-height:28px}
+.ws-inbox-head{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px 12px 0;border-bottom:1px solid var(--ws-border)}
+.ws-inbox-title{display:flex;align-items:center;gap:8px}
+.ws-inbox-title .ws-search{flex:1;min-width:0}
+.ws-inbox-title .ws-search input{height:28px}
+.ws-inbox-title h1{font-size:15px;line-height:28px}
 .ws-search{position:relative;display:block}
 .ws-search .ws-icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--ws-faint)}
 .ws-search input{width:100%;box-sizing:border-box;height:32px;padding:0 12px 0 34px;border:1px solid var(--ws-input-border);border-radius:8px;background:var(--ws-input);color:var(--ws-text);font-size:13px}
@@ -1013,6 +1015,36 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-lane .ws-count{margin-left:0}
 .ws-lane-critical .ws-count{background:var(--ws-red);color:#fff}
 .ws-inbox-filters{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* Inbox lanes: thin underlined tabs on one line (Tasks keeps the pills). When they don't fit, the
+   strip scrolls sideways with the wheel or a trackpad, the hidden side fades, and a ‹ or › button
+   appears on that side (app.js `syncLaneEdges`); the selected lane is always brought into view. */
+.ws-lanes-strip{position:relative;min-width:0;margin:0 -12px}
+.ws-inbox-head .ws-lanes{flex-wrap:nowrap;gap:16px;overflow-x:auto;scrollbar-width:none;padding:0 12px;overscroll-behavior-x:contain}
+.ws-inbox-head .ws-lanes::-webkit-scrollbar{display:none}
+.ws-lanes-strip.ws-more-left .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px)}
+.ws-lanes-strip.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.ws-lanes-strip.ws-more-left.ws-more-right .ws-lanes{mask-image:linear-gradient(90deg,transparent 0,#000 44px,#000 calc(100% - 44px),transparent)}
+.ws-lanes-edge{position:absolute;top:3px;z-index:1;display:none;place-items:center;width:24px;height:24px;padding:0;border:1px solid var(--ws-border);border-radius:12px;background:var(--ws-card);color:var(--ws-text);cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.ws-lanes-edge:hover{border-color:var(--ws-border-strong);background:var(--ws-hover)}
+.ws-lanes-prev{left:6px}.ws-lanes-next{right:6px}
+.ws-lanes-strip.ws-more-left .ws-lanes-prev,.ws-lanes-strip.ws-more-right .ws-lanes-next{display:grid}
+.ws-inbox-head .ws-lane{height:30px;flex:none;padding:0;gap:5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;font-size:12px}
+.ws-inbox-head .ws-lane:hover{border-color:transparent;border-bottom-color:var(--ws-border-strong)}
+.ws-inbox-head .ws-lane[aria-selected=true]{color:var(--ws-text);background:none;border-bottom-color:var(--ws-accent)}
+.ws-inbox-head .ws-lane .ws-count{min-width:0;height:auto;padding:0;background:none;color:var(--ws-faint);font-weight:500}
+.ws-inbox-head .ws-lane-critical .ws-count{background:none;color:var(--ws-red)}
+/* The bulk-actions bar above the list: the count it acts on, primary actions, then the ⋯ menu. */
+.ws-inbox-bulk{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 8px 0 16px;border-bottom:1px solid var(--ws-border);background:color-mix(in srgb,var(--ws-text) 2%,transparent)}
+.ws-inbox-bulk-count{flex:1;min-width:0;color:var(--ws-muted);font-size:11px;white-space:nowrap}
+.ws-inbox-bulk-count strong{color:var(--ws-text);font-weight:600}
+.ws-inbox-bulk .ws-menu-panel{min-width:240px}
+.ws-inbox-bulk .ws-menu-label{margin:0}
+/* View → Lanes…: one row per lane, tick to show, arrows to reorder. */
+.ws-lanes-note{margin:0 0 10px;font-size:12px}
+.ws-lanes-edit{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.ws-lanes-edit li{display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:8px}
+.ws-lanes-edit li:hover{background:var(--ws-hover)}
+.ws-lanes-empty .ws-check-text{color:var(--ws-muted);font-size:12px}
 .ws-inbox-items{flex:1;min-height:0;overflow:auto;padding:6px}
 .ws-inbox-empty{flex:1;display:grid;place-items:center;padding:24px}
 .ws-inbox-row{position:relative;display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;color:var(--ws-text);min-width:0}
@@ -1050,13 +1082,39 @@ button.ws-stat:hover{border-color:var(--ws-border-strong)}
 .ws-twin-menu-pad{width:16px;flex-shrink:0}
 .ws-read-head h2{font-size:20px;line-height:28px;letter-spacing:-.4px;overflow-wrap:anywhere}
 .ws-read-from{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center}
-.ws-read-from>div{display:grid;line-height:18px;min-width:0}
-.ws-read-from strong{font-size:14px}
-.ws-read-from span{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Sender block: name and address on one line, "to …" under it, the time on the right. */
+.ws-read-who{display:grid;gap:2px;line-height:18px;min-width:0}
+.ws-read-sender{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ws-read-sender strong{font-size:14px;flex:none}
+.ws-read-addr,.ws-read-to{font-size:12px;color:var(--ws-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ws-read-from time{font-size:12px;color:var(--ws-muted);white-space:nowrap}
-.ws-read-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
-.ws-read-lane{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}
-.ws-read-lane .ws-select{height:28px;font-size:12px;font-weight:600;width:150px}
+/* The reader's action row: one line in a fixed order (view-inbox.js `readerActions`). It is a size
+   container: the extras (Add a task, Copy link) show in the row from these widths and their •••
+   copies hide, so each action is in one place; below 660px the secondary buttons drop to icons. */
+.ws-read-head{grid-template-columns:minmax(0,1fr)}
+.ws-read-head:has(.ws-read-actions){container:read-actions/inline-size}
+.ws-read-actions{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;min-width:0;padding:10px 0;border-top:1px solid var(--ws-border);border-bottom:1px solid var(--ws-border)}
+.ws-read-actions>.ws-btn,.ws-read-actions>.ws-menu{flex:none}
+.ws-read-actions [data-extra]{display:none}
+.ws-read-actions .ws-menu-panel [data-extra]{display:flex}
+@container read-actions (min-width:760px){.ws-read-actions>.ws-btn[data-extra="1"]{display:inline-flex}.ws-read-actions .ws-menu-panel [data-extra="1"]{display:none}}
+@container read-actions (min-width:880px){.ws-read-actions>.ws-btn[data-extra="2"]{display:inline-flex}.ws-read-actions .ws-menu-panel [data-extra="2"]{display:none}}
+@container read-actions (max-width:660px){
+  .ws-read-actions>.ws-btn:not(.ws-btn-primary)>span,.ws-read-actions>.ws-menu>summary>span,.ws-read-actions>.ws-menu>summary>span+.ws-icon{display:none}
+  .ws-read-actions>.ws-btn:not(.ws-btn-primary):not(.ws-btn-icon),.ws-read-actions>.ws-menu>summary:not(.ws-btn-icon){padding:0 8px}
+}
+/* ••• has nothing left to show once every extra is in the row. */
+@container read-actions (min-width:880px){.ws-read-actions>.ws-menu:last-child:not(:has(.ws-menu-panel>:not([data-extra]))){display:none}}
+.ws-read-actions .ws-menu-item[aria-checked=true]{font-weight:600}
+.ws-busy .ws-icon{animation:ws-busy-pulse 1.2s ease-in-out infinite}
+@keyframes ws-busy-pulse{50%{opacity:.35;transform:scale(.85)}}
+@media (prefers-reduced-motion:reduce){.ws-busy .ws-icon{animation:none}}
+.ws-read-from .ws-msg-avatar{position:relative;display:inline-flex}
+/* Why a message is in its lane: muted text after the lane badge, cut to one line (full text on hover). */
+.ws-read-badges{align-items:center}
+.ws-read-reason{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ws-muted);font-size:12px;margin-right:4px}
+.ws-read-reason-link{border:0;background:none;padding:0;font:inherit;font-size:12px;cursor:pointer;text-align:left}
+.ws-read-reason-link:hover{color:var(--ws-text);text-decoration:underline;text-underline-offset:3px}
 .ws-thread{display:grid;gap:10px}
 .ws-bubble{padding:12px 14px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card)}
 .ws-bubble.ws-current{border-color:color-mix(in srgb,var(--ws-accent) 55%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-accent) 25%,transparent)}
@@ -1148,6 +1206,25 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-pop{position:fixed;z-index:60;top:0;left:0;width:min(420px,calc(100vw - 24px));box-sizing:border-box;overflow:auto;display:grid;gap:12px;padding:14px 14px 12px;border:1px solid var(--ws-border);border-radius:10px;background:var(--ws-card);box-shadow:var(--ws-shadow);font-size:13px;line-height:20px;animation:ws-pop-in .12s ease}
 @keyframes ws-pop-in{from{opacity:0;transform:translateY(-4px)}}
 .ws-draft-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* Draft with AI: one click drafts; ▾ opens the panel. The two halves read as one button. */
+.ws-split{display:inline-flex}
+.ws-split>.ws-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
+.ws-split>.ws-btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,.28);padding:0 6px}
+.ws-draft-more{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--ws-border)}
+.ws-draft-more-toggle{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:0;color:var(--ws-link,var(--ws-accent));font:inherit;font-size:12px;cursor:pointer}
+.ws-draft-more-toggle .ws-icon{width:12px;height:12px}
+.ws-draft-summary{color:var(--ws-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* Revise a draft in place: what should change, quick changes, and what the last revision changed. */
+.ws-draft-revise{display:grid;gap:8px;padding:10px;border:1px solid color-mix(in srgb,var(--ws-purple) 35%,var(--ws-border));border-radius:10px;background:color-mix(in srgb,var(--ws-purple) 6%,transparent)}
+.ws-draft-revise-row{display:flex;gap:8px;align-items:center}
+.ws-draft-revise-row .ws-input{flex:1;min-width:0}
+.ws-draft-revise-icon{display:grid;color:var(--ws-purple)}
+.ws-draft-revise-icon .ws-icon{width:15px;height:15px}
+.ws-draft-quick{display:flex;gap:6px;flex-wrap:wrap}
+.ws-draft-changes summary{cursor:pointer;color:var(--ws-muted);font-size:12px}
+.ws-draft-diff{margin:6px 0 0;white-space:pre-wrap;font-size:13px;line-height:21px;overflow-wrap:anywhere}
+.ws-draft-diff ins{text-decoration:none;background:color-mix(in srgb,var(--ws-green) 20%,transparent);border-radius:3px}
+.ws-draft-diff del{color:var(--ws-muted);background:color-mix(in srgb,var(--ws-red) 14%,transparent);border-radius:3px}
 .ws-draft-pop-head strong{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
 .ws-draft-pop-head strong .ws-icon{color:var(--ws-purple)}
 .ws-draft-pop-head span{font-size:11px;color:var(--ws-muted)}
@@ -1163,9 +1240,10 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 .ws-draft-count{font-size:11px;color:var(--ws-faint);font-variant-numeric:tabular-nums}
 .ws-draft-pop .ws-textarea{min-height:56px;padding:8px 10px;font-size:13px;line-height:19px;resize:none}
 .ws-draft-pop-foot{display:flex;align-items:center;gap:10px;padding-top:12px;border-top:1px solid var(--ws-border)}
-.ws-draft-privacy{display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0;font-size:11px;line-height:15px;color:var(--ws-muted)}
+.ws-draft-privacy{display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:11px;line-height:15px;color:var(--ws-muted)}
 .ws-draft-privacy .ws-icon{width:12px;height:12px;margin-top:1px;flex-shrink:0}
 .ws-draft-pop-foot .ws-actions{flex-wrap:nowrap}
+.ws-draft-pop-foot .ws-actions{margin-left:auto}
 @media (max-width:1180px){.ws-draft-running-hint{display:none}}
 
 /* ------------------------------------------------------------------ Settings */
@@ -1308,14 +1386,11 @@ ul.ws-draft-cites{margin:0;padding:0;list-style:none;min-width:0}
 
 /* ------------------------------------------------------------------ Thread summary card */
 .ws-summary{display:grid;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--ws-purple) 30%,var(--ws-border));border-radius:10px;background:color-mix(in srgb,var(--ws-purple) 5%,var(--ws-card))}
+.ws-summary[hidden]{display:none}
 .ws-summary-pending{padding:0;border:0;background:none}
 .ws-summary-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .ws-summary-head h3{display:flex;align-items:center;gap:7px;margin:0;font-size:13px;line-height:20px;font-weight:600;color:var(--ws-text)}
 .ws-summary-head h3 .ws-icon{width:15px;height:15px;color:var(--ws-purple)}
-.ws-summary-toggle{display:grid;place-items:center;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:var(--ws-muted);cursor:pointer}
-.ws-summary-toggle:hover{background:var(--ws-hover);color:var(--ws-text)}
-.ws-summary-toggle .ws-icon{width:15px;height:15px;transition:transform .15s ease}
-.ws-summary-toggle[aria-expanded="false"] .ws-icon{transform:rotate(-90deg)}
 .ws-summary-body{display:grid;gap:10px;min-width:0}
 .ws-summary-body[hidden]{display:none}
 .ws-summary-text{margin:0;font-size:14px;line-height:22px;color:var(--ws-text);overflow-wrap:anywhere}

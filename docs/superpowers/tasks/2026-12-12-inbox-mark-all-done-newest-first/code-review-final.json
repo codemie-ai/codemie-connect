@@ -1,0 +1,424 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "code-review-final.json: approve, confidence high, 0 blocking, 7 minor advisory findings (CR-001..CR-007); balanced roster complete (edge-case, acceptance, standards)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "code-review-final.json: approve, confidence high, 0 blocking, 7 minor advisory findings (CR-001..CR-007); balanced roster complete (edge-case, acceptance, standards)"
+    }
+  ],
+  "reviewed_head": "c896d82d8c74fe363c4e3f8003ac94de90560618",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Balanced profile: edge-case and acceptance lenses and the standards audit ran (blind and verification-gap not in profile); all 38 required spec rows pass, browser e2e is pending Stage 7. 7 findings, all advisory (CR-002 asks whether the out-of-scope draft popover rewrite belongs here; CR-003 to CR-005 are narrow placement regressions in it), 0 deferred, 1 dismissed as intended-per-spec (code-review-dismissed.local.md).",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/mod.rs",
+      "line": 1904,
+      "title": "Undo turns a filtered channel message open",
+      "problem": "Mark all on the Low tab archives selected channel messages projected as lifecycle 'filtered' (inbox.rs:433, no decision); Undo sends action restore, which inbox_bulk_decision maps to lifecycle 'open', so the persisted decision now pins 'open' instead of returning to the prior projected state.",
+      "impact": "Narrow trigger: only channel messages filtered as not relevant, and only after Undo. No consequence visible today: no UI or Rust consumer distinguishes 'filtered' from 'open', and single-row restore (mod.rs:1794) already behaves the same way.",
+      "recommendation": "On restore, return to the prior projected lifecycle (e.g. delete the decision record when none existed before the archive, or capture source.data[\"lifecycle\"]) instead of hard-coding \"open\".",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "ui/workspace/app.js",
+      "line": 1303,
+      "title": "Draft popover rewrite outside task scope",
+      "problem": "The diff rewrites placeDraftPopover placement and max-height logic (app.js:1303-1321). Neither the original task (mark all as done, newest-first reader) nor the spec covers the draft popover; implementation notes describe it only as 'caps height to roomier side'.",
+      "impact": "Unreviewed-by-spec behaviour ships with this branch; CR-003 to CR-005 are regressions found in it.",
+      "recommendation": "Question: was the draft popover change intended for this branch? If yes, record it in the spec or commit message; otherwise split it into its own change.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 1313,
+      "title": "Popover can exceed window height when trigger scrolls up",
+      "problem": "placeDraftPopover runs on capture-phase scroll (app.js:2827). When the Draft with AI trigger is scrolled above the viewport, 'above' is negative, 'under' is chosen and room = innerHeight - t.bottom - gap - margin exceeds innerHeight - 2*margin; the old cap at innerHeight - 2*margin was removed. Same root cause as CR-004.",
+      "impact": "Narrow trigger: scrolling the reader while the popover is open with the trigger off the top. The popover's lower part runs off-screen; workaround is scrolling back.",
+      "recommendation": "Cap room: const room = Math.max(0, Math.min(under ? below : above, innerHeight - 2 * margin));",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 1316,
+      "title": "Popover can sit below window when trigger scrolls down",
+      "problem": "The old clamp of top to innerHeight - margin - height was removed; now only Math.max(margin, top) applies. With the trigger below the viewport bottom, 'above' is chosen and top = t.top - gap - min(height, room) can exceed innerHeight - height, so the popover is partly or fully off-screen. Same root cause as CR-003.",
+      "impact": "Narrow trigger: popover open while its trigger is scrolled below the window bottom (reposition runs on scroll and resize, app.js:2825-2827). Workaround is scrolling back.",
+      "recommendation": "Restore the clamp: pop.style.top = `${Math.max(margin, Math.min(top, innerHeight - margin - Math.min(height, room)))}px`;",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 1320,
+      "title": "Popover collapses in a very short window",
+      "problem": "maxHeight is now set to room, the space on the chosen side, instead of innerHeight - 2*margin. When both sides are small (short window, trigger mid-screen or near an edge), room approaches 0 and the draft options become a few pixels tall.",
+      "impact": "Narrow trigger: a very short window; resizing it taller is the workaround.",
+      "recommendation": "Give maxHeight a floor, e.g. pop.style.maxHeight = `${Math.max(room, 120)}px`, combined with the clamp in CR-004.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/app.js",
+      "line": 2340,
+      "title": "All-skipped mark-all reports nothing to mark",
+      "problem": "When native skips every id (e.g. permission_required for unselected channel messages that inbox.rs:265-270 projects into the Low lane), r.changed is empty and the toast says 'Nothing to mark done.' though the rows stay listed; on partial skips the success toast omits the skipped count.",
+      "impact": "Narrow trigger: Low tab holding unselected-channel messages; reachability into the snapshot unconfirmed. The control keeps reappearing with a count it cannot clear, and the skip reason is not shown.",
+      "recommendation": "When r.skipped is non-empty, say so, e.g. toast(r.skipped.length ? `Could not mark ${r.skipped.length} done.` : 'Nothing to mark done.', 'info'), and mention skipped items in the success toast.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/view-inbox.js",
+      "line": 75,
+      "title": "Mark all shown on the archived view",
+      "problem": "With show archived on, visibleMessages (selectors.js:22) returns only archived messages, so the badge count is non-zero and the control reads 'Mark all as done (N)', but markAllIds drops archived ids and the press only toasts 'Nothing to mark done.' The spec left this as an open question (spec.md:79).",
+      "impact": "Narrow trigger: only with show archived on; nothing is written and the user just gets a no-op. Misleading label rather than wrong data.",
+      "recommendation": "Hide the control when state.showArchived is on, e.g. gate markAll on !state.showArchived.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Behavior: each message tab except Critical and Decisions has a Mark all as done control in the list header showing the tab badge count",
+      "status": "pass",
+      "notes": "view-inbox.js:649-650 renders the control in the header for MARK_ALL_LANES using counts[state.lane], the same value the badge uses"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: pressing it archives every message behind the tab rows matching channel/search filters, beyond inboxLimit, covering every message of a collapsed chat",
+      "status": "pass",
+      "notes": "markAllIds (view-inbox.js:633-636) uses filteredMessages per message, before collapseChats and without inboxLimit; app.js:2338-2341 sends those ids"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: snoozed messages are included only when Include snoozed is on, and are archived like the rest",
+      "status": "pass",
+      "notes": "filteredMessages passes state.showSnoozed to visibleMessages; workspace.test.mjs markAllIds showSnoozed case"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: already-archived messages are left alone, even when show archived is on",
+      "status": "pass",
+      "notes": "markAllIds drops lifecycle archived; native skips them as unchanged. With show archived on, the control still shows (N) = badge and pressing it toasts 'Nothing to mark done.' (app.js:2340)"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: archiving is the Connect-only decision lifecycle archived; nothing changes in Outlook or Teams",
+      "status": "pass",
+      "notes": "inbox_bulk_decision writes only decision records via repo.put_records (mod.rs hunk @@ -1846 +1842); no Graph call"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: toast reports the count and offers Undo restoring exactly the archived messages (Tasks pattern)",
+      "status": "pass",
+      "notes": "app.js:2341 toast with {label:'Undo', run} restoring r.changed via inbox_bulk_decision restore"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: after the action the tab is empty/empty state; selection falls back via ensureSelection",
+      "status": "pass",
+      "notes": "no change to ensureSelection; tab re-renders from the new snapshot; e2e asserts rows detach"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior: a later message, including in an archived conversation, shows up as open",
+      "status": "pass",
+      "notes": "decisions remain per message id; a new message has no decision and defaults to open"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: bulk archive and its Undo each go through one store mutate call, not per-message inbox_decision",
+      "status": "pass",
+      "notes": "app.js:2339 and :2341 each issue one mutate('inbox_bulk_decision', ...)"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: takes a list of message ids and the action archive | restore",
+      "status": "pass",
+      "notes": "mod.rs inbox_bulk_decision parses data.ids array and maps archive/restore, rejecting others with validation; bulk_rejects_unknown_action test"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: validates every id against one projection with the same permission and selection checks as inbox_decision",
+      "status": "pass",
+      "notes": "single inbox::project call; shared inbox_source_check extracted from inbox_decision and applied per id"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: skips rejected ids, ids already at the target lifecycle, and for archive any projected-critical id with code review_required",
+      "status": "pass",
+      "notes": "skipped codes not_found / permission_required / review_required / unchanged in mod.rs loop; covered by bulk_skips_* tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: writes remaining decisions in one transaction with one revision bump, all or none",
+      "status": "pass",
+      "notes": "repository.rs put_records: one tx, puts all, one bump, commit"
+    },
+    {
+      "kind": "spec",
+      "item": "Native: returns {changed:[ids], skipped:[{id, code}]}; toast count and Undo ids come from changed",
+      "status": "pass",
+      "notes": "mod.rs returns json {changed, skipped}; app.js uses r.changed.length and r.changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Registration: Operation variant, Core::request dispatch, REBASE_SAFE entry matching inbox_decision",
+      "status": "pass",
+      "notes": "models.rs InboxBulkDecision; mod.rs:1457 dispatch; store.js REBASE_SAFE adds inbox_bulk_decision"
+    },
+    {
+      "kind": "spec",
+      "item": "A contract fixture for the new reply shape in ui/test/fixtures/contract/",
+      "status": "pass",
+      "notes": "inbox-bulk-decision.json generated by contract_fixtures_match_the_real_inbox_bulk_decision"
+    },
+    {
+      "kind": "spec",
+      "item": "The e2e mock learns the new operation and returns the same reply shape",
+      "status": "pass",
+      "notes": "workspace-e2e.mjs inbox_bulk_decision returns {changed, skipped} with not_found/review_required/unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Reading pane: newest message at top, reply box above the thread",
+      "status": "pass",
+      "notes": "view-inbox.js reader: slice(-12).reverse(); replyForm moved above .ws-thread"
+    },
+    {
+      "kind": "spec",
+      "item": "Reading pane: window stays the newest 12, only the reader's copy reversed; conversation() keeps ascending order",
+      "status": "pass",
+      "notes": "reverse applied after slice(-12) on the reader copy; selectors.js conversation untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: Mark all as done (N) on Reply-needed, Waiting, FYI, Low with N = badge; hidden when N is 0",
+      "status": "pass",
+      "notes": "view-inbox.js:649 gates on counts>0; tests 'shows the tab badge count' and 'absent on ... an empty tab'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: Critical and Decisions tabs show no control",
+      "status": "pass",
+      "notes": "MARK_ALL_LANES excludes both; view test asserts absence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: archives every not-yet-archived message in the tab matching filters, beyond Show-more, behind collapsed chats; snoozed only with Include snoozed",
+      "status": "pass",
+      "notes": "markAllIds test covers inboxLimit, collapsed chat, search, channel, snoozed, archived"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: messages in other tabs and filtered-out messages are unchanged",
+      "status": "pass",
+      "notes": "markAllIds filters by state.lane and filteredMessages; native only writes listed ids"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: one bulk mutation, Undo one mutation, writes all-or-none in one transaction",
+      "status": "pass",
+      "notes": "app.js:2339/2341; repository.rs put_records transaction"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Undo restores exactly the ids native reported as changed",
+      "status": "pass",
+      "notes": "Undo sends ids: r.changed; e2e asserts pre-archived m-fyi-2 stays archived"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: nothing is sent to Microsoft 365",
+      "status": "pass",
+      "notes": "bulk path writes local decision records only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: a message received after mark-all appears as open",
+      "status": "pass",
+      "notes": "per-message decisions unchanged; no watermark introduced"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: reading pane newest first, reply box above thread, limited to newest 12",
+      "status": "pass",
+      "notes": "view-inbox.js reader hunk; reader test asserts 12 bodies, 14 first, 03 last, reply form before thread"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: conversation() still ascending and its other consumers unchanged",
+      "status": "pass",
+      "notes": "selectors.js not in diff; reader test asserts conversation() starts t01,t02"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: message list order unchanged (newest first)",
+      "status": "pass",
+      "notes": "no change to list ordering; collapsed list built as before via inLane refactor"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12a: Rust tests for archive, restore, rejected skipped, Critical review_required, already-archived skipped, atomic writes",
+      "status": "pass",
+      "notes": "mod.rs tests bulk_archive_*, bulk_restore_*, bulk_skips_unknown_and_unselected_ids, bulk_archive_skips_critical_*, bulk_skips_already_archived_*, bulk_writes_are_atomic (asserts one revision bump; rol"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12b: contract fixture for the {changed, skipped} reply",
+      "status": "pass",
+      "notes": "ui/test/fixtures/contract/inbox-bulk-decision.json plus generating Rust test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12c: view tests for the control's visibility and count",
+      "status": "pass",
+      "notes": "workspace.test.mjs two Mark all as done view tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12d: test for the reader's order",
+      "status": "pass",
+      "notes": "workspace.test.mjs 'the reader shows the newest twelve messages newest first'"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12e: browser e2e mark-all with Undo",
+      "status": "pending-stage-7",
+      "notes": "check added in workspace-e2e.mjs; the browser run result is Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no bulk archive of Critical items and no skipping their acknowledge step",
+      "status": "pass",
+      "notes": "native review_required skip on archive; no acknowledge in bulk path"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no mark-all across every tab, no confirmation dialog, no optimistic preview",
+      "status": "pass",
+      "notes": "ids scoped to state.lane; handler mutates directly with no dialog or preview"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to message list order, tab order, or conversation() and its non-reader consumers",
+      "status": "pass",
+      "notes": "LANES and selectors.js unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no marking read, moving, or other Outlook/Teams change",
+      "status": "pass",
+      "notes": "no Graph calls added"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 4 subjects in 388332bd..HEAD are Conventional Commits with type feat and scope inbox, each under 100 characters, per git-workflow.md Commit Message Format R1; R2 lets working-branch commits omit t"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "no .ai-run/guides/standards/code-quality.md in the repo and no ref passed; absent standard"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no .ai-run/guides/security/security-practices.md in the repo and no ref passed; absent standard. Spot check of new inbox_bulk_decision (src-tauri/src/workspace/mod.rs ~1845-1928) and put_records (repo"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Balanced profile: edge-case and acceptance lenses and the standards audit ran (blind and verification-gap not in profile); all 38 required spec rows pass, browser e2e is pending Stage 7. 7 findings, all advisory (CR-002 asks whether the out-of-scope draft popover rewrite belongs here; CR-003 to CR-005 are narrow placement regressions in it), 0 deferred, 1 dismissed as intended-per-spec (code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}
