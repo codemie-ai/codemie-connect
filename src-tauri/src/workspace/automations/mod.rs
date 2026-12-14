@@ -5,6 +5,7 @@ pub(in crate::workspace) mod chats;
 mod context;
 mod coverage;
 mod engine;
+mod mention;
 mod rules;
 mod run;
 
