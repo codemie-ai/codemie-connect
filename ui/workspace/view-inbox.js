@@ -142,11 +142,12 @@ export function inboxSections(s, ctx) {
   const pending = decisions(s);
   // Updates (updates-model.js) lead Decisions; a quiet one ("updated") is shown, not counted.
   const updates = ctx.updates?.items || [];
-  // Critical counts only unacknowledged alerts, the same rule as the Inbox badge and the menu bar.
-  const counted = key => inLane(base, key).filter(m => !(key === 'critical' && m.data.acknowledgedAt));
-  const counts = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(counted(key)).items.length]));
+  const rows = Object.fromEntries(LANES.map(([key]) => [key, key === 'decisions' ? pending.length + decisionCount(updates) : collapseChats(inLane(base, key)).items.length]));
+  // The Critical badge counts only unacknowledged alerts, the same rule as the Inbox badge and the
+  // menu bar; hiding an empty tab and the bulk bar go by the rows the list holds.
+  const counts = { ...rows, critical: collapseChats(inLane(base, 'critical').filter(m => !m.data.acknowledgedAt)).items.length };
   const collapsed = collapseChats(state.lane === 'decisions' ? [] : inLane(base, state.lane));
-  const bulk = bulkBar(state.lane, counts[state.lane]);
+  const bulk = bulkBar(state.lane, rows[state.lane]);
   const items = collapsed.items;
   const selected = state.lane !== 'decisions' ? items.find(m => m.id === state.selectedMessage) || null : null;
 
@@ -176,7 +177,7 @@ export function inboxSections(s, ctx) {
         </div>
         <div class="ws-lanes-strip">
           <button type="button" class="ws-lanes-edge ws-lanes-prev" data-action="lanes-scroll" data-dir="-1" aria-label="Earlier lanes" tabindex="-1">${icon('chevron-left')}</button>
-          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, counts, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
+          <div class="ws-lanes" role="tablist" aria-label="Inbox lanes">${visibleLanes(state.lanePrefs, rows, state.lane).map(({ key, label }) => `<button type="button" role="tab" data-action="lane" data-lane="${key}" aria-selected="${state.lane === key}" class="ws-lane ws-lane-${key}">${e(label)}${counts[key] ? `<span class="ws-count">${counts[key]}</span>` : ''}</button>`).join('')}</div>
           <button type="button" class="ws-lanes-edge ws-lanes-next" data-action="lanes-scroll" data-dir="1" aria-label="More lanes" tabindex="-1">${icon('chevron-right')}</button>
         </div>
       </header>

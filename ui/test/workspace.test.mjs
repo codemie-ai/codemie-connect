@@ -2467,3 +2467,12 @@ test('the Critical lane counts only unacknowledged alerts, like the Inbox badge 
   assert.equal(Number(chip?.[1] || 0), 1, 'the acknowledged alert is not counted');
   assert.match(list, new RegExp(`data-id="${acknowledged.id}"`), 'it still shows in the list');
 });
+
+test('a Critical tab set to hide when empty stays while it lists acknowledged alerts', () => {
+  const s = buildSnapshot(Date.now(), { photo: false });
+  const at = Math.floor(Date.now() / 1000);
+  s.records = s.records.map(r => r.kind === 'message' && r.data.lane === 'critical' ? { ...r, data: { ...r.data, acknowledgedAt: at } } : r);
+  const lanePrefs = [{ key: 'critical', shown: true, hideEmpty: true }, { key: 'reply', shown: true, hideEmpty: false }];
+  const list = inboxSections(s, ctx({ lane: 'reply', lanePrefs }))['inbox-list'];
+  assert.match(list, /data-lane="critical"[^>]*>Critical<\/button>/, 'the tab stays, with no count');
+});
