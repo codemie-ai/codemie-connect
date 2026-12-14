@@ -54,7 +54,11 @@ impl Core {
         let _folders = self.meeting_lock();
         let mut r = self.repo()?;
         let s = r.settings()?;
-        if r.record(KIND, &id, None, Some(&s.active_workspace)).is_ok() {
+        // Made once, in the workspace shown when the call started: a call already there stays.
+        if r.records_with_id(KIND, &id)?
+            .iter()
+            .any(|x| x.workspace_id.is_some())
+        {
             return Ok(id);
         }
         let title = adhoc_title(title, label, start, &s.time_zone);
@@ -486,6 +490,21 @@ mod tests {
         let m = record::parse(&r.record(KIND, &id, None, Some("personal")).unwrap()).unwrap();
         assert_eq!(m.recordings.len(), 1);
         assert_ne!(m.recordings[0].state, PartState::Recording);
+        drop(r);
+        // The same call made again from the other workspace is still the one call.
+        let again = e
+            .core
+            .ensure_adhoc_meeting(
+                "2026-11-04_140000",
+                None,
+                &[],
+                at,
+                TEAMS_CALL,
+                ArmBy::Record,
+            )
+            .unwrap();
+        assert_eq!(again, id);
+        let r = e.core.repo().unwrap();
         assert!(r.record(KIND, &id, None, Some("elsewhere")).is_err());
     }
 
