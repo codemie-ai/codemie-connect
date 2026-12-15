@@ -3294,7 +3294,8 @@ for (const theme of ['dark', 'light']) {
       await page.waitForSelector('.ws-auto-row.ws-auto-highlight.ws-off');
       await shot(page, `${tag}-automations-created`);
       const row = await text(page, '.ws-auto-row');
-      assert(row.includes('Weekdays at 09:00') && /Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(row), row);
+      // An off workflow has no next run to show.
+      assert(row.includes('Weekdays at 09:00') && !row.includes('Next:'), row);
       await page.waitForSelector('.ws-auto-row:not(.ws-auto-highlight)', { timeout: 10000 });
       const saved = (await page.evaluate(() => window.__bridgeCalls)).filter(([op]) => op === 'automation_save').at(-1)[1];
       assert(saved.trigger.time === '09:00' && saved.deliver.today && saved.read.calendarToday && !saved.deliver.draftReply, JSON.stringify(saved));
@@ -3307,6 +3308,8 @@ for (const theme of ['dark', 'light']) {
       await page.locator('.ws-auto-row .ws-switch').first().click();
       await page.waitForFunction(() => window.__bridgeCalls.some(([op, d]) => op === 'automation_toggle' && d.enabled === true));
       await page.waitForSelector('.ws-auto-row:not(.ws-off)');
+      const onRow = await text(page, '.ws-auto-row');
+      assert(/Next: (Today|Tomorrow|Mon|Tue|Wed|Thu|Fri) 09:00/.test(onRow), onRow);
       const onLayout = await page.evaluate(() => window.__workspace.store.get().snapshot.workspaces[0].layout);
       assert(onLayout.includes('automations'), `Today card added by turning it on: ${onLayout}`);
       assert(!(await page.evaluate(() => window.__bridgeCalls)).some(([op]) => op === 'layout_save'), 'the card is added by the toggle itself');
