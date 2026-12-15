@@ -149,11 +149,14 @@ impl Drop for RunClaim<'_> {
 }
 
 /// Environment for a script run: `base` minus every `CLAUDE*` and `ANTHROPIC*` variable, with
-/// `PATH`, `ECHO_PLUGIN_SCRIPT=1` and `ECHO_PLUGIN_CACHE=<cache>`.
+/// `PATH`, `ECHO_PLUGIN_SCRIPT=1`, `ECHO_PLUGIN_CACHE=<cache>` and, when a check plugin passed
+/// the Connect-only `checkValue` option, `CONNECT_CHECK_VALUE=<value>` (never put on argv; it is
+/// how a `.ps1` check script reads the value, spec Design 1 and 5).
 pub fn script_env(
     base: impl Iterator<Item = (OsString, OsString)>,
     cache: &Path,
     path: &OsStr,
+    check_value: Option<&str>,
 ) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = base
         .filter(|(k, _)| {
@@ -164,6 +167,7 @@ pub fn script_env(
                 && upper != "PATH"
                 && upper != "ECHO_PLUGIN_SCRIPT"
                 && upper != "ECHO_PLUGIN_CACHE"
+                && upper != "CONNECT_CHECK_VALUE"
         })
         .collect();
     env.push((OsString::from("PATH"), path.to_os_string()));
@@ -172,6 +176,9 @@ pub fn script_env(
         OsString::from("ECHO_PLUGIN_CACHE"),
         cache.as_os_str().to_os_string(),
     ));
+    if let Some(value) = check_value {
+        env.push((OsString::from("CONNECT_CHECK_VALUE"), OsString::from(value)));
+    }
     env
 }
 
@@ -357,6 +364,30 @@ fn parse_timeout(opts: &Value, declared_timeout: u64) -> Result<u64, HostError> 
                 }
                 Ok(secs)
             }
+        },
+        _ => Err(bad("script options must be an object")),
+    }
+}
+
+const MAX_CHECK_VALUE_BYTES: usize = 200;
+
+/// Parses the Connect-only `checkValue` option: a string of at most 200 bytes with no NUL. It
+/// never reaches argv; `run_with_env` folds it into the stripped env as `CONNECT_CHECK_VALUE`.
+fn parse_check_value(opts: &Value) -> Result<Option<String>, HostError> {
+    match opts {
+        Value::Null => Ok(None),
+        Value::Object(map) => match map.get("checkValue") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => {
+                if s.len() > MAX_CHECK_VALUE_BYTES {
+                    return Err(bad("\"checkValue\" is at most 200 characters"));
+                }
+                if s.contains('\0') {
+                    return Err(bad("\"checkValue\" cannot contain NUL"));
+                }
+                Ok(Some(s.clone()))
+            }
+            Some(_) => Err(bad("\"checkValue\" must be a string")),
         },
         _ => Err(bad("script options must be an object")),
     }
@@ -622,6 +653,7 @@ pub(crate) async fn run_with_env(
     };
     let user_args = parse_script_args(at(args, 2))?;
     let timeout_secs = parse_timeout(at(args, 3), decl.timeout)?;
+    let check_value = parse_check_value(at(args, 3))?;
     s.writable()?;
 
     let cwd = crate::plugins::scripts::skill_dir(&p.dir, &decl.skill)
@@ -698,7 +730,12 @@ pub(crate) async fn run_with_env(
 
     let cache = s.paths.data_of(&p.id).join("store").join("cache");
     std::fs::create_dir_all(&cache).map_err(|e| io_failed("prepare the script cache", &e))?;
-    let envs = script_env(collected.into_iter(), &cache, &path_var);
+    let envs = script_env(
+        collected.into_iter(),
+        &cache,
+        &path_var,
+        check_value.as_deref(),
+    );
 
     let generation_current = || {
         s.granted(&p.id)
@@ -1580,6 +1617,140 @@ mod tests {
             assert_eq!(interpreter(bad_shebang), None, "accepted {bad_shebang}");
         }
         assert_eq!(resolve_on_path("./relative", OsStr::new("")), None);
+    }
+
+    /// Role contract (spec Design 1, 5): a check script forwards the value after `--` to any
+    /// program it calls, with no shell in between, so shell metacharacters in a mail value never
+    /// run. `check.sh` forwards its own args to `second.sh`, which echoes each argv entry on its
+    /// own line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_value_reaches_script_as_one_operand() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "check", "script": "scripts/check.sh", "readonly": true, "timeout": 30}]),
+            &[
+                (
+                    "agent/skills/check/scripts/check.sh",
+                    "#!/bin/sh\nsh \"$(dirname \"$0\")/second.sh\" \"$@\"\n",
+                ),
+                (
+                    "agent/skills/check/scripts/second.sh",
+                    "#!/bin/sh\nfor a in \"$@\"; do\n  printf '%s\\n' \"$a\"\ndone\n",
+                ),
+            ],
+        );
+
+        let marker_dir = tempfile::tempdir().unwrap();
+        let marker_value = format!("$(touch {}/pwn); x", marker_dir.path().display());
+        for value in [
+            "--config=/x",
+            "a b \"c\"",
+            marker_value.as_str(),
+            "-n",
+            "`id`",
+        ] {
+            let res = env
+                .call_async(
+                    "reader",
+                    "scripts.run",
+                    json!(["check", "scripts/check.sh", ["--", value]]),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res["status"], json!(0), "value {value:?}: {res:?}");
+            let lines: Vec<&str> = res["stdout"].as_str().unwrap().lines().collect();
+            assert_eq!(lines, ["--", value], "value {value:?}");
+        }
+        assert!(
+            !marker_dir.path().join("pwn").exists(),
+            "the shell-injection value must never run as a command"
+        );
+    }
+
+    /// The Connect-only `checkValue` option sets `CONNECT_CHECK_VALUE` in the script's env and
+    /// never touches argv (spec Design 1, 5: the `.ps1` value path).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_value_option_sets_env_not_argv() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "check", "script": "scripts/env_check.sh", "readonly": true, "timeout": 30}]),
+            &[(
+                "agent/skills/check/scripts/env_check.sh",
+                "#!/bin/sh\nprintf 'argc=%s\\n' \"$#\"\nprintf 'val=%s\\n' \"$CONNECT_CHECK_VALUE\"\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["check", "scripts/env_check.sh", [], {"checkValue": "v"}]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!(0));
+        let lines: Vec<&str> = res["stdout"].as_str().unwrap().lines().collect();
+        assert_eq!(lines, ["argc=0", "val=v"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_value_option_rejects_long_or_nul() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "check", "script": "scripts/noop.sh", "readonly": true, "timeout": 30}]),
+            &[("agent/skills/check/scripts/noop.sh", "#!/bin/sh\nexit 0\n")],
+        );
+        let long = "x".repeat(201);
+        let e = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["check", "scripts/noop.sh", [], {"checkValue": long}]),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("200 characters"), "got: {e:?}");
+
+        let e2 = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["check", "scripts/noop.sh", [], {"checkValue": "a\0b"}]),
+            )
+            .await
+            .unwrap_err();
+        assert!(e2.message.contains("NUL"), "got: {e2:?}");
+    }
+
+    /// Windows-only value path: a `.ps1` check script reads `CONNECT_CHECK_VALUE` instead of
+    /// argv (spec Design 1, 5). Not run on this platform; kept compile-correct by inspection.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ps1_check_reads_connect_check_value() {
+        let env = Env::new();
+        setup_plugin(
+            &env,
+            json!([{"skill": "check", "script": "scripts/check.ps1", "readonly": true, "timeout": 30}]),
+            &[(
+                "agent/skills/check/scripts/check.ps1",
+                "Write-Output $env:CONNECT_CHECK_VALUE\n",
+            )],
+        );
+        let res = env
+            .call_async(
+                "reader",
+                "scripts.run",
+                json!(["check", "scripts/check.ps1", [], {"checkValue": "v"}]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], json!(0));
+        assert_eq!(res["stdout"].as_str().unwrap().trim(), "v");
     }
 
     #[cfg(unix)]
