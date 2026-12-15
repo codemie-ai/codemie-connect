@@ -945,3 +945,133 @@ test('save_clears_editor_state', async () => {
   await ctl.handle('automation-form', control({}, { closest: () => form }));
   assert.doesNotMatch(form.body.innerHTML, /Couldn't build the steps/);
 });
+
+// ---------------------------------------------------------------- "✦ Help me write" (workflow-editor-ai task 8)
+
+test('help_shows_suggestion_beside_text_and_changes_only_on_accept', async () => {
+  const suggestion = 'Approve when the project exists and the amount is reasonable.';
+  const h = await openedEditor({ answers: { automation_help_write: { text: suggestion } } });
+  const form = editorForm({ 'auto-name': 'Budget requests', 'auto-prompt': 'approve budget requests' });
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  const [, payload] = h.calls.query.find(([op]) => op === 'automation_help_write');
+  assert.equal(payload.kind, 'prompt');
+  assert.equal(payload.text, 'approve budget requests');
+  assert.equal(payload.context.name, 'Budget requests');
+  assert.equal(payload.context.outcomeName, undefined, 'the Decide prompt has no outcome');
+  let html = form.body.innerHTML;
+  assert.match(html, new RegExp(suggestion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the suggestion shows beside the text');
+  assert.match(html, /<textarea[^>]*id="auto-prompt"[^>]*>approve budget requests<\/textarea>/, "the user's text is unchanged until Accept");
+  assert.match(html, /data-action="automation-help-accept"/);
+  assert.match(html, /data-action="automation-help-keep"/);
+  await h.ctl.handle('automation-help-accept', control({ kind: 'prompt' }, { closest: () => form }));
+  html = form.body.innerHTML;
+  assert.match(html, new RegExp(`<textarea[^>]*id="auto-prompt"[^>]*>${suggestion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</textarea>`), 'Accept puts the suggestion into the field');
+  assert.doesNotMatch(html, /data-action="automation-help-accept"/, 'the suggestion is gone once accepted');
+});
+
+test('help me write on an outcome card: "when it applies" and the reply instruction each ask with that outcome\'s id and name', async () => {
+  const h = await openedEditor({ answers: { automation_help_write: { text: 'Approve when the project exists.' } } });
+  const form = editorForm({
+    'auto-outcome-0-id': 'outcome-1', 'auto-outcome-0-name': 'Approve', 'auto-outcome-0-when': 'looks fine', 'auto-outcome-0-reply': 'Say approved.',
+  });
+  await h.ctl.handle('automation-help', control({ kind: 'outcomeWhen', outcome: 'outcome-1' }, { closest: () => form }));
+  const [, payload] = h.calls.query.find(([op]) => op === 'automation_help_write');
+  assert.equal(payload.kind, 'outcomeWhen');
+  assert.equal(payload.text, 'looks fine');
+  assert.equal(payload.context.outcomeName, 'Approve');
+  assert.match(form.body.innerHTML, /Approve when the project exists\./, 'the suggestion shows on the outcome card');
+  await h.ctl.handle('automation-help-accept', control({ kind: 'outcomeWhen', outcome: 'outcome-1' }, { closest: () => form }));
+  assert.match(form.body.innerHTML, /<textarea[^>]*id="auto-outcome-0-when"[^>]*>Approve when the project exists\.<\/textarea>/);
+  // The reply instruction is a separate suggestion, keyed by its own kind.
+  assert.match(form.body.innerHTML, /<textarea[^>]*id="auto-outcome-0-reply"[^>]*>Say approved\.<\/textarea>/, 'the reply instruction is untouched');
+});
+
+test('keep_mine_dismisses', async () => {
+  const h = await openedEditor({ answers: { automation_help_write: { text: 'Suggested rewrite.' } } });
+  const form = editorForm({ 'auto-prompt': 'my own words' });
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  assert.match(form.body.innerHTML, /Suggested rewrite\./);
+  await h.ctl.handle('automation-help-keep', control({ kind: 'prompt' }, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.doesNotMatch(html, /Suggested rewrite\./, 'Keep mine dismisses the suggestion');
+  assert.match(html, /<textarea[^>]*id="auto-prompt"[^>]*>my own words<\/textarea>/, 'the text is unchanged');
+});
+
+test('only_one_help_run_per_editor', async () => {
+  let resolveFirst;
+  const h = await openedEditor({ answers: { automation_help_write: () => new Promise(resolve => { resolveFirst = resolve; }) } });
+  const form = editorForm({ 'auto-prompt': 'draft text' });
+  const first = h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  await settle();
+  // A second Help call (even on a different field) while one is in flight does nothing.
+  await h.ctl.handle('automation-help', control({ kind: 'outcomeWhen', outcome: 'outcome-1' }, { closest: () => form }));
+  assert.equal(h.calls.query.filter(([op]) => op === 'automation_help_write').length, 1, 'no second run started');
+  resolveFirst({ text: 'Suggested text.' });
+  await first;
+  assert.match(form.body.innerHTML, /Suggested text\./, "the first run's own result still lands");
+});
+
+test('help_failure_leaves_text_with_inline_message', async () => {
+  const reason = 'Claude returned an answer that could not be used.';
+  const h = await openedEditor({ answers: { automation_help_write: failure('invalid_output', reason) } });
+  const form = editorForm({ 'auto-prompt': 'my own words' });
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  const html = form.body.innerHTML;
+  assert.match(html, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the failure reason shows inline');
+  assert.match(html, /<textarea[^>]*id="auto-prompt"[^>]*>my own words<\/textarea>/, 'the text is left alone');
+  assert.doesNotMatch(html, /data-action="automation-help-accept"/, 'nothing to accept');
+});
+
+test('accepted_prompt_is_trimmed_to_4000', async () => {
+  const longText = 'x'.repeat(4010);
+  const h = await openedEditor({ answers: { automation_help_write: { text: longText } } });
+  const form = editorForm({ 'auto-prompt': 'short' });
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  await h.ctl.handle('automation-help-accept', control({ kind: 'prompt' }, { closest: () => form }));
+  const match = /<textarea[^>]*id="auto-prompt"[^>]*>([\s\S]*?)<\/textarea>/.exec(form.body.innerHTML);
+  assert.equal(match[1].length, 4000, 'never over the 4,000-character cap Save enforces');
+});
+
+test('suggestion_discarded_on_rebuild', async () => {
+  // Build clears any open (landed) suggestion.
+  const h = await openedEditor({ answers: { automation_help_write: { text: 'Suggested rewrite.' }, automation_describe: describeFixture() } });
+  const form = editorForm({ 'auto-describe': 'Budget requests sent to me', 'auto-prompt': 'approve budget requests' });
+  await h.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form }));
+  assert.match(form.body.innerHTML, /Suggested rewrite\./);
+  await h.ctl.handle('automation-build', control({}, { closest: () => form }));
+  assert.doesNotMatch(form.body.innerHTML, /Suggested rewrite\./, 'Build clears any open suggestion');
+
+  // A Help result that lands after a Build started (moving the shared generation on) is dropped.
+  let resolveHelp;
+  let resolveBuild;
+  const h2 = await openedEditor({ answers: {
+    automation_help_write: () => new Promise(resolve => { resolveHelp = resolve; }),
+    automation_describe: () => new Promise(resolve => { resolveBuild = resolve; }),
+  } });
+  const form2 = editorForm({ 'auto-describe': 'x', 'auto-prompt': 'approve' });
+  const help = h2.ctl.handle('automation-help', control({ kind: 'prompt' }, { closest: () => form2 }));
+  await settle();
+  const build = h2.ctl.handle('automation-build', control({}, { closest: () => form2 }));
+  await settle();
+  resolveHelp({ text: 'Too late.' });
+  await help;
+  assert.doesNotMatch(form2.body.innerHTML, /Too late\./, 'the stale Help result never lands');
+  resolveBuild(describeFixture());
+  await build;
+});
+
+test('save_is_refused_while_a_run_is_busy', async () => {
+  let resolveBuild;
+  const { ctl, calls } = hubHarness({ answers: { automation_describe: () => new Promise(resolve => { resolveBuild = resolve; }) } });
+  await ctl.handle('automation-new', control());
+  const [modal] = calls.modals;
+  const form = editorForm({ 'auto-describe': 'Budget requests' });
+  const pending = ctl.handle('automation-build', control({}, { closest: () => form }));
+  await settle();
+  const f = fields => { const d = new FormData(); for (const [k, v] of Object.entries(fields)) d.append(k, v); return d; };
+  const result = await modal.onSubmit(f({ 'auto-name': 'Morning brief', 'auto-prompt': 'Summarize overnight.' }));
+  assert.equal(result, false, 'Save is refused while a Build (or Help) run is in flight');
+  assert.equal(calls.mutate.length, 0, 'nothing saved');
+  resolveBuild(describeFixture());
+  await pending;
+});

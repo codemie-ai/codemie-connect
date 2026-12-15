@@ -1979,6 +1979,16 @@ function matchSummary(draft, event) {
   return parts.join(' · ') || 'Everything it sees';
 }
 
+/** A short trigger description for `automation_help_write`'s context (spec "Help me write"):
+ *  When's summary, and Match's when it narrows anything. */
+export function triggerContext(draft) {
+  const family = FAMILIES.some(([f]) => f === draft.family) ? draft.family : 'schedule';
+  const event = eventOf({ ...draft, family });
+  const when = whenSummary(draft, family, event);
+  const match = matchSummary(draft, event);
+  return match === 'Everything it sees' ? when : `${when} · ${match}`;
+}
+
 function readSummary(draft, event) {
   const applies = key => (key !== 'triggerConversation' || !!event) && (key !== 'senderMail' || MESSAGE_EVENTS.has(event));
   const parts = READ_KEYS.filter(key => draft.read?.[key] && applies(key)).map(key => READS[key][0]);
@@ -2019,6 +2029,35 @@ function mentionOptions(mention, people) {
 /** A field on an outcome card, with Build's hint under it when it left the field empty. */
 const outcomeField = (label, control, id, editor, hint = '') => `<div class="ws-field-wrap">${field(label, control, hint)}${unresolvedText(editor, id)}</div>`;
 
+/**
+ * "✦ Help me write" beside Decide instructions, an outcome's "When it applies" and its reply
+ * instruction (spec "Help me write"): the button, and, once a Help run lands, the suggestion
+ * beside the text with Accept / Keep mine, or an inline failure message. Nothing is replaced
+ * without Accept. `kind` is `automation_help_write`'s field kind; `outcomeId` ties an outcome
+ * field's suggestion and busy state to that outcome, not its position, so it survives reordering
+ * (and is discarded once its outcome is gone, since nothing then matches it). Copy is fixed by
+ * the spec, verbatim.
+ */
+function helpBlock(kind, outcomeId, editor) {
+  const matches = slot => !!slot && slot.fieldId === kind && (slot.outcomeId || '') === (outcomeId || '');
+  const busyThis = editor?.busy?.kind === 'help' && matches(editor.busy);
+  const s = editor?.suggestion;
+  const mine = matches(s);
+  const attrs = { 'data-kind': kind, ...(outcomeId ? { 'data-outcome': outcomeId } : {}) };
+  return `<div class="ws-auto-help">
+      ${button('✦ Help me write', { action: 'automation-help', variant: 'magic', size: 'sm', attrs: { ...attrs, 'aria-busy': busyThis ? 'true' : undefined } })}
+      ${busyThis ? spinner('Writing a suggestion') : ''}
+    </div>
+    ${mine && s.text != null ? `<div class="ws-auto-suggestion">
+      <p>${e(s.text)}</p>
+      <div class="ws-auto-suggestion-actions">
+        ${button('Accept', { action: 'automation-help-accept', variant: 'primary', size: 'sm', attrs })}
+        ${button('Keep mine', { action: 'automation-help-keep', variant: 'ghost', size: 'sm', attrs })}
+      </div>
+    </div>` : ''}
+    ${mine && s.error ? `<p class="ws-field-error" role="alert">Couldn't write a suggestion: ${e(s.error)}</p>` : ''}`;
+}
+
 /** One outcome's card: name, "When it applies", reply instruction and the person it @mentions. */
 function outcomeCard(o, i, { editor, error }) {
   const id = `auto-outcome-${i}`;
@@ -2031,7 +2070,9 @@ function outcomeCard(o, i, { editor, error }) {
     ${unresolvedText(editor, id)}
     ${outcomeField('Name', textInput({ id: part('name'), name: part('name'), value: name, placeholder: 'e.g. All good', autocomplete: 'off', ...unresolvedAttrs(editor, part('name')) }), part('name'), editor)}
     ${outcomeField('When it applies', textArea(o?.when || '', { id: part('when'), name: part('when'), rows: 2, placeholder: 'What Claude looks for to pick this outcome', ...unresolvedAttrs(editor, part('when')) }), part('when'), editor)}
+    ${helpBlock('outcomeWhen', o?.id || '', editor)}
     ${outcomeField('Reply instruction', textArea(o?.replyInstruction || '', { id: part('reply'), name: part('reply'), rows: 2, placeholder: 'What the reply says', ...unresolvedAttrs(editor, part('reply')) }), part('reply'), editor)}
+    ${helpBlock('replyInstruction', o?.id || '', editor)}
     ${outcomeField('Mention (optional)', select(mentionOptions(o?.mention, editor?.people), encodeMention(o?.mention), { id: part('mention'), name: part('mention'), ...unresolvedAttrs(editor, part('mention')) }), part('mention'), editor, 'The person the reply @mentions.')}
     ${errorText(id, error)}
   </article>`;
@@ -2179,6 +2220,7 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       <span class="ws-auto-label-row"><label class="ws-field-label" for="auto-prompt">${outcomesMode ? 'Instructions for deciding' : 'Instructions'}</label><span class="ws-draft-count" data-auto-count>${count.toLocaleString('en-US')} / 4,000</span></span>
       ${textArea(draft.prompt, { id: 'auto-prompt', name: 'auto-prompt', rows: 5, maxlength: PROMPT_MAX, placeholder: outcomesMode ? 'What Claude looks for before it picks an outcome.' : 'What should Claude do with what it reads? e.g. List what needs my attention today, most urgent first.', ...invalid('auto-prompt', error) })}
       ${errorText('auto-prompt', error)}
+      ${helpBlock('prompt', '', editor)}
     </div>
     ${aiSection(draft, ai, error)}`;
 
