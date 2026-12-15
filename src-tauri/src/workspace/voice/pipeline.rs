@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::models::{Connection, Record, Result, Workspace};
 use super::super::prompts::FullTexts;
-use super::super::reply_context::{internal::Recipients, GatherResult, SourceUse, Status};
+use super::super::reply_context::{internal::Recipients, GatherResult, Skip, SourceUse, Status};
 use super::super::twin::engine::{load_autopilot_settings, resolve_dispatch_surface};
 use super::super::twin::pack::{readiness, PackReadiness, UnavailableReason};
 use super::super::twin::rules::CommRule;
@@ -73,8 +73,10 @@ pub(crate) struct VoiceAssembly {
     pub rendered: Option<Rendered>,
     pub builtin: BuiltinStatus,
     /// The merged parts hold a style, `person.writing`, a playbook or a rule.
-    #[allow(dead_code, reason = "the Twin's hold rules read it")]
     pub voice_given: bool,
+    /// The plugins with an on, non-private layer that was asked and gave no answer (timeout,
+    /// error, invalid, not loaded, cancelled). A rule pinning one of their playbooks holds.
+    pub silent: Vec<String>,
     /// One provenance row per layer that is on, in rank order, rendered from the statuses.
     pub provenance: Vec<Value>,
     /// Some layer gave something or a source was asked: the reply records `provenance.voice`.
@@ -246,6 +248,7 @@ impl Core {
                 rendered: None,
                 builtin: BuiltinStatus::Off,
                 voice_given: false,
+                silent: Vec::new(),
                 provenance: Vec::new(),
                 recorded: false,
             });
@@ -314,6 +317,7 @@ impl Core {
 
         let mut inputs = Vec::new();
         let mut rows = Vec::new();
+        let mut silent: Vec<String> = Vec::new();
         for l in &layers {
             match &l.key {
                 LayerKey::Builtin => {
@@ -358,9 +362,25 @@ impl Core {
                                 parts,
                             });
                         }
-                        (Some(Status::Skipped(skip)), _) => r["skipped"] = skip.reason().into(),
+                        (Some(Status::Skipped(skip)), _) => {
+                            r["skipped"] = skip.reason().into();
+                            // A private source is off for this reply, not silent.
+                            let off = l.private
+                                || matches!(
+                                    skip,
+                                    Skip::Private | Skip::ExternalRecipient | Skip::OrgUnknown
+                                );
+                            if !off && !silent.contains(plugin) {
+                                silent.push(plugin.clone());
+                            }
+                        }
                         // Every source given comes back with a status.
-                        _ => r["skipped"] = "error".into(),
+                        _ => {
+                            r["skipped"] = "error".into();
+                            if !l.private && !silent.contains(plugin) {
+                                silent.push(plugin.clone());
+                            }
+                        }
                     }
                     rows.push(r);
                 }
@@ -406,6 +426,7 @@ impl Core {
                 Rendered { voice, facts }
             }),
             voice_given: voice_given(&merged),
+            silent,
             merged,
             builtin: status,
             provenance: rows,

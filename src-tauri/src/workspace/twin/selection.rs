@@ -71,15 +71,6 @@ pub struct PackSelection {
     pub kb_hits: Option<String>,
 }
 
-impl PackSelection {
-    /// The rule's playbook preference, `auto` without a rule.
-    pub fn playbook_preference(&self) -> &str {
-        self.rule_meta
-            .as_ref()
-            .map_or(DEFAULT_PLAYBOOK, |m| m.playbook_preference.as_str())
-    }
-}
-
 /// What `rule` says about the reply; `None` without a rule.
 pub fn rule_meta(rule: Option<&CommRule>) -> Option<RuleMeta> {
     rule.map(|r| RuleMeta {

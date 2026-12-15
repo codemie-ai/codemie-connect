@@ -421,6 +421,8 @@ fn output_from_event(event: &Record, messages: Vec<String>) -> TwinModelOutput {
         why: d["why"].as_str().unwrap_or("").to_string(),
         risk_flags,
         citations,
+        // The voice the held reply was written with goes on to the activity of its send.
+        voice: d["provenance"].get("voice").cloned(),
     }
 }
 
@@ -2449,6 +2451,7 @@ impl Core {
                 why: "Manual follow-up sent from Thread Context Inspector.".into(),
                 risk_flags: Vec::new(),
                 citations: Vec::new(),
+                voice: None,
             };
             let empty_aborted: &[String] = &[];
             write_activity_record(

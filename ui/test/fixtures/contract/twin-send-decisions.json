@@ -1535,5 +1535,5 @@
   {"case":"redirecting|rule:0.9/burst|pin:no-such-playbook|conf:0.95|used:pb-out|lines:3","decision":"hold","deliveryShape":"burst","joinedLines":["a","b","c"],"reasons":["Knowledge vault folder unavailable"],"threshold":0.9},
   {"case":"redirecting|rule:0.9/burst|pin:no-such-playbook|conf:0.95|used:no-such-playbook|lines:1","decision":"hold","deliveryShape":"burst","joinedLines":["a"],"reasons":["Knowledge vault folder unavailable"],"threshold":0.9},
   {"case":"redirecting|rule:0.9/burst|pin:no-such-playbook|conf:0.95|used:no-such-playbook|lines:3","decision":"hold","deliveryShape":"burst","joinedLines":["a","b","c"],"reasons":["Knowledge vault folder unavailable"],"threshold":0.9},
-  {"case":"error|any","decision":"error","reasons":["skill_pack_unreadable"]}
+  {"case":"error|any","decision":"hold","deliveryShape":"burst","joinedLines":["a"],"reasons":["Reply skill folder could not be read"],"threshold":0.9}
 ]

@@ -310,6 +310,7 @@ fn workflow_output(a: &Automation, text: String, parsed: &ParsedWorkflowOutput) 
         why,
         risk_flags: parsed.risk_flags().to_vec(),
         citations: Vec::new(),
+        voice: None,
     }
 }
 
