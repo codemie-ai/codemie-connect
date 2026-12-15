@@ -131,6 +131,8 @@ pub enum Operation {
     AutomationToggle,
     AutomationRunNow,
     AutomationRuns,
+    /// Read-style: "Describe the flow" builds an unsaved draft with a tool-free Claude run.
+    AutomationDescribe,
     MeetingCheck,
     MeetingDownload,
     MeetingImport,
