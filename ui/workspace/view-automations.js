@@ -1439,6 +1439,7 @@ export function draftFromAutomation(a = {}) {
     category: a.category || '', templateId: a.templateId || '',
     // Set only by writing the record (NG2); the editor shows them read-only (AC11).
     outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
+    checks: Array.isArray(a.checks) ? a.checks : [],
   };
 }
 
