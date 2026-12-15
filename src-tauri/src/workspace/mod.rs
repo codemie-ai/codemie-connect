@@ -1088,6 +1088,11 @@ impl Core {
         if req.op == Operation::AutomationDescribe {
             return self.automation_describe(&req).await;
         }
+        // Read-style like Test: "Help me write" rewrites one text field and writes only its
+        // own `ai_run` record.
+        if req.op == Operation::AutomationHelpWrite {
+            return self.automation_help_write(&req).await;
+        }
         if req.op == Operation::TwinEventInspect {
             return self.twin_event_inspect(&req);
         }
