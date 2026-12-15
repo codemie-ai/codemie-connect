@@ -1378,6 +1378,17 @@ test('pipeline_shows_only_when_read_do_for_a_daily_today_workflow', () => {
   assert.deepEqual(shownSteps(automationEditor(draftFromAutomation(daily), { zone: 'UTC', ai: AI, chats })), ['when', 'read', 'do']);
 });
 
+test('build_filled_senders_show_the_name_beside_the_address_and_unknown_chats_flag_read', () => {
+  const people = [{ name: 'Maria Finance', address: 'maria@example.test' }];
+  const draft = draftFromAutomation({ ...v2(WORKFLOWS.mail), trigger: { ...v2(WORKFLOWS.mail).trigger, senders: ['MARIA@example.test', '@example.test'] } });
+  const unresolved = [{ field: 'read', index: 1, hint: 'Description said a chat that isn’t in your list: chat-x' }];
+  const html = unescape(automationEditor(draft, { zone: 'UTC', ai: AI, editor: { ...newEditorState(), people, unresolved } }));
+  assert.match(stepOf(html, 'match'), /Maria Finance <maria@example\.test>/, 'the name beside the address');
+  assert.doesNotMatch(stepOf(html, 'match'), /<@example\.test>/, 'a domain has no name');
+  assert.ok(shownSteps(html).includes('read'), 'an unknown chat flags the Read step');
+  assert.match(stepOf(html, 'read'), /chat-x/);
+});
+
 test('add_step_offers_check_and_outcomes_only_for_mail', () => {
   const ctx = { zone: 'UTC', ai: AI, editor: newEditorState() };
   const schedule = automationEditor(draftFromAutomation(v2(WORKFLOWS.scheduleTime)), ctx);

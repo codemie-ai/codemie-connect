@@ -12,8 +12,8 @@ use crate::workspace::{
 use std::collections::HashMap;
 
 const PERSONAL: &str = "personal";
-/// Kept after filtering and ordering.
-const MAX_KNOWN_PEOPLE: usize = 200;
+/// People the editor is sent (`automation_describe`'s `people`); grounding sees them all.
+pub(super) const MAX_KNOWN_PEOPLE: usize = 200;
 
 /// One person the account has mail or calendar history with. `outbound`: the user wrote to or
 /// met them, as opposed to someone who has only ever written in.
@@ -32,8 +32,9 @@ impl Core {
     /// keeping the first non-empty name seen; outbound is true once any occurrence of that
     /// address is a sent message's recipient, an organizer or an attendee. The signed-in
     /// account's own addresses (`graph::my_addresses`) are left out. No connection bound to the
-    /// workspace gives an empty list, never an error. Ordered outbound first, then by name
-    /// (case-insensitive) and then address, and capped at 200 after that ordering.
+    /// workspace, or one whose row is gone, gives an empty list, never an error. Ordered
+    /// outbound first, then by name (case-insensitive) and then address; uncapped, so grounding
+    /// sees everyone (the editor gets the first [`MAX_KNOWN_PEOPLE`]).
     pub fn known_people(&self) -> Result<Vec<KnownPerson>> {
         let (c, messages, events) = {
             let r = self.repo()?;
@@ -41,7 +42,11 @@ impl Core {
             let Some(cid) = w.connection_id.clone() else {
                 return Ok(Vec::new());
             };
-            let c = r.connection(&cid)?;
+            let c = match r.connection(&cid) {
+                Ok(c) => c,
+                Err(e) if e.code == "needs_login" => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            };
             let keep = |rec: &Record| -> bool {
                 rec.data["deleted"] != true
                     && record_selected(rec, &w)
@@ -139,7 +144,6 @@ fn collect_known_people(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.address.cmp(&b.address))
     });
-    people.truncate(MAX_KNOWN_PEOPLE);
     people
 }
 
@@ -329,7 +333,19 @@ mod tests {
     }
 
     #[test]
-    fn known_people_caps_at_200_outbound_first_then_by_name() {
+    fn a_connection_id_without_its_row_gives_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        let mut r = core.repo().unwrap();
+        let mut w = r.workspace("personal").unwrap();
+        w.connection_id = Some("gone".into());
+        r.save_workspace(&w).unwrap();
+        drop(r);
+        assert_eq!(core.known_people().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn known_people_keeps_everyone_outbound_first_then_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
         seed(&core);
@@ -345,11 +361,14 @@ mod tests {
         );
 
         let people = core.known_people().unwrap();
-        assert_eq!(people.len(), 200);
+        assert_eq!(
+            people.len(),
+            205,
+            "grounding sees everyone; only the editor's list is capped"
+        );
         assert!(people.iter().all(|p| p.outbound));
         assert_eq!(people[0].name, "Person000");
-        assert_eq!(people[199].name, "Person199");
-        assert!(!people.iter().any(|p| p.name == "Person200"));
+        assert_eq!(people[204].name, "Person204");
     }
 
     #[test]
