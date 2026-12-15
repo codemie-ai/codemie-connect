@@ -6231,4 +6231,113 @@ mod tests {
         assert_eq!(job(&core, &held_jid).state, "cancelled");
         assert_eq!(fake.calls().len(), 2, "no Decide for the stopped run");
     }
+
+    // --- Hand-run live tests (spec `2026-12-15-workflow-check-role` AC3-AC4): a real Claude
+    // extract run and Decide run, with the plugin side still `RecordedPluginCalls` (no plugin or
+    // network besides the Claude call itself). Run by hand only, e.g.
+    // `cargo test --lib live_check -- --ignored`; never in the normal suite.
+
+    use crate::ai::profiles::DetectEnv;
+    use crate::ai::runner::CliRunner;
+
+    /// A `Core` whose runner is the real `claude` CLI (needs sign-in), for the two tests below.
+    fn live_core(dir: &std::path::Path, graph: &Arc<FakeGraph>) -> Arc<Core> {
+        let runner = Arc::new(CliRunner::new(DetectEnv::system(vec![])));
+        test_core_with_graph(dir, runner, ready(), graph.clone())
+    }
+
+    /// The plugin's one check: a CodeMie project code read from the mail.
+    fn project_check_def(label: &str) -> CheckDef {
+        CheckDef {
+            plugin: "projects".into(),
+            id: "exists".into(),
+            label: label.into(),
+            input: CheckInput {
+                name: "project_code".into(),
+                description: "The CodeMie project code the mail asks to charge the budget to"
+                    .into(),
+                pattern: None,
+            },
+            pattern: None,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_check_no_picks_projects_misaligned() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = live_core(dir.path(), &graph);
+        seed(&core);
+        let plugin = checks_plugin(&core, &[]);
+        plugin.offer(project_check_def("CodeMie project exists"));
+        plugin.answer("projects", "exists", no("no CodeMie project by that code"));
+        let mut workflow = budget_with_checks(&["exists"]);
+        workflow["outcomes"] = json!([
+            {"id": "approve", "name": "Approve",
+                "when": "the CodeMie project exists and the budget is reasonable",
+                "replyInstruction": "Say it is approved.", "sendMode": "ask_approval"},
+            {"id": "misaligned", "name": "Projects misaligned",
+                "when": "the check says the named CodeMie project does not exist",
+                "replyInstruction":
+                    "Ask the author to create a CodeMie project named after the EPAM project.",
+                "sendMode": "ask_approval"},
+        ]);
+        save(&core, workflow).await;
+        budget_mail(
+            &core,
+            &graph,
+            "m1",
+            BASE,
+            "Hi, please charge 400 to the CodeMie project EPM-9000 for the Nebula EPAM project.",
+        );
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        assert_eq!(check_calls(&plugin).len(), 1, "the check was asked once");
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["result"], "no");
+        let held = approvals(&core);
+        assert_eq!(held.len(), 1, "a held outcome approval");
+        assert_eq!(held[0].data["outcomeName"], "Projects misaligned");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_check_error_reply_says_could_not_be_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Arc::new(FakeGraph::default());
+        let core = live_core(dir.path(), &graph);
+        seed(&core);
+        let plugin = checks_plugin(&core, &[]);
+        plugin.offer(project_check_def("CodeMie project check"));
+        plugin.answer(
+            "projects",
+            "exists",
+            CheckAnswer::error("the plugin could not reach CodeMie"),
+        );
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(
+            &core,
+            &graph,
+            "m1",
+            BASE,
+            "Hi, please charge 400 to the CodeMie project EPM-9000.",
+        );
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["result"], "error");
+        let held = approvals(&core);
+        assert_eq!(held.len(), 1, "a held outcome approval");
+        let reply = held[0].data["replyHtml"].as_str().unwrap().to_lowercase();
+        assert!(reply.contains("could not be verified"), "{reply}");
+        assert!(
+            reply.contains(&"CodeMie project check".to_lowercase()),
+            "{reply}"
+        );
+    }
 }
