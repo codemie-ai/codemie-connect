@@ -96,6 +96,9 @@ pub struct PlaybookPart {
     pub audience: Option<String>,
     pub language: Option<String>,
     pub delivery: Option<String>,
+    /// The confidence the plugin asks for before this playbook sends on its own. After merge,
+    /// the highest across the layers that offer the same id.
+    pub confidence_threshold: Option<f32>,
     pub markdown: String,
     /// The excerpt a pinning rule's `source_ref` names.
     pub excerpt: Option<String>,
@@ -139,6 +142,7 @@ impl LayerParts {
             audience: Some(p.audience.clone()).filter(|s| !s.is_empty()),
             language: Some(p.language.clone()).filter(|s| !s.is_empty()),
             delivery: Some(p.delivery.clone()).filter(|s| !s.is_empty()),
+            confidence_threshold: None,
             markdown: p.markdown.clone(),
             excerpt: None,
         };
@@ -196,6 +200,7 @@ impl LayerParts {
                     audience: p.item.audience.clone(),
                     language: p.item.language.clone(),
                     delivery: p.item.delivery.clone(),
+                    confidence_threshold: p.item.confidence_threshold.map(|t| t as f32),
                     markdown: p.markdown.clone(),
                     excerpt: None,
                 })
@@ -460,6 +465,18 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
                 .any(|p| l.playbook_id(&p.slug) == *id)
         })
     });
+    // The same playbook id offered by several layers: the top-ranked layer's part is kept and
+    // it carries the highest threshold any of them asks for.
+    let mut top_threshold: std::collections::HashMap<String, f32> = Default::default();
+    for l in &layers {
+        for p in &l.parts.playbooks {
+            if let Some(t) = p.confidence_threshold {
+                let e = top_threshold.entry(l.playbook_id(&p.slug)).or_insert(t);
+                *e = e.max(t);
+            }
+        }
+    }
+    let mut seen_ids: std::collections::HashSet<String> = Default::default();
     let mut pin_taken = false;
     let mut shared = Meter::default();
     let mut out = Merged::default();
@@ -518,7 +535,13 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
                 });
             }
         }
-        for (p, id) in parts.playbooks.into_iter().zip(ids) {
+        for (mut p, id) in parts.playbooks.into_iter().zip(ids) {
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            if let Some(t) = top_threshold.get(&id) {
+                p.confidence_threshold = Some(*t);
+            }
             let pinning = match &pin {
                 Some(pin) if *pin == id && !pin_taken => true,
                 // The pin's own preview is not offered twice; other layers' playbooks yield.
@@ -717,6 +740,33 @@ mod tests {
             .map(|_| "w".repeat(width))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn duplicate_prefixed_id_uses_top_layer_and_max_threshold() {
+        let offer = |markdown: &str, t: f32| LayerParts {
+            playbooks: vec![PlaybookPart {
+                markdown: markdown.into(),
+                confidence_threshold: Some(t),
+                delivery: Some("single".into()),
+                ..playbook("reply", 0)
+            }],
+            ..LayerParts::default()
+        };
+        let m = merge(
+            vec![
+                plugin("B", "p", 2, offer("from B", 0.9)),
+                plugin("A", "p", 1, offer("from A", 0.8)),
+            ],
+            PlaybookRef::Auto,
+        );
+        let all: Vec<&MergedPlaybook> = m.layers.iter().flat_map(|l| &l.playbooks).collect();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "p:reply");
+        assert_eq!(all[0].part.markdown, "from A");
+        assert_eq!(all[0].part.confidence_threshold, Some(0.9));
+        assert_eq!(all[0].part.delivery.as_deref(), Some("single"));
+        assert_eq!(m.offered.playbooks, vec!["p:reply".to_string()]);
     }
 
     #[test]

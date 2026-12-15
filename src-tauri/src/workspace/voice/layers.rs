@@ -299,10 +299,51 @@ fn join(stored: &Stored, listing: &[ReplySourceInfo]) -> Vec<Layer> {
         banner: false,
         rank: 0,
     });
+    distinct_names(&mut out);
     for (i, l) in out.iter_mut().enumerate() {
         l.rank = i + 1;
     }
     out
+}
+
+/// A name that cannot stand for a core layer: the core names, with or without their
+/// parenthesised part, compared without case.
+fn reserved(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    [BUILTIN_NAME, EXAMPLES_NAME, DEFAULTS_NAME, "Reply skill"]
+        .iter()
+        .any(|r| n == r.to_lowercase())
+}
+
+/// Plugin-supplied display names are the `from` of facts, the citation source and the
+/// provenance name, so a source may not borrow a core layer's name or another source's: it is
+/// renamed with its plugin (then its source, then a number), on every read and write.
+fn distinct_names(layers: &mut [Layer]) {
+    let mut taken: Vec<String> = layers
+        .iter()
+        .filter(|l| !matches!(l.key, LayerKey::Source { .. }))
+        .map(|l| l.name.to_lowercase())
+        .collect();
+    for l in layers.iter_mut() {
+        let LayerKey::Source { plugin, source } = &l.key else {
+            continue;
+        };
+        let clash = |n: &str| reserved(n) || taken.contains(&n.trim().to_lowercase());
+        if clash(&l.name) {
+            let base = l.name.trim().to_string();
+            let mut next = format!("{base} ({plugin})");
+            if clash(&next) {
+                next = format!("{base} ({plugin}: {source})");
+            }
+            let mut n = 2;
+            while clash(&next) {
+                next = format!("{base} ({plugin}: {source}) {n}");
+                n += 1;
+            }
+            l.name = next;
+        }
+        taken.push(l.name.trim().to_lowercase());
+    }
 }
 
 /// The stored list, `None` when there is none.
@@ -944,6 +985,48 @@ mod tests {
         let text = read.to_string();
         assert!(!text.contains("install") && !text.contains("@1.2.0"));
         crate::plugins::testkit::contract_fixture("voice-layers.json", &read);
+    }
+
+    #[test]
+    fn cr030_layer_names_reserved_and_unique() {
+        let (_d, core) = core();
+        let named = |plugin: &str, source: &str, name: &str| ReplySourceInfo {
+            name: name.into(),
+            ..info(plugin, source, Some(false), "1")
+        };
+        let listing = [
+            named("a", "s", "Reply skill"),
+            named("b", "s", "Your messages"),
+            named("c", "s", "Connect defaults"),
+            named("d", "s", "Reply skill (folder)"),
+            named("e", "s", "Team notes"),
+            named("f", "s", "team notes"),
+            named("g", "s", "Team notes (g)"),
+        ];
+        set(
+            &core,
+            &listing,
+            json!({"layers": [{"key": "source", "plugin": "a", "source": "s", "on": true}]}),
+        )
+        .unwrap();
+        let layers = read(&core, &listing);
+        let mut names: Vec<String> = layers.iter().map(|l| l.name.to_lowercase()).collect();
+        let total = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), total, "names are unique: {layers:?}");
+        for l in &layers {
+            if matches!(l.key, LayerKey::Source { .. }) {
+                assert!(!reserved(&l.name), "{} is reserved", l.name);
+            }
+        }
+        assert_eq!(
+            find(&layers, &LayerKey::Builtin).name,
+            "Reply skill (folder)"
+        );
+        assert_eq!(find(&layers, &LayerKey::Examples).name, "Your messages");
+        assert_eq!(find(&layers, &src("e", "s")).name, "Team notes");
+        assert_eq!(find(&layers, &src("a", "s")).name, "Reply skill (a)");
     }
 
     #[test]
