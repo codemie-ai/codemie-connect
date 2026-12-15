@@ -1,0 +1,13 @@
+{
+  "checks": [
+    {
+      "id": "project_exists",
+      "input": {
+        "description": "The CodeMie project code",
+        "name": "code"
+      },
+      "label": "Project exists",
+      "plugin": "approved"
+    }
+  ]
+}
