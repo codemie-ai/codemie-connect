@@ -68,6 +68,8 @@ dunce = "1"
 sha2 = "0.10"
 thiserror = "2"
 semver = "1"
+# A check's `pattern` (DESIGN item 1): matched in core, not yet called from this task.
+regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"
 portable-pty = "0.8"
