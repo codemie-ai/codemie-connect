@@ -13,6 +13,7 @@ use super::Core;
 use internal::{is_internal, Recipients, Verdict};
 use serde_json::Value;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 use validate::{validate_answer, Answer};
 
 /// How long the gather may take.
@@ -64,6 +65,8 @@ pub(crate) enum Skip {
     NotLoaded,
     /// A private source is never asked for a draft.
     Private,
+    /// The run was cancelled before the source was asked.
+    Cancelled,
 }
 
 impl Skip {
@@ -77,6 +80,7 @@ impl Skip {
             Skip::OrgUnknown => "organisation unknown",
             Skip::NotLoaded => "not loaded",
             Skip::Private => "private",
+            Skip::Cancelled => "cancelled",
         }
     }
 }
@@ -115,8 +119,10 @@ impl Core {
         ask: Value,
         sources: Vec<SourceUse>,
         recipients: Recipients,
+        cancel: &CancellationToken,
     ) -> GatherResult {
-        self.gather_within(ask, sources, recipients, BUDGET).await
+        self.gather_within(ask, sources, recipients, BUDGET, cancel)
+            .await
     }
 
     pub(crate) async fn gather_within(
@@ -125,6 +131,7 @@ impl Core {
         sources: Vec<SourceUse>,
         recipients: Recipients,
         budget: Budget,
+        cancel: &CancellationToken,
     ) -> GatherResult {
         let entry = tokio::time::Instant::now();
         let deadline = entry + budget.source.min(budget.total);
@@ -148,17 +155,23 @@ impl Core {
                 Verdict::OrgUnknown if barred => Some(Skip::OrgUnknown),
                 _ => None,
             };
-            let call = match (skip, &caller) {
+            // The call starts only when its turn comes and the run is still on.
+            let start = match (skip, &caller) {
                 (None, Some(c)) => {
-                    Some(c.ask_reply_source(&s.plugin, &s.source, ask.clone(), deadline.into_std()))
+                    let (c, plugin, source, ask) =
+                        (c.clone(), s.plugin.clone(), s.source.clone(), ask.clone());
+                    Some(move || c.ask_reply_source(&plugin, &source, ask, deadline.into_std()))
                 }
                 _ => None,
             };
+            let cancel = cancel.clone();
             async move {
-                let outcome = match (skip, call) {
+                let outcome = match (skip, start) {
                     (Some(skip), _) => Err(skip),
                     (None, None) => Err(Skip::NotLoaded),
-                    (None, Some(call)) => match tokio::time::timeout_at(backstop, call).await {
+                    // After cancel no new call starts; one already started runs to its limit.
+                    (None, Some(_)) if cancel.is_cancelled() => Err(Skip::Cancelled),
+                    (None, Some(start)) => match tokio::time::timeout_at(backstop, start()).await {
                         Err(_) | Ok(Err(AskError::Timeout)) => Err(Skip::Timeout),
                         Ok(Err(AskError::NotLoaded)) => Err(Skip::NotLoaded),
                         Ok(Err(AskError::Error(why))) => {
@@ -209,6 +222,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
 
     /// What the fake does when one source is asked.
     #[derive(Clone)]
@@ -233,6 +247,8 @@ mod tests {
         asks: Mutex<Vec<(String, Value)>>,
         worker: Arc<tokio::sync::Mutex<()>>,
         claimed: Arc<std::sync::atomic::AtomicBool>,
+        /// Cancelled by the first ask: the run's cancel fires once a call has started.
+        cancel_on_ask: Option<CancellationToken>,
     }
 
     impl Fake {
@@ -266,6 +282,9 @@ mod tests {
         ) -> BoxFuture<'static, Result<Value, AskError>> {
             let key = format!("{plugin}:{source_id}");
             self.asks.lock().unwrap().push((key.clone(), ask));
+            if let Some(cancel) = &self.cancel_on_ask {
+                cancel.cancel();
+            }
             let act = self.acts.get(&key).cloned().unwrap_or(Act::Fail);
             let worker = self.worker.clone();
             let claimed = self.claimed.clone();
@@ -369,6 +388,7 @@ mod tests {
                     src("ok", "s", false, UseFor::Organisation),
                 ],
                 mail("a.test"),
+                &CancellationToken::new(),
             )
             .await;
         let took = start.elapsed();
@@ -397,6 +417,7 @@ mod tests {
                     src("p", "b", false, UseFor::Everyone),
                 ],
                 mail("x.test"),
+                &CancellationToken::new(),
             )
             .await;
         assert!(
@@ -432,7 +453,13 @@ mod tests {
         for _ in 0..2 {
             let start = std::time::Instant::now();
             let r = core
-                .gather_within(ask(), sources(), mail("a.test"), budget)
+                .gather_within(
+                    ask(),
+                    sources(),
+                    mail("a.test"),
+                    budget,
+                    &CancellationToken::new(),
+                )
                 .await;
             let took = start.elapsed();
             assert!(took < Duration::from_millis(350 + 150), "{took:?}");
@@ -458,6 +485,7 @@ mod tests {
                 vec![src("p", "s", false, UseFor::Organisation)],
                 mail("a.test"),
                 budget,
+                &CancellationToken::new(),
             )
             .await;
         assert_eq!(status(&r, "p:s"), &Status::Skipped(Skip::Timeout));
@@ -494,6 +522,7 @@ mod tests {
                     .map(|s| src("p", s, false, UseFor::Organisation))
                     .collect(),
                 mail("a.test"),
+                &CancellationToken::new(),
             )
             .await;
         assert_eq!(status(&r, "p:bad"), &Status::Skipped(Skip::Error));
@@ -531,6 +560,7 @@ mod tests {
                         src("two", "s", false, UseFor::Organisation),
                     ],
                     mail("a.test"),
+                    &CancellationToken::new(),
                 )
                 .await;
             assert_eq!(r.answers.len(), 2);
@@ -558,12 +588,17 @@ mod tests {
         };
         signed_in(&core, None);
         let r = core
-            .gather_reply_context(ask(), sources(), mail("a.test"))
+            .gather_reply_context(ask(), sources(), mail("a.test"), &CancellationToken::new())
             .await;
         assert_eq!(r.answers.len(), 2);
         signed_in(&core, Some(org()));
         let r = core
-            .gather_reply_context(ask(), sources(), mail("outside.test"))
+            .gather_reply_context(
+                ask(),
+                sources(),
+                mail("outside.test"),
+                &CancellationToken::new(),
+            )
             .await;
         assert_eq!(r.answers.len(), 2);
         assert_eq!(Skip::OrgUnknown.reason(), "organisation unknown");
@@ -587,6 +622,7 @@ mod tests {
                     src("p", "all", true, UseFor::Everyone),
                 ],
                 mail("a.test"),
+                &CancellationToken::new(),
             )
             .await;
         assert!(fake.asks.lock().unwrap().is_empty());
@@ -614,6 +650,7 @@ mod tests {
                 vec![src("p", "s", false, UseFor::Organisation)],
                 mail("a.test"),
                 budget,
+                &CancellationToken::new(),
             )
             .await;
         let took = start.elapsed();
@@ -631,8 +668,48 @@ mod tests {
                 ask(),
                 vec![src("p", "private", true, UseFor::Organisation)],
                 mail("a.test"),
+                &CancellationToken::new(),
             )
             .await;
         assert_eq!(status(&r, "p:private"), &Status::Skipped(Skip::Private));
+    }
+
+    #[tokio::test]
+    async fn cr020_no_plugin_call_after_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let fake = Arc::new(Fake {
+            acts: [
+                ("one:s", "Short."),
+                ("two:s", "Long."),
+                ("three:s", "Plain."),
+            ]
+            .into_iter()
+            .map(|(k, s)| (k.to_string(), Act::Answer(json!({"style": s}))))
+            .collect(),
+            cancel_on_ask: Some(cancel.clone()),
+            ..Default::default()
+        });
+        let core = core(dir.path(), fake.clone());
+        signed_in(&core, Some(org()));
+        let r = core
+            .gather_reply_context(
+                ask(),
+                vec![
+                    src("one", "s", false, UseFor::Organisation),
+                    src("two", "s", false, UseFor::Organisation),
+                    src("three", "s", false, UseFor::Organisation),
+                ],
+                mail("a.test"),
+                &cancel,
+            )
+            .await;
+        assert_eq!(
+            fake.asks.lock().unwrap().len(),
+            1,
+            "no call starts after cancel"
+        );
+        assert_eq!(r.sources.len(), 3, "every source given has a status");
+        assert_eq!(status(&r, "two:s"), &Status::Skipped(Skip::Cancelled));
     }
 }

@@ -7,7 +7,6 @@ use super::super::models::Record;
 use super::super::prompts::{
     sanitize_line, sanitize_text, DraftOptions, FullTexts, MAX_MESSAGE_CHARS,
 };
-use super::super::twin::rules::CommRule;
 use super::super::twin::triage::is_cyrillic_char;
 
 const MAX_TERMS: usize = 20;
@@ -15,6 +14,37 @@ const MAX_TERMS: usize = 20;
 const TEXT_BEFORE: usize = 5;
 /// The most characters of the ask's text.
 const TEXT_MAX_CHARS: usize = 8_000;
+
+/// What a reply is written for, as the ask names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Draft,
+    Revise,
+    #[allow(dead_code, reason = "the Twin's run asks with it")]
+    Twin,
+    #[allow(dead_code, reason = "reply and post automations ask with it")]
+    Automation,
+}
+
+impl Purpose {
+    /// A manual draft's purpose: `Revise` when the options carry a draft to revise.
+    pub fn of_draft(opts: &DraftOptions) -> Self {
+        if opts.revise.is_some() {
+            Self::Revise
+        } else {
+            Self::Draft
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Revise => "revise",
+            Self::Twin => "twin",
+            Self::Automation => "automation",
+        }
+    }
+}
 
 /// What a rule's playbook value names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,20 +190,15 @@ pub struct Around<'a> {
     pub me_id: &'a str,
 }
 
-/// The ask for one draft. `revise` when the options carry a draft to revise, else `draft`.
-/// The playbook is `auto` unless the rule names a plugin playbook; a bare slug is the built-in layer's.
-pub fn build_ask(
-    msg: &Record,
-    opts: &DraftOptions,
-    rule: Option<&CommRule>,
-    around: &Around,
-) -> Value {
+/// The ask for one reply written for `purpose`. The playbook is `auto` unless the pin names a
+/// plugin playbook; a bare slug is the built-in layer's.
+pub fn build_ask(msg: &Record, purpose: Purpose, pin: &PlaybookRef, around: &Around) -> Value {
     let d = &msg.data;
     let text = message_text(msg, around);
     let mail = d["channel"] == "mail";
     let mine = d["isMine"].as_bool().unwrap_or(false);
-    let playbook = match rule.map(|r| parse_playbook_ref(&r.playbook)) {
-        Some(PlaybookRef::Plugin { plugin, slug }) => format!("{plugin}:{slug}"),
+    let playbook = match pin {
+        PlaybookRef::Plugin { plugin, slug } => format!("{plugin}:{slug}"),
         _ => "auto".into(),
     };
     let chat = if mail {
@@ -189,7 +214,7 @@ pub fn build_ask(
         json!({"name": str_or_null(&d["from"]), "address": str_or_null(&d["fromAddress"]), "teamsId": str_or_null(&d["fromId"])})
     };
     json!({
-        "purpose": if opts.revise.is_some() { "revise" } else { "draft" },
+        "purpose": purpose.name(),
         "channel": if mail { "mail" } else { "chat" },
         "chat": chat,
         "person": person,
@@ -282,6 +307,7 @@ fn conversation_text(msg: &Record, around: &Around) -> String {
 mod tests {
     use super::*;
     use crate::workspace::prompts::Revise;
+    use crate::workspace::twin::rules::CommRule;
     use serde_json::json;
 
     fn msg(text: &str) -> Record {
@@ -306,8 +332,8 @@ mod tests {
     fn bare_rule_slug_asks_plugins_auto() {
         let ask = build_ask(
             &msg("hi"),
-            &DraftOptions::default(),
-            Some(&rule("close-teammates")),
+            Purpose::Draft,
+            &parse_playbook_ref(&rule("close-teammates").playbook),
             &Around::default(),
         );
         assert_eq!(ask["playbook"], "auto");
@@ -323,16 +349,16 @@ mod tests {
     fn plugin_slug_passes_as_is() {
         let ask = build_ask(
             &msg("hi"),
-            &DraftOptions::default(),
-            Some(&rule("echo:formal")),
+            Purpose::Draft,
+            &parse_playbook_ref(&rule("echo:formal").playbook),
             &Around::default(),
         );
         assert_eq!(ask["playbook"], "echo:formal");
         assert_eq!(
             build_ask(
                 &msg("hi"),
-                &DraftOptions::default(),
-                None,
+                Purpose::Draft,
+                &PlaybookRef::Auto,
                 &Around::default()
             )["playbook"],
             "auto"
@@ -343,7 +369,12 @@ mod tests {
     fn revise_sets_purpose_revise() {
         let mut o = DraftOptions::default();
         assert_eq!(
-            build_ask(&msg("hi"), &o, None, &Around::default())["purpose"],
+            build_ask(
+                &msg("hi"),
+                Purpose::of_draft(&o),
+                &PlaybookRef::Auto,
+                &Around::default()
+            )["purpose"],
             "draft"
         );
         o.revise = Some(Revise {
@@ -351,7 +382,12 @@ mod tests {
             change: "shorter".into(),
         });
         assert_eq!(
-            build_ask(&msg("hi"), &o, None, &Around::default())["purpose"],
+            build_ask(
+                &msg("hi"),
+                Purpose::of_draft(&o),
+                &PlaybookRef::Auto,
+                &Around::default()
+            )["purpose"],
             "revise"
         );
     }
@@ -359,7 +395,12 @@ mod tests {
     #[test]
     fn language_follows_latin_cyrillic_rule() {
         let l = |t: &str| {
-            build_ask(&msg(t), &DraftOptions::default(), None, &Around::default())["language"]
+            build_ask(
+                &msg(t),
+                Purpose::Draft,
+                &PlaybookRef::Auto,
+                &Around::default(),
+            )["language"]
                 .clone()
         };
         assert_eq!(l("Please send the budget"), "en");
@@ -373,15 +414,15 @@ mod tests {
         let text: String = (1..=30).map(|i| format!("EPM-{i} ")).collect();
         let ask = build_ask(
             &msg(&text),
-            &DraftOptions::default(),
-            None,
+            Purpose::Draft,
+            &PlaybookRef::Auto,
             &Around::default(),
         );
         assert_eq!(ask["terms"].as_array().unwrap().len(), 20);
         let t = build_ask(
             &msg("Budget for EPM-XYZ1 from Priya Nair is $12,000."),
-            &DraftOptions::default(),
-            None,
+            Purpose::Draft,
+            &PlaybookRef::Auto,
             &Around::default(),
         );
         let t = t["terms"].as_array().unwrap();
@@ -391,8 +432,8 @@ mod tests {
     fn terms_take_letter_suffixed_codes() {
         let ask = build_ask(
             &msg("Budget for EPM-XYZ from Priya Nair, see ABC-12."),
-            &DraftOptions::default(),
-            None,
+            Purpose::Draft,
+            &PlaybookRef::Auto,
             &Around::default(),
         );
         let t = ask["terms"].as_array().unwrap();
@@ -416,7 +457,7 @@ mod tests {
         m.data["from"] = json!("Taylor Reed");
         m.data["to"] = json!([{"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}},
             {"emailAddress": {"name": "Bob Stone", "address": "bob@example.test"}}]);
-        let ask = build_ask(&m, &DraftOptions::default(), None, &Around::default());
+        let ask = build_ask(&m, Purpose::Draft, &PlaybookRef::Auto, &Around::default());
         assert_eq!(
             ask["person"],
             json!({"name": "Ann Lee", "address": "ann@example.test", "teamsId": null})
@@ -435,8 +476,8 @@ mod tests {
         };
         let ask = build_ask(
             &chat_msg("oneOnOne"),
-            &DraftOptions::default(),
-            None,
+            Purpose::Draft,
+            &PlaybookRef::Auto,
             &around,
         );
         assert_eq!(
@@ -450,7 +491,12 @@ mod tests {
             me_id: "me-1",
             ..Around::default()
         };
-        let ask = build_ask(&chat_msg("group"), &DraftOptions::default(), None, &around);
+        let ask = build_ask(
+            &chat_msg("group"),
+            Purpose::Draft,
+            &PlaybookRef::Auto,
+            &around,
+        );
         assert_eq!(ask["person"], Value::Null, "a group follow-up names nobody");
     }
 
@@ -470,7 +516,7 @@ mod tests {
             thread: &thread,
             ..Around::default()
         };
-        let ask = build_ask(&thread[6], &DraftOptions::default(), None, &around);
+        let ask = build_ask(&thread[6], Purpose::Draft, &PlaybookRef::Auto, &around);
         let text = ask["text"].as_str().unwrap();
         for i in 1..=6 {
             assert!(text.contains(&format!("TEXT-{i}")), "{text}");
@@ -491,7 +537,7 @@ mod tests {
             thread: &long,
             ..Around::default()
         };
-        let ask = build_ask(&long[5], &DraftOptions::default(), None, &around);
+        let ask = build_ask(&long[5], Purpose::Draft, &PlaybookRef::Auto, &around);
         let text = ask["text"].as_str().unwrap();
         assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
         assert!(text.contains("LONG-5") && text.contains("LONG-4"));
@@ -504,7 +550,7 @@ mod tests {
             texts: Some(&texts),
             ..Around::default()
         };
-        let ask = build_ask(&thread[6], &DraftOptions::default(), None, &around);
+        let ask = build_ask(&thread[6], Purpose::Draft, &PlaybookRef::Auto, &around);
         assert!(ask["text"].as_str().unwrap().contains("FULL-SIX"));
     }
 }

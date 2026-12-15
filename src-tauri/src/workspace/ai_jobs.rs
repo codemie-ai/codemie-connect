@@ -6,15 +6,12 @@ use super::{
     models::*,
     new_job,
     prompts::{self, Channel, DraftOptions},
-    reply_context::{internal::Recipients, GatherResult, SourceUse, Status},
     repository,
     voice::{
-        ask::{build_ask, parse_playbook_ref, Around, PlaybookRef},
-        cleanup::{cleanup, Cleaned},
-        examples::{examples_for, Person},
-        layers::{read_layers, Layer, LayerKey},
-        merge::{merge, LayerCaps, LayerInput, LayerParts, Merged, Offered},
-        render::render,
+        ask::{parse_playbook_ref, PlaybookRef, Purpose as VoicePurpose},
+        cleanup::cleanup,
+        merge::Offered,
+        pipeline::{Audience, BuiltinStatus, VoiceAssembly, VoiceRequest},
     },
     Core,
 };
@@ -23,7 +20,6 @@ use crate::ai::profiles::AiProfile;
 use crate::ai::stream::{AiError, ErrorClass, RunEvent, RunOutcome};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -605,8 +601,8 @@ impl Core {
         let mut input = ctx.input.clone();
         let mut system = channel.draft_system().to_string();
         if let Some(rendered) = voice.as_ref().and_then(|v| v.rendered.as_ref()) {
-            input["voice"] = rendered.0.as_str().into();
-            if let Some(facts) = &rendered.1 {
+            input["voice"] = rendered.voice.as_str().into();
+            if let Some(facts) = &rendered.facts {
                 input["facts"] = facts.as_str().into();
             }
         }
@@ -650,7 +646,10 @@ impl Core {
         }
         let mut made = provenance(&profile, &outcome, requested_model, &ctx);
         let mut options = json!(opts);
-        options["skill"] = voice.as_ref().is_some_and(|v| v.builtin).into();
+        options["skill"] = voice
+            .as_ref()
+            .is_some_and(|v| v.builtin == BuiltinStatus::Used)
+            .into();
         if let Some(id) = &answer.playbook_used {
             options["playbookUsed"] = id.as_str().into();
         }
@@ -665,7 +664,7 @@ impl Core {
             options["original"] = cleaned.original.as_str().into();
         }
         if let Some(v) = &voice {
-            made["voice"] = v.provenance(&answer.playbook_used, &cleaned);
+            made["voice"] = v.voice_provenance(&answer.playbook_used, &cleaned);
         }
         let mut record = ai_draft_record(&of, &cleaned.text, &answer.questions, options, made);
         if !cleaned.flagged.is_empty() {
@@ -1115,87 +1114,9 @@ pub(super) fn ai_draft_record(
     }
 }
 
-/// What the voice layers gave one manual draft.
-struct DraftVoice {
-    /// `<voice>` and `<facts>`, when any layer gave something.
-    rendered: Option<(String, Option<String>)>,
-    merged: Merged,
-    /// One provenance row per layer that is on, in rank order.
-    rows: Vec<Value>,
-    /// The Reply skill (folder) layer gave its pack selection.
-    builtin: bool,
-}
-
-impl DraftVoice {
-    /// `provenance.voice`: the layers, the playbook used, the example count, the facts given,
-    /// what was cut, and what the cleanup changed or flagged. Names and titles only, no text.
-    fn provenance(&self, playbook: &Option<String>, cleaned: &Cleaned) -> Value {
-        let facts: Vec<Value> = self
-            .merged
-            .layers
-            .iter()
-            .flat_map(|l| {
-                l.facts
-                    .iter()
-                    .map(move |f| json!({"title": f.title, "plugin": l.plugin}))
-            })
-            .collect();
-        let cut: Vec<Value> = self
-            .merged
-            .cut
-            .iter()
-            .map(|(layer, parts)| json!({"layer": layer, "parts": parts}))
-            .collect();
-        json!({
-            "layers": self.rows,
-            "playbook": playbook,
-            "examples": self.merged.examples.len(),
-            "facts": facts,
-            "cut": cut,
-            "cleaned": cleaned.cleaned,
-            "flagged": cleaned.flagged,
-        })
-    }
-}
-
-/// What a layer gave, as its provenance row names it: `style`, `rules:2`, ...
-fn parts_of(p: &LayerParts) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut flag = |name: &str, on: bool| {
-        if on {
-            out.push(name.into());
-        }
-    };
-    flag("style", p.style.is_some());
-    flag("person", p.person.is_some());
-    flag("rule", p.rule.is_some());
-    for (name, n) in [
-        ("notes", p.notes.len()),
-        ("playbooks", p.playbooks.len()),
-        ("rules", p.rules.len()),
-        ("facts", p.facts.len()),
-        ("never", p.never.len()),
-        ("examples", p.examples.len()),
-    ] {
-        if n > 0 {
-            out.push(format!("{name}:{n}"));
-        }
-    }
-    out
-}
-
-fn elapsed_ms(since: Instant) -> u64 {
-    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-fn row(name: &str, plugin: Option<&str>, rank: usize) -> Value {
-    json!({"plugin": plugin, "name": name, "rank": rank})
-}
-
 impl Core {
     /// The voice of a manual draft from the layer list (spec 2a): `None` when "Use my voice" is
-    /// off or no layer but Connect defaults is on. The built-in layer's kb presearch and the
-    /// reply-context gather run at the same time; private sources are barred by the gather.
+    /// off, or when no layer gave anything and no source was asked.
     async fn draft_voice(
         &self,
         of: &DraftOf<'_>,
@@ -1203,178 +1124,30 @@ impl Core {
         texts: &prompts::FullTexts,
         thread: &[Record],
         cancel: &CancellationToken,
-    ) -> Result<Option<DraftVoice>> {
-        let (w, c, source) = (of.workspace, of.account, of.source);
-        let window = &of.conversation.message_ids;
+    ) -> Result<Option<VoiceAssembly>> {
         if opts.use_voice == Some(false) {
             return Ok(None);
         }
-        let listing = self.reply_source_listing().await;
-        let layers: Vec<Layer> = read_layers(&*self.repo()?, &w.id, &listing)
-            .into_iter()
-            .filter(|l| l.on && l.key != LayerKey::Defaults)
-            .collect();
-        if layers.is_empty() {
-            return Ok(None);
-        }
-        let rule = self.draft_rule(w, source)?;
-        let chat = match source.data["chatId"].as_str() {
-            Some(id) => self
-                .repo()?
-                .record("catalog", "chats", Some(&c.id), None)
-                .ok()
-                .and_then(|cat| {
-                    cat.data["values"]
-                        .as_array()?
-                        .iter()
-                        .find(|e| e["id"] == id)
-                        .cloned()
-                }),
-            None => None,
-        };
-        let ask = build_ask(
-            source,
-            opts,
-            rule.as_ref(),
-            &Around {
-                thread,
-                texts: Some(texts),
-                chat: chat.as_ref(),
-                me_id: &c.user_id,
-            },
-        );
-        let person = ask["person"].as_object().map(|p| Person {
-            name: p.get("name").and_then(Value::as_str).map(String::from),
-            address: p.get("address").and_then(Value::as_str).map(String::from),
-            teams_id: p.get("teamsId").and_then(Value::as_str).map(String::from),
-        });
-        let sources: Vec<SourceUse> = layers
-            .iter()
-            .filter_map(|l| match &l.key {
-                LayerKey::Source { plugin, source } => Some(SourceUse {
-                    plugin: plugin.clone(),
-                    source: source.clone(),
-                    private: l.private,
-                    use_for: l.use_for,
-                }),
-                _ => None,
-            })
-            .collect();
-        let builtin_on = layers.iter().any(|l| l.key == LayerKey::Builtin);
-        let builtin = async {
-            if !builtin_on {
-                return Ok(None);
-            }
-            let started = Instant::now();
-            let selection = self
-                .draft_pack_selection(w, rule.as_ref(), source, texts, cancel)
-                .await?;
-            Ok::<_, WorkspaceError>(Some((selection, elapsed_ms(started))))
-        };
-        let gather = async {
-            if sources.is_empty() {
-                GatherResult::default()
-            } else {
-                self.gather_reply_context(ask, sources, Recipients::Chat { verdict: None })
-                    .await
-            }
-        };
-        let (builtin, gathered) = tokio::join!(builtin, gather);
-        let builtin = builtin?;
-
-        let mut inputs = Vec::new();
-        let mut rows = Vec::new();
-        let mut used_builtin = false;
-        for l in &layers {
-            match &l.key {
-                LayerKey::Builtin => {
-                    let mut r = row(&l.name, None, l.rank);
-                    let (selection, ms) = builtin.clone().unwrap_or((None, 0));
-                    let Some(selection) = selection else {
-                        // On, but no Reply skill pack is set up: it shaped nothing.
-                        r["skipped"] = "not ready".into();
-                        rows.push(r);
-                        continue;
-                    };
-                    let parts = LayerParts::from_selection(&selection);
-                    r["parts"] = json!(parts_of(&parts));
-                    r["ms"] = ms.into();
-                    rows.push(r);
-                    used_builtin = true;
-                    inputs.push(LayerInput {
-                        name: l.name.clone(),
-                        plugin: None,
-                        rank: l.rank,
-                        caps: LayerCaps::builtin(),
-                        parts,
-                    });
-                }
-                LayerKey::Source { plugin, source } => {
-                    let id = format!("{plugin}:{source}");
-                    let mut r = row(&l.name, Some(plugin), l.rank);
-                    let status = gathered.sources.iter().find(|s| s.id == id);
-                    let answer = gathered.answers.iter().find(|a| a.id == id);
-                    match (status.map(|s| &s.status), answer) {
-                        (Some(Status::Answered { ms }), Some(a)) => {
-                            let parts = LayerParts::from_answer(&a.answer);
-                            r["parts"] = json!(parts_of(&parts));
-                            r["ms"] = (*ms).into();
-                            inputs.push(LayerInput {
-                                name: l.name.clone(),
-                                plugin: Some(plugin.clone()),
-                                rank: l.rank,
-                                caps: LayerCaps::plugin(),
-                                parts,
-                            });
-                        }
-                        (Some(Status::Skipped(skip)), _) => r["skipped"] = skip.reason().into(),
-                        // Every source given comes back with a status.
-                        _ => r["skipped"] = "error".into(),
-                    }
-                    rows.push(r);
-                }
-                LayerKey::Examples => {
-                    let started = Instant::now();
-                    let window: HashSet<String> = window.iter().cloned().collect();
-                    let r = self.repo()?;
-                    let examples = examples_for(&r, &r.scope_of(w, c)?, person.as_ref(), &window);
-                    let parts = LayerParts::from_examples(examples);
-                    let mut r = row(&l.name, None, l.rank);
-                    r["parts"] = json!(parts_of(&parts));
-                    r["ms"] = elapsed_ms(started).into();
-                    rows.push(r);
-                    if !parts.examples.is_empty() {
-                        inputs.push(LayerInput {
-                            name: l.name.clone(),
-                            plugin: None,
-                            rank: l.rank,
-                            caps: LayerCaps::plugin(),
-                            parts,
-                        });
-                    }
-                }
-                LayerKey::Defaults => {}
-            }
-        }
-        // Nothing to say: no layer gave anything and no source was asked (a draft as today).
-        if inputs.is_empty()
-            && !layers
-                .iter()
-                .any(|l| matches!(l.key, LayerKey::Source { .. }))
-        {
-            return Ok(None);
-        }
-        let pinned = rule
+        let rule = self.draft_rule(of.workspace, of.source)?;
+        let pin = rule
             .as_ref()
             .map_or(PlaybookRef::Auto, |r| parse_playbook_ref(&r.playbook));
-        let given = !inputs.is_empty();
-        let merged = merge(inputs, pinned);
-        Ok(Some(DraftVoice {
-            rendered: given.then(|| render(&merged)),
-            merged,
-            rows,
-            builtin: used_builtin,
-        }))
+        let voice = self
+            .assemble_voice(VoiceRequest {
+                purpose: VoicePurpose::of_draft(opts),
+                workspace: of.workspace,
+                account: of.account,
+                source: of.source,
+                rule: rule.as_ref(),
+                pin,
+                texts,
+                thread,
+                window: &of.conversation.message_ids,
+                audience: Audience::default(),
+                cancel,
+            })
+            .await?;
+        Ok(voice.recorded.then_some(voice))
     }
 }
 
@@ -3364,6 +3137,80 @@ mod tests {
             "{layers}"
         );
         assert_eq!(d.data["options"]["skill"], false);
+    }
+
+    /// A built-in layer whose pack selection errors is skipped; the draft goes ahead (CR-021).
+    #[tokio::test]
+    async fn cr021_builtin_error_skips_layer() {
+        use crate::workspace::twin::pack::UnavailableReason;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let k = knowledge();
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone()],
+            replies: HashMap::from([(
+                "knowledge:notes".into(),
+                Reply::Answer(json!({"style": "Short."}), Duration::ZERO),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources);
+        store_layers(
+            &core,
+            json!({"layers": [{"key": "builtin", "on": true}, row(&k, true, "organisation")], "seen": true}),
+        );
+        // Autopilot's settings can no longer be read: the pack selection errors.
+        vault_skill(&core, vault.path());
+        rusqlite::Connection::open(dir.path().join("workspace.sqlite"))
+            .unwrap()
+            .execute(
+                "UPDATE records SET updated_at='unreadable' WHERE kind=?1",
+                [crate::workspace::twin::KIND_TWIN_SETTINGS],
+            )
+            .unwrap();
+
+        draft_m3(&core, json!({})).await;
+        let d = draft(&core, "ai:m3").expect("the draft goes ahead");
+        let layers = &d.data["provenance"]["voice"]["layers"];
+        assert_eq!(layers[0]["name"], "Reply skill (folder)", "{layers}");
+        assert_eq!(layers[0]["skipped"], "error", "{layers}");
+        assert_eq!(layers[1]["skipped"], Value::Null, "{layers}");
+        assert!(voice_of(&fake.calls()[0]).contains("Short."));
+        assert_eq!(d.data["options"]["skill"], false);
+
+        let w = core.repo().unwrap().workspace("personal").unwrap();
+        let c = connection_of(&core);
+        let source = core
+            .repo()
+            .unwrap()
+            .record("message", "m3", Some(ACCT), None)
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let voice = core
+            .assemble_voice(VoiceRequest {
+                purpose: VoicePurpose::Draft,
+                workspace: &w,
+                account: &c,
+                source: &source,
+                rule: None,
+                pin: PlaybookRef::Auto,
+                texts: &prompts::FullTexts::default(),
+                thread: std::slice::from_ref(&source),
+                window: &[],
+                audience: Audience::default(),
+                cancel: &cancel,
+            })
+            .await
+            .expect("the voice is assembled");
+        assert!(
+            matches!(
+                voice.builtin,
+                BuiltinStatus::Unavailable(UnavailableReason::Error(_))
+            ),
+            "{:?}",
+            voice.builtin
+        );
     }
 
     #[tokio::test]
