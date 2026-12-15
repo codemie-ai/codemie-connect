@@ -1144,7 +1144,7 @@ impl Core {
             covered: covered.as_ref(),
             tasks: shown_tasks.as_deref(),
         };
-        let built = context::build(&*self.repo()?, &run, &reading)?;
+        let mut built = context::build(&*self.repo()?, &run, &reading)?;
         log.sources = built.sources.iter().map(Source::to_json).collect();
         let handles = built.handles();
         // What this run covers, so the next one reads only what is new.
@@ -1226,6 +1226,13 @@ impl Core {
             else {
                 return Err(AiError::new(ErrorClass::Cancelled).into());
             };
+            // Decide reads each check's result as quarantined data (spec Design item 7); a
+            // workflow with no checks never reaches this block, so its Decide input is
+            // unchanged.
+            let items = context::check_items(&results);
+            if !items.is_empty() {
+                built.input["checks"] = items.into();
+            }
             log.checks = results;
             extract_cost = cost;
             log.cost_usd = (cost > 0.0).then_some(cost);
@@ -5941,6 +5948,40 @@ mod tests {
                 {"id": "active", "label": "Check active", "value": "EPM-2", "result": "no", "note": "closed"},
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn check_items_are_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[("exists", Some("<script>EPM-1"))])),
+            Ok(decision(json!("decline"), "No such project.", Some("No."))),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists"]);
+        // The test plugin answers directly, bypassing the sanitising `CheckAnswer::of_plugin`
+        // a real plugin's answer goes through, so an unsanitised note proves Decide's own
+        // `<item kind="check">` block sanitises it too.
+        plugin.answer("projects", "exists", no("no such project <here>"));
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        queue_mail_run(&core, "auto-budget", "m1");
+        run_next(&core).await;
+
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "one extract run, then Decide");
+        let checks = calls[1].input["checks"]
+            .as_str()
+            .expect("checks is a quarantined block")
+            .to_string();
+        assert!(checks.starts_with("<item kind=\"check\">"), "{checks}");
+        assert!(checks.ends_with("</item>"), "{checks}");
+        assert!(checks.contains("Label: Check exists"), "{checks}");
+        assert!(checks.contains("Value: ‹script›EPM-1"), "{checks}");
+        assert!(checks.contains("Result: no"), "{checks}");
+        assert!(checks.contains("Note: no such project ‹here›"), "{checks}");
     }
 
     #[tokio::test]
