@@ -924,11 +924,22 @@ pub fn validate(a: &Automation) -> Result<()> {
     }
     {
         let mut seen_checks = HashSet::new();
+        let mut seen_ids = HashSet::new();
         for c in &a.checks {
             if !seen_checks.insert((c.plugin.as_str(), c.id.as_str())) {
                 return Err(invalid_at(
                     "checks",
                     format!("Check \"{}:{}\" is used more than once.", c.plugin, c.id),
+                ));
+            }
+            // The extract run and the Call step key a check's value by its id alone.
+            if !seen_ids.insert(c.id.as_str()) {
+                return Err(invalid_at(
+                    "checks",
+                    format!(
+                        "Two plugins offer a check called \"{}\": choose only one of them.",
+                        c.id
+                    ),
                 ));
             }
         }
@@ -2141,11 +2152,18 @@ mod tests {
         a.checks = vec![check("ready", "a"), check("ready", "a")];
         assert_eq!(validate(&a).unwrap_err().field.as_deref(), Some("checks"));
 
+        // The same check id from two plugins is refused: the extract run and the Call step key
+        // values by check id, so both would get one value.
+        a.checks = vec![check("ready", "a"), check("other", "a")];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
+        assert!(err.message.contains("\"a\""), "{}", err.message);
+
         // 3 unique checks on an outcome workflow are accepted.
         a.checks = vec![
             check("ready", "a"),
             check("ready", "b"),
-            check("other", "a"),
+            check("other", "c"),
         ];
         assert!(validate(&a).is_ok());
     }

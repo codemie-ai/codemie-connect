@@ -2107,6 +2107,71 @@ pub(crate) mod tests {
         assert_eq!(error.note, "cannot tell");
     }
 
+    /// Spec Design 10, AC5: a mail value with shell syntax, quotes, spaces and `--flags` goes
+    /// through `ask_check` to the test plugin's script, which forwards it to its second program;
+    /// that program sees `--` and then the value as one operand, and nothing in it runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_check_forwards_the_value_as_one_operand() {
+        use crate::plugins::testkit::CheckPlugin;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists");
+        install_check(&s, "ready", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+        let argv_log = s
+            .manager
+            .paths
+            .data_of("ready")
+            .join("store/cache/argv.log");
+
+        let marker_dir = tempfile::tempdir().unwrap();
+        let marker = format!("$(touch {}/pwn); x", marker_dir.path().display());
+        for value in [
+            "--config=/x",
+            "yes \"quoted\" 'single' a  b",
+            marker.as_str(),
+            "-n",
+            "`id` && echo hi | cat > /tmp/x",
+        ] {
+            let _ = std::fs::remove_file(&argv_log);
+            ask(&s, "ready", value).await.unwrap();
+            let logged = std::fs::read_to_string(&argv_log).unwrap();
+            let lines: Vec<&str> = logged.lines().collect();
+            assert_eq!(lines, ["--", value], "value {value:?}");
+        }
+        assert!(
+            !marker_dir.path().join("pwn").exists(),
+            "the shell-injection value must never run as a command"
+        );
+    }
+
+    /// The `.ps1` value path (spec Design 1, 5, AC5): through `ask_check`, the test plugin's
+    /// `.ps1` check reads the value from `CONNECT_CHECK_VALUE`, with no argv at all.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ask_check_ps1_reads_the_value_from_connect_check_value() {
+        use crate::plugins::services::checks::CheckResultKind;
+        use crate::plugins::testkit::CheckPlugin;
+
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        let check = CheckPlugin::new("project_exists").ps1();
+        install_check(&s, "ready", check.uses(), &check.main_js(), true);
+        s.manager.reload().await;
+        let argv_log = s
+            .manager
+            .paths
+            .data_of("ready")
+            .join("store/cache/argv.log");
+
+        let value = "yes \"quoted\" $(whoami) --flag; a b";
+        let answer = ask(&s, "ready", value).await.unwrap();
+        assert_eq!(answer.result, CheckResultKind::Yes, "{answer:?}");
+        let logged = std::fs::read_to_string(&argv_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines, ["argc=0".to_string(), format!("val={value}")]);
+    }
+
     /// Takes about 40 s: the first call's script keeps running past its caller's 30 s.
     #[cfg(unix)]
     #[tokio::test]

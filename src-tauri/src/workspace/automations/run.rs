@@ -5863,6 +5863,88 @@ mod tests {
             .contains("could not be verified"));
     }
 
+    /// A value the extract run left null, or one `accept_value` rejects (a leading `-` with no
+    /// pattern), is never sent to the plugin: the check is an error saying the value was not
+    /// found, and Decide reads "Value: not found".
+    #[tokio::test]
+    async fn value_not_found_or_rejected_is_error_and_not_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(extracted(&[("exists", None), ("active", Some("-rf"))])),
+            Ok(decision(json!("decline"), "Unverified.", Some("No."))),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists", "active"]);
+        plugin.answer("projects", "exists", yes("found"));
+        plugin.answer("projects", "active", yes("found"));
+        save(&core, budget_with_checks(&["exists", "active"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for -rf.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        assert!(check_calls(&plugin).is_empty(), "the plugin is never asked");
+        let run = run_of(&core, &jid);
+        for c in run.data["checks"].as_array().unwrap() {
+            assert_eq!(c["result"], "error", "{c}");
+            assert_eq!(c["value"], Value::Null, "{c}");
+            assert_eq!(c["note"], NOT_FOUND_NOTE, "{c}");
+        }
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "one extract run, then Decide");
+        let checks = calls[1].input["checks"].as_str().unwrap().to_string();
+        assert_eq!(checks.matches("Value: not found").count(), 2, "{checks}");
+        assert!(!checks.contains("-rf"), "{checks}");
+    }
+
+    /// An extract run that answers no JSON leaves every check an error saying the value could
+    /// not be read; the plugin is never asked, and Decide still runs.
+    #[tokio::test]
+    async fn unreadable_extract_is_error_and_not_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![
+            Ok(RunOutcome {
+                structured: None,
+                text: "not json".into(),
+                usage: Usage::default(),
+                cost_usd: Some(0.004),
+                duration_ms: 400,
+                model: Some("claude-haiku-4-5".into()),
+            }),
+            Ok(decision(json!("decline"), "Unverified.", Some("No."))),
+        ]));
+        let graph = Arc::new(FakeGraph::default());
+        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        seed(&core);
+        let plugin = checks_plugin(&core, &["exists"]);
+        plugin.answer("projects", "exists", yes("found"));
+        save(&core, budget_with_checks(&["exists"])).await;
+        budget_mail(&core, &graph, "m1", BASE, "Budget for EPM-1.");
+        let jid = queue_mail_run(&core, "auto-budget", "m1");
+        let done = run_next(&core).await;
+        assert_eq!(done.state, "succeeded", "{:?}", done.result);
+
+        assert!(check_calls(&plugin).is_empty(), "the plugin is never asked");
+        let run = run_of(&core, &jid);
+        assert_eq!(run.data["checks"][0]["result"], "error");
+        assert_eq!(run.data["checks"][0]["value"], Value::Null);
+        assert_eq!(run.data["checks"][0]["note"], NOT_READ_NOTE);
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "the extract run, then Decide");
+        assert_eq!(calls[1].system, prompts::OUTCOME_SYSTEM);
+        let checks = calls[1].input["checks"].as_str().unwrap().to_string();
+        assert!(checks.contains("Value: not found"), "{checks}");
+        assert!(
+            checks.contains("Note: the value could not be read"),
+            "{checks}"
+        );
+    }
+
+    const NOT_FOUND_NOTE: &str = "the value was not found in the mail";
+    const NOT_READ_NOTE: &str = "the value could not be read from the mail";
+
     #[tokio::test]
     async fn earlier_yes_or_no_is_reused_error_is_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -5998,10 +6080,42 @@ mod tests {
         }
     }
 
-    /// A check held open by the test plugin's script (value "slow") holds no Claude permit and
-    /// no lock: another Claude run through the core's runner completes meanwhile, and the
-    /// workspace store stays usable. Stop then ends the held
-    /// run with no record and no Decide.
+    /// A [`FakeRunner`] behind a Claude permit pool of one, as `CliRunner` holds a permit for
+    /// the whole of a run: a run that starts while another holds the permit waits for it.
+    struct PermitRunner {
+        inner: Arc<FakeRunner>,
+        permits: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl crate::ai::runner::ClaudeRunner for PermitRunner {
+        fn run<'a>(
+            &'a self,
+            spec: RunSpec,
+            profile: &'a crate::ai::profiles::AiProfile,
+            cancel: tokio_util::sync::CancellationToken,
+            on_event: Box<dyn Fn(crate::ai::stream::RunEvent) + Send>,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            std::result::Result<RunOutcome, crate::ai::stream::AiError>,
+        > {
+            Box::pin(async move {
+                let _permit = tokio::select! {
+                    p = self.permits.clone().acquire_owned() => p.unwrap(),
+                    _ = cancel.cancelled() => {
+                        return Err(crate::ai::stream::AiError::new(
+                            crate::ai::stream::ErrorClass::Cancelled,
+                        ))
+                    }
+                };
+                self.inner.run(spec, profile, cancel, on_event).await
+            })
+        }
+    }
+
+    /// AC6: a check held open by the test plugin's script (value "slow") holds no Claude permit
+    /// and no lock. With one Claude permit in all, a second automation's run (its own Decide)
+    /// completes meanwhile, and the workspace store stays usable. Stop then ends the held run
+    /// with no record and no Decide.
     #[cfg(unix)]
     #[tokio::test]
     async fn check_wait_holds_no_claude_permit() {
@@ -6011,10 +6125,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(FakeRunner::new(vec![
             Ok(extracted(&[("project_exists", Some("slow"))])),
-            Ok(brief_answer()),
+            Ok(decision(json!("approve"), "Fine.", Some("Approved."))),
         ]));
+        let runner = Arc::new(PermitRunner {
+            inner: fake.clone(),
+            permits: Arc::new(tokio::sync::Semaphore::new(1)),
+        });
         let graph = Arc::new(FakeGraph::default());
-        let core = test_core_with_graph(dir.path(), fake.clone(), ready(), graph.clone());
+        let core = test_core_with_graph(dir.path(), runner, ready(), graph.clone());
         seed(&core);
         let s = Setup::over(core.clone());
         let check = CheckPlugin::new("project_exists");
@@ -6023,6 +6141,11 @@ mod tests {
         let mut workflow = budget_workflow();
         workflow["checks"] = json!([{"plugin": "projects", "id": "project_exists"}]);
         save(&core, workflow).await;
+        // A second automation on the same mail, with no checks: its run is Decide alone.
+        let mut other = budget_workflow();
+        other["id"] = "auto-other".into();
+        other["name"] = "Other budget requests".into();
+        save(&core, other).await;
         budget_mail(&core, &graph, "m1", BASE, "Budget for slow.");
         let held_jid = queue_mail_run(&core, "auto-budget", "m1");
         let claimed = core.repo().unwrap().claim(now()).unwrap().unwrap();
@@ -6038,23 +6161,30 @@ mod tests {
         .await;
         assert!(waited.is_ok(), "the extract run started");
 
-        // The job scheduler runs one automation at a time, so the other run is a Claude run
-        // through the same core's runner, as another automation's Decide would make it.
-        let profile = ready().remove(0);
-        let mut spec = fake.calls()[0].clone();
-        spec.system = AUTOMATION_SYSTEM.into();
-        let other = tokio::time::timeout(
+        // The job queue claims one automation run at a time, so the second automation's job is
+        // marked claimed here, as the queue would once it lets two run, and run the same way.
+        let other_jid = queue_mail_run(&core, "auto-other", "m1");
+        let mut other_job = job(&core, &other_jid);
+        other_job.state = "running".into();
+        other_job.attempts += 1;
+        other_job.lease_until = Some(now() + 300);
+        core.repo().unwrap().save_job(&other_job).unwrap();
+        tokio::time::timeout(
             Duration::from_secs(10),
-            core.runner.run(
-                spec,
-                &profile,
-                tokio_util::sync::CancellationToken::new(),
-                Box::new(|_| {}),
-            ),
+            core.clone().run_claimed_job(other_job),
         )
         .await
-        .expect("another Claude run is not held back by the check");
-        assert!(other.is_ok(), "{other:?}");
+        .expect("the second automation's Claude run is not held back by the check");
+        let other_done = job(&core, &other_jid);
+        assert_eq!(other_done.state, "succeeded", "{:?}", other_done.result);
+        let calls = fake.calls();
+        assert_eq!(
+            calls.len(),
+            2,
+            "the held run's extract, then the other's Decide"
+        );
+        assert_eq!(calls[1].system, prompts::OUTCOME_SYSTEM);
+        assert_eq!(run_of(&core, &other_jid).data["status"], "ok");
         // Nor is the workspace's store.
         assert!(core.repo().unwrap().jobs().is_ok());
         assert!(!held.is_finished(), "the check still waits");
