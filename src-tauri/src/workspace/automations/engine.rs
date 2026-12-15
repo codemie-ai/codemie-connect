@@ -770,20 +770,7 @@ impl Core {
                 let was_on = previous.as_ref().is_some_and(|p| {
                     p.data["deliver"]["today"] == true && p.data["enabled"] != false
                 });
-                let mut card = None;
-                if a.enabled && a.deliver.today && !was_on {
-                    let mut w = r.workspace(PERSONAL)?;
-                    if !w.layout.iter().any(|id| id == "automations")
-                        && w.layout.len() < MAX_WIDGETS
-                    {
-                        w.layout.push("automations".into());
-                        if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
-                            h.retain(|id| id != "automations");
-                        }
-                        w.revision += 1;
-                        card = Some(w);
-                    }
-                }
+                let today_card = a.enabled && !was_on && place_today_card(&mut r, &a)?;
                 // A reply or post under way stops before it goes out when the automation may now
                 // send differently: its gate rebuilds the rule from what is stored
                 // (`current_workflow_rule`).
@@ -795,11 +782,11 @@ impl Core {
                     })
                 });
                 let record = automation_record(&a)?;
-                r.save_automation(&record, card.as_ref())?;
+                r.save_automation(&record, None)?;
                 if sends_changed {
                     bump_send_revision(&mut r, PERSONAL)?;
                 }
-                Ok(json!({"record": record, "todayCard": card.is_some()}))
+                Ok(json!({"record": record, "todayCard": today_card}))
             }
             Operation::AutomationDelete => {
                 let aid = required(&req.data, "id", 200)?;
@@ -837,6 +824,9 @@ impl Core {
                 let mut a = stored(&r, aid)?;
                 let switched = a.enabled != enabled;
                 a.enabled = enabled;
+                if switched && enabled {
+                    place_today_card(&mut r, &a)?;
+                }
                 let record = automation_record(&a)?;
                 r.put_record(&record)?;
                 if switched {
@@ -986,6 +976,28 @@ pub(in crate::workspace) fn hold_automation_sends(r: &mut Repository, id: &str) 
     }
     r.save_automation(&automation_record(&a)?, None)?;
     bump_send_revision(r, PERSONAL)?;
+    Ok(true)
+}
+
+/// Adds the Automation results card to Today unless it is already there, the layout is full, or
+/// `a` doesn't deliver there. Returns whether the card was added. Callers decide *when* to call
+/// this (Save: turning Today delivery on or creating with it, but not on a resave that stays on;
+/// Toggle: enabled going false->true) so a card the user removed stays removed while delivery
+/// stays on.
+fn place_today_card(r: &mut Repository, a: &Automation) -> Result<bool> {
+    if !a.deliver.today {
+        return Ok(false);
+    }
+    let mut w = r.workspace(PERSONAL)?;
+    if w.layout.iter().any(|id| id == "automations") || w.layout.len() >= MAX_WIDGETS {
+        return Ok(false);
+    }
+    w.layout.push("automations".into());
+    if let Some(h) = w.today.get_mut("hidden").and_then(Value::as_array_mut) {
+        h.retain(|id| id != "automations");
+    }
+    w.revision += 1;
+    r.save_workspace(&w)?;
     Ok(true)
 }
 
@@ -1757,6 +1769,52 @@ mod engine_tests {
             .unwrap()
             .record("automation", "auto-new", None, Some(PERSONAL))
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn toggling_a_new_today_workflow_on_adds_its_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        let layout = |core: &Core| core.repo().unwrap().workspace(PERSONAL).unwrap().layout;
+        {
+            let mut r = core.repo().unwrap();
+            let mut w = r.workspace(PERSONAL).unwrap();
+            w.layout = vec!["brief".into()];
+            r.save_workspace(&w).unwrap();
+        }
+        let mut off = schedule_json();
+        off["enabled"] = false.into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, off))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
+        assert_eq!(layout(&core), vec!["brief"]);
+        core.request(mutation(
+            &core,
+            Operation::AutomationToggle,
+            json!({"id": "auto-schedule", "enabled": true}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(layout(&core), vec!["brief", "automations"]);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_saved_off_adds_no_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        core.request(mutation(&core, Operation::AutomationSave, schedule_json()))
+            .await
+            .unwrap();
+        let mut copy = schedule_json();
+        copy["id"] = "auto-copy".into();
+        copy["enabled"] = false.into();
+        let saved = core
+            .request(mutation(&core, Operation::AutomationSave, copy))
+            .await
+            .unwrap();
+        assert_eq!(saved["todayCard"], false);
     }
 
     /// A stored run of `automation` that started at `started`; `today` delivers it to Today.
