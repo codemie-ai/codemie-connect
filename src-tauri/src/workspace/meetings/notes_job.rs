@@ -383,6 +383,10 @@ impl Core {
         };
         // Without the recording feature a meeting reads as today: its Teams transcript only.
         let recorded = sources::has_ready(&m) && self.feature_active("recording");
+        if !recorded && sources::only_recorded(&m) {
+            // Queued while Meeting Recorder was on: it has no Teams transcript to read.
+            return Err(notes_need_recorder().into());
+        }
         if !saved(m.state) && !recorded {
             return Err(no_transcript().into());
         }
@@ -638,14 +642,15 @@ impl Core {
                 .iter()
                 .any(|t| t["text"].as_str().map(str::trim) == Some(title.as_str()))
         });
-        // Lines are a transcript's: only Teams tasks' lines meet the deleted Teams lines.
+        // Lines are a transcript's: only Teams tasks' lines meet the deleted Teams lines. A
+        // recording's line counts while it still holds what its task quotes.
         let recorded = sources::has_ready(&m) && self.feature_active("recording");
         let run_source = used.unwrap_or_default();
         let lines_of = |source: Source| -> HashSet<u64> {
             existing
                 .iter()
                 .filter(|t| t["source"].as_str().unwrap_or("teams") == source.as_str())
-                .filter_map(|t| t["line"].as_u64())
+                .filter_map(|t| notes::held_line(t, source, &segments))
                 .collect()
         };
         let on_board = lines_of(Source::Teams);

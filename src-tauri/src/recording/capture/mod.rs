@@ -74,6 +74,9 @@ pub const HEALTH_EVERY: Duration = Duration::from_millis(250);
 pub const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Written into a part's work folder when transcribing it failed: it isn't tried again.
 pub const TRANSCRIBE_ERROR: &str = "transcribe.error";
+/// A part's cut, in its work folder: Unix ms past which its audio belongs to no meeting of the
+/// part (the call ended, or the next one began, before the recording stopped).
+pub const UNTIL: &str = "until.ms";
 /// The tracks, in the order [`SessionMeta::tracks`] lists them.
 pub(crate) const TRACKS: [&str; 2] = ["mic", "remote"];
 
@@ -256,6 +259,26 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 pub(crate) fn read_meta(dir: &Path) -> Option<SessionMeta> {
     serde_json::from_slice(&fs::read(dir.join(META)).ok()?).ok()
+}
+
+/// Writes part `dir`'s cut ([`UNTIL`]) at `until` (Unix ms), when that is over a second before
+/// `meta` says it stopped.
+pub(crate) fn cut_at(dir: &Path, meta: &SessionMeta, until: i64) {
+    if meta.end.is_none_or(|end| until + 1000 >= end) {
+        return;
+    }
+    if let Err(e) = write_synced(&dir.join(UNTIL), until.to_string().as_bytes()) {
+        note(&format!("{}'s cut wasn't written: {e}", dir.display()));
+    }
+}
+
+/// Part `dir`'s cut ([`UNTIL`]), when it has one.
+pub(crate) fn cut_of(dir: &Path) -> Option<i64> {
+    fs::read_to_string(dir.join(UNTIL))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn now_ms() -> i64 {
@@ -906,27 +929,29 @@ pub fn system_sources() -> Result<Sources> {
 
 /// Record now's sources for any call: the microphone and what the computer plays. On macOS a
 /// global tap that leaves Connect's own process out; on Windows the default output's loopback,
-/// Connect's own output included (it plays none).
-pub fn any_sources() -> Result<Sources> {
+/// Connect's own output included (it plays none). `room`: a meeting in the room, whose mic is
+/// recorded all the time, whatever app holds a microphone.
+pub fn any_sources(room: bool) -> Result<Sources> {
     #[cfg(target_os = "macos")]
     {
         if !super::permissions::taps_supported() {
             return Err("Recording needs macOS 14.2 or later.".into());
         }
         Ok(Sources {
-            mic: Box::new(mic::Mic::any()),
+            mic: Box::new(mic::Mic::any(room)),
             remote: Box::new(tap_macos::SystemTap::new()),
         })
     }
     #[cfg(windows)]
     {
         Ok(Sources {
-            mic: Box::new(mic::Mic::any()),
+            mic: Box::new(mic::Mic::any(room)),
             remote: Box::new(loopback_windows::Loopback::system()),
         })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
+        let _ = room;
         Err("Recording needs macOS or Windows.".into())
     }
 }

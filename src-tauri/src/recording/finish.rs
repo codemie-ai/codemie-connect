@@ -467,7 +467,10 @@ pub fn finish(
         done += range.len();
     }
     (pass.yield_to)(share(done), tx);
-    pieces.retain(|(_, p)| keep(p));
+    // What was said past the part's cut (the call ended, or the next began, before the recording
+    // stopped) belongs to no meeting of it: neither its live text nor what was decoded is kept.
+    let cut = capture::cut_of(work).map(|until| (until - meta.start) as f64 / 1000.0);
+    pieces.retain(|(_, p)| keep(p) && cut.is_none_or(|cut| p.start < cut));
     pieces.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
     let (me, theirs): (Vec<_>, Vec<_>) = pieces.into_iter().partition(|(t, _)| *t == Track::Me);
     let theirs: Vec<Piece> = theirs.into_iter().map(|(_, p)| p).collect();
@@ -1056,6 +1059,43 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// The call ended at 5 s but the recording stopped later: what was said after the cut, live or
+    /// decoded, isn't in the transcript.
+    #[test]
+    fn final_pass_drops_what_was_said_past_the_cut() {
+        let home = tempfile::tempdir().unwrap();
+        let meeting = home.path().join("meeting");
+        // Three remote utterances (at 1, 4 and 7 s); live heard none of them.
+        let work = part(
+            home.path(),
+            "2027-01-15_100000",
+            &[],
+            &utterances(3, 2.0, 1.0),
+        );
+        fs::write(work.join(capture::UNTIL), (START_MS + 5000).to_string()).unwrap();
+        let script = Arc::new(Script::default());
+        *script.pieces.lock().unwrap() = [said("One."), said("Two."), said("Three.")].into();
+        let log = Log::default();
+        let segments = run(&work, &meeting, &mut transcriber(&script, &log), false).unwrap();
+        let text: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, ["One.", "Two."]);
+    }
+
+    /// A cut is written only when it falls over a second before the part stopped.
+    #[test]
+    fn a_cut_is_written_only_well_before_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = SessionMeta {
+            start: START_MS,
+            end: Some(START_MS + 60_000),
+            ..Default::default()
+        };
+        capture::cut_at(dir.path(), &meta, START_MS + 59_500);
+        assert_eq!(capture::cut_of(dir.path()), None, "a Stop's own second");
+        capture::cut_at(dir.path(), &meta, START_MS + 30_000);
+        assert_eq!(capture::cut_of(dir.path()), Some(START_MS + 30_000));
     }
 
     #[test]

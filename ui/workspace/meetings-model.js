@@ -732,6 +732,37 @@ export function lineAt(segments, ref) {
   return lastAtOrBefore(segments, parts[0] * 3600 + parts[1] * 60 + parts[2]);
 }
 
+/** The lines transcript view `src` (`teams`, `recording` or `best`) shows of a transcript read
+ *  (`meeting_read {part: transcript}`), in its order; with one source, that one's whatever `src`
+ *  asks. A recording's and Best of both's `start` is in seconds from their first line, as the
+ *  notes job numbered the transcript it was given (sources.rs `to_segments`); Teams' already is. */
+export function viewLines(t, src) {
+  const teams = Array.isArray(t?.segments) ? t.segments : [];
+  const rec = (Array.isArray(t?.recording) ? t.recording : []).flatMap(x => x.segments || []);
+  const view = !rec.length ? 'teams' : !teams.length ? 'recording' : src;
+  if (view !== 'recording' && view !== 'best') return teams;
+  const lines = view === 'best' && Array.isArray(t.combined) ? t.combined.map(x => ({ ...x, start: x.at })) : rec;
+  const base = Number(lines[0]?.start) || 0;
+  return lines.map(x => ({ ...x, start: (Number(x.start) - base) / 1000 }));
+}
+
+/** The line of `lines` a task's `quote` is on now: its saved `line` while that line still says
+ *  it, else the line that does (the `speaker`'s first, then the nearest to `line`); -1 when none
+ *  does. Deleting a recorded part numbers the lines after it again, so a saved line alone can
+ *  point at another remark. */
+export function quoteLine(lines, line, quote, speaker = '') {
+  const q = String(quote ?? '').trim();
+  const says = i => String(lines[i]?.text ?? '').trim() === q;
+  if (says(line)) return line;
+  let best = -1;
+  let score = Infinity;
+  lines.forEach((x, i) => {
+    const s = (x.name === speaker ? 0 : lines.length) + Math.abs(i - line);
+    if (says(i) && s < score) [best, score] = [i, s];
+  });
+  return best;
+}
+
 // ---------------------------------------------------------------- hash (R6)
 
 /** The app's routes, as hashes name them. */

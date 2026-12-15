@@ -59,13 +59,13 @@ const TRANSCRIPT = {
 const reads = transcript => () => ({ transcript, files: { files: [] }, docs: { 'meeting-notes': { text: '# Notes' } } });
 const page = (s, view = {}, transcript = TRANSCRIPT) => meetings(s, { state: { meetings: { ...newMeetingsView(), selected: 'sync', ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads: reads(transcript), dock: { layouts: {}, locked: false } });
 
-function harness(s, { answers = {}, dialog = null } = {}) {
+function harness(s, { answers = {}, dialog = null, transcript = null } = {}) {
   const calls = { mutate: [], modals: [], toasts: [] };
   const prefs = [];
   const state = { route: 'meetings', meetings: { ...newMeetingsView(), selected: 'sync' }, tasks: newTasksView() };
   const ctl = createMeetingsController({
     state, snap: () => s,
-    store: { query: async () => null },
+    store: { query: async (op, data) => (data?.part === 'transcript' ? transcript : null) },
     mutate: async (op, data) => {
       calls.mutate.push([op, data]);
       if (answers[op] instanceof Error) throw answers[op];
@@ -177,10 +177,28 @@ test('files tab lists recording parts and whether audio was kept', () => {
   const html = page(snapshot({ records: [meetingRec()] }), { tab: 'files' });
   assert.ok(html.includes('Recording · part 1'));
   assert.ok(html.includes(`recording/${STAMP}/`));
-  assert.ok(html.includes('Audio deleted after transcription'));
-  const s = snapshot({ records: [meetingRec()] });
-  s.settings.meetings.recording = { ...(s.settings.meetings.recording || {}), keepAudio: true };
-  assert.ok(page(s, { tab: 'files' }).includes('mic.wav · remote.wav'));
+  // What became of a part's audio is the part's own, never Keep audio files as it is now.
+  const said = audio => ({ ...TRANSCRIPT, recording: TRANSCRIPT.recording.map(x => ({ ...x, audio })) });
+  for (const keepAudio of [false, true]) {
+    const s = snapshot({ records: [meetingRec()] });
+    s.settings.meetings.recording = { ...(s.settings.meetings.recording || {}), keepAudio };
+    const kept = page(s, { tab: 'files' }, said('kept'));
+    assert.ok(kept.includes('mic.wav · remote.wav') && kept.includes('kept (Keep audio files was on)'), `kept, the setting ${keepAudio}`);
+    const deleted = page(s, { tab: 'files' }, said('deleted'));
+    assert.ok(deleted.includes('Audio deleted after transcription') && !deleted.includes('mic.wav'), `deleted, the setting ${keepAudio}`);
+    // Not said (a read without it): neither kept nor deleted is claimed.
+    const unknown = page(s, { tab: 'files' });
+    assert.ok(unknown.includes('Audio kept or deleted when transcribed'), `unknown, the setting ${keepAudio}`);
+    assert.doesNotMatch(unknown, /mic\.wav · remote\.wav|Audio deleted after transcription/);
+  }
+  // A failed part keeps its audio for Retry.
+  const failed = page(snapshot({ records: [meetingRec({ recordings: [part({ state: 'failed', error: { code: 'speech_failed', message: 'x' } })] })] }), { tab: 'files' });
+  assert.ok(failed.includes('Kept for Retry'));
+  assert.doesNotMatch(failed, /Audio deleted after transcription/);
+  // A part whose devices captured nothing has no audio to keep.
+  const lost = page(snapshot({ records: [meetingRec({ recordings: [part({ state: 'failed', error: { code: 'recording_failed', message: 'x' } })] })] }), { tab: 'files' });
+  assert.ok(lost.includes('No audio captured'));
+  assert.doesNotMatch(lost, /Kept for Retry|Audio · 2 tracks/);
   // A part being transcribed shows how far it is.
   const busy = snapshot({ records: [meetingRec({ recordings: [part({ state: 'transcribing' })] })], recorder: { state: 'transcribing', stamp: STAMP, meetingId: 'sync', progress: 0.62 } });
   assert.ok(page(busy, { tab: 'files' }).includes('Transcribing your recording · 62%'));
@@ -302,7 +320,7 @@ test('fixture: a recording task quotes the recording, not the Teams line of the 
 });
 
 test('fixture: show in the transcript switches to the task\'s source and marks its line', async () => {
-  const h = harness(snapshot({ records: recorded() }));
+  const h = harness(snapshot({ records: recorded() }), { transcript: RECORDED.transcript });
   h.state.meetings.trSource = 'teams';
   await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '0', src: 'recording' }));
   assert.equal(h.state.meetings.trSource, 'recording');
@@ -311,6 +329,54 @@ test('fixture: show in the transcript switches to the task\'s source and marks i
   assert.match(html, /class="ws-mtg-line[^"]*ws-mtg-focus" id="meeting-line-0"/);
   await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '2', src: 'best' }));
   assert.equal(h.state.meetings.trSource, 'best');
+});
+
+test('a note’s time opens its moment in the transcript the notes were made from', async () => {
+  const notesOf = (d, text, view = {}) => meetings(snapshot({ records: [meetingRec({ docs: [d] })] }), { state: { meetings: { ...newMeetingsView(), selected: 'sync', tab: 'notes', ...view }, tasks: newTasksView() }, now: NOW, banners: '', reads: () => ({ transcript: TRANSCRIPT, files: { files: [] }, docs: { 'meeting-notes': { text }, 'meeting-notes@1': { text } } }), dock: { layouts: {}, locked: false } });
+  const time = html => html.match(/<button type="button" class="ws-md-ts"[^>]*>/)?.[0] || '';
+  assert.match(time(notesOf(doc('recording'), 'Decided [00:05].')), /data-action="meeting-goto-line" data-t="00:05" data-src="recording"/);
+  assert.match(time(notesOf(doc('combined'), 'Decided [00:05].')), /data-src="best"/);
+  assert.match(time(notesOf(doc('teams'), 'Decided [00:05].')), /data-src="teams"/);
+  assert.match(time(notesOf(doc(null), 'Decided [00:05].')), /data-src="teams"/, 'notes from before recordings: Teams');
+  // An earlier version says its own source.
+  const older = { ...doc('combined'), version: 2, versions: [{ version: 1, at: Math.floor(NOW / 1000), source: 'recording' }] };
+  assert.match(time(notesOf(older, 'Decided [00:05].', { version: { 'sync:meeting-notes': 1 } })), /data-src="recording"/);
+  // The time counts from that transcript's first line: 5 min into the recording is its third
+  // line (0:00, 0:10, 5:40 from the first), not Teams' line of that number.
+  const jump = async (src, transcript = TRANSCRIPT) => {
+    const h = harness(snapshot({ records: [meetingRec()] }), { transcript });
+    await h.ctl.handle('meeting-goto-line', control({ id: 'sync', t: '00:05', ...(src ? { src } : {}) }));
+    return [h.state.meetings.trSource, h.state.meetings.focusLine];
+  };
+  assert.deepEqual(await jump('recording'), ['recording', 2]);
+  assert.deepEqual(await jump('best'), ['best', 2]);
+  assert.deepEqual(await jump('teams'), ['teams', 0]);
+  // No source (Settings' latest notes): Teams' lines, and the Teams view shows them; a call with
+  // only its recording counts in the recording.
+  assert.deepEqual(await jump(null), ['teams', 0]);
+  assert.deepEqual(await jump(null, { segments: [], recording: TRANSCRIPT.recording }), ['teams', 2]);
+});
+
+test('a recording task’s quote finds its line after an earlier part is deleted', async () => {
+  const STAMP2 = '2026-12-09_103000';
+  const said = ['Part two begins.', 'Let us review the budget.', 'I will book the room.', 'Anything else?', 'No, thanks.'];
+  // Part 1 (three lines) is deleted: part 2's lines are numbered from 0 again.
+  const left = { segments: [], recording: [{ stamp: STAMP2, segments: said.map((text, i) => recSeg(1900 + i * 10, 1, 'Anna Koval', text, 'teamsTranscript')) }] };
+  const rec = meetingRec({ transcriptIds: [], external: null, recordings: [part({ stamp: STAMP2 })] });
+  // Found as line 4 (3 + 1) when both parts were there; line 4 now says "No, thanks."
+  const moved = task('t1', { source: 'recording', line: 4, quote: 'Let us review the budget.', speaker: 'Speaker 1' });
+  const gone = task('t2', { source: 'recording', line: 0, quote: 'Shall we start?', speaker: 'Taylor Morgan' });
+  const h = harness(snapshot({ records: [rec, moved, gone] }), { transcript: left });
+  await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '4', src: 'recording' }));
+  assert.equal(h.state.meetings.focusLine, 1, 'the line that says the quote');
+  // From the Tasks page too.
+  h.state.meetings.focusLine = null;
+  await h.ctl.open('sync', 'transcript', 4, 'recording');
+  assert.equal(h.state.meetings.focusLine, 1);
+  // The quoted part is gone: no line is marked, and the person is told.
+  await h.ctl.handle('meeting-goto-line', control({ id: 'sync', line: '0', src: 'recording' }));
+  assert.equal(h.state.meetings.focusLine, null);
+  assert.deepEqual(h.calls.toasts.at(-1), { message: 'The quoted words aren’t in the transcript any more.', tone: 'info' });
 });
 
 test('fixture: the transcript reads recording, combined and teamsStart', () => {

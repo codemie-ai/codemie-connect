@@ -219,6 +219,7 @@ This uses macOS Accessibility and Windows UI Automation, and only while a Teams 
 **Final pass**
 - Echo cancellation on the mic track uses the remote track as reference. This is the `aec3` crate (WebRTC AEC3 port, MIT/BSD), run offline after the call. It's skipped with headphones, when no echo is found.
 - Utterances already decoded live are reused; only audio that echo cancellation changed, or that live didn't reach, is decoded again.
+- A part that closed after its call ended keeps nothing said past the end (2026-12-15). A call that ends, Record now's 60 s, a Teams window that turns into the next call and sleep close the part at a time before the stop. That time is written to the part's `until.ms`. The final pass drops every utterance, live or decoded, that starts after it, and so does a pass run after a crash. Audio files kept by Keep audio files still run to the stop.
 - Speaker separation and naming follow (section 8).
 - Runs at low priority (≤ 4 threads, QoS utility, below-normal on Windows). It yields to a Teams call, recorded or not: it pauses while one is on, between utterances and between the blocks the echo canceller, the utterance cutter and the diarizer read.
 
@@ -335,6 +336,7 @@ mic.wav remote.wav        deleted after transcription unless kept ("Keep audio f
 live.jsonl                live utterances
 speaking.jsonl people.json mute.jsonl    from the window reader
 transcribe.error          when it failed
+until.ms                  when the part closed before it stopped: nothing past it is transcribed
 ```
 
 Meeting folder (existing, `~/CodeMie Connect/Meetings/<folder>/`, text only, may be synced):
@@ -445,13 +447,14 @@ transcript.combined.md    written when notes are made from Best of both (evidenc
 
   Any other app, a browser included, doesn't name the call.
 - **Speakers:** "you" for the mic track and "others" for the rest. There is no window reader.
-- **How it ends:** Stop, from the header, the tray or the meeting page. It also ends by itself 60 s after the last app other than Connect lets go of the microphone, but only if some app held it during the part. The reason is `call_ended`. Quit, sleep and the feature turning off end it as they end any part. A Teams call ending doesn't end it.
+- **A meeting in the room (2026-12-15):** when no app other than Connect holds the microphone at the moment Record now is pressed, there is no call to follow: it records the room. Your mic is recorded all the time (never silence), and only Stop ends it; an app taking the mic and letting it go meanwhile doesn't. With an app on the mic when it is pressed, it is a call, as below.
+- **How it ends:** Stop, from the header, the tray or the meeting page. A call's part also ends by itself 60 s after the last app other than Connect lets go of the microphone, but only if some app held it during the part. The reason is `call_ended`. Quit, sleep and the feature turning off end it as they end any part. A Teams call ending doesn't end it.
 - **Everything else is the same as other recordings:** one recording at a time, live transcript rules, the final pass, notes and tasks, auto-notes rules, plugin events.
 - **`recording_act {action: "record_any"}`** starts it, and the tray item **Record now** starts it too.
 
 **A Record button people find.**
 - **Top bar:** while the feature is on and nothing records, the right group shows a labelled **● Record** button instead of the icon-only mic. Its menu:
-  - **Record now**, with the line "Zoom, Google Meet or any call".
+  - **Record now**, with the line "Any call, or a meeting in the room".
   - **Record next Teams call**.
   - Teams meetings today, each with Join & record.
   - Recording settings.

@@ -63,7 +63,7 @@ test('idle shows a labelled Record button: Record now, Record next Teams call, t
   assert.match(summary, /rec-dot-red/, 'a red dot');
   assert.match(summary, /<span>Record<\/span>/, 'the word Record shows');
   const panel = panelOf(menu);
-  assert.match(panel, /data-action="rec-record-any"[^>]*>[^]*Record now[^]*Zoom, Google Meet or any call/);
+  assert.match(panel, /data-action="rec-record-any"[^>]*>[^]*Record now[^]*Any call, or a meeting in the room/);
   assert.match(panel, /data-action="rec-record"[^>]*>[^]*Record next Teams call/);
   assert.match(panel, /Weekly sync/);
   assert.match(panel, /data-action="rec-join"[^>]*data-id="sync"/);

@@ -6,7 +6,8 @@
 //! the call), it writes silence, so the room is never recorded.
 //!
 //! For Record now's any call ([`Mic::any`]) there is no Teams to follow: it follows the default
-//! input, and writes silence while no app other than Connect holds a microphone.
+//! input, and writes silence while no app other than Connect holds a microphone. Record now
+//! pressed with no such app records a meeting in the room: the default input, never silent.
 use super::{note, now_us, Chunk, Result, Source, SourceHealth, MIC_FALLBACK_S};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -457,6 +458,8 @@ pub struct Mic {
     /// Record now's any call: the default input followed, silent while no other app holds a
     /// microphone.
     any: bool,
+    /// Record now's meeting in the room: never silent.
+    room: bool,
 }
 
 impl Mic {
@@ -469,13 +472,15 @@ impl Mic {
             released: false,
             failed: None,
             any: false,
+            room: false,
         }
     }
 
-    /// The mic of Record now's any call.
-    pub(crate) fn any() -> Mic {
+    /// The mic of Record now's any call; `room`: a meeting in the room.
+    pub(crate) fn any(room: bool) -> Mic {
         Mic {
             any: true,
+            room,
             ..Mic::new()
         }
     }
@@ -501,7 +506,7 @@ impl Source for Mic {
         let (follow, held) = if self.any {
             (
                 default_input(),
-                !crate::recording::detect::mic_apps().is_empty(),
+                self.room || !crate::recording::detect::mic_apps().is_empty(),
             )
         } else {
             teams_input()

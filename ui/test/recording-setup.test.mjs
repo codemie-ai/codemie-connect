@@ -234,7 +234,9 @@ test('removing the speech models says when it failed', async () => {
   const h = harness({ answers: { recording_model_remove: data => { if (data.id === 'sortformer-4spk-v2') throw new Error('The file is in use.'); return { removed: true }; } } });
   await h.ctl.load();
   await h.ctl.featureRemoved({ removeModels: true });
-  assert.deepEqual(h.calls.query.filter(([op]) => op === 'recording_model_remove').map(([, d]) => d.id), ['parakeet-tdt-0.6b-v3', 'sortformer-4spk-v2']);
+  // Each through mutate, as Settings › Recording's Remove: a write, queued with the others.
+  assert.deepEqual(h.calls.mutate.filter(([op]) => op === 'recording_model_remove').map(([, d]) => d.id), ['parakeet-tdt-0.6b-v3', 'sortformer-4spk-v2']);
+  assert.deepEqual(h.calls.query.filter(([op]) => op === 'recording_model_remove'), [], 'never as a read');
   assert.deepEqual(h.calls.toasts.at(-1), ['Connect couldn’t remove the speech models: The file is in use.', 'error']);
   const ok = harness();
   await ok.ctl.featureRemoved({ removeModels: true });

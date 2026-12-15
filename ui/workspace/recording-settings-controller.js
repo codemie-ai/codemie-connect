@@ -164,7 +164,7 @@ export function createRecordingController({ state, snap, mutate, query, render, 
   }
 
   /** Meeting Recorder was removed: setup opens again next time, and the speech models go when
-   *  the person ticked it, each that the status lists. */
+   *  the person ticked it, each that the status lists, through `mutate` as Remove does. */
   async function featureRemoved({ removeModels = false } = {}, p = prefs) {
     forgetSetUp(p);
     if (!removeModels) return;
@@ -173,7 +173,7 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     const failed = [];
     for (const id of ids) {
       try {
-        await query('recording_model_remove', { id });
+        await mutate('recording_model_remove', { id });
       } catch (err) {
         failed.push(err?.message || String(err));
       }

@@ -261,7 +261,14 @@ function docBody(p, mc, doc, version, compact) {
     return `<div class="ws-mtg-doc-error">${emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'The meeting folder is gone' : 'This document couldn’t be read', text: DOC_TEXT[read.error.code] || read.error.message || '', actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) })}</div>`;
   }
   // The page already shows the title, the date and the people: only the tags, no repeated title.
-  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title })}</article>`;
+  let html = renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title });
+  // A recorded meeting's note times count in the transcript this version was made from.
+  if (mc.rec) {
+    const made = version ? (doc.versions || []).find(x => Number(x.version) === Number(version)) : doc;
+    const src = { recording: 'recording', combined: 'best' }[made?.source] || 'teams';
+    html = html.replace(/data-action="meeting-goto-line" data-t="[^"]*"/g, at => `${at} data-src="${src}"`);
+  }
+  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${html}</article>`;
 }
 
 function docEditor(p, mc, doc, ed) {

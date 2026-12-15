@@ -246,6 +246,12 @@ pub fn has_ready(m: &MeetingRecord) -> bool {
     m.recordings.iter().any(|p| p.state == PartState::Ready)
 }
 
+/// Whether the recording is the meeting's only transcript: a part has its transcript, and none
+/// was found in or saved from Teams, or imported.
+pub fn only_recorded(m: &MeetingRecord) -> bool {
+    has_ready(m) && m.transcript_ids.is_empty() && m.imported.is_none()
+}
+
 /// The Teams transcript's segments in the folder (`segments.json`), when it has one.
 pub fn teams_segments(dir: &Path) -> Vec<Segment> {
     std::fs::read(dir.join("segments.json"))

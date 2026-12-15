@@ -37,6 +37,15 @@ pub(super) fn no_transcript() -> WorkspaceError {
     WorkspaceError::new("not_found", "This meeting has no transcript yet.")
 }
 
+/// Notes read a recording only while Meeting Recorder is on (as Remake from shows only then): with
+/// it off, a meeting whose only transcript is its recording has none to make notes from.
+pub(super) fn notes_need_recorder() -> WorkspaceError {
+    WorkspaceError::new(
+        "feature_off",
+        "Turn on Meeting Recorder to make notes from your recording.",
+    )
+}
+
 pub(super) fn folder_missing() -> WorkspaceError {
     WorkspaceError::new(
         "folder_missing",

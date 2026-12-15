@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, quoteLine, viewLines, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
   catchUpLine, pickerGroups, inLane,
 } from '../workspace/meetings-model.js';
@@ -242,6 +242,35 @@ test('lineAt finds the transcript line a [hh:mm] or [hh:mm:ss] reference points 
   assert.equal(lineAt(segments, '00:00:20'), 1);
   assert.equal(lineAt([], '00:01'), -1);
   assert.equal(lineAt(segments, 'nonsense'), -1);
+});
+
+test('viewLines gives a transcript view’s lines in seconds from its first, as the notes job counted', () => {
+  const T0 = 1_800_000_000_000;
+  const t = {
+    segments: [{ start: 2, text: 'Teams' }],
+    recording: [{ stamp: 'a', segments: [{ start: T0, text: 'r0' }] }, { stamp: 'b', segments: [{ start: T0 + 90_000, text: 'r1' }] }],
+    combined: [{ at: T0 - 5000, text: 'c0' }, { at: T0 + 60_000, text: 'c1' }],
+  };
+  assert.deepEqual(viewLines(t, 'recording').map(x => [x.text, x.start]), [['r0', 0], ['r1', 90]], 'the parts in order');
+  assert.deepEqual(viewLines(t, 'best').map(x => [x.text, x.start]), [['c0', 0], ['c1', 65]]);
+  assert.deepEqual(viewLines(t, 'teams'), t.segments, 'Teams’ seconds as they are');
+  assert.deepEqual(viewLines(t, null), t.segments);
+  // One source: that one, whatever is asked.
+  assert.deepEqual(viewLines({ segments: [], recording: t.recording }, 'teams').map(x => x.text), ['r0', 'r1']);
+  assert.deepEqual(viewLines({ segments: t.segments }, 'best'), t.segments);
+  assert.deepEqual(viewLines({ error: { code: 'io' } }, 'recording'), []);
+});
+
+test('quoteLine finds the line a task quotes when the lines were numbered again', () => {
+  const lines = [['Anna', 'Hello.'], ['Marek', 'Yes.'], ['Anna', 'I will book the room.'], ['Anna', 'Yes.'], ['Marek', 'Bye.']].map(([name, text]) => ({ name, text }));
+  assert.equal(quoteLine(lines, 2, 'I will book the room.'), 2, 'still there');
+  assert.equal(quoteLine(lines, 5, 'I will book the room.'), 2, 'moved');
+  assert.equal(quoteLine(lines, 4, ' I will book the room. ', 'Anna'), 2, 'as saved, trimmed');
+  // Said twice: the speaker's first, then the nearest to where it was.
+  assert.equal(quoteLine(lines, 4, 'Yes.', 'Marek'), 1);
+  assert.equal(quoteLine(lines, 4, 'Yes.', 'Speaker 2'), 3);
+  assert.equal(quoteLine(lines, 0, 'Yes.', 'Speaker 2'), 1);
+  assert.equal(quoteLine(lines, 2, 'Shall we start?'), -1, 'gone');
 });
 
 test('resolveTemplate matches meeting-rules-cases.json', () => {

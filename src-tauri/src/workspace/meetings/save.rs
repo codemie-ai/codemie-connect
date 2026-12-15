@@ -451,10 +451,13 @@ impl Core {
         folder::write_file(&dir.join("segments.json"), json.as_bytes())
             .and_then(|_| folder::write_file(&dir.join("transcript.md"), md.as_bytes()))
             .map_err(|_| folder::meeting_unwritable(&dir))?;
-        if super::sources::has_ready(&m) && self.feature_active("recording") {
-            // As after a download: the recorded voices take the new name, and transcript.md
-            // stays Best of both, keeping what only the recording heard.
-            super::sources::rename_voices(&dir, &m, &segments);
+        if super::sources::has_ready(&m) {
+            // As after a download: transcript.md stays Best of both, keeping what only the
+            // recording heard (with Meeting Recorder off too); with it on, the recorded voices
+            // take the new name first.
+            if self.feature_active("recording") {
+                super::sources::rename_voices(&dir, &m, &segments);
+            }
             super::sources::write_best(&dir, &m, &header);
         }
         store(&mut *self.repo()?, &t.c, &source, &m)?;
@@ -595,20 +598,26 @@ async fn fetch_and_write(
     m.state = after_save(&m);
     m.error = None;
     m.save_error = None;
-    if super::sources::has_ready(&m) && core.feature_active("recording") {
-        // Teams' transcript joins the recording: voices named again, transcript.md is Best of
-        // both, and notes made from the recording alone offer a remake (never automatic).
-        if let Some(dir) = m
-            .folder
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|d| d.is_dir())
-        {
+    let recorded = super::sources::has_ready(&m);
+    let recording = recorded && core.feature_active("recording");
+    if let Some(dir) = m
+        .folder
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|d| recorded && d.is_dir())
+    {
+        // Teams' transcript joins the recording: transcript.md is Best of both, with Meeting
+        // Recorder off too, as saved recorded text stays readable. With it on, the recorded
+        // voices are named again first.
+        if recording {
             let teams = super::sources::teams_segments(&dir);
             super::sources::rename_voices(&dir, &m, &teams);
-            let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
-            super::sources::write_best(&dir, &m, &header);
         }
+        let header = super::folder_files::header_lines(&m, event.as_ref(), &settings.time_zone);
+        super::sources::write_best(&dir, &m, &header);
+    }
+    if recording {
+        // Notes made from the recording alone offer a remake (never automatic).
         let main = m.docs.iter().find(|d| Some(&d.id) == m.main.as_ref());
         if main.is_some_and(|d| d.source.as_deref() == Some("recording")) {
             m.teams_after_notes = true;

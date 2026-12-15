@@ -120,7 +120,8 @@ In a debug build with a throwaway data folder (`CODEMIE_WORKSPACE_TEST_DIR`), ma
   - in a Zoom call: the meeting is "Zoom call · HH:MM" (or the calendar meeting on now), and both your mic and the others are in the transcript;
   - in a Google Meet in a browser: the meeting is "Call · HH:MM", and the others are heard;
   - with nothing else on: it records at once, and keeps recording until Stop.
-- [ ] The any-call recording stops by itself about 60 s after you leave the call (the app lets go of the mic), and the part ends with `call_ended`. A Teams call starting and ending meanwhile doesn't stop it.
+- [ ] A meeting in the room (2026-12-15): Record now with no app on the mic records your Mac mic from the first second, and goes on until Stop even after another app takes the mic and lets it go.
+- [ ] The any-call recording started during a call stops by itself about 60 s after you leave the call (the app lets go of the mic), and the part ends with `call_ended`. A Teams call starting and ending meanwhile doesn't stop it.
 - [ ] The Record button's hint: it shows once after setup, under the Record button, and never again after Got it or after the Record menu has been opened (also after a restart). It doesn't show while a call records or Connect waits for the next Teams call, nor under the Set up recording sheet or a dialog.
 
 **Checked on 2026-12-13** in a test copy of the app (its own bundle id and empty data, no Microsoft 365 account; before the fix wave a31481b..f99f1a1):

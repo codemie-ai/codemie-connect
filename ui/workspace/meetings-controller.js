@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS } from './tasks-model.js';
 import { quoted } from './tasks-controller.js';
 import { formatDate, formatTime } from './format.js';
 import {
-  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf,
+  TABS, callOfMeeting, catchUpLine, failedNotesJob, isHidden, laneFor, pickerGroups, lineAt, listModel, listOrder, meetingItems, meetingTasks, parseGlossary, quoteLine, readHidden, resolveKnowledgeTarget, resolveTemplate, rulesOf, seriesOf, viewLines,
 } from './meetings-model.js';
 import { paneOf } from './dock-model.js';
 import { importBody, makeNotesBody } from './view-meetings.js';
@@ -60,6 +60,15 @@ export function createMeetingsController({
   const item = id => items().find(m => m.id === id) || null;
   const record = id => snap().records.find(r => r.kind === 'meeting' && r.id === id) || null;
   const docOf = (id, docId) => (record(id)?.data?.docs || []).find(d => d.id === docId) || null;
+  /** With Meeting Recorder off, notes read Teams' transcript only: a meeting whose only
+   *  transcript is its recording has none to make notes from (native `feature_off`). */
+  const RECORDER_OFF = 'Turn on Meeting Recorder to make notes from your recording.';
+  const needsRecorder = id => {
+    const d = record(id)?.data || {};
+    const ready = (d.recordings || []).some(x => x.state === 'ready');
+    const teams = (d.transcriptIds || []).length > 0 || !!d.imported;
+    return ready && !teams && !snap()?.features?.includes('recording');
+  };
   const titleOf = id => item(id)?.title || record(id)?.data?.title || 'this meeting';
   const missing = () => new Error('This meeting is no longer in your calendar. Refresh and try again.');
   /** The list as it shows now (the Needs you card and the days), and its rows in screen order. */
@@ -358,13 +367,15 @@ export function createMeetingsController({
       toast('This meeting is no longer in your calendar.', 'error');
       return;
     }
+    // A task's quote (the Tasks page): the line it is on now.
+    const focusLine = Number.isInteger(line) ? await taskLine(id, line, src) : null;
     const view = v();
     const same = view.selected === id;
     if (!same) leave(view.selected);
     Object.assign(view, laneFor(m, view.filter, view.showNone), {
       q: '', selected: id,
       tab: TABS.includes(tab) ? tab : same ? view.tab : 'notes',
-      focusLine: Number.isInteger(line) ? line : null,
+      focusLine,
     });
     if (src) view.trSource = src;
     if (!same || Number.isInteger(line)) Object.assign(view, { tq: '', speaker: '' });
@@ -560,6 +571,7 @@ export function createMeetingsController({
    *  after the person's own Claude requests (a draft asked for meanwhile goes first). */
   async function makeNotes(id, { templateId, wishes = '', findTasks = true, remember = false, batch = false, knowledgeVault, knowledgeTranscriptMode, knowledgeCompileTopics, source }) {
     if (!templateId) throw new Error('Choose a note template.');
+    if (needsRecorder(id)) throw new Error(RECORDER_OFF);
     const knExtra = {};
     if (knowledgeVault) knExtra.knowledgeVault = knowledgeVault;
     if (knowledgeTranscriptMode) knExtra.knowledgeTranscriptMode = knowledgeTranscriptMode;
@@ -597,6 +609,7 @@ export function createMeetingsController({
   async function makeNotesDialog(id) {
     let m = item(id);
     if (!m) throw missing();
+    if (needsRecorder(id)) return toast(RECORDER_OFF, 'info');
     await loadKnowledge(m);
     m = item(id) || m;
     const s = snap();
@@ -977,15 +990,32 @@ export function createMeetingsController({
     return `Hi ${first}, could you send me the transcript of “${m?.title || 'our meeting'}”${when ? ` (${when})` : ''}? In Teams: open the meeting › Recap › Transcript › Download (.vtt). My company’s Teams can’t read yours. Thanks!${me ? ` — ${me}` : ''}`;
   }
 
+  /** The line of transcript view `src` that the task found on `line` of it quotes now. A
+   *  recording's and Best of both's lines are numbered again when a recorded part is deleted, so
+   *  the task's quote finds its line; with the quote gone, none, and the person is told. Teams'
+   *  lines, and a line the transcript can't be read for, stay as saved. */
+  async function taskLine(id, line, src) {
+    const source = { recording: 'recording', best: 'combined' }[src];
+    const t = source && meetingTasks(snap(), id).find(x => x.data.source === source && x.data.line === line);
+    if (!t?.data.quote) return line;
+    if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
+    const heard = entry(id).transcript;
+    if (!heard || heard.error) return line;
+    const at = quoteLine(viewLines(heard, src), line, t.data.quote, t.data.speaker);
+    if (at < 0) toast('The quoted words aren’t in the transcript any more.', 'info');
+    return at < 0 ? null : at;
+  }
+
   async function gotoLine(id, ref, line, src = null) {
     const view = v();
-    // A task found in the recording or Best of both shows in that transcript.
-    if (src) view.trSource = src;
-    let index = Number.isInteger(line) ? line : null;
+    // A task found in the recording or Best of both, and notes made from one, show in that
+    // transcript; a note's time with no source counts in Teams'.
+    if (src || ref) view.trSource = src || 'teams';
+    let index = Number.isInteger(line) ? await taskLine(id, line, src) : null;
     if (index === null && ref) {
       if (entry(id).transcript === undefined) await read(id, 'transcript', { part: 'transcript' });
-      const segments = entry(id).transcript?.segments || [];
-      const at = lineAt(segments, ref);
+      // A note's time counts from the start of the transcript its notes were made from.
+      const at = lineAt(viewLines(entry(id).transcript, view.trSource), ref);
       index = at >= 0 ? at : null;
     }
     Object.assign(view, { selected: id, tab: 'transcript', tq: '', speaker: '', focusLine: index });

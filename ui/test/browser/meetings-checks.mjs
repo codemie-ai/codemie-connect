@@ -1064,7 +1064,7 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           assert(await flag() === '1', 'opening the menu saves the flag');
           // Record now first, then Record next Teams call, Teams meetings today, settings.
           const items = await pg.locator('.rec-mic-menu[open] .rec-mic-panel > :is(.ws-menu-item, .ws-menu-label, .rec-menu-meeting)').allInnerTexts();
-          assert(items[0].includes('Record now') && items[0].includes('Zoom, Google Meet or any call'), JSON.stringify(items));
+          assert(items[0].includes('Record now') && items[0].includes('Any call, or a meeting in the room'), JSON.stringify(items));
           assert(items[1].includes('Record next Teams call') && items.at(-1).includes('Recording settings'), JSON.stringify(items));
           const teams = items.findIndex(t => t.includes('Teams meetings today'));
           assert(teams === -1 || (teams === 2 && items.length > 4), JSON.stringify(items));

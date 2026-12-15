@@ -271,19 +271,28 @@ export function matchedLine(tasks) {
 
 // ---------------------------------------------------------------- Files
 
-/** Each recorded part: its text files in `recording/<stamp>/`, and whether its audio was kept. */
+/** Each recorded part: its text files in `recording/<stamp>/`, and what became of its audio. A
+ *  transcribed part's audio was kept or deleted as Keep audio files was then, which the part says
+ *  (`audio` in the transcript read, from its `meta.json`), never the setting now; a failed part
+ *  keeps its audio for Retry. */
 export function recFiles(p, mc, rec) {
-  const keep = !!p.s.settings?.meetings?.recording?.keepAudio;
+  const heard = Array.isArray(mc.data.transcript?.recording) ? mc.data.transcript.recording : [];
   const what = [['segments.json', 'Your recording’s transcript: who said what, and when'], ['speakers.json', 'The voices, their names and how each was found'], ['meta.json', 'Devices, tracks, speech model; audio deleted or kept']];
   const fileRow = (name, sub) => `<div class="ws-mtg-file"><span class="ws-mtg-file-icon">${icon('file-code')}</span><div class="ws-mtg-file-copy"><strong>${e(name)}</strong><small>${e(sub)}</small></div><span class="ws-mtg-file-size"></span><span class="ws-mtg-file-act"></span></div>`;
   return rec.parts.map((x, i) => {
     const busy = x.state === 'recording' || x.state === 'transcribing';
     const rows = x.state === 'ready' ? what.map(([n, sub]) => fileRow(n, sub)).join('') : fileRow(`recording/${x.stamp}/`, busy ? 'Written when the call ends: text only' : 'Nothing written');
-    const audio = busy
-      ? `<div class="rec-audio-row">${icon('wave')}<div><strong>Audio · 2 tracks</strong><small>${x.state === 'recording' ? 'Recording now' : 'Being transcribed'} · in Connect’s data folder, not here</small></div></div>`
-      : keep
-        ? `<div class="rec-audio-row">${icon('wave')}<div><strong>mic.wav · remote.wav</strong><small>In Connect’s data folder · kept (Keep audio files is on)</small></div></div>`
-        : `<div class="rec-audio-row rec-audio-gone">${icon('wave')}<div><strong>Audio deleted after transcription</strong><small>Keep audio files is off</small></div></div>`;
+    const kept = heard.find(r => r.stamp === x.stamp)?.audio;
+    // `recording_failed`: the devices captured nothing, so there is no audio to keep.
+    const audio = x.state === 'failed' && x.error?.code === 'recording_failed'
+      ? `<div class="rec-audio-row rec-audio-gone">${icon('wave')}<div><strong>No audio captured</strong><small>Connect couldn’t capture this part</small></div></div>`
+      : busy || x.state === 'failed'
+      ? `<div class="rec-audio-row">${icon('wave')}<div><strong>Audio · 2 tracks</strong><small>${x.state === 'recording' ? 'Recording now' : x.state === 'failed' ? 'Kept for Retry' : 'Being transcribed'} · in Connect’s data folder, not here</small></div></div>`
+      : kept === 'kept'
+        ? `<div class="rec-audio-row">${icon('wave')}<div><strong>mic.wav · remote.wav</strong><small>In Connect’s data folder · kept (Keep audio files was on)</small></div></div>`
+        : kept === 'deleted'
+          ? `<div class="rec-audio-row rec-audio-gone">${icon('wave')}<div><strong>Audio deleted after transcription</strong><small>Keep audio files was off</small></div></div>`
+          : `<div class="rec-audio-row">${icon('wave')}<div><strong>Audio kept or deleted when transcribed</strong><small>As Keep audio files was set then · this part’s meta.json says which</small></div></div>`;
     return `<div class="rec-files-group"><h4>${icon('mic')}Recording · part ${i + 1}</h4><code class="ws-mtg-path">recording/${e(x.stamp)}/</code></div><div class="ws-mtg-files">${rows}</div>${audio}`;
   }).join('') + (rec.parts.length ? `<p class="ws-hint ws-muted">${icon('shield')} Only text is saved with the meeting. Audio stays in Connect’s data folder on this computer — never in this folder, which may sync to OneDrive or iCloud.</p>` : '');
 }

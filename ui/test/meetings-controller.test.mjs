@@ -145,6 +145,24 @@ test('make notes dialog preselects a template without a document when the meetin
   assert.deepEqual(calls.mutate.at(-1), ['meeting_notes', { meetingId: 'mtg-roadmap', templateId: 'short-summary', wishes: '', findTasks: false, remember: true }]);
 });
 
+test('with Meeting Recorder off, a meeting with only its recording says why notes can’t be made', async () => {
+  const s = snapshot();
+  const rec = s.records.find(r => r.kind === 'meeting' && r.id === 'mtg-parnell');
+  rec.data = { ...rec.data, transcriptIds: [], imported: null, recordings: [{ stamp: '2026-11-18_100000', state: 'ready' }] };
+  s.features = (s.features || []).filter(f => f !== 'recording');
+  const { ctl, calls } = harness({ s });
+  const modals = calls.modals.length;
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-parnell' }));
+  assert.equal(calls.modals.length, modals, 'no dialog that can’t make notes');
+  assert.deepEqual(calls.toasts.at(-1), { message: 'Turn on Meeting Recorder to make notes from your recording.', tone: 'info', action: undefined });
+  await assert.rejects(ctl.makeNotes('mtg-parnell', { templateId: 'meeting-notes' }), /Turn on Meeting Recorder/);
+  assert.ok(!calls.mutate.some(([op]) => op === 'meeting_notes'), 'nothing sent');
+  // With it on, or with a Teams transcript too, notes are made as before.
+  s.features = [...s.features, 'recording'];
+  await ctl.handle('meeting-make-notes', control({ id: 'mtg-parnell' }));
+  assert.equal(calls.modals.length, modals + 1);
+});
+
 test('the meeting header shows once, above the first section holding a meeting tab', () => {
   // The spec's ids, minimum and default widths, and the pin to Today.
   assert.deepEqual(MEETINGS_DOCK.initial, [['mtg-list'], ['mtg-notes', 'mtg-transcript', 'mtg-tasks', 'mtg-files']]);

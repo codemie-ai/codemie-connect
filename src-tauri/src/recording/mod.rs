@@ -17,8 +17,10 @@
 //! once ([`ArmBy::Any`]) with no Teams call to follow: from [`Capture::open_any`], with no window
 //! reader, into the calendar meeting on now or a new ad-hoc one. A Teams call starting or ending
 //! meanwhile leaves it be. It ends by itself [`MIC_LET_GO_S`] after the last other app lets go
-//! of the microphone ([`Recorder::any_tick`], [`MicApps`]), if one held it during the part. With
-//! a Teams call on, Record now records that call, as Record does.
+//! of the microphone ([`Recorder::any_tick`], [`MicApps`]), if one held it during the part.
+//! Pressed with no other app on the microphone, it records a meeting in the room: the mic all the
+//! time, until Stop (2026-12-15). With a Teams call on, Record now records that call, as Record
+//! does.
 //!
 //! Lock order: the recorder's turn, then whatever its sink takes (`Core`'s meeting lock and
 //! repository, the popup's turn). `Core` reads the state ([`Recorder::state`]) without the turn
@@ -320,11 +322,12 @@ fn call_label(apps: &[Option<String>]) -> String {
 
 /// Where parts are captured: `<root>/recordings/<stamp>/`, from the sources `open` gives (the
 /// app's: the microphone Teams uses and Teams' audio), or `open_any` for Record now's any call
-/// (the microphone and what the computer plays, Connect left out).
+/// (the microphone and what the computer plays, Connect left out). `open_any`'s `room`: no other
+/// app held the microphone when Record now was pressed, so the mic is recorded all the time.
 pub struct Capture {
     pub root: PathBuf,
     pub open: Box<dyn Fn() -> capture::Result<capture::Sources> + Send + Sync>,
-    pub open_any: Box<dyn Fn() -> capture::Result<capture::Sources> + Send + Sync>,
+    pub open_any: Box<dyn Fn(bool) -> capture::Result<capture::Sources> + Send + Sync>,
 }
 
 /// Unix milliseconds now.
@@ -341,6 +344,9 @@ struct Part {
     by: ArmBy,
     /// An any-call part: another app held the microphone during it.
     held: bool,
+    /// An any-call part started with no other app on the microphone: a meeting in the room. Its
+    /// mic records all the time and it ends only when stopped.
+    room: bool,
     /// An any-call part: when the last app holding the microphone let it go (Unix seconds).
     released: Option<i64>,
 }
@@ -348,8 +354,11 @@ struct Part {
 impl Part {
     /// An any-call part sees at `at` (Unix seconds) whether another app holds the microphone.
     /// Answers when it was let go, once the part ends: [`MIC_LET_GO_S`] after that, and only if
-    /// one held it during the part.
+    /// one held it during the part. A room's part never ends so.
     fn mic_seen(&mut self, held: bool, at: i64) -> Option<i64> {
+        if self.room {
+            return None;
+        }
         if held {
             self.held = true;
             self.released = None;
@@ -1274,11 +1283,18 @@ impl Recorder {
     }
 
     /// When a part asked to start at `at` starts: a second after the last one at least, so its
-    /// stamp differs.
+    /// stamp differs, and at a second whose stamp has no folder yet (the hour a clock goes back
+    /// repeats local times, and a stamp is local time).
     fn next_start(&self, at: i64) -> i64 {
-        lock(&self.inner)
+        let mut at = lock(&self.inner)
             .last_start
-            .map_or(at, |last| at.max(last + 1))
+            .map_or(at, |last| at.max(last + 1));
+        if let Some(c) = self.capture.get() {
+            while capture::work_dir(&c.root, &stamp(at)).exists() {
+                at += 1;
+            }
+        }
+        at
     }
 
     /// Starts a part of `call` at `at`, into `meeting` when given, else the meeting this call
@@ -1308,7 +1324,8 @@ impl Recorder {
     /// Starts a part at `at` (or a second after the last) into `meeting_id`. A Teams call's part
     /// is captured from [`Capture::open`] with the window reader, and the call records into its
     /// meeting from then on; an any-call part ([`ArmBy::Any`]) from [`Capture::open_any`] with no
-    /// reader, and the call's meeting is left as it is. `held`: another app held the mic then.
+    /// reader, and the call's meeting is left as it is. `held`: another app held the mic then;
+    /// an any-call part without one records the room.
     fn start_part(
         &self,
         meeting_id: String,
@@ -1319,6 +1336,7 @@ impl Recorder {
     ) {
         let at = self.next_start(at);
         let any = by == ArmBy::Any;
+        let room = any && !held;
         let part = Part {
             stamp: stamp(at),
             meeting_id: meeting_id.clone(),
@@ -1330,6 +1348,7 @@ impl Recorder {
             },
             by,
             held,
+            room,
             released: None,
         };
         let stamp = part.stamp.clone();
@@ -1347,8 +1366,8 @@ impl Recorder {
             let work = capture::work_dir(&c.root, &stamp);
             let mute = self.mic_mute.clone();
             let t0 = Instant::now();
-            let open = if any { &c.open_any } else { &c.open };
-            match open().and_then(|src| capture::Session::start(&work, src, mute, t0)) {
+            let opened = if any { (c.open_any)(room) } else { (c.open)() };
+            match opened.and_then(|src| capture::Session::start(&work, src, mute, t0)) {
                 Ok(session) => {
                     if !any {
                         self.start_reader(&work, session.voice(), t0, s);
@@ -1389,6 +1408,14 @@ impl Recorder {
             let session = lock(&self.session).take();
             session.map(|session| session.stop(reason))
         };
+        // The call ended, or the next began, before the recording stopped: its pass ends there,
+        // as long after the audio's start as `at` is after the part's.
+        if matches!(reason, StopReason::CallEnded | StopReason::ComputerSlept) {
+            if let (Some(meta), Some(c)) = (captured.as_ref(), self.capture.get()) {
+                let work = capture::work_dir(&c.root, &part.stamp);
+                capture::cut_at(&work, meta, meta.start + (at - part.since).max(0) * 1000);
+            }
+        }
         // The reader is gone and the files closed: the mic follows the manual mute alone.
         for t in captured.iter().flat_map(|m| m.tracks.iter()) {
             if let Some(reason) = track_problem(t, part.by == ArmBy::Any) {
@@ -2200,7 +2227,7 @@ mod tests {
                     remote: Box::new(remote),
                 })
             }),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         rig.run(1, false);
         rig.run(2, true);
@@ -2370,7 +2397,7 @@ mod tests {
                         remote: Box::new(remote),
                     })
                 }),
-                open_any: Box::new(|| -> capture::Result<capture::Sources> {
+                open_any: Box::new(|_| -> capture::Result<capture::Sources> {
                     panic!("a Teams call's part doesn't open the any-call sources")
                 }),
             });
@@ -2615,7 +2642,7 @@ mod tests {
                     remote: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
                 })
             }),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         *lock(&rig.sink.meetings) = Some(dir.path().join("meetings"));
         let (s, l) = (script.clone(), log.clone());
@@ -2881,7 +2908,7 @@ mod tests {
                     remote: Box::new(Closed),
                 })
             }),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         rig.rec.record_now(None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -3407,6 +3434,23 @@ mod tests {
         );
     }
 
+    /// A stamp is local time, which repeats in the hour a clock goes back: a part never takes a
+    /// stamp whose folder is there, so deleting one part can't take another's audio.
+    #[test]
+    fn a_part_never_takes_a_stamp_whose_folder_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::at(FREE);
+        rig.rec.set_capture(Capture {
+            root: dir.path().into(),
+            open: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
+        });
+        std::fs::create_dir_all(capture::work_dir(dir.path(), &stamp(FREE))).unwrap();
+        rig.rec.record_any(None).unwrap();
+        let started = Rig::started(&rig.told());
+        assert_eq!(started[0].0, stamp(FREE + 1));
+    }
+
     #[test]
     fn any_part_without_a_mic_holder_never_stops_by_itself() {
         // Record now before anyone joins: nothing has held the mic yet.
@@ -3419,41 +3463,37 @@ mod tests {
         assert!(rig.rec.recording());
     }
 
-    /// Record now before anyone joins: nobody holds the mic at first, so the part waits; once the
-    /// call's app has held it and let go, the part stops 60 s later, closed when it was let go.
+    /// Record now with no other app on the mic: a meeting in the room. An app taking the mic and
+    /// letting it go meanwhile doesn't end it; only Stop does.
     #[test]
-    fn record_now_before_anyone_joins_stops_60s_after_the_call() {
+    fn record_now_with_no_app_on_the_mic_records_the_room_until_stopped() {
         let rig = Rig::at(FREE);
         let holders = mic_holders(&rig);
         rig.rec.record_any(None).unwrap();
         let (stamp, meeting_id) = Rig::started(&rig.told()).remove(0);
-        // Five minutes with nobody in the call yet.
         for t in FREE..FREE + 300 {
             rig.rec.any_tick(t);
         }
-        assert!(rig.rec.recording(), "nobody has held the mic yet");
-        // The call's app holds the mic for ten minutes, then lets it go.
+        // Another app holds the mic for ten minutes, then lets it go.
         *lock(&holders) = zoom();
         for t in FREE + 300..FREE + 900 {
             rig.rec.any_tick(t);
         }
         lock(&holders).clear();
-        for t in FREE + 900..FREE + 960 {
+        for t in FREE + 900..FREE + 3600 {
             rig.rec.any_tick(t);
         }
-        assert!(rig.rec.recording(), "59 s after the mic was let go");
-        assert!(rig.told().is_empty());
-        rig.rec.any_tick(FREE + 960);
-        assert_eq!(
-            rig.told(),
-            [RecorderEvent::Stopped {
-                stamp,
-                meeting_id,
-                reason: StopReason::CallEnded,
-                since: FREE,
-                at: FREE + 900,
-            }]
+        assert!(
+            rig.rec.recording(),
+            "the room's part ends only when stopped"
         );
+        assert!(rig.told().is_empty());
+        rig.rec.stop();
+        assert!(matches!(
+            &rig.told()[..],
+            [RecorderEvent::Stopped { stamp: s, meeting_id: m, reason: StopReason::User, .. }]
+                if *s == stamp && *m == meeting_id
+        ));
     }
 
     #[test]
@@ -3510,7 +3550,9 @@ mod tests {
             open: Box::new(|| -> capture::Result<capture::Sources> {
                 panic!("an any-call part doesn't open Teams' sources")
             }),
-            open_any: Box::new(move || {
+            open_any: Box::new(move |room: bool| {
+                // Nobody else holds the mic in this test: the room is recorded.
+                assert!(room, "opened as a call's");
                 let mic = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
                 let remote = Fake::live(sine(None, 0.0, 0.5, 48_000, 10.0, 0.5));
                 lock(&opened).extend([mic.seen.clone(), remote.seen.clone()]);

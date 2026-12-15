@@ -113,6 +113,11 @@ pub fn request(core: &std::sync::Arc<Core>, req: &Request, on: bool) -> Result<V
             let recorder = core.recorder().ok_or_else(|| {
                 WorkspaceError::new("recording_off", "Meeting recording isn't ready yet.")
             })?;
+            if req.data["action"] == "join_record" {
+                if let Some(id) = req.data["meetingId"].as_str() {
+                    joinable(core, req, id)?;
+                }
+            }
             act(core, &recorder, &req.data)
         }
         _ if !on => Err(off()),
@@ -434,6 +439,21 @@ fn join_then_arm(
         open(&url)?;
     }
     arm()
+}
+
+/// The window's Join & record joins only a calendar meeting the request's workspace shows, as
+/// Join does (`open_source`): from the workspace's connection and a selected calendar.
+fn joinable(core: &Core, req: &Request, id: &str) -> Result<()> {
+    let (w, c) = core.active_workspace(req, true)?;
+    let c = c.ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft."))?;
+    let event = core.repo()?.record("event", id, Some(&c.id), None)?;
+    if !crate::workspace::repository::record_selected(&event, &w) {
+        return Err(WorkspaceError::new(
+            "permission_required",
+            "This source is not selected.",
+        ));
+    }
+    Ok(())
 }
 
 /// The Teams link of calendar meeting `id`, when it has one.
@@ -828,6 +848,25 @@ mod tests {
             .clone();
         assert!(title.as_str().unwrap().starts_with("Call · "), "{title}");
         recorder.stop();
+    }
+
+    /// The window's Join & record of a meeting this workspace doesn't show is refused, as Join
+    /// refuses it: nothing opens and nothing arms.
+    #[tokio::test]
+    async fn act_join_record_of_a_meeting_not_in_the_workspace_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), ready());
+        core.set_plugin_caller(Arc::new(RecordingOn));
+        let recorder = super::super::Recorder::new(core.clone());
+        core.set_recorder(&recorder);
+        let refused = core
+            .request(request(
+                Operation::RecordingAct,
+                json!({"action": "join_record", "meetingId": "elsewhere"}),
+            ))
+            .await;
+        assert!(refused.is_err());
+        assert!(matches!(recorder.state(), RecorderState::Idle { .. }));
     }
 
     #[test]

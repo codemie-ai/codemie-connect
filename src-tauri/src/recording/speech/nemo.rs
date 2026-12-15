@@ -19,7 +19,7 @@ use libloading::Library;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
 const LIBRARY: &str = "libnemo_speech_asr_c.2.dylib";
@@ -146,26 +146,67 @@ struct Api {
     _library: Library,
 }
 
-/// The bound library, loaded on the first call.
+/// The bound library, loaded on first use. A load that failed is tried again at the next use, so
+/// a library put back while Connect runs is found without a restart.
 fn api() -> Result<&'static Api> {
-    static API: OnceLock<std::result::Result<Api, Unloaded>> = OnceLock::new();
-    API.get_or_init(|| {
-        let loaded = load();
-        if let Err(why) = &loaded {
-            crate::commands::logger::write_line(
-                &format!("Recording: transcription is off, the speech library didn't load: {why}"),
-                "stderr",
-            );
-        }
-        loaded
+    static API: Loader<Api> = Loader::new();
+    API.get(load, |why| {
+        crate::commands::logger::write_line(
+            &format!("Recording: transcription is off, the speech library didn't load: {why}"),
+            "stderr",
+        );
     })
-    .as_ref()
     .map_err(|why| {
         WorkspaceError::new(
             "speech_unavailable",
-            unavailable(why, cfg!(debug_assertions)),
+            unavailable(&why, cfg!(debug_assertions)),
         )
     })
+}
+
+/// Something loaded once and kept, whose failed loads are tried again: [`api`]'s library.
+struct Loader<T> {
+    loaded: OnceLock<T>,
+    /// Why the last load failed, so the same reason is logged once.
+    failed: Mutex<Option<String>>,
+}
+
+impl<T> Loader<T> {
+    const fn new() -> Self {
+        Loader {
+            loaded: OnceLock::new(),
+            failed: Mutex::new(None),
+        }
+    }
+
+    /// What loaded, or what `load` gives now; `log` hears a failure's reason when it is new.
+    fn get<E: std::fmt::Display>(
+        &self,
+        load: impl FnOnce() -> std::result::Result<T, E>,
+        log: impl FnOnce(&str),
+    ) -> std::result::Result<&T, E> {
+        if let Some(loaded) = self.loaded.get() {
+            return Ok(loaded);
+        }
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(loaded) = self.loaded.get() {
+            return Ok(loaded);
+        }
+        match load() {
+            Ok(loaded) => {
+                *failed = None;
+                Ok(self.loaded.get_or_init(|| loaded))
+            }
+            Err(why) => {
+                let text = why.to_string();
+                if failed.as_deref() != Some(text.as_str()) {
+                    log(&text);
+                    *failed = Some(text);
+                }
+                Err(why)
+            }
+        }
+    }
 }
 
 /// Why the speech library isn't loaded.
@@ -660,6 +701,35 @@ mod tests {
             windows_speech_dir(exe, false),
             (exe.join("speech").join("cpu"), true)
         );
+    }
+
+    /// A library put back while Connect runs loads at the next use; each new reason is logged once.
+    #[test]
+    fn a_failed_load_is_tried_again_and_logged_once_per_reason() {
+        let loader = Loader::<u32>::new();
+        let mut logged = Vec::new();
+        assert_eq!(
+            loader.get(|| Err("missing"), |why| logged.push(why.to_string())),
+            Err("missing")
+        );
+        assert_eq!(
+            loader.get(|| Err("missing"), |why| logged.push(why.to_string())),
+            Err("missing")
+        );
+        assert_eq!(
+            loader.get(|| Err("broken"), |why| logged.push(why.to_string())),
+            Err("broken")
+        );
+        assert_eq!(
+            loader.get(|| Ok::<u32, &str>(7), |why| logged.push(why.to_string())),
+            Ok(&7)
+        );
+        let again = loader.get(
+            || -> std::result::Result<u32, &'static str> { panic!("loaded twice") },
+            |_| {},
+        );
+        assert_eq!(again, Ok(&7));
+        assert_eq!(logged, ["missing", "broken"]);
     }
 
     #[test]

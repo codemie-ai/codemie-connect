@@ -608,6 +608,20 @@ pub fn task_id(meeting_id: &str, line: usize) -> String {
     format!("notes-{hex}")
 }
 
+/// The line of `source`'s transcript that `task` (a task of that source) was found on, while it
+/// still holds the remark the task quotes. Teams' transcript stays as it was saved; a recording's
+/// and Best of both's lines move when a part is deleted or Teams' transcript arrives, so there a
+/// line that says something else now is no longer the task's.
+pub fn held_line(task: &Value, source: Source, segments: &[Segment]) -> Option<u64> {
+    let line = task["line"].as_u64()?;
+    if source == Source::Teams {
+        return Some(line);
+    }
+    let said = segments.get(usize::try_from(line).ok()?)?;
+    let quote = cap_chars(said.text.trim(), QUOTE_MAX);
+    (task["quote"].as_str() == Some(quote.as_str())).then_some(line)
+}
+
 /// The `task_save` bodies of the tasks a run found that the meeting doesn't have yet (one per
 /// transcript line, matched against `existing` tasks of the meeting, dismissed ones too). An
 /// owner is matched to an attendee by name and gets their address; someone who wasn't there
@@ -624,7 +638,7 @@ pub fn tasks_from(out: &NotesOutput, ctx: &TaskContext, existing: &[Value]) -> F
         .iter()
         .filter(mine)
         .filter(|t| same_source(t))
-        .filter_map(|t| t["line"].as_u64())
+        .filter_map(|t| held_line(t, ctx.source, ctx.segments))
         .collect();
     let board: Vec<&Value> = existing
         .iter()
@@ -642,7 +656,8 @@ pub fn tasks_from(out: &NotesOutput, ctx: &TaskContext, existing: &[Value]) -> F
     };
     let mut found = FoundTasks::default();
     for t in &out.tasks {
-        // The same line of the same transcript: the task found before (a run made again).
+        // The same remark on the same line of the same transcript: the task found before (a run
+        // made again).
         if lines.contains(&(t.line as u64)) {
             continue;
         }
@@ -689,8 +704,15 @@ pub fn tasks_from(out: &NotesOutput, ctx: &TaskContext, existing: &[Value]) -> F
                 _ => (Some(o.clone()), Some(o.clone()), t.confidence.as_str()),
             },
         };
+        // A line that held another remark when a task was found on it keeps that task's id: this
+        // one's names what was said too, so saving it never writes over that task.
+        let mut id = task_id_for(ctx.meeting_id, ctx.source, t.line);
+        if board.iter().any(|b| b["id"] == id.as_str()) {
+            let said_too = format!("{}\n{}", ctx.meeting_id, said.text.trim());
+            id = task_id_for(&said_too, ctx.source, t.line);
+        }
         let mut body = json!({
-            "id": task_id_for(ctx.meeting_id, ctx.source, t.line),
+            "id": id,
             "text": t.title,
             "owner": owner,
             "ownerName": name,
@@ -1435,5 +1457,73 @@ mod tests {
             assert!(found.new.is_empty(), "{alias}: {found:?}");
             assert_eq!(found.matched.len(), 1, "{alias}");
         }
+    }
+
+    #[test]
+    fn a_recording_line_that_moved_is_not_the_task_found_before() {
+        // The recording after a part was deleted: line 1 is another remark now.
+        let segs = vec![
+            segment("Marek Novak", None, 0.0, "I'll book the venue."),
+            segment(
+                "Jeroen de Vries",
+                None,
+                30.0,
+                "Please send the deck to Anna.",
+            ),
+        ];
+        let (people, me) = (people(), me());
+        let s = MeetingSettings::default();
+        let ctx = TaskContext {
+            meeting_id: MEETING,
+            template_name: "Meeting notes",
+            segments: &segs,
+            people: &people,
+            me: &me,
+            settings: &s,
+            source: Source::Recording,
+            removed_titles: &[],
+            recorded: true,
+        };
+        let old_id = task_id_for(MEETING, Source::Recording, 1);
+        let on_line_1 = |quote: &str| {
+            vec![
+                json!({"id": old_id, "meetingId": MEETING, "source": "recording", "line": 1,
+                "quote": quote, "text": "Ship the release on Monday", "status": "todo"}),
+            ]
+        };
+        let out = NotesOutput {
+            notes_markdown: "x".into(),
+            tasks: vec![NoteTask {
+                title: "Send the deck to Anna".into(),
+                owner: None,
+                due: None,
+                line: 1,
+                confidence: "high".into(),
+                same_as: None,
+            }],
+        };
+        // Line 1 held another remark when the board task was found on it: a new task, with an
+        // id of its own, the same for a run tried again.
+        let found = tasks_from(&out, &ctx, &on_line_1("We ship the release on Monday."));
+        assert!(found.matched.is_empty(), "{found:?}");
+        assert_eq!(found.new.len(), 1, "{found:?}");
+        assert_eq!(found.new[0]["quote"], "Please send the deck to Anna.");
+        assert_ne!(found.new[0]["id"], json!(old_id));
+        let again = tasks_from(&out, &ctx, &on_line_1("We ship the release on Monday."));
+        assert_eq!(found.new[0]["id"], again.new[0]["id"]);
+        // Line 1 still says what the board task quotes: the task found before.
+        let found = tasks_from(&out, &ctx, &on_line_1("Please send the deck to Anna."));
+        assert!(
+            found.new.is_empty() && found.matched.is_empty(),
+            "{found:?}"
+        );
+        // Teams' lines don't move: a task on the line is the task found before, as always.
+        let teams = TaskContext {
+            source: Source::Teams,
+            ..ctx
+        };
+        let mut board = on_line_1("We ship the release on Monday.");
+        board[0]["source"] = Value::Null;
+        assert!(tasks_from(&out, &teams, &board).new.is_empty());
     }
 }

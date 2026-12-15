@@ -106,7 +106,7 @@ export function micMenu(v) {
       const sub = `${m.at}–${m.until}${m.mins > 0 && m.mins < 60 ? ` · in ${m.mins} min` : m.mins <= 0 ? ' · now' : ''}`;
       return `<div class="rec-menu-meeting">${teamsGlyph}<span class="rec-menu-copy"><strong>${e(m.title)}</strong><small>${e(sub)}</small></span>${button('Join & record', { action: 'rec-join', size: 'sm', attrs: { 'data-id': m.id } })}</div>`;
     };
-    const recordNow = `<button type="button" role="menuitem" class="ws-menu-item rec-menu-now" data-action="rec-record-any">${recDot('rec-dot-red')}<span class="rec-menu-copy"><strong>Record now</strong><small>Zoom, Google Meet or any call</small></span></button>`;
+    const recordNow = `<button type="button" role="menuitem" class="ws-menu-item rec-menu-now" data-action="rec-record-any">${recDot('rec-dot-red')}<span class="rec-menu-copy"><strong>Record now</strong><small>Any call, or a meeting in the room</small></span></button>`;
     // During a Teams call Record records it at once, as the tray's Record this call does.
     const record = v.inCall ? menuItem('Record this call', 'rec-record', 'record-ring') : menuItem('Record next Teams call', 'rec-record', 'record-ring');
     const first = armed ? menuItem('Cancel “Record next Teams call”', 'rec-cancel', 'close') : `${recordNow}${record}`;

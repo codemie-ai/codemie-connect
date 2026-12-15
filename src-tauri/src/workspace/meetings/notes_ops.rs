@@ -126,6 +126,10 @@ impl Core {
         if !saved(m.state) && !in_teams && !recorded {
             return Err(no_transcript());
         }
+        // With Meeting Recorder off, notes read Teams' transcript only (the job's rule).
+        if sources::only_recorded(&m) && !self.feature_active("recording") {
+            return Err(notes_need_recorder());
+        }
         let source = match req.data.get("source") {
             None | Some(Value::Null) => None,
             Some(v) => Some(

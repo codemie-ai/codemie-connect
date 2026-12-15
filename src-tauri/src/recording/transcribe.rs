@@ -563,7 +563,7 @@ mod tests {
         rec.set_capture(Capture {
             root: dir.into(),
             open: Box::new(|| Err("no devices in this test".into())),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         rec
     }
@@ -617,7 +617,7 @@ mod tests {
         rec.set_capture(Capture {
             root: dir.path().into(),
             open: Box::new(|| Err("no devices in this test".into())),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         let speech = utterances(1, 1.0, 1.0);
         let work = part(dir.path(), "2027-01-15_090000", &speech, &speech);
@@ -694,7 +694,7 @@ mod tests {
                     remote: Box::new(Fake::live(sine(None, 0.0, 0.5, 48_000, 2.0, 0.5))),
                 })
             }),
-            open_any: Box::new(|| Err("no devices in this test".into())),
+            open_any: Box::new(|_| Err("no devices in this test".into())),
         });
         *lock(&sink.meetings) = Some(dir.path().join("meetings"));
         // Three blocks of the remote track (83 s), three utterances decoded; no mic.

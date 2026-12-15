@@ -3054,6 +3054,89 @@ async fn recorded_meeting_without_the_feature_gets_no_notes_from_its_recording()
     assert!(notes_jobs(&e.core).is_empty());
 }
 
+/// With Meeting Recorder off, notes read Teams' transcript only: a meeting whose only transcript
+/// is its recording is refused with what to do, when asked and when a run queued while it was
+/// on starts. Once Teams' transcript is saved, notes are made from it alone.
+#[tokio::test]
+async fn without_the_feature_notes_wait_for_teams_transcript() {
+    let n = notes_env(vec![outcome("# Teams", json!([]))]);
+    let e = &n.e;
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    record_part_as_is(e, "m1");
+    let refused = make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "feature_off");
+    assert!(notes_jobs(&e.core).is_empty());
+    {
+        let mut r = e.core.repo().unwrap();
+        let policy = r.policy(Some("personal"), Some(ACCT)).unwrap();
+        r.enqueue(&crate::workspace::new_job(
+            "meeting_notes",
+            "meeting_notes:queued-while-on".into(),
+            Some("personal".into()),
+            Some(ACCT.into()),
+            now() - 10,
+            policy,
+            json!({"meetingId": "m1", "templateId": "meeting-notes",
+                "notesKey": "m1:meeting-notes", "findTasks": true, "auto": false}),
+        ))
+        .unwrap();
+    }
+    run_jobs(&e.core).await;
+    let jobs = notes_jobs(&e.core);
+    let failed = &jobs[0];
+    assert_eq!(failed.state, "failed", "{failed:?}");
+    assert_eq!(failed.error_code.as_deref(), Some("feature_off"));
+    assert!(n.runner.calls().is_empty());
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    make_notes(e, "m1", "meeting-notes", json!({}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    let calls = n.runner.calls();
+    let transcript = calls[0].input["transcript"].as_str().unwrap();
+    assert!(transcript.contains("The demo is ready."), "{transcript}");
+    assert!(
+        !transcript.contains("Please send the deck to Anna by Friday."),
+        "{transcript}"
+    );
+}
+
+/// Saved recorded text stays readable with Meeting Recorder off: Teams' transcript saved later,
+/// or a Teams speaker named, leaves transcript.md Best of both.
+#[tokio::test]
+async fn without_the_feature_transcript_md_keeps_the_recorded_lines() {
+    let e = env();
+    put(&e.core, event("m1", SYNC, START, END, json!({})));
+    let dir = record_part_as_is(&e, "m1");
+    let said = "Please send the deck to Anna by Friday.";
+    teams(&e.graph, CREATED, VTT);
+    op(&e.core, Operation::MeetingCheck, json!({"meetingId": "m1"}))
+        .await
+        .unwrap();
+    run_jobs(&e.core).await;
+    assert!(!meeting(&e.core, "m1").transcript_ids.is_empty());
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    op(
+        &e.core,
+        Operation::MeetingSpeakers,
+        json!({"meetingId": "m1", "voice": "@1", "address": "marek.novak@example.test"}),
+    )
+    .await
+    .unwrap();
+    let md = text(&dir.join("transcript.md"));
+    assert!(md.contains(said), "{md}");
+    assert!(md.contains("The demo is ready."), "{md}");
+    assert!(!e.core.feature_active("recording"));
+}
+
 #[tokio::test]
 async fn a_short_recorded_call_gets_no_automatic_notes() {
     let n = notes_env(Vec::new());
@@ -3395,7 +3478,7 @@ async fn retry_queues_the_part_and_resets_its_crash_count() {
     recorder.set_capture(crate::recording::Capture {
         root: e.core.paths.data.clone(),
         open: Box::new(|| Err("no devices in this test".into())),
-        open_any: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
     });
     e.core.set_recorder(&recorder);
     record_part_as_is(&e, "m1");
@@ -3530,7 +3613,7 @@ async fn retry_that_cannot_clear_the_error_changes_nothing() {
     recorder.set_capture(crate::recording::Capture {
         root: e.core.paths.data.clone(),
         open: Box::new(|| Err("no devices in this test".into())),
-        open_any: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
     });
     e.core.set_recorder(&recorder);
     record_part_as_is(&e, "m1");
@@ -3748,7 +3831,7 @@ async fn a_part_the_recorder_works_on_is_not_deleted() {
     recorder.set_capture(crate::recording::Capture {
         root: e.core.paths.data.clone(),
         open: Box::new(|| Err("no devices in this test".into())),
-        open_any: Box::new(|| Err("no devices in this test".into())),
+        open_any: Box::new(|_| Err("no devices in this test".into())),
     });
     e.core.set_recorder(&recorder);
     ready_part(

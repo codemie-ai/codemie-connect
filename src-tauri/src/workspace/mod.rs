@@ -1346,7 +1346,7 @@ impl Core {
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }
-    fn active_workspace(
+    pub(crate) fn active_workspace(
         &self,
         request: &Request,
         provider: bool,
