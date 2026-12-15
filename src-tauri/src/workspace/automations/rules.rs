@@ -49,6 +49,18 @@ pub struct Automation {
     /// `report`) may not be set at the same time (`validate`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<Outcome>,
+    /// Plugin checks the Decide step may consult, at most 3, unique, and allowed only when
+    /// `outcomes` is non-empty (`validate`) (spec `2026-12-15-workflow-check-role` Design 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckRef>,
+}
+
+/// One plugin check the Decide step may consult for an outcome workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckRef {
+    pub plugin: String,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -332,6 +344,7 @@ impl Default for Automation {
             template_id: None,
             category: None,
             outcomes: Vec::new(),
+            checks: Vec::new(),
         }
     }
 }
@@ -897,6 +910,26 @@ pub fn validate(a: &Automation) -> Result<()> {
                         ),
                     ));
                 }
+            }
+        }
+    }
+    if !a.checks.is_empty() && !a.has_outcomes() {
+        return Err(invalid_at(
+            "checks",
+            "Checks are only available on a workflow with outcomes.",
+        ));
+    }
+    if a.checks.len() > 3 {
+        return Err(invalid_at("checks", "Choose at most 3 checks."));
+    }
+    {
+        let mut seen_checks = HashSet::new();
+        for c in &a.checks {
+            if !seen_checks.insert((c.plugin.as_str(), c.id.as_str())) {
+                return Err(invalid_at(
+                    "checks",
+                    format!("Check \"{}:{}\" is used more than once.", c.plugin, c.id),
+                ));
             }
         }
     }
@@ -2077,6 +2110,46 @@ mod tests {
         assert!(validate(&a).is_ok());
     }
 
+    fn check(plugin: &str, id: &str) -> CheckRef {
+        CheckRef {
+            plugin: plugin.into(),
+            id: id.into(),
+        }
+    }
+
+    #[test]
+    fn validate_checks() {
+        // Checks on a workflow with no outcomes are refused.
+        let mut no_outcomes = schedule(&[1], "08:45");
+        no_outcomes.checks = vec![check("ready", "project_exists")];
+        let err = validate(&no_outcomes).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
+
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![outcome("o1", "ask_approval", None)];
+
+        // More than 3 checks is refused.
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("ready", "c"),
+            check("ready", "d"),
+        ];
+        assert_eq!(validate(&a).unwrap_err().field.as_deref(), Some("checks"));
+
+        // A duplicate {plugin, id} is refused.
+        a.checks = vec![check("ready", "a"), check("ready", "a")];
+        assert_eq!(validate(&a).unwrap_err().field.as_deref(), Some("checks"));
+
+        // 3 unique checks on an outcome workflow are accepted.
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("other", "a"),
+        ];
+        assert!(validate(&a).is_ok());
+    }
+
     #[test]
     fn send_mode_for_reads_the_implicit_default_outcome_or_the_named_outcome() {
         let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
@@ -2110,6 +2183,7 @@ mod tests {
         });
         let parsed: Automation = serde_json::from_value(old.clone()).unwrap();
         assert!(!parsed.has_outcomes());
+        assert!(parsed.checks.is_empty());
         let Trigger::Event {
             recipient_filter,
             keyword_scope,
@@ -2124,6 +2198,7 @@ mod tests {
         assert_eq!(reserialized["trigger"].get("recipientFilter"), None);
         assert_eq!(reserialized["trigger"].get("keywordScope"), None);
         assert_eq!(reserialized.get("outcomes"), None);
+        assert_eq!(reserialized.get("checks"), None);
     }
 
     #[test]
