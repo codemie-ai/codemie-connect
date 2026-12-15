@@ -508,7 +508,7 @@ function draftPopover(m, state) {
         <span class="ws-field-label" id="draft-length-label">Length</span>${chips('length', LENGTHS, o.length)}
       </div>
       ${checkbox({ name: 'includeFreeTimes', label: 'Suggest times from my calendar', hint: 'Free slots of 30 min or more in your next 3 working days, 09:00–18:00.', action: 'ai-draft-free-times', checked: o.includeFreeTimes, attrs: { id: 'draft-free-times' } })}
-      ${pop.skillShown === true ? checkbox({ name: 'useSkill', label: 'Use my Reply skill & voice', hint: 'Your skill, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-skill', checked: o.useSkill, attrs: { id: 'draft-use-skill' } }) : ''}
+      ${pop.skillShown === true ? checkbox({ name: 'useVoice', label: 'Use my voice', hint: 'Your voice layers, playbooks, notes and knowledge-base matches go with the conversation, so the draft sounds like you.', action: 'ai-draft-voice', checked: o.useVoice, attrs: { id: 'draft-use-voice' } }) : ''}
     </div>` : ''}
     <div class="ws-draft-pop-foot">
       <button type="button" class="ws-draft-more-toggle" data-action="ai-draft-more" aria-expanded="${!!pop.more}">${pop.more ? 'Fewer options' : 'More options'}${icon(pop.more ? 'chevron-up' : 'chevron-down')}</button>
@@ -570,10 +570,30 @@ function skillLabel(options, p) {
   return ['Drafted with your Reply skill', String(options.playbookUsed || '').trim(), profileName(p.profile), modelLabel(p.model)].filter(Boolean).join(' · ');
 }
 
-/** The skill files a draft drew on, as plain text: never links. */
+/** One citation as chip text: a stored path string, or `{source, title}`. */
+function citationText(c) {
+  if (typeof c === 'string') return c.trim();
+  if (c && typeof c === 'object') return [c.source, c.title].filter(x => typeof x === 'string' && x.trim()).join(' · ');
+  return '';
+}
+
+/** The files and notes a draft drew on, as plain text: never links. */
 function skillCitations(options) {
-  const paths = (Array.isArray(options.citations) ? options.citations : []).filter(c => typeof c === 'string' && c.trim());
-  return paths.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${paths.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
+  const texts = (Array.isArray(options.citations) ? options.citations : []).map(citationText).filter(Boolean);
+  return texts.length ? `<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">${texts.map(c => `<li class="ws-chip">${e(c)}</li>`).join('')}</ul>` : '';
+}
+
+/** What each voice layer gave, and what was left out or changed (`provenance.voice`), as list rows. */
+function voiceDetail(v, open) {
+  const li = (head, text) => `<li><strong>${e(head)}</strong> ${e(text)}</li>`;
+  const rows = (v.layers || []).map(l => li(`${l.rank}. ${l.name}`, l.skipped ? `skipped: ${l.skipped}` : [(l.parts || []).join(', '), Number.isFinite(l.ms) ? `${l.ms} ms` : ''].filter(Boolean).join(' · ')));
+  if (v.playbook) rows.push(li('Playbook', v.playbook));
+  if (v.examples) rows.push(li('Examples', String(v.examples)));
+  if (v.facts?.length) rows.push(li('Facts', v.facts.map(f => f.title).join(', ')));
+  if (v.cut?.length) rows.push(li('Cut', v.cut.map(c => `${c.layer} (${(c.parts || []).join(', ')})`).join(', ')));
+  if (v.cleaned?.length) rows.push(li('Cleaned', v.cleaned.join(', ')));
+  if (v.flagged?.length) rows.push(li('Flagged', v.flagged.join(', ')));
+  return `<ul id="draft-voice-context" class="ws-draft-context" aria-label="What shaped the draft's voice"${open ? '' : ' hidden'}>${rows.join('')}</ul>`;
 }
 
 /** Under a draft: say what should change and Claude revises the box's current text (your
@@ -604,17 +624,27 @@ function provenanceRow(s, m, ai, ui, zone, running) {
     ? `<li>${avatar({ name: r.data.isMine ? (s.connection?.displayName || 'You') : r.data.from || '?', size: 20, seed: r.data.fromAddress || r.data.fromId || r.data.from })}<strong>${e(r.data.isMine ? 'You' : r.data.from || 'Unknown sender')}</strong><time>${e(formatDateTime(r.data.at, zone))}</time></li>`
     : `<li class="ws-muted">${icon('info')}A message no longer in Connect</li>`)).join('');
   const open = !!ui.contextOpen;
+  const voice = !twin && p.voice && typeof p.voice === 'object' ? p.voice : null;
+  const used_layers = voice ? (voice.layers || []).filter(l => !l.skipped).map(l => l.name) : [];
+  const original = typeof options.original === 'string' && options.original ? options.original : '';
+  const phrases = (Array.isArray(ai.data.riskFlags) ? ai.data.riskFlags : []).filter(f => typeof f === 'string' && f.startsWith('never_phrase:')).map(f => f.slice('never_phrase:'.length));
+  const showOriginal = !!ui.showOriginal;
   return `<div class="ws-draft-provenance">
       <div class="ws-draft-provenance-row">
         <span class="ws-draft-source">${icon('spark')}<span>${e(label)}</span>
-          ${used.length ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
+          ${used.length || voice ? `<button type="button" class="ws-draft-context-toggle" data-action="ai-draft-context" data-key="${e(draftKeyOf(m))}" aria-expanded="${open}" aria-controls="draft-context">Context${icon('chevron-down')}</button>` : ''}</span>
         ${p.partialText ? `<span class="ws-draft-partial" title="Connect could read only the preview of some Outlook messages, so the draft may miss details.">${icon('info')}Preview text only</span>` : ''}
         <span class="ws-draft-provenance-actions">
+          ${original ? button(showOriginal ? 'Hide original' : 'Show original', { action: 'ai-draft-original', variant: 'ghost', size: 'sm', iconName: 'eye', title: 'The draft as Claude wrote it, before cleanup', attrs: { 'data-key': draftKeyOf(m), 'aria-expanded': String(showOriginal), 'aria-controls': 'draft-original' } }) : ''}
           ${ui.restore ? `<span class="ws-draft-restore">${button(ui.restore.revision ? 'Undo revision' : 'Restore my text', { action: 'ai-draft-restore', variant: 'ghost', size: 'sm', iconName: 'reply', title: 'Put back the text you had before the draft. Changes you made to the draft are discarded.', attrs: { 'data-id': m.id } })}${button('', { action: 'ai-draft-forget', variant: 'ghost', size: 'sm', iconName: 'close', title: 'Keep the draft and stop offering to restore your text', attrs: { 'data-id': m.id } })}</span>` : ''}
           ${button('Start over', { action: 'ai-draft-regenerate', variant: 'ghost', size: 'sm', iconName: 'refresh', title: 'Draft again from scratch with the same options', disabled: running, attrs: { 'data-id': m.id } })}
         </span>
       </div>
-      ${skill ? skillCitations(options) : ''}
+      ${voice && used_layers.length ? `<span class="ws-draft-voice-line">Voice: ${e(used_layers.join(' · '))}</span>` : ''}
+      ${phrases.map(ph => `<p class="ws-draft-flag" role="status">${icon('alert')}Contains a phrase you never use: ${e(ph)}</p>`).join('')}
+      ${skill || voice ? skillCitations(options) : ''}
+      ${original ? `<pre id="draft-original" class="ws-draft-original"${showOriginal ? '' : ' hidden'}>${e(original)}</pre>` : ''}
+      ${voice ? voiceDetail(voice, open) : ''}
       <ul id="draft-context" class="ws-draft-context" aria-label="Messages the draft was written from"${open ? '' : ' hidden'}>${items}</ul>
     </div>`;
 }

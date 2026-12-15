@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  applyDraftResult, restoreText, claudeCheck, replyBox, runningLabel, provenanceLabel, modelLabel, providerLabel, reconcile, answer,
+  applyDraftResult, restoreText, claudeCheck, replyBox, runningLabel, anyVoiceLayerOn, provenanceLabel, modelLabel, providerLabel, reconcile, answer,
   draftError, choicesIn, gapsIn, chooseOption, unfinishedParts, draftChoices, readOptions, pickOption, draftRequest, defaultOptions,
   replySkillReady, withSkillOption, optionsSummary, wordDiff, QUICK_REVISIONS, claudeText,
 } from '../workspace/draft-state.js';
@@ -544,39 +544,39 @@ test('a draft your Reply Twin made says so, with its playbook and confidence', (
   assert.doesNotMatch(view(manual).match(/<div class="ws-draft-provenance"[\s\S]*?<\/ul>/)[0], /Reply Twin/);
 });
 
-test('the Draft with AI popover offers your Reply skill only when a skill pack is set up', () => {
+test('the Draft with AI popover offers your voice only when a voice layer is on', () => {
   // Native says whether a draft would use the pack (`draftSkillReady`): a granted vault without
   // a Reply skill is `primaryAvailable` but not ready.
   assert.equal(contract('twin-skill-pack').draftSkillReady, true);
   assert.equal(replySkillReady(contract('twin-skill-pack')), true);
   for (const pack of [{ primaryAvailable: true, draftSkillReady: false }, { primaryAvailable: true }, {}, null, undefined]) assert.equal(replySkillReady(pack), false);
   // Shown: on by default, or as the user left it last time.
-  assert.deepEqual(withSkillOption(defaultOptions('mail'), true), { ...defaultOptions('mail'), useSkill: true });
-  assert.equal(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, true).useSkill, false);
+  assert.deepEqual(withSkillOption(defaultOptions('mail'), true), { ...defaultOptions('mail'), useVoice: true });
+  assert.equal(withSkillOption({ ...defaultOptions('mail'), useVoice: false }, true).useVoice, false);
   // Not shown: the choice stays out of the popover and of the request.
-  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, false), defaultOptions('mail'));
+  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useVoice: false }, false), defaultOptions('mail'));
   // Status unread (`null`): a remembered "off" is still sent, so a failed read never turns the skill on.
-  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: false }, null), { ...defaultOptions('mail'), useSkill: false });
-  for (const remembered of [true, undefined]) assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useSkill: remembered }, null), defaultOptions('mail'));
-  assert.equal(readOptions('{"useSkill":false}', 'mail').useSkill, false, 'remembered with the other options');
-  assert.equal('useSkill' in readOptions('{"useSkill":"yes"}', 'mail'), false);
+  assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useVoice: false }, null), { ...defaultOptions('mail'), useVoice: false });
+  for (const remembered of [true, undefined]) assert.deepEqual(withSkillOption({ ...defaultOptions('mail'), useVoice: remembered }, null), defaultOptions('mail'));
+  assert.equal(readOptions('{"useVoice":false}', 'mail').useVoice, false, 'remembered with the other options');
+  assert.equal('useVoice' in readOptions('{"useVoice":"yes"}', 'mail'), false);
 
   const s = snapshot();
   const pop = (options, skillShown) => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options, skillShown, instructions: '', more: true } });
-  const box = /<input(?=[^>]*id="draft-use-skill")[^>]*>/;
+  const box = /<input(?=[^>]*id="draft-use-voice")[^>]*>/;
   const on = pop(withSkillOption(defaultOptions('chat'), true), true);
-  assert.match(on, /<input(?=[^>]*id="draft-use-skill")(?=[^>]*name="useSkill")(?=[^>]*data-action="ai-draft-skill")(?=[^>]*\bchecked\b)[^>]*>/);
-  assert.match(on, /Use my Reply skill &amp; voice/);
-  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useSkill: false }, true).match(box)[0], /\bchecked\b/);
+  assert.match(on, /<input(?=[^>]*id="draft-use-voice")(?=[^>]*name="useVoice")(?=[^>]*data-action="ai-draft-voice")(?=[^>]*\bchecked\b)[^>]*>/);
+  assert.match(on, /Use my voice/);
+  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useVoice: false }, true).match(box)[0], /\bchecked\b/);
   assert.doesNotMatch(pop(defaultOptions('chat'), false), box, 'no skill pack, no box');
-  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useSkill: false }, false), box, 'a remembered "off" sent after a failed read shows no box');
+  assert.doesNotMatch(pop({ ...defaultOptions('chat'), useVoice: false }, false), box, 'a remembered "off" sent after a failed read shows no box');
 
   // The request carries the box only when it was shown.
   const m = message(s, 'c-reply-1');
-  assert.equal(draftRequest(m, withSkillOption(defaultOptions('chat'), true)).useSkill, true);
-  assert.equal(draftRequest(m, { ...defaultOptions('chat'), useSkill: false }).useSkill, false);
-  assert.equal('useSkill' in draftRequest(m, defaultOptions('chat')), false);
-  assert.equal('useSkill' in draftRequest(m, { ...defaultOptions('chat'), useSkill: 'yes' }), false);
+  assert.equal(draftRequest(m, withSkillOption(defaultOptions('chat'), true)).useVoice, true);
+  assert.equal(draftRequest(m, { ...defaultOptions('chat'), useVoice: false }).useVoice, false);
+  assert.equal('useVoice' in draftRequest(m, defaultOptions('chat')), false);
+  assert.equal('useVoice' in draftRequest(m, { ...defaultOptions('chat'), useVoice: 'yes' }), false);
 });
 
 test('a draft written with your Reply skill says so and lists the files it drew on as plain text', () => {
@@ -590,7 +590,7 @@ test('a draft written with your Reply skill says so and lists the files it drew 
   assert.match(made, /<span>Drafted with your Reply skill · formal-stakeholders · Claude Code · Sonnet 4\.5<\/span>/);
   assert.equal((made.match(/class="ws-draft-source"/g) || []).length, 1, 'one provenance line');
   const chips = [...made.matchAll(/<li class="ws-chip">([^<]*)<\/li>/g)].map(x => x[1]);
-  assert.deepEqual(chips, ['playbooks/formal-stakeholders.md', 'SKILL.md', 'context/about-me.md']);
+  assert.deepEqual(chips, ['Reply skill (folder) · formal-stakeholders']);
   assert.match(made, /<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">/);
   assert.doesNotMatch(made, /<a\b/, 'a citation is never a link');
 
@@ -606,6 +606,98 @@ test('a draft written with your Reply skill says so and lists the files it drew 
   const plain = provenanceOf(contract('draft-ai-chat').data.options);
   assert.match(plain, /Drafted with Claude Code · Sonnet 4\.5/);
   assert.doesNotMatch(plain, /Reply skill|ws-draft-cites/);
+});
+
+
+// ---------------------------------------------------------------- voice layers (slice 2a)
+
+const voiceDraft = (data = {}) => {
+  const v = contract('draft-ai-voice').data;
+  const s = snapshot();
+  s.records.push(aiDraftFor(s, 'c-reply-1', { options: v.options, riskFlags: v.riskFlags, provenance: { ...v.provenance }, ...data }));
+  return s;
+};
+const provenanceHtml = (s, state = {}) => view(s, state).match(/<div class="ws-draft-provenance"[\s\S]*?<div class="ws-reply-actions">/)?.[0] || view(s, state);
+
+test('use_voice_label_and_alias', () => {
+  const s = snapshot();
+  const m = message(s, 'c-reply-1');
+  const pop = options => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options, skillShown: true, instructions: '', more: true } });
+  const html = pop({ ...defaultOptions('chat'), useVoice: true });
+  assert.match(html, /<input(?=[^>]*name="useVoice")(?=[^>]*id="draft-use-voice")[^>]*>/);
+  assert.match(html, /Use my voice/);
+  assert.doesNotMatch(html, /Reply skill &amp; voice/);
+  // The request names the field useVoice; a remembered useSkill is read as its alias.
+  assert.equal(draftRequest(m, { ...defaultOptions('chat'), useVoice: false }).useVoice, false);
+  assert.equal('useSkill' in draftRequest(m, { ...defaultOptions('chat'), useVoice: true }), false);
+  assert.equal(readOptions('{"useSkill":false}', 'chat').useVoice, false);
+  assert.equal(draftRequest(m, readOptions('{"useSkill":false}', 'chat')).useVoice, false);
+  assert.equal(readOptions('{"useVoice":true,"useSkill":false}', 'chat').useVoice, true, 'the new name wins');
+});
+
+test('checkbox_hidden_when_no_layer_on', () => {
+  const layer = on => ({ key: 'source', name: 'L', on });
+  assert.equal(anyVoiceLayerOn([layer(false), layer(true)]), true);
+  assert.equal(anyVoiceLayerOn([layer(false)]), false);
+  assert.equal(anyVoiceLayerOn([]), false);
+  assert.equal(anyVoiceLayerOn(null), null, 'not read yet');
+  const s = snapshot();
+  const pop = shown => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: defaultOptions('chat'), skillShown: shown, instructions: '', more: true } });
+  assert.doesNotMatch(pop(false), /id="draft-use-voice"/);
+  assert.match(pop(true), /id="draft-use-voice"/);
+});
+
+test('voice_line_and_context_list', () => {
+  const html = provenanceHtml(voiceDraft(), { drafts: { 'chat:chat:chat-jordan': { contextOpen: true } } });
+  assert.match(html, /<span class="ws-draft-voice-line">Voice: Knowledge · Reply skill \(folder\) · Your messages<\/span>/);
+  const list = (html.match(/<ul id="draft-voice-context"[\s\S]*?<\/ul>/)?.[0] || '').replace(/<\/?(strong|li)>/g, ' ');
+  assert.match(list, /1\. Knowledge[^<]*style, rules:1, facts:1, never:2[^<]*12 ms/);
+  assert.match(list, /3\. Projects[^<]*skipped: error/);
+  assert.match(list, /Playbook[^<]*formal-stakeholders/);
+  assert.match(list, /Examples[^<]*1/);
+  assert.match(list, /Facts[^<]*Q3 limits/);
+  assert.match(list, /Cleaned[^<]*em-dash/);
+  assert.match(list, /Flagged[^<]*Kindly/);
+  assert.doesNotMatch(list, /Cut:/, 'nothing cut, no line');
+  const cut = voiceDraft({ provenance: { ...contract('draft-ai-voice').data.provenance, voice: { ...contract('draft-ai-voice').data.provenance.voice, cut: [{ layer: 'Knowledge', parts: ['facts'] }] } } });
+  assert.match(provenanceHtml(cut).replace(/<\/?strong>/g, ' '), /Cut[^<]*Knowledge \(facts\)/);
+  // No voice record, no voice line.
+  assert.doesNotMatch(provenanceHtml((() => { const s = snapshot(); s.records.push(aiDraftFor(s, 'c-reply-1')); return s; })()), /Voice:|draft-voice-context/);
+  // Names are text, never markup.
+  const hostile = contract('draft-ai-voice').data.provenance;
+  const bad = voiceDraft({ provenance: { ...hostile, voice: { ...hostile.voice, layers: [{ name: '<img src=x>', plugin: null, rank: 1, parts: ['style'], ms: 1 }], facts: [{ title: '<b>t</b>', plugin: 'k' }] } } });
+  assert.doesNotMatch(provenanceHtml(bad), /<img|<b>/);
+});
+
+test('show_original_toggles_text', () => {
+  const s = voiceDraft();
+  const closed = provenanceHtml(s);
+  assert.match(closed, /data-action="ai-draft-original"[^>]*aria-expanded="false"[^>]*aria-controls="draft-original"/);
+  assert.match(closed, /<[a-z]+ id="draft-original"[^>]*hidden/);
+  const open = provenanceHtml(s, { drafts: { 'chat:chat:chat-jordan': { showOriginal: true } } });
+  assert.match(open, /data-action="ai-draft-original"[^>]*aria-expanded="true"/);
+  assert.doesNotMatch(open, /<[a-z]+ id="draft-original"[^>]*hidden/);
+  assert.match(open, /Kindly note the Q3 limit — 500 rpm\./);
+  // Only a draft that kept an original offers it.
+  const none = voiceDraft({ options: { ...contract('draft-ai-voice').data.options, original: undefined } });
+  assert.doesNotMatch(provenanceHtml(none), /ai-draft-original/);
+});
+
+test('phrase_flag_line', () => {
+  assert.match(provenanceHtml(voiceDraft()), /Contains a phrase you never use: Kindly/);
+  assert.match(provenanceHtml(voiceDraft({ riskFlags: ['never_phrase:<b>x</b>'] })), /never use: &lt;b&gt;x&lt;\/b&gt;/);
+  assert.doesNotMatch(provenanceHtml(voiceDraft({ riskFlags: [] })), /never use/);
+});
+
+test('chips_render_both_citation_shapes', () => {
+  const chipsOf = citations => {
+    const s = snapshot();
+    s.records.push(aiDraftFor(s, 'c-reply-1', { options: { skill: true, citations } }));
+    return [...(view(s).match(/<div class="ws-draft-provenance"[\s\S]*?<\/ul>/)?.[0] || '').matchAll(/<li class="ws-chip">([^<]*)<\/li>/g)].map(x => x[1]);
+  };
+  assert.deepEqual(chipsOf(['playbooks/a.md', 'SKILL.md']), ['playbooks/a.md', 'SKILL.md']);
+  assert.deepEqual(chipsOf(contract('draft-ai-voice').data.options.citations), ['Knowledge · Q3 limits', 'Reply skill (folder) · formal-stakeholders']);
+  assert.deepEqual(chipsOf(['old.md', { source: 'Knowledge', title: '<i>x</i>' }, { title: 'only title' }, { source: 'S' }, 7]), ['old.md', 'Knowledge · &lt;i&gt;x&lt;/i&gt;', 'only title', 'S']);
 });
 
 // ---------------------------------------------------------------- Today

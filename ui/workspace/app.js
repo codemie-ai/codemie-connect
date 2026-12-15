@@ -18,7 +18,7 @@ import { calendar, eventDetails, eventActions, HOUR_HEIGHT, CALENDAR_DOCK } from
 import { inbox, filteredMessages, markAllIds, snoozeUntil, draftChecks, INBOX_DOCK, effectiveLane, lanesDialogBody, lanesFromForm } from './view-inbox.js';
 import {
   optionsKey, readOptions, pickOption, draftRequest, reconcile, answer, replyBox, runningLabel, chooseOption, draftChoices, draftGaps, unfinishedParts, claudeAvailable, claudeCheck,
-  replySkillReady, withSkillOption, claudeText,
+  anyVoiceLayerOn, withSkillOption, claudeText,
 } from './draft-state.js';
 import { settings, settingsTabFor, SETTINGS_GROUPS, SETTINGS_MENU } from './view-settings.js';
 import { renderMarkdown } from './markdown.js';
@@ -213,7 +213,7 @@ const replyInFlight = new Set();
 // in the background. Action id → {sourceId, onSent, note}, until its record says how it went.
 const sending = new Map();
 const asksSaving = new Set();
-const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
+const KEEP_FOCUS = new Set(['ai-draft-pick', 'ai-draft-context', 'ai-draft-original', 'summary-toggle', 'automation-kind', 'run-toggle', 'automation-rule-filter', 'automation-pick-playbook', 'select-report', 'dock-tab', 'sidebar-toggle', 'sidebar-fold', 'settings-group', 'settings-groups-all', 'settings-menu-toggle', 'layout-handles', 'analytics-step', 'analytics-step-toggle', 'analytics-session-tab']);
 let lastDraftSignature = '';
 // Updates that arrived while held (the draft options popover open, a card or widget dragged, the
 // mouse button down); shown once that ends.
@@ -1221,7 +1221,10 @@ const syncDraftOptions = () => { state.draftOptions = { mail: rememberedOptions(
 syncDraftOptions();
 
 /** Whether a draft would use the Reply skill (spec 5.2); null when the status could not be read. */
-const replySkillStatus = () => store.query('skill_pack_status', {}).then(replySkillReady, () => null);
+const replySkillStatus = async () => {
+  if (!state.voice.layers) await store.query('voice_layers', {}).then(a => { if (Array.isArray(a?.layers)) state.voice.layers = a.layers; }, () => {});
+  return anyVoiceLayerOn(state.voice.layers);
+};
 const inboxMessage = s => (state.route === 'inbox' && state.selectedMessage ? s.records.find(r => r.kind === 'message' && r.id === state.selectedMessage) : null);
 
 /** What re-renders the open reply box even while the user types in it: its draft job and draft. */
@@ -2482,7 +2485,7 @@ async function handle(action, el, ev) {
       return;
     }
     case 'ai-draft-free-times': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, includeFreeTimes: el.checked }; return;
-    case 'ai-draft-skill': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useSkill: el.checked }; return;
+    case 'ai-draft-voice': if (state.draftPopover) state.draftPopover.options = { ...state.draftPopover.options, useVoice: el.checked }; return;
     case 'ai-draft-cancel': return closeDraftPopover();
     // The main half of Draft with AI: draft now with the remembered options.
     case 'ai-draft-now': {
@@ -2595,6 +2598,15 @@ async function handle(action, el, ev) {
       ui.contextOpen = !ui.contextOpen;
       el.setAttribute('aria-expanded', String(ui.contextOpen));
       document.getElementById('draft-context')?.toggleAttribute('hidden', !ui.contextOpen);
+      document.getElementById('draft-voice-context')?.toggleAttribute('hidden', !ui.contextOpen);
+      return;
+    }
+    case 'ai-draft-original': {
+      const ui = draftUi(el.dataset.key);
+      ui.showOriginal = !ui.showOriginal;
+      el.setAttribute('aria-expanded', String(ui.showOriginal));
+      el.querySelector('span')?.replaceChildren(ui.showOriginal ? 'Hide original' : 'Show original');
+      document.getElementById('draft-original')?.toggleAttribute('hidden', !ui.showOriginal);
       return;
     }
     case 'ai-draft-choice': case 'ai-draft-gap': {
