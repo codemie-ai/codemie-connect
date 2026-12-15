@@ -6382,11 +6382,13 @@ mod tests {
             posts[0].body,
             json!({
                 "comment": outcome_html(OUTCOME_TEXT),
+                // Exactly the approved set, and an explicit empty Cc so Graph keeps no
+                // original Cc (requester decision on CR-008, refines spec Behaviour 9).
                 "message": {"toRecipients": [
                     {"emailAddress": {"address": "ann@example.test"}},
                     {"emailAddress": {"address": "bob@example.test"}},
                     {"emailAddress": {"address": "dana@example.test"}},
-                ]},
+                ], "ccRecipients": []},
             })
         );
         assert!(graph.calls().iter().any(|c| c == OUTCOME_FRESH_URL));
@@ -6396,6 +6398,57 @@ mod tests {
             .unwrap()
             .record(KIND_TWIN_APPROVAL, "ap-outcome", None, Some("personal"))
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_outcome_reply_sends_when_the_thread_holds_the_users_alias() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        {
+            let mut r = core.repo().unwrap();
+            let mut c = r.connection(ACCT).unwrap();
+            c.proxy_addresses = vec![
+                "SMTP:taylor@example.test".into(),
+                "smtp:T.Reed@Example.test".into(),
+            ];
+            r.save_connection(&c).unwrap();
+        }
+        // The alias is in To and in Cc: both are the user's, so neither counts as Added.
+        let mut fresh = outcome_fresh_trigger(&["t.reed@example.test", "bob@example.test"]);
+        fresh["ccRecipients"] = json!([{"emailAddress": {"address": "T.Reed@Example.test"}}]);
+        graph.answer(OUTCOME_FRESH_URL, fresh);
+        let res = resolve_outcome(
+            &core,
+            json!({"action": "approve_send", "editedMessages": [OUTCOME_TEXT]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["state"], "dispatching");
+        settle_approval(&core, "ap-outcome").await;
+        let posts = core.sent_graph_posts();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].url.ends_with("/me/messages/p-o1/replyAll"));
+        assert!(core
+            .repo()
+            .unwrap()
+            .record(KIND_TWIN_APPROVAL, "ap-outcome", None, Some("personal"))
+            .is_err());
+        assert_only_outcome_reads(&graph);
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_on_an_outcome_approval_is_refused_without_reading_or_sending() {
+        let (_dir, core, graph) = test_core_with_outcome_approval();
+        let err = core
+            .request(mutation(
+                &core,
+                Operation::TwinFollowupSend,
+                json!({"eventId": "ap-outcome", "body": "One more thing."}),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "validation", "{}", err.message);
+        assert!(core.sent_graph_posts().is_empty());
+        assert!(graph.calls().is_empty(), "{:?}", graph.calls());
     }
 
     #[tokio::test]

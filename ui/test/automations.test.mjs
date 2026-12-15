@@ -368,6 +368,25 @@ test('run_log_expands_output_sources_and_error', () => {
   assert.match(page(s, { tab: 'runs', runs: { items: runs, next: null, filter: 'auto-brief' } }), /name="auto-runs-filter"[\s\S]*<option value="auto-brief" selected>/);
 });
 
+test('an outcome run shows its outcome, reason and the prepared reply in the Run log (AC5)', () => {
+  const s = snapshot();
+  const { runsPage } = automationContract();
+  const base = runsPage.first.runs[0];
+  const run = { ...base, id: 'run-o', data: { ...base.data, status: 'ok',
+    outcomeId: 'approve', outcomeName: 'Approve', outcomeReason: 'Ann asks for 500, under the limit.',
+    reply: 'Hi Ann,\n\nApproved <b>today</b> & booked.\n\nTaylor',
+    output: { title: 'Approve', summaryBlocks: [{ type: 'paragraph', inlines: [{ text: 'Ann asks for 500, under the limit.' }] }], items: [] } } };
+  const html = runLog([run], { s, expanded: ['run-o'], ai: AI });
+  assert.match(html, /Approve/);
+  assert.match(html, /Ann asks for 500, under the limit\./);
+  assert.match(html, /Prepared reply/);
+  assert.match(html, /Hi Ann,<br><br>Approved &lt;b&gt;today&lt;\/b&gt; &amp; booked\.<br><br>Taylor/);
+  assert.doesNotMatch(html, /<b>today/);
+  // No outcome chosen: no reply block.
+  const none = { ...run, id: 'run-n', data: { ...run.data, outcomeId: null, outcomeName: null, reply: null } };
+  assert.doesNotMatch(runLog([none], { s, expanded: ['run-n'], ai: AI }), /Prepared reply/);
+});
+
 test('the Run log loads when it sits beside Automations', async () => {
   // The spec's ids, minimum and default widths, and the pin to Today (Workflows keeps v1's ids).
   assert.deepEqual(AUTOMATIONS_DOCK.initial, [['auto-catchup', 'auto-reports', 'auto-rules', 'auto-list', 'auto-studio', 'auto-runs']]);

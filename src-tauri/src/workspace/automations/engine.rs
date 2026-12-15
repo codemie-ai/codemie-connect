@@ -701,7 +701,26 @@ impl Core {
                                     self.workflow_claims
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner())
-                                        .insert(source.clone(), (a.id.clone(), a.name.clone()));
+                                        .insert(
+                                            source.clone(),
+                                            (a.id.clone(), a.name.clone(), false),
+                                        );
+                                }
+                            }
+                        }
+                        // A held-back match is claimed too, so the rule leaves it for the
+                        // workflow's later round (requester decision on CR-004).
+                        let mut claims = self
+                            .workflow_claims
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        for a in automations.iter().filter(|a| a.has_outcomes()) {
+                            let prefix = format!("{}:", a.id);
+                            for key in state.held_back.keys() {
+                                if let Some(source) = key.strip_prefix(&prefix) {
+                                    claims
+                                        .entry(source.to_string())
+                                        .or_insert_with(|| (a.id.clone(), a.name.clone(), true));
                                 }
                             }
                         }
@@ -1365,7 +1384,33 @@ mod engine_tests {
     }
 
     #[tokio::test]
-    async fn a_held_back_outcome_match_lets_the_rule_draft_as_today() {
+    async fn a_to_recipient_filter_fires_on_mail_to_the_account_and_not_on_cc() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path());
+        seed(&core);
+        let mut a = event_json();
+        a["trigger"]["recipientFilter"] = "to".into();
+        core.request(mutation(&core, Operation::AutomationSave, a))
+            .await
+            .unwrap();
+        core.automations_after_sync().unwrap();
+        let addr = |a: &str| json!({"emailAddress": {"address": a}});
+        let mut cc_only = fresh_mail("cc-only");
+        cc_only.data["to"] = json!([addr("someone@epam.com")]);
+        cc_only.data["cc"] = json!([addr("Taylor@Example.test")]);
+        let mut to_me = fresh_mail("to-me");
+        to_me.data["conversationId"] = "c-to-me".into();
+        to_me.data["to"] = json!([addr("Taylor@Example.test")]);
+        for m in [&cc_only, &to_me] {
+            core.repo().unwrap().put_record(m).unwrap();
+        }
+        core.automations_after_sync().unwrap();
+        let keys: Vec<String> = jobs_of(&core).into_iter().map(|j| j.key).collect();
+        assert_eq!(keys, ["automation:auto-event:event:to-me"]);
+    }
+
+    #[tokio::test]
+    async fn a_held_back_outcome_match_is_claimed_so_only_the_workflow_replies() {
         let dir = tempfile::tempdir().unwrap();
         let core = core(dir.path());
         seed(&core);
@@ -1375,7 +1420,8 @@ mod engine_tests {
         for id in ["b1", "b2"] {
             core.repo().unwrap().put_record(&fresh_mail(id)).unwrap();
         }
-        // One run starts; the other mail is held back, so the rule drafts it.
+        // One run starts; the other mail is held back, and the workflow still claims it, so
+        // the rule drafts neither (requester decision on CR-004).
         after_sync(&core);
         let jobs = jobs_of(&core);
         assert_eq!(jobs.len(), 1);
@@ -1384,10 +1430,47 @@ mod engine_tests {
             .unwrap()
             .to_string();
         let held = if queued == "b1" { "b2" } else { "b1" };
-        assert_eq!(twin_triggers(&core), [held]);
+        assert!(twin_triggers(&core).is_empty(), "the rule drafts nothing");
         let activity = twin_activity(&core);
-        assert_eq!(activity.len(), 1);
-        assert_eq!(activity[0].data["triggerMessageId"], queued.as_str());
+        assert_eq!(activity.len(), 2);
+        let why = |id: &str| {
+            activity
+                .iter()
+                .find(|a| a.data["triggerMessageId"] == id)
+                .map(|a| (a.data["outcome"].clone(), a.data["why"].clone()))
+                .unwrap()
+        };
+        assert_eq!(
+            why(&queued),
+            (
+                json!("skipped"),
+                json!("Handled by workflow Draft replies to Ann.")
+            )
+        );
+        assert_eq!(
+            why(held),
+            (
+                json!("skipped"),
+                json!("Held back for workflow Draft replies to Ann; it starts on a later round.")
+            )
+        );
+        // The later round offers the held mail again: exactly one run for it, still no draft.
+        {
+            let mut r = core.repo().unwrap();
+            for mut job in r.jobs().unwrap() {
+                job.state = "succeeded".into();
+                r.save_job(&job).unwrap();
+            }
+        }
+        core.automations_round_at(now() + 15, now() - 60).unwrap();
+        after_sync(&core);
+        let held_runs: Vec<Job> = jobs_of(&core)
+            .into_iter()
+            .filter(|j| j.payload["trigger"]["sourceId"] == held)
+            .collect();
+        assert_eq!(held_runs.len(), 1);
+        assert!(twin_triggers(&core).is_empty());
+        assert_eq!(twin_activity(&core).len(), 2);
     }
 
     #[tokio::test]
