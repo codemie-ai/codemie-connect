@@ -377,7 +377,9 @@ export function createTasksController({
       case 'task-quote': {
         const t = find(id);
         if (!t) throw missing();
-        return openMeeting(t.data.meetingId, 'transcript', t.data.line ?? null);
+        // The line is in the transcript the task was found in.
+        const src = { recording: 'recording', combined: 'best' }[t.data.source] || 'teams';
+        return openMeeting(t.data.meetingId, 'transcript', t.data.line ?? null, src);
       }
       case 'task-open-meeting': return openMeeting(id, 'notes', null);
       case 'task-open-message': return openMessage(id);

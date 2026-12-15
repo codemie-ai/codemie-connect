@@ -35,6 +35,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [
         {
           "attempts": 0,
@@ -100,6 +101,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -317,6 +321,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -410,6 +427,7 @@
         "syncError": null,
         "userId": "me-1"
       },
+      "features": [],
       "jobs": [],
       "meetingsRoot": {
         "isDefault": true,
@@ -458,6 +476,9 @@
           "skillPath": null
         }
       ],
+      "recorder": {
+        "state": "idle"
+      },
       "records": [
         {
           "connectionId": null,
@@ -663,6 +684,19 @@
           "keepVersions": true,
           "keepVtt": true,
           "onlyAttendees": true,
+          "recording": {
+            "aec": true,
+            "both": "combined",
+            "calendar": "ask",
+            "followMute": true,
+            "keepAudio": false,
+            "live": "adaptive",
+            "liveCapable": null,
+            "otherCalls": "ask",
+            "readNames": true,
+            "remindTell": true,
+            "waitTeamsMin": 15
+          },
           "remind": true,
           "review": true,
           "root": null,
@@ -754,6 +788,7 @@
       "syncError": null,
       "userId": "me-1"
     },
+    "features": [],
     "jobs": [
       {
         "attempts": 0,
@@ -820,6 +855,9 @@
         "skillPath": null
       }
     ],
+    "recorder": {
+      "state": "idle"
+    },
     "records": [
       {
         "connectionId": null,
@@ -1036,6 +1074,19 @@
         "keepVersions": true,
         "keepVtt": true,
         "onlyAttendees": true,
+        "recording": {
+          "aec": true,
+          "both": "combined",
+          "calendar": "ask",
+          "followMute": true,
+          "keepAudio": false,
+          "live": "adaptive",
+          "liveCapable": null,
+          "otherCalls": "ask",
+          "readNames": true,
+          "remindTell": true,
+          "waitTeamsMin": 15
+        },
         "remind": true,
         "review": true,
         "root": null,

@@ -4,7 +4,7 @@
 //! - `Standalone`: manages `<data_root>/skills/reply-twin/` with `SKILL.md`, `context/*.md`,
 //!   `playbooks/*.md`, and optional sync to `<home>/.claude/skills/reply-twin/`.
 
-use crate::plugins::manifest::{parse_manifest, MANIFEST_FILE};
+use crate::plugins::manifest::{manifest_path, parse_manifest};
 use crate::plugins::registry::{PluginPaths, Registry};
 use crate::plugins::services::claude::refuse_redirecting;
 use crate::plugins::services::fs::granted_roots;
@@ -303,7 +303,7 @@ fn is_knowledge_plugin(id: &str, pkg_dir: &Path) -> bool {
     if let Ok(m) = parse_manifest(pkg_dir) {
         return m.uses.contains_key("knowledge");
     }
-    std::fs::read_to_string(pkg_dir.join(MANIFEST_FILE))
+    std::fs::read_to_string(manifest_path(pkg_dir))
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.get("uses")?.as_object().cloned())

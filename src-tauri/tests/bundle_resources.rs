@@ -100,3 +100,82 @@ fn windows_bundle_ships_only_the_shims_and_the_runtime_key() {
         "the Windows bundle ships a shim per CLI command and the runtime key; Node and the CLI are downloaded"
     );
 }
+
+/// The plist value after `<key>{key}</key>` in `plist`, when it is a `<string>`.
+fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let rest = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let rest = rest.trim_start().strip_prefix("<string>")?;
+    rest.split("</string>").next()
+}
+
+/// Meeting recording asks macOS for the microphone and for System Audio Recording (the call's
+/// audio, macOS 14.2+); without these usage strings macOS refuses both, with no prompt. Tauri
+/// merges `Info.plist` beside `tauri.conf.json` into the bundle's. Record now records calls in
+/// any app, so neither names Teams.
+#[test]
+fn info_plist_has_microphone_and_audio_capture_strings() {
+    let plist = std::fs::read_to_string("Info.plist").expect("read src-tauri/Info.plist");
+    for key in [
+        "NSMicrophoneUsageDescription",
+        "NSAudioCaptureUsageDescription",
+    ] {
+        let text = plist_string(&plist, key).unwrap_or_else(|| panic!("Info.plist has no {key}"));
+        assert!(
+            text.contains("CodeMie Connect"),
+            "{key} should say who asks and why: {text:?}"
+        );
+        assert!(
+            text.contains("in the calls you choose to record") && !text.contains("Teams"),
+            "{key} should speak of any call: {text:?}"
+        );
+    }
+}
+
+/// The hardened runtime blocks the microphone unless the app is signed with this entitlement.
+#[test]
+fn entitlements_allow_audio_input() {
+    let conf: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string("tauri.conf.json").unwrap()).unwrap();
+    let file = conf["bundle"]["macOS"]["entitlements"]
+        .as_str()
+        .expect("bundle.macOS.entitlements names the entitlements file");
+    let plist = std::fs::read_to_string(file).expect("read the entitlements file");
+    let after = plist
+        .split("<key>com.apple.security.device.audio-input</key>")
+        .nth(1)
+        .expect("the audio-input entitlement");
+    assert!(after.trim_start().starts_with("<true/>"));
+    // Connect's minimum macOS stays 10.15: recording checks for 14.2 at run time.
+    assert_eq!(conf["bundle"]["macOS"]["minimumSystemVersion"], "10.15");
+}
+
+/// Connect's minimum macOS is 10.15, but cpal links CoreAudio's process-tap calls (macOS 14.2+).
+/// A strong reference makes dyld refuse to start the whole app on 14.1 and older, recording off
+/// or not; build.rs weak-links CoreAudio so they are null there and the tap code checks first.
+#[cfg(target_os = "macos")]
+#[test]
+fn core_audio_is_weak_linked() {
+    let out = std::process::Command::new("nm")
+        .args(["-m", env!("CARGO_BIN_EXE_app")])
+        .output()
+        .expect("run nm on the app binary");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let imports: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("(undefined)") && l.ends_with("(from CoreAudio)"))
+        .collect();
+    assert!(
+        imports
+            .iter()
+            .any(|l| l.contains("_AudioObjectGetPropertyData ")),
+        "nm shows no CoreAudio import at all:\n{text:.2000}"
+    );
+    let strong: Vec<&&str> = imports
+        .iter()
+        .filter(|l| !l.contains("weak external"))
+        .collect();
+    assert!(
+        strong.is_empty(),
+        "CoreAudio symbols linked strong; Connect would not start before macOS 14.2:\n{strong:#?}"
+    );
+}

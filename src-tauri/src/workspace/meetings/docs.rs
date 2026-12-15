@@ -300,6 +300,8 @@ pub(super) fn use_version(
             auto: doc.auto,
             edited: doc.edited,
             wishes: doc.wishes.take(),
+            source: doc.source.take(),
+            source_note: doc.source_note.take(),
         });
         doc.versions.sort_by_key(|v| v.version);
     }
@@ -311,6 +313,8 @@ pub(super) fn use_version(
     doc.auto = used.auto;
     doc.edited = used.edited;
     doc.wishes = used.wishes;
+    doc.source = used.source;
+    doc.source_note = used.source_note;
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! Echo-compatible plugin host (DESIGN 7). Its first piece is the isolation gate: plugin UIs are
 //! served from their own scheme to sandboxed frames (`protocol`), and commands check that their
 //! caller is Connect's own page rather than a frame inside it (`caller`). `manifest` and `capabilities` read a package's
-//! `echo-plugin.json` and describe what it asks for on the permission sheet. `market` (with
+//! `plugin.json` (or `echo-plugin.json`) and describe what it asks for on the permission sheet. `market` (with
 //! `git`), `install` (with `tree`) and `registry` fetch marketplaces and install, update and
 //! remove plugins from them; `commands` is Settings' `plugins_request` and the window's `plugin_call`.
 //! `host` runs each plugin's host half (`main.js`) in its own sandboxed QuickJS runtime;
@@ -11,6 +11,7 @@ pub mod caller;
 pub mod capabilities;
 pub mod commands;
 pub mod extras;
+pub mod features;
 pub mod git;
 pub mod host;
 pub mod install;

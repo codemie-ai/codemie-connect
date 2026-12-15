@@ -182,12 +182,224 @@ pub struct Core {
     running_claims: Mutex<std::collections::HashSet<(String, i64)>>,
     /// Heartbeat interval (ms) for renewing active job claims (`15_000` in app; adjustable in tests).
     pub(crate) claim_renew_ms: AtomicU64,
+    /// The meeting recorder, as `Core` sees it ([`RecorderLink`]).
+    recorder: RecorderLink,
     /// The counter sources behind the number beside the menu bar icon (`menu_bar`).
     menu_bar: Mutex<menu_bar::Sources>,
     /// A `workspace:changed` since the last recount: the next round counts again.
     menu_bar_dirty: AtomicBool,
     /// What the tray shows now; `None` until the first recount.
     menu_bar_shown: Mutex<Option<menu_bar::Display>>,
+}
+
+/// What `Core` keeps for the meeting recorder (`crate::recording`), which has `Core` as its sink:
+/// the recorder itself, weakly, so the two don't keep each other; and whether the `recording`
+/// feature is on, read again after the plugins change (it reads their manifests).
+#[derive(Default)]
+struct RecorderLink {
+    recorder: std::sync::OnceLock<std::sync::Weak<crate::recording::Recorder>>,
+    /// Counts the plugin changes ([`Core::plugins_changed`]).
+    plugins_changed: AtomicU64,
+    /// `(changes counted, on)` when the feature was last read.
+    active: Mutex<Option<(u64, bool)>>,
+    /// What the menu bar's tooltip says of the recorder (`recording::tray::tray_tooltip`); the
+    /// menu bar puts it before its count (`menu_bar::tooltip_with`).
+    tray_tip: Mutex<Option<String>>,
+}
+
+/// The recorder reads the calendar and settings through `Core`, which lists its parts on their
+/// meetings and tells plugins and the window what happened. Called with no lock of `Core`'s held.
+impl crate::recording::RecorderSink for Core {
+    /// The Teams meetings (not cancelled, declined or all-day) on the calendars the active
+    /// workspace shows, starting in `recording::matching::window(now)`.
+    fn events_now(&self, now: i64) -> Vec<Record> {
+        self.calendar_starting(now, |e, _| meeting_alert::alertable(e))
+    }
+
+    /// Every meeting, Teams or not (not cancelled, declined or all-day), with someone other than
+    /// the person in it, on the calendars the active workspace shows, starting in
+    /// `recording::matching::window(now)`.
+    fn calendar_now(&self, now: i64) -> Vec<Record> {
+        self.calendar_starting(now, |e, c| {
+            meeting_alert::attended(e) && meeting_alert::with_others(e, &c.email)
+        })
+    }
+
+    /// The event `id` of the account the active workspace shows, whenever it starts.
+    fn meeting_times(&self, id: &str) -> Option<(i64, i64)> {
+        let r = self.repo().ok()?;
+        let scope = r.snapshot_scope().ok()?;
+        let c = scope.visible.as_ref()?;
+        let e = r.record("event", id, Some(&c.id), None).ok()?;
+        let (start, end) = meeting_alert::span(&e);
+        (start > 0 && end > 0).then_some((start, end))
+    }
+
+    fn settings(&self) -> crate::recording::RecordingSettings {
+        self.repo()
+            .and_then(|r| r.settings())
+            .map(|s| s.meetings.recording)
+            .unwrap_or_default()
+    }
+
+    fn active(&self) -> bool {
+        self.recording_on()
+    }
+
+    fn emit(&self, e: crate::recording::RecorderEvent) {
+        use crate::recording::RecorderEvent as E;
+        // Live lines are text for the window alone: the snapshot doesn't change.
+        if let E::Live {
+            stamp,
+            meeting_id,
+            lines,
+        } = &e
+        {
+            self.emit_with(
+                "recording:live",
+                json!({"meetingId": meeting_id, "stamp": stamp, "lines": lines}),
+            );
+            return;
+        }
+        let mut title = String::new();
+        match &e {
+            E::CallStarted(call) => self.tell_call_started(&call.stamp),
+            E::CallEnded { stamp, recording } => self.tell_call_ended(stamp, *recording),
+            E::Started { stamp, meeting_id } => {
+                title = self
+                    .recording_part_started(meeting_id, stamp, now())
+                    .unwrap_or_else(|e| {
+                        log::warn!("recording: part {stamp} wasn't listed: {}", e.message);
+                        String::new()
+                    });
+                self.tell_recording_started(stamp, &title);
+            }
+            E::Stopped {
+                stamp,
+                meeting_id,
+                reason,
+                since,
+                at,
+            } => {
+                if let Err(e) = self.recording_part_stopped(meeting_id, stamp, *at, *reason) {
+                    log::warn!("recording: part {stamp}'s end wasn't saved: {}", e.message);
+                }
+                self.tell_recording_stopped(stamp, at - since, reason.as_str());
+            }
+            E::Problem {
+                stamp,
+                meeting_id,
+                track,
+                reason,
+            } => {
+                if let Err(e) = self.recording_part_problem(meeting_id, stamp, track, reason) {
+                    log::warn!(
+                        "recording: part {stamp}'s problem wasn't saved: {}",
+                        e.message
+                    );
+                }
+            }
+            E::Transcribed {
+                stamp,
+                meeting_id,
+                error,
+                ..
+            } => {
+                if let Err(e) = self.recording_transcribed(meeting_id, stamp, error.clone()) {
+                    log::warn!(
+                        "recording: part {stamp}'s transcript wasn't noted: {}",
+                        e.message
+                    );
+                }
+            }
+            E::Offer(_) | E::Changed | E::Live { .. } => {}
+        }
+        // The popup offers the call and shows the recording at once.
+        self.popup_heard(&e, &title);
+        Core::emit(self, "workspace:changed");
+    }
+
+    fn ensure_adhoc(
+        &self,
+        stamp: &str,
+        title: Option<&str>,
+        people: &[String],
+        start: i64,
+        label: &str,
+        by: crate::recording::ArmBy,
+    ) -> String {
+        self.ensure_adhoc_meeting(stamp, title, people, start, label, by)
+            .unwrap_or_else(|e| {
+                log::warn!(
+                    "recording: call {stamp}'s meeting wasn't made: {}",
+                    e.message
+                );
+                meetings::adhoc_id(stamp)
+            })
+    }
+
+    fn meeting_dir(&self, meeting_id: &str) -> Result<std::path::PathBuf> {
+        self.recording_folder(meeting_id)
+    }
+
+    /// The signed-in account's display name; empty when none is known.
+    fn my_name(&self) -> String {
+        let name = || -> Result<String> {
+            let r = self.repo()?;
+            let cid = r
+                .settings()?
+                .active_connection
+                .ok_or_else(|| WorkspaceError::new("needs_login", "Connect Microsoft first."))?;
+            Ok(r.connection(&cid)?.display_name)
+        };
+        name().unwrap_or_default()
+    }
+
+    fn set_live_capable(&self, capable: bool, mic: bool) {
+        let save = || -> Result<()> {
+            let mut r = self.repo()?;
+            let mut s = r.settings()?;
+            s.meetings.recording.live_capable = Some(capable);
+            s.meetings.recording.live_mic = Some(mic);
+            r.settings_update(&s)
+        };
+        match save() {
+            Ok(()) => Core::emit(self, "workspace:changed"),
+            Err(e) => log::warn!("recording: the live probe wasn't saved: {}", e.message),
+        }
+    }
+}
+
+impl Core {
+    /// The events `keep` takes (with the account they are of) on the calendars the active
+    /// workspace shows, starting in `recording::matching::window(now)`: what a call at `now` may
+    /// be. Empty when unread.
+    fn calendar_starting(
+        &self,
+        now: i64,
+        keep: impl Fn(&Record, &Connection) -> bool,
+    ) -> Vec<Record> {
+        let (from, to) = crate::recording::matching::window(now);
+        let read = || -> Result<Vec<Record>> {
+            let r = self.repo()?;
+            let scope = r.snapshot_scope()?;
+            let Some(c) = scope.visible.as_ref() else {
+                return Ok(Vec::new());
+            };
+            Ok(r.events_starting(&c.id, from, to)?
+                .into_iter()
+                .filter(|e| {
+                    repository::record_selected(e, &scope.active)
+                        && repository::source_permitted(e, c)
+                        && keep(e, c)
+                })
+                .collect())
+        };
+        read().unwrap_or_else(|e| {
+            log::warn!("recording: the calendar wasn't read: {}", e.message);
+            Vec::new()
+        })
+    }
 }
 
 fn poisoned() -> WorkspaceError {
@@ -306,7 +518,7 @@ impl Core {
         #[cfg(any(test, feature = "test-support"))]
         let home = Some(paths.data.join("home"));
         let burst_pause_ms = if app.is_some() { 1_400 } else { 0 };
-        Ok(Arc::new(Self {
+        let core = Arc::new(Self {
             repository: Mutex::new(Repository::open(&paths.database())?),
             paths: paths.clone(),
             owner_lock,
@@ -352,6 +564,7 @@ impl Core {
             incident_cursors: Default::default(),
             running_claims: Default::default(),
             claim_renew_ms: AtomicU64::new(15_000),
+            recorder: Default::default(),
             menu_bar: Mutex::new({
                 let mut sources = menu_bar::Sources::default();
                 sources.register(menu_bar::INBOX, "Inbox: needs you");
@@ -359,7 +572,12 @@ impl Core {
             }),
             menu_bar_dirty: AtomicBool::new(true),
             menu_bar_shown: Default::default(),
-        }))
+        });
+        if let Some(app) = &core.app {
+            core.meeting_popup
+                .set_window(Arc::new(meeting_alert::AppWindow(app.clone())));
+        }
+        Ok(core)
     }
     /// Counts a plugin request as running, or refuses it while the workspace is held for a
     /// data-folder change. Counted before `hold` is read, and `quiesce` sets `hold` before it
@@ -556,6 +774,153 @@ impl Core {
             .get()
             .map_or(0, |caller| caller.active_scripts())
     }
+    /// Whether a plugin turned Connect feature `id` on (`plugins::features`): the one gate every
+    /// part of such a feature asks.
+    pub fn feature_active(&self, id: &str) -> bool {
+        self.features().contains(id)
+    }
+    /// The Connect features plugins turn on, for the window's snapshot.
+    pub(crate) fn features(&self) -> std::collections::BTreeSet<String> {
+        self.plugin_caller
+            .get()
+            .map(|caller| caller.features())
+            .unwrap_or_default()
+    }
+    /// The plugins changed (installed, removed, turned on or off, agreed to): features are read
+    /// again.
+    pub(crate) fn plugins_changed(&self) {
+        self.recorder.plugins_changed.fetch_add(1, Ordering::SeqCst);
+    }
+    /// `feature_active("recording")`, read again only after the plugins change: the watcher asks
+    /// every second.
+    pub(crate) fn recording_on(&self) -> bool {
+        let changes = self.recorder.plugins_changed.load(Ordering::SeqCst);
+        let lock = || {
+            self.recorder
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some((seen, on)) = *lock() {
+            if seen == changes {
+                return on;
+            }
+        }
+        let on = self.feature_active("recording");
+        *lock() = Some((changes, on));
+        on
+    }
+    pub(crate) fn set_recorder(&self, recorder: &Arc<crate::recording::Recorder>) {
+        if self
+            .recorder
+            .recorder
+            .set(Arc::downgrade(recorder))
+            .is_err()
+        {
+            log::warn!("recording: the recorder was set already");
+        }
+    }
+    /// The meeting recorder, once the app started it.
+    pub(crate) fn recorder(&self) -> Option<Arc<crate::recording::Recorder>> {
+        self.recorder
+            .recorder
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+    }
+    /// What the tray shows (`recording::tray`): the feature, the recorder, whether a Teams call is
+    /// on, its meeting's title and start, and the Teams meetings coming up.
+    pub(crate) fn tray_state(
+        &self,
+        upcoming: Vec<crate::recording::tray::Upcoming>,
+    ) -> crate::recording::tray::TrayState {
+        use crate::recording::RecorderState as R;
+        let recorder = self.recorder_state();
+        let (meeting, since) = match &recorder {
+            R::Recording {
+                meeting_id, since, ..
+            } => (Some(meeting_id.clone()), Some(*since)),
+            R::Transcribing { meeting_id, .. } => (Some(meeting_id.clone()), None),
+            _ => (None, None),
+        };
+        let title = meeting
+            .and_then(|id| {
+                let r = self.repo().ok()?;
+                ["meeting", "event"].iter().find_map(|kind| {
+                    r.records_of_kind(kind)
+                        .ok()?
+                        .into_iter()
+                        .find(|x| x.id == id)
+                        .and_then(|x| x.data["title"].as_str().map(String::from))
+                })
+            })
+            .unwrap_or_else(|| "Teams call".into());
+        let on = self.recording_on();
+        crate::recording::tray::TrayState {
+            on,
+            recorder,
+            in_call: self.recorder().is_some_and(|r| r.in_call()),
+            title,
+            since: since.map(hh_mm).unwrap_or_default(),
+            upcoming: if on { upcoming } else { Vec::new() },
+        }
+    }
+    /// The next `n` Teams meetings today, from 4 minutes after their start: `(id, "10:00", title)`.
+    pub(crate) fn teams_coming_up(
+        &self,
+        at: i64,
+        n: usize,
+    ) -> Vec<crate::recording::tray::Upcoming> {
+        let Ok(r) = self.repo() else {
+            return Vec::new();
+        };
+        let today_end = chrono::DateTime::from_timestamp(at, 0)
+            .unwrap_or_default()
+            .with_timezone(&chrono::Local)
+            .date_naive()
+            .and_hms_opt(23, 59, 59)
+            .and_then(|t| t.and_local_timezone(chrono::Local).single())
+            .map_or(at + 86_400, |t| t.timestamp());
+        let mut out: Vec<(i64, String, String)> = r
+            .records_of_kind("event")
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                e.data["joinUrl"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("https://teams."))
+                    && e.data["cancelled"].as_bool() != Some(true)
+            })
+            .filter_map(|e| {
+                let start = chrono::DateTime::parse_from_rfc3339(e.data["start"].as_str()?)
+                    .ok()?
+                    .timestamp();
+                (start > at - 4 * 60 && start <= today_end).then(|| {
+                    (
+                        start,
+                        e.id.clone(),
+                        e.data["title"]
+                            .as_str()
+                            .unwrap_or("Teams meeting")
+                            .to_string(),
+                    )
+                })
+            })
+            .collect();
+        out.sort();
+        out.into_iter()
+            .take(n)
+            .map(|(start, id, title)| (id, hh_mm(start), title))
+            .collect()
+    }
+    /// What the recorder does, for the snapshot and plugins.
+    pub(crate) fn recorder_state(&self) -> crate::recording::RecorderState {
+        self.recorder
+            .recorder
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|r| r.state())
+            .unwrap_or_default()
+    }
     fn kill_graph_reads(&self) {
         if let Ok(mut children) = self.graph_children.lock() {
             for (_, mut child) in children.drain() {
@@ -614,8 +979,12 @@ impl Core {
         if event == "workspace:changed" {
             self.menu_bar_dirty.store(true, Ordering::SeqCst);
         }
+        self.emit_with(event, json!({"changed":true}));
+    }
+    /// An event with its own payload.
+    pub fn emit_with(&self, event: &str, payload: Value) {
         if let Some(app) = &self.app {
-            let _ = app.emit(event, json!({"changed":true}));
+            let _ = app.emit(event, payload);
         }
     }
     pub fn start(self: &Arc<Self>) {
@@ -977,7 +1346,7 @@ impl Core {
             _ => Err(WorkspaceError::new("validation", "Unsupported job type.")),
         }
     }
-    fn active_workspace(
+    pub(crate) fn active_workspace(
         &self,
         request: &Request,
         provider: bool,
@@ -1027,6 +1396,8 @@ impl Core {
             let (mut snapshot, scope) = self.repo()?.snapshot_scoped()?;
             snapshot.meetings_root = self.shown_meetings_root(&snapshot.settings.meetings);
             snapshot.note_templates = meetings::templates::all(&snapshot.records);
+            snapshot.features = self.features().into_iter().collect();
+            snapshot.recorder = self.recorder_state();
             return Ok(
                 json!({"snapshot":snapshot,"scope":scope,"authPending":self.auth_attempt.lock().await.is_some(),"authError":self.auth_error.lock().await.clone()}),
             );
@@ -1138,6 +1509,31 @@ impl Core {
                 json!({"version":1,"workspaces":snap.workspaces.iter().map(|w|json!({"id":w.id,"name":w.name,"layout":w.layout})).collect::<Vec<_>>(),"records":snap.records.into_iter().filter(|r|r.connection_id.is_none()&&matches!(r.kind.as_str(),"note"|"commitment"|"draft")).collect::<Vec<_>>()}),
             );
         }
+        // Meeting recording (`recording::setup`): the read-style ones answer here; Try it runs
+        // its probe before the mutation lock and saves inside it.
+        if matches!(
+            req.op,
+            Operation::RecordingSetupStatus
+                | Operation::RecordingModelDownload
+                | Operation::RecordingModelRemove
+                | Operation::RecordingPermissionRequest
+                | Operation::RecordingAct
+        ) {
+            return crate::recording::setup::request(self, &req, self.feature_active("recording"));
+        }
+        let recording_on = self.feature_active("recording");
+        if matches!(
+            req.op,
+            Operation::RecordingTest | Operation::RecordingSettingsSave
+        ) && !recording_on
+        {
+            return Err(crate::recording::setup::off());
+        }
+        let tested = if req.op == Operation::RecordingTest {
+            Some(crate::recording::setup::test_now(self, req.operation_id.as_deref()).await?)
+        } else {
+            None
+        };
         // Detection may probe the CLIs for many seconds; it must finish before the
         // mutation lock is taken so it never blocks other writes.
         let detected = if req.op == Operation::AiSettingsSave {
@@ -1283,6 +1679,14 @@ impl Core {
                 r.settings_update(&s)?;
                 json!({"selected":true})
             }
+            Operation::RecordingSettingsSave => {
+                crate::recording::setup::settings_save(self, recording_on, &req.data)?
+            }
+            Operation::RecordingTest => crate::recording::setup::save_test(
+                self,
+                recording_on,
+                tested.clone().unwrap_or_default(),
+            )?,
             Operation::SettingsUpdate => {
                 // A new meetings folder brings the glossary and the tag list along.
                 let root = req.data["meetings"]
@@ -1597,9 +2001,12 @@ impl Core {
             | Operation::MeetingDownload
             | Operation::MeetingImport
             | Operation::MeetingSpeakers => self.meeting_op(&req)?,
-            Operation::MeetingNotes | Operation::MeetingSet | Operation::MeetingDoc => {
-                self.notes_op(&req)?
-            }
+            Operation::MeetingNotes
+            | Operation::MeetingSet
+            | Operation::MeetingDoc
+            | Operation::MeetingVoiceName
+            | Operation::MeetingRecordingRetry
+            | Operation::MeetingRecordingDelete => self.notes_op(&req)?,
             Operation::TemplateSave
             | Operation::TemplateDelete
             | Operation::MeetingRuleSave
@@ -2830,42 +3237,32 @@ pub fn workspace_installer_busy(state: tauri::State<'_, WorkspaceState>, busy: b
     }
 }
 
+/// "10:02" of `at` (Unix seconds) in local time.
+fn hh_mm(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string()
+}
+
 pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use tauri::{
-        menu::{Menu, MenuItem},
-        tray::TrayIconBuilder,
+    use crate::recording::tray::{tray_menu, TrayState};
+    use tauri::tray::TrayIconBuilder;
+    // Connect's usual two items until meeting recording turns on (`recording::tray`).
+    let off = TrayState {
+        on: false,
+        recorder: Default::default(),
+        in_call: false,
+        title: String::new(),
+        since: String::new(),
+        upcoming: Vec::new(),
     };
-    let show = MenuItem::with_id(app, "show", "Open CodeMie Connect", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit CodeMie Connect", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = tray_menu_of(app.handle(), &tray_menu(&off))?;
     let tray = TrayIconBuilder::with_id(menu_bar::TRAY_ID)
         .tooltip("CodeMie Connect")
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
-            }
-            "quit" => {
-                if let Some(state) = app.try_state::<WorkspaceState>() {
-                    if let Some(core) = &state.core {
-                        if !core.may_exit() {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                            core.emit("workspace:quit-request");
-                            return;
-                        }
-                        core.stop_background();
-                    }
-                }
-                app.exit(0);
-            }
-            _ => {}
-        });
+        .on_menu_event(|app, event| tray_menu_event(app, event.id.as_ref()));
     // The menu bar wants a monochrome template that AppKit tints for the light or dark
     // bar, like the system icons; the colour app icon stays for other platforms' trays.
     #[cfg(target_os = "macos")]
@@ -2878,7 +3275,208 @@ pub fn setup_tray(app: &tauri::App) -> std::result::Result<(), Box<dyn std::erro
         None => tray,
     };
     tray.build(app)?;
+    follow_recording_in_tray(app.handle().clone());
     Ok(())
+}
+
+/// The tray's menu from `recording::tray`'s rows (`-` a separator).
+fn tray_menu_of(
+    app: &tauri::AppHandle,
+    items: &[crate::recording::tray::Item],
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new(app)?;
+    for (id, label, enabled) in items {
+        if id == "-" {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        } else {
+            menu.append(&MenuItem::with_id(app, id, label, *enabled, None::<&str>)?)?;
+        }
+    }
+    Ok(menu)
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// A tray item was chosen, on the main thread. Show stays there; everything else runs on its
+/// own thread: a recorder action waits for the recorder's turn and Quit for the recording to
+/// close, while the recorder's work may wait for the main thread (`recording` module's
+/// threading rule).
+fn tray_menu_event(app: &tauri::AppHandle, id: &str) {
+    if id == "show" {
+        show_main(app);
+        return;
+    }
+    let (app, item) = (app.clone(), id.to_string());
+    let spawned = std::thread::Builder::new()
+        .name("tray-action".into())
+        .spawn(move || tray_act(&app, &item));
+    if let Err(e) = spawned {
+        log::warn!("tray: {id} didn't run: {e}");
+    }
+}
+
+/// What a tray item does, off the main thread ([`tray_menu_event`]).
+fn tray_act(app: &tauri::AppHandle, id: &str) {
+    let core = app
+        .try_state::<WorkspaceState>()
+        .and_then(|s| s.core.clone());
+    match id {
+        "quit" => {
+            if let Some(core) = &core {
+                if !core.may_exit() {
+                    show_main(app);
+                    core.emit("workspace:quit-request");
+                    return;
+                }
+                // Quit (saves the recording): the part closes and its files are finished first.
+                if let Some(recorder) = core.recorder() {
+                    recorder.quit();
+                }
+                core.stop_background();
+            }
+            app.exit(0);
+        }
+        _ => {
+            let Some(core) = core else { return };
+            let Some(recorder) = core.recorder() else {
+                return;
+            };
+            let Some(data) = tray_action(id) else { return };
+            // Stop and Cancel go through with the feature off: a part still recording closes.
+            if !core.feature_active("recording") && !crate::recording::setup::stops(&data) {
+                return;
+            }
+            if tray_refuses(&data, recorder.recovery_done()) {
+                let e = crate::recording::recovery_busy();
+                log::warn!("recording: the tray's {id} failed: {}", e.message);
+                return;
+            }
+            match crate::recording::setup::act(&core, &recorder, &data) {
+                // Connect can't tell what is being recorded: the window asks.
+                Ok(out) if !out["choose"].is_null() => {
+                    show_main(app);
+                    core.emit_with("recording:choose", out["choose"].clone());
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("recording: the tray's {id} failed: {}", e.message),
+            }
+            core.emit("workspace:changed");
+        }
+    }
+}
+
+/// The tray's recording item `id` as the action `setup::act` takes.
+fn tray_action(id: &str) -> Option<Value> {
+    Some(match id {
+        "rec:stop" => json!({"action": "stop"}),
+        "rec:cancel" => json!({"action": "cancel"}),
+        "rec:record" => json!({"action": "record"}),
+        "rec:record_any" => json!({"action": "record_any"}),
+        _ => json!({"action": "join_record", "meetingId": id.strip_prefix("rec:join:")?}),
+    })
+}
+
+/// Whether the tray refuses `action` now: refused at once, not waited for, while the start's
+/// recovery runs. Only what starts a recording waits for it; Stop and Cancel
+/// never needed it.
+fn tray_refuses(action: &Value, recovery_done: bool) -> bool {
+    !recovery_done
+        && matches!(
+            action["action"].as_str(),
+            Some("record" | "record_any" | "join_record")
+        )
+}
+
+/// Keeps the tray's menu, icon and tooltip in step with the recorder, once a second, changing
+/// them only when what they show changes.
+fn follow_recording_in_tray(app: tauri::AppHandle) {
+    use crate::recording::tray::{tray_icon, tray_menu, tray_tooltip};
+    let spawned = std::thread::Builder::new()
+        .name("tray-recording".into())
+        .spawn(move || {
+            let mut shown = None;
+            let mut upcoming = (0, Vec::new());
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(core) = app
+                    .try_state::<WorkspaceState>()
+                    .and_then(|s| s.core.clone())
+                else {
+                    continue;
+                };
+                if core.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let at = now();
+                // The calendar is read every 30 s at most.
+                if at - upcoming.0 >= 30 {
+                    upcoming = (at, core.teams_coming_up(at, 2));
+                }
+                let state = core.tray_state(upcoming.1.clone());
+                if shown.as_ref() == Some(&state) {
+                    continue;
+                }
+                let (items, icon, tip) =
+                    (tray_menu(&state), tray_icon(&state), tray_tooltip(&state));
+                shown = Some(state);
+                // The tooltip is the menu bar's: the recorder's state, then its count.
+                if let Ok(mut t) = core.recorder.tray_tip.lock() {
+                    *t = tip;
+                }
+                if let Err(e) = core.render_menu_bar() {
+                    log::warn!("recording: the tray's tooltip wasn't set: {}", e.message);
+                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let Some(tray) = handle.tray_by_id(menu_bar::TRAY_ID) else {
+                        return;
+                    };
+                    if let Ok(menu) = tray_menu_of(&handle, &items) {
+                        let _ = tray.set_menu(Some(menu));
+                    }
+                    set_tray_icon(&handle, &tray, icon);
+                });
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("recording: the tray doesn't follow the recorder: {e}");
+    }
+}
+
+/// Plain, or with a green (armed) or red (recording) dot.
+fn set_tray_icon(
+    app: &tauri::AppHandle,
+    tray: &tauri::tray::TrayIcon,
+    icon: crate::recording::tray::TrayIcon,
+) {
+    use crate::recording::tray::{dotted, TrayIcon};
+    #[cfg(target_os = "macos")]
+    let (base, template) = (tauri::include_image!("icons/tray-template.png"), true);
+    #[cfg(not(target_os = "macos"))]
+    let (base, template) = match app.default_window_icon() {
+        Some(i) => (i.clone(), false),
+        None => return,
+    };
+    let _ = app;
+    let rgb = match icon {
+        TrayIcon::Plain => {
+            let _ = tray.set_icon(Some(base));
+            let _ = tray.set_icon_as_template(template);
+            return;
+        }
+        TrayIcon::Armed => [0x34, 0xc7, 0x59],
+        TrayIcon::Recording => [0xff, 0x3b, 0x30],
+    };
+    let (w, h) = (base.width(), base.height());
+    let px = dotted(base.rgba(), w, h, rgb, template);
+    let _ = tray.set_icon(Some(tauri::image::Image::new_owned(px, w, h)));
+    let _ = tray.set_icon_as_template(false);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2978,6 +3576,31 @@ mod tests {
     use super::*;
     use crate::testing::records;
     use crate::workspace::ai::tests::{mutation, ready};
+
+    #[test]
+    fn the_tray_waits_for_recovery_only_to_start_a_recording() {
+        let action = |id| tray_action(id).unwrap();
+        assert_eq!(
+            action("rec:join:m1"),
+            json!({"action": "join_record", "meetingId": "m1"})
+        );
+        assert_eq!(tray_action("show"), None);
+        assert_eq!(action("rec:record_any"), json!({"action": "record_any"}));
+        for (id, starts) in [
+            ("rec:record_any", true),
+            ("rec:record", true),
+            ("rec:join:m1", true),
+            ("rec:stop", false),
+            ("rec:cancel", false),
+        ] {
+            assert_eq!(
+                tray_refuses(&action(id), false),
+                starts,
+                "{id} during recovery"
+            );
+            assert!(!tray_refuses(&action(id), true), "{id} after recovery");
+        }
+    }
 
     #[test]
     fn background_sync_follows_the_setting_and_slows_when_hidden() {

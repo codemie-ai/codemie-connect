@@ -54,6 +54,12 @@ import { withAppOrigin } from './app-invoke.js';
 import { pluginUrl } from '../plugins/frame-url.js';
 import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js';
 import { createPluginsController } from './settings-plugins.js';
+import { createRecordingController } from './recording-settings-controller.js';
+import { clockOf, recorderView } from './recorder-model.js';
+import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
+import { liveScroll } from './live-scroll.js';
+import { liveRows } from './view-meeting-sources.js';
+import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
 import { pluginWidgetCatalog, parseLayoutId, heldText, textOfHtml } from './today-plugins.js';
 import { pluginBoards, renderPluginBoard } from './view-plugin-board.js';
 import { createPluginBoardController } from './plugin-board-controller.js';
@@ -112,7 +118,7 @@ const state = {
   // Meetings: the list's filter and search, the selected meeting and tab, the hidden list, the
   // document editor (view state only; meetings are native's). The calendar's "Only meetings with
   // transcripts" and the legend groups turned off.
-  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null), gapSeen: localJson('codemie.meetings.gapSeen', 0), batchVault: localJson('codemie.meetings.batchVault', '') }),
+  meetings: newMeetingsView({ hidden: localJson('codemie.meetings.hidden', null), gapSeen: localJson('codemie.meetings.gapSeen', 0), batchVault: localJson('codemie.meetings.batchVault', ''), recNotesClosed: localJson('codemie.meetings.recNotesClosed', []) }),
   calendarTranscripts: localPref('codemie.calendar.transcripts', 'false') === 'true', calendarLegend: {},
   // Settings › Meetings: the template being edited, refusals by field, the glossary and tags as
   // typed, the rule tester (view state only; settings, templates and rules are native's).
@@ -161,6 +167,8 @@ const codemie = createCodemieController({
   canRender: () => ready && !recovering && !modalOpen(),
   editing: () => editing() && !!document.activeElement?.closest('.ws-settings-content,#cm-sheet-host'),
   claudeReady: () => claudeProfileReady(),
+  // Health lists meeting recording's missing permissions while a plugin turns recording on.
+  recordingHealth: () => (snap()?.features?.includes('recording') ? state.recording?.status : null),
   // A CodeMie change that alone moves the update items (an agent update found, the CLI version)
   // redraws the bell, Decisions and the Settings dot on any page.
   updatesMoved: () => drawnUpdates !== null && updatesSignature(updatesNow()) !== drawnUpdates,
@@ -299,8 +307,17 @@ const shellMarkup = () => {
     settingsDot: codemie.settingsDot() || decisionCount(updates) > 0, updates: decisionCount(updates),
     sidebarCollapsed: sidebarCollapsed(), sidebarFolded: sidebarFolded(),
     meetingsHidden: state.meetings.hidden,
+    // Meeting recording, only while a plugin turns it on: the centre control and the mic menu.
+    recorder: recordingShown(),
   });
 };
+
+/** The top bar's recorder, or null with recording off (the top bar as before); `hint` while the
+ *  Record button's one-time hint is still wanted. */
+function recordingShown() {
+  const v = recorderView({ snapshot: snap(), recording: state.recording });
+  return v.kind === 'hidden' ? null : { ...v, hint: !!recordingUi?.hint() };
+}
 
 /** The update items (Inbox → Decisions, the bell, the Settings dot), from the update schedule and
  *  the CodeMie state. */
@@ -330,8 +347,12 @@ function banners(s) {
 
 // ---------------------------------------------------------------- render
 
+// The live lines of a recording meeting stay at their newest line unless the person scrolled up.
+const liveBoxes = liveScroll();
+
 function captureScroll() {
   const q = sel => root.querySelector(sel);
+  liveBoxes.capture(root);
   return {
     main: q('.ws-main')?.scrollTop || 0,
     grid: q('.ws-tg-scroll')?.scrollTop,
@@ -400,6 +421,7 @@ function restoreScroll(saved) {
   if (q('.ws-settings-sidebar')) q('.ws-settings-sidebar').scrollTop = saved.nav;
   // Meetings: the list keeps its place; a meeting tab keeps its place unless another meeting opened.
   if (q('.ws-mtg-list-body')) q('.ws-mtg-list-body').scrollTop = saved.meetingList;
+  liveBoxes.restore(root);
   for (const el of root.querySelectorAll('.ws-mtg-detail[data-panel]')) {
     const top = saved.meetingTabs[`${el.dataset.meeting}|${el.dataset.panel}`];
     if (top) el.scrollTop = top;
@@ -488,7 +510,10 @@ async function render() {
     layout: layoutContext(),
     codemieCard: codemie.todayCard(),
     knowledgeVaults: meetingsSettingsUi?.knowledgeVaults() || [],
+    recordingPlugin: (state.installedPlugins || []).find(p => (p.turnsOn || []).some(f => f.id === 'recording')),
   };
+  // Settings › Recording and Health read the setup status once they are shown.
+  if (recordingUi?.on() && state.route === 'settings' && ['meetings-recording', 'cm-health'].includes(state.settingsTab)) refreshRecording();
   if (state.route === 'inbox') ensureSelection(s);
   // A Reply all choice belongs to the message it was made for.
   if (state.replyAllChoice && state.replyAllChoice.id !== state.selectedMessage) state.replyAllChoice = null;
@@ -588,7 +613,7 @@ function showFocusLine() {
 // content is replaced while it stays open, and it is removed when it closes.
 function renderSheet() {
   let host = document.getElementById('cm-sheet-host');
-  const html = codemie.sheet();
+  const html = codemie.sheet() || recordingSheet();
   // Plugin frames lie in their own layer over the page: the sheet keeps them out of reach too.
   const pluginLayer = document.querySelector('.ws-plugin-layer');
   if (!html) {
@@ -625,6 +650,28 @@ function renderSheet() {
 }
 
 const sheetOpen = () => !!document.querySelector('#cm-sheet-host .cm-sheet');
+
+/** Set up recording, drawn in the CodeMie sheet's frame while it is open. */
+function recordingSheet() {
+  const sh = state.recording?.setup;
+  return sh?.open && snap()?.features?.includes('recording') ? setupSheet(sh, state.recording.status, snap(), state.recording.error) : '';
+}
+
+/** Reads the recording setup status again (at most every 5 s) and redraws when it was read. */
+function refreshRecording() {
+  recordingUi?.refresh().then(read => { if (read && ready && !modalOpen()) render().catch(fail); }).catch(() => {});
+}
+
+/** A download's bytes, in place: the Settings row and the setup sheet's. */
+function patchRecordingProgress(models) {
+  for (const m of models) {
+    const p = modelProgress(m);
+    for (const el of document.querySelectorAll(`[data-model-bar="${CSS.escape(m.id)}"]`)) el.style.width = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-pct="${CSS.escape(m.id)}"]`)) el.textContent = `${p.pct}%`;
+    for (const el of document.querySelectorAll(`[data-model-bytes="${CSS.escape(m.id)}"]`)) el.textContent = progressText(m);
+  }
+  return true;
+}
 
 // ⌃` shows or hides the terminal (VS Code's key), from anywhere in the window.
 document.addEventListener('keydown', ev => {
@@ -800,6 +847,13 @@ const pluginsUi = createPluginsController({
   },
   navigate: path => route('settings', 'plugins', path),
   settingSaved: (id, key) => pluginHost?.settingSaved(id, key),
+  setUpFeature: feature => { if (feature === 'recording') recordingUi?.setUp().catch(fail); },
+  // Meeting Recorder removed: the next install sets recording up again, and the speech models
+  // go when the person ticked it.
+  featureRemoved: async (feature, { removeModels }) => {
+    if (feature === 'recording') await recordingUi?.featureRemoved({ removeModels });
+  },
+  speechModelsSize: () => recordingUi?.modelsSize() || '',
 });
 
 const boardUi = createPluginBoardController({
@@ -1501,7 +1555,7 @@ function focusFirst(selectors, { scroll = false } = {}) {
 
 const tasksUi = store && createTasksController({
   state, snap, mutate, render, openModal, confirmModal, toast,
-  openMeeting: (id, tab, line) => openMeeting(id, tab, line),
+  openMeeting: (id, tab, line, src) => openMeeting(id, tab, line, src),
   openMessage: id => handle('open-message', { dataset: { id } }),
   focus: focusFirst,
   setPref: setLocalPref,
@@ -1859,8 +1913,59 @@ const meetingsUi = store && createMeetingsController({
   canRender: () => ready && !modalOpen() && !editing() && !taskDrag,
   pluginCall: (command, args) => invoke('plugin_call', { id: 'obsidian', command, args }),
   openPlugin: (activity, rest = '') => routePlugin('obsidian', activity, rest),
+  // The live lines read for the meeting being recorded start the top bar's popover too.
+  onLive: payload => recordingUi?.live(payload),
   dock: dockFor('meetings'),
 });
+
+// ---------------------------------------------------------------- meeting recording
+
+const recordingPrefs = { get: key => localPref(key, ''), set: setLocalPref };
+/** Record's chooser: one at a time, the newest choice in it. */
+function askWhatToRecord(choose) {
+  document.querySelector('.rec-choose-modal')?.close();
+  const dialog = openModal({ title: CHOOSE_TITLE, body: chooseBody(choose, snap()?.settings?.timeZone), submit: null, size: 'sm' });
+  dialog.classList.add('rec-choose-modal');
+}
+const recordingUi = store && createRecordingController({
+  state, snap, mutate, query: (op, data) => store.query(op, data), render, toast, route,
+  openSettings: () => route('settings', 'meetings-recording'),
+  openMeeting: id => meetingsUi.open(id),
+  prefs: recordingPrefs,
+  patch: patchRecordingProgress,
+  ask: askWhatToRecord,
+});
+/** New live lines (`recording:live`): the popover's last three and the meeting's Transcript tab
+ *  change in place, without drawing the page again. */
+function liveHeard(payload) {
+  const lastThree = recordingUi?.live(payload);
+  const lines = meetingsUi?.liveHeard(payload);
+  const set = (el, html) => {
+    const stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.innerHTML = html;
+    if (stick) el.scrollTop = el.scrollHeight;
+  };
+  const view = recorderView({ snapshot: snap(), recording: state.recording });
+  if (lastThree && (view.kind === 'recording' || view.kind === 'problem')) {
+    const html = popLines(view);
+    for (const el of document.querySelectorAll('.rec-pop-lines')) set(el, html);
+  }
+  const rec = snap()?.recorder;
+  if (lines && rec?.state === 'recording' && rec.meetingId === payload.meetingId) {
+    const html = liveRows(lines, rec.since, snap().settings?.timeZone);
+    for (const el of document.querySelectorAll(`[data-live-lines="${CSS.escape(payload.meetingId)}"]`)) set(el, html);
+  }
+}
+// Back in the window (after allowing a permission in System Settings, say): read the status again.
+// (The recovery page and a restart have no snapshot: nothing to read.)
+window.addEventListener('focus', () => { if (store?.get() && recordingUi?.on()) refreshRecording(); });
+// The recording clock moves each second without redrawing the page.
+setInterval(() => {
+  const rec = store?.get()?.snapshot?.recorder;
+  if (rec?.state !== 'recording') return;
+  const text = clockOf(Date.now() / 1000 - rec.since);
+  for (const el of document.querySelectorAll('[data-rec-clock]')) if (el.textContent !== text) el.textContent = text;
+}, 1000);
 
 // ---------------------------------------------------------------- Settings › Meetings
 
@@ -1902,9 +2007,10 @@ function openMeetingFolder(folder) {
   return openMeeting(m.id).catch(fail);
 }
 
-/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line). */
-function openMeeting(id, tab = 'notes', line = null) {
-  return meetingsUi.open(id, tab, line);
+/** Opens a meeting on the Meetings page (`#/meetings/<id>/<tab>`; `line`: a transcript line in
+ *  transcript `src`: teams, recording or best). */
+function openMeeting(id, tab = 'notes', line = null, src = null) {
+  return meetingsUi.open(id, tab, line, src);
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -2183,6 +2289,11 @@ async function handle(action, el, ev) {
     return tasksUi.openDrawer(el.dataset.id);
   }
   if (action.startsWith('meetings-settings-')) return meetingsSettingsUi.handle(action, el);
+  if (action.startsWith('rec-')) {
+    // A menu's button closes its menu; the popover's mute switch leaves it open.
+    if (el.tagName === 'BUTTON') el.closest?.('details[open]')?.removeAttribute('open');
+    return recordingUi?.handle(action, el);
+  }
   if (action.startsWith('meeting-') || action.startsWith('doc-')) {
     // From the calendar's event card, a step that opens a dialog or the page closes the card first.
     const card = el.closest?.('.ws-event-modal');
@@ -2752,7 +2863,7 @@ document.addEventListener('change', async ev => {
   const inApp = !!el.closest?.('#workspace-app');
   try {
     if (el.closest?.('#workspace-app,.ws-modal,#cm-sheet-host') && await codemie.change(el)) return;
-    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && el.closest('#workspace-app,.ws-modal')) {
+    if (el.matches('[data-action]') && (el.type === 'checkbox' || el.tagName === 'SELECT') && (el.closest('#workspace-app,.ws-modal') || (el.dataset.action.startsWith('rec-') && el.closest('#cm-sheet-host')))) {
       await handle(el.dataset.action, el);
     } else if (el.dataset?.change && inApp) {
       // Fields that save when they change (the task drawer's title, due date and notes).
@@ -2968,6 +3079,8 @@ document.addEventListener('toggle', ev => {
   const menu = ev.target;
   if (!menu.matches?.('details.ws-menu') || !menu.open) return;
   for (const other of document.querySelectorAll('details.ws-menu[open]')) if (other !== menu) other.removeAttribute('open');
+  // The Record menu opened: its one-time hint goes, now and for good.
+  if (menu.dataset.menu === 'rec-mic' && recordingUi?.menuOpened()) for (const el of document.querySelectorAll('.rec-hint')) el.remove();
 }, true);
 document.addEventListener('click', ev => {
   for (const menu of document.querySelectorAll('details.ws-menu[open]')) if (!menu.contains(ev.target)) menu.removeAttribute('open');
@@ -3522,6 +3635,10 @@ async function boot() {
       }
     }
     settleSends(result.snapshot);
+    // Meeting Recorder turned recording on for the first time: Set up recording opens, once.
+    recordingUi?.maybeSetUp(result.snapshot, recordingPrefs);
+    // A recording started: its permissions say whether Teams' audio is heard (the amber problem).
+    if (result.snapshot.recorder?.state === 'recording' && !state.recording.status) refreshRecording();
     // A run started, ended or was stored: the Run log reads its newest page again.
     automationsUi.snapshotChanged(result.snapshot)?.catch(() => {});
     // A draft that arrived for the open reply box is applied first, whatever is on screen.
@@ -3539,6 +3656,7 @@ async function boot() {
   });
   state.calendarDate = todayDate();
   ready = true;
+  recordingUi?.maybeSetUp(snap(), recordingPrefs);
   // CodeMie reads the CLI in the background; the workspace does not wait for it. The marketplace
   // smoke runs on its own data root and tests plugins only: it runs no CodeMie CLI command.
   // The status smoke says whether the first-launch sheet would open: the prefs before boot decide.
@@ -3568,9 +3686,13 @@ async function boot() {
     }, refreshDelay(Date.now() - lastRefresh));
   };
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
+  await listen('recording:live', event => liveHeard(event.payload || {}));
+  // The tray's Record couldn't tell which call this is: the window asks.
+  await listen('recording:choose', event => recordingUi?.choose(event.payload));
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
-  await listen('plugins:reloaded', () => { if (!recovering) pluginsUi.loadInstalled().catch(() => {}); });
+  // The snapshot is read again too, so its `features` follow a plugin turned on or off.
+  await listen('plugins:reloaded', () => { if (!recovering) { pluginsUi.loadInstalled().catch(() => {}); scheduleRefresh(); } });
   await listen('workspace:quit-request', async () => {
     if (state.updateBusy) return toast('The update is in progress. Keep Connect open until it finishes.');
     if (legacyModule) await legacyModule.leaveLegacyTools();

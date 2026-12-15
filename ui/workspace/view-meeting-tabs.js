@@ -11,6 +11,7 @@ import { renderMarkdown } from './markdown.js';
 import { columnName, dueInfo, isMine, meOf, ownerOf, peopleFor, quickDates, taskStatus } from './tasks-model.js';
 import { meetingErrors, meetingTasks, peopleOf, resolveKnowledgeTarget, resolveTemplate, ruleText, tabsOf, templatesOf } from './meetings-model.js';
 import { THIS_COMPUTER } from './platform.js';
+import { madeFrom, matchedLine, partNotes, recFiles, livePanel, recOf, recordingNow, recTranscript, recWaiting, sourceSwitch, taskEvidence, taskSourceChip, teamsBanner, trView } from './view-meeting-sources.js';
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const option = (value, label, selected) => `<option value="${e(value)}"${selected ? ' selected' : ''}>${e(label)}</option>`;
@@ -68,6 +69,8 @@ export function meetingContext(p, m) {
     imported: !!r.imported,
     fromTeams: Array.isArray(r.transcriptIds) && r.transcriptIds.length > 0 && !!r.external,
     run: m.run,
+    // Its recordings and sources; with the recording feature off, only a ready part's (`off: true`), else null (see recOf).
+    rec: recOf(p, { m, r, data }),
   };
 }
 
@@ -149,7 +152,7 @@ export function explainer(p, mc) {
     const { template, reason, auto } = mc.tpl;
     const lead = reason.charAt(0).toLowerCase() + reason.slice(1);
     return box('calendar-check', '', `<h3>${m.ended || m.live ? 'This meeting is still going' : 'After this meeting'}</h3>
-      <p>${m.online ? `Connect saves the transcript from Teams once it ends${m.live ? ` and looks every ${every} minutes, so it finds one that ends early too` : ''}. Notes will use <strong>${e(template.name)}</strong> (${e(lead)})${auto ? ' and are made by themselves' : ''}. You can add more summaries with other templates afterwards.` : `This is an in-person meeting${d.location ? ` (${e(d.location)})` : ''}, so there will be no Teams transcript. If you record it elsewhere, import the transcript afterwards.`}</p>
+      <p>${m.online ? `${m.call ? 'Connect transcribes your recording on this computer once the call ends' : `Connect saves the transcript from Teams once it ends${m.live ? ` and looks every ${every} minutes, so it finds one that ends early too` : ''}`}. Notes will use <strong>${e(template.name)}</strong> (${e(lead)})${auto ? ' and are made by themselves' : ''}. You can add more summaries with other templates afterwards.` : `This is an in-person meeting${d.location ? ` (${e(d.location)})` : ''}, so there will be no Teams transcript. If you record it elsewhere, import the transcript afterwards.`}</p>
       ${m.online ? `<div class="ws-mtg-opts">${tplChip(p, mc, { id: 'tpl-up' })}${autoSwitch(mc, 'Make notes automatically')}</div>` : ''}
       ${m.online && d.isOrganizer ? `<p class="ws-hint ws-muted">${icon('info')} You organize this one — remember to start transcription in Teams.</p>` : ''}
       ${m.live ? `<div class="ws-actions ws-mtg-explain-actions">${button('Check now', { action: 'meeting-check', variant: 'ghost', iconName: 'refresh', attrs: id })}</div>` : ''}`);
@@ -258,7 +261,14 @@ function docBody(p, mc, doc, version, compact) {
     return `<div class="ws-mtg-doc-error">${emptyState({ iconName: missing ? 'folder' : 'alert', title: missing ? 'The meeting folder is gone' : 'This document couldn’t be read', text: DOC_TEXT[read.error.code] || read.error.message || '', actions: missing ? folderFix(mc) : button('Try again', { action: 'meeting-reload', attrs: { 'data-id': mc.m.id } }) })}</div>`;
   }
   // The page already shows the title, the date and the people: only the tags, no repeated title.
-  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title })}</article>`;
+  let html = renderMarkdown(read.text, { front: 'tags', dropTitle: mc.d.title || mc.m.title });
+  // A recorded meeting's note times count in the transcript this version was made from.
+  if (mc.rec) {
+    const made = version ? (doc.versions || []).find(x => Number(x.version) === Number(version)) : doc;
+    const src = { recording: 'recording', combined: 'best' }[made?.source] || 'teams';
+    html = html.replace(/data-action="meeting-goto-line" data-t="[^"]*"/g, at => `${at} data-src="${src}"`);
+  }
+  return `<article class="ws-md${compact ? ' ws-md-compact' : ''}">${html}</article>`;
 }
 
 function docEditor(p, mc, doc, ed) {
@@ -333,7 +343,9 @@ export function notesTab(p, mc) {
   const notesRun = run?.kind === 'meeting_notes' ? run : null;
   const saving = run?.kind === 'transcript_download';
   if ((notesRun || saving) && !docs.length) return card({ className: 'ws-mtg-busy-card', body: skeleton() });
-  if (['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
+  // Recorded, not transcribed yet, and nothing from Teams: where the recording stands.
+  if (m.recWait && mc.rec && !mc.rec.off && ['pending', 'none', 'offline', 'upcoming'].includes(m.state)) return recWaiting(p, mc);
+  if (!m.recorded && ['pending', 'blocked', 'none', 'offline', 'upcoming'].includes(m.state)) return explainer(p, mc);
   // Each step's failure has its own banner and its own way on: a save's (also a Download again
   // on saved notes) and a notes run's.
   const failedBanner = `${saving || notesRun ? '' : saveBanner(mc)}${!notesRun && mc.notesError && ['failed', 'ready'].includes(m.state) ? lastRunBanner(mc) : ''}`;
@@ -353,12 +365,16 @@ export function notesTab(p, mc) {
   const lastKn = knSaved.at(-1);
   const knVaultName = lastKn ? ((p.knowledge?.vaults || []).find(v => v.id === lastKn.vault)?.name || lastKn.vaultName || lastKn.vault || 'Knowledge') : '';
   const knBar = lastKn ? `<div class="ws-kn-banner">${icon('knowledge')}<span>Saved in <strong>${e(knVaultName)}</strong>${lastKn.path ? ` · <code>${e(lastKn.path)}</code>` : ''}${lastKn.raw ? ` · <code>${e(lastKn.raw)}</code>` : ''}</span><span class="ws-spacer"></span>${button('Open in Knowledge', { action: 'meeting-kn-open', variant: 'ghost', size: 'sm', iconRight: 'external', attrs: { 'data-id': m.id, 'data-vault': lastKn.vault || '', 'data-path': lastKn.path || '' } })}</div>` : '';
+  // A recorded meeting: the late Teams transcript's banner and what the notes were made from.
+  // Both offer a remake from the recording, so neither shows while Meeting Recorder is off.
+  const rec = mc.rec?.ready && !mc.rec.off ? mc.rec : null;
+  const recBar = rec ? teamsBanner(mc, rec) : '';
   if (compare) {
     const right = docs.find(d => d.id === p.v.compareWith?.[m.id] && d.id !== view.id) || docs.find(d => d.id !== view.id);
-    return `${failedBanner}${knBar}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
+    return `${failedBanner}${knBar}${recBar}${toolbar}<div class="ws-mtg-compare">${docCard(p, mc, view, 'left')}${docCard(p, mc, right, 'right')}</div>`;
   }
   // A run making another document is said once, by the line under the header.
-  return `${failedBanner}${knBar}${toolbar}
+  return `${failedBanner}${knBar}${recBar}${toolbar}${rec ? madeFrom(mc, rec, view) : ''}
     <div class="ws-mtg-docpage" data-doc="${e(view.id)}">${x.earlierBar}${x.body}${x.ed ? '' : x.foot}</div>`;
 }
 
@@ -502,6 +518,15 @@ const SPEAKERS_IN_ROW = 4;
 
 export function transcriptTab(p, mc) {
   const { m } = mc;
+  // A recorded meeting: what its parts need saying, the source switch, and the recording's lines
+  // (or Best of both's) unless Teams' are picked.
+  const rec = mc.rec?.parts.length ? mc.rec : null;
+  const recView = rec?.ready ? trView(p, rec) : null;
+  const recTop = rec ? `${rec.off ? '' : partNotes(rec, mc, p.v.recNotesClosed)}${recView ? sourceSwitch(p, mc, rec, recView) : ''}${livePanel(p, mc, rec)}` : '';
+  if (recView && recView !== 'teams') return `<div class="ws-mtg-transcript">${recTop}${recTranscript(p, mc, rec, recView)}</div>`;
+  // Recording now, being transcribed or failed, and nothing else to show yet: the live lines, the
+  // progress, or the failure with Retry are the transcript.
+  if (rec && (recordingNow(rec) || !rec.ready) && !mc.segments?.length) return `<div class="ws-mtg-transcript">${recTop}</div>`;
   if (!mc.saved && !mc.segments) return transcriptMissing(p, mc);
   if (!mc.segments) return transcriptMissing(p, mc);
   const lines = mc.segments;
@@ -517,7 +542,8 @@ export function transcriptTab(p, mc) {
   const q = String(p.v.tq || '').trim();
   const pairs = p.glossary?.pairs || [];
   const tasksAt = new Map();
-  for (const t of mc.tasks) if (Number.isInteger(t.data.line)) tasksAt.set(t.data.line, [...(tasksAt.get(t.data.line) || []), t]);
+  // Only the tasks whose line is in Teams' transcript: a recording's or Best of both's number lines of their own.
+  for (const t of mc.tasks) if (Number.isInteger(t.data.line) && (t.data.source || 'teams') === 'teams') tasksAt.set(t.data.line, [...(tasksAt.get(t.data.line) || []), t]);
   const me = meOf(p.s);
   const base = transcriptBase(mc);
   const shown = lines.map((seg, i) => ({ seg, i })).filter(({ seg }) => (!p.v.speaker || voiceKey(seg) === p.v.speaker) && (!q || String(seg.text || '').toLowerCase().includes(q.toLowerCase())));
@@ -553,7 +579,7 @@ export function transcriptTab(p, mc) {
   const more = rest.length ? `<details class="ws-menu ws-mtg-spk-more" data-menu="speakers-${e(m.id)}"><summary class="ws-mtg-spk" aria-label="${rest.length} more speakers" title="${rest.length} more speakers">${faces ? `<span class="ws-mtg-faces">${faces}</span>` : ''}<span>+${rest.length}</span></summary><div class="ws-menu-panel ws-mtg-spk-pop">${rest.map(v => `<button type="button" class="ws-menu-item ws-mtg-spk-item" data-action="meeting-speaker-filter" data-key="${e(v.key)}" title="${e(`${v.seg.name} · ${share(v)}% of the talking`)}">${v.seg.address ? face(v, 20) : `<span class="ws-mtg-unknown" aria-hidden="true">${icon('user')}</span>`}<span>${e(v.seg.name)}</span><i style="--w:${share(v)}%"></i><small>${share(v)}%</small></button>`).join('')}</div></details>` : '';
   const fixes = pairs.filter(([h]) => h && lines.some(seg => String(seg.text || '').toLowerCase().includes(h.toLowerCase()))).length;
   const minutes = Math.round((Number(lines.at(-1)?.end || 0)) / 60);
-  return `<div class="ws-mtg-transcript">
+  return `<div class="ws-mtg-transcript">${recTop}
     ${unnamed.length ? speakerMap(p, mc, unnamed, [`${plural(unnamed.length, 'speaker')} without a name`, 'Teams couldn’t name them. Match them to the people invited so tasks get the right owner.']) : ''}
     <div class="ws-mtg-tr-toolbar">
       <label class="ws-search">${icon('search')}<input id="meeting-transcript-search" type="search" placeholder="Find in transcript" value="${e(p.v.tq || '')}" aria-label="Find in transcript" autocomplete="off"></label>
@@ -614,15 +640,24 @@ export function tasksTab(p, mc, { alone = false } = {}) {
   const tasks = [...mc.tasks].sort((a, b) => order(a) - order(b) || (Number(a.data.line) || 0) - (Number(b.data.line) || 0));
   const review = mc.review.length;
   const me = meOf(p.s);
+  // A recorded meeting: where each task was found, and where it was heard again.
+  const rec = mc.rec?.parts.length ? mc.rec : null;
   const quote = t => {
-    const seg = Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
+    // A task's line and quote time are in the transcript its notes were made from.
+    const src = t.data.source || 'teams';
+    const seg = src === 'teams' && Number.isInteger(t.data.line) ? mc.segments?.[t.data.line] : null;
     const text = seg?.text || t.data.quote;
     if (!text) return '<small class="ws-muted">Added by you</small>';
     const who = seg?.name || t.data.speaker || '';
     const first = who.includes(',') ? who.split(',')[1].trim().split(/\s+/)[0] : who.split(/\s+/)[0];
-    const at = seg ? formatTime(transcriptBase(mc) + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) ? formatTime(transcriptBase(mc) + t.data.quoteAt * 1000, p.zone) : '';
+    const lines = src === 'recording' ? mc.rec?.recLines : src === 'combined' ? mc.rec?.combined : null;
+    const base = src === 'teams' ? transcriptBase(mc) : Number(lines?.[0]?.[src === 'combined' ? 'at' : 'start']);
+    const at = seg ? formatTime(base + Number(seg.start || 0) * 1000, p.zone) : Number.isFinite(t.data.quoteAt) && Number.isFinite(base) ? formatTime(base + t.data.quoteAt * 1000, p.zone) : '';
     const short = text.length > 140 ? `${text.slice(0, 138)}…` : text;
-    return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(t.data.line ?? '')}" title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
+    // With recording off only Teams' transcript shows: a recording task's line isn't in it.
+    const line = src === 'teams' || mc.rec ? t.data.line ?? '' : '';
+    const goto = mc.rec ? ` data-src="${src === 'combined' ? 'best' : e(src)}"` : '';
+    return `<button type="button" class="ws-mtg-quote" data-action="meeting-goto-line" data-id="${e(m.id)}" data-line="${e(line)}"${goto} title="Show in the transcript">${icon('quote')}<span>${first ? `${e(first)}: ` : ''}“${e(short)}”</span>${at ? `<em>${e(at)}</em>` : ''}</button>`;
   };
   const row = t => {
     const status = taskStatus(t);
@@ -635,7 +670,7 @@ export function tasksTab(p, mc, { alone = false } = {}) {
       <span class="ws-mtg-trow-act">${isReview
     ? `${button('', { action: 'task-dismiss', iconName: 'close', variant: 'ghost', size: 'sm', title: 'Dismiss — not a task', attrs: { 'data-id': t.id } })}${button('Accept', { action: 'task-accept', variant: 'primary', size: 'sm', iconName: 'check', attrs: { 'data-id': t.id } })}`
     : selectChip({ cls: 'ws-mtg-chip-status', title: 'Status' }, `<span>${e(columnName(status, p.s.settings))}</span>`, `data-action="task-status" data-id="${e(t.id)}" aria-label="Status of ${e(t.data.text)}"`, ['todo', 'doing', 'waiting', 'done'].map(c => option(c, columnName(c, p.s.settings), status === c)).join(''))}</span>
-      <div class="ws-mtg-trow-meta">${ownerChip(p, t)}${dueMenu(p, t)}${quote(t)}</div>
+      <div class="ws-mtg-trow-meta">${ownerChip(p, t)}${dueMenu(p, t)}${rec ? taskSourceChip(t) : ''}${quote(t)}</div>${rec ? taskEvidence(t) : ''}
     </div>`;
   };
   const empty = alone ? '' : m.state === 'ready'
@@ -648,7 +683,7 @@ export function tasksTab(p, mc, { alone = false } = {}) {
   return `<section class="ws-mtg-tasks${alone ? ' ws-mtg-tasks-alone' : ''}">
     <header class="ws-mtg-tasks-head">${heading}<span class="ws-spacer"></span>${review > 1 ? button(`Accept all ${review}`, { action: 'meeting-tasks-accept', iconName: 'check', size: 'sm', attrs: { 'data-id': m.id } }) : ''}${button('Open board', { action: 'meeting-board', variant: 'ghost', size: 'sm', iconRight: 'arrow', attrs: { 'data-id': m.id } })}</header>
     ${review ? '<p class="ws-mtg-tasks-hint">Found in the notes. Check the owner and the date, then accept.</p>' : ''}
-    <div class="ws-mtg-tasks-body">${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(row).join('')}</div>` : empty}
+    <div class="ws-mtg-tasks-body">${rec ? matchedLine(tasks) : ''}${tasks.length ? `<div class="ws-mtg-trows">${tasks.map(row).join('')}</div>` : empty}
       <form class="ws-mtg-add-task" data-form="meeting-task" data-id="${e(m.id)}">${icon('plus')}<input class="ws-input" name="text" maxlength="2000" placeholder="Add a task from this meeting…" aria-label="New task from this meeting" autocomplete="off">${selectBox('name="owner" aria-label="Owner of the new task"', `${option(mine, 'Me', true)}${people.map(x => option(x.address, x.name, false)).join('')}${option('', 'Nobody yet', false)}`)}${button('Add', { type: 'submit' })}</form>
     </div>
   </section>`;
@@ -677,6 +712,7 @@ export function filesTab(p, mc) {
   }
   const read = mc.data.files;
   if (read?.error) return folderGone(mc, read.error);
+  const rec = mc.rec?.parts.length ? mc.rec : null;
   const name = folderName(mc);
   const root = String(r.folder).slice(0, Math.max(0, String(r.folder).length - name.length));
   const files = read?.files || null;
@@ -691,7 +727,7 @@ export function filesTab(p, mc) {
   return `<section class="ws-card ws-mtg-files-card">
     <header class="ws-card-header"><div class="ws-mtg-card-head"><h2 class="ws-card-title"><span class="ws-card-icon">${icon('folder')}</span><span class="ws-mtg-folder-name">${e(name)}</span></h2><p><code class="ws-mtg-path">${e(root)}</code></p></div>
       <div class="ws-card-actions">${button('Copy path', { action: 'meeting-copy-folder', iconName: 'copy', variant: 'ghost', size: 'sm', attrs: { 'data-id': m.id } })}${button('Show in Finder', { action: 'meeting-reveal', iconName: 'folder-open', size: 'sm', attrs: { 'data-id': m.id } })}</div></header>
-    <div class="ws-card-body"><div class="ws-mtg-files">${files && !files.length ? '<p class="ws-muted ws-hint">The folder is empty.</p>' : rows}</div></div>
+    <div class="ws-card-body">${rec ? partNotes(rec, mc, p.v.recNotesClosed) : ''}<div class="ws-mtg-files">${files && !files.length ? '<p class="ws-muted ws-hint">The folder is empty.</p>' : rows}</div>${rec ? recFiles(p, mc, rec) : ''}</div>
     <footer class="ws-card-footer"><p class="ws-hint ws-muted">${icon('info')} The same layout as Echo’s call folders, so existing folders and tools keep working.</p></footer>
   </section>`;
 }

@@ -42,6 +42,11 @@ pub trait PluginCaller: Send + Sync {
     fn active_scripts(&self) -> usize {
         0
     }
+
+    /// The Connect features plugins turn on (`plugins::features`).
+    fn features(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
 }
 
 /// A meeting is told this long before it starts.

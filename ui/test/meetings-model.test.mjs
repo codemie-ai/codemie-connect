@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, FILTERS,
+  meetingState, meetingRows, meetingCounts, parseHash, meetingHash, resolveTemplate, parseGlossary, parseTags, runOf, legendOf, lineAt, quoteLine, viewLines, FILTERS,
   readHidden, isHidden, seriesOf, listModel, listOrder, newMeetingsView, meetingItems, tabsOf, TABS, previewMeetingSet, previewMeetingDoc, previewRun, previewJobCancel,
-  catchUpLine, pickerGroups,
+  catchUpLine, pickerGroups, inLane,
 } from '../workspace/meetings-model.js';
 import { dayKey } from '../workspace/format.js';
 import { buildSnapshot, withMeetings, meetingContract } from './fixtures/workspace-fixture.mjs';
@@ -61,7 +61,7 @@ test('lanes: All hides no-transcript meetings unless showNone; To do counts avai
   const ids = (filter, q = '', showNone = false) => meetingRows(s, filter, q, showNone, NOW).map(m => m.id);
   assert.deepEqual(FILTERS, [['all', 'All meetings'], ['needs', 'Needs you'], ['ready', 'With notes'], ['upcoming', 'Coming up']]);
   const all = ids('all');
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-northwind', 'mtg-critique']) assert.ok(all.includes(id), `All shows ${id}`);
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-northwind', 'mtg-critique']) assert.ok(all.includes(id), `All shows ${id}`);
   // Still waiting for Teams (mtg-sprint) or done waiting (ev-standup, ended over two hours ago): no transcript.
   for (const id of ['mtg-planning', 'mtg-lunch', 'mtg-sprint', 'ev-standup', 'ev-next', 'ev-current']) assert.ok(!all.includes(id), `All hides ${id}`);
   // Newest first.
@@ -71,7 +71,7 @@ test('lanes: All hides no-transcript meetings unless showNone; To do counts avai
   for (const id of ['mtg-planning', 'mtg-lunch', 'mtg-sprint', 'ev-standup']) assert.ok(withNone.includes(id), `showNone lists ${id}`);
   assert.ok(!withNone.includes('ev-next'), 'upcoming ones stay in Upcoming');
   assert.deepEqual(ids('process').sort(), ['mtg-release', 'mtg-roadmap', 'mtg-vendor']);
-  assert.deepEqual(ids('ready'), ['mtg-philips']);
+  assert.deepEqual(ids('ready'), ['mtg-parnell']);
   assert.deepEqual(ids('attention').sort(), ['mtg-critique', 'mtg-northwind']);
   const upcoming = ids('upcoming');
   assert.ok(upcoming.includes('ev-next') && upcoming.includes('ev-current') && upcoming.includes('ev-week-1'), upcoming.join());
@@ -79,7 +79,7 @@ test('lanes: All hides no-transcript meetings unless showNone; To do counts avai
   // Counts for the filters: To do and Needs you; none for the switch.
   assert.deepEqual(meetingCounts(s, NOW), { process: 3, attention: 2, none: 4, hidden: 0 });
   // Search: titles and people.
-  assert.deepEqual(ids('all', 'PHILIPS'), ['mtg-philips']);
+  assert.deepEqual(ids('all', 'PARNELL'), ['mtg-parnell']);
   assert.deepEqual(ids('all', 'hannah'), ['mtg-northwind']);
   // A meeting whose notes are being made stays in To do and shows its run.
   s.jobs.push({ ...meetingContract().job, payload: { ...meetingContract().job.payload, meetingId: 'mtg-roadmap' } });
@@ -114,14 +114,14 @@ test('isHidden by id and by series', () => {
   const items = meetingItems(seriesSnapshot(), NOW);
   const byId = id => items.find(m => m.id === id);
   assert.equal(seriesOf(byId('mtg-roadmap')), 'series-review');
-  assert.equal(seriesOf(byId('mtg-philips')), null);
-  assert.equal(isHidden(byId('mtg-philips'), { ids: ['mtg-philips'], series: [] }), true);
-  assert.equal(isHidden(byId('mtg-roadmap'), { ids: ['mtg-philips'], series: [] }), false);
+  assert.equal(seriesOf(byId('mtg-parnell')), null);
+  assert.equal(isHidden(byId('mtg-parnell'), { ids: ['mtg-parnell'], series: [] }), true);
+  assert.equal(isHidden(byId('mtg-roadmap'), { ids: ['mtg-parnell'], series: [] }), false);
   const series = { ids: [], series: ['series-review'] };
   assert.equal(isHidden(byId('mtg-roadmap'), series), true);
   assert.equal(isHidden(byId('mtg-critique'), series), true, 'every occurrence of the series');
-  assert.equal(isHidden(byId('mtg-philips'), series), false);
-  assert.equal(isHidden(byId('mtg-philips'), undefined), false);
+  assert.equal(isHidden(byId('mtg-parnell'), series), false);
+  assert.equal(isHidden(byId('mtg-parnell'), undefined), false);
 });
 
 test('meetingCounts leaves hidden meetings out', () => {
@@ -138,7 +138,7 @@ test('listModel puts the needs lane in a card and the rest in days', () => {
   const starts = model.needs.map(m => m.start);
   assert.deepEqual(starts, [...starts].sort((a, b) => b - a), 'newest first');
   for (const id of needs) assert.ok(!days.includes(id), `${id} is only in the card`);
-  assert.ok(days.includes('mtg-philips'));
+  assert.ok(days.includes('mtg-parnell'));
   // Today's meetings still to come (ev-current is going on, ev-next later) come first, in their own group, soonest first.
   const [coming, ...past] = model.days;
   assert.equal(coming.key, 'coming');
@@ -160,27 +160,27 @@ test('listModel puts the needs lane in a card and the rest in days', () => {
 
 test('hidden meetings leave the card and the days unless shown', () => {
   const s = snapshot();
-  const hidden = { ids: ['mtg-critique', 'mtg-philips'], series: [] };
+  const hidden = { ids: ['mtg-critique', 'mtg-parnell'], series: [] };
   const model = modelOf(s, { hidden });
   const { needs, days } = idsOf(model);
-  assert.ok(!needs.includes('mtg-critique') && !days.includes('mtg-critique') && !days.includes('mtg-philips'));
+  assert.ok(!needs.includes('mtg-critique') && !days.includes('mtg-critique') && !days.includes('mtg-parnell'));
   assert.equal(model.hiddenCount, 2);
   const shown = idsOf(modelOf(s, { hidden, showHidden: true }));
   assert.ok(!shown.needs.includes('mtg-critique'), 'a hidden meeting never goes back into Needs you');
-  assert.ok(shown.days.includes('mtg-critique') && shown.days.includes('mtg-philips'), 'shown greyed in their days');
+  assert.ok(shown.days.includes('mtg-critique') && shown.days.includes('mtg-parnell'), 'shown greyed in their days');
 });
 
 test('listModel keeps the selected hidden meeting', () => {
   const s = snapshot();
-  const model = modelOf(s, { hidden: { ids: ['mtg-philips'], series: [] }, selected: 'mtg-philips' });
-  assert.ok(idsOf(model).days.includes('mtg-philips'));
+  const model = modelOf(s, { hidden: { ids: ['mtg-parnell'], series: [] }, selected: 'mtg-parnell' });
+  assert.ok(idsOf(model).days.includes('mtg-parnell'));
   assert.equal(model.hiddenCount, 1);
 });
 
 test('search finds hidden meetings', () => {
   const s = snapshot();
-  const model = modelOf(s, { hidden: { ids: ['mtg-philips'], series: [] }, q: 'philips' });
-  assert.deepEqual(idsOf(model).days, ['mtg-philips']);
+  const model = modelOf(s, { hidden: { ids: ['mtg-parnell'], series: [] }, q: 'parnell' });
+  assert.deepEqual(idsOf(model).days, ['mtg-parnell']);
 });
 
 test('with filter needs, there is no card', () => {
@@ -188,7 +188,7 @@ test('with filter needs, there is no card', () => {
   const model = modelOf(s, { filter: 'needs' });
   assert.deepEqual(model.needs, []);
   assert.deepEqual(idsOf(model).days.sort(), ['mtg-critique', 'mtg-northwind', 'mtg-release', 'mtg-roadmap', 'mtg-vendor']);
-  assert.deepEqual(idsOf(modelOf(s, { filter: 'ready' })).days, ['mtg-philips']);
+  assert.deepEqual(idsOf(modelOf(s, { filter: 'ready' })).days, ['mtg-parnell']);
 });
 
 test('listOrder follows the screen', () => {
@@ -201,8 +201,8 @@ test('listOrder follows the screen', () => {
   for (const m of first.items) assert.ok(!folded.includes(m.id), `${m.id} is folded away`);
   const noCard = listOrder(model, view({ needsFolded: true }));
   for (const m of model.needs) assert.ok(!noCard.includes(m.id), `${m.id} is in the folded card`);
-  const hiddenModel = modelOf(s, { hidden: { ids: ['mtg-philips'], series: [] } });
-  assert.ok(!listOrder(hiddenModel, view()).includes('mtg-philips'));
+  const hiddenModel = modelOf(s, { hidden: { ids: ['mtg-parnell'], series: [] } });
+  assert.ok(!listOrder(hiddenModel, view()).includes('mtg-parnell'));
 });
 
 test('runOf gives the running job and its step; legendOf groups states for the badges', () => {
@@ -242,6 +242,35 @@ test('lineAt finds the transcript line a [hh:mm] or [hh:mm:ss] reference points 
   assert.equal(lineAt(segments, '00:00:20'), 1);
   assert.equal(lineAt([], '00:01'), -1);
   assert.equal(lineAt(segments, 'nonsense'), -1);
+});
+
+test('viewLines gives a transcript view’s lines in seconds from its first, as the notes job counted', () => {
+  const T0 = 1_800_000_000_000;
+  const t = {
+    segments: [{ start: 2, text: 'Teams' }],
+    recording: [{ stamp: 'a', segments: [{ start: T0, text: 'r0' }] }, { stamp: 'b', segments: [{ start: T0 + 90_000, text: 'r1' }] }],
+    combined: [{ at: T0 - 5000, text: 'c0' }, { at: T0 + 60_000, text: 'c1' }],
+  };
+  assert.deepEqual(viewLines(t, 'recording').map(x => [x.text, x.start]), [['r0', 0], ['r1', 90]], 'the parts in order');
+  assert.deepEqual(viewLines(t, 'best').map(x => [x.text, x.start]), [['c0', 0], ['c1', 65]]);
+  assert.deepEqual(viewLines(t, 'teams'), t.segments, 'Teams’ seconds as they are');
+  assert.deepEqual(viewLines(t, null), t.segments);
+  // One source: that one, whatever is asked.
+  assert.deepEqual(viewLines({ segments: [], recording: t.recording }, 'teams').map(x => x.text), ['r0', 'r1']);
+  assert.deepEqual(viewLines({ segments: t.segments }, 'best'), t.segments);
+  assert.deepEqual(viewLines({ error: { code: 'io' } }, 'recording'), []);
+});
+
+test('quoteLine finds the line a task quotes when the lines were numbered again', () => {
+  const lines = [['Anna', 'Hello.'], ['Marek', 'Yes.'], ['Anna', 'I will book the room.'], ['Anna', 'Yes.'], ['Marek', 'Bye.']].map(([name, text]) => ({ name, text }));
+  assert.equal(quoteLine(lines, 2, 'I will book the room.'), 2, 'still there');
+  assert.equal(quoteLine(lines, 5, 'I will book the room.'), 2, 'moved');
+  assert.equal(quoteLine(lines, 4, ' I will book the room. ', 'Anna'), 2, 'as saved, trimmed');
+  // Said twice: the speaker's first, then the nearest to where it was.
+  assert.equal(quoteLine(lines, 4, 'Yes.', 'Marek'), 1);
+  assert.equal(quoteLine(lines, 4, 'Yes.', 'Speaker 2'), 3);
+  assert.equal(quoteLine(lines, 0, 'Yes.', 'Speaker 2'), 1);
+  assert.equal(quoteLine(lines, 2, 'Shall we start?'), -1, 'gone');
 });
 
 test('resolveTemplate matches meeting-rules-cases.json', () => {
@@ -288,7 +317,7 @@ test('tabsOf gives four tabs with a transcript and none without', () => {
   const byId = id => items.find(m => m.id === id);
   const FOUR = ['notes', 'transcript', 'tasks', 'files'];
   assert.deepEqual(TABS, FOUR);
-  for (const id of ['mtg-philips', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-critique']) assert.deepEqual(tabsOf(byId(id)), FOUR, id);
+  for (const id of ['mtg-parnell', 'mtg-roadmap', 'mtg-release', 'mtg-vendor', 'mtg-critique']) assert.deepEqual(tabsOf(byId(id)), FOUR, id);
   for (const id of ['mtg-sprint', 'mtg-northwind', 'mtg-planning', 'mtg-lunch', 'ev-next']) assert.deepEqual(tabsOf(byId(id)), [], id);
   // A save running for a waiting meeting: its tabs show what comes in.
   assert.deepEqual(tabsOf({ ...byId('mtg-sprint'), run: { kind: 'transcript_download' } }), FOUR);
@@ -301,9 +330,9 @@ test('a #/meetings/<id>/people hash opens notes', () => {
 
 test('hiddenCount counts what Show would bring back', () => {
   const s = snapshot();
-  for (const id of ['mtg-philips', 'mtg-planning', 'ev-week-1']) s.records.find(r => r.kind === 'event' && r.id === id).data.seriesId = 'series-sync';
+  for (const id of ['mtg-parnell', 'mtg-planning', 'ev-week-1']) s.records.find(r => r.kind === 'event' && r.id === id).data.seriesId = 'series-sync';
   const hidden = { ids: [], series: ['series-sync'] };
-  // Philips is in All; Quarterly planning has no transcript (behind its own switch); the
+  // Parnell is in All; Quarterly planning has no transcript (behind its own switch); the
   // upcoming one is later this week (in Coming up).
   assert.equal(modelOf(s, { hidden }).hiddenCount, 1);
   assert.equal(modelOf(s, { hidden, showNone: true }).hiddenCount, 2);
@@ -326,15 +355,15 @@ test('meeting writes show before native has them: the switch, the template, the 
   assert.equal(item(upcoming, 'ev-next').state, 'upcoming');
   assert.equal(previewMeetingSet(s, { meetingId: 'nowhere', auto: true }), null);
   // Make main and delete: the picker follows; the last document gone means no notes yet.
-  const docs = item(s, 'mtg-philips').rec.data.docs;
+  const docs = item(s, 'mtg-parnell').rec.data.docs;
   assert.equal(docs.length, 2);
-  const main = previewMeetingDoc(s, { meetingId: 'mtg-philips', docId: docs[1].id, action: 'main' });
-  assert.equal(item(main, 'mtg-philips').rec.data.main, docs[1].id);
-  const one = previewMeetingDoc(main, { meetingId: 'mtg-philips', docId: docs[1].id, action: 'delete' });
-  assert.deepEqual([item(one, 'mtg-philips').rec.data.docs.map(d => d.id), item(one, 'mtg-philips').rec.data.main], [[docs[0].id], docs[0].id]);
-  const none = previewMeetingDoc(one, { meetingId: 'mtg-philips', docId: docs[0].id, action: 'delete' });
-  assert.equal(item(none, 'mtg-philips').state, 'downloaded');
-  assert.equal(previewMeetingDoc(s, { meetingId: 'mtg-philips', docId: docs[0].id, action: 'edit', text: 'x' }), null);
+  const main = previewMeetingDoc(s, { meetingId: 'mtg-parnell', docId: docs[1].id, action: 'main' });
+  assert.equal(item(main, 'mtg-parnell').rec.data.main, docs[1].id);
+  const one = previewMeetingDoc(main, { meetingId: 'mtg-parnell', docId: docs[1].id, action: 'delete' });
+  assert.deepEqual([item(one, 'mtg-parnell').rec.data.docs.map(d => d.id), item(one, 'mtg-parnell').rec.data.main], [[docs[0].id], docs[0].id]);
+  const none = previewMeetingDoc(one, { meetingId: 'mtg-parnell', docId: docs[0].id, action: 'delete' });
+  assert.equal(item(none, 'mtg-parnell').state, 'downloaded');
+  assert.equal(previewMeetingDoc(s, { meetingId: 'mtg-parnell', docId: docs[0].id, action: 'edit', text: 'x' }), null);
   // Make notes and Try again: the meeting's run shows at once; Stop ends it at once.
   const run = previewRun('meeting_notes')(s, { meetingId: 'mtg-vendor', templateId: 'short-summary' }, { operationId: 'op-1' });
   assert.deepEqual([runOf(run, 'mtg-vendor').kind, runOf(run, 'mtg-vendor').templateId], ['meeting_notes', 'short-summary']);
@@ -344,7 +373,7 @@ test('meeting writes show before native has them: the switch, the template, the 
   assert.equal(previewJobCancel(s, { id: 'no-such-job' }), null);
   // The snapshot it came from stays as it was.
   assert.equal(runOf(s, 'mtg-vendor'), null);
-  assert.equal(item(s, 'mtg-philips').rec.data.docs.length, 2);
+  assert.equal(item(s, 'mtg-parnell').rec.data.docs.length, 2);
 });
 
 // ---------------------------------------------------------------- catching up missed meetings
@@ -498,4 +527,64 @@ test('catchUpLine counts only the meetings of the gaps it keeps', () => {
   s.meetingsWatch.gaps = s.meetingsWatch.gaps.filter(g => g.at === G2);
   const line = catchUpLine(s, 0, meetingItems(s, NOW), NOW);
   assert.deepEqual([line.total, line.found, line.toDo], [1, 1, ['c']]);
+});
+
+test('a recorded meeting has tabs and waits for notes only while recording is on', () => {
+  const at = new Date(NOW - 2 * 3_600_000).toISOString();
+  const end = new Date(NOW - 3_600_000).toISOString();
+  const call = (data = {}) => ({ id: 'call:2026-11-18_132000', kind: 'meeting', connectionId: null, workspaceId: 'personal', source: 'local', revision: 'r', data: { eventId: 'call:2026-11-18_132000', title: 'Call with Anna', start: at, end, state: 'pending', adhoc: { people: ['Anna'] }, recordings: [{ stamp: '2026-11-18_132000', start: 1, end: 2, state: 'ready' }], ...data } });
+  const itemOf = (s, rec) => meetingItems({ ...s, records: [...s.records, rec] }, NOW).find(m => m.id === rec.id);
+  const off = itemOf(snapshot(), call());
+  assert.equal(off.state, 'pending', 'feature off: as today');
+  assert.equal(off.recorded, undefined);
+  assert.deepEqual(tabsOf(off), []);
+  const on = itemOf({ ...snapshot(), features: ['recording'] }, call());
+  assert.equal(on.state, 'downloaded', 'a transcript without notes');
+  assert.equal(on.recorded, true);
+  assert.deepEqual(tabsOf(on), TABS);
+  // Still being transcribed, or failed (C-I1): its tabs show where the recording stands, and an
+  // ad-hoc call never waits for Teams.
+  const busy = itemOf({ ...snapshot(), features: ['recording'] }, call({ recordings: [{ stamp: 'x', start: 1, state: 'transcribing' }] }));
+  assert.equal(busy.state, 'none', 'Teams keeps no transcript of an ad-hoc call');
+  assert.equal(busy.recWait, 'transcribing');
+  assert.deepEqual(tabsOf(busy), TABS);
+  assert.ok(inLane(busy, 'all'), 'listed while it is transcribed');
+  const failed = itemOf({ ...snapshot(), features: ['recording'] }, call({ recordings: [{ stamp: 'x', start: 1, state: 'failed', error: { code: 'speech_failed', message: 'No.' } }] }));
+  assert.equal(failed.recWait, 'failed');
+  assert.ok(inLane(failed, 'needs'), 'a failed transcription needs you');
+  const live = itemOf({ ...snapshot(), features: ['recording'] }, call({ end: null, state: 'upcoming', recordings: [{ stamp: 'x', start: 1, state: 'recording' }] }));
+  assert.equal(live.recWait, 'recording');
+  assert.deepEqual(tabsOf(live), TABS);
+  // Feature off: as today, parts and all.
+  const offBusy = itemOf(snapshot(), call({ recordings: [{ stamp: 'x', start: 1, state: 'transcribing' }] }));
+  assert.deepEqual([offBusy.state, offBusy.recWait, tabsOf(offBusy)], ['pending', undefined, []]);
+  // With notes, its stored state stands.
+  assert.equal(itemOf({ ...snapshot(), features: ['recording'] }, call({ state: 'ready', docs: [{ id: 'meeting-notes' }] })).state, 'ready');
+});
+
+test('an in-person meeting recorded in the room shows while it is on and waits for notes after', () => {
+  const room = (end, parts) => {
+    const at = { title: 'Planning day', start: iso(NOW - HOUR), end: iso(end) };
+    return [
+      { id: 'room', kind: 'event', data: { ...at, joinUrl: null, isOnlineMeeting: false, attendees: [{ name: 'Anna Koval', address: 'anna@example.test' }] } },
+      // Native stores a meeting without a Teams link as `offline` from its record's start.
+      { id: 'room', kind: 'meeting', connectionId: 'c', workspaceId: 'personal', source: 'graph', revision: 'r', data: { eventId: 'room', ...at, state: 'offline', recordings: parts } },
+    ];
+  };
+  const withRoom = (end, parts) => {
+    const s = { ...snapshot(), features: ['recording'] };
+    return { ...s, records: [...s.records, ...room(end, parts)] };
+  };
+  // On now and being recorded: upcoming, in Coming up (its row says Recording now).
+  const on = withRoom(NOW + HOUR, [{ stamp: 'a', start: 1, state: 'transcribing' }, { stamp: 'b', start: 2, state: 'recording' }]);
+  assert.equal(meetingItems(on, NOW).find(m => m.id === 'room').state, 'upcoming');
+  const [coming] = modelOf(on).days;
+  assert.equal(coming.key, 'coming');
+  assert.ok(coming.items.some(m => m.id === 'room'), 'listed while it is on');
+  // Over, with its transcript made on this computer: it waits for notes, as a saved transcript does.
+  const over = meetingItems(withRoom(NOW - 60_000, [{ stamp: 'a', start: 1, state: 'ready' }]), NOW).find(m => m.id === 'room');
+  assert.equal(over.state, 'downloaded');
+  assert.ok(inLane(over, 'needs'));
+  // Over and never recorded: not a Teams meeting, as before.
+  assert.equal(meetingItems(withRoom(NOW - 60_000, []), NOW).find(m => m.id === 'room').state, 'offline');
 });

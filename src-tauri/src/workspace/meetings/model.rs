@@ -116,6 +116,13 @@ pub struct DocVersion {
     pub edited: bool,
     /// What the person asked the run to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// A document made from a transcript with one template. Running the same template again adds
@@ -149,6 +156,13 @@ pub struct Doc {
     pub edited: bool,
     /// What the person asked the current version to focus on.
     pub wishes: Option<String>,
+    /// The transcript the notes were made from (`teams`, `recording`, `combined`); none for
+    /// notes made before recordings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// What that source held, e.g. "Teams + 6 min of your recording".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_note: Option<String>,
 }
 
 /// The meetings folder as the snapshot carries it (`meetingsRoot`): `settings.meetings.root`
@@ -216,6 +230,75 @@ pub struct MeetingRecord {
     /// catch-up queued the check (`watch.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<Missed>,
+    /// An ad-hoc Teams call's meeting (`call:<stamp>`, local to its workspace), not a calendar's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhoc: Option<Adhoc>,
+    /// The parts recorded on this computer, oldest first (`crate::recording`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<RecordingPart>,
+    /// Automatic notes of a recorded meeting wait for a Teams transcript until then (Unix s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_teams_until: Option<i64>,
+    /// A Teams transcript came after notes were made from the recording alone: the meeting
+    /// offers "Remake notes with both" (never automatic).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_after_notes: bool,
+    /// Teams refused its transcript of a meeting with notes from the recording alone: the round
+    /// stops looking for it, as it stops at Blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_blocked: bool,
+    /// Titles of tasks the person deleted: no source brings them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_titles: Vec<String>,
+    /// Names the person picked for recorded voices, by `<stamp>:<voice>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_names: BTreeMap<String, String>,
+}
+
+/// What an ad-hoc call's meeting knows of the call: the people its window showed, and
+/// `any_call` when Record now recorded it: a call in any app, not a Teams call, so it has no
+/// Teams transcript and claims no Teams.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Adhoc {
+    pub people: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub any_call: bool,
+}
+
+/// Where a recorded part stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    #[default]
+    Recording,
+    Transcribing,
+    Ready,
+    Failed,
+}
+
+/// One part of a meeting recorded on this computer (one per Record), keyed by its stamp; times
+/// are Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordingPart {
+    pub stamp: String,
+    pub start: i64,
+    pub end: Option<i64>,
+    pub state: PartState,
+    pub error: Option<ErrorInfo>,
+    /// Tracks that weren't captured (`mic`, `remote`, or `both`) and why: the meeting says
+    /// "Your microphone wasn't captured" or "Teams audio wasn't captured".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<TrackProblem>,
+}
+
+/// A track of a recorded part that wasn't captured, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackProblem {
+    pub track: String,
+    pub reason: String,
 }
 
 /// The gap a caught-up meeting fell in (`from`, `to`) and when the catch-up queued it (`at`),
@@ -302,6 +385,8 @@ pub struct MeetingSettings {
     pub knowledge_transcript_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_compile_topics: Option<bool>,
+    /// Settings › Meetings › Recording.
+    pub recording: crate::recording::RecordingSettings,
 }
 impl Default for MeetingSettings {
     fn default() -> Self {
@@ -329,6 +414,7 @@ impl Default for MeetingSettings {
             default_knowledge_vault: None,
             knowledge_transcript_mode: None,
             knowledge_compile_topics: None,
+            recording: Default::default(),
         }
     }
 }
@@ -573,7 +659,8 @@ mod tests {
                 "waitMin": 15, "skipShort": true, "keepVtt": true, "keepVersions": true, "review": true,
                 "onlyAttendees": true, "weMe": true, "askSpeakers": true, "glossarySource": "connect",
                 "glossaryFile": null, "tagsFile": null, "defaultTemplate": "meeting-notes", "columns": {},
-                "doneDays": 14, "remind": true, "dueOnlySaid": true})
+                "doneDays": 14, "remind": true, "dueOnlySaid": true,
+                "recording": crate::recording::RecordingSettings::default()})
         );
         // Older settings without the group, or with only part of it, read as the defaults.
         let settings: Settings = serde_json::from_value(json!({"theme": "dark"})).unwrap();

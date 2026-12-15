@@ -1,13 +1,14 @@
 //! Marketplaces (DESIGN 7.1): where plugins come from. A marketplace is a folder or a git
-//! repository with `echo-marketplace.json` at its root:
+//! repository with `marketplace.json` (or Echo's `echo-marketplace.json`) at its root:
 //! `{name, featured: [id], plugins: [{id, source: "./plugins/<id>", categories}]}`.
 //!
 //! Sources the user can add:
 //! - a local folder (its full path), read where it is;
 //! - an `https://` git address (`#ref` picks a branch or tag) or GitHub's `owner/repo[@ref]`,
 //!   cloned with `git clone --depth 1` (`git`) into `<data root>/plugins/markets/<name>-<hash8>/`;
-//! - the built-in `onetest` (`onetest-ai/echo-plugins`), listed from the start and fetched only
-//!   when the user asks.
+//! - the built-in `onetest` (`onetest-ai/echo-plugins`) and `codemie`
+//!   (`codemie-ai/codemie-connect-plugins`), listed from the start and fetched only when the user
+//!   asks.
 //!
 //! Connect reaches the network only when the user adds or refreshes a git marketplace. Every
 //! other address (http, ssh, git, file) is refused, here and again by git's own protocol
@@ -23,7 +24,20 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 /// The catalog file at a marketplace's root.
-pub const CATALOG_FILE: &str = "echo-marketplace.json";
+pub const CATALOG_FILE: &str = "marketplace.json";
+/// The name Echo's marketplaces (and older Connect ones) use, read when there is no
+/// `marketplace.json`.
+pub const ECHO_CATALOG_FILE: &str = "echo-marketplace.json";
+
+/// A marketplace's catalog: its `marketplace.json`, or `echo-marketplace.json` when it has none.
+pub fn catalog_path(root: &Path) -> PathBuf {
+    let own = root.join(CATALOG_FILE);
+    if own.symlink_metadata().is_ok() {
+        own
+    } else {
+        root.join(ECHO_CATALOG_FILE)
+    }
+}
 const MAX_CATALOG_BYTES: u64 = 256 * 1024;
 const MAX_CATALOG_PLUGINS: usize = 200;
 
@@ -46,6 +60,9 @@ pub fn parse_source(text: &str) -> Result<Source> {
     }
     if t == super::registry::BUILT_IN_NAME {
         return Ok(Source::built_in());
+    }
+    if t == super::registry::CODEMIE_NAME {
+        return Ok(Source::codemie());
     }
     if Path::new(t).is_absolute() {
         return Ok(Source::Local {
@@ -181,9 +198,10 @@ impl CatalogEntry {
     }
 }
 
-/// Reads `<root>/echo-marketplace.json`: a plain file (not a link), at most 256 KB.
+/// Reads `<root>/marketplace.json` (or `echo-marketplace.json`, `catalog_path`): a plain file
+/// (not a link), at most 256 KB.
 pub fn read_catalog(root: &Path) -> Result<Catalog> {
-    let path = root.join(CATALOG_FILE);
+    let path = catalog_path(root);
     let missing = || invalid(format!("That marketplace has no {CATALOG_FILE}."));
     let mut file = open_plain(&path).map_err(|_| missing())?;
     let mut bytes = Vec::new();
@@ -231,7 +249,7 @@ pub fn entry_dir(root: &Path, source: &Value) -> std::result::Result<PathBuf, St
 
 /// Whether a marketplace's catalog can be read now: a git one has been fetched, a folder is there.
 pub fn is_ready(paths: &PluginPaths, market: &Market) -> bool {
-    market.dir(paths).join(CATALOG_FILE).is_file()
+    catalog_path(&market.dir(paths)).is_file()
 }
 
 /// A marketplace's catalog, or why it can't be read yet.
@@ -604,6 +622,19 @@ mod tests {
     use crate::plugins::testkit::{self, FakeGit};
 
     #[test]
+    fn marketplace_json_wins_over_echo_marketplace_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(ECHO_CATALOG_FILE),
+            r#"{"name":"from-echo"}"#,
+        )
+        .unwrap();
+        assert_eq!(read_catalog(dir.path()).unwrap().name, "from-echo");
+        std::fs::write(dir.path().join(CATALOG_FILE), r#"{"name":"own"}"#).unwrap();
+        assert_eq!(read_catalog(dir.path()).unwrap().name, "own");
+    }
+
+    #[test]
     fn market_add_expands_owner_repo_and_rejects_http_and_ssh() {
         let gh = |url: &str, r: Option<&str>| Source::Git {
             url: url.into(),
@@ -638,6 +669,7 @@ mod tests {
                 gh("https://gitlab.example.com/team/plugins", Some("stable")),
             ),
             ("onetest", Source::built_in()),
+            ("codemie", Source::codemie()),
             (LOCAL, Source::Local { path: LOCAL.into() }),
         ] {
             assert_eq!(parse_source(text).unwrap(), want, "{text}");
@@ -645,6 +677,13 @@ mod tests {
         assert_eq!(
             Source::built_in(),
             gh("https://github.com/onetest-ai/echo-plugins", None)
+        );
+        assert_eq!(
+            Source::codemie(),
+            gh(
+                "https://github.com/codemie-ai/codemie-connect-plugins",
+                None
+            )
         );
         for bad in [
             "http://github.com/acme/plugins",
@@ -706,7 +745,7 @@ mod tests {
         let clone = env.paths.markets().join(m.clone_name());
         assert!(m.clone_name().starts_with("acme-") && m.clone_name().len() == 13);
         assert!(clone.join(CATALOG_FILE).is_file());
-        assert!(clone.join("plugins/hello/echo-plugin.json").is_file());
+        assert!(clone.join("plugins/hello/plugin.json").is_file());
         // Only the checked-out files are kept.
         assert!(!clone.join(".git").exists());
         assert_eq!(m.dir(&env.paths), clone);
@@ -718,7 +757,7 @@ mod tests {
                 .iter()
                 .map(|m| m.name.as_str())
                 .collect::<Vec<_>>(),
-            ["onetest", "acme"]
+            ["onetest", "codemie", "acme"]
         );
 
         // The same source again, and the built-in one, are already there; refused sources never
@@ -727,6 +766,8 @@ mod tests {
             "acme-corp/connect-plugins@stable",
             "onetest",
             "onetest-ai/echo-plugins",
+            "codemie",
+            "codemie-ai/codemie-connect-plugins",
         ] {
             assert_eq!(
                 add(&env.paths, &git, again).unwrap_err().code,
@@ -774,6 +815,7 @@ mod tests {
         remove(&env.paths, "acme").unwrap();
         assert!(!clone.exists());
         assert_eq!(remove(&env.paths, "onetest").unwrap_err().code, "invalid");
+        assert_eq!(remove(&env.paths, "codemie").unwrap_err().code, "invalid");
         assert_eq!(remove(&env.paths, "acme").unwrap_err().code, "not_found");
 
         // A folder: its full path, with a catalog; removing it never touches the folder.
@@ -789,7 +831,7 @@ mod tests {
             add(&env.paths, &git, empty.to_str().unwrap())
                 .unwrap_err()
                 .message,
-            "That marketplace has no echo-marketplace.json."
+            "That marketplace has no marketplace.json."
         );
         assert_eq!(
             add(&env.paths, &git, "/no/such/folder").unwrap_err().code,
@@ -815,7 +857,7 @@ mod tests {
         );
         assert_eq!(testkit::count(&env.paths.tmp()), 0);
         assert_eq!(testkit::count(&env.paths.markets()), 0);
-        assert_eq!(Registry::load(&env.paths).unwrap().markets.len(), 1);
+        assert_eq!(Registry::load(&env.paths).unwrap().markets.len(), 2);
     }
 
     #[test]

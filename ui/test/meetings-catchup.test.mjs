@@ -114,12 +114,12 @@ test('the picker’s vault choice is Connect’s own select, below the list that
 test('pickerBody ticks the given meetings and lists vaults', () => {
   const s = caughtUp();
   const items = meetingItems(s, NOW);
-  const groups = { missed: items.filter(m => ['slow-horses', 'daily'].includes(m.id)), earlier: items.filter(m => m.id === 'mtg-philips') };
+  const groups = { missed: items.filter(m => ['slow-horses', 'daily'].includes(m.id)), earlier: items.filter(m => m.id === 'mtg-parnell') };
   const html = pickerBody(s, groups, { ticked: new Set(['daily']), vaults: [{ id: 'v1', name: 'Work' }], vault: '', zone: 'UTC' });
   assert.match(html, /Missed while Connect was off/);
   assert.match(html, /Earlier without notes/);
   const boxes = [...html.matchAll(/<input type="checkbox" name="pick" value="([^"]+)"( checked)?/g)].map(x => [x[1], !!x[2]]);
-  assert.deepEqual(boxes, [['slow-horses', false], ['daily', true], ['mtg-philips', false]]);
+  assert.deepEqual(boxes, [['slow-horses', false], ['daily', true], ['mtg-parnell', false]]);
   assert.match(html, /<select class="ws-select" name="vault"/);
   assert.match(html, /Each meeting’s own vault/);
   assert.match(html, /<option value="v1" >Work<\/option>/);

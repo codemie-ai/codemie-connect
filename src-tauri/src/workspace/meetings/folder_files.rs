@@ -34,9 +34,22 @@ pub(super) fn header_lines(m: &MeetingRecord, event: Option<&Record>, zone: &str
     }
     lines.push(match &m.imported {
         Some(file) => format!("Source: imported from {file}"),
+        None if source_of(m) == "call" => "Source: Recorded call (on this computer)".into(),
         None => "Source: Microsoft Teams".into(),
     });
     lines
+}
+
+/// Where the meeting's transcript comes from, as `meeting.json` and `meta.json` name it:
+/// `import`, `call` (Record now's recording of a call in any app) or `teams`.
+fn source_of(m: &MeetingRecord) -> &'static str {
+    if m.imported.is_some() {
+        "import"
+    } else if m.adhoc.as_ref().is_some_and(|a| a.any_call) {
+        "call"
+    } else {
+        "teams"
+    }
 }
 
 /// `meeting.json` (Echo's names): what the meeting was, and the event it belongs to, so saving
@@ -51,11 +64,7 @@ pub(super) fn meeting_json(m: &MeetingRecord, event: Option<&Record>) -> String 
     let attendees = event
         .and_then(|e| e.data["attendees"].as_array().cloned())
         .unwrap_or_default();
-    let source = if m.imported.is_some() {
-        "import"
-    } else {
-        "teams"
-    };
+    let source = source_of(m);
     let v = json!({"event_id": m.event_id, "subject": m.title, "start": m.start, "end": m.end,
         "organizer": organizer, "attendees": attendees, "join_url": field("joinUrl"),
         "series_id": field("seriesId"), "online_meeting_id": m.external, "source": source});
@@ -65,11 +74,7 @@ pub(super) fn meeting_json(m: &MeetingRecord, event: Option<&Record>) -> String 
 /// `meta.json`: where the transcript came from, which documents were made from it (each
 /// template's current version), and the Claude profile and model of the latest one.
 pub(crate) fn meta_json(m: &MeetingRecord) -> String {
-    let source = if m.imported.is_some() {
-        "import"
-    } else {
-        "teams"
-    };
+    let source = source_of(m);
     let versions: serde_json::Map<String, Value> = m
         .docs
         .iter()

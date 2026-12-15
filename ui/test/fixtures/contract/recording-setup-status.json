@@ -1,0 +1,47 @@
+{
+  "liveCapable": null,
+  "models": [
+    {
+      "bytes": 713975456,
+      "credit": "Parakeet TDT 0.6B v3 by NVIDIA",
+      "download": null,
+      "have": 0,
+      "id": "parakeet-tdt-0.6b-v3",
+      "license": "CC-BY-4.0",
+      "state": {
+        "state": "missing"
+      }
+    },
+    {
+      "bytes": 147075776,
+      "credit": "Streaming Sortformer 4spk v2 by NVIDIA",
+      "download": null,
+      "have": 0,
+      "id": "sortformer-4spk-v2",
+      "license": "CC-BY-4.0",
+      "state": {
+        "state": "missing"
+      }
+    }
+  ],
+  "note": null,
+  "permissions": [
+    {
+      "fix": null,
+      "id": "microphone",
+      "state": "granted"
+    },
+    {
+      "fix": "Connect checks it when you set up recording.",
+      "id": "system_audio",
+      "state": "unknown"
+    },
+    {
+      "fix": "Turn on CodeMie Connect in System Settings › Privacy & Security › Accessibility.",
+      "id": "accessibility",
+      "state": "denied"
+    }
+  ],
+  "platform": "macos",
+  "supported": true
+}

@@ -914,7 +914,7 @@ export function createCodemieController(deps) {
         ui.healthAutoRan = true;
         setTimeout(runDoctor, 0);
       }
-      return healthPanel(cm, runLog, ui);
+      return healthPanel(cm, runLog, { ...ui, recording: deps.recordingHealth?.() });
     },
   };
 

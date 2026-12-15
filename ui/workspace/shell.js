@@ -8,6 +8,7 @@ import { taskStatus } from './tasks-model.js';
 import { meetingCounts } from './meetings-model.js';
 import { pendingApprovalsCount } from './twin-model.js';
 import { MOD } from './platform.js';
+import { micMenu, recorderControl } from './view-recorder.js';
 
 export const NAV = [['today', 'Today'], ['inbox', 'Inbox'], ['calendar', 'Calendar'], ['meetings', 'Meetings'], ['tasks', 'Tasks'], ['automations', 'Automations'], ['analytics', 'Analytics']];
 /** The main menu's groups under Today (spec docs/superpowers/specs/2026-11-20-grouped-menu-design.md);
@@ -114,7 +115,7 @@ export function pluginNav(activities = [], current = null, { rail = false, folde
 // updates: the update items the bell counts with the decisions (updates-model.js `decisionCount`);
 // sidebarCollapsed: the menu is the 64 px rail of icons (a count becomes a dot); sidebarFolded: the
 // groups folded by hand ({work, ai, plugins}).
-export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null }) {
+export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, settingsDot = false, updates = 0, sidebarCollapsed = false, sidebarFolded = {}, terminals = null, now = Date.now(), meetingsHidden = null, recorder = null }) {
   const w = active(s);
   const c = s.connection;
   const replies = attentionMessages(s).length;
@@ -148,8 +149,10 @@ export function renderShell({ snapshot: s, route, resolvedDark, plugins = {}, se
     </aside>
     <header class="ws-topbar">
       ${button('', { action: 'sidebar-toggle', iconName: sidebarCollapsed ? 'sidebar-open' : 'sidebar-close', variant: 'ghost', title: `${toggleTitle} (${shortcut})`, attrs: { 'aria-expanded': String(!sidebarCollapsed) } })}
+      ${recorder ? recorderControl(recorder) : ''}
       <div class="ws-topbar-right">
         ${syncStatus(s)}
+        ${recorder ? micMenu(recorder) : ''}
         ${terminals?.count ? terminalButton(terminals) : ''}
         ${button('', { action: 'sync', iconName: 'refresh', variant: 'ghost', title: 'Sync now', disabled: !c || c.status !== 'connected' })}
         ${button('', { action: 'theme-toggle', iconName: resolvedDark ? 'sun' : 'moon', variant: 'ghost', title: resolvedDark ? 'Switch to light theme' : 'Switch to dark theme' })}

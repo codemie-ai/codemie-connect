@@ -5,7 +5,7 @@
     "client": "client.js",
     "commit": null,
     "enabled": false,
-    "hash": "ca0db428ee703be76f076202d91044d911ce7ca518f73bad3d42e8f14e082b7b",
+    "hash": "4c0237ab7a2287533a7b8f5661f192658984ef3b19ea0c4b3ce0b6dda4257e5e",
     "id": "standup",
     "installedAt": "2026-11-17T09:30:00Z",
     "market": "",
@@ -15,6 +15,7 @@
     "signin": [],
     "source": "",
     "summary": "A morning digest of your team's updates on Today",
+    "turnsOn": [],
     "update": null,
     "version": "1.0.0",
     "widgets": []
