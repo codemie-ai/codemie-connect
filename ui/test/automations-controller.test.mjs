@@ -271,7 +271,8 @@ test('opening the editor reads `list_checks` through the injected `request` (not
   const request = async (op, data) => { seen.push([op, data]); return listed; };
   const { ctl, calls, snapshot } = hubHarness({ request });
   const rec = snapshot.records.find(r => r.kind === 'automation' && r.id === 'auto-brief');
-  Object.assign(rec.data, { outcomes: [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }], checks: [] });
+  // One check chosen, so the Check step is in use and lists every offered check.
+  Object.assign(rec.data, { outcomes: [{ id: 'approve', name: 'Approve', when: 'x', replyInstruction: 'y', sendMode: 'ask_approval' }], checks: [{ plugin: listed.checks[0].plugin, id: listed.checks[0].id }] });
   await ctl.handle('automation-edit', control({ id: 'auto-brief' }));
   assert.deepEqual(seen, [['list_checks', undefined]]);
   assert.ok(listed.checks.length > 0);
