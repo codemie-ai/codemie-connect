@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 17,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "4+ components across several subsystems: new automation_describe builder, new automation_help_write, new known-people service (KnownPerson grounding source), changes to automations engine/rules/models, workspace dispatch and prompts, plus a rebuilt step-pipeline editor view and controller in the UI." },
+    { "dimension": "technical_risk", "reason": "Tool-free Claude run pattern and prompts::sanitize_line already exist, but grounding LLM output against known people/chats/checks, overlaying it on the current draft with validate_tolerating and reporting unresolved slots has no exact precedent; untrusted user text and plugin labels flow into prompts, so the injection surface is security-relevant even with the existing sanitizer." },
+    { "dimension": "file_change_estimate", "reason": "17 files changed (diffstat), about 3,400 insertions; 3 new Rust modules and 2 new contract fixtures, spanning src-tauri/src/workspace and ui/workspace plus ui/test." },
+    { "dimension": "affected_layers", "reason": "UI (editor view, controller, CSS), API (workspace request dispatch in workspace/mod.rs), Service (automations describe/help/known/engine/rules) and External (Claude runs via RunSpec); persistence is only read plus an ai_run record, with no schema change." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
