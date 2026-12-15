@@ -41,7 +41,7 @@ pub(crate) enum UseFor {
     /// People in my organisation (the default).
     #[default]
     Organisation,
-    #[allow(dead_code)] // set by the slice-2 layer settings
+    #[allow(dead_code)] // not yet built by non-test code
     Everyone,
 }
 
@@ -63,11 +63,13 @@ pub(crate) enum Skip {
     ExternalRecipient,
     OrgUnknown,
     NotLoaded,
+    /// A private source is never asked for a draft.
+    Private,
 }
 
 impl Skip {
     /// The skip as the result lists it.
-    #[allow(dead_code)] // shown by slice 2
+    #[allow(dead_code)] // not yet read by non-test code
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Skip::Timeout => "timeout",
@@ -76,6 +78,7 @@ impl Skip {
             Skip::ExternalRecipient => "external recipient",
             Skip::OrgUnknown => "organisation unknown",
             Skip::NotLoaded => "not loaded",
+            Skip::Private => "private",
         }
     }
 }
@@ -141,7 +144,9 @@ impl Core {
         let asks = sources.iter().map(|s| {
             let id = format!("{}:{}", s.plugin, s.source);
             let barred = s.private && s.use_for == UseFor::Organisation;
+            // The bar: a private source is never asked, whatever its "Use for".
             let skip = match verdict {
+                _ if s.private => Some(Skip::Private),
                 Verdict::External if barred => Some(Skip::ExternalRecipient),
                 Verdict::OrgUnknown if barred => Some(Skip::OrgUnknown),
                 _ => None,
@@ -392,7 +397,7 @@ mod tests {
                 ask(),
                 vec![
                     src("p", "a", false, UseFor::Organisation),
-                    src("p", "b", true, UseFor::Everyone),
+                    src("p", "b", false, UseFor::Everyone),
                 ],
                 mail("x.test"),
             )
@@ -541,62 +546,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_source_is_skipped_for_outsiders_unless_used_for_everyone() {
+    async fn open_sources_are_asked_whoever_the_recipient_is() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::with(&[
-            ("p:private", Act::Answer(json!({"style": "x"}))),
             ("p:open", Act::Answer(json!({"style": "y"}))),
             ("p:everyone", Act::Answer(json!({"style": "z"}))),
         ]);
-        let core = core(dir.path(), fake.clone());
+        let core = core(dir.path(), fake);
         let sources = || {
             vec![
-                src("p", "private", true, UseFor::Organisation),
                 src("p", "open", false, UseFor::Organisation),
-                src("p", "everyone", true, UseFor::Everyone),
+                src("p", "everyone", false, UseFor::Everyone),
             ]
         };
-
-        // Organisation not read yet.
         signed_in(&core, None);
         let r = core
             .gather_reply_context(ask(), sources(), mail("a.test"))
             .await;
-        assert_eq!(status(&r, "p:private"), &Status::Skipped(Skip::OrgUnknown));
-        assert_eq!(Skip::OrgUnknown.reason(), "organisation unknown");
-        assert!(matches!(status(&r, "p:open"), Status::Answered { .. }));
-        assert!(matches!(status(&r, "p:everyone"), Status::Answered { .. }));
-
-        // An outside recipient.
+        assert_eq!(r.answers.len(), 2);
         signed_in(&core, Some(org()));
         let r = core
             .gather_reply_context(ask(), sources(), mail("outside.test"))
             .await;
-        assert_eq!(
-            status(&r, "p:private"),
-            &Status::Skipped(Skip::ExternalRecipient)
-        );
+        assert_eq!(r.answers.len(), 2);
+        assert_eq!(Skip::OrgUnknown.reason(), "organisation unknown");
         assert_eq!(Skip::ExternalRecipient.reason(), "external recipient");
-        assert!(matches!(status(&r, "p:everyone"), Status::Answered { .. }));
-
-        // The private source was never called for those two gathers.
-        assert!(!fake
-            .asks
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(k, _)| k == "p:private"));
-
-        // An inside recipient: asked.
-        let r = core
-            .gather_reply_context(ask(), sources(), mail("a.test"))
-            .await;
-        assert!(matches!(status(&r, "p:private"), Status::Answered { .. }));
-        assert_eq!(r.answers.len(), 3);
     }
 
     #[tokio::test]
-    async fn signed_out_counts_as_organisation_unknown() {
+    async fn private_source_is_never_asked_under_either_use_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[
+            ("p:org", Act::Answer(json!({"style": "x"}))),
+            ("p:all", Act::Answer(json!({"style": "y"}))),
+        ]);
+        let core = core(dir.path(), fake.clone());
+        signed_in(&core, Some(org()));
+        let r = core
+            .gather_reply_context(
+                ask(),
+                vec![
+                    src("p", "org", true, UseFor::Organisation),
+                    src("p", "all", true, UseFor::Everyone),
+                ],
+                mail("a.test"),
+            )
+            .await;
+        assert!(fake.asks.lock().unwrap().is_empty());
+        assert_eq!(status(&r, "p:org"), &Status::Skipped(Skip::Private));
+        assert_eq!(status(&r, "p:all"), &Status::Skipped(Skip::Private));
+        assert_eq!(Skip::Private.reason(), "private");
+    }
+
+    #[tokio::test]
+    async fn budget_total_bounds_the_gather() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::with(&[("p:s", Act::Hang)]);
+        let core = core(dir.path(), fake);
+        signed_in(&core, Some(org()));
+        let budget = Budget {
+            source: Duration::from_secs(5),
+            total: Duration::from_millis(200),
+        };
+        let start = std::time::Instant::now();
+        let r = core
+            .gather_within(
+                ask(),
+                vec![src("p", "s", false, UseFor::Organisation)],
+                mail("a.test"),
+                budget,
+            )
+            .await;
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(status(&r, "p:s"), &Status::Skipped(Skip::Timeout));
+    }
+
+    #[tokio::test]
+    async fn signed_out_private_source_is_skipped_as_private() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::with(&[("p:private", Act::Answer(json!({})))]);
         let core = core(dir.path(), fake);
@@ -607,6 +637,6 @@ mod tests {
                 mail("a.test"),
             )
             .await;
-        assert_eq!(status(&r, "p:private"), &Status::Skipped(Skip::OrgUnknown));
+        assert_eq!(status(&r, "p:private"), &Status::Skipped(Skip::Private));
     }
 }

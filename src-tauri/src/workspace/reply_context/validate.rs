@@ -18,6 +18,16 @@ pub(crate) const CAPS: &[(&str, usize)] = &[
     ("fact.text", 600),
     ("never", 30),
     ("never.phrase", 80),
+    ("person.name", 200),
+    ("person.reference", 500),
+    ("rule.why", 500),
+    ("fact.title", 200),
+    ("fact.reference", 500),
+    ("playbook.slug", 200),
+    ("playbook.name", 200),
+    ("playbook.audience", 200),
+    ("playbook.language", 200),
+    ("playbook.delivery", 200),
     ("playbook_list", 50),
 ];
 
@@ -89,9 +99,10 @@ fn cut(text: &str, limit: usize) -> String {
         return text.to_string();
     }
     let head: String = text.chars().take(limit).collect();
+    // A line end at index 0 would cut everything: fall back to the character cut.
     let kept = match head.rfind('\n') {
-        Some(i) => &head[..i],
-        None => &head,
+        Some(i) if i > 0 => &head[..i],
+        _ => &head,
     };
     kept.trim_end().to_string()
 }
@@ -133,17 +144,17 @@ fn playbook_item(obj: &Map<String, Value>) -> Result<PlaybookItem, Invalid> {
             _ => return bad("confidenceThreshold"),
         },
     };
-    let slug = req_str(obj, "slug", None)?;
-    let name = req_str(obj, "name", None)?;
+    let slug = req_str(obj, "slug", Some(cap("playbook.slug")))?;
+    let name = req_str(obj, "name", Some(cap("playbook.name")))?;
     if slug.is_empty() || name.is_empty() {
         return bad("slug or name is empty");
     }
     Ok(PlaybookItem {
         slug,
         name,
-        audience: opt_str(obj, "audience", None)?,
-        language: opt_str(obj, "language", None)?,
-        delivery: opt_str(obj, "delivery", None)?,
+        audience: opt_str(obj, "audience", Some(cap("playbook.audience")))?,
+        language: opt_str(obj, "language", Some(cap("playbook.language")))?,
+        delivery: opt_str(obj, "delivery", Some(cap("playbook.delivery")))?,
         confidence_threshold: threshold,
     })
 }
@@ -166,10 +177,10 @@ pub(crate) fn validate_answer(raw: Value) -> Result<Answer, Invalid> {
         Some(v) => {
             let p = object(v, "person")?;
             Some(Person {
-                name: opt_str(p, "name", None)?,
+                name: opt_str(p, "name", Some(cap("person.name")))?,
                 writing: opt_str(p, "writing", Some(cap("person.writing")))?,
                 about: opt_str(p, "about", Some(cap("person.about")))?,
-                reference: opt_str(p, "ref", None)?,
+                reference: opt_str(p, "ref", Some(cap("person.reference")))?,
             })
         }
     };
@@ -186,15 +197,15 @@ pub(crate) fn validate_answer(raw: Value) -> Result<Answer, Invalid> {
         let r = object(v, "rule")?;
         rules.push(Rule {
             text: req_str(r, "text", Some(cap("rule.text")))?,
-            why: opt_str(r, "why", None)?,
+            why: opt_str(r, "why", Some(cap("rule.why")))?,
         });
     }
     let mut facts = Vec::new();
     for v in items(obj, "facts", cap("facts"))? {
         let f = object(v, "fact")?;
         facts.push(Fact {
-            title: opt_str(f, "title", None)?,
-            reference: opt_str(f, "ref", None)?,
+            title: opt_str(f, "title", Some(cap("fact.title")))?,
+            reference: opt_str(f, "ref", Some(cap("fact.reference")))?,
             text: req_str(f, "text", Some(cap("fact.text")))?,
         });
     }
@@ -273,6 +284,47 @@ mod tests {
     fn text_without_a_line_end_is_cut_at_the_limit() {
         let ans = validate_answer(json!({"style": "y".repeat(cap("style") + 500)})).unwrap();
         assert_eq!(ans.style.unwrap().chars().count(), cap("style"));
+    }
+
+    #[test]
+    fn cut_keeps_text_when_first_newline_is_at_zero() {
+        let ans = validate_answer(json!({"style": format!("\n{}", "y".repeat(cap("style") + 10))}))
+            .unwrap();
+        let style = ans.style.unwrap();
+        assert!(!style.is_empty());
+        assert!(style.chars().count() <= cap("style"));
+        let ans = validate_answer(json!({"style": "\nshort"})).unwrap();
+        assert_eq!(ans.style.as_deref(), Some("\nshort"));
+    }
+
+    #[test]
+    fn every_answer_string_is_capped() {
+        let over = |name: &str| "z".repeat(cap(name) + 40);
+        let ans = validate_answer(json!({
+            "person": {"name": over("person.name"), "ref": over("person.reference")},
+            "rules": [{"text": "r", "why": over("rule.why")}],
+            "facts": [{"title": over("fact.title"), "ref": over("fact.reference"), "text": "f"}],
+            "playbooks": [{"slug": over("playbook.slug"), "name": over("playbook.name"),
+                "audience": over("playbook.audience"), "language": over("playbook.language"),
+                "delivery": over("playbook.delivery"), "markdown": "m"}],
+        }))
+        .unwrap();
+        let n = |s: &str| s.chars().count();
+        let p = ans.person.unwrap();
+        assert_eq!(n(&p.name.unwrap()), cap("person.name"));
+        assert_eq!(n(&p.reference.unwrap()), cap("person.reference"));
+        assert_eq!(n(&ans.rules[0].why.clone().unwrap()), cap("rule.why"));
+        assert_eq!(n(&ans.facts[0].title.clone().unwrap()), cap("fact.title"));
+        assert_eq!(
+            n(&ans.facts[0].reference.clone().unwrap()),
+            cap("fact.reference")
+        );
+        let i = &ans.playbooks[0].item;
+        assert_eq!(n(&i.slug), cap("playbook.slug"));
+        assert_eq!(n(&i.name), cap("playbook.name"));
+        assert_eq!(n(&i.audience.clone().unwrap()), cap("playbook.audience"));
+        assert_eq!(n(&i.language.clone().unwrap()), cap("playbook.language"));
+        assert_eq!(n(&i.delivery.clone().unwrap()), cap("playbook.delivery"));
     }
 
     #[test]
