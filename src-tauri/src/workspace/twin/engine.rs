@@ -2284,8 +2284,13 @@ impl Core {
 
         // Stage 3: Resolve Dual-Path Skill Pack, optional kb.py pre-search, and full mail texts
         let pack = self.reply_skill_pack(&autopilot)?;
-        let primary_usable =
-            pack.primary_available && pack.root.is_dir() && refuse_redirecting(&pack.root).is_ok();
+        let primary_usable = match pack::readiness(&pack) {
+            pack::PackReadiness::Ready | pack::PackReadiness::Empty => true,
+            pack::PackReadiness::Unavailable(pack::UnavailableReason::Error(e)) => {
+                return Err(WorkspaceError::new("skill_pack_unreadable", e));
+            }
+            pack::PackReadiness::Unavailable(_) => false,
+        };
         let safe_extra_dirs: Vec<PathBuf> = pack
             .active_extra_dirs
             .iter()

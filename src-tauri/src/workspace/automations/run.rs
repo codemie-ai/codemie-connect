@@ -942,8 +942,10 @@ impl Core {
             if !a.read.knowledge_vault {
                 return None;
             }
-            let usable =
-                p.primary_available && p.root.is_dir() && refuse_redirecting(&p.root).is_ok();
+            let usable = matches!(
+                pack::readiness(p),
+                pack::PackReadiness::Ready | pack::PackReadiness::Empty
+            );
             if !usable {
                 return None;
             }
