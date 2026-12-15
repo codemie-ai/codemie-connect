@@ -6,4 +6,5 @@ pub(crate) mod examples;
 pub(crate) mod layers;
 pub(crate) mod merge;
 pub(crate) mod pipeline;
+pub(crate) mod playbooks;
 pub(crate) mod render;

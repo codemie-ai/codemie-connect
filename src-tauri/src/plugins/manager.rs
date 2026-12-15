@@ -294,6 +294,8 @@ impl PluginManager {
                 self.load(id, p).await;
             }
         }
+        // The picker asks every plugin for its playbooks again.
+        self.core.forget_plugin_playbooks();
     }
 
     async fn load(&self, id: &str, p: &Installed) {
@@ -437,7 +439,8 @@ impl PluginManager {
             .map_err(ask_error)
     }
 
-    /// The plugin's `playbooks()` listing by `deadline`, validated; nothing is cached.
+    /// The plugin's `playbooks()` listing by `deadline`, validated; nothing is cached here
+    /// (`Core` caches the picker's listing and forgets it on every reload).
     pub(crate) async fn list_playbooks(
         &self,
         plugin: &str,

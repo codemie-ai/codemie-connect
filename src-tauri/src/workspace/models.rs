@@ -172,6 +172,8 @@ pub enum Operation {
     /// Read-only: the voice layer list (`voice::layers`).
     VoiceLayers,
     VoiceLayersSet,
+    /// Read-only: the plugin playbooks the picker offers (`voice::playbooks`).
+    Playbooks,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

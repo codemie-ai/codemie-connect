@@ -1,0 +1,36 @@
+[
+  {
+    "entries": [
+      {
+        "audience": "team",
+        "confidenceThreshold": 0.9,
+        "delivery": "single",
+        "language": "en",
+        "name": "styler playbook 0",
+        "slug": "styler-0"
+      },
+      {
+        "audience": null,
+        "confidenceThreshold": null,
+        "delivery": "burst",
+        "language": null,
+        "name": "styler playbook 1",
+        "slug": "styler-1"
+      }
+    ],
+    "plugin": "styler"
+  },
+  {
+    "entries": [
+      {
+        "audience": "team",
+        "confidenceThreshold": 0.9,
+        "delivery": "single",
+        "language": "en",
+        "name": "notes playbook 0",
+        "slug": "notes-0"
+      }
+    ],
+    "plugin": "notes"
+  }
+]

@@ -549,7 +549,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    fn voice_workspace(&self, req: &Request) -> Result<String> {
+    pub(super) fn voice_workspace(&self, req: &Request) -> Result<String> {
         let w = self
             .repo()?
             .workspace(req.workspace_id.as_deref().unwrap_or(PERSONAL))?;

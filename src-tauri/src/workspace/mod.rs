@@ -170,6 +170,9 @@ pub struct Core {
     events: std::sync::OnceLock<Arc<dyn EventSink>>,
     /// Async command caller into `PluginManager` (weakly bound, lock-free).
     plugin_caller: std::sync::OnceLock<Arc<dyn plugin_data::PluginCaller>>,
+    /// Each plugin's `playbooks()` listing, as the picker last got it (`voice::playbooks`).
+    pub(in crate::workspace) playbooks_cache:
+        Mutex<std::collections::HashMap<String, voice::playbooks::CachedPlaybooks>>,
     /// The meetings plugins were told of (`meeting_soon`), with their start.
     meetings_told: Mutex<std::collections::HashMap<String, i64>>,
     /// The meeting popup's state: occurrences shown and the ones its window lists.
@@ -353,6 +356,7 @@ impl Core {
             twin_sends: AtomicUsize::new(0),
             events: std::sync::OnceLock::new(),
             plugin_caller: std::sync::OnceLock::new(),
+            playbooks_cache: Default::default(),
             meetings_told: Default::default(),
             meeting_popup: Default::default(),
             meeting_writes: Default::default(),
@@ -1096,6 +1100,9 @@ impl Core {
         }
         if req.op == Operation::VoiceLayers {
             return self.voice_layers(&req).await;
+        }
+        if req.op == Operation::Playbooks {
+            return self.plugin_playbooks(&req).await;
         }
         if req.op == Operation::SkillLearnVoice {
             return self.skill_learn_voice(&req).await;

@@ -75,9 +75,9 @@ pub trait PluginCaller: Send + Sync {
         Vec::new()
     }
 
-    /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules
-    /// and never cached. A plugin without `playbooks` lists none.
-    #[allow(dead_code)] // the reply-context gather calls it
+    /// The plugin's `playbooks()` listing, validated, asked by `deadline` under the same rules.
+    /// The host never caches it; the picker's read (`voice::playbooks`) does. A plugin without
+    /// `playbooks` lists none.
     fn list_playbooks(
         &self,
         _plugin: &str,
