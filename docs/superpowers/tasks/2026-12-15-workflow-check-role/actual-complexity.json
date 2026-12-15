@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 3, "label": "M" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 28,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Introduces a new plugin abstraction (the check role, ctx.checks.provide) spanning two subsystems: the plugin system (capabilities, manifest grant uses.checks.ids, host prelude, manager, services/checks, scripts, testkit, commands) and the automations engine (new Extract and Call steps in automations/checks, context, rules, run), plus shared prompts sanitisation and the automations UI controller and view." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is deliver providers (services/deliver.rs), which covers sheet-gated provide() but not the new security-sensitive parts: plugin-supplied regex patterns compiled with a size limit and anchored, sanitised and capped plugin notes, and check results fed to Decide as quarantined data from a tool-free Claude extract run over untrusted mail text. The reusable sanitize_line covers the injection surface, so the sanitisation floor does not apply, but the security divergence lifts the score from M to L." },
+    { "dimension": "file_change_estimate", "reason": "28 files changed (3124 insertions) across src-tauri/src/plugins, src-tauri/src/workspace/automations, src-tauri/src/workspace, ui/workspace and ui/test including three regenerated contract fixtures; new files include plugins/services/checks.rs and workspace/automations/checks.rs. Maps to XXL by the 16+ rule." },
+    { "dimension": "affected_layers", "reason": "UI (automations view, controller, app.js), API (Tauri plugin commands), Service (automations run and checks), Persistence (run records and held outcome approvals keep check results, contract fixtures regenerated) and the External plugin host plus a separate Claude extract run." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: security-sensitive work (untrusted plugin regex, quarantined check data fed to an LLM step) beyond the deliver-provider pattern"
+  ],
+  "split_recommendation": null
+}
