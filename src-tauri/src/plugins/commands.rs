@@ -33,6 +33,7 @@
 //! | `address_answer` | `{ask, url}` | `{answered}`: what the user typed in Connect's box for a plugin's `http.askAddress` (`url` null: cancelled) |
 //! | `host_phrases` | `{id}` | `{phrases}`: the plugin's own phrases naming Echo (`renameTable`) |
 //! | `ask_widgets` | `{items}` | `[WidgetAnswer]`: parameterized widget evaluation for plugin dashboards |
+//! | `list_checks` | | `{checks: [OfferedCheck]}`: checks offered to a workflow's "Checks" step |
 //! | `scopes_list` | | `{auto, custom}`: watched project pills and custom named scopes |
 //! | `scope_save` | `{id?, name}` | `CustomScope`: creates or renames a custom scope |
 //! | `scope_delete` | `{id}` | `{deleted}`: deletes a custom scope and its stored thread values |
@@ -133,6 +134,11 @@ pub async fn plugins_request(
             .await
             .map_err(host_error)?;
         return to_json(answers);
+    }
+    if op == "list_checks" {
+        let _running = running;
+        let checks = manager_of(&window)?.list_checks();
+        return Ok(json!({"checks": to_json(checks)?}));
     }
     let paths = PluginPaths::new(&core.paths.data, &core.paths.private);
     let changes = matches!(

@@ -54,6 +54,24 @@ pub struct WidgetAnswer {
     pub error: Option<String>,
 }
 
+/// A check's input, for the UI (DESIGN item 2): never the pattern a plugin gave it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedCheckInput {
+    pub name: String,
+    pub description: String,
+}
+
+/// A fact-checking role offered to a workflow's "Checks" step (DESIGN item 2).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedCheck {
+    pub plugin: String,
+    pub id: String,
+    pub label: String,
+    pub input: OfferedCheckInput,
+}
+
 /// How often the manager looks after its plugins.
 const TICK: Duration = Duration::from_secs(2);
 /// A provider answers within this (PLUGIN-ENGINE.md §4.1).
@@ -591,6 +609,38 @@ impl PluginManager {
         } else {
             signin::revoke(&self.services, &p, host)
         }
+    }
+
+    /// Checks offered to a workflow's "Checks" step (DESIGN item 2): each loaded, granted
+    /// plugin's checks whose id its sheet named (`uses.checks.ids`) and that it actually
+    /// provided, in the same loaded/granted order as `ask_widgets` below. By plugin then id.
+    pub fn list_checks(&self) -> Vec<OfferedCheck> {
+        let mut out = Vec::new();
+        for plugin in self.loaded() {
+            let Ok(p) = self.services.granted(&plugin) else {
+                continue;
+            };
+            let ids = p.words("checks", "ids");
+            if ids.is_empty() {
+                continue;
+            }
+            for def in self.services.checks_of(&plugin) {
+                if !ids.iter().any(|i| i == &def.id) {
+                    continue;
+                }
+                out.push(OfferedCheck {
+                    plugin: plugin.clone(),
+                    id: def.id,
+                    label: def.label,
+                    input: OfferedCheckInput {
+                        name: def.input.name,
+                        description: def.input.description,
+                    },
+                });
+            }
+        }
+        out.sort_by(|a, b| (&a.plugin, &a.id).cmp(&(&b.plugin, &b.id)));
+        out
     }
 
     /// Evaluates a batch of dashboard or parameterized widgets on demand without writing Today's
@@ -2084,6 +2134,56 @@ mod tests {
         assert_eq!(out[0].key, "0");
         assert_eq!(out[0].plugin, "hostp");
         assert_eq!(out[0].data, Some(json!({"title": "Ready"})));
+    }
+
+    #[tokio::test]
+    async fn list_checks_skips_off_and_unapproved_plugins() {
+        use crate::plugins::testkit;
+
+        // The provide call is wrapped in try/catch so a refused plugin still loads: `apply`
+        // throwing would otherwise count as a load failure, not an unapproved check.
+        let main = r#"
+            export function apply(ctx) {
+              try {
+                ctx.checks.provide('project_exists', {
+                  label: 'Project exists',
+                  input: { name: 'code', description: 'The CodeMie project code' },
+                  run: () => ({ result: 'yes' }),
+                })
+              } catch (e) {}
+            }
+        "#;
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install(
+            "approved",
+            "1.0.0",
+            json!({"uses": {"checks": {"ids": ["project_exists"]}}}),
+            main,
+            true,
+        );
+        s.install(
+            "off",
+            "1.0.0",
+            json!({"uses": {"checks": {"ids": ["project_exists"]}}}),
+            main,
+            false,
+        );
+        // Loaded, but its sheet never named "checks": the provide call is refused.
+        s.install("unapproved", "1.0.0", json!({}), main, true);
+        s.manager.reload().await;
+
+        let checks = s.manager.list_checks();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].plugin, "approved");
+        assert_eq!(checks[0].id, "project_exists");
+        assert_eq!(checks[0].label, "Project exists");
+        assert_eq!(checks[0].input.name, "code");
+        assert_eq!(checks[0].input.description, "The CodeMie project code");
+
+        testkit::contract_fixture(
+            "plugins-list-checks.json",
+            &json!({"checks": serde_json::to_value(&checks).unwrap()}),
+        );
     }
 
     #[test]
