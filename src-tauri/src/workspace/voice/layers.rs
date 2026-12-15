@@ -419,20 +419,20 @@ pub(crate) fn set_layers(
                         install: s.install.clone(),
                         use_for,
                     },
-                    // Not listed now: kept in place, read off until it is listed and saved.
-                    None => Entry {
-                        name: prior
-                            .entries
-                            .iter()
-                            .find(|e| e.key == key)
-                            .map(|e| e.name.clone())
-                            .unwrap_or_default(),
-                        key,
-                        on: on.unwrap_or(false),
-                        private: None,
-                        install: String::new(),
-                        use_for,
-                    },
+                    // Not listed now (uninstalled, or the listing could not be read): kept in
+                    // place with what it was stored as, so it reads on again once it is listed
+                    // unchanged; a reinstall or private change still turns it off.
+                    None => {
+                        let was = prior.entries.iter().find(|e| e.key == key);
+                        Entry {
+                            name: was.map(|e| e.name.clone()).unwrap_or_default(),
+                            on: on.unwrap_or(false),
+                            private: was.and_then(|e| e.private),
+                            install: was.map(|e| e.install.clone()).unwrap_or_default(),
+                            key,
+                            use_for,
+                        }
+                    }
                 }
             }
             Some("examples") => {
@@ -498,10 +498,13 @@ fn layers_value(layers: &[Layer]) -> Value {
 
 impl Core {
     /// The live listing of reply sources (none without a plugin host).
-    pub(in crate::workspace) fn reply_source_listing(&self) -> Vec<ReplySourceInfo> {
-        self.plugin_caller
-            .get()
-            .map(|c| c.reply_sources())
+    /// It reads the plugin registry from disk: off the async thread.
+    pub(in crate::workspace) async fn reply_source_listing(&self) -> Vec<ReplySourceInfo> {
+        let Some(c) = self.plugin_caller.get().cloned() else {
+            return Vec::new();
+        };
+        tokio::task::spawn_blocking(move || c.reply_sources())
+            .await
             .unwrap_or_default()
     }
 
@@ -519,17 +522,17 @@ impl Core {
     }
 
     /// `voice_layers` (read-only): the layer list as Settings › Replies › Your voice shows it.
-    pub(in crate::workspace) fn voice_layers(&self, req: &Request) -> Result<Value> {
+    pub(in crate::workspace) async fn voice_layers(&self, req: &Request) -> Result<Value> {
         let wid = self.voice_workspace(req)?;
-        let listing = self.reply_source_listing();
+        let listing = self.reply_source_listing().await;
         Ok(layers_value(&read_layers(&*self.repo()?, &wid, &listing)))
     }
 
     /// `voice_layers_set`: saves the order, on/off, Use for and `seen`; answers the list read
     /// back.
-    pub(in crate::workspace) fn voice_layers_set(&self, req: &Request) -> Result<Value> {
+    pub(in crate::workspace) async fn voice_layers_set(&self, req: &Request) -> Result<Value> {
         let wid = self.voice_workspace(req)?;
-        let listing = self.reply_source_listing();
+        let listing = self.reply_source_listing().await;
         let mut r = self.repo()?;
         set_layers(&mut r, &wid, &listing, &req.data)?;
         Ok(layers_value(&read_layers(&r, &wid, &listing)))
@@ -954,5 +957,90 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "validation");
         assert_defaults(&read(&core, &[]));
+    }
+    #[test]
+    fn saving_while_the_listing_is_empty_keeps_sources_on() {
+        let (_d, core) = core();
+        let a = info("p", "a", Some(false), "t1@1.0");
+        set(
+            &core,
+            std::slice::from_ref(&a),
+            json!({"layers": [
+                {"key": "source", "plugin": "p", "source": "a", "on": true},
+                {"key": "builtin", "on": true},
+            ]}),
+        )
+        .unwrap();
+        // The registry could not be read (or plugins were reloading) during this save.
+        set(
+            &core,
+            &[],
+            json!({"layers": [
+                {"key": "builtin", "on": true},
+                {"key": "source", "plugin": "p", "source": "a", "on": true},
+            ]}),
+        )
+        .unwrap();
+        let layers = read(&core, &[a]);
+        let l = find(&layers, &src("p", "a"));
+        assert!(l.on && !l.banner, "{l:?}");
+        assert_eq!(keys(&layers)[..2], [LayerKey::Builtin, src("p", "a")]);
+    }
+
+    /// A plugin host whose listing blocks its thread for a while, as a slow registry read does.
+    struct SlowListing(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::workspace::plugin_data::PluginCaller for SlowListing {
+        fn call_plugin(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+        ) -> futures_util::future::BoxFuture<'static, std::result::Result<Value, String>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+
+        fn reply_sources(&self) -> Vec<ReplySourceInfo> {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Vec::new()
+        }
+    }
+
+    /// On a one-thread runtime, a listing read on the async thread holds every other task.
+    #[tokio::test(flavor = "current_thread")]
+    async fn voice_layer_ops_do_not_block_the_runtime() {
+        use crate::workspace::ai::tests::mutation;
+        use crate::workspace::models::Operation;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (_d, core) = core();
+        let done = Arc::new(AtomicBool::new(false));
+        core.set_plugin_caller(Arc::new(SlowListing(done.clone())));
+        for op in [Operation::VoiceLayers, Operation::VoiceLayersSet] {
+            done.store(false, Ordering::SeqCst);
+            let req = if op == Operation::VoiceLayers {
+                crate::workspace::models::Request {
+                    op,
+                    workspace_id: Some(W.into()),
+                    expected_revision: None,
+                    operation_id: None,
+                    data: json!({}),
+                }
+            } else {
+                mutation(
+                    &core,
+                    op,
+                    json!({"layers": [{"key": "builtin", "on": true}]}),
+                )
+            };
+            let seen = done.clone();
+            let other = tokio::spawn(async move { !seen.load(Ordering::SeqCst) });
+            let (answer, ran_while_listing) = tokio::join!(core.request(req), other);
+            answer.unwrap();
+            assert!(
+                ran_while_listing.unwrap(),
+                "another task could not run while the listing was read"
+            );
+        }
     }
 }

@@ -47,16 +47,17 @@ pub struct SentFilter {
     pub chat_id: Option<String>,
 }
 
-/// The user's own synced mail and chat messages that match `f` and are not older than `since`
-/// (seconds), newest first, at most `limit`: a bounded query, never a scan under the lock.
+/// The user's own synced mail and chat messages a view of `scope` sees that match `f` and are
+/// not older than `since` (seconds), newest first, at most `limit`: a bounded query, never a
+/// scan under the lock.
 pub fn own_sent(
     repo: &super::repository::Repository,
+    scope: &super::repository::SnapshotScope,
     f: &SentFilter,
     since: i64,
     limit: usize,
 ) -> Result<Vec<Record>> {
-    let scope = repo.snapshot_scope()?;
-    repo.visible_own_messages(&scope, f, since, limit)
+    repo.visible_own_messages(scope, f, since, limit)
 }
 
 /// The words of `q`, each found (any case) in `text`.
@@ -123,7 +124,8 @@ impl Core {
                 .map(str::to_string),
         };
         let repo = self.repo()?;
-        let mine = own_sent(&repo, &f, since, limit)?;
+        let scope = repo.snapshot_scope()?;
+        let mine = own_sent(&repo, &scope, &f, since, limit)?;
         drop(repo);
         let messages: Vec<Value> = mine
             .iter()
@@ -399,10 +401,11 @@ mod tests {
             r.put_record(&mine("old", now - 100_000, true)).unwrap();
         }
         let r = core.repo().unwrap();
-        let got = own_sent(&r, &SentFilter::default(), now - 5_000, 3).unwrap();
+        let scope = r.snapshot_scope().unwrap();
+        let got = own_sent(&r, &scope, &SentFilter::default(), now - 5_000, 3).unwrap();
         let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["m49", "m48", "m47"]);
-        let all = own_sent(&r, &SentFilter::default(), now - 5_000, 500).unwrap();
+        let all = own_sent(&r, &scope, &SentFilter::default(), now - 5_000, 500).unwrap();
         assert_eq!(all.len(), 50, "not-mine and too-old messages are left out");
     }
 }

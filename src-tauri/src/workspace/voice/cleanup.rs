@@ -51,7 +51,8 @@ pub fn cleanup(text: &str, channel: Channel, never: &[String]) -> Cleaned {
                 continue;
             };
             let next = check(&out);
-            if next != out {
+            // A check never empties the draft: a one-line "Thanks!" stays as it is.
+            if next != out && !next.trim().is_empty() {
                 out = next;
                 if !cleaned.contains(entry) {
                     cleaned.push(entry.clone());
@@ -96,39 +97,90 @@ const GREETINGS: &[&str] = &[
     "привіт",
 ];
 
-/// A greeting line is short and starts with an opener as a whole word.
-fn is_greeting_line(line: &str) -> bool {
-    let t = line.trim();
-    if t.is_empty() || t.starts_with('>') || t.chars().count() > 60 {
-        return false;
+/// Words that may follow an opener in place of a name ("Hi team,").
+const ADDRESSEES: &[&str] = &[
+    "all",
+    "everyone",
+    "team",
+    "there",
+    "folks",
+    "colleagues",
+    "коллеги",
+    "всем",
+    "всім",
+    "команда",
+];
+
+/// The greeting at the start of `line` (opener, then a name of up to three words, then its
+/// punctuation): how many bytes it takes, or `None` when the line does not open with one.
+/// "Hello is a word." is no greeting: what follows the opener is neither a name nor set off by
+/// punctuation.
+fn greeting_len(line: &str) -> Option<usize> {
+    if line.trim_start().starts_with('>') {
+        return None;
     }
-    let lower = t.to_lowercase();
-    GREETINGS.iter().any(|g| {
-        lower.strip_prefix(g).is_some_and(|rest| {
-            !rest
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '-')
-        })
-    }) && t.ends_with([',', '!', '.', ':'])
-        || GREETINGS.iter().any(|g| lower == *g)
+    let lead = line.len() - line.trim_start().len();
+    let t = &line[lead..];
+    let opener = GREETINGS.iter().find_map(|g| {
+        let n = g.chars().count();
+        let end = t.char_indices().nth(n).map_or(t.len(), |(i, _)| i);
+        let whole_word = !t[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '-');
+        (t[..end].to_lowercase() == *g && whole_word).then_some(end)
+    })?;
+    let mut at = opener;
+    let after = t[at..].trim_start();
+    let comma = after.starts_with(',');
+    if comma {
+        at = t.len() - after.len() + 1;
+    }
+    let rest = &t[at..];
+    let stop = rest.find([',', '!', '.', ':']).unwrap_or(rest.len());
+    let words: Vec<&str> = rest[..stop].split_whitespace().collect();
+    let named = words.len() <= 3
+        && words.iter().all(|w| {
+            w.chars().next().is_some_and(char::is_uppercase)
+                || ADDRESSEES.contains(&w.to_lowercase().as_str())
+        });
+    let end = if named && stop < rest.len() {
+        at + stop + 1
+    } else if named {
+        t.len()
+    } else if comma {
+        at
+    } else {
+        return None;
+    };
+    Some(lead + end)
 }
 
-/// Removes a leading greeting line (and the blank lines after it). Only the first
-/// non-empty line is looked at, never a mid-paragraph word or a quoted line.
+/// Removes a leading greeting (and the blank lines after it when it is the whole line). Only
+/// the first non-empty line is looked at, never a mid-paragraph word or a quoted line; what
+/// follows the greeting on its line stays, from a capital letter.
 fn greeting(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
     let Some(first) = lines.iter().position(|l| !l.trim().is_empty()) else {
         return text.to_string();
     };
-    if !is_greeting_line(lines[first]) {
+    let Some(n) = greeting_len(&lines[first]) else {
         return text.to_string();
+    };
+    let rest = lines[first][n..].trim();
+    if rest.is_empty() {
+        let mut next = first + 1;
+        while next < lines.len() && lines[next].trim().is_empty() {
+            next += 1;
+        }
+        return lines[next..].join("\n");
     }
-    let mut rest = first + 1;
-    while rest < lines.len() && lines[rest].trim().is_empty() {
-        rest += 1;
-    }
-    lines[rest..].join("\n")
+    let mut cs = rest.chars();
+    lines[first] = match cs.next() {
+        Some(c) => c.to_uppercase().chain(cs).collect(),
+        None => String::new(),
+    };
+    lines[first..].join("\n")
 }
 
 const SIGN_OFFS: &[&str] = &[
@@ -155,8 +207,22 @@ fn is_sign_off_line(line: &str) -> bool {
     SIGN_OFFS.contains(&t.as_str())
 }
 
-/// Removes a trailing sign-off block: a sign-off line plus up to two short name lines
-/// after it, at the very end. A sign-off phrase earlier in the text stays.
+/// A line that reads as a name: one to three words, each from a capital letter, no sentence
+/// punctuation but an initial's dot.
+fn is_name_line(line: &str) -> bool {
+    let t = line.trim();
+    let words: Vec<&str> = t.split_whitespace().collect();
+    (1..=3).contains(&words.len())
+        && t.chars().count() <= 40
+        && !t.contains(['!', '?', ',', ':', ';'])
+        && words.iter().all(|w| {
+            w.chars().next().is_some_and(char::is_uppercase)
+                && (!w.ends_with('.') || w.chars().count() == 2)
+        })
+}
+
+/// Removes a trailing sign-off block: a sign-off line plus up to two name lines after it, at
+/// the very end. A sign-off phrase earlier in the text, or one a real sentence follows, stays.
 fn sign_off(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let content: Vec<usize> = (0..lines.len())
@@ -169,11 +235,7 @@ fn sign_off(text: &str) -> String {
         if tail.iter().any(|&i| lines[i].trim().starts_with('>')) {
             return text.to_string();
         }
-        if is_sign_off_line(lines[start])
-            && tail[1..]
-                .iter()
-                .all(|&i| lines[i].trim().chars().count() <= 40)
-        {
+        if is_sign_off_line(lines[start]) && tail[1..].iter().all(|&i| is_name_line(lines[i])) {
             let kept = lines[..start].join("\n");
             return kept.trim_end().to_string();
         }
@@ -273,5 +335,56 @@ mod tests {
         assert!(is_named_check("greeting:teams"));
         assert!(!is_named_check("greeting:slack"));
         assert!(!is_named_check("Kindly"));
+    }
+    #[test]
+    fn cleanup_never_empties_a_short_draft() {
+        let n = never(&["greeting", "sign-off", "exclamation"]);
+        for text in ["Thanks!", "Hi Ann!"] {
+            let c = cleanup(text, Channel::Mail, &n);
+            assert!(!c.text.trim().is_empty(), "{text} became {:?}", c.text);
+            assert!(
+                !c.cleaned.iter().any(|x| x == "greeting" || x == "sign-off"),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn greeting_with_content_keeps_the_content() {
+        let n = never(&["greeting"]);
+        assert_eq!(
+            cleanup("Hi, yes I'll send it today.", Channel::Teams, &n).text,
+            "Yes I'll send it today."
+        );
+        assert_eq!(
+            cleanup(
+                "Hello Anna, the report is ready.\nSee attached.",
+                Channel::Mail,
+                &n
+            )
+            .text,
+            "The report is ready.\nSee attached."
+        );
+        let word = "Hello is a word.";
+        assert_eq!(cleanup(word, Channel::Mail, &n).text, word);
+        assert_eq!(
+            cleanup("Good morning team,\n\nAll set.", Channel::Mail, &n).text,
+            "All set."
+        );
+    }
+
+    #[test]
+    fn sign_off_keeps_a_real_closing_line() {
+        let n = never(&["sign-off"]);
+        for text in [
+            "Thanks!\nSee you Monday.",
+            "Done.\nThanks!\nSee you Monday.",
+        ] {
+            assert_eq!(cleanup(text, Channel::Mail, &n).text, text);
+        }
+        assert_eq!(
+            cleanup("Done.\n\nBest regards,\nTaylor Reed", Channel::Mail, &n).text,
+            "Done."
+        );
     }
 }

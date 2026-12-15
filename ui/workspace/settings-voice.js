@@ -87,8 +87,19 @@ export function createVoiceController({ state, query, mutate, render }) {
     }
     await render();
   }
+  let scope;
   return {
     load,
+    /** Plugins reloaded: the list is read again before anything saves it. */
+    forget() { state.layers = null; },
+    /** The active workspace is `workspace`: a list read for another one is dropped (true then),
+     *  so no toggle saves it into this one. */
+    follow(workspace) {
+      const changed = scope !== undefined && workspace !== scope;
+      scope = workspace;
+      if (changed) state.layers = null;
+      return changed;
+    },
     /** The tab was opened: read the list and mark it seen so the banners clear. */
     async open() {
       if (!state.layers) await load();

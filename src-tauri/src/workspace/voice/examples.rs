@@ -3,7 +3,7 @@
 use super::super::models::Record;
 use super::super::plugin_m365::{own_sent, SentChannel, SentFilter};
 use super::super::prompts::sanitize_text;
-use super::super::repository::Repository;
+use super::super::repository::{Repository, SnapshotScope};
 use std::collections::HashSet;
 
 pub const EXAMPLES_MAX: usize = 4;
@@ -40,11 +40,12 @@ fn cut(text: &str, limit: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// Up to four of the user's own messages to `person` from the last 180 days, newest first,
-/// each cut to 400 characters, none of them in `window_ids` (record ids). Empty without a
-/// person to match.
+/// Up to four of the user's own messages to `person` from the last 180 days that a view of
+/// `scope` (the draft's workspace and account) sees, newest first, each cut to 400
+/// characters, none of them in `window_ids` (record ids). Empty without a person to match.
 pub fn examples_for(
     repo: &Repository,
+    scope: &SnapshotScope,
     person: Option<&Person>,
     window_ids: &HashSet<String>,
 ) -> Vec<Example> {
@@ -72,7 +73,7 @@ pub fn examples_for(
     };
     let since = chrono::Utc::now().timestamp() - EXAMPLE_DAYS * 86_400;
     // Enough to still have four once the window's messages are skipped.
-    let Ok(found) = own_sent(repo, &filter, since, EXAMPLES_MAX + window_ids.len()) else {
+    let Ok(found) = own_sent(repo, scope, &filter, since, EXAMPLES_MAX + window_ids.len()) else {
         return Vec::new();
     };
     found
@@ -97,7 +98,7 @@ fn example_of(m: &Record) -> Option<Example> {
 mod tests {
     use super::*;
     use crate::ai::fake::FakeRunner;
-    use crate::workspace::plugin_data::tests::{seed, source};
+    use crate::workspace::plugin_data::tests::{seed, source, ACCT};
     use crate::workspace::test_core;
     use serde_json::json;
     use std::sync::Arc;
@@ -124,6 +125,13 @@ mod tests {
             }
         }
         (dir, core)
+    }
+
+    /// The scope of the personal workspace through the seeded account.
+    fn scope(r: &Repository) -> SnapshotScope {
+        let w = r.workspace("personal").unwrap();
+        let c = r.connection(ACCT).unwrap();
+        r.scope_of(&w, &c).unwrap()
     }
 
     fn ann() -> Person {
@@ -159,7 +167,7 @@ mod tests {
         let (_d, core) = world(recs);
         let r = core.repo().unwrap();
         let window: HashSet<String> = ["m7".to_string(), "m6".to_string()].into();
-        let got = examples_for(&r, Some(&ann()), &window);
+        let got = examples_for(&r, &scope(&r), Some(&ann()), &window);
         let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["long", "m5", "m4", "m3"]);
         assert!(got.iter().all(|e| e.text.chars().count() <= 400));
@@ -171,7 +179,24 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         let (_d, core) = world(vec![sent("a", now, "hi", "ann@example.test")]);
         let r = core.repo().unwrap();
-        assert!(examples_for(&r, None, &HashSet::new()).is_empty());
-        assert!(examples_for(&r, Some(&Person::default()), &HashSet::new()).is_empty());
+        let s = scope(&r);
+        assert!(examples_for(&r, &s, None, &HashSet::new()).is_empty());
+        assert!(examples_for(&r, &s, Some(&Person::default()), &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn examples_read_the_drafts_workspace_not_the_active_one() {
+        let now = chrono::Utc::now().timestamp();
+        let (_d, core) = world(vec![sent("a", now, "hi", "ann@example.test")]);
+        {
+            // Another account is active now: the draft's own account still has its mail.
+            let mut r = core.repo().unwrap();
+            let mut s = r.settings().unwrap();
+            s.active_connection = None;
+            r.settings_update(&s).unwrap();
+        }
+        let r = core.repo().unwrap();
+        let got = examples_for(&r, &scope(&r), Some(&ann()), &HashSet::new());
+        assert_eq!(got.len(), 1, "{got:?}");
     }
 }

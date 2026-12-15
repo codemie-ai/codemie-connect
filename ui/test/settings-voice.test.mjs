@@ -87,3 +87,19 @@ test('plugin_names_render_as_text', () => {
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;&quot;&amp;/);
 });
+
+test('layer_list_is_read_again_after_a_workspace_switch_or_plugin_reload', async () => {
+  const { ctl, calls, state } = harness();
+  assert.equal(ctl.follow('personal'), false, 'the first workspace seen');
+  await ctl.load();
+  assert.ok(state.layers);
+  assert.equal(ctl.follow('personal'), false, 'same workspace: the list stays');
+  assert.ok(state.layers);
+  assert.equal(ctl.follow('team'), true);
+  assert.equal(state.layers, null, 'the other workspace\'s list is dropped');
+  const reads = calls.query.length;
+  await ctl.open();
+  assert.equal(calls.query.length, reads + 1, 'open reads the new workspace\'s list');
+  ctl.forget();
+  assert.equal(state.layers, null, 'a plugin reload drops the list too');
+});

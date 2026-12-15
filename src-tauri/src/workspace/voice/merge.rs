@@ -61,7 +61,8 @@ impl LayerCaps {
             style: SKILL_MD_MAX_CHARS,
             person: 0,
             person_about: 0,
-            playbooks: 12 * 3_000,
+            // Today's: a pinned playbook (8,000) with its excerpt (4,000) and 12 available.
+            playbooks: 8_000 + 4_000 + 12 * 3_000,
             playbook_preview: 3_000,
             rules: 0,
             facts: 4_000,
@@ -473,6 +474,8 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
             .iter()
             .map(|p| l.playbook_id(&p.slug))
             .collect();
+        // A core layer (the built-in one) keeps its available playbooks beside a pin, as today.
+        let core_layer = l.plugin.is_none();
         let parts = l.parts;
         let mut m = MergedLayer {
             name: l.name,
@@ -516,11 +519,14 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
             }
         }
         for (p, id) in parts.playbooks.into_iter().zip(ids) {
-            match &pin {
-                Some(pin) => {
-                    if pin_taken || *pin != id {
-                        continue;
-                    }
+            let pinning = match &pin {
+                Some(pin) if *pin == id && !pin_taken => true,
+                // The pin's own preview is not offered twice; other layers' playbooks yield.
+                Some(pin) if *pin == id || !core_layer => continue,
+                _ => false,
+            };
+            match pinning {
+                true => {
                     pin_taken = true;
                     let markdown = meter
                         .text(Part::Playbooks, &caps, &p.markdown, &mut cut)
@@ -539,7 +545,7 @@ pub fn merge(mut layers: Vec<LayerInput>, pinned: PlaybookRef) -> Merged {
                         },
                     });
                 }
-                None => {
+                false => {
                     let markdown = cut_text(&p.markdown, caps.playbook_preview);
                     if markdown != p.markdown {
                         cut.push(Part::Playbooks.name());
@@ -872,12 +878,16 @@ mod tests {
             PlaybookRef::Builtin("support".into()),
         );
         let all: Vec<&MergedPlaybook> = m.layers.iter().flat_map(|l| &l.playbooks).collect();
-        assert_eq!(all.len(), 1, "{all:?}");
+        // The pin, then the built-in layer's available playbooks beside it as today (the pin's
+        // own preview is not offered twice); no other layer's playbooks.
+        assert_eq!(all.len(), 2, "{all:?}");
         assert_eq!(all[0].id, "support");
         assert!(all[0].pinned);
         assert_eq!(all[0].part.excerpt.as_deref(), Some("the excerpt"));
+        assert_eq!(all[1].id, "other");
+        assert!(!all[1].pinned);
         assert!(layer(&m, "Knowledge").playbooks.is_empty());
-        assert_eq!(m.offered.playbooks, vec!["support"]);
+        assert_eq!(m.offered.playbooks, vec!["support", "other"]);
     }
 
     #[test]
@@ -1018,8 +1028,12 @@ mod tests {
         });
         let m = merge(vec![builtin(1, &s)], PlaybookRef::Builtin("p0".into()));
         let b = layer(&m, "Reply skill (folder)");
-        assert_eq!(b.playbooks.len(), 1);
+        assert_eq!(b.playbooks.len(), 12, "the pin and the other 11 available");
+        assert!(b.playbooks[0].pinned);
         assert_eq!(b.playbooks[0].part.markdown.len(), 8_000);
+        assert!(b.playbooks[1..]
+            .iter()
+            .all(|p| !p.pinned && p.part.markdown.len() == 3_000));
         assert!(m.cut.is_empty(), "{:?}", m.cut);
     }
 

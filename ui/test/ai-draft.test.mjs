@@ -590,7 +590,7 @@ test('a draft written with your Reply skill says so and lists the files it drew 
   assert.match(made, /<span>Drafted with your Reply skill · formal-stakeholders · Claude Code · Sonnet 4\.5<\/span>/);
   assert.equal((made.match(/class="ws-draft-source"/g) || []).length, 1, 'one provenance line');
   const chips = [...made.matchAll(/<li class="ws-chip">([^<]*)<\/li>/g)].map(x => x[1]);
-  assert.deepEqual(chips, ['Reply skill (folder) · formal-stakeholders']);
+  assert.deepEqual(chips, ['Reply skill (folder) · formal-stakeholders', 'Reply skill (folder) · close-teammates']);
   assert.match(made, /<ul class="ws-chips ws-draft-cites" aria-label="Files your Reply skill drew on">/);
   assert.doesNotMatch(made, /<a\b/, 'a citation is never a link');
 
@@ -641,6 +641,10 @@ test('checkbox_hidden_when_no_layer_on', () => {
   assert.equal(anyVoiceLayerOn([layer(false)]), false);
   assert.equal(anyVoiceLayerOn([]), false);
   assert.equal(anyVoiceLayerOn(null), null, 'not read yet');
+  // Connect defaults is always on and gives no voice: it never counts.
+  const real = JSON.parse(readFileSync(new URL('./fixtures/contract/voice-layers.json', import.meta.url), 'utf8')).layers;
+  assert.equal(anyVoiceLayerOn(real), true);
+  assert.equal(anyVoiceLayerOn(real.map(l => (l.key === 'defaults' ? l : { ...l, on: false }))), false);
   const s = snapshot();
   const pop = shown => view(s, { draftPopover: { key: 'chat:chat:chat-jordan', id: 'c-reply-1', options: defaultOptions('chat'), skillShown: shown, instructions: '', more: true } });
   assert.doesNotMatch(pop(false), /id="draft-use-voice"/);

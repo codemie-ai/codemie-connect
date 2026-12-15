@@ -3565,6 +3565,8 @@ async function boot() {
   lastPluginWidgetSig = pluginWidgetSig(snap());
   store.subscribe(result => {
     applyTheme(result.snapshot.settings.theme);
+    // Another workspace is active: its own layer list is read before a toggle can save one.
+    if (voiceUi?.follow(result.snapshot.settings.activeWorkspace) && ready && repliesTabOpen()) voiceUi.load().catch(fail);
     if (!ready) return;
     const nextWidgetSig = pluginWidgetSig(result.snapshot);
     if (nextWidgetSig !== lastPluginWidgetSig) {
@@ -3624,7 +3626,13 @@ async function boot() {
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
-  await listen('plugins:reloaded', () => { if (!recovering) pluginsUi.loadInstalled().catch(() => {}); });
+  await listen('plugins:reloaded', () => {
+    if (recovering) return;
+    pluginsUi.loadInstalled().catch(() => {});
+    // The reply sources may have changed: the layer list is read again.
+    voiceUi?.forget();
+    if (repliesTabOpen()) voiceUi.load().catch(fail);
+  });
   await listen('workspace:quit-request', async () => {
     if (state.updateBusy) return toast('The update is in progress. Keep Connect open until it finishes.');
     if (legacyModule) await legacyModule.leaveLegacyTools();

@@ -4,11 +4,17 @@
 use serde_json::{json, Value};
 
 use super::super::models::Record;
-use super::super::prompts::DraftOptions;
+use super::super::prompts::{
+    sanitize_line, sanitize_text, DraftOptions, FullTexts, MAX_MESSAGE_CHARS,
+};
 use super::super::twin::rules::CommRule;
 use super::super::twin::triage::is_cyrillic_char;
 
 const MAX_TERMS: usize = 20;
+/// How many messages before the marked one the ask's text carries.
+const TEXT_BEFORE: usize = 5;
+/// The most characters of the ask's text.
+const TEXT_MAX_CHARS: usize = 8_000;
 
 /// What a rule's playbook value names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +63,8 @@ fn is_code(w: &str) -> bool {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
                 && a.chars().any(|c| c.is_ascii_uppercase())
                 && !b.is_empty()
-                && b.chars().all(|c| c.is_ascii_digit())
+                && b.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         }
         None => false,
     }
@@ -140,11 +147,29 @@ fn str_or_null(v: &Value) -> Value {
     }
 }
 
+/// What the ask reads beside the marked message.
+#[derive(Default)]
+pub struct Around<'a> {
+    /// The conversation as the draft reads it, oldest first; the marked message is in it.
+    pub thread: &'a [Record],
+    /// Full Outlook texts read for the draft, by message id.
+    pub texts: Option<&'a FullTexts>,
+    /// The chats catalog entry of the marked message's Teams chat.
+    pub chat: Option<&'a Value>,
+    /// The user's own Teams id.
+    pub me_id: &'a str,
+}
+
 /// The ask for one draft. `revise` when the options carry a draft to revise, else `draft`.
 /// The playbook is `auto` unless the rule names a plugin playbook; a bare slug is the built-in layer's.
-pub fn build_ask(msg: &Record, opts: &DraftOptions, rule: Option<&CommRule>) -> Value {
+pub fn build_ask(
+    msg: &Record,
+    opts: &DraftOptions,
+    rule: Option<&CommRule>,
+    around: &Around,
+) -> Value {
     let d = &msg.data;
-    let text = d["text"].as_str().unwrap_or("");
+    let text = message_text(msg, around);
     let mail = d["channel"] == "mail";
     let mine = d["isMine"].as_bool().unwrap_or(false);
     let playbook = match rule.map(|r| parse_playbook_ref(&r.playbook)) {
@@ -156,7 +181,9 @@ pub fn build_ask(msg: &Record, opts: &DraftOptions, rule: Option<&CommRule>) -> 
     } else {
         json!({"id": str_or_null(&d["chatId"]), "title": str_or_null(&d["title"]), "type": str_or_null(&d["chatType"])})
     };
-    let person = if mine || str_or_null(&d["from"]).is_null() {
+    let person = if mine {
+        follow_up_person(msg, around)
+    } else if str_or_null(&d["from"]).is_null() {
         Value::Null
     } else {
         json!({"name": str_or_null(&d["from"]), "address": str_or_null(&d["fromAddress"]), "teamsId": str_or_null(&d["fromId"])})
@@ -171,8 +198,84 @@ pub fn build_ask(msg: &Record, opts: &DraftOptions, rule: Option<&CommRule>) -> 
         "language": language(text),
         "terms": terms(text),
         "playbook": playbook,
-        "text": text,
+        "text": conversation_text(msg, around),
     })
+}
+
+/// A message's text as the draft read it: the full Outlook text when it was read, else the
+/// stored one.
+fn message_text<'a>(m: &'a Record, around: &'a Around) -> &'a str {
+    around
+        .texts
+        .and_then(|t| t.get(&m.id))
+        .map_or_else(|| m.data["text"].as_str().unwrap_or(""), String::as_str)
+}
+
+/// Who a follow-up to the user's own message is for: the first recipient of a mail, the other
+/// member of a one-to-one Teams chat; nobody for a group chat.
+fn follow_up_person(msg: &Record, around: &Around) -> Value {
+    let d = &msg.data;
+    if d["channel"] == "mail" {
+        return ["to", "cc"]
+            .iter()
+            .flat_map(|k| d[*k].as_array().into_iter().flatten())
+            .map(|r| &r["emailAddress"])
+            .find(|a| !str_or_null(&a["address"]).is_null())
+            .map_or(Value::Null, |a| {
+                json!({"name": str_or_null(&a["name"]), "address": str_or_null(&a["address"]), "teamsId": null})
+            });
+    }
+    let Some(chat) = around.chat.filter(|c| c["chatType"] == "oneOnOne") else {
+        return Value::Null;
+    };
+    chat["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| {
+            m["userId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != around.me_id)
+        })
+        .map_or(Value::Null, |m| {
+            json!({"name": str_or_null(&m["displayName"]), "address": null, "teamsId": str_or_null(&m["userId"])})
+        })
+}
+
+/// The marked message and up to five before it in the conversation, oldest first, each
+/// sanitized as a `<message>` text is; the oldest are dropped first to stay within 8,000
+/// characters, and the marked message alone is cut to them.
+fn conversation_text(msg: &Record, around: &Around) -> String {
+    let upto = around
+        .thread
+        .iter()
+        .position(|m| m.id == msg.id)
+        .map_or(&[][..], |i| &around.thread[..i]);
+    let before = &upto[upto.len().saturating_sub(TEXT_BEFORE)..];
+    let block = |m: &Record| {
+        let from = sanitize_line(m.data["from"].as_str().unwrap_or(""), 200);
+        let text = sanitize_text(message_text(m, around), MAX_MESSAGE_CHARS);
+        if from.is_empty() {
+            text
+        } else {
+            format!("{from}:\n{text}")
+        }
+    };
+    let marked = block(msg);
+    let mut kept: Vec<String> = Vec::new();
+    let mut total = marked.chars().count();
+    for m in before.iter().rev() {
+        let b = block(m);
+        let n = b.chars().count() + 2;
+        if total + n > TEXT_MAX_CHARS {
+            break;
+        }
+        total += n;
+        kept.push(b);
+    }
+    kept.reverse();
+    kept.push(marked);
+    kept.join("\n\n").chars().take(TEXT_MAX_CHARS).collect()
 }
 
 #[cfg(test)]
@@ -205,6 +308,7 @@ mod tests {
             &msg("hi"),
             &DraftOptions::default(),
             Some(&rule("close-teammates")),
+            &Around::default(),
         );
         assert_eq!(ask["playbook"], "auto");
         assert_eq!(
@@ -221,10 +325,16 @@ mod tests {
             &msg("hi"),
             &DraftOptions::default(),
             Some(&rule("echo:formal")),
+            &Around::default(),
         );
         assert_eq!(ask["playbook"], "echo:formal");
         assert_eq!(
-            build_ask(&msg("hi"), &DraftOptions::default(), None)["playbook"],
+            build_ask(
+                &msg("hi"),
+                &DraftOptions::default(),
+                None,
+                &Around::default()
+            )["playbook"],
             "auto"
         );
     }
@@ -232,17 +342,26 @@ mod tests {
     #[test]
     fn revise_sets_purpose_revise() {
         let mut o = DraftOptions::default();
-        assert_eq!(build_ask(&msg("hi"), &o, None)["purpose"], "draft");
+        assert_eq!(
+            build_ask(&msg("hi"), &o, None, &Around::default())["purpose"],
+            "draft"
+        );
         o.revise = Some(Revise {
             text: "old".into(),
             change: "shorter".into(),
         });
-        assert_eq!(build_ask(&msg("hi"), &o, None)["purpose"], "revise");
+        assert_eq!(
+            build_ask(&msg("hi"), &o, None, &Around::default())["purpose"],
+            "revise"
+        );
     }
 
     #[test]
     fn language_follows_latin_cyrillic_rule() {
-        let l = |t: &str| build_ask(&msg(t), &DraftOptions::default(), None)["language"].clone();
+        let l = |t: &str| {
+            build_ask(&msg(t), &DraftOptions::default(), None, &Around::default())["language"]
+                .clone()
+        };
         assert_eq!(l("Please send the budget"), "en");
         assert_eq!(l("Привет, пришли бюджет"), "ru");
         assert_eq!(l("Привіт, надішли бюджет"), "uk");
@@ -252,14 +371,140 @@ mod tests {
     #[test]
     fn terms_capped_at_20() {
         let text: String = (1..=30).map(|i| format!("EPM-{i} ")).collect();
-        let ask = build_ask(&msg(&text), &DraftOptions::default(), None);
+        let ask = build_ask(
+            &msg(&text),
+            &DraftOptions::default(),
+            None,
+            &Around::default(),
+        );
         assert_eq!(ask["terms"].as_array().unwrap().len(), 20);
         let t = build_ask(
             &msg("Budget for EPM-XYZ1 from Priya Nair is $12,000."),
             &DraftOptions::default(),
             None,
+            &Around::default(),
         );
         let t = t["terms"].as_array().unwrap();
         assert!(t.contains(&json!("Priya Nair")) && t.contains(&json!("$12,000")));
+    }
+    #[test]
+    fn terms_take_letter_suffixed_codes() {
+        let ask = build_ask(
+            &msg("Budget for EPM-XYZ from Priya Nair, see ABC-12."),
+            &DraftOptions::default(),
+            None,
+            &Around::default(),
+        );
+        let t = ask["terms"].as_array().unwrap();
+        for term in ["EPM-XYZ", "ABC-12", "Priya Nair"] {
+            assert!(t.contains(&json!(term)), "{term} in {t:?}");
+        }
+    }
+
+    fn chat_msg(chat_type: &str) -> Record {
+        let mut m = msg("ping");
+        m.source = "chat:19:a".into();
+        m.data = json!({"channel": "chat", "chatId": "19:a", "chatType": chat_type, "title": "Ann Lee",
+            "from": "Taylor Reed", "fromId": "me-1", "isMine": true, "text": "ping"});
+        m
+    }
+
+    #[test]
+    fn follow_up_names_its_first_recipient_or_the_one_to_one_member() {
+        let mut m = msg("Any news?");
+        m.data["isMine"] = json!(true);
+        m.data["from"] = json!("Taylor Reed");
+        m.data["to"] = json!([{"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}},
+            {"emailAddress": {"name": "Bob Stone", "address": "bob@example.test"}}]);
+        let ask = build_ask(&m, &DraftOptions::default(), None, &Around::default());
+        assert_eq!(
+            ask["person"],
+            json!({"name": "Ann Lee", "address": "ann@example.test", "teamsId": null})
+        );
+
+        let entry = |chat_type: &str| {
+            json!({"id": "19:a", "chatType": chat_type, "members": [
+                {"userId": "me-1", "displayName": "Taylor Reed"},
+                {"userId": "u-ann", "displayName": "Ann Lee"}]})
+        };
+        let one = entry("oneOnOne");
+        let around = Around {
+            chat: Some(&one),
+            me_id: "me-1",
+            ..Around::default()
+        };
+        let ask = build_ask(
+            &chat_msg("oneOnOne"),
+            &DraftOptions::default(),
+            None,
+            &around,
+        );
+        assert_eq!(
+            ask["person"],
+            json!({"name": "Ann Lee", "address": null, "teamsId": "u-ann"})
+        );
+
+        let group = entry("group");
+        let around = Around {
+            chat: Some(&group),
+            me_id: "me-1",
+            ..Around::default()
+        };
+        let ask = build_ask(&chat_msg("group"), &DraftOptions::default(), None, &around);
+        assert_eq!(ask["person"], Value::Null, "a group follow-up names nobody");
+    }
+
+    fn numbered(i: usize, text: &str) -> Record {
+        let mut m = msg(text);
+        m.id = format!("m{i}");
+        m.data["from"] = json!(format!("Sender {i}"));
+        m
+    }
+
+    #[test]
+    fn text_is_the_marked_message_and_five_before_sanitized_and_capped() {
+        let thread: Vec<Record> = (0..8)
+            .map(|i| numbered(i, &format!("TEXT-{i} <b>bold</b>")))
+            .collect();
+        let around = Around {
+            thread: &thread,
+            ..Around::default()
+        };
+        let ask = build_ask(&thread[6], &DraftOptions::default(), None, &around);
+        let text = ask["text"].as_str().unwrap();
+        for i in 1..=6 {
+            assert!(text.contains(&format!("TEXT-{i}")), "{text}");
+        }
+        assert!(!text.contains("TEXT-0"), "at most 5 before: {text}");
+        assert!(
+            !text.contains("TEXT-7"),
+            "nothing after the marked one: {text}"
+        );
+        assert!(!text.contains('<') && !text.contains('>'), "{text}");
+        assert!(text.find("TEXT-1").unwrap() < text.find("TEXT-6").unwrap());
+
+        // Long messages: the cap keeps the marked message and drops the oldest first.
+        let long: Vec<Record> = (0..6)
+            .map(|i| numbered(i, &format!("LONG-{i} {}", "x".repeat(3_000))))
+            .collect();
+        let around = Around {
+            thread: &long,
+            ..Around::default()
+        };
+        let ask = build_ask(&long[5], &DraftOptions::default(), None, &around);
+        let text = ask["text"].as_str().unwrap();
+        assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
+        assert!(text.contains("LONG-5") && text.contains("LONG-4"));
+        assert!(!text.contains("LONG-0"));
+
+        // Full Outlook text wins over the stored preview.
+        let texts: FullTexts = [("m6".to_string(), "FULL-SIX".to_string())].into();
+        let around = Around {
+            thread: &thread,
+            texts: Some(&texts),
+            ..Around::default()
+        };
+        let ask = build_ask(&thread[6], &DraftOptions::default(), None, &around);
+        assert!(ask["text"].as_str().unwrap().contains("FULL-SIX"));
     }
 }

@@ -9,7 +9,7 @@ use super::{
     reply_context::{internal::Recipients, GatherResult, SourceUse, Status},
     repository,
     voice::{
-        ask::{build_ask, parse_playbook_ref, PlaybookRef},
+        ask::{build_ask, parse_playbook_ref, Around, PlaybookRef},
         cleanup::{cleanup, Cleaned},
         examples::{examples_for, Person},
         layers::{read_layers, Layer, LayerKey},
@@ -593,8 +593,14 @@ impl Core {
         let ctx = prompts::draft_context(&*self.repo()?, &w, &source, &c, &opts, &reading)?;
         // The user's voice (spec 2a): text in the input only, `<voice>` and `<facts>`; the run
         // still gets no folder, no tools and no token.
+        let of = DraftOf {
+            workspace: &w,
+            account: &c,
+            source: &source,
+            conversation: &ctx,
+        };
         let voice = self
-            .draft_voice(&w, &source, &opts, &texts, &ctx.message_ids, &run.cancel)
+            .draft_voice(&of, &opts, &texts, &window, &run.cancel)
             .await?;
         let mut input = ctx.input.clone();
         let mut system = channel.draft_system().to_string();
@@ -636,12 +642,6 @@ impl Core {
             job.connection_id.as_deref(),
             &job.policy,
         )?;
-        let of = DraftOf {
-            workspace: &w,
-            account: &c,
-            source: &source,
-            conversation: &ctx,
-        };
         if !still_readable(&r, &of)? {
             return Err(WorkspaceError::new(
                 "conflict",
@@ -1198,23 +1198,18 @@ impl Core {
     /// reply-context gather run at the same time; private sources are barred by the gather.
     async fn draft_voice(
         &self,
-        w: &Workspace,
-        source: &Record,
+        of: &DraftOf<'_>,
         opts: &DraftOptions,
         texts: &prompts::FullTexts,
-        window: &[String],
+        thread: &[Record],
         cancel: &CancellationToken,
     ) -> Result<Option<DraftVoice>> {
+        let (w, c, source) = (of.workspace, of.account, of.source);
+        let window = &of.conversation.message_ids;
         if opts.use_voice == Some(false) {
             return Ok(None);
         }
-        // The listing reads the plugin registry from disk: off the async thread.
-        let listing = match self.plugin_caller.get().cloned() {
-            Some(c) => tokio::task::spawn_blocking(move || c.reply_sources())
-                .await
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
+        let listing = self.reply_source_listing().await;
         let layers: Vec<Layer> = read_layers(&*self.repo()?, &w.id, &listing)
             .into_iter()
             .filter(|l| l.on && l.key != LayerKey::Defaults)
@@ -1223,7 +1218,31 @@ impl Core {
             return Ok(None);
         }
         let rule = self.draft_rule(w, source)?;
-        let ask = build_ask(source, opts, rule.as_ref());
+        let chat = match source.data["chatId"].as_str() {
+            Some(id) => self
+                .repo()?
+                .record("catalog", "chats", Some(&c.id), None)
+                .ok()
+                .and_then(|cat| {
+                    cat.data["values"]
+                        .as_array()?
+                        .iter()
+                        .find(|e| e["id"] == id)
+                        .cloned()
+                }),
+            None => None,
+        };
+        let ask = build_ask(
+            source,
+            opts,
+            rule.as_ref(),
+            &Around {
+                thread,
+                texts: Some(texts),
+                chat: chat.as_ref(),
+                me_id: &c.user_id,
+            },
+        );
         let person = ask["person"].as_object().map(|p| Person {
             name: p.get("name").and_then(Value::as_str).map(String::from),
             address: p.get("address").and_then(Value::as_str).map(String::from),
@@ -1271,23 +1290,24 @@ impl Core {
                 LayerKey::Builtin => {
                     let mut r = row(&l.name, None, l.rank);
                     let (selection, ms) = builtin.clone().unwrap_or((None, 0));
-                    let parts = selection
-                        .as_ref()
-                        .map(LayerParts::from_selection)
-                        .unwrap_or_default();
+                    let Some(selection) = selection else {
+                        // On, but no Reply skill pack is set up: it shaped nothing.
+                        r["skipped"] = "not ready".into();
+                        rows.push(r);
+                        continue;
+                    };
+                    let parts = LayerParts::from_selection(&selection);
                     r["parts"] = json!(parts_of(&parts));
                     r["ms"] = ms.into();
                     rows.push(r);
-                    if selection.is_some() {
-                        used_builtin = true;
-                        inputs.push(LayerInput {
-                            name: l.name.clone(),
-                            plugin: None,
-                            rank: l.rank,
-                            caps: LayerCaps::builtin(),
-                            parts,
-                        });
-                    }
+                    used_builtin = true;
+                    inputs.push(LayerInput {
+                        name: l.name.clone(),
+                        plugin: None,
+                        rank: l.rank,
+                        caps: LayerCaps::builtin(),
+                        parts,
+                    });
                 }
                 LayerKey::Source { plugin, source } => {
                     let id = format!("{plugin}:{source}");
@@ -1316,7 +1336,8 @@ impl Core {
                 LayerKey::Examples => {
                     let started = Instant::now();
                     let window: HashSet<String> = window.iter().cloned().collect();
-                    let examples = examples_for(&*self.repo()?, person.as_ref(), &window);
+                    let r = self.repo()?;
+                    let examples = examples_for(&r, &r.scope_of(w, c)?, person.as_ref(), &window);
                     let parts = LayerParts::from_examples(examples);
                     let mut r = row(&l.name, None, l.rank);
                     r["parts"] = json!(parts_of(&parts));
@@ -2585,13 +2606,15 @@ mod tests {
             .to_string()
             .contains(&*dir.path().to_string_lossy()));
 
-        // The draft names its playbook and only what the voice offered, each once.
+        // The draft names its playbook and only what the voice offered, each once: the pin and,
+        // beside it as today, the pack's other available playbooks.
         let options = &draft(&core, "ai:m3").unwrap().data["options"];
         assert_eq!(options["skill"], true);
         assert_eq!(options["playbookUsed"], "formal-stakeholders");
         assert_eq!(
             options["citations"],
-            json!([{"source": "Reply skill (folder)", "title": "formal-stakeholders"}])
+            json!([{"source": "Reply skill (folder)", "title": "formal-stakeholders"},
+                {"source": "Reply skill (folder)", "title": "close-teammates"}])
         );
         assert_eq!(options["intent"], "reply");
 
@@ -3063,6 +3086,20 @@ mod tests {
         assert!(voice.contains(" pinned=\"true\">"), "{voice}");
         assert!(voice.contains(&text(&pinned.playbook.markdown)));
         assert!(voice.contains(&format!("<excerpt>{}</excerpt>", text(excerpt))));
+        // Today's draft also offered the pack's available playbooks beside the pin.
+        let others: Vec<&str> = today
+            .available
+            .iter()
+            .map(|p| p.slug.as_str())
+            .filter(|s| *s != pinned.playbook.slug)
+            .collect();
+        assert!(!others.is_empty());
+        for slug in others {
+            assert!(
+                voice.contains(&format!("<playbook id=\"{slug}\"")),
+                "{slug}: {voice}"
+            );
+        }
         assert!(voice.contains("<rule_meta deliveryShape=\""), "{voice}");
         assert!(voice.contains("confidenceThreshold=\"0.9\""), "{voice}");
         assert!(voice.contains("playbookPreference=\"formal-stakeholders\""));
@@ -3295,6 +3332,78 @@ mod tests {
             "a listed source is off by default"
         );
         assert!(draft(&core, "ai:m3").is_some());
+    }
+
+    #[tokio::test]
+    async fn builtin_layer_without_a_pack_is_skipped_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let k = knowledge();
+        let sources = Arc::new(Sources {
+            listing: vec![k.clone()],
+            replies: HashMap::from([(
+                "knowledge:notes".into(),
+                Reply::Answer(json!({"style": "Short."}), Duration::ZERO),
+            )]),
+            ..Default::default()
+        });
+        let (core, _) = voice_core(dir.path(), fake.clone(), sources);
+        // No Reply skill pack is set up.
+        store_layers(
+            &core,
+            json!({"layers": [{"key": "builtin", "on": true}, row(&k, true, "organisation")], "seen": true}),
+        );
+        draft_m3(&core, json!({})).await;
+        let d = draft(&core, "ai:m3").unwrap();
+        let layers = &d.data["provenance"]["voice"]["layers"];
+        let b = &layers[0];
+        assert_eq!(b["name"], "Reply skill (folder)", "{layers}");
+        assert_eq!(b["skipped"], "not ready", "{layers}");
+        assert!(
+            b.get("parts").is_none() && b.get("ms").is_none(),
+            "{layers}"
+        );
+        assert_eq!(d.data["options"]["skill"], false);
+    }
+
+    #[tokio::test]
+    async fn follow_up_draft_gets_examples_to_its_first_recipient() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeRunner::new(vec![Ok(draft_answer())]));
+        let (core, _) = voice_core(dir.path(), fake.clone(), Arc::default());
+        let mut sent = mail(
+            "s1",
+            BASE - 86_400,
+            "Taylor Reed",
+            true,
+            "EXAMPLE-TEXT Sure thing, Ann.",
+        );
+        sent.data["conversationId"] = "conv-0".into();
+        sent.data["to"] =
+            json!([{"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}}]);
+        put(&core, sent);
+        // The user's own mail to Ann, marked for a follow-up.
+        let mut mine = mail(
+            "m4",
+            BASE + 180,
+            "Taylor Reed",
+            true,
+            "Any news on the budget?",
+        );
+        mine.data["to"] =
+            json!([{"emailAddress": {"name": "Ann Lee", "address": "ann@example.test"}}]);
+        put(&core, mine);
+        store_layers(
+            &core,
+            json!({"layers": [{"key": "builtin", "on": false}, {"key": "examples", "on": true}], "seen": true}),
+        );
+        core.request(draft_request(&core, json!({"sourceId": "m4"})))
+            .await
+            .unwrap();
+        run_jobs(&core).await;
+        let calls = fake.calls();
+        let voice = voice_of(&calls[0]);
+        assert!(voice.contains("EXAMPLE-TEXT"), "{voice}");
     }
 
     /// Knowledge answers style, a rule, a fact and a never-list; Projects fails; Your messages

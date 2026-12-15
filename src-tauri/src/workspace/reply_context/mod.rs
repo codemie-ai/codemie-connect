@@ -128,7 +128,8 @@ impl Core {
     ) -> GatherResult {
         let entry = tokio::time::Instant::now();
         let deadline = entry + budget.source.min(budget.total);
-        let backstop = deadline + CLAIM_GRACE;
+        // The total caps the whole gather: past it no source is waited for, claim grace included.
+        let backstop = (deadline + CLAIM_GRACE).min(entry + budget.total);
         // Judged once, from the cached organisation: never waits for Graph.
         let org = self
             .repo()
@@ -594,17 +595,19 @@ mod tests {
         assert_eq!(Skip::Private.reason(), "private");
     }
 
-    #[tokio::test]
-    async fn budget_total_bounds_the_gather() {
+    /// The total is a cap of its own on the whole gather: a source that hangs past its own
+    /// deadline is not waited for beyond it, claim grace included.
+    #[tokio::test(start_paused = true)]
+    async fn budget_total_caps_the_whole_gather() {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::with(&[("p:s", Act::Hang)]);
         let core = core(dir.path(), fake);
         signed_in(&core, Some(org()));
         let budget = Budget {
-            source: Duration::from_secs(5),
-            total: Duration::from_millis(200),
+            source: Duration::from_millis(300),
+            total: Duration::from_millis(320),
         };
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let r = core
             .gather_within(
                 ask(),
@@ -613,11 +616,8 @@ mod tests {
                 budget,
             )
             .await;
-        assert!(
-            start.elapsed() < Duration::from_millis(500),
-            "{:?}",
-            start.elapsed()
-        );
+        let took = start.elapsed();
+        assert!(took <= budget.total, "{took:?}");
         assert_eq!(status(&r, "p:s"), &Status::Skipped(Skip::Timeout));
     }
 

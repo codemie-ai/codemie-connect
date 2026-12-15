@@ -572,6 +572,17 @@ impl Repository {
             visible,
         })
     }
+    /// The scope of a view of workspace `w` through account `c`, whatever is active now: what a
+    /// queued job for that workspace and account may read.
+    pub fn scope_of(&self, w: &Workspace, c: &Connection) -> Result<SnapshotScope> {
+        Ok(SnapshotScope {
+            settings: self.settings()?,
+            workspaces: self.workspaces()?,
+            active: w.clone(),
+            connection: Some(c.clone()),
+            visible: shown_account(Some(c), w).cloned(),
+        })
+    }
     /// The records a view sees, as the snapshot holds them before the Inbox projection. With
     /// `only`, just those keys (the automation runs only with `runs`: they come whole, the
     /// newest of each automation).

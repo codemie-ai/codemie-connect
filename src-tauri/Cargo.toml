@@ -100,5 +100,6 @@ test-support = []
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 tauri-utils = { version = "2", features = ["resources"] }
 app = { path = ".", features = ["test-support"] }

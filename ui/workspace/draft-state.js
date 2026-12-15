@@ -38,8 +38,9 @@ export function sanitizeOptions(raw, channel) {
 /** Whether native would draft with the Reply skill pack (`skill_pack_status.draftSkillReady`, spec 5.2). */
 export const replySkillReady = pack => pack?.draftSkillReady === true;
 
-/** Whether any voice layer is on (`voice_layers`); null while the list is unread. */
-export const anyVoiceLayerOn = layers => (Array.isArray(layers) ? layers.some(l => l.on === true) : null);
+/** Whether any voice layer is on (`voice_layers`); null while the list is unread. Connect
+ *  defaults is always on and gives no voice, so it never counts. */
+export const anyVoiceLayerOn = layers => (Array.isArray(layers) ? layers.some(l => l.on === true && l.key !== 'defaults') : null);
 
 /**
  * Options with "Use my voice" (`useVoice`). `ready` true shows the box: on unless
