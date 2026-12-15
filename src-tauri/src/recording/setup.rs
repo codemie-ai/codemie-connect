@@ -379,12 +379,24 @@ pub fn save_test(core: &Core, on: bool, (text, rtf, capable, mic): Measured) -> 
     )
 }
 
-/// `recording_act {action, meetingId?, on?}` on `recorder`.
+/// `recording_act {action, meetingId?, asNew?, on?}` on `recorder`: `{recorder}`, with `choose`
+/// when Record (`record`, `record_any`) couldn't tell what is being recorded and started nothing;
+/// the person's pick comes back as `meetingId` or `asNew`.
 pub fn act(core: &Core, recorder: &super::Recorder, data: &Value) -> Result<Value> {
     let meeting = data["meetingId"].as_str().map(String::from);
-    match data["action"].as_str().unwrap_or_default() {
-        "record" => recorder.record_now(meeting)?,
-        "record_any" => recorder.record_any(meeting)?,
+    let action = data["action"].as_str().unwrap_or_default();
+    match action {
+        "record" | "record_any" => {
+            let into = match (meeting, data["asNew"].as_bool() == Some(true)) {
+                (Some(id), _) => super::RecordInto::Meeting(id),
+                (None, true) => super::RecordInto::NewCall,
+                (None, false) => super::RecordInto::Pick,
+            };
+            // Connect can't tell what this is: nothing started, the person picks.
+            if let Some(choose) = recorder.record_pick(action == "record_any", into)? {
+                return Ok(json!({"recorder": recorder.state(), "choose": choose}));
+            }
+        }
         "join_record" => {
             let id =
                 meeting.ok_or_else(|| WorkspaceError::new("validation", "Choose a meeting."))?;

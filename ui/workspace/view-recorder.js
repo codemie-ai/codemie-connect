@@ -5,7 +5,7 @@ import { escapeHtml as e } from './store.js';
 import { icon, teamsGlyph } from './icons.js';
 import { button, toggle } from './ui.js';
 import { THIS_COMPUTER } from './platform.js';
-import { canRecordNow } from './recorder-model.js';
+import { canRecordNow, hm } from './recorder-model.js';
 
 const recDot = (cls = '') => `<span class="rec-dot${cls ? ` ${cls}` : ''}" aria-hidden="true"></span>`;
 const menuItem = (label, action, iconName, attrs = '') => `<button type="button" role="menuitem" class="ws-menu-item" data-action="${action}"${attrs}>${icon(iconName)}<span>${e(label)}</span></button>`;
@@ -62,6 +62,19 @@ export function recorderControl(v) {
     default:
       return '';
   }
+}
+
+export const CHOOSE_TITLE = 'What are you recording?';
+
+/** Record's chooser, for when Connect can't tell which call this is (`choose` from
+ *  `recording_act`: the calendar meetings on now and the new call's name). One button each:
+ *  the meetings, then a new call. Pure. */
+export function chooseBody(choose = {}, zone) {
+  const option = (attrs, iconName, title, sub) => `<button type="button" class="ws-ai-choice rec-choice" data-action="rec-choose"${attrs}>${icon(iconName)}<span class="ws-ai-choice-copy"><strong>${e(title)}</strong><span>${e(sub)}</span></span></button>`;
+  const meetings = (choose.meetings || []).map(m => option(` data-id="${e(m.id)}"`, 'meetings', m.title || 'Untitled meeting', `${hm(m.start * 1000, zone)}–${hm(m.end * 1000, zone)} · on your calendar`));
+  const fresh = option(' data-new="1"', 'record-ring', 'A new call', `Saved as “${choose.call || 'Call'}”, a meeting of its own`);
+  return `<p class="ws-modal-text">Connect can’t tell whether this call is the meeting on your calendar. Pick one and recording starts.</p>
+    <div class="ws-ai-choices rec-choices" role="group" aria-label="${e(CHOOSE_TITLE)}">${[...meetings, fresh].join('')}</div>`;
 }
 
 /** The hint under the labelled Record button, until Got it or the menu's first opening. */

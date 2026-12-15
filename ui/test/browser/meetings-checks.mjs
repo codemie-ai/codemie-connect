@@ -1110,8 +1110,10 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           await pg.setViewportSize({ width, height: 900 });
           await pg.evaluate(() => window.__recorder({ state: 'idle' }, null));
           await pg.waitForSelector('.ws-topbar > .rec-ctl', { state: 'detached' });
-          // Record now (from the menu at 1000 px, from the list's header at 1440): native records at once
-          // into a new ad-hoc meeting named after Zoom.
+          // Record now (from the menu at 1000 px, from the list's header at 1440) while a meeting is on
+          // and Connect can't tell which call this is: nothing starts, the window asks.
+          const start = Math.floor(Date.now() / 1000) - 5 * 60;
+          await pg.evaluate(at => { window.__recChoose = { call: 'Zoom call', meetings: [{ id: 'evt-design', title: 'Design review', start: at, end: at + 1800 }] }; }, start);
           const before = (await calls(pg, 'recording_act')).length;
           if (width < 1440) {
             await pg.click('.rec-mic-label');
@@ -1119,8 +1121,22 @@ export async function meetingChecks({ open, check, assert, shot, settled, OUT })
           } else {
             await pg.click(head);
           }
-          await pg.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'recording_act').length > n, before);
+          await pg.waitForSelector('.rec-choose-modal[open]');
           assert(JSON.stringify(await lastCall(pg, 'recording_act')) === '{"action":"record_any"}', JSON.stringify(await lastCall(pg, 'recording_act')));
+          assert(await pg.locator('.rec-pill').count() === 0, 'nothing records while it asks');
+          const asked = await pg.locator('.rec-choose-modal').innerText();
+          assert(asked.includes('What are you recording?') && asked.includes('Design review') && asked.includes('· on your calendar') && asked.includes('A new call') && asked.includes('Saved as “Zoom call”'), asked);
+          const sizes = await pg.evaluate(() => [...document.querySelectorAll('.rec-choose-modal .rec-choice')].map(b => ({ fits: b.scrollWidth <= b.clientWidth + 1, h: Math.round(b.getBoundingClientRect().height) })));
+          assert(sizes.length === 2 && sizes.every(x => x.fits && x.h >= 44), JSON.stringify(sizes));
+          // (The dialog fades in.)
+          await pg.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running'), null, { timeout: 2000 }).catch(() => {});
+          await pg.waitForTimeout(150);
+          await shoot('record-any-choose');
+          // A new call, picked: native records at once into a new ad-hoc meeting named after Zoom.
+          await pg.click('.rec-choose-modal [data-action="rec-choose"][data-new]');
+          await pg.waitForSelector('.rec-choose-modal', { state: 'detached' });
+          await pg.waitForFunction(n => window.__bridgeCalls.filter(([o]) => o === 'recording_act').length > n + 1, before);
+          assert(JSON.stringify(await lastCall(pg, 'recording_act')) === '{"action":"record_any","asNew":true}', JSON.stringify(await lastCall(pg, 'recording_act')));
           await pg.waitForSelector('.ws-topbar .rec-pill');
           assert(await pg.locator('.rec-pill').getAttribute('aria-label') === 'Recording Zoom call · 14:05', await pg.locator('.rec-pill').getAttribute('aria-label'));
           if (width >= 1440) assert((await pg.locator('.rec-pill-title').innerText()) === 'Zoom call · 14:05', await pg.locator('.rec-pill-title').innerText());

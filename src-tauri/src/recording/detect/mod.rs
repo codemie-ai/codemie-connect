@@ -1,6 +1,7 @@
 //! Teams call detection (spec §2): a call starts when Teams takes the microphone and ends when it
 //! has let it go for [`RELEASE_MS`], told only after a further [`REJOIN_MS`] grace in case the
-//! person rejoins, so a rejoin within it is the same call. A [`CallDetector`] answers whether Teams
+//! person rejoins. A rejoin within it is told ([`CallEvent::Resumed`]): the recorder asks Teams'
+//! call window whether it's the same call. A [`CallDetector`] answers whether Teams
 //! holds the microphone now (Core Audio process objects on macOS, capture sessions on Windows);
 //! [`CallTracker`] turns those answers, asked once a second, into [`CallEvent`]s.
 //!
@@ -93,6 +94,11 @@ pub enum CallEvent {
     Ended {
         at: i64,
     },
+    /// Teams took the microphone again after letting it go for [`RELEASE_MS`] at least, within
+    /// the grace: `released` is when it let go. The same call or the next one.
+    Resumed {
+        released: i64,
+    },
 }
 
 /// The call as the detector's answers tell it.
@@ -107,9 +113,11 @@ impl CallTracker {
     /// One answer of the detector at `now_ms`: `held` is whether Teams holds the microphone.
     pub fn step(&mut self, now_ms: i64, held: bool) -> Option<CallEvent> {
         if held {
-            self.released = None;
+            let released = self.released.take();
             if self.on {
-                return None;
+                return released
+                    .filter(|r| now_ms - r >= RELEASE_MS)
+                    .map(|released| CallEvent::Resumed { released });
             }
             self.on = true;
             return Some(CallEvent::Started { at: now_ms });
@@ -197,11 +205,28 @@ mod tests {
     }
 
     #[test]
-    fn rejoin_within_grace_is_one_call() {
+    fn rejoin_within_grace_is_told() {
+        // Let go at 5 s, taken again at 13 s: told, with when it let go; the call goes on.
         let mut held = seconds(true, 5);
         held.extend(seconds(false, 8));
         held.extend(seconds(true, 10));
-        assert_eq!(run(&held), [CallEvent::Started { at: 0 }]);
+        assert_eq!(
+            run(&held),
+            [
+                CallEvent::Started { at: 0 },
+                CallEvent::Resumed { released: 5000 }
+            ]
+        );
+        // A blip shorter than the release is not a rejoin.
+        let mut t = CallTracker::default();
+        t.step(0, true);
+        t.step(5000, false);
+        assert_eq!(t.step(5000 + RELEASE_MS - 1, true), None);
+        t.step(9000, false);
+        assert_eq!(
+            t.step(9000 + RELEASE_MS, true),
+            Some(CallEvent::Resumed { released: 9000 })
+        );
     }
 
     /// The spec addendum's table, row by row, and apps it doesn't name.

@@ -1017,6 +1017,13 @@ function installBridge({ snapshot, connected, ai: aiInit, usage, testOk, testFai
     recording_act: d => {
       calls.push(['recording_act', clone(d)]);
       if (d.action === 'stop') { s.recorder = { state: 'idle' }; s.revision++; emit('workspace:changed'); }
+      // Record now that can't tell which call this is (a check sets `__recChoose`): nothing starts,
+      // and native answers the choice; the pick comes back as `meetingId` or `asNew`.
+      if (d.action === 'record_any' && window.__recChoose && !d.meetingId && !d.asNew) {
+        const choose = window.__recChoose;
+        window.__recChoose = null;
+        return { recorder: clone(s.recorder), choose };
+      }
       // Record now with no calendar meeting on: Zoom holds the mic, so native records into a new
       // ad-hoc meeting named after it, and answers the recorder.
       if (d.action === 'record_any') {

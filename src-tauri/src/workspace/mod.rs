@@ -3357,8 +3357,14 @@ fn tray_act(app: &tauri::AppHandle, id: &str) {
                 log::warn!("recording: the tray's {id} failed: {}", e.message);
                 return;
             }
-            if let Err(e) = crate::recording::setup::act(&core, &recorder, &data) {
-                log::warn!("recording: the tray's {id} failed: {}", e.message);
+            match crate::recording::setup::act(&core, &recorder, &data) {
+                // Connect can't tell what is being recorded: the window asks.
+                Ok(out) if !out["choose"].is_null() => {
+                    show_main(app);
+                    core.emit_with("recording:choose", out["choose"].clone());
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("recording: the tray's {id} failed: {}", e.message),
             }
             core.emit("workspace:changed");
         }

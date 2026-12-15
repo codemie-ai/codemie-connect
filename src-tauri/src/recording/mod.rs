@@ -92,6 +92,45 @@ pub struct CallInfo {
     pub meeting_id: Option<String>,
 }
 
+/// What Teams' call window shows, read once ([`Recorder::read_call`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallSeen {
+    /// The call's name from the window's title ([`matching::call_title`]); `None` when the window
+    /// shows one of Teams' own pages.
+    pub title: Option<String>,
+    /// The names on the call's tiles (with "Read names" on).
+    pub people: Vec<String>,
+    /// Teams' call timer when asked for: seconds since the call began.
+    pub timer_s: Option<u32>,
+}
+
+/// Where Record from the window or the tray records ([`Recorder::record_pick`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordInto {
+    /// Where Connect can tell; it asks ([`Choose`]) when it can't.
+    Pick,
+    /// The calendar meeting the person picked.
+    Meeting(String),
+    /// A new call of its own, the person said.
+    NewCall,
+}
+
+/// Record couldn't tell what is being recorded: nothing started, and the person picks one of
+/// `meetings` or a new call named `call`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Choose {
+    /// The new call's name: "Teams call" for a Teams call, else Record now's "Zoom call" or "Call".
+    pub call: String,
+    /// The calendar meetings on now.
+    pub meetings: Vec<matching::MeetingOnNow>,
+}
+
+/// A recorded Teams call whose window shows another call that began at least this long
+/// (seconds) after the part started is the next call ([`Recorder::call_tick`]); a call that rang
+/// first starts its timer when answered.
+pub const SWITCH_AFTER_S: i64 = 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PauseWhy {
@@ -343,6 +382,11 @@ struct Inner {
     last_start: Option<i64>,
     /// Don't record: the meeting whose next call the "Always" setting leaves ([`Recorder::skip`]).
     skip: Option<String>,
+    /// The call's name as its window showed it ([`CallSeen::title`]), when it was read.
+    window: Option<String>,
+    /// Whether the call's meeting (or that it has none) is known: its window named the call, Join
+    /// & record armed it, or the person picked. Record asks no more then.
+    known: bool,
 }
 
 pub struct Recorder {
@@ -548,6 +592,8 @@ impl Recorder {
     /// Teams took the microphone at `at` (Unix seconds): a call started. It records when an arm
     /// is its own or its setting says Always; otherwise it is offered (Ask) or left (Manual).
     pub fn call_started(&self, at: i64) {
+        // Its window, read before the turn with no lock held: its title tells which call it is.
+        let seen = self.read_call(false);
         let _turn = self.turn();
         if self.quitting() || lock(&self.inner).call.is_some() {
             return;
@@ -565,13 +611,31 @@ impl Recorder {
             return;
         }
         let events = self.sink.events_now(at);
-        if let Match::Meeting(id) = meeting_for_call(at, &events, None, None) {
-            call.title = events
-                .iter()
-                .find(|e| e.id == id)
-                .and_then(|e| e.data["title"].as_str())
-                .map(String::from);
-            call.meeting_id = Some(id);
+        let window = seen.as_ref().and_then(|s| s.title.clone());
+        let mut matched = meeting_for_call(at, &events, window.as_deref(), None);
+        // Record waiting for a meeting's call (the meeting page) is taken by the call its time
+        // matches, whatever its window is titled: the person said which call it is.
+        if !matches!(matched, Match::Meeting(_)) {
+            if let Match::Meeting(id) = meeting_for_call(at, &events, None, None) {
+                if self.arms.peek(at).and_then(|a| a.meeting_id).as_ref() == Some(&id) {
+                    matched = Match::Meeting(id);
+                }
+            }
+        }
+        match matched {
+            Match::Meeting(id) => {
+                call.title = events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(|e| e.data["title"].as_str())
+                    .map(String::from);
+                call.meeting_id = Some(id);
+            }
+            // Another call, or none on the calendar: named after its window, with its people.
+            Match::Other | Match::Unmatched => {
+                call.title = window.clone();
+                call.people = seen.map(|s| s.people).unwrap_or_default();
+            }
         }
         let recording = self.recording();
         let mut armed = if recording {
@@ -580,16 +644,19 @@ impl Recorder {
             self.arms.take(at, &call)
         };
         // Join & record's call is its meeting's, whatever it matched.
-        if let Some(id) = armed.as_ref().and_then(|a| a.meeting_id.clone()) {
-            if call.meeting_id.as_ref() != Some(&id) {
+        let joined = armed.as_ref().and_then(|a| a.meeting_id.clone());
+        if let Some(id) = &joined {
+            if call.meeting_id.as_ref() != Some(id) {
                 call.title = None;
-                call.meeting_id = Some(id);
+                call.meeting_id = Some(id.clone());
             }
         }
         {
             let mut inner = lock(&self.inner);
             inner.call = Some(call.clone());
             inner.meeting = call.meeting_id.clone();
+            inner.known = window.is_some() || joined.is_some();
+            inner.window = window;
         }
         self.sink.emit(RecorderEvent::CallStarted(call.clone()));
         if recording {
@@ -622,7 +689,12 @@ impl Recorder {
             return;
         };
         let recording = self.recording_a_call() && self.close(StopReason::CallEnded, at);
-        lock(&self.inner).meeting = None;
+        {
+            let mut inner = lock(&self.inner);
+            inner.meeting = None;
+            inner.window = None;
+            inner.known = false;
+        }
         if self.sink.active() {
             self.sink.emit(RecorderEvent::CallEnded {
                 stamp: call.stamp,
@@ -631,6 +703,119 @@ impl Recorder {
         }
         // The final passes that waited for the call go on now.
         self.wake_waiting();
+    }
+
+    /// Teams took the microphone again at `now`, after letting it go at `released` (Unix
+    /// seconds), within the grace: the same call, unless its window now shows another one. Then
+    /// the call ended when Teams let go (its recording closes there) and the next starts now. A
+    /// window that can't be read, or that shows the call as before, is the same call; so is one
+    /// whose timer says the call began before Teams let go.
+    pub fn call_resumed(&self, released: i64, now: i64) {
+        if lock(&self.inner).call.is_none() {
+            return;
+        }
+        let Some(was) = self.call_name() else {
+            return;
+        };
+        let Some(seen) = self.read_call(true) else {
+            return;
+        };
+        let Some(title) = seen.title.as_deref() else {
+            return;
+        };
+        let began = seen.timer_s.map(|s| now - i64::from(s));
+        if matching::same_title(&was, title) || began.is_some_and(|b| b < released) {
+            return;
+        }
+        log::info!("recording: Teams took the microphone again for another call");
+        self.call_ended(released);
+        self.call_started(now);
+    }
+
+    /// The watcher's step at `now` (Unix seconds): while a Teams call's part records, its window
+    /// reader may see the window move to another call while Teams keeps the microphone (one call
+    /// right after another). When the window shows another call's name and its timer says it
+    /// began [`SWITCH_AFTER_S`] after the part started, the call ended when the next one began,
+    /// and that one starts. The reader's title alone never ends it: Teams' compact view retitles
+    /// the window during the same call.
+    pub fn call_tick(&self, now: i64) {
+        let Some(facts) = lock(&self.reader)
+            .as_ref()
+            .map(|r| lock(&r.wiring.call).clone())
+        else {
+            return;
+        };
+        let Some(title) = facts.title.as_deref().and_then(matching::call_title) else {
+            return;
+        };
+        let since = {
+            let mut inner = lock(&self.inner);
+            let Some(since) = inner
+                .part
+                .as_ref()
+                .filter(|p| p.by != ArmBy::Any)
+                .map(|p| p.since)
+            else {
+                return;
+            };
+            if inner.call.is_none() {
+                return;
+            }
+            // The first name the reader read is the call's when its start couldn't read one.
+            let was = inner.window.clone();
+            match was {
+                Some(was) if !matching::same_title(&was, &title) => since,
+                Some(_) => return,
+                None => {
+                    inner.window = Some(title);
+                    return;
+                }
+            }
+        };
+        let Some(s) = facts.timer_s(Instant::now()) else {
+            return;
+        };
+        let began = now - i64::from(s);
+        if began < since + SWITCH_AFTER_S {
+            return;
+        }
+        log::info!("recording: Teams' call window moved to another call");
+        self.call_ended(began);
+        self.call_started(now);
+    }
+
+    /// The call's name as its window showed it, or as its part's reader read it.
+    fn call_name(&self) -> Option<String> {
+        let window = lock(&self.inner).window.clone();
+        window.or_else(|| {
+            let title = lock(&self.reader)
+                .as_ref()
+                .and_then(|r| lock(&r.wiring.call).title.clone())?;
+            matching::call_title(&title)
+        })
+    }
+
+    /// Teams' call window now, read once with no lock held (a second or so at most): `None` when
+    /// neither "Follow Teams' mute" nor "Read names" lets Connect read Teams, the feature is off,
+    /// or no call window can be read. `timer`: read the call timer too.
+    fn read_call(&self, timer: bool) -> Option<CallSeen> {
+        let s = self.sink.settings();
+        if !(s.follow_mute || s.read_names) || !self.sink.active() {
+            return None;
+        }
+        let mut ui = (lock(&self.ui))()?;
+        let window = ui.locate()?;
+        let people = if s.read_names {
+            ui.people().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let timer_s = if timer { ui.timer_s() } else { None };
+        Some(CallSeen {
+            title: window.title.as_deref().and_then(matching::call_title),
+            people,
+            timer_s,
+        })
     }
 
     /// The computer slept after `at` (Unix seconds), the last time it was seen awake: the part
@@ -694,6 +879,111 @@ impl Recorder {
         let meeting_id = meeting.unwrap_or_else(|| self.any_meeting(now, at, &apps));
         let held = !apps.is_empty();
         self.start_part(meeting_id, at, ArmBy::Any, held, &self.sink.settings());
+        Ok(())
+    }
+
+    /// Record (`any`: Record now) from the window or the tray, into `into`. [`RecordInto::Pick`]
+    /// records where Connect can tell and otherwise asks: `Some` is the choice, and nothing
+    /// started. A Teams call whose window named it (or Join & record's) records as matched; one
+    /// not named yet has its window read now: a title naming a meeting records into it, another
+    /// title makes a call of its own, and an unreadable window with a calendar meeting on now
+    /// asks. Record now with no Teams call asks while a calendar meeting is on, and records a new
+    /// call otherwise; Record with none arms the next call.
+    pub fn record_pick(&self, any: bool, into: RecordInto) -> Result<Option<Choose>> {
+        let record = |meeting: Option<String>| {
+            if any {
+                self.record_any(meeting)
+            } else {
+                self.record_now(meeting)
+            }
+        };
+        match into {
+            RecordInto::Meeting(id) => {
+                record(Some(id))?;
+                lock(&self.inner).known = true;
+                return Ok(None);
+            }
+            RecordInto::NewCall => return self.record_new(any, None).map(|()| None),
+            RecordInto::Pick => {}
+        }
+        self.check_ready()?;
+        let (call, known) = {
+            let inner = lock(&self.inner);
+            (inner.call.clone(), inner.known)
+        };
+        let now = self.now();
+        let Some(call) = call else {
+            if !any {
+                return record(None).map(|()| None);
+            }
+            let meetings = matching::meetings_on_now(now, &self.sink.calendar_now(now));
+            if meetings.is_empty() {
+                return record(None).map(|()| None);
+            }
+            let call = call_label(&self.mic_apps_now());
+            return Ok(Some(Choose { call, meetings }));
+        };
+        if known {
+            return record(None).map(|()| None);
+        }
+        // Not named yet: its window, read with no lock held.
+        let seen = self.read_call(false);
+        if let Some(title) = seen.as_ref().and_then(|s| s.title.clone()) {
+            lock(&self.inner).window = Some(title.clone());
+            let events = self.sink.events_now(call.started);
+            return match meeting_for_call(call.started, &events, Some(&title), None) {
+                Match::Meeting(id) => self.record_pick(any, RecordInto::Meeting(id)),
+                Match::Other | Match::Unmatched => self.record_new(any, seen).map(|()| None),
+            };
+        }
+        let meetings = matching::meetings_on_now(now, &self.sink.calendar_now(now));
+        if meetings.is_empty() {
+            return record(None).map(|()| None);
+        }
+        Ok(Some(Choose {
+            call: TEAMS_CALL.into(),
+            meetings,
+        }))
+    }
+
+    /// Records a call of its own, no calendar meeting's: the Teams call on now, named after its
+    /// window as `seen` read it; else Record now's any call, named after the app holding the mic.
+    /// Record with no call on arms the next call.
+    fn record_new(&self, any: bool, seen: Option<CallSeen>) -> Result<()> {
+        self.wait_recovered()?;
+        let _turn = self.turn();
+        self.ready()?;
+        let now = self.now();
+        let call = lock(&self.inner).call.clone();
+        let Some(mut call) = call else {
+            if !any {
+                self.arms.set(self.new_arm(None, ArmBy::Record, now));
+                return Ok(());
+            }
+            let apps = self.mic_apps_now();
+            let at = self.next_start(now);
+            let label = call_label(&apps);
+            let id = self
+                .sink
+                .ensure_adhoc(&stamp(at), None, &[], at, &label, ArmBy::Any);
+            self.start_part(id, at, ArmBy::Any, !apps.is_empty(), &self.sink.settings());
+            return Ok(());
+        };
+        if let Some(seen) = seen {
+            call.title = seen.title;
+            call.people = seen.people;
+        } else if call.meeting_id.is_some() {
+            // Named after the meeting it isn't: the ad-hoc meeting takes its own name.
+            call.title = None;
+        }
+        call.meeting_id = None;
+        {
+            let mut inner = lock(&self.inner);
+            inner.call = Some(call.clone());
+            inner.meeting = None;
+            inner.known = true;
+        }
+        self.record_call(&call, None, now);
         Ok(())
     }
 
@@ -3256,5 +3546,277 @@ mod tests {
             assert!(samples >= 7_000, "{track}: {samples}");
         }
         assert_eq!(made.load(Ordering::SeqCst), 0, "no window reader is made");
+    }
+
+    /// Teams' call window as a test shows it: its title (`None`: no window to read) and its
+    /// timer; its tiles name Kim Park.
+    type Shown = Arc<Mutex<(Option<String>, Option<u32>)>>;
+
+    fn window(rig: &Rig) -> Shown {
+        let shown: Shown = Arc::default();
+        let read = shown.clone();
+        rig.rec.set_teams_ui(Box::new(move || {
+            let clock = teams_ui::fake::FakeClock::new();
+            let mut ui = teams_ui::fake::FakeUi::new(&clock);
+            let (title, timer) = (read.clone(), read.clone());
+            ui.locate = Box::new(move |_| {
+                lock(&title)
+                    .0
+                    .clone()
+                    .map(|t| teams_ui::CallWindow { title: Some(t) })
+            });
+            ui.timer_s = Box::new(move |_| lock(&timer).1);
+            ui.people = Box::new(|_| Some(vec!["Kim Park".into()]));
+            Some(Box::new(ui))
+        }));
+        shown
+    }
+
+    fn show(shown: &Shown, title: Option<&str>, timer: Option<u32>) {
+        *lock(shown) = (title.map(String::from), timer);
+    }
+
+    fn the_call(rig: &Rig) -> CallInfo {
+        lock(&rig.rec.inner).call.clone().expect("a call is on")
+    }
+
+    /// TC-038's way: a call at a meeting's time is the meeting's only when its window names it.
+    #[test]
+    fn the_call_window_title_tells_which_call_it_is() {
+        let mut rig = Rig::at(TEN - 2);
+        let shown = window(&rig);
+        show(&shown, Some("Weekly sync | Microsoft Teams"), None);
+        rig.run(1, false);
+        rig.run(2, true);
+        assert_eq!(the_call(&rig).meeting_id.as_deref(), Some("sync"));
+        assert!(lock(&rig.rec.inner).known);
+        // Named: Record asks nothing.
+        assert_eq!(rig.rec.record_pick(true, RecordInto::Pick).unwrap(), None);
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == "sync"
+        ));
+        rig.run(13, false);
+        // Another call at the meeting's time: one of its own, named after its window.
+        show(&shown, Some("Sam Roe, Kim Park | Microsoft Teams"), None);
+        rig.run(2, true);
+        let call = the_call(&rig);
+        assert_eq!(call.meeting_id, None);
+        assert_eq!(call.title.as_deref(), Some("Sam Roe, Kim Park"));
+        assert_eq!(call.people, ["Kim Park"]);
+        rig.run(13, false);
+        // A window that can't be read: by its time, as before, and not known.
+        show(&shown, None, None);
+        rig.run(2, true);
+        assert_eq!(the_call(&rig).meeting_id.as_deref(), Some("sync"));
+        assert!(!lock(&rig.rec.inner).known);
+    }
+
+    /// Record from a meeting's page waits for that meeting's call: taken by the call its time
+    /// matches, whatever the window's title.
+    #[test]
+    fn record_waiting_for_a_meeting_takes_its_call_whatever_the_title() {
+        let mut rig = Rig::at(TEN - 60);
+        let shown = window(&rig);
+        show(&shown, Some("Meeting in General | Microsoft Teams"), None);
+        rig.rec.record_now(Some("sync".into())).unwrap();
+        rig.run(1, false);
+        rig.run(2, true);
+        assert_eq!(the_call(&rig).meeting_id.as_deref(), Some("sync"));
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == "sync"
+        ));
+    }
+
+    #[test]
+    fn a_rejoin_is_the_same_call_unless_the_window_shows_another() {
+        let mut rig = Rig::at(TEN - 2);
+        let shown = window(&rig);
+        show(&shown, Some("Weekly sync | Microsoft Teams"), None);
+        rig.run(1, false);
+        rig.run(2, true);
+        rig.rec.record_now(None).unwrap();
+        let call = the_call(&rig).stamp;
+        // Dropped for 5 s, back in the same meeting: one call, one part.
+        rig.run(5, false);
+        rig.run(2, true);
+        // Back with Teams showing a chat over the call (its compact view): the same.
+        rig.run(5, false);
+        show(&shown, Some("Chat | Anna Koval | Microsoft Teams"), None);
+        rig.run(2, true);
+        // Another title, but a timer saying the call began before Teams let go: the same.
+        rig.run(5, false);
+        show(&shown, Some("Anna Koval | Microsoft Teams"), Some(600));
+        rig.run(2, true);
+        assert!(rig.rec.recording());
+        assert_eq!(the_call(&rig).stamp, call);
+        rig.told();
+        // Another call taken 8 s after Teams let go: the recording ends at the release, and the
+        // next call is one of its own.
+        let released = rig.now() + 1;
+        rig.run(8, false);
+        show(&shown, Some("Sam Roe | Microsoft Teams"), Some(3));
+        rig.run(1, true);
+        let told = rig.told();
+        assert!(
+            told.iter().any(|e| matches!(e,
+                RecorderEvent::Stopped { reason: StopReason::CallEnded, at, .. } if *at == released)),
+            "{told:?}"
+        );
+        assert!(!rig.rec.recording());
+        let next = the_call(&rig);
+        assert_ne!(next.stamp, call);
+        assert_eq!(next.title.as_deref(), Some("Sam Roe"));
+        assert_eq!(next.meeting_id, None);
+    }
+
+    #[test]
+    fn a_window_moved_to_another_call_ends_the_part_when_that_one_began() {
+        let mut rig = Rig::at(TEN - 2);
+        let shown = window(&rig);
+        show(&shown, Some("Weekly sync | Microsoft Teams"), None);
+        rig.run(1, false);
+        rig.run(2, true);
+        rig.rec.record_now(None).unwrap();
+        // The part's window reader, its facts set by the test.
+        let wiring = teams_ui::Wiring::default();
+        *lock(&rig.rec.reader) = Some(super::Reading {
+            wiring: wiring.clone(),
+            handle: std::thread::spawn(|| {}),
+        });
+        let facts = |title: &str, timer: u32| {
+            *lock(&wiring.call) = teams_ui::CallFacts {
+                title: Some(title.into()),
+                timer: Some((timer, Instant::now())),
+            };
+        };
+        rig.run(300, true);
+        // Teams' compact view: Teams' page, the call's timer. Goes on.
+        facts("Chat | Anna Koval | Microsoft Teams", 300);
+        rig.run(2, true);
+        // Another name, but the timer of a call that began before the part: goes on.
+        facts("Anna Koval | Microsoft Teams", 303);
+        rig.run(2, true);
+        assert!(rig.rec.recording());
+        rig.told();
+        // A call that began 2 minutes ago, named otherwise: the part ended then, and it starts.
+        show(&shown, Some("Sam Roe | Microsoft Teams"), None);
+        facts("Sam Roe | Microsoft Teams", 120);
+        rig.run(1, true);
+        let began = rig.now() - 120;
+        let told = rig.told();
+        assert!(
+            told.iter().any(|e| matches!(e,
+                RecorderEvent::Stopped { reason: StopReason::CallEnded, at, .. } if (*at - began).abs() <= 1)),
+            "{told:?}"
+        );
+        assert_eq!(the_call(&rig).title.as_deref(), Some("Sam Roe"));
+        assert!(!rig.rec.recording());
+    }
+
+    #[test]
+    fn record_now_asks_while_a_meeting_is_on_and_it_cant_tell() {
+        // No Teams call; Zoom holds the mic; "Weekly sync" (10:00–10:30) is on.
+        let rig = Rig::at(TEN + 5 * 60);
+        *lock(&mic_holders(&rig)) = zoom();
+        let choose = rig
+            .rec
+            .record_pick(true, RecordInto::Pick)
+            .unwrap()
+            .expect("asks");
+        assert_eq!(choose.call, "Zoom call");
+        let ids: Vec<&str> = choose.meetings.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sync"]);
+        assert!(!rig.rec.recording(), "nothing started");
+        crate::plugins::testkit::contract_fixture(
+            "recording-choose.json",
+            &serde_json::json!({"recorder": rig.rec.state(), "choose": choose}),
+        );
+        // A new call, picked: a meeting of its own.
+        assert_eq!(
+            rig.rec.record_pick(true, RecordInto::NewCall).unwrap(),
+            None
+        );
+        assert_eq!(*lock(&rig.sink.labels), ["Zoom call"]);
+        rig.rec.stop();
+        // The meeting, picked: into it.
+        rig.clock.fetch_add(1000, Ordering::SeqCst);
+        let picked = RecordInto::Meeting("sync".into());
+        assert_eq!(rig.rec.record_pick(true, picked).unwrap(), None);
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, by: ArmBy::Any, .. } if meeting_id == "sync"
+        ));
+        rig.rec.stop();
+        // Record (not now) with no call on: arms the next call, asking nothing.
+        assert_eq!(rig.rec.record_pick(false, RecordInto::Pick).unwrap(), None);
+        assert!(matches!(rig.rec.state(), RecorderState::Armed(_)));
+        rig.rec.cancel();
+        // No meeting on: a new call at once, as before.
+        rig.set_clock(FREE);
+        assert_eq!(rig.rec.record_pick(true, RecordInto::Pick).unwrap(), None);
+        assert!(rig.rec.recording());
+    }
+
+    #[test]
+    fn record_during_a_teams_call_reads_its_window_when_it_isnt_named() {
+        let mut rig = Rig::at(TEN - 2);
+        let shown = window(&rig);
+        // Not read at its start, nor now, with "Weekly sync" on: asks.
+        rig.run(1, false);
+        rig.run(2, true);
+        let choose = rig
+            .rec
+            .record_pick(false, RecordInto::Pick)
+            .unwrap()
+            .expect("asks");
+        assert_eq!(choose.call, TEAMS_CALL);
+        assert_eq!(choose.meetings[0].id, "sync");
+        assert!(!rig.rec.recording());
+        // Readable now, naming another call: a call of its own, named after its window.
+        show(&shown, Some("Sam Roe | Microsoft Teams"), None);
+        assert_eq!(rig.rec.record_pick(false, RecordInto::Pick).unwrap(), None);
+        let own = format!("call:{}", stamp(TEN));
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == own
+        ));
+        assert_eq!(the_call(&rig).title.as_deref(), Some("Sam Roe"));
+        rig.rec.stop();
+        // Known now: Record again asks nothing, into the same meeting.
+        show(&shown, None, None);
+        rig.clock.fetch_add(1000, Ordering::SeqCst);
+        assert_eq!(rig.rec.record_pick(true, RecordInto::Pick).unwrap(), None);
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == own
+        ));
+        rig.rec.stop();
+        // A new call, picked during a meeting's call: its own meeting, not the meeting's.
+        rig.run(13, false);
+        rig.run(2, true);
+        assert_eq!(the_call(&rig).meeting_id.as_deref(), Some("sync"));
+        assert_eq!(
+            rig.rec.record_pick(false, RecordInto::NewCall).unwrap(),
+            None
+        );
+        let call = the_call(&rig);
+        assert_eq!(call.meeting_id, None);
+        assert!(matches!(
+            rig.rec.state(),
+            RecorderState::Recording { meeting_id, .. } if meeting_id == format!("call:{}", call.stamp)
+        ));
+    }
+
+    /// Join & record's call is its meeting's: Record during it asks nothing.
+    #[test]
+    fn join_and_record_knows_its_call() {
+        let mut rig = Rig::at(TEN - 60);
+        window(&rig);
+        rig.rec.join_record("sync".into()).unwrap();
+        rig.run(2, true);
+        assert_eq!(the_call(&rig).meeting_id.as_deref(), Some("sync"));
+        assert!(lock(&rig.rec.inner).known);
     }
 }

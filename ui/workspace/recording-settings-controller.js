@@ -41,8 +41,9 @@ const downloadShape = status => JSON.stringify((status?.models || []).map(m => [
 /**
  * `prefs`: `{get, set}` for the once-only setup and hint flags. `patch(models)`: updates the download
  * progress shown in place, true when that covered it (else the page redraws). `now`: ms.
+ * `ask(choose)`: shows Record's chooser (`chooseBody`), whose buttons are `rec-choose`.
  */
-export function createRecordingController({ state, snap, mutate, query, render, toast, route, openSettings = () => route('settings', 'meetings-recording'), openMeeting = id => route('meetings', id), prefs = null, patch = () => false, now = Date.now }) {
+export function createRecordingController({ state, snap, mutate, query, render, toast, route, openSettings = () => route('settings', 'meetings-recording'), openMeeting = id => route('meetings', id), prefs = null, patch = () => false, now = Date.now, ask = () => {} }) {
   if (!state.recording) state.recording = newRecordingView();
   const v = () => state.recording;
   let polling = null;
@@ -110,6 +111,20 @@ export function createRecordingController({ state, snap, mutate, query, render, 
 
   async function act(action, data = {}) {
     await mutate('recording_act', { action, ...data });
+  }
+
+  /** Record (`record_any`: Record now). When Connect can't tell which call this is, nothing
+   *  starts and native answers `choose`: the chooser asks, and the pick records
+   *  (`rec-choose`). */
+  async function record(action, data = {}) {
+    const out = await mutate('recording_act', { action, ...data });
+    if (out?.choose) ask(out.choose);
+    return out;
+  }
+
+  /** The tray's Record couldn't tell (`recording:choose`): the window asks. */
+  function choose(payload) {
+    if (payload && Array.isArray(payload.meetings)) ask(payload);
   }
 
   /** Whether the Record button's one-time hint is still to be seen. */
@@ -199,8 +214,14 @@ export function createRecordingController({ state, snap, mutate, query, render, 
   async function handle(action, el = {}) {
     const d = el.dataset || {};
     switch (action) {
-      case 'rec-record': return act('record');
-      case 'rec-record-any': return act('record_any');
+      case 'rec-record': return record('record');
+      case 'rec-record-any': return record('record_any');
+      // A pick in the chooser. With a Teams call on Record and Record now are the same, and with
+      // none only Record now asks: Record now records the pick either way.
+      case 'rec-choose': {
+        el.closest?.('dialog')?.close();
+        return record('record_any', d.new ? { asNew: true } : { meetingId: d.id });
+      }
       case 'rec-hint-dismiss': prefs?.set(HINT_SEEN, '1'); return render();
       case 'rec-join': return act('join_record', { meetingId: d.id });
       case 'rec-stop': return act('stop');
@@ -245,5 +266,5 @@ export function createRecordingController({ state, snap, mutate, query, render, 
     }
   }
 
-  return { handle, live, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, hint, menuOpened, on: () => featureOn({ snapshot: snap() }, 'recording') };
+  return { handle, choose, live, load, refresh, setUp, maybeSetUp, forgetSetUp, featureRemoved, modelsSize, hint, menuOpened, on: () => featureOn({ snapshot: snap() }, 'recording') };
 }

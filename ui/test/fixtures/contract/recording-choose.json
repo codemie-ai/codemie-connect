@@ -1,0 +1,16 @@
+{
+  "choose": {
+    "call": "Zoom call",
+    "meetings": [
+      {
+        "end": 1800009000,
+        "id": "sync",
+        "start": 1800007200,
+        "title": "Weekly sync"
+      }
+    ]
+  },
+  "recorder": {
+    "state": "idle"
+  }
+}

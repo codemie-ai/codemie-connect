@@ -4,7 +4,8 @@
 //! back doesn't move it; the wall clock running ahead of the awake one by over [`SLEPT_MS`] means
 //! the computer slept, and the recording closes when it was last seen awake. Then, while the
 //! feature is on, it asks the detector (no lock held) and tells the [`Recorder`] what its answers
-//! mean, and lets an any-call part see who holds the microphone ([`Recorder::any_tick`]). While
+//! mean, lets a Teams call's part check its window still shows that call ([`Recorder::call_tick`]),
+//! and lets an any-call part see who holds the microphone ([`Recorder::any_tick`]). While
 //! the feature is off a step is one cached check; a part still recording closes.
 use super::detect::{CallDetector, CallEvent, CallTracker};
 use super::Recorder;
@@ -53,8 +54,15 @@ impl Watcher {
             Some(CallEvent::Ended { at }) => {
                 recorder.call_ended((wall_ms - (awake_ms - at)).div_euclid(1000))
             }
+            // The same call, or the next one: Teams' call window tells.
+            Some(CallEvent::Resumed { released }) => recorder.call_resumed(
+                (wall_ms - (awake_ms - released)).div_euclid(1000),
+                wall_ms.div_euclid(1000),
+            ),
             None => {}
         }
+        // A recorded call's window moved to another call while Teams kept the microphone.
+        recorder.call_tick(wall_ms.div_euclid(1000));
         // Record now's any call ends a while after the other apps let go of the microphone.
         recorder.any_tick(wall_ms.div_euclid(1000));
     }

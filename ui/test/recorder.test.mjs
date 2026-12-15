@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { recorderView } from '../workspace/recorder-model.js';
-import { recorderControl, micMenu } from '../workspace/view-recorder.js';
+import { recorderControl, micMenu, chooseBody, CHOOSE_TITLE } from '../workspace/view-recorder.js';
 
 const NOW = Date.parse('2026-12-11T09:40:00Z');
 const MIN = 60_000;
@@ -254,17 +254,65 @@ test('with no live lines the popover listens, and says so when the transcript co
   assert.doesNotMatch(recorderControl(recorderView(state({ recorder: recording({ live: { mode: 'after' } }), recording: { lines: [{ who: 'You', text: 'stale' }] } }), NOW)), /stale|Listening/);
 });
 
-/** A recording controller over fakes: `calls` records its writes and renders, `saved` its prefs. */
-function recHarness(saved = {}) {
-  const calls = { mutate: [], render: 0 };
+/** A recording controller over fakes: `calls` records its writes, renders and choosers asked,
+ *  `saved` its prefs; `answers` are native's answers to the writes, in turn (else `{}`). */
+function recHarness(saved = {}, answers = []) {
+  const calls = { mutate: [], render: 0, asked: [] };
   const prefs = { get: key => saved[key] || '', set: (key, value) => { saved[key] = value; } };
   const ctl = createRecordingController({
     state: { recording: newRecordingView() }, snap: () => ({ features: ['recording'] }),
-    mutate: async (op, data) => { calls.mutate.push([op, data]); return {}; }, query: async () => ({}),
+    mutate: async (op, data) => { calls.mutate.push([op, data]); return answers.shift() || {}; }, query: async () => ({}),
     render: async () => { calls.render++; }, toast: () => {}, route: () => {}, prefs,
+    ask: choose => calls.asked.push(choose),
   });
   return { ctl, calls, saved };
 }
+
+const choose = { call: 'Zoom call', meetings: [{ id: 'sync', title: 'Weekly <sync>', start: Date.parse('2026-12-11T10:00:00Z') / 1000, end: Date.parse('2026-12-11T10:30:00Z') / 1000 }] };
+
+test('Record that can’t tell which call this is asks, and the pick records', async () => {
+  const { ctl, calls } = recHarness({}, [{ recorder: { state: 'idle' }, choose }]);
+  await ctl.handle('rec-record-any', { dataset: {} });
+  assert.deepEqual(calls.asked, [choose], 'the chooser opens with native’s choice');
+  let closed = 0;
+  const inDialog = dataset => ({ dataset, closest: sel => (sel === 'dialog' ? { close: () => { closed++; } } : null) });
+  await ctl.handle('rec-choose', inDialog({ id: 'sync' }));
+  await ctl.handle('rec-choose', inDialog({ new: '1' }));
+  assert.equal(closed, 2, 'each pick closes the chooser');
+  assert.deepEqual(calls.mutate, [
+    ['recording_act', { action: 'record_any' }],
+    ['recording_act', { action: 'record_any', meetingId: 'sync' }],
+    ['recording_act', { action: 'record_any', asNew: true }],
+  ]);
+  assert.equal(calls.asked.length, 1, 'a pick that records asks nothing more');
+});
+
+test('the tray’s Record that can’t tell opens the chooser in the window', () => {
+  const { ctl, calls } = recHarness();
+  ctl.choose(choose);
+  ctl.choose(null);
+  ctl.choose({ call: 'Call' });
+  assert.deepEqual(calls.asked, [choose], 'only a choice with its meetings');
+});
+
+test('the chooser offers the meetings on now, then a new call named as it will be saved', () => {
+  const html = chooseBody(choose, 'UTC');
+  const options = [...html.matchAll(/<button[^>]*data-action="rec-choose"[^>]*>[^]*?<\/button>/g)].map(m => m[0]);
+  assert.equal(options.length, 2);
+  assert.match(options[0], /data-id="sync"/);
+  assert.match(options[0], /Weekly &lt;sync&gt;/, 'the title is escaped');
+  assert.match(options[0], /10:00–10:30 · on your calendar/);
+  assert.match(options[1], /data-new="1"/);
+  assert.match(options[1], /A new call[^]*Saved as “Zoom call”, a meeting of its own/);
+  assert.ok(html.includes(`aria-label="${CHOOSE_TITLE}"`), html);
+  assert.match(chooseBody({ meetings: [] }), /Saved as “Call”/, 'a new call is always offered');
+  // Native's own answer (written by the recorder's Rust test).
+  const native = JSON.parse(readFileSync(new URL('./fixtures/contract/recording-choose.json', import.meta.url), 'utf8'));
+  assert.equal(native.recorder.state, 'idle', 'nothing started');
+  const real = chooseBody(native.choose, 'UTC');
+  assert.match(real, /data-id="sync"[^]*Weekly sync[^]*10:00–10:30 · on your calendar/);
+  assert.match(real, /Saved as “Zoom call”/);
+});
 
 test('Record now asks native to record any call, as Record asks for the next Teams call', async () => {
   const { ctl, calls } = recHarness();

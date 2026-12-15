@@ -56,7 +56,7 @@ import { createPluginHost, internalRoute, openableUrl } from '../plugins/host.js
 import { createPluginsController } from './settings-plugins.js';
 import { createRecordingController } from './recording-settings-controller.js';
 import { clockOf, recorderView } from './recorder-model.js';
-import { popLines } from './view-recorder.js';
+import { popLines, chooseBody, CHOOSE_TITLE } from './view-recorder.js';
 import { liveScroll } from './live-scroll.js';
 import { liveRows } from './view-meeting-sources.js';
 import { modelProgress, progressText, setupSheet } from './view-recording-setup.js';
@@ -1921,12 +1921,19 @@ const meetingsUi = store && createMeetingsController({
 // ---------------------------------------------------------------- meeting recording
 
 const recordingPrefs = { get: key => localPref(key, ''), set: setLocalPref };
+/** Record's chooser: one at a time, the newest choice in it. */
+function askWhatToRecord(choose) {
+  document.querySelector('.rec-choose-modal')?.close();
+  const dialog = openModal({ title: CHOOSE_TITLE, body: chooseBody(choose, snap()?.settings?.timeZone), submit: null, size: 'sm' });
+  dialog.classList.add('rec-choose-modal');
+}
 const recordingUi = store && createRecordingController({
   state, snap, mutate, query: (op, data) => store.query(op, data), render, toast, route,
   openSettings: () => route('settings', 'meetings-recording'),
   openMeeting: id => meetingsUi.open(id),
   prefs: recordingPrefs,
   patch: patchRecordingProgress,
+  ask: askWhatToRecord,
 });
 /** New live lines (`recording:live`): the popover's last three and the meeting's Transcript tab
  *  change in place, without drawing the page again. */
@@ -3680,6 +3687,8 @@ async function boot() {
   };
   for (const name of ['workspace:changed', 'connection:changed']) await listen(name, scheduleRefresh);
   await listen('recording:live', event => liveHeard(event.payload || {}));
+  // The tray's Record couldn't tell which call this is: the window asks.
+  await listen('recording:choose', event => recordingUi?.choose(event.payload));
   // The plugin manager finished a reload: what loaded and what didn't (and why) is read again, so
   // frames, sidebar pages and "Didn’t load" follow without reopening Settings.
   // The snapshot is read again too, so its `features` follow a plugin turned on or off.

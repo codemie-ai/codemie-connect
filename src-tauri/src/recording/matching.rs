@@ -79,6 +79,79 @@ pub fn meeting_on_now(now: i64, events: &[Record]) -> Option<String> {
         .map(|(e, _)| e.id.clone())
 }
 
+/// A calendar meeting on now, as Record's chooser shows it (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingOnNow {
+    pub id: String,
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+}
+
+/// Every meeting among `events` on at `now`, as [`meeting_on_now`] counts it, soonest start
+/// first: what Record asks between when it can't tell.
+pub fn meetings_on_now(now: i64, events: &[Record]) -> Vec<MeetingOnNow> {
+    let early = MATCH_EARLY_MIN * 60;
+    let mut on: Vec<MeetingOnNow> = events
+        .iter()
+        .filter_map(|e| {
+            let (start, end) = (time(&e.data["start"])?, time(&e.data["end"])?);
+            (now >= start - early && now < end).then(|| MeetingOnNow {
+                id: e.id.clone(),
+                title: e.data["title"].as_str().unwrap_or_default().to_string(),
+                start,
+                end,
+            })
+        })
+        .collect();
+    on.sort_by_key(|m| (m.start, m.end));
+    on.dedup_by(|a, b| a.id == b.id);
+    on
+}
+
+/// Teams' own pages: a window titled after one shows Teams (its compact call bar over a chat,
+/// say), not which call it is.
+const TEAMS_PAGES: [&str; 11] = [
+    "activity",
+    "chat",
+    "teams",
+    "calendar",
+    "calls",
+    "files",
+    "onedrive",
+    "apps",
+    "communities",
+    "copilot",
+    "meet",
+];
+
+/// The call's name from its window's title: "Weekly sync | Microsoft Teams" is "Weekly sync".
+/// `None` when the title is only Teams' name or names one of its own pages ("Chat | …").
+pub fn call_title(raw: &str) -> Option<String> {
+    let mut parts: Vec<&str> = raw
+        .split(" | ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    while parts
+        .last()
+        .is_some_and(|p| p.to_lowercase().starts_with("microsoft teams"))
+    {
+        parts.pop();
+    }
+    let first = parts.first()?.to_lowercase();
+    if TEAMS_PAGES.contains(&first.as_str()) {
+        return None;
+    }
+    Some(parts.join(" | "))
+}
+
+/// Whether two call names are the same, case and spacing aside.
+pub fn same_title(a: &str, b: &str) -> bool {
+    words(a) == words(b)
+}
+
 /// Lowercase words, one space apart, for comparing a window title with a meeting's.
 fn words(s: &str) -> String {
     s.split_whitespace()
@@ -210,6 +283,42 @@ mod tests {
             meeting_for_call(TEN + 58 * 60, &events, None, None),
             meeting("next")
         );
+    }
+
+    #[test]
+    fn call_title_drops_teams_and_its_pages() {
+        let t = |raw: &str| call_title(raw);
+        assert_eq!(
+            t("Weekly sync | Microsoft Teams").as_deref(),
+            Some("Weekly sync")
+        );
+        assert_eq!(
+            t("Sam Roe, Kim Park | Microsoft Teams (work or school)").as_deref(),
+            Some("Sam Roe, Kim Park")
+        );
+        assert_eq!(t("Weekly sync").as_deref(), Some("Weekly sync"));
+        // Teams' own pages say nothing about the call.
+        assert_eq!(t("Chat | Anna Koval | Microsoft Teams"), None);
+        assert_eq!(t("Calendar | Microsoft Teams"), None);
+        assert_eq!(t("Microsoft Teams"), None);
+        assert_eq!(t("  "), None);
+        assert!(same_title("Weekly  SYNC", "weekly sync"));
+        assert!(!same_title("Weekly sync", "Daily sync"));
+    }
+
+    #[test]
+    fn meetings_on_now_lists_every_one_soonest_first() {
+        let events = [
+            event("late", "Late", TEN + 5 * 60, 30),
+            event("sync", "Sync", TEN, 60),
+            event("over", "Over", TEN - 60 * 60, 30),
+        ];
+        let on = meetings_on_now(TEN + 60, &events);
+        let ids: Vec<&str> = on.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sync", "late"]);
+        assert_eq!(on[0].title, "Sync");
+        assert_eq!((on[0].start, on[0].end), (TEN, TEN + 3600));
+        assert!(meetings_on_now(TEN + 2 * 3600, &events).is_empty());
     }
 
     #[test]
