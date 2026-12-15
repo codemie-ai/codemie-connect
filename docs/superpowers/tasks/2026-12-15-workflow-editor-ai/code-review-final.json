@@ -1,0 +1,759 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001..CR-012 resolved, 0 blocking, confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "12 blocking of 23; 3 decisions needed"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001..CR-012 resolved, 0 blocking, confidence high"
+    }
+  ],
+  "reviewed_head": "4a1cdf1954ef4aa9ee7225906dcb262ae3f56869",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 12 blocking findings in the fix set: all 12 resolved - 9 code findings confirmed in the source at HEAD e769e098 with the fix-up diff, and CR-003, CR-004, CR-005 resolved by id-mapped requester decisions, each also implemented. No new findings by contract; the 11 advisory findings were not in the fix set and were not re-checked.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 9,
+    "moot": 0,
+    "decided": 3,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 202,
+      "title": "Build renumbers saved outcome ids",
+      "problem": "lay_over discards the current workflow's outcomes and gives the rebuilt ones ids outcome-1..n. On a saved workflow those ids can already have named different outcomes, and run decisions carry outcome_id (run.rs:224) which send_mode_for resolves by id (rules.rs:606).",
+      "impact": "After rebuilding and saving, a pending approval or run naming an old id can resolve to a different outcome or to none. Reachability unconfirmed: whether an in-flight approval re-reads the outcome by id after a save was not traced.",
+      "recommendation": "In lay_over, never give a rebuilt outcome an id that named a different outcome in current: mint ids past the highest existing outcome-N (or keep a current id only for the same outcome), and add a test that rebuilding a saved workflow does not reuse its outcome ids for different outcomes.",
+      "status": "resolved",
+      "check_notes": "lay_over numbers rebuilt outcomes past the highest saved outcome-N (describe.rs:199-213); test rebuild_never_reuses_saved_outcome_ids_for_other_outcomes",
+      "fix": {
+        "change": "lay_over numbers rebuilt outcomes past the highest outcome-N of current, so saved ids are never reused",
+        "test": "describe::tests::rebuild_never_reuses_saved_outcome_ids_for_other_outcomes"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 254,
+      "title": "Reply-field clearing with outcomes untested",
+      "problem": "ground() clears report, createTasks, draftReply, writeReplyMode and postTarget when the build has outcomes, but every describe test starts from budget_output() whose deliver is only {today, notify}, so the block is never exercised.",
+      "impact": "If the clearing were dropped or narrowed, a Claude answer that ignores the prompt rule would fail validate with outcomes.0 and Build would show Couldn't build the steps, with every test still green. Consumer: the editor's Build steps.",
+      "recommendation": "Add a describe.rs test whose Claude output has outcomes plus deliver {report, draftReply, writeReplyMode, postTarget, createTasks}, and assert the request succeeds with all of them cleared.",
+      "status": "resolved",
+      "check_notes": "test outcomes_clear_the_reply_fields drives report/createTasks/draftReply/writeReplyMode/postTarget with outcomes and asserts each cleared",
+      "fix": {
+        "change": "test-only: outcomes plus report/createTasks/draftReply/writeReplyMode/postTarget succeed with the reply fields cleared",
+        "test": "describe::tests::outcomes_clear_the_reply_fields"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 280,
+      "title": "Unknown chats reported under the wrong field",
+      "problem": "The spec says unresolved[].field uses native's error field names; native validate reports chat errors under \"read\" (rules.rs:1035-1044), but ground() reports unknown chats as field \"chats\", which is the validate_tolerating slot name (rules.rs:1040) and what the UI maps (view-automations.js:1923).",
+      "impact": "The response contract deviates from the spec's wording; the two spec rules (error field names vs. slot names) disagree for chats, so which is right needs the author's intent.",
+      "recommendation": "Decide whether unresolved[].field for a chat is native's error field (\"read\") as the spec says, or the validate_tolerating slot name (\"chats\"). If \"read\", change ground() and map it in view-automations.js unresolvedId; otherwise amend the spec.",
+      "status": "decided",
+      "check_notes": "decision mapped in fix_evidence (report under \"read\" with index); ground() and unresolvedId now use \"read\", test asserts field and index",
+      "fix": {
+        "change": "unknown chats reported as field \"read\" with the chat index; view-automations unresolvedId maps read to the Read step card",
+        "test": "describe::tests::describe_clears_unknown_chats_checks_and_non_mail_outcomes; automations.test.mjs build_filled_senders_show_the_name_beside_the_address_and_unknown_chats_flag_read"
+      },
+      "decision": {
+        "outcome": "Report unknown chats under field \"read\" (native's validate field name), with the chat's index.",
+        "rationale": "The spec says unresolved fields use native's error field names, so errorTarget focuses the Read card."
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 291,
+      "title": "Domain and Teams senders bypass grounding",
+      "problem": "ground() `continue`s for any sender starting with '@' or looking like a domain, and for every non-mail event sender (Teams display names); trigger channels are never grounded either. The spec (Grounding, AC3) says every other sender not in the lists is cleared and reported.",
+      "impact": "A domain or a Teams sender name Claude returns reaches the draft unreported, widening a trigger to a whole domain or to a name nobody confirmed. Grounding is a required spec behaviour, partly met.",
+      "recommendation": "Decide whether domain senders, Teams display-name senders and channel names may pass through Build ungrounded. Either clear and report them (Teams names could be checked against known chat member names) or amend the spec to allow them explicitly.",
+      "status": "decided",
+      "check_notes": "decision mapped in fix_evidence (ground every sender kind); ground() now grounds domains, Teams names and channels, with tests",
+      "fix": {
+        "change": "ground() keeps a domain only when a known address is in it, a Teams name only on an exact known-person name, a channel only when its id was sent; others cleared and reported",
+        "test": "describe::tests::domain_senders_are_grounded_and_dotted_names_resolve_by_name; describe::tests::teams_names_and_channels_are_grounded"
+      },
+      "decision": {
+        "outcome": "Ground every sender kind: keep a domain sender only when a known person's address is in that domain, keep a Teams sender name only when it exactly matches a known person name, keep a channel only when its id is among the chat/channel ids the editor sent; clear and report anything else with a hint.",
+        "rationale": "The spec rule \"never invent; clear and report\" applies to every sender kind."
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 303,
+      "title": "Name-resolved sender hides the name",
+      "problem": "When a sender is resolved by name, ground() overwrites it with the bare address (`*s = p.address.clone()`), and the Match step renders only the auto-senders text, so the name is not shown beside the address as the spec requires for builder-filled senders.",
+      "impact": "The user cannot see which name Build mapped to which address; the spec's display requirement is partly met (mentions comply, senders do not).",
+      "recommendation": "Decide how \"a builder-filled sender always shows its address beside the name\" is met when the record stores only addresses: e.g. return the matched name and render it beside the address in the Match step, or accept address-only display and amend the spec.",
+      "status": "decided",
+      "check_notes": "decision mapped in fix_evidence (\"Name <address>\" beside senders); senderNames renders it in the Match step, view test added",
+      "fix": {
+        "change": "Match step shows 'Name <address>' beside the senders field for senders found in Build's people list",
+        "test": "automations.test.mjs build_filled_senders_show_the_name_beside_the_address_and_unknown_chats_flag_read"
+      },
+      "decision": {
+        "outcome": "A sender resolved by name shows \"Name <address>\" in the editor, beside the address.",
+        "rationale": "Spec AC3 shows the address beside the name."
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 349,
+      "title": "Dotted names misread as domains",
+      "problem": "looks_like_domain is `contains('.') && no whitespace`, so a sender name like \"J.Smith\" or \"Dr.Ivanova\" is classed as a domain and skipped (`continue`) instead of going through by_name. Same root cause as CR-004.",
+      "impact": "Such a name is kept as a bogus sender that never matches mail, or fails validate and the whole Build; either way no candidate hint is shown. Trigger: a description naming someone in dotted form.",
+      "recommendation": "Tighten looks_like_domain (e.g. require a lowercase alphabetic TLD of 2+ characters, or a leading '@' for domains) so names like \"J.Smith\" go through by_name; add a test.",
+      "status": "resolved",
+      "check_notes": "looks_like_domain requires lower-case labels and an alphabetic TLD of 2+; test resolves \"J.Smith\" by name",
+      "fix": {
+        "change": "looks_like_domain needs lower-case labels and an alphabetic TLD of 2+ letters, so J.Smith resolves by name",
+        "test": "describe::tests::domain_senders_are_grounded_and_dotted_names_resolve_by_name"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/help_write.rs",
+      "title": "Help request building is untested",
+      "problem": "No help_write.rs test reads spec.input, and only the prompt kind's schema is checked: sanitize_text on the user's text, the outcomeName context, and the 500/1000 maxLength schemas for outcomeWhen/replyInstruction are unverified (regression gap).",
+      "impact": "Dropping sanitize_text (letting an injected </text> close the data block), losing outcomeName, or a wrong per-kind schema would ship unnoticed. Consumer: helpWrite in automations-controller.js for the Decide prompt and outcome fields.",
+      "recommendation": "In help_write.rs tests assert fake.calls()[0].input escapes an injected '</text><system>', that context.outcomeName reaches the input for outcomeWhen/replyInstruction, and that the schema maxLength is 500 for outcomeWhen and 1000 for replyInstruction.",
+      "status": "resolved",
+      "check_notes": "help_write test asserts sanitized text, context.outcomeName in input, and maxLength 500/1000 per kind",
+      "fix": {
+        "change": "test-only: help_write input escapes </text>, carries outcomeName, schema caps 500/1000",
+        "test": "help_write::tests::help_write_sanitizes_text_and_passes_the_outcome_name_with_per_kind_caps"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/known.rs",
+      "line": 44,
+      "title": "Stale connection id fails Build with needs_login",
+      "problem": "known_people returns an empty list only when the workspace has no connection_id; when it keeps one whose connection row is gone, `r.connection(&cid)?` returns needs_login (repository.rs:534) and Build fails before Claude runs, contrary to the spec's no-needs_login rule.",
+      "impact": "Build steps is unusable until the user reconnects, instead of building with every person unresolved. Reachability unconfirmed: whether sign-out can leave a dangling connection_id was not traced.",
+      "recommendation": "Treat a missing connection row like no connection: `let Ok(c) = r.connection(&cid) else { return Ok(Vec::new()); };` and add a test with a workspace whose connection_id has no row.",
+      "status": "resolved",
+      "check_notes": "known_people maps needs_login from a missing connection row to an empty list (known.rs:45-49); test added",
+      "fix": {
+        "change": "known_people treats a needs_login from a missing connection row as no connection (empty list)",
+        "test": "known::tests::a_connection_id_without_its_row_gives_an_empty_list"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src-tauri/src/workspace/automations/known.rs",
+      "line": 142,
+      "title": "Grounding uses the 200-capped people list",
+      "problem": "known_people sorts outbound-first then by name and truncates to 200; automation_describe grounds senders and mentions against that capped list (describe.rs:155).",
+      "impact": "For an account with more than 200 known people, an explicitly named address past the cap is cleared as unresolved, and a name whose namesake falls past the cap resolves as unique to the wrong address.",
+      "recommendation": "Ground senders and mentions against the full filtered list and apply MAX_KNOWN_PEOPLE only to the people list returned to the editor; add a test with more than 200 people where the named address or a namesake sorts past the cap.",
+      "status": "resolved",
+      "check_notes": "truncate removed from collect_known_people; describe.rs caps only the returned people list; no other caller; 206-person test",
+      "fix": {
+        "change": "known_people is uncapped; automation_describe caps only the returned people list at MAX_KNOWN_PEOPLE",
+        "test": "describe::tests::grounding_sees_people_past_the_returned_cap; known::tests::known_people_keeps_everyone_outbound_first_then_by_name"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 325,
+      "title": "Build drops current, loses saved workflow fields",
+      "problem": "buildSteps omits current when toAutomation(current) throws (e.g. an invalid cost cap or an interval that isn't a number yet). Native lay_over then starts from Automation::default with enabled false and id \"\", and the controller replaces the form with draftFromAutomation(result.automation), overwriting the hidden auto-id with ''.",
+      "impact": "Building while editing a saved workflow with one unconvertible field loses its id, on/off state, profile/model, cost cap, template, category and reference folders; Save then creates a duplicate workflow. Breaks spec Subset schema and AC9.",
+      "recommendation": "Never let Build replace fields outside the builder subset: when toAutomation(current) throws, either refuse Build with the conversion error shown, or merge the result back over the form draft keeping id, enabled, profile/model, cost cap, template, category and reference folders. Add a controller test editing a saved workflow with an invalid cost cap.",
+      "status": "resolved",
+      "check_notes": "buildSteps keeps id, enabled, profile, model, cap, templateId, category, catchUp, extraRefDirs from the form draft; invalid-cap controller test",
+      "fix": {
+        "change": "buildSteps keeps id, enabled, profile, model, cap, template, category, catchUp and reference folders from the form draft over the result",
+        "test": "automations-controller.test.mjs build_keeps_saved_workflow_fields_when_the_draft_does_not_convert"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 337,
+      "title": "Build does not replace editor state",
+      "problem": "The spec says editor-only state is replaced on Build; buildSteps mutates the same editorState (unresolved, people, suggestion) and never resets `added`.",
+      "impact": "Steps added but still empty (Read, Check) stay shown after a Build that did not use them; the spec's Form model requirement is partly met.",
+      "recommendation": "On a successful Build replace the editor-only state: reset added (and any other editor-only fields) alongside unresolved/people/suggestion, keeping the generation counter, and add a test that an added-but-empty step does not survive a Build.",
+      "status": "resolved",
+      "check_notes": "buildSteps resets es.added on success with unresolved/people/suggestion; test build_replaces_steps_added_but_unused",
+      "fix": {
+        "change": "a successful Build resets editorState.added",
+        "test": "automations-controller.test.mjs build_replaces_steps_added_but_unused"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1127,
+      "title": "Pipeline add/remove actions untested",
+      "problem": "No test dispatches automation-add-step, automation-add-outcome or automation-remove-outcome; ui/test/automations.test.mjs only matches their data-action attributes in rendered HTML (regression gap).",
+      "impact": "A broken index comparison or a renamed data-index would stop users adding steps or remove the wrong outcome with every test green. Consumer: the Outcomes Remove/Add buttons and the + Add step menu.",
+      "recommendation": "In ui/test/automations-controller.test.mjs dispatch automation-remove-outcome (index 0 of two cards; assert the second card remains as auto-outcome-0), automation-add-step 'check' (Check step shown) and automation-add-outcome (a new outcome card).",
+      "status": "resolved",
+      "check_notes": "controller test dispatches automation-add-step check, automation-remove-outcome index 0 and automation-add-outcome",
+      "fix": {
+        "change": "add-step/add-outcome/remove-outcome read the form through formDataOf; tests dispatch all three",
+        "test": "automations-controller.test.mjs pipeline_actions_add_a_step_and_add_or_remove_an_outcome"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 124,
+      "title": "Long description silently truncated",
+      "problem": "sanitize_text caps the description at DESCRIPTION_MAX (4,000) and the describe textarea (view-automations.js:2082) has no maxlength or notice.",
+      "impact": "Trigger: a description longer than 4,000 characters; Build uses only its first part without telling the user. Rare for a workflow description.",
+      "recommendation": "Add maxlength 4000 and a counter to the describe textarea, or say in the result that the description was shortened.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 238,
+      "title": "Checks without outcomes fail the whole Build",
+      "problem": "ground() clears checks only on a non-mail trigger; a mail_from build with checks but zero outcomes reaches validate, whose checks error has no index and is not tolerated. Same root cause as CR-015.",
+      "impact": "Trigger: Claude returns checks without outcomes against its prompt; Build fails with Couldn't build the steps instead of dropping the checks. Workaround: build again.",
+      "recommendation": "Clear checks when !mail || !a.has_outcomes() and report them as unresolved checks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 263,
+      "title": "Excess or duplicate checks fail the whole Build",
+      "problem": "DESCRIBE_SCHEMA has no maxItems on checks and ground() neither dedupes nor trims, so more than 3 checks or a repeated check fails validate (rules.rs:951). Same root cause as CR-014.",
+      "impact": "Trigger: Claude returns 4+ or duplicate offered checks despite the prompt's at-most-3 rule; the whole Build is rejected instead of trimmed. Workaround: build again.",
+      "recommendation": "Dedupe checks by (plugin, id) and truncate to 3 in ground(), reporting each dropped one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 277,
+      "title": "Sanitized ids can never match on grounding",
+      "problem": "Claude sees chat ids and check plugin/id through sanitize_line (angle brackets replaced, control characters dropped, capped at 300/100), but ground() compares its answer with the raw request values.",
+      "impact": "Trigger: an id containing < or >, control characters, edge whitespace, or longer than the cap; that chat or check is dropped as not in your list. Graph chat ids and plugin ids normally contain none of these.",
+      "recommendation": "Compare against the same sanitized form shown to Claude (map back to the raw id), or skip offering ids sanitize would alter.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src-tauri/src/workspace/automations/describe.rs",
+      "line": 318,
+      "title": "Empty mention yields a spurious hint",
+      "problem": "A mention object with empty name and email goes to by_name(people, \"\"), which finds nobody, so it is reported unresolved with the hint \"Description said: \".",
+      "impact": "Trigger: Claude sends an empty mention object instead of omitting the optional key; an amber highlight appears for a mention nobody asked for.",
+      "recommendation": "If both name and email are blank, set o.mention = None and continue without reporting.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/test/browser/workspace-e2e.mjs",
+      "line": 601,
+      "title": "E2E mock hard-codes the widget cap",
+      "problem": "The automation_toggle/save mock uses `w.layout.length < 16` rather than a constant mirroring native MAX_WIDGETS.",
+      "impact": "No behaviour consequence today; the mock can silently drift from place_today_card if MAX_WIDGETS changes.",
+      "recommendation": "Use one named constant for the cap in the mock, next to a comment pointing at native MAX_WIDGETS.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/test/browser/workspace-e2e.mjs",
+      "line": 655,
+      "title": "E2E mock lacks automation_help_write",
+      "problem": "The e2e bridge implements automation_describe and lists it as non-mutating, but has no automation_help_write and does not list it in the no-revision-bump set.",
+      "impact": "No browser flow clicks Help me write today; the first one added will fail with Mock does not implement.",
+      "recommendation": "Add an automation_help_write mock and list it beside automation_describe in the non-mutating ops.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 290,
+      "title": "Re-render while busy reads an empty form",
+      "problem": "While a run is in flight the #auto-pipeline fieldset is disabled, so its controls are absent from FormData; refreshEditor without an explicit change rebuilds the draft from that near-empty FormData.",
+      "impact": "Reachability unconfirmed: every in-dialog trigger found is inside the disabled fieldset or passes current explicitly; an external re-render during a run would wipe the form.",
+      "recommendation": "Have refreshEditor keep the last draft (or skip re-rendering) while editorState.busy is set.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 314,
+      "title": "Build lacks Help's busy recheck after await",
+      "problem": "buildSteps neither checks editorState.busy nor re-checks the dialog after `await claudeReadyFor(...)`, unlike helpWrite; it captures editorState only after the await.",
+      "impact": "Trigger: Build clicked again, or the dialog reopened, while the Claude-choice prompt is open; a second paid run starts or an in-flight Help result is discarded. The Build button itself is disabled once busy is set.",
+      "recommendation": "Mirror helpWrite: return if es.busy before the await, capture es before it, and return if es !== editorState || es.busy after it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 316,
+      "title": "Readiness checked for draft profile, not route",
+      "problem": "claudeReadyFor({ai: {profile: current.profile}}) returns true whenever the draft names a profile, but native Build and Help run on route(Purpose::Automation) and ignore the draft's profile.",
+      "impact": "Trigger: a draft with its own profile while no automation route or default profile is set; native may return needs_choice as a Build error instead of prompting. Reachability unconfirmed.",
+      "recommendation": "Check readiness for the automation route (pass no draft profile) so ensureClaudeChoice runs when the route needs a choice.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "ui/workspace/automations-controller.js",
+      "line": 1141,
+      "title": "Unresolved hints not reindexed on outcome removal",
+      "problem": "automation-remove-outcome filters the outcome out of the draft but leaves editorState.unresolved entries keyed by outcome index untouched.",
+      "impact": "Trigger: after a Build left a later outcome's mention unresolved, the user removes an earlier outcome; the highlight and hint move onto a different card or past the end.",
+      "recommendation": "Drop unresolved entries for the removed index and decrement those above it when removing an outcome.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Pipeline: Describe box + Build above When>Match>Read>Check>Decide>Outcomes>Do; one-line summaries; unused steps hidden",
+      "status": "pass",
+      "notes": "describeBox + stepCard in automationEditor; view test"
+    },
+    {
+      "kind": "spec",
+      "item": "+ Add step offers Read, Check, Outcomes; Check and Outcomes only for mail",
+      "status": "pass",
+      "notes": "ADDABLE_STEPS filtered by mail; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Match/When/Decide hold their listed fields",
+      "status": "pass",
+      "notes": "whenBody/matchBody split; instructions in Decide with outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "Do deliveries with/without outcomes; adding Outcomes clears report, reply mode, postTarget",
+      "status": "pass",
+      "notes": "withOutcomeAdded; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Form model: auto-* ids round-trip; editor-only state via editorCtx, replaced on Build, cleared on Save",
+      "status": "partial",
+      "notes": "Build mutates editorState in place and never resets added (CR-011)"
+    },
+    {
+      "kind": "spec",
+      "item": "Outcomes get indexed inputs plus a UI-minted hidden id",
+      "status": "pass",
+      "notes": "outcomeCard + mintOutcomeId; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Build/Help results carry generation and are dropped when stale; pipeline read-only while Build runs",
+      "status": "pass",
+      "notes": "stale() checks; disabled fieldset; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Help suggestion keyed by field id and outcome id, discarded on rebuild",
+      "status": "pass",
+      "notes": "es.suggestion; test"
+    },
+    {
+      "kind": "spec",
+      "item": "errorTarget maps outcomes.<i> to its card and checks to the Check card",
+      "status": "pass",
+      "notes": "fieldId regex; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Outcome cards edit name, When, reply instruction and @mention from people list",
+      "status": "pass",
+      "notes": "outcomeCard + mentionOptions; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Send mode shows only Ask me; Send automatically disabled",
+      "status": "pass",
+      "notes": "outcomeSendMode; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Checks become a step card of list_checks toggles",
+      "status": "pass",
+      "notes": "checksBody in step('check')"
+    },
+    {
+      "kind": "spec",
+      "item": "A builder-filled sender or mention always shows its address beside the name",
+      "status": "partial",
+      "notes": "name-resolved sender replaced by bare address (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "Build steps: fills form unsaved; unresolved highlighted with hint; failure keeps form with reason; spinner",
+      "status": "pass",
+      "notes": "buildSteps + describeBox; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Help me write: Accept / Keep mine; one run per editor; prompt within 4,000",
+      "status": "pass",
+      "notes": "helpWrite/helpResolve; schema maxLength + slice"
+    },
+    {
+      "kind": "spec",
+      "item": "needs_choice handled with ensureClaudeChoice before Build or Help",
+      "status": "pass",
+      "notes": "claudeReadyFor; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Off on create; editing keeps state",
+      "status": "pass",
+      "notes": "draft defaults enabled:false; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Today-card rule in one function called by Save and Toggle on false->true",
+      "status": "pass",
+      "notes": "place_today_card; engine tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Two tool-free read-style ops before the mutation lock; never mutate",
+      "status": "pass",
+      "notes": "mod.rs early returns; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "All user text enters the prompt through sanitize_* under QUARANTINE_RULE",
+      "status": "pass",
+      "notes": "sanitize_text/sanitize_line used"
+    },
+    {
+      "kind": "spec",
+      "item": "Timeouts ~120 s / ~60 s; run continues after close, result discarded",
+      "status": "pass",
+      "notes": "constants + stale() drop"
+    },
+    {
+      "kind": "spec",
+      "item": "Caller check first, inside app_page_only; contract fixtures regenerated",
+      "status": "pass",
+      "notes": "existing workspace_request; fixtures added"
+    },
+    {
+      "kind": "spec",
+      "item": "Request/response shapes for automation_describe and automation_help_write",
+      "status": "pass",
+      "notes": "match {automation, unresolved, people} and {text}"
+    },
+    {
+      "kind": "spec",
+      "item": "Known people: filtered native list, 200 cap after filtering, no connection gives empty list without needs_login",
+      "status": "pass",
+      "notes": "known.rs tests; lens rated pass, but a stale connection id still returns needs_login (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "Chats and checks sent by the editor, not derived natively",
+      "status": "pass",
+      "notes": "buildSteps payload; test"
+    },
+    {
+      "kind": "spec",
+      "item": "Grounding: match by address; shared/inbound-only names unresolved; others cleared and reported; native field names",
+      "status": "partial",
+      "notes": "domain and Teams senders skip grounding (CR-004); chats reported as field chats (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Subset schema laid over current; Build keeps profile, cap, refdirs, template, id",
+      "status": "partial",
+      "notes": "controller drops current when toAutomation throws (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "Dry check: normalize + validate_tolerating; outcomes.<i> names; untolerated is InvalidOutput",
+      "status": "pass",
+      "notes": "rules.rs Slot/validate_tolerating; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: Describe box above pipeline; only steps in use; + Add step",
+      "status": "pass",
+      "notes": "view tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: budget-flow description fills the steps; nothing saved until Save",
+      "status": "pass",
+      "notes": "describe_fills_the_budget_flow; controller test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: unknown person/sender/chat/check or shared name left empty and highlighted; no address invented",
+      "status": "partial",
+      "notes": "domain senders and Teams sender names bypass grounding (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Help me write with Accept / Keep mine; text changes only on Accept",
+      "status": "pass",
+      "notes": "tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Weekdays 09:00 > read chats > Today card shows When, Read, Do; same record shape",
+      "status": "pass",
+      "notes": "test deepEquals saved record"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: created saves off; edited keeps state; turning a new Today workflow on adds its card",
+      "status": "pass",
+      "notes": "engine + e2e tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: invalid output or failed run leaves form unchanged with Couldn't build the steps",
+      "status": "pass",
+      "notes": "test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: outcome fields editable; send mode Ask me only; outcomes.<i> and checks errors focus their cards",
+      "status": "pass",
+      "notes": "tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: ops tool-free, never mutate, FakeRunner tests, fixtures; Build never changes profile, cap, refdirs, template",
+      "status": "partial",
+      "notes": "never-changes clause breaks when controller omits current (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no multi-turn builder or Claude-facing API",
+      "status": "pass",
+      "notes": "single-shot ops"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no people/contacts store or Graph contacts sync",
+      "status": "pass",
+      "notes": "reads synced records only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no Send automatically for outcomes",
+      "status": "pass",
+      "notes": "disabled; lay_over forces ask_approval"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to Automation record shape or validate rules",
+      "status": "pass",
+      "notes": "field names and skip plumbing only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no Help me write on other fields",
+      "status": "pass",
+      "notes": "kind_config limited to three kinds"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no per-request cancel of Build or Help",
+      "status": "pass",
+      "notes": "no cancel control"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no testing a workflow on the last 7 days",
+      "status": "pass",
+      "notes": "not added"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 9 subjects in 10a3ac67..HEAD follow git-workflow.md Commit Message Format R1: Conventional Commit <type>(<scope>): <subject> with types feat/fix from type-enum, each subject under 100 characters; R2 Jira key is required only in the PR title, not branch commits"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": ".ai-run/guides/standards/code-quality.md is absent from the repo and no code_quality ref was passed; no documented standard to adjudicate"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent from the repo and no security ref was passed; spot checks found no concrete security issue: the new innerHTML templates in ui/workspace/view-automations.js escape user text through e()/attrsOf, the new Rust ops (describe.rs, help_write.rs) log no credentials, and known.rs reads only selected, permitted and available sources"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (code-quality and security rows na: no project guide exists, not a coverage gap); 3 decision_needed items remain (CR-003 chat field name, CR-004 ungrounded domain/Teams senders, CR-005 sender name beside address), and CR-010 lets Build on a saved workflow drop its id and settings so Save creates a duplicate. 23 findings (12 blocking, 11 advisory), 0 deferred, 9 dismissed (5 intended-per-spec, 1 below-floor, 1 unreachable, 1 already-handled, 1 false-positive) — see code-review-dismissed.local.md. CR-001, CR-008 and several advisories had reachability only partly confirmed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
