@@ -24,6 +24,7 @@ use crate::workspace::twin::rules::{
     match_rule, ActionMode, AutopilotSettings, CommRule, DeliveryShape, DEFAULT_PLAYBOOK,
     MAX_SETTLE_SECS, MIN_SETTLE_SECS,
 };
+use crate::workspace::twin::selection::{self, select_pack, PackSelection, PlaybookPreview};
 use crate::workspace::twin::triage::{
     build_topic_relevance_prompt, check_relevance_deterministic, copied_only_mail,
     global_auto_send_cap, live_mail_hold_reason, live_mail_skip_reason, loop_guard,
@@ -52,8 +53,6 @@ const TOPIC_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const KB_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 const KB_STDOUT_MAX_BYTES: usize = 64 * 1024;
 const KB_HITS_MAX_CHARS: usize = 4_000;
-/// A skill pack's SKILL.md in the reply input; a full skill of a few pages fits.
-const SKILL_MD_MAX_CHARS: usize = 12_000;
 pub(super) const MAX_BURST_LINES: usize = 3;
 pub(super) const MAX_LINE_CHARS: usize = 20_000;
 const MAX_TRIGGER_IDS: usize = 50;
@@ -1302,75 +1301,51 @@ fn build_twin_prompt_section(
     pack: &SkillPackStatus,
     primary_usable: bool,
 ) -> Value {
-    let preference = rule.map_or(DEFAULT_PLAYBOOK, |r| r.playbook.as_str());
-    let pinned_playbook = if primary_usable && preference != DEFAULT_PLAYBOOK {
-        pack::read_playbook(pack, preference)
-            .ok()
-            .or_else(|| {
-                pack.playbooks
-                    .iter()
-                    .find(|p| p.slug == preference)
-                    .cloned()
-            })
-            .map(|pb| {
-                json!({
-                    "slug": pb.slug,
-                    "path": pack::playbook_path(pack, &pb.slug),
-                    "name": pb.name,
-                    "audience": pb.audience,
-                    "language": pb.language,
-                    "delivery": pb.delivery,
-                    "markdown": prompts::cap_chars(&pb.markdown, 8_000),
-                    "sourceExcerpt": pb.resolved_source_excerpt,
-                })
-            })
+    let selection = if primary_usable {
+        select_pack(pack, rule, None)
     } else {
-        None
+        PackSelection {
+            rule_meta: selection::rule_meta(rule),
+            ..PackSelection::default()
+        }
     };
-
-    let available_playbooks: Vec<Value> = if primary_usable {
-        pack.playbooks
-            .iter()
-            .take(12)
-            .map(|pb| {
-                json!({
-                    "slug": pb.slug,
-                    "path": pack::playbook_path(pack, &pb.slug),
-                    "name": pb.name,
-                    "audience": pb.audience,
-                    "language": pb.language,
-                    "delivery": pb.delivery,
-                    "markdown": prompts::cap_chars(&pb.markdown, 3_000),
-                })
+    let meta = selection.rule_meta.as_ref();
+    let playbook_json = |pb: &PlaybookPreview| {
+        json!({
+            "slug": pb.slug,
+            "path": pb.path,
+            "name": pb.name,
+            "audience": pb.audience,
+            "language": pb.language,
+            "delivery": pb.delivery,
+            "markdown": pb.markdown,
+        })
+    };
+    let pinned_playbook = selection.pinned.as_ref().map(|p| {
+        let mut v = playbook_json(&p.playbook);
+        v["sourceExcerpt"] = json!(p.source_excerpt);
+        v
+    });
+    let available_playbooks: Vec<Value> = selection.available.iter().map(playbook_json).collect();
+    let context_files: Vec<Value> = selection
+        .context_files
+        .iter()
+        .map(|cf| {
+            json!({
+                "key": cf.key,
+                "path": cf.path,
+                "title": cf.title,
+                "markdown": cf.markdown,
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let context_files: Vec<Value> = if primary_usable {
-        pack.context_files
-            .iter()
-            .take(6)
-            .map(|cf| {
-                json!({
-                    "key": cf.key,
-                    "path": pack::context_path(&cf.key),
-                    "title": cf.title,
-                    "markdown": prompts::cap_chars(&cf.markdown, 4_000),
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+        })
+        .collect();
 
     let mut section = json!({
-        "ruleId": rule.map(|r| &r.id),
-        "targetKind": rule.map(|r| r.target_kind),
-        "deliveryShape": rule.map(|r| r.delivery_shape),
-        "playbookPreference": preference,
-        "confidenceThreshold": rule.map(|r| r.confidence_threshold),
+        "ruleId": meta.map(|m| &m.id),
+        "targetKind": meta.map(|m| m.target_kind),
+        "deliveryShape": meta.map(|m| m.delivery_shape),
+        "playbookPreference": selection.playbook_preference(),
+        "confidenceThreshold": meta.map(|m| m.confidence_threshold),
         "skillMode": pack.mode,
         "primaryAvailable": primary_usable,
         "playbook": pinned_playbook,
@@ -1378,15 +1353,10 @@ fn build_twin_prompt_section(
         "contextFiles": context_files,
     });
     // The user's own SKILL.md: Claude's Skill tool does not find it in the pack folder.
-    let skill_md = if primary_usable {
-        pack::read_skill_md(pack)
-    } else {
-        None
-    };
-    if let Some((path, markdown)) = skill_md {
+    if let Some(skill) = &selection.skill_md {
         section["skillInstructions"] = json!({
-            "path": path,
-            "markdown": prompts::cap_chars(&markdown, SKILL_MD_MAX_CHARS),
+            "path": skill.path,
+            "markdown": skill.markdown,
         });
     }
     section
@@ -3233,6 +3203,7 @@ mod tests {
     use crate::workspace::twin::rules::{
         ActionMode, AutopilotSettings, CommRule, DeliveryShape, RelevanceMode, TargetKind,
     };
+    use crate::workspace::twin::selection::SKILL_MD_MAX_CHARS;
     use crate::workspace::twin::{
         KIND_COMM_RULE, KIND_TWIN_ACTIVITY, KIND_TWIN_APPROVAL, KIND_TWIN_SETTINGS,
     };
@@ -6128,5 +6099,179 @@ mod tests {
             activities[0].data["abortedMessages"],
             json!(["Sharing the roadmap link shortly."])
         );
+    }
+
+    /// `n` characters of numbered `tag` lines, so a cap shows where it cut.
+    fn long_text(tag: &str, n: usize) -> String {
+        let mut out = String::new();
+        let mut i = 0;
+        while out.chars().count() < n {
+            out.push_str(&format!("{tag} line {i}\n"));
+            i += 1;
+        }
+        out.chars().take(n).collect()
+    }
+
+    /// A standalone pack with a long SKILL.md, a pinned playbook on disk with a `source_ref`,
+    /// 13 playbooks and 7 context files in memory, each over its cap.
+    fn twin_section_fixture() -> (TempDir, SkillPackStatus) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = scaffold_standalone_pack(&tmp.path().join("data"), None, false).unwrap();
+        std::fs::write(pack.root.join("SKILL.md"), long_text("skill", 13_000)).unwrap();
+        std::fs::write(
+            pack.root.join("context/about-me.md"),
+            "Short bursts, direct answers.\n",
+        )
+        .unwrap();
+        let pinned_md = format!(
+            "---\nname: Pinned One\naudience: Peers\nlanguage: auto\ndelivery: burst_short\n\
+             confidence_threshold: 0.8\nsource_ref: context/about-me.md\n---\n{}",
+            long_text("pinned", 9_000)
+        );
+        pack::save_playbook(&pack, "pinned-one", &pinned_md).unwrap();
+        pack.playbooks = (0..13)
+            .map(|i| pack::PlaybookDoc {
+                slug: format!("pb-{i:02}"),
+                name: format!("Playbook {i}"),
+                audience: format!("Audience {i}"),
+                language: "en".into(),
+                delivery: "single".into(),
+                confidence_threshold: 0.7,
+                source_ref: None,
+                markdown: long_text(&format!("pb{i}"), 2_990 + i * 10),
+                resolved_source_excerpt: (i == 5).then(|| "in-memory excerpt".to_string()),
+            })
+            .collect();
+        let keys = [
+            "about-me",
+            "projects-and-faqs",
+            "extra-2",
+            "extra-3",
+            "extra-4",
+            "extra-5",
+            "extra-6",
+        ];
+        pack.context_files = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| pack::ContextDoc {
+                key: (*key).into(),
+                title: format!("Context {i}"),
+                markdown: long_text(key, 3_995 + i * 2),
+            })
+            .collect();
+        (tmp, pack)
+    }
+
+    fn twin_section_rule(playbook: &str) -> CommRule {
+        serde_json::from_value(json!({
+            "id": "rule-1",
+            "targetKind": "dm",
+            "targetRef": "someone",
+            "playbook": playbook,
+            "deliveryShape": "burst",
+            "confidenceThreshold": 0.9,
+        }))
+        .unwrap()
+    }
+
+    /// The Twin's `twin` section for the fixture pack: a pinned playbook read from disk, the
+    /// pack's defaults, a pin found only in memory, and an unusable primary pack.
+    fn twin_section_renderings(pack: &SkillPackStatus) -> Vec<Value> {
+        let pinned = twin_section_rule("pinned-one");
+        let in_memory = twin_section_rule("pb-05");
+        vec![
+            build_twin_prompt_section(Some(&pinned), pack, true),
+            build_twin_prompt_section(None, pack, true),
+            build_twin_prompt_section(Some(&in_memory), pack, true),
+            build_twin_prompt_section(Some(&pinned), pack, false),
+        ]
+    }
+
+    #[test]
+    fn twin_section_is_byte_identical_after_extraction() {
+        use sha2::{Digest, Sha256};
+        let (_tmp, pack) = twin_section_fixture();
+        let sections = twin_section_renderings(&pack);
+        let first = &sections[0];
+        assert_eq!(first["availablePlaybooks"].as_array().unwrap().len(), 12);
+        assert_eq!(first["contextFiles"].as_array().unwrap().len(), 6);
+        assert_eq!(first["playbook"]["slug"], "pinned-one");
+        assert_eq!(
+            first["playbook"]["sourceExcerpt"],
+            "Short bursts, direct answers."
+        );
+        assert_eq!(
+            first["skillInstructions"]["markdown"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            SKILL_MD_MAX_CHARS
+        );
+        let joined = sections
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let digest = format!("{:x}", Sha256::digest(joined.as_bytes()));
+        // Captured from `build_twin_prompt_section` at 0679a3f4, before the pack selection
+        // was extracted.
+        assert_eq!(
+            digest,
+            "b8491af8dd8ac24e975c42dd199c527227b28c5cd940c83d90bc80fee5950d1e"
+        );
+    }
+
+    #[test]
+    fn selection_applies_todays_caps() {
+        use crate::workspace::twin::selection::select_pack;
+        let (_tmp, pack) = twin_section_fixture();
+        let rule = twin_section_rule("pinned-one");
+        let hits = "<kb_hits>\nhit: knowledge/a.md quotas\n</kb_hits>".to_string();
+        let sel = select_pack(&pack, Some(&rule), Some(hits.clone()));
+
+        let skill = sel.skill_md.as_ref().unwrap();
+        assert_eq!(skill.path, "SKILL.md");
+        assert_eq!(skill.markdown.chars().count(), SKILL_MD_MAX_CHARS);
+        assert!(skill.markdown.ends_with('…'));
+
+        assert_eq!(sel.context_files.len(), 6);
+        assert_eq!(sel.context_files[0].title, "Context 0");
+        assert_eq!(
+            sel.context_files[0].path.as_deref(),
+            Some("context/about-me.md")
+        );
+        assert_eq!(sel.context_files[2].path, None);
+        assert_eq!(sel.context_files[5].markdown.chars().count(), 4_000);
+        assert!(sel.context_files[5].markdown.ends_with('…'));
+
+        assert_eq!(sel.available.len(), 12);
+        assert_eq!(sel.available[11].slug, "pb-11");
+        assert_eq!(sel.available[1].markdown.chars().count(), 3_000);
+        assert!(!sel.available[1].markdown.ends_with('…'));
+        assert_eq!(sel.available[2].markdown.chars().count(), 3_000);
+        assert!(sel.available[2].markdown.ends_with('…'));
+        assert_eq!(sel.available[0].path, "playbooks/pb-00.md");
+
+        let pinned = sel.pinned.as_ref().unwrap();
+        assert_eq!(pinned.playbook.slug, "pinned-one");
+        assert_eq!(pinned.playbook.markdown.chars().count(), 8_000);
+        assert_eq!(
+            pinned.source_excerpt.as_deref(),
+            Some("Short bursts, direct answers.")
+        );
+
+        let meta = sel.rule_meta.as_ref().unwrap();
+        assert_eq!(meta.id, "rule-1");
+        assert_eq!(meta.delivery_shape, DeliveryShape::Burst);
+        assert!((meta.confidence_threshold - 0.9).abs() < 1e-6);
+        assert_eq!(meta.playbook_preference, "pinned-one");
+        assert_eq!(sel.kb_hits.as_deref(), Some(hits.as_str()));
+
+        let defaults = select_pack(&pack, None, None);
+        assert!(defaults.pinned.is_none());
+        assert!(defaults.rule_meta.is_none());
+        assert_eq!(defaults.available.len(), 12);
     }
 }

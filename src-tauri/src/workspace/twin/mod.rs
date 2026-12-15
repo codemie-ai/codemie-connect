@@ -5,6 +5,7 @@ pub mod digest;
 pub mod engine;
 pub mod pack;
 pub mod rules;
+pub mod selection;
 pub mod triage;
 
 pub const KIND_COMM_RULE: &str = "comm_rule";
