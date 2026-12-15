@@ -83,7 +83,7 @@ export function removeBody(name, { speechModels = false } = {}) {
 export function marketBody() {
   return `<label class="ws-field"><span class="ws-field-label">Marketplace</span>
       <span class="ws-market-source"><input class="ws-input" name="source" id="market-source" required autocomplete="off" spellcheck="false" placeholder="owner/repo, https://… or a folder" aria-label="Marketplace address or folder">${button('Choose folder…', { action: 'market-pick', iconName: 'folder' })}</span>
-      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on ${THIS_COMPUTER} with an echo-marketplace.json.</small></label>
+      <small class="ws-field-hint">A GitHub repository as owner/repo (optionally @branch or tag), an https:// git address, or a folder on ${THIS_COMPUTER} with a marketplace.json.</small></label>
     <p class="ws-muted ws-hint">${e(PROXY_NOTE)}</p>`;
 }
 

@@ -187,7 +187,7 @@ impl Source {
 pub struct Market {
     /// Lowercase, a valid plugin-id-like name; unique among the markets.
     pub name: String,
-    /// The catalog's own `name` (`echo-marketplace.json`), used as its shared-value namespace.
+    /// The catalog's own `name` (`marketplace.json`), used as its shared-value namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared: Option<String>,
     pub source: Source,

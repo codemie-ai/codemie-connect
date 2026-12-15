@@ -1,5 +1,5 @@
-//! `echo-plugin.json` (DESIGN 7.1, PLUGIN-ENGINE.md §3): the manifest of an Echo-compatible
-//! plugin, read and checked without running anything. Parsing never judges `uses`, the engine
+//! `plugin.json`, or Echo's `echo-plugin.json` (DESIGN 7.1, PLUGIN-ENGINE.md §3): the manifest
+//! of a plugin, read and checked without running anything. Parsing never judges `uses`, the engine
 //! range or `requires`: the permission sheet (`capabilities::sheet`) and `check_compat` do, so a
 //! package can still be listed and described when Connect can't install it. The manifest's `echo`
 //! (the Echo version it needs) is compared with the Echo plugin API Connect provides
@@ -8,10 +8,22 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// The manifest's file name inside a plugin folder.
-pub const MANIFEST_FILE: &str = "echo-plugin.json";
+pub const MANIFEST_FILE: &str = "plugin.json";
+/// The name Echo's plugins (and older Connect ones) use, read when a folder has no `plugin.json`.
+pub const ECHO_MANIFEST_FILE: &str = "echo-plugin.json";
+
+/// A plugin folder's manifest: its `plugin.json`, or `echo-plugin.json` when it has none.
+pub fn manifest_path(dir: &Path) -> PathBuf {
+    let own = dir.join(MANIFEST_FILE);
+    if own.symlink_metadata().is_ok() {
+        own
+    } else {
+        dir.join(ECHO_MANIFEST_FILE)
+    }
+}
 /// The plugin engine Connect provides (PLUGIN-ENGINE.md §9), as `ctx.host.engine` reports it.
 pub const ENGINE: &str = "1.0";
 /// The Echo release whose plugin API Connect provides: a plugin made for a newer Echo is listed
@@ -264,9 +276,9 @@ fn inside_plugin(dir: &Path, rel: &str, want: Entry) -> Result<(), ManifestError
 /// The most skills a plugin may ship (Echo's `MAX_SKILLS`).
 const MAX_SKILLS: usize = 10;
 
-/// Read and check `<dir>/echo-plugin.json`.
+/// Read and check `<dir>/plugin.json` (or `echo-plugin.json`, `manifest_path`).
 pub fn parse_manifest(dir: &Path) -> Result<Manifest, ManifestError> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST_FILE))
+    let text = std::fs::read_to_string(manifest_path(dir))
         .map_err(|e| ManifestError::Unreadable(e.to_string()))?;
     let mut raw: Raw =
         serde_json::from_str(&text).map_err(|e| ManifestError::Invalid(e.to_string()))?;
@@ -739,6 +751,14 @@ mod tests {
             j["widgets"] = json!([{"id": "w", "label": "W", "kind": kind}]);
             assert!(parse_manifest(package(j).path()).is_ok(), "{kind}");
         }
+        // Echo's file name is read when there is no plugin.json; plugin.json wins over it.
+        let both = tempfile::tempdir().unwrap();
+        let named = |id: &str| json!({"id": id, "name": "Hello", "version": "1.0.0"}).to_string();
+        std::fs::write(both.path().join(ECHO_MANIFEST_FILE), named("from-echo")).unwrap();
+        assert_eq!(parse_manifest(both.path()).unwrap().id, "from-echo");
+        std::fs::write(both.path().join(MANIFEST_FILE), named("own")).unwrap();
+        assert_eq!(parse_manifest(both.path()).unwrap().id, "own");
+
         // No manifest, not JSON, a bad version.
         let empty = tempfile::tempdir().unwrap();
         assert!(matches!(

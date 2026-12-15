@@ -66,9 +66,9 @@ Mine (correct any of them):
 **Repo** `../codemie-connect-plugins` follows echo-plugins' layout, so Echo can add it as a marketplace and Connect's existing installer reads it unchanged:
 
 ```
-echo-marketplace.json          {name:"codemie", featured:["meeting-recorder"], plugins:[{id, source:"plugins/meeting-recorder", categories:["meetings"]}]}
+marketplace.json               {name:"codemie", featured:["meeting-recorder"], plugins:[{id, source:"plugins/meeting-recorder", categories:["meetings"]}]}
 plugins/meeting-recorder/
-  echo-plugin.json             the manifest (below)
+  plugin.json                  the manifest (below)
   icon.svg  README.md
   agent/CLAUDE.md              short: what the plugin does (echo-plugins' check wants it)
 tests/                         node --test: manifest rules of both hosts, marketplace consistency

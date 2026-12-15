@@ -1,7 +1,7 @@
 //! Installs Connect's own plugins (the `codemie-connect-plugins` repository) from a checkout, as
 //! the user would from a folder marketplace; nothing of them is copied into this repository.
 //!
-//! - `CONNECT_CODEMIE_PLUGINS_DIR`: the checkout (the folder with `echo-marketplace.json`). When
+//! - `CONNECT_CODEMIE_PLUGINS_DIR`: the checkout (the folder with `marketplace.json`). When
 //!   it is unset, the test prints `skipped:` and passes.
 //!
 //! Meeting Recorder is installed into a temp data root with every line of its sheet agreed to,

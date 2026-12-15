@@ -910,7 +910,7 @@ mod tests {
         assert!(matches!(out, Outcome::Installed(ref id) if id == "hello"));
         let dir = env.paths.installed().join("hello/1.0.0");
         let files = [
-            "echo-plugin.json",
+            "plugin.json",
             "main.js",
             "client.js",
             "icon.svg",
@@ -1050,7 +1050,7 @@ mod tests {
             (
                 "other-id",
                 "refused",
-                "“other-id” can’t be installed: its echo-plugin.json names it “someone-else”.".into(),
+                "“other-id” can’t be installed: its plugin.json names it “someone-else”.".into(),
             ),
         ];
         if cfg!(unix) {
@@ -1432,11 +1432,7 @@ mod tests {
         install_shown(&env, "plain").unwrap();
         // A copy whose files no longer pass is not taken back; nor are an older version, a
         // folder that isn't a version, an empty plugin folder or a stray file.
-        fs::write(
-            env.paths.installed().join("plain/1.0.0/echo-plugin.json"),
-            "{",
-        )
-        .unwrap();
+        fs::write(env.paths.installed().join("plain/1.0.0/plugin.json"), "{").unwrap();
         testkit::write_plugin(&env.paths.installed().join("hello/0.9.0"), hello("0.9.0"));
         fs::create_dir_all(env.paths.installed().join("hello/notes")).unwrap();
         fs::create_dir_all(env.paths.installed().join("empty")).unwrap();
