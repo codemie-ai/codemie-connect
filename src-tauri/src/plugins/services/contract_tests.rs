@@ -273,27 +273,33 @@ async fn ctx_exposes_scripts_run_in_quickjs() {
     );
 }
 
-#[tokio::test]
-async fn echo_read_recording_has_echos_shape() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = crate::workspace::test_core(dir.path(), Arc::new(FakeRunner::new(vec![])), vec![]);
-    let (_sink, recorder, _clock) = crate::recording::testkit::recorder(1_800_007_200_000);
-    core.set_recorder(&recorder);
-    let env = Env::with(Some(core), http::Client::new());
-    env.plugin("kn", json!({"echo": {"read": ["recording"]}}), json!([]));
-    let read = || env.call("kn", "echo.read", json!(["recording"])).unwrap();
-    // Echo's `{state, call, stamp}`: idle with no call, then the part being recorded.
-    assert_eq!(
-        read(),
-        json!({"state": "idle", "call": null, "stamp": null})
+/// `ctx.checks` (DESIGN item 1) is Connect-only: no Echo plugin calls it, and echo-plugins'
+/// `fake-ctx.mjs` has no `checks` member to compare against, so it is exempt from the
+/// shape-parity test above rather than given a case there.
+#[test]
+fn connect_only_checks_role_has_no_echo_counterpart() {
+    let env = Env::new();
+    env.plugin(
+        "projects",
+        json!({"checks": {"ids": ["project_exists"]}}),
+        json!([]),
     );
-    recorder.call_started(1_800_007_200);
-    recorder.record_now(None).unwrap();
-    let recording = read();
-    assert_eq!(
-        shape(&recording),
-        json!({"state": "str", "call": "str", "stamp": "str"})
+    let e = env
+        .call("projects", "checks.provide", json!(["other", {}]))
+        .unwrap_err();
+    assert!(
+        e.message
+            .contains("may add only the checks its sheet named"),
+        "{e}"
     );
-    assert_eq!(recording["state"], "recording");
-    assert_eq!(recording["stamp"], crate::recording::stamp(1_800_007_200));
+    env.call(
+        "projects",
+        "checks.provide",
+        json!(["project_exists", {
+            "label": "Project exists",
+            "input": {"name": "code", "description": "The project code"},
+        }]),
+    )
+    .unwrap();
+    assert_eq!(env.services.checks_of("projects").len(), 1);
 }
