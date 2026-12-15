@@ -146,9 +146,13 @@ pub struct CheckPlugin {
 
 /// The default check script, by the value after `--`: `yes…` and `no…` answer yes and no,
 /// `slow` sleeps 40 s before answering yes, `maybe` answers an unknown result, `long` a note
-/// of 500 chars, `fail` an error; anything else answers error.
+/// of 500 chars, `fail` an error; anything else answers error. First (spec Design 10) it
+/// forwards the value to `forward.sh`, the "second program", whose argv (`["--", value]`) it
+/// records one per line into `$ECHO_PLUGIN_CACHE/argv.log`, never into its own stdout, so a
+/// test can assert the value arrived as one argv operand without disturbing this JSON answer.
 pub const CHECK_SCRIPT: &str = r#"#!/bin/sh
 [ "$1" = "--" ] && shift
+sh "$(dirname "$0")/forward.sh" -- "$1" > "$ECHO_PLUGIN_CACHE/argv.log" 2>/dev/null || true
 case "$1" in
   yes*) echo '{"result":"yes","note":"found it"}' ;;
   no*) echo '{"result":"no","note":"no such project"}' ;;
@@ -157,6 +161,13 @@ case "$1" in
   long) printf '{"result":"yes","note":"%s"}\n' "$(head -c 500 /dev/zero | tr '\0' x)" ;;
   *) echo '{"result":"error","note":"cannot tell"}' ;;
 esac
+"#;
+
+/// The "second program" (spec Design 10): echoes its own argv, one per line.
+pub const CHECK_FORWARD_SCRIPT: &str = r#"#!/bin/sh
+for a in "$@"; do
+  printf '%s\n' "$a"
+done
 "#;
 
 impl CheckPlugin {
@@ -205,11 +216,17 @@ impl CheckPlugin {
         )
     }
 
-    /// Writes the check script into the plugin package at `pkg`.
+    /// Writes the check script, and its "second program" `forward.sh`, into the plugin package
+    /// at `pkg`.
     pub fn write_script(&self, pkg: &Path) {
         let script = pkg.join("agent/skills/check/scripts/check.sh");
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-        std::fs::write(script, &self.script).unwrap();
+        std::fs::write(&script, &self.script).unwrap();
+        std::fs::write(
+            script.parent().unwrap().join("forward.sh"),
+            CHECK_FORWARD_SCRIPT,
+        )
+        .unwrap();
     }
 }
 
