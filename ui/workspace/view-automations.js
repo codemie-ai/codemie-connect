@@ -17,7 +17,7 @@ import { renderDock } from './dock-view.js';
 import {
   PILL_MODES, triggerWords, autopilotArmed, catchupCounts, catchupSince, commRules, conversationTarget, inspectorView, latestPinnedReports, mailRecipientCount,
   matchRule, myNames, pendingApprovals, pendingApprovalsCount, pendingTwinDrafts, reportRuns, sameTarget, twinInUse,
-  interruptedApprovals, interruptedNote, coverageLabel,
+  interruptedApprovals, interruptedNote, coverageLabel, approvalOutcome,
 } from './twin-model.js';
 import { renderReportsTab, renderThreadInspector } from './view-reports.js';
 
@@ -93,6 +93,11 @@ const REPLY_ACTIONS = [['off', 'Don’t reply or post'], ['draft', 'Prepare a re
 const POST_ACTIONS = [['off', 'Don’t post'], ['post', 'Post the result to a chat or channel']];
 const SEND_MODES = [['ask_approval', 'Hold for my approval'], ['auto_confident', 'Send when confident, hold the rest']];
 const CATEGORIES = [['', 'Not set'], ['daily', 'Daily plan'], ['weekly', 'Weekly wins'], ['meeting', 'Meeting'], ['custom', 'Custom']];
+// A mail trigger's recipient filter and keyword scope (spec "Record shape", "Behaviour 1–2");
+// valid only on `mail_from`, and omitted from the saved trigger at their defaults.
+const RECIPIENT_FILTERS = [['anywhere', 'Anywhere'], ['to', 'To'], ['to_or_cc', 'To or Cc']];
+/** A workflow's outcomes (spec AC11): read-only until the editor supports them (NG2). */
+const OUTCOME_SEND_MODES = [['ask_approval', 'Ask me'], ['auto_confident', 'Send automatically — not yet available']];
 
 // ---------------------------------------------------------------- templates
 
@@ -653,9 +658,9 @@ function mailRecipients(s, d) {
 /** The lines a held approval would send (`messages`, else the draft). */
 export const approvalLines = d => ((d?.messages?.length ? d.messages : d?.draftMessages) || []).map(String);
 /** Whether an approval answers Outlook mail. */
-export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.channel === 'mail' || d?.targetKind === 'mail';
+export const approvalIsMail = d => d?.dispatchTarget?.kind === 'mail' || d?.dispatchTarget?.kind === 'mail_outcome' || d?.channel === 'mail' || d?.targetKind === 'mail';
 
-const APPROVAL_SEND_CAP = { mail: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
+const APPROVAL_SEND_CAP = { mail: 'mail_send', mail_outcome: 'mail_send', channel: 'channel_send', chat: 'chat_send', dm: 'chat_send', group: 'chat_send' };
 
 function approvalCard(s, rec, ui) {
   const d = rec.data || {};
@@ -663,7 +668,9 @@ function approvalCard(s, rec, ui) {
   const zone = s.settings?.timeZone;
   const lines = approvalLines(d);
   const mail = approvalIsMail(d);
-  const several = mail && mailRecipients(s, d) >= 2;
+  const outcome = approvalOutcome(d);
+  // A workflow outcome is always reply-all, with no "draft instead" escape hatch (spec AC9).
+  const several = mail && !outcome && mailRecipients(s, d) >= 2;
   const replyAll = ui.replyAll?.[id] ?? (d.dispatchTarget?.replyAll ?? d.replyAll) === true;
   const flags = (d.riskFlags || []).map(f => badge(String(f).replace(/_/g, ' '), 'warning', 'alert')).join('');
   const confidence = Number.isFinite(d.confidence) ? badge(`Confidence ${Math.round(d.confidence * 100)}%`, 'info') : '';
@@ -673,23 +680,33 @@ function approvalCard(s, rec, ui) {
     ...(d.lastError.code === 'permission_required' ? { consent: APPROVAL_SEND_CAP[d.dispatchTarget?.kind || d.targetKind || d.channel] || 'chat_send' } : {}),
   } : null;
   const cardErr = ui.errors?.[`approval:${id}`] || storedErr;
+  const outcomeBlock = outcome ? `
+    <div class="ws-auto2-outcome"><span class="ws-field-label">Outcome</span>
+      <p><strong>${e(outcome.name || outcome.id || 'Outcome')}</strong></p>
+      ${outcome.reason ? `<p class="ws-muted">${e(outcome.reason)}</p>` : ''}
+    </div>
+    <div class="ws-auto2-recipients"><span class="ws-field-label">To</span><p>${e(outcome.recipients.join(', '))}</p></div>` : '';
+  const previewBlock = outcome && outcome.replyHtml
+    ? `<div class="ws-auto2-preview"><span class="ws-field-label">Preview</span><div class="ws-auto2-preview-body">${outcome.replyHtml}</div></div>` : '';
   const html = `<article class="ws-card ws-auto2-approval" data-approval="${e(id)}">
     <header class="ws-auto2-approval-head">
       <span class="ws-auto2-where">${icon(CHANNEL_ICON[d.channel] || 'chat')}<strong>${e(d.targetLabel || d.triggerSender || 'Conversation')}</strong></span>
       ${d.status === 'dispatching' ? badge('Sending…', 'info') : badge('Held for you', 'warning', 'clock')}
       <time class="ws-muted ws-hint">${e(agoLabel(d.createdAt || rec.updatedAt, zone))}</time>
     </header>
+    ${outcomeBlock}
     <div class="ws-auto2-asked"><span class="ws-field-label">They wrote</span><p>${d.triggerSender ? `<strong>${e(d.triggerSender)}:</strong> ` : ''}${e(d.triggerText || '')}</p></div>
     <p class="ws-auto2-why">${icon('info')}<span>${e(d.holdReason || d.why || 'Held for your review.')}</span></p>
     ${flags || confidence ? `<div class="ws-auto2-chips">${flags}${confidence}${d.playbookUsed ? badge(d.playbookUsed, 'neutral', 'skill') : ''}</div>` : ''}
     <div class="ws-auto2-draft"><span class="ws-field-label">Your Twin’s draft${lines.length > 1 ? ` · ${lines.length} messages` : ''}</span>
       ${lines.map((line, i) => textArea(ui.text?.[`approval:${id}:${i}`] ?? line, { name: 'approval-line', 'data-keep': `approval:${id}:${i}`, rows: mail ? 6 : 2, 'aria-label': lines.length > 1 ? `Reply message ${i + 1}` : 'Reply' })).join('')}
     </div>
+    ${previewBlock}
     ${several ? `<div class="ws-auto2-send-to">${field('Send to', select([['sender', 'Reply to sender'], ['all', 'Reply all']], replyAll ? 'all' : 'sender', { name: `approval-reply-all-${id}`, 'data-action': 'automation-reply-all', 'data-id': id }))}</div>` : ''}
     ${errorNote(cardErr, { force: ['approve-send', id], inspect: id })}
     <footer class="ws-auto2-approval-foot">
       ${button('Approve & send', { action: 'approve-send', variant: 'primary', iconName: 'check', attrs: { 'data-id': id } })}
-      ${!d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
+      ${outcome || !d.ruleId ? '' : String(d.ruleId).startsWith('workflow:')
     ? button('Stop auto-sending', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox; the automation then holds its posts for your approval and drafts its replies', attrs: { 'data-id': id } })
     : button('Switch rule to draft-only', { action: 'downgrade-rule', variant: 'ghost', iconName: 'edit', title: 'Keep this reply as a draft in your Inbox, and make its rule draft instead of send', attrs: { 'data-id': id } })}
       ${button('Dismiss', { action: 'dismiss-approval', variant: 'ghost', attrs: { 'data-id': id } })}
@@ -1410,6 +1427,8 @@ export function draftFromAutomation(a = {}) {
     mentionOrName: !!t.mentionOrName,
     unanswered: t.unansweredMins != null, unansweredMins: t.unansweredMins != null ? String(t.unansweredMins) : '60',
     beforeMins: t.beforeMins != null ? String(t.beforeMins) : '15',
+    recipientFilter: t.recipientFilter === 'to' || t.recipientFilter === 'to_or_cc' ? t.recipientFilter : 'anywhere',
+    keywordScope: t.keywordScope === 'subject' ? 'subject' : 'subject_and_body',
     read: {
       calendarToday: !!r.calendarToday, calendarWeek: !!r.calendarWeek, calendarPrep: !!r.calendarPrep,
       needsReply: !!r.needsReply, waiting: !!r.waiting, overnightMessages: !!r.overnightMessages,
@@ -1425,6 +1444,8 @@ export function draftFromAutomation(a = {}) {
     // Saved with a reply draft as well as a post: it opens as the post, and the editor says so.
     both: !!postTarget && message && (!!d.draftReply || mode === 'draft_only'),
     category: a.category || '', templateId: a.templateId || '',
+    // Set only by writing the record (NG2); the editor shows them read-only (AC11).
+    outcomes: Array.isArray(a.outcomes) ? a.outcomes : [],
   };
 }
 
@@ -1435,6 +1456,17 @@ export const newAutomationDraft = () => draftFromAutomation({ trigger: { kind: '
 export function duplicateDraft(rec) {
   const draft = draftFromAutomation({ ...rec.data, id: '' });
   return { ...draft, id: '', enabled: false, name: `Copy of ${draft.name}`.slice(0, NAME_MAX) };
+}
+
+/** `auto-outcomes`' JSON back into an array; anything unreadable is read as no outcomes. */
+function parseOutcomes(json) {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The editor's state from its form (a FormData). */
@@ -1452,6 +1484,8 @@ export function editorDraft(form) {
     events: { message: ev('message'), meeting: ev('meeting'), flag: ev('flag') },
     scope: str('auto-scope'), senders: str('auto-senders'), channels: str('auto-channels'), keywords: str('auto-keywords'),
     mentionOrName: form.has('auto-mention'), unanswered: form.has('auto-unanswered-on'), unansweredMins: str('auto-unanswered'), beforeMins: str('auto-before'),
+    recipientFilter: RECIPIENT_FILTERS.some(([v]) => v === str('auto-recipient-filter')) ? str('auto-recipient-filter') : 'anywhere',
+    keywordScope: form.has('auto-keyword-scope') ? 'subject' : 'subject_and_body',
     read: Object.fromEntries(READ_KEYS.map(key => [key, read.has(key)])),
     senderDays: positive(str('auto-sender-days')) || 7, completedDays: positive(str('auto-completed-days')) || 7,
     extraRefDirs: form.getAll('auto-ref-dir').map(String).filter(Boolean),
@@ -1462,6 +1496,7 @@ export function editorDraft(form) {
     replyMode: str('auto-reply-mode') === 'auto_confident' ? 'auto_confident' : 'ask_approval',
     postTarget: str('auto-post-target'), both: form.has('auto-both'),
     category: str('auto-category'), templateId: str('auto-template'),
+    outcomes: parseOutcomes(str('auto-outcomes')),
   };
 }
 
@@ -1493,6 +1528,11 @@ function eventTrigger(d, event) {
   if (event === 'meeting_soon') t.beforeMins = whole(d.beforeMins, 'beforeMins', 'Choose a meeting lead time between 1 and 240 minutes.');
   if ((SCOPES[event] || []).some(([v]) => v && v === d.scope)) t.scope = d.scope;
   if (people && d.mentionOrName) t.mentionOrName = true;
+  // Valid only on mail triggers (spec "Record shape"); omitted at the default.
+  if (event === 'mail_from') {
+    if (d.recipientFilter === 'to' || d.recipientFilter === 'to_or_cc') t.recipientFilter = d.recipientFilter;
+    if (d.keywordScope === 'subject') t.keywordScope = d.keywordScope;
+  }
   return t;
 }
 
@@ -1548,6 +1588,8 @@ export function toAutomation(d) {
     prompt: d.prompt, ai: { profile: d.profile || null, model: d.profile && d.model ? d.model : null }, capUsd,
     deliver, catchUp: family === 'schedule' && !!d.catchUp,
     ...(d.templateId ? { templateId: d.templateId } : {}), ...(d.category ? { category: d.category } : {}),
+    // Not editable here (NG2): carried through untouched, never alongside the old reply fields.
+    ...(Array.isArray(d.outcomes) && d.outcomes.length ? { outcomes: d.outcomes } : {}),
   };
 }
 
@@ -1731,6 +1773,33 @@ function chatPicker(draft, chats) {
   </div>`;
 }
 
+/** One outcome, read-only: its name, the condition it matches, its reply instruction and the
+ *  person it mentions (set only by writing the record; NG2). */
+function outcomeRow(o) {
+  const mention = o?.mention?.name
+    ? `<p class="ws-muted ws-hint">Mentions ${e(o.mention.name)}${o.mention.email ? ` (${e(o.mention.email)})` : ''}</p>` : '';
+  return `<li class="ws-auto-outcome-item">
+    <strong>${e(o?.name || o?.id || 'Outcome')}</strong>
+    ${o?.when ? `<p class="ws-muted ws-hint">${e(o.when)}</p>` : ''}
+    ${o?.replyInstruction ? `<p>${e(o.replyInstruction)}</p>` : ''}
+    ${mention}
+  </li>`;
+}
+
+/**
+ * A workflow's outcomes, read-only (AC11): they take the place of "Reply or post" and "Sending" —
+ * "Ask me" is the only send setting; "Send automatically" is listed as not yet available. Carried
+ * through the form in a hidden field so an unrelated edit (the name, the schedule) keeps them.
+ */
+function outcomesSection(outcomes) {
+  return `<fieldset class="ws-auto-section" id="auto-outcomes-section"><legend>Outcomes</legend>
+    <p class="ws-muted ws-hint">${icon('info')}<span>This workflow decides between outcomes and replies for you. They aren’t editable here yet.</span></p>
+    <ul class="ws-auto-outcomes">${outcomes.map(outcomeRow).join('')}</ul>
+    ${field('Send setting', select(OUTCOME_SEND_MODES, 'ask_approval', { id: 'auto-outcomes-send', disabled: true }))}
+    <input type="hidden" name="auto-outcomes" value="${e(JSON.stringify(outcomes))}">
+  </fieldset>`;
+}
+
 /**
  * The editor form: the trigger builder (five families), what Claude reads, Claude itself and what
  * the run delivers and does. `ctx.zone` is the workspace time zone, `ctx.ai` the `ai_status`
@@ -1743,11 +1812,8 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
   const interval = draft.cadence === 'interval';
   const action = writeAction(draft, message);
   const replying = action === 'draft' || action === 'reply';
-  // A reply or post (not a report) is written in your voice from the reply layers and reads no
-  // folders, so the vault and the extra reference folders show only where they are read: as
-  // native's writes_reply_or_post decides, a post counts only with a target.
-  const posts = action === 'post' && !!String(draft.postTarget || '').trim();
-  const readsFolders = !!draft.deliver?.report || !(posts || replying);
+  // Set only by writing the record (NG2): read-only here, in place of the usual reply/send controls.
+  const outcomes = Array.isArray(draft.outcomes) ? draft.outcomes : [];
   const provider = providerLabel(effectiveProfile(draft, ai), ai?.profiles || []);
   const readBox = (key, shown = true, label = READS[key]) => {
     const [text, hint] = label;
@@ -1810,6 +1876,10 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
         ${shownIf(message, errorField(senderHint[0], textInput({ id: 'auto-senders', name: 'auto-senders', value: draft.senders, placeholder: senderHint[2], autocomplete: 'off', ...invalid('auto-senders', error) }), senderHint[1], 'auto-senders', error))}
         ${shownIf(event === 'channel_message', errorField('Channels (optional)', textInput({ id: 'auto-channels', name: 'auto-channels', value: draft.channels, placeholder: 'team-id:channel-id or the channel’s name', autocomplete: 'off', ...invalid('auto-channels', error) }), 'Separated by commas. Leave it empty for every channel Connect watches.', 'auto-channels', error))}
         ${errorField(FAMILY_OF[event] === 'meeting' ? 'Only meetings whose title mentions (optional)' : event === 'task_overdue' ? 'Only tasks that mention (optional)' : 'Only when it mentions (optional)', textInput({ id: 'auto-keywords', name: 'auto-keywords', value: draft.keywords, placeholder: 'budget, Q3', autocomplete: 'off', ...invalid('auto-keywords', error) }), 'Words or phrases, separated by commas. Leave it empty to match everything.', 'auto-keywords', error)}
+        ${shownIf(event === 'mail_from', `<div class="ws-form-row">
+            ${field('Only when I’m in', select(RECIPIENT_FILTERS, draft.recipientFilter || 'anywhere', { id: 'auto-recipient-filter', name: 'auto-recipient-filter' }), 'Group or distribution-list membership doesn’t count.')}
+          </div>
+          ${switchRow({ name: 'auto-keyword-scope', id: 'auto-keyword-scope', checked: draft.keywordScope === 'subject', label: 'Subject only', hint: 'Matches the words above against the subject only, not the body.' })}`)}
         ${shownIf(message, `${switchRow({ name: 'auto-mention', id: 'auto-mention', checked: draft.mentionOrName, label: 'Only when it @mentions me or uses my name', hint: 'Your names come from Autopilot’s settings and your account.' })}${errorText('auto-mention', error)}
           <div class="ws-auto2-wait">${switchRow({ name: 'auto-unanswered-on', id: 'auto-unanswered-on', checked: draft.unanswered, action: 'automation-form', label: 'Only when I haven’t answered', hint: 'Waits this long after it arrives, then runs if you haven’t replied.' })}
             ${shownIf(draft.unanswered, errorField('Wait', textInput({ id: 'auto-unanswered', name: 'auto-unanswered', type: 'number', min: 5, max: 720, step: 5, value: draft.unansweredMins, inputmode: 'numeric', ...invalid('auto-unanswered', error) }), 'Minutes, from 5 to 720.', 'auto-unanswered', error))}</div>`)}
@@ -1853,12 +1923,13 @@ export function automationEditor(draft, { zone = 'UTC', ai = {}, error = null, c
       ${switchRow({ name: 'auto-deliver', value: 'today', data: ['data-deliver', 'today'], checked: draft.deliver.today, label: 'A card on Today', hint: 'The latest result shows in Automation results on Today.' })}
       ${switchRow({ name: 'auto-deliver', value: 'notify', data: ['data-deliver', 'notify'], checked: draft.deliver.notify, label: 'A notification', hint: 'Quiet hours and focus sessions hold it back.' })}
       ${switchRow({ name: 'auto-deliver', value: 'stageVaultNote', data: ['data-deliver', 'stageVaultNote'], checked: draft.deliver.stageVaultNote, label: 'Stage a note in the Knowledge vault', hint: 'A new file in its raw_inbox folder; nothing there is overwritten.' })}
-      ${field('Reply or post', select(message ? REPLY_ACTIONS : POST_ACTIONS, action, { id: 'auto-reply', name: 'auto-reply', 'data-action': 'automation-form' }), message ? 'One at a time. Replies and posts go through the Twin’s checks: confidence, risk flags and a live look for your own answer first.' : 'Only a message trigger has a thread to reply in. Posts go through the Twin’s checks first.')}
-      ${action === 'reply' || action === 'post' ? `<div class="ws-form-row">
+      ${outcomes.length ? '' : field('Reply or post', select(message ? REPLY_ACTIONS : POST_ACTIONS, action, { id: 'auto-reply', name: 'auto-reply', 'data-action': 'automation-form' }), message ? 'One at a time. Replies and posts go through the Twin’s checks: confidence, risk flags and a live look for your own answer first.' : 'Only a message trigger has a thread to reply in. Posts go through the Twin’s checks first.')}
+      ${!outcomes.length && (action === 'reply' || action === 'post') ? `<div class="ws-form-row">
         ${action === 'post' ? errorField('Post to', textInput({ id: 'auto-post-target', name: 'auto-post-target', value: draft.postTarget, placeholder: 'chat:… or channel:team:channel:message', autocomplete: 'off', ...invalid('auto-post-target', error) }), `A chat or a channel thread you name${message ? ', instead of replying in the thread' : ''}. A workflow replies in a channel thread; it can’t start a new channel post.`, 'auto-post-target', error) : ''}
         ${field('Sending', select(SEND_MODES, draft.replyMode || 'ask_approval', { id: 'auto-reply-mode', name: 'auto-reply-mode' }))}
       </div>` : ''}
-      ${draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}
+      ${!outcomes.length && draft.both ? `<input type="hidden" name="auto-both" value="1">${action === 'post' ? `<p class="ws-inline-note">${icon('info')}<span>Saved with a reply draft as well as a post. It only ever posted, so it opens as the post; saving keeps the post alone.</span></p>` : ''}` : ''}
       ${errorText('auto-deliver', error)}
-    </fieldset>`;
+    </fieldset>
+    ${outcomes.length ? outcomesSection(outcomes) : ''}`;
 }
