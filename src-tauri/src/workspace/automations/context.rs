@@ -11,6 +11,7 @@ use crate::workspace::{
     graph, inbox,
     meetings::model::MeAlias,
     models::*,
+    plugin_data::CheckResultKind,
     prompts::{self, DraftOptions, PromptInput, Reading, MAX_CONTEXT_CHARS},
     repository::{record_selected, source_available, source_permitted, Repository},
     tasks,
@@ -436,6 +437,39 @@ fn outcome_block(o: &super::rules::Outcome) -> Value {
         prompts::sanitize_text(&o.reply_instruction, PROMPT_MAX),
     )
     .into()
+}
+
+/// The workflow's check results as Decide reads them (spec `2026-12-15-workflow-check-role`
+/// Design item 7): one `<item kind="check">` block per result, joined by a blank line. Empty
+/// when `results` is empty, so `attempt` appends nothing to Decide's input for a workflow with
+/// no checks.
+pub fn check_items(results: &[CheckResult]) -> String {
+    results
+        .iter()
+        .map(check_item_block)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// One check result as an `<item>` block: its label, value ("not found" when there is none),
+/// result and note, every text through `sanitize_line`.
+fn check_item_block(r: &CheckResult) -> String {
+    format!(
+        "<item kind=\"check\">\nLabel: {}\nValue: {}\nResult: {}\nNote: {}\n</item>",
+        prompts::sanitize_line(&r.label, 40),
+        prompts::sanitize_line(r.value.as_deref().unwrap_or("not found"), 200),
+        check_result_word(r.result),
+        prompts::sanitize_line(&r.note, 200),
+    )
+}
+
+/// `r.result` as Decide reads it: the same words the plugin answers with.
+fn check_result_word(kind: CheckResultKind) -> &'static str {
+    match kind {
+        CheckResultKind::Yes => "yes",
+        CheckResultKind::No => "no",
+        CheckResultKind::Error => "error",
+    }
 }
 
 /// What an earlier run of a workflow decided in the same conversation ([`earlier_outcome`]).
