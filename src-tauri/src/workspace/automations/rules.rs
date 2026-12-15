@@ -667,7 +667,30 @@ fn valid_sender(entry: &str, allow_name: bool) -> bool {
     allow_name && entry.chars().count() <= 100
 }
 
+/// One not-yet-resolved slot of a draft `validate_tolerating` may wave through: `field` names
+/// the record field (`senders`, `outcomes`, `chats`, `checks`), `index` its position in that
+/// list, and `part` the specific per-slot check within it (for example `mention`), when the
+/// field has more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub field: String,
+    pub index: Option<usize>,
+    pub part: Option<String>,
+}
+
+/// Whether `skip` waves through the check named `(field, index, part)`.
+fn slot_skipped(skip: &[Slot], field: &str, index: usize, part: Option<&str>) -> bool {
+    skip.iter()
+        .any(|s| s.field == field && s.index == Some(index) && s.part.as_deref() == part)
+}
+
 pub fn validate(a: &Automation) -> Result<()> {
+    validate_tolerating(a, &[])
+}
+
+/// `validate`, but the checks named in `skip` (a draft's known-unresolved slots) are waved
+/// through instead of failing; every other rule still applies.
+pub fn validate_tolerating(a: &Automation, skip: &[Slot]) -> Result<()> {
     let name = a.name.trim();
     if name.is_empty() || name.chars().count() > NAME_MAX || name.contains('\0') {
         return Err(invalid_at(
@@ -778,7 +801,10 @@ pub fn validate(a: &Automation) -> Result<()> {
             if senders.len() > 50 {
                 return Err(invalid_at("senders", "Use up to 50 senders."));
             }
-            for s in senders {
+            for (i, s) in senders.iter().enumerate() {
+                if slot_skipped(skip, "senders", i, None) {
+                    continue;
+                }
                 match event {
                     // Teams records carry the sender's display name and no address, so only a
                     // name can ever match a Teams message.
@@ -882,33 +908,35 @@ pub fn validate(a: &Automation) -> Result<()> {
             || a.deliver.report
         {
             return Err(invalid_at(
-                "outcomes",
+                "outcomes.0",
                 "An automation with outcomes cannot also use reply mode, post target, draft reply, or report.",
             ));
         }
         let mut seen_ids = HashSet::new();
-        for o in a.outcomes() {
+        for (i, o) in a.outcomes().iter().enumerate() {
             if !seen_ids.insert(o.id.as_str()) {
                 return Err(invalid_at(
-                    "outcomes",
+                    &format!("outcomes.{i}"),
                     format!("Outcome id \"{}\" is used more than once.", o.id),
                 ));
             }
             if o.send_mode != "ask_approval" {
                 return Err(invalid_at(
-                    "outcomes",
+                    &format!("outcomes.{i}"),
                     "Choose ask_approval for the outcome's send mode.",
                 ));
             }
-            if let Some(m) = &o.mention {
-                if crate::workspace::actions::address(&m.email).is_err() {
-                    return Err(invalid_at(
-                        "outcomes",
-                        format!(
-                            "\"{}\" is not a valid email address for the outcome's mention.",
-                            m.email
-                        ),
-                    ));
+            if !slot_skipped(skip, "outcomes", i, Some("mention")) {
+                if let Some(m) = &o.mention {
+                    if crate::workspace::actions::address(&m.email).is_err() {
+                        return Err(invalid_at(
+                            &format!("outcomes.{i}"),
+                            format!(
+                                "\"{}\" is not a valid email address for the outcome's mention.",
+                                m.email
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -925,7 +953,10 @@ pub fn validate(a: &Automation) -> Result<()> {
     {
         let mut seen_checks = HashSet::new();
         let mut seen_ids = HashSet::new();
-        for c in &a.checks {
+        for (i, c) in a.checks.iter().enumerate() {
+            if slot_skipped(skip, "checks", i, None) {
+                continue;
+            }
             if !seen_checks.insert((c.plugin.as_str(), c.id.as_str())) {
                 return Err(invalid_at(
                     "checks",
@@ -1004,10 +1035,14 @@ pub fn validate(a: &Automation) -> Result<()> {
         return Err(invalid_at("read", "Choose at most 20 Teams chats to read."));
     }
     // A chat id is one path segment of Microsoft's chat URL.
-    if a.read.chats.iter().any(|id| {
-        id.chars().count() > 300 || id.contains(['/', '\\', '?', '#', '\0']) || id.contains("..")
-    }) {
-        return Err(invalid_at("read", "Choose the Teams chats from the list."));
+    for (i, id) in a.read.chats.iter().enumerate() {
+        if slot_skipped(skip, "chats", i, None) {
+            continue;
+        }
+        if id.chars().count() > 300 || id.contains(['/', '\\', '?', '#', '\0']) || id.contains("..")
+        {
+            return Err(invalid_at("read", "Choose the Teams chats from the list."));
+        }
     }
     if a.read.chats_days > MAX_CHAT_DAYS {
         return Err(invalid_at(
@@ -2037,7 +2072,7 @@ mod tests {
         let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
         a.outcomes = vec![outcome("o1", "auto_confident", None)];
         let err = validate(&a).unwrap_err();
-        assert_eq!(err.field.as_deref(), Some("outcomes"));
+        assert_eq!(err.field.as_deref(), Some("outcomes.0"));
 
         a.outcomes = vec![outcome("o1", "ask_approval", None)];
         assert!(validate(&a).is_ok());
@@ -2055,7 +2090,7 @@ mod tests {
             }),
         )];
         let err = validate(&a).unwrap_err();
-        assert_eq!(err.field.as_deref(), Some("outcomes"));
+        assert_eq!(err.field.as_deref(), Some("outcomes.0"));
 
         a.outcomes = vec![outcome(
             "o1",
@@ -2077,28 +2112,28 @@ mod tests {
         write_mode.deliver.write_reply_mode = Some("ask_approval".into());
         assert_eq!(
             validate(&write_mode).unwrap_err().field.as_deref(),
-            Some("outcomes")
+            Some("outcomes.0")
         );
 
         let mut post_target = a.clone();
         post_target.deliver.post_target = Some("chat:19:team".into());
         assert_eq!(
             validate(&post_target).unwrap_err().field.as_deref(),
-            Some("outcomes")
+            Some("outcomes.0")
         );
 
         let mut draft_reply = a.clone();
         draft_reply.deliver.draft_reply = true;
         assert_eq!(
             validate(&draft_reply).unwrap_err().field.as_deref(),
-            Some("outcomes")
+            Some("outcomes.0")
         );
 
         let mut report = a.clone();
         report.deliver.report = true;
         assert_eq!(
             validate(&report).unwrap_err().field.as_deref(),
-            Some("outcomes")
+            Some("outcomes.0")
         );
 
         assert!(validate(&a).is_ok());
@@ -2112,7 +2147,7 @@ mod tests {
             outcome("o1", "ask_approval", None),
         ];
         let err = validate(&a).unwrap_err();
-        assert_eq!(err.field.as_deref(), Some("outcomes"));
+        assert_eq!(err.field.as_deref(), Some("outcomes.1"));
 
         a.outcomes = vec![
             outcome("o1", "ask_approval", None),
@@ -2166,6 +2201,53 @@ mod tests {
             check("other", "c"),
         ];
         assert!(validate(&a).is_ok());
+    }
+
+    #[test]
+    fn outcome_errors_name_their_index() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome(
+                "o2",
+                "ask_approval",
+                Some(Mention {
+                    name: "Ann Lee".into(),
+                    email: "not-an-address".into(),
+                }),
+            ),
+        ];
+        let err = validate(&a).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("outcomes.1"));
+    }
+
+    #[test]
+    fn tolerating_a_mention_still_checks_later_rules() {
+        let mut a = event("e", EventKind::MailFrom, &["@example.org"], &[]);
+        a.outcomes = vec![
+            outcome("o1", "ask_approval", None),
+            outcome(
+                "o2",
+                "ask_approval",
+                Some(Mention {
+                    name: "Ann Lee".into(),
+                    email: String::new(),
+                }),
+            ),
+        ];
+        a.checks = vec![
+            check("ready", "a"),
+            check("ready", "b"),
+            check("ready", "c"),
+            check("ready", "d"),
+        ];
+        let skip = [Slot {
+            field: "outcomes".into(),
+            index: Some(1),
+            part: Some("mention".into()),
+        }];
+        let err = validate_tolerating(&a, &skip).unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("checks"));
     }
 
     #[test]
