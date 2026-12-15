@@ -934,6 +934,36 @@ test('Reports & Briefings renders the reader, the report chosen and the newest b
   assert.match(tagWith(weekly, 'data-action="select-report"[^>]*data-id="run-report-weekly"'), /aria-current="true"/);
 });
 
+const pluginPlaybooks = JSON.parse(readFileSync(new URL('./fixtures/contract/plugin-playbooks.json', import.meta.url), 'utf8'));
+
+test('Communication Rules: the playbook picker lists auto, the pack playbooks, then one group per plugin', () => {
+  const s = twinSnapshot();
+  const { pack } = twinContract();
+  const html = panel(s, 'rules', { pack: { data: pack }, playbooks: { data: pluginPlaybooks } });
+  const row = html.slice(html.indexOf('data-rule-row="rule-dm-jordan"'));
+  const picker = row.slice(row.indexOf('data-field="playbook"') - 200).match(/<select[^>]*data-field="playbook"[^>]*>[^]*?<\/select>/)[0];
+  const values = [...picker.matchAll(/<option value="([^"]*)"/g)].map(m => m[1]);
+  assert.deepEqual(values, ['auto', ...pack.playbooks.map(p => p.slug), 'styler:styler-0', 'styler:styler-1', 'notes:notes-0']);
+  assert.deepEqual([...picker.matchAll(/<optgroup label="([^"]*)"/g)].map(m => m[1]), ['styler', 'notes']);
+  assert.match(picker, /<optgroup label="styler">[^]*styler:styler-1[^]*<\/optgroup>\s*<optgroup label="notes">/);
+  // The new rule dialog offers the same groups.
+  const form = ruleForm({}, { s, pack, playbooks: pluginPlaybooks });
+  assert.match(form, /<optgroup label="notes"><option value="notes:notes-0"/);
+});
+
+test('Communication Rules: a stored plugin pin is selected; a pin missing from the listing stays, labelled unavailable', () => {
+  const s = twinSnapshot();
+  const { pack } = twinContract();
+  const withPin = pin => {
+    const snap = structuredClone(s);
+    snap.records.find(r => r.kind === 'comm_rule' && r.id === 'rule-dm-jordan').data.playbook = pin;
+    return panel(snap, 'rules', { pack: { data: pack }, playbooks: { data: pluginPlaybooks } });
+  };
+  assert.match(withPin('styler:styler-1'), /<option value="styler:styler-1" selected>/);
+  const gone = withPin('gone:old-one');
+  assert.match(gone, /<option value="gone:old-one" selected>gone:old-one \(unavailable\)<\/option>/);
+});
+
 test('Communication Rules: the matrix by kind, inline fields and the latest activity', () => {
   const s = twinSnapshot();
   const { pack } = twinContract();
