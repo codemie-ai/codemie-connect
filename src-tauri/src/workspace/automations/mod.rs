@@ -7,6 +7,7 @@ mod context;
 mod coverage;
 mod describe;
 mod engine;
+mod help_write;
 mod known;
 mod mention;
 mod rules;

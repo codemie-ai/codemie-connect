@@ -133,6 +133,8 @@ pub enum Operation {
     AutomationRuns,
     /// Read-style: "Describe the flow" builds an unsaved draft with a tool-free Claude run.
     AutomationDescribe,
+    /// Read-style: "Help me write" rewrites one editor text field with a tool-free Claude run.
+    AutomationHelpWrite,
     MeetingCheck,
     MeetingDownload,
     MeetingImport,
