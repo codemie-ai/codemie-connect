@@ -462,6 +462,10 @@ function runDetail(run, s, ai) {
       ${itemsHtml(run, s)}
     </div>`);
   }
+  // A workflow outcome's prepared reply (AC5): the text held for approval, escaped.
+  if (d.outcomeId && typeof d.reply === 'string' && d.reply.trim()) {
+    parts.push(`<div class="ws-run-reply"><span class="ws-field-label">Prepared reply</span><p>${e(d.reply).replace(/\n/g, '<br>')}</p></div>`);
+  }
   const sources = d.sources || [];
   if (sources.length) parts.push(`<div class="ws-run-sources"><span class="ws-field-label">Read · ${sources.length} source${sources.length === 1 ? '' : 's'}</span><div class="ws-chips">${sources.map(x => sourceChip(x, s)).join('')}</div></div>`);
   const delivered = (d.delivered || []).map(x => DELIVERED[x] || x);

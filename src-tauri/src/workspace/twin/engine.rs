@@ -1420,6 +1420,9 @@ impl DispatchSurface {
                         .iter()
                         .map(|a| json!({ "emailAddress": { "address": a } }))
                         .collect::<Vec<_>>(),
+                    // Explicitly empty, so Graph keeps none of the original Cc: the mail goes
+                    // to exactly the approved set (requester decision; refines Behaviour 9).
+                    "ccRecipients": [],
                 },
             }),
         }
@@ -2214,7 +2217,7 @@ impl Core {
                 {
                     continue;
                 }
-                if let Some((_, workflow)) = claims.get(&msg.id) {
+                if let Some((_, workflow, held_back)) = claims.get(&msg.id) {
                     let thread = prompts::reply_thread(&r, &w, &c, &msg).unwrap_or_default();
                     let handled = TwinModelOutput {
                         decision: "skip".into(),
@@ -2222,7 +2225,13 @@ impl Core {
                         confidence: 1.0,
                         playbook_used: rule.playbook.clone(),
                         language: "en".into(),
-                        why: format!("Handled by workflow {workflow}."),
+                        why: if *held_back {
+                            format!(
+                                "Held back for workflow {workflow}; it starts on a later round."
+                            )
+                        } else {
+                            format!("Handled by workflow {workflow}.")
+                        },
                         risk_flags: Vec::new(),
                         citations: Vec::new(),
                     };

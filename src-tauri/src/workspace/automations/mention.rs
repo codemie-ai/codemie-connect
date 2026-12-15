@@ -52,7 +52,14 @@ fn render_paragraph(
 ) -> String {
     if !*used {
         if let (Some(needle), Some(m)) = (needle, mention) {
-            if let Some(pos) = para.find(needle) {
+            // Only the whole name: "@Jane Doe" inside "@Jane Doerr" is someone else.
+            let exact = para.match_indices(needle).map(|(pos, _)| pos).find(|&pos| {
+                !para[pos + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric)
+            });
+            if let Some(pos) = exact {
                 *used = true;
                 let before = escape_with_breaks(&para[..pos]);
                 let after = escape_with_breaks(&para[pos + needle.len()..]);
@@ -142,6 +149,27 @@ mod tests {
         let anchor = anchor_html(&mention(), ANCHOR_ID);
         assert_eq!(got.matches("<a ").count(), 1, "{got}");
         assert_eq!(got, format!("<p>cc {anchor} and also @Jane Doe again</p>"));
+    }
+
+    #[test]
+    fn a_longer_name_starting_with_the_mention_is_not_the_mention() {
+        let anchor = anchor_html(&mention(), ANCHOR_ID);
+        let got = reply_html(
+            "Thanks @Jane Doerr.\n\nLooping in @Jane Doe.",
+            Some(&mention()),
+            ANCHOR_ID,
+        );
+        assert_eq!(
+            got,
+            format!("<p>Thanks @Jane Doerr.</p><p>Looping in {anchor}.</p>")
+        );
+        let only_longer = reply_html("Ask @Jane Does today", Some(&mention()), ANCHOR_ID);
+        assert_eq!(
+            only_longer,
+            format!("<p>{anchor}</p><p>Ask @Jane Does today</p>")
+        );
+        let same_paragraph = reply_html("@Jane Doerr and @Jane Doe", Some(&mention()), ANCHOR_ID);
+        assert_eq!(same_paragraph, format!("<p>@Jane Doerr and {anchor}</p>"));
     }
 
     #[test]

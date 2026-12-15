@@ -3076,6 +3076,27 @@ mod tests {
         assert_eq!(my_addresses(&c), vec!["a@x.com", "alias@x.com"]);
     }
     #[test]
+    fn the_profile_request_asks_graph_for_proxy_addresses() {
+        // /me returns proxyAddresses only when selected; without it my_addresses loses aliases.
+        let (_, query) = PROFILE_PATH.split_once("$select=").unwrap();
+        let fields: Vec<&str> = query.split(',').collect();
+        for field in ["id", "mail", "userPrincipalName", "proxyAddresses"] {
+            assert!(
+                fields.contains(&field),
+                "{field} missing from {PROFILE_PATH}"
+            );
+        }
+        let url = endpoint(PROFILE_PATH);
+        assert!(validate_graph_url(&url).is_ok(), "{url}");
+        let mut c = Connection::default();
+        apply_profile(
+            &mut c,
+            &json!({"id": "me", "mail": "taylor@x.com",
+                "proxyAddresses": ["SMTP:taylor@x.com", "smtp:t.reed@x.com"]}),
+        );
+        assert!(my_addresses(&c).contains(&"t.reed@x.com".to_string()));
+    }
+    #[test]
     fn my_addresses_is_the_primary_alone_without_proxy_addresses() {
         let mut c = Connection::default();
         apply_profile(&mut c, &json!({"mail": "Solo@x.com"}));
