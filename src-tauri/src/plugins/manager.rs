@@ -417,7 +417,7 @@ impl PluginManager {
         mut ask: Value,
         deadline: Instant,
     ) -> Result<Value, AskError> {
-        let text = self.reply_ready(plugin)?;
+        let text = self.reply_ready(plugin).await?;
         if !text {
             if let Some(o) = ask.as_object_mut() {
                 o.remove("text");
@@ -436,7 +436,7 @@ impl PluginManager {
         plugin: &str,
         deadline: Instant,
     ) -> Result<Vec<PlaybookItem>, AskError> {
-        self.reply_ready(plugin)?;
+        self.reply_ready(plugin).await?;
         if !self.services.reply_has_playbooks(plugin) {
             return Ok(Vec::new());
         }
@@ -449,18 +449,25 @@ impl PluginManager {
 
     /// Whether `plugin` may be asked for reply context now, without waiting, and whether its
     /// current installed record grants `replyContext.text`.
-    fn reply_ready(&self, plugin: &str) -> Result<bool, AskError> {
+    async fn reply_ready(&self, plugin: &str) -> Result<bool, AskError> {
         if self.reloads_pending() > 0 || !lock(&self.loaded).contains_key(plugin) {
             return Err(AskError::NotLoaded);
         }
-        let reg = Registry::load(&self.paths).map_err(|e| AskError::Error(e.message))?;
-        let p = reg
-            .installed
-            .get(plugin)
-            .filter(|p| p.enabled)
-            .ok_or(AskError::NotLoaded)?;
-        let granted = Granted::of(&self.paths, plugin, p).map_err(AskError::Error)?;
-        Ok(granted.flag("replyContext", "text"))
+        // Read on every ask (the grant is never cached), off the async thread.
+        let paths = self.paths.clone();
+        let plugin = plugin.to_string();
+        tokio::task::spawn_blocking(move || {
+            let reg = Registry::load(&paths).map_err(|e| AskError::Error(e.message))?;
+            let p = reg
+                .installed
+                .get(&plugin)
+                .filter(|p| p.enabled)
+                .ok_or(AskError::NotLoaded)?;
+            let granted = Granted::of(&paths, &plugin, p).map_err(AskError::Error)?;
+            Ok(granted.flag("replyContext", "text"))
+        })
+        .await
+        .map_err(|e| AskError::Error(e.to_string()))?
     }
 
     /// The user pressed Choose folder for a marketplace on this computer: the folder they chose.
@@ -2047,6 +2054,54 @@ mod tests {
         assert_eq!(
             c.ask_reply_source("styler", "style", ask, soon(5000)).await,
             Ok(json!("none"))
+        );
+    }
+
+    /// The registry file is swapped for a named pipe, so reading it blocks until a writer
+    /// shows up. On a one-thread runtime a read made on the async thread holds every other task.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reply_ready_does_not_block_the_runtime() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let s = Setup::new(Arc::new(FakeRunner::new(vec![])), vec![]);
+        s.install("styler", "1.0.0", reply_manifest(), REPLY, true);
+        s.manager.reload().await;
+        let c = caller(&s);
+        let file = s.manager.paths.registry();
+        let json = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success());
+        let released = Arc::new(AtomicBool::new(false));
+        let flag = released.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let path = file.clone();
+        // Serves every reader that shows up (a background reload may read it too).
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            flag.store(true, Ordering::SeqCst);
+            while !stopped.load(Ordering::SeqCst) {
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(&json));
+            }
+        });
+        let seen = released.clone();
+        let other = tokio::spawn(async move { !seen.load(Ordering::SeqCst) });
+        let ask = c.ask_reply_source("styler", "style", json!({"text": "hi"}), soon(5000));
+        let (answer, ran_while_reading) = tokio::join!(ask, other);
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::fs::File::open(&file); // frees a writer waiting for a reader
+        writer.join().unwrap();
+        assert_eq!(answer, Ok(json!("hi")));
+        assert!(
+            ran_while_reading.unwrap(),
+            "another task could not run while the registry was being read"
         );
     }
 
