@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Add a plugin check role that workflows call: permission-sheet-gated named checks, a tool-free extract step pulling a value from the mail, the value passed as a plain plugin script argument, a yes/no/error result fed to Decide and the run log, with timeouts and verification through a local test plugin.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Spans two subsystems plus a new abstraction. On the plugin side it touches the manifest role declaration, permission sheet lines, the plugin manager or registry that core calls, and script invocation. On the automations side it touches the Automation record (a new check step in rules validate/normalize), a new tool-free extract run, the run pipeline that calls the check outside Claude run slots, Decide input, and the run log. The UI side is the workflow editor's check picker. The reply-context role (Tasks 1-5 on this branch) is the template for the plugin half, but the automations step is new." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the reply-context plugin role registry together with the existing permission-sheet-approved plugin scripts. Neither covers passing untrusted mail-derived text into a plugin process. AC5 requires injection-safe single-argument passing, and the analysis records that runs deliberately keep shell/CLI out (command.rs isolation decision). There is also new concurrency behaviour: timeouts and not holding a Claude run slot (AC6). Finally, the error, timeout, not-found and injection cases are enumerated, and there is no existing defensive test template for plugin script execution." },
+    { "dimension": "file_change_estimate", "reason": "Plugin manifest/capabilities, permission sheet, plugin services/manager, automations rules/engine/context/run, prompts (extract schema plus check result into Decide), the automations UI view and controller, the contract fixtures and their tests. The new files are a check service module, an extract prompt/schema and a local test plugin fixture. Roughly 11-15 modified and 4-6 new files across plugins/, workspace/automations/, ui/ and test fixtures." },
+    { "dimension": "affected_layers", "reason": "UI (workflow editor check picker, run log), API (workspace_request/plugins_request shapes with contract fixture regeneration), Service (automation run, extract, Decide), and the persisted Automation record shape, plus external plugin process execution. This is a persistence-shape change but not a full-stack-plus-integration rewrite." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: security requirement — untrusted mail text passed to a plugin script must be injection-safe (AC5), and no existing reusable util covers that surface",
+    "Technical Risk auto-bump folded into the same step: the ACs enumerate error/timeout/not-found/injection cases with no existing defensive test template for plugin script execution (capped at a single +1 alongside the security flag)"
+  ],
+  "split_recommendation": null
+}
