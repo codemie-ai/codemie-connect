@@ -547,8 +547,14 @@ export function createPluginsController({ request, render, openModal, toast, ins
     const run = (agreed, sheetHash) => withBusy(`grant:${id}`, async () => {
       const data = { id, key: REPLY_TEXT_KEY, on };
       const answer = await request('set_grant', agreed ? { ...data, agreed, sheetHash } : data);
-      // Only the one withdrawn line is asked again, not the whole sheet.
-      if (answer?.status === 'needs_consent') return needsConsent({ ...answer, sheet: answer.lines }, run, 'Turn on');
+      // Only the one withdrawn line is asked again, not the whole sheet; the sheet itself didn't change.
+      if (answer?.status === 'needs_consent') {
+        return consent({
+          title: `Let ${answer.name} read the message you’re replying to?`, lines: answer.lines, fresh: [],
+          submit: 'Turn on', intro: 'You switched this off. Tick the line to let it read the message again.',
+          agree: keys => run(keys, answer.sheetHash),
+        });
+      }
       await afterChange(on ? `${name} reads the message you’re replying to.` : `${name} no longer reads the message you’re replying to.`);
     });
     try {

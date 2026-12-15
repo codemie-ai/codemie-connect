@@ -585,6 +585,11 @@ test('text switch sends set_grant and retries with consent', async () => {
 
   await c.handle('plugin-reply-text', { dataset: { pluginId: 'writer' }, checked: true });
   assert.equal(modal.submit, 'Turn on');
+  // Asked again because the user switched it off, not because the plugin's sheet changed.
+  assert.equal(modal.title, `Let ${needs.name} read the message you’re replying to?`);
+  assert.doesNotMatch(String(modal.subtitle || ''), /asks for something new/);
+  assert.doesNotMatch(String(modal.body || ''), /permission sheet changed/);
+  assert.match(String(modal.body || ''), /You switched this off/);
   await modal.onSubmit({ getAll: () => needs.lines.map(l => l.key) });
   assert.deepEqual(calls.filter(([op]) => op === 'set_grant').pop()[1], { id: 'writer', key: KEY, on: true, agreed: [KEY], sheetHash: needs.sheetHash });
 });
