@@ -14,11 +14,11 @@ use crate::workspace::repository::{
     record_selected, source_available, source_permitted, Repository,
 };
 use crate::workspace::twin::engine::{
-    canonical_conv_id, deterministic_request_uuid, evaluate_live_graph_items, find_message,
-    is_channel_message, is_mail_message, load_autopilot_settings, load_comm_rules,
+    canonical_conv_id, citation_view, deterministic_request_uuid, evaluate_live_graph_items,
+    find_message, is_channel_message, is_mail_message, load_autopilot_settings, load_comm_rules,
     persist_live_inbound_message, resolve_dispatch_surface, sender_display, write_activity_record,
-    ActivityWrite, DispatchSurface, LiveCollision, TwinCitation, TwinModelOutput, MAX_BURST_LINES,
-    MAX_LINE_CHARS, PERSONAL, TWIN_STATE_LOCK,
+    ActivityWrite, DispatchSurface, LiveCollision, StoredCitation, TwinModelOutput,
+    MAX_BURST_LINES, MAX_LINE_CHARS, PERSONAL, TWIN_STATE_LOCK,
 };
 use crate::workspace::twin::pack::{self, SkillMode, SkillSourcePref};
 use crate::workspace::twin::rules::{
@@ -399,11 +399,11 @@ fn fallback_rule_from_event(event: &Record) -> CommRule {
 
 fn output_from_event(event: &Record, messages: Vec<String>) -> TwinModelOutput {
     let d = &event.data;
-    let citations: Vec<TwinCitation> = d["citations"]
+    let citations: Vec<StoredCitation> = d["citations"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| serde_json::from_value::<TwinCitation>(c.clone()).ok())
+        .filter_map(|c| serde_json::from_value::<StoredCitation>(c.clone()).ok())
         .collect();
     let risk_flags: Vec<String> = d["riskFlags"]
         .as_array()
@@ -2096,15 +2096,8 @@ impl Core {
             .or_else(|| d["kbExcerpts"].as_array())
             .into_iter()
             .flatten()
-            .filter_map(|c| {
-                let path = c["path"].as_str()?.trim();
-                (!path.is_empty()).then(|| {
-                    json!({
-                        "path": path,
-                        "excerpt": c["excerpt"].as_str().unwrap_or(""),
-                    })
-                })
-            })
+            .filter_map(|c| serde_json::from_value::<StoredCitation>(c.clone()).ok())
+            .map(|c| citation_view(&c))
             .collect();
 
         let rules = load_comm_rules(&r, &w.id)?;
@@ -4128,6 +4121,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn inspect_lists_new_and_old_citations() {
+        let (_dir, core, _runner, graph) = test_core_with_held_approval("ap-1", "chat-1", 1000);
+        graph.answer(
+            "https://graph.microsoft.com/v1.0/chats/chat-1/messages?$top=5&$orderby=createdDateTime%20desc",
+            json!({"value": []}),
+        );
+        {
+            let mut r = core.repo().unwrap();
+            let mut ap = r
+                .record(KIND_TWIN_APPROVAL, "ap-1", None, Some("personal"))
+                .unwrap();
+            ap.data["citations"] = json!([
+                {"source": "Q3 budget", "title": "Budget thread"},
+                {"path": "context/about-me.md", "excerpt": "Budget commitments require approval"},
+            ]);
+            r.put_record(&ap).unwrap();
+        }
+        core.request(mutation(
+            &core,
+            Operation::TwinApprovalResolve,
+            json!({"approvalId": "ap-1", "action": "approve_send"}),
+        ))
+        .await
+        .unwrap();
+        settle_approval(&core, "ap-1").await;
+        let res = core
+            .request(read(
+                Operation::TwinEventInspect,
+                json!({"eventId": "ap-1"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res["event"]["outcome"], "approved_sent");
+        assert_eq!(
+            res["kbExcerpts"],
+            json!([
+                {"source": "Q3 budget", "title": "Budget thread"},
+                {"path": "context/about-me.md", "excerpt": "Budget commitments require approval"},
+            ])
+        );
     }
 
     #[tokio::test]

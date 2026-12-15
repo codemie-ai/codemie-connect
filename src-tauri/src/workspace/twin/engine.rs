@@ -59,11 +59,21 @@ const MAX_TRIGGER_IDS: usize = 50;
 
 pub(in crate::workspace) static TWIN_STATE_LOCK: Mutex<()> = Mutex::new(());
 
+/// A source a Twin reply cites: `{source, title}` from the voice pipeline, `{path, excerpt}` as
+/// older records stored it. Every reader takes both.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TwinCitation {
-    pub path: String,
-    pub excerpt: String,
+#[serde(untagged)]
+pub enum StoredCitation {
+    Source { source: String, title: String },
+    Path { path: String, excerpt: String },
+}
+
+/// One citation as the inspector gets it: its own shape, so old records keep their passage.
+pub(super) fn citation_view(c: &StoredCitation) -> Value {
+    match c {
+        StoredCitation::Source { source, title } => json!({"source": source, "title": title}),
+        StoredCitation::Path { path, excerpt } => json!({"path": path, "excerpt": excerpt}),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,7 +88,7 @@ pub struct TwinModelOutput {
     #[serde(default)]
     pub risk_flags: Vec<String>,
     #[serde(default)]
-    pub citations: Vec<TwinCitation>,
+    pub citations: Vec<StoredCitation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -855,13 +865,20 @@ fn parse_twin_model_output(val: &Value) -> Option<TwinModelOutput> {
         }
     }
 
-    let citations: Vec<TwinCitation> = parsed
+    let citations: Vec<StoredCitation> = parsed
         .citations
         .into_iter()
-        .filter_map(|c| {
-            let path = prompts::sanitize_line(&c.path, 240);
-            let excerpt = prompts::sanitize_line(&c.excerpt, 400);
-            (!path.is_empty()).then_some(TwinCitation { path, excerpt })
+        .filter_map(|c| match c {
+            StoredCitation::Path { path, excerpt } => {
+                let path = prompts::sanitize_line(&path, 240);
+                let excerpt = prompts::sanitize_line(&excerpt, 400);
+                (!path.is_empty()).then_some(StoredCitation::Path { path, excerpt })
+            }
+            StoredCitation::Source { source, title } => {
+                let source = prompts::sanitize_line(&source, 240);
+                let title = prompts::sanitize_line(&title, 240);
+                (!source.is_empty()).then_some(StoredCitation::Source { source, title })
+            }
         })
         .take(10)
         .collect();
@@ -2457,11 +2474,15 @@ impl Core {
         // Only what the run was given is shown as its source, as for a manual draft.
         let mut cited: Vec<String> = Vec::new();
         model_output.citations.retain(|c| {
+            // Only a file citation can be checked against the files the run was given.
+            let StoredCitation::Path { path, .. } = c else {
+                return true;
+            };
             let keep =
-                prompts::cited_path_given(&ctx.input["twin"], kb_hits_given.as_deref(), &c.path)
-                    && !cited.contains(&c.path);
+                prompts::cited_path_given(&ctx.input["twin"], kb_hits_given.as_deref(), path)
+                    && !cited.contains(path);
             if keep {
-                cited.push(c.path.clone());
+                cited.push(path.clone());
             }
             keep
         });
